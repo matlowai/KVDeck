@@ -994,6 +994,83 @@ class ChimeraDaemon:
                 "onset_guard_enabled": self._onset_guard_enabled,
             }
 
+    def get_steerspeech_lora(self) -> dict[str, Any]:
+        """Return `SteerSpeech` 8-dial safe scaling state (`alpha=0.0` exact identity bypass, `angry <= 0.75`)."""
+        with self._lock:
+            steering = dict(self._steering_scales_8)
+            active_dial = self._steerspeech_verdict.to_dict()
+            clamp_status = self.steerspeech_clamp.status()
+        return {
+            "ok": True,
+            "adapter": "steerspeech_8dial",
+            "alpha_max_angry": clamp_status["alpha_max_angry"],
+            "alpha0_exact_identity_bypass": True,
+            "max_abs_kl": 0.0 if steering.get("all_identity_bypass") else None,
+            "axes": list(steering["axes"]),
+            "requested_scales": list(steering["requested_scales"]),
+            "effective_scales": list(steering["effective_scales"]),
+            "verdicts": list(steering["verdicts"]),
+            "any_clamped": bool(steering["any_clamped"]),
+            "all_identity_bypass": bool(steering["all_identity_bypass"]),
+            "active_dial": active_dial,
+        }
+
+    def update_steerspeech_lora(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Update `SteerSpeech` 8-dial scales with strict `angry <= 0.75` clamp and `alpha=0.0` exact bypass."""
+        data = dict(payload or {})
+        with self._lock:
+            if data.get("reset") is True:
+                scales_in: Any = [0.0] * len(STEERSPEECH_DIAL_AXES)
+                self._steering_scales_8 = self.steerspeech_clamp.clamp_steering_scales_8(scales_in)
+                self._steerspeech_verdict = self.steerspeech_clamp.clamp("calm", 0.0)
+            elif "steering_scales" in data and data["steering_scales"] is not None:
+                self._steering_scales_8 = self.steerspeech_clamp.clamp_steering_scales_8(data["steering_scales"])
+                eff = self._steering_scales_8["effective_scales"]
+                best_idx = max(range(len(eff)), key=lambda i: eff[i])
+                self._steerspeech_verdict = self.steerspeech_clamp.clamp(
+                    STEERSPEECH_DIAL_AXES[best_idx],
+                    self._steering_scales_8["requested_scales"][best_idx],
+                )
+            elif "scales" in data and data["scales"] is not None:
+                self._steering_scales_8 = self.steerspeech_clamp.clamp_steering_scales_8(data["scales"])
+                eff = self._steering_scales_8["effective_scales"]
+                best_idx = max(range(len(eff)), key=lambda i: eff[i])
+                self._steerspeech_verdict = self.steerspeech_clamp.clamp(
+                    STEERSPEECH_DIAL_AXES[best_idx],
+                    self._steering_scales_8["requested_scales"][best_idx],
+                )
+            elif "affect" in data or "steerspeech_affect" in data or "alpha" in data or "steerspeech_alpha" in data:
+                aff = str(
+                    data.get("affect")
+                    if data.get("affect") is not None
+                    else (data.get("steerspeech_affect") or self._steerspeech_verdict.affect)
+                )
+                raw_alpha = (
+                    data.get("alpha")
+                    if data.get("alpha") is not None
+                    else (
+                        data.get("steerspeech_alpha")
+                        if data.get("steerspeech_alpha") is not None
+                        else self._steerspeech_verdict.requested_alpha
+                    )
+                )
+                alp = float(raw_alpha)
+                self._steerspeech_verdict = self.steerspeech_clamp.clamp(aff, alp)
+                scales_map = {axis: 0.0 for axis in STEERSPEECH_DIAL_AXES}
+                if self._steerspeech_verdict.affect in scales_map:
+                    scales_map[self._steerspeech_verdict.affect] = alp
+                self._steering_scales_8 = self.steerspeech_clamp.clamp_steering_scales_8(scales_map)
+            else:
+                raise ValueError(
+                    "Provide 'steering_scales' (8-element list or axis map), 'affect'+'alpha', or 'reset': true"
+                )
+
+            # Sync active direct-audio WS sessions immediately
+            for ws_sess in self._active_ws_sessions.values():
+                ws_sess.mouth.update_dials(self._steering_scales_8["effective_scales"])
+
+        return self.get_steerspeech_lora()
+
     def get_live_telemetry(self, *, watchdog: Any = None) -> dict[str, Any]:
         """Return live 5-state Duplex-JEPA probs, RetconShear GDN-30 epoch, `/dev/shm` count, & LCARS metrics."""
         from kvlink.os_core.lcars_watchdog import read_host_mem_available_gib

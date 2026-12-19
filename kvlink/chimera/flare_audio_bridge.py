@@ -144,6 +144,16 @@ DEFAULT_DETACHED_SAD_GATE_ENABLED = True
 TABLE193_MUSIC_FLOOR_HZ = 3.45
 TABLE193_MUSIC_MAX_HZ = 3.51
 
+# Table 201: 1.265 MB 20 ms causal Detached SAD (0/24 unseen 0 dB FLAC FP, p50 = 60 ms barge-in)
+TABLE201_DETACHED_SAD_CHECKPOINT = "detached_sad_20ms_realmusic.safetensors"
+TABLE201_DETACHED_SAD_SIZE_MB = 1.265
+TABLE201_DETACHED_SAD_HOP_MS = 20.0
+TABLE201_DETACHED_SAD_CONFIRM_TICKS = 2
+TABLE201_DETACHED_SAD_HYSTERESIS_MS = TABLE201_DETACHED_SAD_HOP_MS * TABLE201_DETACHED_SAD_CONFIRM_TICKS
+TABLE201_DETACHED_SAD_BARGE_IN_P50_MS = 60.0
+TABLE201_DETACHED_SAD_UNSEEN_FLAC_FP = "0/24"
+DEFAULT_MUTE_GATE_MS = 24.0
+
 STEERSPEECH_ALPHA_MAX_ANGRY = 0.75
 STEERSPEECH_DIAL_AXES: tuple[str, ...] = (
     "calm",
@@ -1131,7 +1141,7 @@ class PlatoEarCartridgeRegistry:
 
 @dataclass(frozen=True)
 class DetachedSadNoveltyDecision:
-    """Output of the Table 193 strictly detached `SAD x Novelty` music-proof input gate."""
+    """Output of the Table 193 / Table 201 strictly detached `SAD x Novelty` music-proof input gate."""
 
     enabled: bool
     detached: bool
@@ -1142,6 +1152,13 @@ class DetachedSadNoveltyDecision:
     unguarded_hz: float
     effective_hz: float
     music_ducked: bool
+    hop_ms: float = TABLE201_DETACHED_SAD_HOP_MS
+    confirm_ticks: int = TABLE201_DETACHED_SAD_CONFIRM_TICKS
+    consecutive_speech_ticks: int = 0
+    speech_confirmed: bool = False
+    snare_suppressed: bool = False
+    checkpoint_file: str = TABLE201_DETACHED_SAD_CHECKPOINT
+    size_mb: float = TABLE201_DETACHED_SAD_SIZE_MB
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1155,18 +1172,29 @@ class DetachedSadNoveltyDecision:
             "unguarded_hz": round(float(self.unguarded_hz), 4),
             "effective_hz": round(float(self.effective_hz), 4),
             "music_ducked": bool(self.music_ducked),
+            "hop_ms": round(float(self.hop_ms), 2),
+            "confirm_ticks": int(self.confirm_ticks),
+            "hysteresis_ms": round(float(self.hop_ms) * int(self.confirm_ticks), 2),
+            "consecutive_speech_ticks": int(self.consecutive_speech_ticks),
+            "speech_confirmed": bool(self.speech_confirmed),
+            "snare_suppressed": bool(self.snare_suppressed),
+            "checkpoint_file": str(self.checkpoint_file),
+            "size_mb": round(float(self.size_mb), 3),
+            "barge_in_p50_ms": TABLE201_DETACHED_SAD_BARGE_IN_P50_MS,
+            "unseen_flac_fp": TABLE201_DETACHED_SAD_UNSEEN_FLAC_FP,
         }
 
 
 class DetachedSadNoveltyGate:
-    """Table 193 strictly detached `SAD x Novelty` music-proof input compressor gate.
+    """Table 193 + Table 201 strictly detached `SAD x Novelty` music-proof input gate.
 
-    Empirical finding (Table 193):
-      - Joint prosody co-training with BGM degrades clean prosody (`KILL`).
-      - Strictly detached (stop-gradient / input-rate only) `SAD x Novelty` crushes
-        music-only intros down to `~3.40-3.51 Hz` (`p = 0.0001`) while preserving
-        full speech-span token density (`~6.93+ Hz`) and NEVER touching or co-training
-        the prosody head.
+    Empirical findings:
+      - Table 193: Strictly detached (stop-gradient / input-rate only) `SAD x Novelty`
+        crushes music-only intros down to `~3.40-3.51 Hz` (`p = 0.0001`) while preserving
+        full speech-span token density (`~6.93+ Hz`) and NEVER touching the prosody head.
+      - Table 201: `1.265 MB` `detached_sad_20ms_realmusic.safetensors` at `20 ms` causal
+        hop with `confirm_ticks = 2` (`40 ms` snare-proof hysteresis) achieves `0/24`
+        unseen `0 dB` FLAC false positives and `p50 = 60 ms` barge-in latency.
     """
 
     def __init__(
@@ -1178,6 +1206,10 @@ class DetachedSadNoveltyGate:
         speech_min_hz: float = 3.6,
         speech_max_hz: float = 12.3,
         sad_speech_threshold: float = 0.45,
+        hop_ms: float = TABLE201_DETACHED_SAD_HOP_MS,
+        confirm_ticks: int = TABLE201_DETACHED_SAD_CONFIRM_TICKS,
+        checkpoint_file: str = TABLE201_DETACHED_SAD_CHECKPOINT,
+        size_mb: float = TABLE201_DETACHED_SAD_SIZE_MB,
         sad_scorer_fn: Optional[Callable[[bytes, int], float]] = None,
     ) -> None:
         self.enabled = bool(enabled)
@@ -1186,8 +1218,18 @@ class DetachedSadNoveltyGate:
         self.speech_min_hz = float(speech_min_hz)
         self.speech_max_hz = float(speech_max_hz)
         self.sad_speech_threshold = float(sad_speech_threshold)
+        self.hop_ms = max(5.0, float(hop_ms))
+        self.confirm_ticks = max(1, int(confirm_ticks))
+        self.checkpoint_file = str(checkpoint_file or TABLE201_DETACHED_SAD_CHECKPOINT)
+        self.size_mb = float(size_mb)
         self._sad_scorer_fn = sad_scorer_fn
+        self._consecutive_speech_ticks: int = 0
+        self._snare_suppressions: int = 0
         self._last_decision: Optional[DetachedSadNoveltyDecision] = None
+
+    def reset(self) -> None:
+        self._consecutive_speech_ticks = 0
+        self._last_decision = None
 
     @property
     def last_decision(self) -> Optional[DetachedSadNoveltyDecision]:
@@ -1200,7 +1242,7 @@ class DetachedSadNoveltyGate:
         if n_samples <= 0 or sr <= 0:
             return 0.0, 0.0
 
-        step = max(1, int(round(0.020 * sr)))  # 20 ms analysis frames
+        step = max(1, int(round((self.hop_ms / 1000.0) * sr)))  # 20 ms causal analysis frames
         energies: list[float] = []
         zcrs: list[float] = []
         for s0 in range(0, n_samples, step):
@@ -1255,12 +1297,21 @@ class DetachedSadNoveltyGate:
         min_hz: Optional[float] = None,
         max_hz: Optional[float] = None,
         sad_prob_override: Optional[float] = None,
+        streaming_tick: Optional[bool] = None,
     ) -> DetachedSadNoveltyDecision:
-        """Compute strictly detached `SAD x Novelty` effective token rate without touching prosody."""
+        """Compute strictly detached `SAD x Novelty` rate with Table 201 `confirm_ticks=2` hysteresis."""
         lo = float(self.speech_min_hz if min_hz is None else min_hz)
         hi = float(self.speech_max_hz if max_hz is None else max_hz)
         if hi < lo:
             hi = lo
+
+        usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
+        n_samples = usable // 2
+        dur_ms = (n_samples / float(sr)) * 1000.0 if sr > 0 else 0.0
+        if streaming_tick is True or dur_ms <= self.hop_ms * 1.25:
+            ticks_in_call = 1
+        else:
+            ticks_in_call = max(1, int(round(dur_ms / self.hop_ms)))
 
         est_sad, novelty = self._estimate_sad_and_novelty(pcm16_bytes, sr)
         if sad_prob_override is not None:
@@ -1284,18 +1335,41 @@ class DetachedSadNoveltyGate:
                 unguarded_hz=unguarded_hz,
                 effective_hz=unguarded_hz,
                 music_ducked=False,
+                hop_ms=self.hop_ms,
+                confirm_ticks=self.confirm_ticks,
+                consecutive_speech_ticks=self._consecutive_speech_ticks,
+                speech_confirmed=True,
+                snare_suppressed=False,
+                checkpoint_file=self.checkpoint_file,
+                size_mb=self.size_mb,
             )
             self._last_decision = dec
             return dec
 
-        if sad_prob < self.sad_speech_threshold:
-            # Table 193 music-proof ducking: crush background music intros to ~3.40-3.51 Hz
+        raw_speech = sad_prob >= self.sad_speech_threshold
+        if raw_speech:
+            self._consecutive_speech_ticks += ticks_in_call
+            if self._consecutive_speech_ticks >= self.confirm_ticks:
+                speech_confirmed = True
+                snare_suppressed = False
+            else:
+                # Table 201 snare-proof hysteresis: hold music-ducked until confirm_ticks consecutive ticks
+                speech_confirmed = False
+                snare_suppressed = True
+                self._snare_suppressions += 1
+        else:
+            self._consecutive_speech_ticks = 0
+            speech_confirmed = False
+            snare_suppressed = False
+
+        if not speech_confirmed:
+            # Table 193 / 201 music-proof ducking: crush background music intros & 1-tick snares to ~3.40-3.51 Hz
             frac = min(1.0, max(0.0, sad_x_novelty / max(self.sad_speech_threshold, 1e-6)))
             eff_hz = round(self.music_floor_hz + frac * max(0.0, self.music_max_hz - self.music_floor_hz), 4)
             eff_hz = min(self.music_max_hz, max(3.40, eff_hz))
             music_ducked = True
         else:
-            # Speech span: preserve full speech dynamic-zoom density via SAD x Novelty
+            # Confirmed speech span: preserve full speech dynamic-zoom density via SAD x Novelty
             eff_hz = round(lo + sad_x_novelty * (hi - lo), 4)
             eff_hz = min(hi, max(lo, eff_hz))
             music_ducked = False
@@ -1310,6 +1384,13 @@ class DetachedSadNoveltyGate:
             unguarded_hz=unguarded_hz,
             effective_hz=eff_hz,
             music_ducked=music_ducked,
+            hop_ms=self.hop_ms,
+            confirm_ticks=self.confirm_ticks,
+            consecutive_speech_ticks=self._consecutive_speech_ticks,
+            speech_confirmed=speech_confirmed,
+            snare_suppressed=snare_suppressed,
+            checkpoint_file=self.checkpoint_file,
+            size_mb=self.size_mb,
         )
         self._last_decision = dec
         return dec
@@ -1321,13 +1402,135 @@ class DetachedSadNoveltyGate:
             "detached": True,
             "stop_gradient": True,
             "prosody_head_touched": False,
+            "checkpoint_file": self.checkpoint_file,
+            "size_mb": round(float(self.size_mb), 3),
+            "hop_ms": round(float(self.hop_ms), 2),
+            "confirm_ticks": int(self.confirm_ticks),
+            "hysteresis_ms": round(float(self.hop_ms) * int(self.confirm_ticks), 2),
+            "barge_in_p50_ms": TABLE201_DETACHED_SAD_BARGE_IN_P50_MS,
+            "unseen_flac_fp": TABLE201_DETACHED_SAD_UNSEEN_FLAC_FP,
+            "consecutive_speech_ticks": int(self._consecutive_speech_ticks),
+            "snare_suppressions": int(self._snare_suppressions),
             "music_floor_hz": self.music_floor_hz,
             "music_max_hz": self.music_max_hz,
             "sad_speech_threshold": self.sad_speech_threshold,
             "effective_hz": last["effective_hz"] if last is not None else None,
             "sad_speech_prob": last["sad_speech_prob"] if last is not None else None,
             "music_ducked": last["music_ducked"] if last is not None else False,
+            "speech_confirmed": last["speech_confirmed"] if last is not None else False,
             "last_decision": last,
+        }
+
+
+class NonDestructiveMuteGate:
+    """`24 ms` non-destructive raised-cosine speech-output mute gate for `<BACKCHANNEL>` / `<IDLE>`.
+
+    Smoothly attenuates speech output over `24 ms` (`576` samples @ `24 kHz`) whenever the
+    reflex state is `<BACKCHANNEL>` or `<IDLE>`, preventing TTS breath artifacts or hard
+    cut clicks without dropping, truncating, or desynchronizing PCM frames.
+    """
+
+    MUTE_STATES: frozenset[str] = frozenset({"BACKCHANNEL", "IDLE", "<BACKCHANNEL>", "<IDLE>"})
+
+    def __init__(
+        self,
+        *,
+        gate_ms: float = DEFAULT_MUTE_GATE_MS,
+        sample_rate: int = 24_000,
+        floor_gain: float = 0.0,
+    ) -> None:
+        self.gate_ms = max(1.0, float(gate_ms))
+        self.sample_rate = max(8_000, int(sample_rate))
+        self.floor_gain = min(1.0, max(0.0, float(floor_gain)))
+        self.ramp_samples = max(1, int(round(self.sample_rate * (self.gate_ms / 1000.0))))
+        self._muted: bool = False
+        self._current_gain: float = 1.0
+        self._last_reflex_state: str = "YIELD_SPEAK"
+        self._samples_processed: int = 0
+        self._samples_muted: int = 0
+        self._transitions: int = 0
+
+    @property
+    def muted(self) -> bool:
+        return self._muted
+
+    @property
+    def current_gain(self) -> float:
+        return self._current_gain
+
+    def reset(self) -> None:
+        self._muted = False
+        self._current_gain = 1.0
+        self._last_reflex_state = "YIELD_SPEAK"
+
+    def set_reflex_state(self, state: str) -> bool:
+        """Update mute target from Duplex-JEPA reflex label; returns True when muted."""
+        norm = str(state or "").strip().upper()
+        self._last_reflex_state = norm or "WAIT"
+        want_mute = norm in self.MUTE_STATES
+        if want_mute != self._muted:
+            self._muted = want_mute
+            self._transitions += 1
+        return self._muted
+
+    def process_float32(self, samples: Sequence[float]) -> tuple[list[float], dict[str, Any]]:
+        """Apply non-destructive `24 ms` smooth gain envelope to float32 samples (exact length preserved)."""
+        n = len(samples)
+        if n == 0:
+            return [], self.status()
+        target = self.floor_gain if self._muted else 1.0
+        step = (1.0 - self.floor_gain) / float(self.ramp_samples)
+        out: list[float] = []
+        g = self._current_gain
+        muted_cnt = 0
+        for s in samples:
+            if g > target:
+                g = max(target, g - step)
+            elif g < target:
+                g = min(target, g + step)
+            # Smooth raised-cosine S-curve shaping for click-free 24 ms ramp
+            u = (g - self.floor_gain) / max(1e-9, 1.0 - self.floor_gain)
+            shaped = self.floor_gain + (1.0 - self.floor_gain) * (0.5 - 0.5 * math.cos(math.pi * u))
+            val = max(-1.0, min(1.0, float(s) * shaped))
+            out.append(val)
+            if shaped <= self.floor_gain + 1e-4:
+                muted_cnt += 1
+        self._current_gain = g
+        self._samples_processed += n
+        self._samples_muted += muted_cnt
+        meta = self.status()
+        meta["chunk_samples"] = n
+        meta["chunk_muted_samples"] = muted_cnt
+        return out, meta
+
+    def process_pcm16(self, pcm16_bytes: bytes | bytearray | memoryview) -> tuple[bytes, dict[str, Any]]:
+        """Apply non-destructive `24 ms` mute gate to mono PCM16 LE bytes (exact byte length preserved)."""
+        raw = bytes(pcm16_bytes)
+        usable = len(raw) - (len(raw) % 2)
+        if usable == 0:
+            return raw, self.status()
+        n = usable // 2
+        floats = [struct.unpack_from("<h", raw, i * 2)[0] / 32768.0 for i in range(n)]
+        gated, meta = self.process_float32(floats)
+        buf = bytearray(usable)
+        for i, v in enumerate(gated):
+            iv = int(round(max(-1.0, min(1.0, v)) * 32767.0))
+            struct.pack_into("<h", buf, i * 2, iv)
+        return bytes(buf), meta
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "enabled": True,
+            "non_destructive": True,
+            "gate_ms": round(float(self.gate_ms), 2),
+            "sample_rate": int(self.sample_rate),
+            "ramp_samples": int(self.ramp_samples),
+            "muted": bool(self._muted),
+            "current_gain": round(float(self._current_gain), 4),
+            "last_reflex_state": self._last_reflex_state,
+            "transitions": int(self._transitions),
+            "samples_processed": int(self._samples_processed),
+            "samples_muted": int(self._samples_muted),
         }
 
 

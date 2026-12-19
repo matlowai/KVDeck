@@ -105,6 +105,15 @@
             title="Live Helios SIGKV decoding streams — click to open Live Decoding Agents console in KV Inspector"
           >○ 0</button>
           <button
+            id="lcars-watchdog-pill"
+            class="pill pill-status lcars-defcon-pill lcars-defcon-green engine-seg-btn"
+            type="button"
+            data-target="studio.watchdog_pill"
+            data-defcon="GREEN"
+            aria-label="LCARS Watchdog Defcon status"
+            title="LCARSWatchdog Defcon status — click to inspect anomaly sensors"
+          >LCARS GREEN</button>
+          <button
             id="backend-pill"
             class="pill pill-status engine-seg-btn"
             type="button"
@@ -113,6 +122,8 @@
             title="Backend connection status"
           >Connecting…</button>
         </div>
+        <button id="btn-toggle-brain-telemetry" class="btn btn-sm" type="button" data-target="studio.brain_telemetry" aria-pressed="false" aria-label="Toggle Brain and Telemetry 9 visualizers" title="Toggle Brain / Telemetry workbench (9 visualizers) — Chat-First by default">🧠 Brain</button>
+        <button id="btn-open-spatial-lens" class="btn btn-sm" type="button" data-target="studio.spatial_lens" aria-haspopup="dialog" aria-controls="spatial-lens-overlay" aria-label="Open 3D Bus spatial lens visualizer" title="Lazy 3D Bus (spatial_lens) — 0% idle GPU until opened">🧊 3D Bus</button>
         <button id="btn-open-tutorials" class="btn btn-sm tut-topbar-btn" type="button" data-target="studio.tutorials.open" aria-haspopup="dialog" aria-controls="tutorial-hub-overlay" aria-label="Open interactive tutorials" title="Interactive Studio Tutorials (hands-on guides with automatic session restore)">🎓 Tutorials</button>
         <button id="btn-chimera-voice" class="btn btn-sm" type="button" data-target="studio.chimera_voice" aria-haspopup="dialog" aria-controls="chimera-voice-overlay" aria-label="Open Chimera Voice live microphone panel" title="Chimera Voice: 6-Organ Operating Model, Live Mic (Push-to-Talk &amp; Full-Duplex VAD), SpeculativeTurnState, &lt;think&gt;/&lt;say&gt; Split &amp; 24 kHz TTS">🎙 Chimera</button>
         <button id="btn-config-drawer" class="btn btn-sm" type="button" data-target="studio.config_drawer" aria-haspopup="dialog" aria-controls="config-drawer-overlay" aria-label="Runtime configuration and engine presets" title="Runtime Config: Keystone-KVB (A9-Prod), Lightning-5M, Compose Mode, .kvcore/ Memory Core, Flare Presets &amp; 16-Mode Reflection">⚙ Config</button>
@@ -128,6 +139,7 @@
       <aside class="pane pane-left" id="left-rail" aria-label="Workspace navigation and KV bus rail">
         <nav class="rail-tabs" role="tablist" aria-label="Left rail panels">
           <button type="button" id="rail-tab-threads" class="rail-tab active" role="tab" aria-selected="true" aria-controls="rail-panel-threads" tabindex="0" data-rail="threads" data-target="studio.rail.threads" title="Projects, Pinned &amp; Shared-VRAM Conversations">Chats</button>
+          <button type="button" id="rail-tab-kvcore" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-kvcore" tabindex="-1" data-rail="kvcore" data-target="studio.rail.kvcore" title=".kvcore/ Soul, Episodic Memory, 60s Setup Wizard &amp; SHY Sleep Consolidation">Soul</button>
           <button type="button" id="rail-tab-files" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-files" tabindex="-1" data-rail="files" data-target="studio.rail.files">Files</button>
           <button type="button" id="rail-tab-lenses" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-lenses" tabindex="-1" data-rail="lenses" data-target="studio.rail.lenses" title="KV Bus, Lenses &amp; Snapshots">KV Bus</button>
           <button type="button" id="rail-tab-guardrails" class="rail-tab" role="tab" aria-selected="false" aria-controls="rail-panel-guardrails" tabindex="-1" data-rail="guardrails" data-target="studio.rail.guardrails">Guard</button>
@@ -137,6 +149,17 @@
         <div class="rail-body">
           <!-- Chats, Projects & Pinned Panel (Default Tab 1) -->
           <section id="rail-panel-threads" class="rail-panel active" role="tabpanel" aria-labelledby="rail-tab-threads" data-rail-panel="threads">
+            <!-- Immediately Accessible .kvcore/ Soul Quick Dock & 60s Setup Wizard -->
+            <div id="kvcore-quick-dock" class="kvcore-quick-dock" role="region" aria-label="Active .kvcore Soul and Quick Setup">
+              <div class="kvcore-quick-row">
+                <span class="kvcore-quick-title">🧬 <strong id="kvcore-quick-soul-name">Active Soul</strong></span>
+                <code id="kvcore-quick-soul-sha" class="badge badge-emerald">—</code>
+              </div>
+              <div class="kvcore-quick-actions">
+                <button id="btn-quick-kvcore-wizard" type="button" class="btn btn-xs btn-accent" data-target="studio.kvcore.wizard" title="Launch 60-Second .kvcore/ Setup Wizard">✨ 60s Wizard</button>
+                <button id="btn-quick-sleep-consolidate" type="button" class="btn btn-xs" data-target="studio.kvcore.sleep" title="Run SHY Sleep Consolidation (salience decay + episodic refresh)">🌙 Sleep</button>
+              </div>
+            </div>
             <div class="rail-toolbar chats-toolbar">
               <button id="btn-new-chat" type="button" class="btn btn-xs btn-accent" data-target="studio.threads.new" title="Start a new persistent conversation">+ New Chat</button>
               <button id="btn-new-project" type="button" class="btn btn-xs" data-target="studio.projects.new" title="Create a new Project (Context Lens + KV Bundle)">+ Project</button>
@@ -146,6 +169,23 @@
               <input id="chat-search-input" type="search" class="input-compact" aria-label="Filter conversations and projects" placeholder="Search chats &amp; projects…" />
             </div>
             <div id="threads-list" class="brick-list"></div>
+          </section>
+
+          <!-- .kvcore/ Soul & Episodic Memory Sidebar Panel -->
+          <section id="rail-panel-kvcore" class="rail-panel" role="tabpanel" aria-labelledby="rail-tab-kvcore" data-rail-panel="kvcore">
+            <div class="rail-toolbar kvcore-sidebar-toolbar">
+              <button id="btn-open-kvcore-wizard" type="button" class="btn btn-xs btn-accent" data-target="studio.kvcore.wizard_open" title="Compile a deterministic 4-layer .kvcore/ starter in 60 seconds">✨ 60s Setup Wizard</button>
+              <button id="btn-sleep-consolidate" type="button" class="btn btn-xs" data-target="studio.kvcore.sleep_consolidate" title="Run SHY Sleep Consolidation on HippocampalIndex salience">🌙 Sleep / Consolidate</button>
+              <button id="btn-refresh-kvcore-sidebar" type="button" class="btn btn-xs" aria-label="Refresh .kvcore sidebar" title="Refresh .kvcore/ layers">↻</button>
+            </div>
+            <label class="toggle-inline kvcore-distill-toggle" title="Optionally invoke idle Igor sidecar to distill episodic lessons into soul notes during sleep">
+              <input id="chk-sleep-distill-soul" type="checkbox" />
+              <span>Idle Igor Episodic→Soul Distillation</span>
+            </label>
+            <div id="kvcore-sidebar-body" class="kvcore-sidebar-body"></div>
+            <div class="kvcore-sidebar-footer">
+              <button id="btn-sidebar-open-kvcore-editor" type="button" class="btn btn-xs" title="Open full 4-layer .kvcore/ editor inside Config">Open 4-Layer Editor…</button>
+            </div>
           </section>
 
           <!-- Files Panel -->
@@ -322,6 +362,9 @@
             <button id="btn-dismiss-offline-banner" type="button" class="btn btn-xs" aria-label="Dismiss offline setup notice">Dismiss</button>
           </div>
         </div>
+
+        <!-- Clean Audio-Free HTTP Chat Fallback Banner (shown when audio GPUs / PlatoEar are not attached) -->
+        <div id="chimera-audio-fallback-banner" class="chimera-audio-fallback-banner hidden" role="status" aria-live="polite" aria-label="Audio-free HTTP chat mode notice"></div>
 
         <!-- 75% Context "Wrap & Reflect" Soft-Trigger Banner (4-Step Deliberate Rehydrate Plan) -->
         <div id="wrap-reflect-banner" class="wrap-reflect-banner hidden" role="region" aria-live="polite" aria-label="75% Context Wrap and Reflect checkpoint recommendation">
@@ -925,13 +968,92 @@
     </div>
   </div>
 
+  <!-- 60-Second .kvcore/ Setup Wizard Modal -->
+  <div id="kvcore-wizard-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="kvcore-wizard-title">
+    <div class="setup-wizard-modal kvcore-wizard-modal">
+      <div class="a11y-drawer-hdr">
+        <h2 id="kvcore-wizard-title">✨ 60-Second .kvcore/ Setup Wizard</h2>
+        <button id="btn-close-kvcore-wizard" type="button" class="btn btn-xs" aria-label="Close 60-Second Setup Wizard">✕</button>
+      </div>
+      <form id="kvcore-wizard-form" class="setup-wizard-body" novalidate>
+        <div class="wizard-form-grid">
+          <div class="a11y-row">
+            <label for="wiz-persona-name">Persona / Soul Name</label>
+            <input id="wiz-persona-name" class="input-compact" type="text" value="Chimera Companion" placeholder="e.g. Chimera Companion" required />
+          </div>
+          <div class="a11y-row">
+            <label for="wiz-tone-select">Conversational Tone</label>
+            <select id="wiz-tone-select" class="select-compact">
+              <option value="warm" selected>Warm</option>
+              <option value="crisp">Crisp</option>
+              <option value="analytical">Analytical</option>
+              <option value="playful">Playful</option>
+              <option value="noir">Noir</option>
+              <option value="formal">Formal</option>
+              <option value="collaborative">Collaborative</option>
+            </select>
+          </div>
+          <div class="a11y-row">
+            <label for="wiz-voice-select">Voice Pack</label>
+            <select id="wiz-voice-select" class="select-compact">
+              <option value="hero" selected>Hero (Anchor)</option>
+              <option value="sage">Sage</option>
+              <option value="scout">Scout</option>
+              <option value="grumpy">Grumpy</option>
+              <option value="chronicler">Chronicler</option>
+            </select>
+          </div>
+          <div class="a11y-row">
+            <label class="toggle-inline">
+              <input id="wiz-save-disk-chk" type="checkbox" checked />
+              <span>Save verified SHA-256 bundle to disk</span>
+            </label>
+          </div>
+        </div>
+        <div class="a11y-row">
+          <label for="wiz-persona-desc">Soul Description</label>
+          <input id="wiz-persona-desc" class="input-compact" type="text" placeholder="Short description of identity, boundaries, and expertise…" />
+        </div>
+        <div class="a11y-row">
+          <label for="wiz-memory-rules">Memory Rules (one per line)</label>
+          <textarea id="wiz-memory-rules" class="composer-input" rows="3" placeholder="Preserve verbatim dates, file paths, and user preferences.&#10;Never mutate immutable prefix bricks."></textarea>
+        </div>
+        <div class="a11y-row">
+          <label for="wiz-cast-input">Optional Character Cast &amp; Epistemic Visibility (<code>Name | Role | public|party_only|private|omniscient</code>)</label>
+          <textarea id="wiz-cast-input" class="composer-input" rows="2" placeholder="Lyra | Navigator | party_only&#10;Orin | Archivist | private"></textarea>
+        </div>
+        <div id="kvcore-wizard-status" class="a11y-hint" role="status" aria-live="polite"></div>
+        <div class="studio-prompt-actions">
+          <button id="btn-cancel-kvcore-wizard" type="button" class="btn btn-sm">Cancel</button>
+          <button id="btn-submit-kvcore-wizard" type="submit" class="btn btn-sm btn-accent">Compile &amp; Activate .kvcore/</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Lazy 0%-Idle-GPU 3D Bus (spatial_lens) Modal -->
+  <div id="spatial-lens-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="spatial-lens-title">
+    <div class="setup-wizard-modal spatial-lens-modal">
+      <div class="a11y-drawer-hdr">
+        <div class="chimera-title-wrap">
+          <h2 id="spatial-lens-title">🧊 3D KV Bus · <code>spatial_lens</code></h2>
+          <span id="spatial-lens-status-badge" class="badge badge-emerald">Idle · 0% GPU (lazy iframe unloaded)</span>
+        </div>
+        <button id="btn-close-spatial-lens" type="button" class="btn btn-xs" aria-label="Close 3D Bus spatial lens modal">✕</button>
+      </div>
+      <div class="spatial-lens-frame-wrap">
+        <iframe id="spatial-lens-iframe" class="spatial-lens-iframe" data-src="/tools/spatial_lens/index.html" title="3D KV Bus (spatial_lens)" loading="lazy"></iframe>
+      </div>
+    </div>
+  </div>
+
   <!-- Chimera Voice Live Mic & 6-Organ Direct Neural Audio Full-Duplex Operating Model Drawer -->
   <div id="chimera-voice-overlay" class="studio-prompt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chimera-voice-title">
     <div class="chimera-drawer-panel">
       <div class="a11y-drawer-hdr">
         <div class="chimera-title-wrap">
           <h2 id="chimera-voice-title">🎙 Chimera Voice · Direct Neural Audio Full-Duplex (20 ms WS)</h2>
-          <span id="chimera-zero-asr-badge" class="badge badge-emerald" title="PlatoEar (MOSS-0.6B -> Qwen4-35B · 52 MB): Direct continuous audio-embedding bridge (20 ms atomic WS -> dynamic organ tick_ms -> Qwen4 BF16)">PlatoEar · Direct Neural Audio</span>
+          <span id="chimera-direct-audio-badge" class="badge badge-emerald" title="PlatoEar (MOSS-0.6B -> Qwen4-35B · 52 MB): Direct continuous audio-embedding bridge (20 ms atomic WS -> dynamic organ tick_ms -> Qwen4 BF16)">PlatoEar · Direct Neural Audio</span>
         </div>
         <button id="btn-close-chimera-voice" type="button" class="btn btn-xs" aria-label="Close Chimera Voice panel">✕</button>
       </div>

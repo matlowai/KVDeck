@@ -10173,3 +10173,208 @@ button.pill-status {
   color: var(--text-dim);
 }
 /* === END WAVE 3 === */
+
+/* === CHIMERA CHAT SPRINT 2: CHAT-FIRST UX, .KVCORE SIDEBAR, LCARS DEFCON, 3D BUS === */
+body.chat-first-mode:not(.arena-cinema-mode):not(.timeline-focus-mode) .workspace-grid {
+  grid-template-columns: 272px minmax(420px, 1fr);
+}
+
+body.chat-first-mode:not(.arena-cinema-mode):not(.timeline-focus-mode) .pane-right {
+  display: none;
+}
+
+.lcars-defcon-pill {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.lcars-defcon-green {
+  border-color: var(--emerald, var(--accent));
+  color: var(--text);
+}
+
+.lcars-defcon-yellow {
+  border-color: var(--amber, var(--warn, var(--accent)));
+  color: var(--text);
+}
+
+.lcars-defcon-red {
+  border-color: var(--danger, var(--crimson, var(--accent)));
+  color: var(--text);
+}
+
+.kvcore-quick-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.kvcore-quick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.kvcore-quick-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kvcore-quick-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kvcore-sidebar-toolbar {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.kvcore-distill-toggle {
+  margin: 4px 0 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.kvcore-sidebar-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kvcore-sidebar-card {
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kvcore-sidebar-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.kvcore-sidebar-name {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.kvcore-sidebar-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.kvcore-sidebar-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.kvcore-sidebar-principles {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.kvcore-sidebar-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.kvcore-sidebar-fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 11px;
+}
+
+.kvcore-fact-k {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.kvcore-fact-v {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.kvcore-sleep-status {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 11px;
+}
+
+.kvcore-sleep-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.kvcore-sidebar-footer {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.chimera-audio-fallback-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin: 0 10px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.spatial-lens-modal {
+  width: min(1120px, 94vw);
+  height: min(760px, 88vh);
+  display: flex;
+  flex-direction: column;
+}
+
+.spatial-lens-frame-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--bg);
+}
+
+.spatial-lens-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: var(--bg);
+}
+/* === END CHIMERA CHAT SPRINT 2 === */
