@@ -411,10 +411,11 @@ class CodingABCoordinator:
         with self._lock:
             self._pi_info = self._selected_pi()
             ep = self._adapter_endpoint_info()
+            public_ep = {k: v for k, v in ep.items() if k != "api_key"}
             return {
                 "ok": True,
                 "pi": dict(self._pi_info),
-                "backend": ep,
+                "backend": public_ep,
                 "diagnostic_tags": list(DIAGNOSTIC_TAGS),
                 "session": json.loads(json.dumps(self._session)),
             }

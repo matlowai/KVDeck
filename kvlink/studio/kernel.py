@@ -11213,6 +11213,7 @@ class StudioKernel:
         lanes: Sequence[Mapping[str, Any]],
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         preset: str = "custom",
+        model: Optional[str] = None,
     ) -> dict[str, Any]:
         """Run up to 4 KV View lanes concurrently with per-lane `CallerView` isolation and hard 64k max_tokens floor."""
         clean_prompt = str(prompt or "").strip()
