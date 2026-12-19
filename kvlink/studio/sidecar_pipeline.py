@@ -43,6 +43,8 @@ DEFAULT_SIDECAR_URL: str = "http://10.77.0.1:18820/v1/chat/completions"
 DEFAULT_SIDECAR_MODEL: str = "igor"
 DEFAULT_SIDECAR_MAX_TOKENS: int = 262_144
 HARD_FLOOR_SIDECAR_MAX_TOKENS: int = 65_536
+CONTEXT_FIT_SAFETY_MARGIN: int = 1024
+DEFAULT_MODELS_PROBE_TIMEOUT_S: float = 3.0
 DEFAULT_LOOKBACK_TURNS: int = 5
 MIN_LOOKBACK_TURNS: int = 1
 MAX_LOOKBACK_TURNS: int = 32
@@ -53,6 +55,11 @@ VALID_SIDECAR_STAGES: tuple[str, ...] = ("pre_turn", "parallel", "post_turn")
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _SINGLE_LABEL_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_CONTEXT_LIMIT_ERR_RE = re.compile(
+    r"(?:maximum context length is|supports at most)\s+(\d+)\s+(?:tokens|completion tokens)",
+    re.IGNORECASE,
+)
+_INPUT_TOKENS_ERR_RE = re.compile(r"(\d+)\s+tokens\s+from\s+the\s+input", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +99,74 @@ def normalize_sidecar_url(url: str) -> str:
     elif path == "/v1":
         path = "/v1/chat/completions"
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
+
+
+def derive_models_url(sidecar_url: str) -> str:
+    """Derive the OpenAI-compatible `GET /v1/models` URL from a validated sidecar endpoint URL."""
+    norm = normalize_sidecar_url(sidecar_url)
+    parsed = urllib.parse.urlsplit(norm)
+    path = parsed.path.rstrip("/")
+    for suffix in ("/chat/completions", "/completions", "/responses", "/models"):
+        if path.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+    if not path:
+        models_path = "/v1/models"
+    elif path.endswith("/v1"):
+        models_path = path + "/models"
+    else:
+        models_path = path + "/models"
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, models_path, "", ""))
+
+
+def estimate_prompt_tokens(payload: Mapping[str, Any]) -> int:
+    """Conservative pure-stdlib prompt token estimate covering messages + JSON schema."""
+    chars = 0
+    msgs = payload.get("messages")
+    if isinstance(msgs, Sequence) and not isinstance(msgs, (str, bytes, bytearray)):
+        for m in msgs:
+            if isinstance(m, Mapping):
+                chars += len(str(m.get("role") or ""))
+                chars += len(str(m.get("content") or ""))
+                chars += 16
+    rf = payload.get("response_format")
+    if isinstance(rf, Mapping):
+        chars += len(json.dumps(rf, ensure_ascii=False))
+    # Conservative ~3.0 chars/token + 128 tokens chat-template & grammar framing headroom
+    return int((chars + 2) // 3) + 128
+
+
+def compute_context_fit_max_tokens(
+    requested_max_tokens: int = DEFAULT_SIDECAR_MAX_TOKENS,
+    *,
+    max_model_len: Optional[int] = None,
+    prompt_tokens_est: int = 0,
+    safety_margin: int = CONTEXT_FIT_SAFETY_MARGIN,
+) -> int:
+    """Compute context-fit `max_tokens = min(req, max_model_len - prompt_est - 1024)`.
+
+    Standing-rule invariants:
+      - Defaults to `262,144` when `max_model_len` is unknown or `>= 262,144 + prompt_est + 1024`.
+      - Automatically fits `128k` (`131,072`) servers such as SGLang `Igor` without HTTP 400
+        while strictly enforcing the `>= 65,536` floor whenever context permits.
+      - NEVER emits `thinking_token_budget` or artificial low caps (e.g. `<= 4096`); fails closed
+        if the server context window cannot fit `prompt_est + 65,536 + safety_margin`.
+    """
+    req = validate_sidecar_max_tokens(requested_max_tokens)
+    if max_model_len is None or int(max_model_len) <= 0:
+        return req
+    ctx_len = int(max_model_len)
+    est = max(0, int(prompt_tokens_est))
+    margin = max(0, int(safety_margin))
+    available = ctx_len - est - margin
+    if available >= req:
+        return req
+    if available >= HARD_FLOOR_SIDECAR_MAX_TOKENS:
+        return available
+    raise ValueError(
+        f"Backend max_model_len ({ctx_len}) minus prompt_est ({est}) and safety_margin ({margin}) "
+        f"= {available} cannot satisfy hard standing output floor >= {HARD_FLOOR_SIDECAR_MAX_TOKENS}"
+    )
 
 
 def validate_sidecar_max_tokens(value: Any) -> int:
@@ -572,6 +647,7 @@ class SidecarOrchestrator:
         default_reasoning_effort: str = DEFAULT_REASONING_EFFORT,
         request_timeout_s: float = 30.0,
         transport_fn: Optional[Callable[[str, dict[str, Any]], dict[str, Any]]] = None,
+        models_probe_fn: Optional[Callable[[str], Mapping[str, Any]]] = None,
         audit_dir: Optional[str | Path] = None,
     ) -> None:
         self._lock = threading.RLock()
@@ -582,6 +658,8 @@ class SidecarOrchestrator:
         self.default_reasoning_effort = validate_reasoning_effort(default_reasoning_effort)
         self.request_timeout_s = max(1.0, float(request_timeout_s))
         self._transport_fn = transport_fn
+        self._models_probe_fn = models_probe_fn
+        self._model_limit_cache: dict[tuple[str, str], tuple[Optional[int], Optional[str]]] = {}
         self.audit_dir = Path(audit_dir) if audit_dir is not None else None
         self.enabled: bool = True
 
@@ -741,40 +819,182 @@ class SidecarOrchestrator:
         out_path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
         return str(out_path)
 
+    def clear_model_limit_cache(self) -> None:
+        """Clear cached `/v1/models` `max_model_len` metadata."""
+        with self._lock:
+            self._model_limit_cache.clear()
+
+    def _query_backend_model_limits(
+        self,
+        sidecar_url: str,
+        model: str,
+    ) -> tuple[Optional[int], Optional[str]]:
+        """Query & cache `(max_model_len, resolved_model_id)` from `GET /v1/models` per endpoint."""
+        models_url = derive_models_url(sidecar_url)
+        cache_key = (models_url, str(model or "").strip())
+        with self._lock:
+            if cache_key in self._model_limit_cache:
+                return self._model_limit_cache[cache_key]
+
+        # Skip live network probing when running with an injected mock transport unless models_probe_fn is set
+        if self._models_probe_fn is None and self._transport_fn is not None:
+            return None, None
+
+        raw_models: Optional[Mapping[str, Any]] = None
+        try:
+            if self._models_probe_fn is not None:
+                res = self._models_probe_fn(models_url)
+                if isinstance(res, Mapping):
+                    raw_models = res
+            else:
+                req = urllib.request.Request(
+                    models_url,
+                    headers={"Accept": "application/json"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=DEFAULT_MODELS_PROBE_TIMEOUT_S) as resp:
+                    parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    if isinstance(parsed, Mapping):
+                        raw_models = parsed
+        except Exception:
+            raw_models = None
+
+        max_model_len: Optional[int] = None
+        resolved_model_id: Optional[str] = None
+        if raw_models is not None:
+            data = raw_models.get("data")
+            entries = [e for e in data if isinstance(e, Mapping)] if isinstance(data, list) else []
+            chosen: Optional[Mapping[str, Any]] = None
+            for e in entries:
+                if str(e.get("id") or "").strip() == cache_key[1]:
+                    chosen = e
+                    break
+            if chosen is None and entries:
+                chosen = entries[0]
+                if cache_key[1] == DEFAULT_SIDECAR_MODEL and str(chosen.get("id") or "").strip():
+                    resolved_model_id = str(chosen["id"]).strip()
+            if chosen is not None:
+                for k in ("max_model_len", "context_length", "n_ctx", "max_context_length"):
+                    v = chosen.get(k)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and int(v) > 0:
+                        max_model_len = int(v)
+                        break
+
+        result = (max_model_len, resolved_model_id)
+        with self._lock:
+            self._model_limit_cache[cache_key] = result
+            if resolved_model_id:
+                self._model_limit_cache[(models_url, resolved_model_id)] = (max_model_len, None)
+        return result
+
+    def _update_cached_model_limit(
+        self,
+        sidecar_url: str,
+        model: str,
+        actual_max_len: int,
+        *,
+        alias_model: Optional[str] = None,
+    ) -> None:
+        """Refine cached endpoint `max_model_len` when a server advertises a tighter runtime KV-pool ceiling."""
+        models_url = derive_models_url(sidecar_url)
+        with self._lock:
+            cur = self._model_limit_cache.get((models_url, model))
+            resolved_id = cur[1] if cur is not None else None
+            self._model_limit_cache[(models_url, model)] = (int(actual_max_len), resolved_id)
+            if alias_model and alias_model != model:
+                self._model_limit_cache[(models_url, alias_model)] = (int(actual_max_len), model)
+
+    def _prepare_context_fit_payload(
+        self,
+        url: str,
+        payload: Mapping[str, Any],
+    ) -> tuple[dict[str, Any], Optional[int], int]:
+        """Clamp `max_tokens` dynamically to backend `max_model_len - prompt_est - 1024` (>= 65,536)."""
+        out = dict(payload)
+        if "thinking_token_budget" in out:
+            raise ValueError("thinking_token_budget must NEVER be present in sidecar request payloads")
+        model = str(out.get("model") or self.default_model)
+        max_model_len, resolved_model = self._query_backend_model_limits(url, model)
+        if resolved_model:
+            out["model"] = resolved_model
+        prompt_est = estimate_prompt_tokens(out)
+        eff_max = compute_context_fit_max_tokens(
+            int(out.get("max_tokens") or self.default_max_tokens),
+            max_model_len=max_model_len,
+            prompt_tokens_est=prompt_est,
+            safety_margin=CONTEXT_FIT_SAFETY_MARGIN,
+        )
+        out["max_tokens"] = eff_max
+        return out, max_model_len, prompt_est
+
     def _dispatch_request(
         self,
         url: str,
         payload: dict[str, Any],
         *,
         timeout_s: Optional[float] = None,
+        already_fitted: bool = False,
+        alias_model: Optional[str] = None,
     ) -> tuple[dict[str, Any], str]:
-        """Send one OpenAI-compatible structured JSON-schema POST request."""
+        """Send one OpenAI-compatible structured JSON-schema POST request with dynamic context-fit clamp."""
         norm_url = normalize_sidecar_url(url)
-        validate_sidecar_max_tokens(payload.get("max_tokens"))
-        if "thinking_token_budget" in payload:
+        if already_fitted:
+            fitted_payload = dict(payload)
+            prompt_est = estimate_prompt_tokens(fitted_payload)
+        else:
+            fitted_payload, _, prompt_est = self._prepare_context_fit_payload(norm_url, payload)
+        validate_sidecar_max_tokens(fitted_payload.get("max_tokens"))
+        if "thinking_token_budget" in fitted_payload:
             raise ValueError("thinking_token_budget must NEVER be present in sidecar request payloads")
 
         if self._transport_fn is not None:
-            resp = self._transport_fn(norm_url, dict(payload))
+            resp = self._transport_fn(norm_url, dict(fitted_payload))
             if not isinstance(resp, Mapping):
                 raise ValueError("transport_fn must return a JSON-compatible mapping")
             resp_dict = dict(resp)
             return resp_dict, json.dumps(resp_dict, ensure_ascii=False)
 
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            norm_url,
-            data=body,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            method="POST",
-        )
         eff_timeout = self.request_timeout_s if timeout_s is None else max(1.0, float(timeout_s))
-        try:
-            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-                raw_text = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")[:500]
-            raise RuntimeError(f"HTTP {exc.code} from {norm_url}: {err_body}") from exc
+        for attempt in range(2):
+            body = json.dumps(fitted_payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(
+                norm_url,
+                data=body,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+                    raw_text = resp.read().decode("utf-8", errors="replace")
+                payload["max_tokens"] = fitted_payload["max_tokens"]
+                payload["model"] = fitted_payload["model"]
+                break
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")[:500]
+                # Some servers (e.g. SGLang KV-pool sizing) advertise max_model_len=131072 in /v1/models
+                # but enforce a slightly tighter runtime context length (e.g. 124626). Refine cache once.
+                if exc.code == 400 and attempt == 0:
+                    m_ctx = _CONTEXT_LIMIT_ERR_RE.search(err_body)
+                    if m_ctx:
+                        actual_limit = int(m_ctx.group(1))
+                        m_in = _INPUT_TOKENS_ERR_RE.search(err_body)
+                        actual_prompt = max(prompt_est, int(m_in.group(1))) if m_in else prompt_est
+                        self._update_cached_model_limit(
+                            norm_url,
+                            str(fitted_payload.get("model") or self.default_model),
+                            actual_limit,
+                            alias_model=alias_model,
+                        )
+                        new_max = compute_context_fit_max_tokens(
+                            int(fitted_payload.get("max_tokens") or self.default_max_tokens),
+                            max_model_len=actual_limit,
+                            prompt_tokens_est=actual_prompt,
+                            safety_margin=CONTEXT_FIT_SAFETY_MARGIN,
+                        )
+                        if new_max < int(fitted_payload["max_tokens"]):
+                            fitted_payload["max_tokens"] = new_max
+                            continue
+                raise RuntimeError(f"HTTP {exc.code} from {norm_url}: {err_body}") from exc
         parsed = json.loads(raw_text) if raw_text.strip() else {}
         if not isinstance(parsed, dict):
             raise ValueError("Sidecar endpoint returned non-object JSON response")
@@ -846,12 +1066,16 @@ class SidecarOrchestrator:
         audit_files: list[str] = []
 
         for b_idx, ((b_stage, b_url, b_model), group_tasks) in enumerate(grouped.items()):
-            batch_req = build_batched_json_schema_request(
+            raw_batch_req = build_batched_json_schema_request(
                 stage=b_stage,
                 tasks=group_tasks,
                 turns=turns,
                 state_snapshot=state_snapshot,
                 soul_summary=soul_summary,
+            )
+            batch_req, backend_max_model_len, prompt_tokens_est = self._prepare_context_fit_payload(
+                b_url,
+                raw_batch_req,
             )
             batch_ok = False
             batch_err: Optional[str] = None
@@ -862,7 +1086,17 @@ class SidecarOrchestrator:
 
             try:
                 requests_sent += 1
-                resp_obj, raw_body = self._dispatch_request(b_url, batch_req, timeout_s=timeout_s)
+                resp_obj, raw_body = self._dispatch_request(
+                    b_url,
+                    batch_req,
+                    timeout_s=timeout_s,
+                    already_fitted=True,
+                    alias_model=b_model,
+                )
+                # Refresh cached backend limit in case server reported a tighter KV-pool ceiling
+                updated_limit, _ = self._query_backend_model_limits(b_url, str(batch_req.get("model") or b_model))
+                if updated_limit is not None:
+                    backend_max_model_len = updated_limit
                 saved = self._save_audit_capture(
                     run_id=run_id,
                     stage=b_stage,
@@ -901,16 +1135,23 @@ class SidecarOrchestrator:
                 fallback_triggered = True
                 for spec in failed_tasks:
                     fallback_task_ids.append(spec.task_id)
-                    single_req = build_batched_json_schema_request(
+                    single_req_raw = build_batched_json_schema_request(
                         stage=b_stage,
                         tasks=[spec],
                         turns=turns,
                         state_snapshot=state_snapshot,
                         soul_summary=soul_summary,
                     )
+                    single_req, _, _ = self._prepare_context_fit_payload(b_url, single_req_raw)
                     try:
                         requests_sent += 1
-                        s_resp, s_raw = self._dispatch_request(b_url, single_req, timeout_s=timeout_s)
+                        s_resp, s_raw = self._dispatch_request(
+                            b_url,
+                            single_req,
+                            timeout_s=timeout_s,
+                            already_fitted=True,
+                            alias_model=b_model,
+                        )
                         saved = self._save_audit_capture(
                             run_id=run_id,
                             stage=b_stage,
@@ -952,6 +1193,8 @@ class SidecarOrchestrator:
                     "fallback_triggered": fallback_triggered,
                     "fallback_task_ids": fallback_task_ids,
                     "max_tokens": batch_req["max_tokens"],
+                    "backend_max_model_len": backend_max_model_len,
+                    "prompt_tokens_est": prompt_tokens_est,
                     "reasoning_effort": batch_req["reasoning_effort"],
                 }
             )

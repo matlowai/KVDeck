@@ -2954,7 +2954,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             default_model=model,
                             request_timeout_s=float(body.get("timeout_s", 5.0)),
                             transport_fn=self.server.sidecar_orchestrator._transport_fn,
+                            models_probe_fn=self.server.sidecar_orchestrator._models_probe_fn,
                         )
+                        temp_orch._model_limit_cache = self.server.sidecar_orchestrator._model_limit_cache
                         turns_in = [
                             {
                                 "role": "user",

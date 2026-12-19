@@ -67,10 +67,14 @@ from kvlink.studio.kernel import StudioKernel
 from kvlink.studio.memory_core import HARD_FLOOR_CORE_MAX_TOKENS, load_checkpoint
 from kvlink.studio.server import StudioHTTPServer
 from kvlink.studio.sidecar_pipeline import (
+    CONTEXT_FIT_SAFETY_MARGIN,
     DEFAULT_LOOKBACK_TURNS,
     DEFAULT_SIDECAR_MAX_TOKENS,
+    HARD_FLOOR_SIDECAR_MAX_TOKENS,
     SidecarOrchestrator,
     SidecarTaskSpec,
+    compute_context_fit_max_tokens,
+    derive_models_url,
     is_allowed_sidecar_url,
 )
 from kvlink.studio.state_snapshots import SwipeStateSnapshotStore, compile_kvcore_starter
@@ -208,6 +212,91 @@ class TestSidecarOrchestrator(unittest.TestCase):
                     "thinking_token_budget": 2048,
                 }
             )
+
+    def test_dynamic_max_model_len_context_fit_clamp_for_128k_server(self) -> None:
+        self.assertEqual(
+            derive_models_url("http://10.77.0.1:18820/v1/chat/completions"),
+            "http://10.77.0.1:18820/v1/models",
+        )
+        # 1. Unknown max_model_len -> keeps 262,144 default
+        self.assertEqual(
+            compute_context_fit_max_tokens(262_144, max_model_len=None, prompt_tokens_est=1200),
+            262_144,
+        )
+        # 2. Generous 300k server -> keeps 262,144 default
+        self.assertEqual(
+            compute_context_fit_max_tokens(262_144, max_model_len=300_000, prompt_tokens_est=1200),
+            262_144,
+        )
+        # 3. 128k (131,072) SGLang server -> clamps cleanly to max_model_len - prompt_est - 1024 (>= 65,536)
+        fitted_128k = compute_context_fit_max_tokens(262_144, max_model_len=131_072, prompt_tokens_est=1500)
+        self.assertEqual(fitted_128k, 131_072 - 1500 - CONTEXT_FIT_SAFETY_MARGIN)
+        self.assertGreaterEqual(fitted_128k, HARD_FLOOR_SIDECAR_MAX_TOKENS)
+        self.assertLessEqual(fitted_128k + 1500, 131_072)
+        # 4. Never silently emits an artificial low cap (e.g. <= 4096) if context cannot fit 65,536 floor
+        with self.assertRaises(ValueError):
+            compute_context_fit_max_tokens(262_144, max_model_len=131_072, prompt_tokens_est=80_000)
+
+        # 5. End-to-end orchestrator probe caching + automatic context-fit clamp on 131,072 server
+        probe_calls: list[str] = []
+        sent_payloads: list[dict] = []
+
+        def fake_models_probe(models_url: str) -> dict:
+            probe_calls.append(models_url)
+            return {
+                "object": "list",
+                "data": [
+                    {
+                        "id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+                        "max_model_len": 131_072,
+                    }
+                ],
+            }
+
+        def fake_128k_transport(url: str, payload: dict) -> dict:
+            sent_payloads.append(payload)
+            # Server enforces strict SGLang rule: max_tokens must not exceed 131072!
+            self.assertLess(payload["max_tokens"], 131_072)
+            self.assertGreaterEqual(payload["max_tokens"], HARD_FLOOR_SIDECAR_MAX_TOKENS)
+            self.assertNotIn("thinking_token_budget", payload)
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "state_context_injector": {
+                                        "context_brief": "Fitted to 128k",
+                                        "active_constraints": [],
+                                        "epistemic_notes": [],
+                                    }
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+
+        # Notice: default_max_tokens stays 262,144; orchestrator auto-fits to 131,072!
+        orch = SidecarOrchestrator(
+            default_sidecar_url="http://10.77.0.1:18820/v1/chat/completions",
+            default_model="igor",
+            transport_fn=fake_128k_transport,
+            models_probe_fn=fake_models_probe,
+        )
+        r1 = orch.run_stage("pre_turn", [{"role": "user", "content": "Check status"}])
+        r2 = orch.run_stage("pre_turn", [{"role": "user", "content": "Check again"}])
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r2["ok"])
+        # Cached per endpoint: /v1/models probed ONCE across 2 runs!
+        self.assertEqual(len(probe_calls), 1)
+        self.assertEqual(probe_calls[0], "http://10.77.0.1:18820/v1/models")
+        self.assertEqual(r1["batches"][0]["backend_max_model_len"], 131_072)
+        self.assertEqual(
+            r1["batches"][0]["max_tokens"],
+            131_072 - r1["batches"][0]["prompt_tokens_est"] - CONTEXT_FIT_SAFETY_MARGIN,
+        )
+        self.assertEqual(sent_payloads[0]["model"], "meta-models/Muse-Glimmer-1.5-30B-NVFP4")
 
 
 class TestTable201SadAndMuteGate(unittest.TestCase):
