@@ -25,7 +25,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
 
-from kvlink.chimera import ChimeraDaemon, DEFAULT_PERSONA_PRESETS, enable_tcp_nodelay
+from kvlink.chimera import (
+    ChimeraDaemon,
+    DEFAULT_PERSONA_PRESETS,
+    enable_tcp_nodelay,
+    serve_rfc6455_direct_audio_connection,
+)
+from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -37,6 +43,16 @@ from kvlink.studio.memory_core import (
     HARD_FLOOR_CORE_MAX_TOKENS,
     diff_cores as _diff_memory_core_objects,
     load_checkpoint as _load_memory_core_checkpoint,
+)
+from kvlink.studio.sidecar_pipeline import (
+    SidecarOrchestrator,
+    SidecarTaskSpec,
+    VALID_SIDECAR_STAGES,
+    normalize_sidecar_url,
+)
+from kvlink.studio.state_snapshots import (
+    SwipeStateSnapshotStore,
+    compile_kvcore_starter,
 )
 from kvlink.studio.tutorial_runtime import (
     STUDIO_UI_TARGETS,
@@ -140,16 +156,28 @@ class StudioHTTPServer(ThreadingHTTPServer):
     ) -> None:
         self.kernel = kernel
         self.chimera_mode = chimera_mode
+        self.lcars_watchdog = LCARSWatchdog()
+        self.sidecar_orchestrator = SidecarOrchestrator()
+        self.state_snapshots = SwipeStateSnapshotStore()
         self.chimera = ChimeraDaemon.from_kernel(
             kernel,
             mode=chimera_mode,
             ear_url=chimera_ear_url,
             mouth_url=chimera_mouth_url,
         )
+        self.chimera_boot_reap = self.chimera.reap_stale_shm()
         self.last_saved_core_dir: Optional[str] = None
         self.tutorial_audio_default = bool(tutorial_audio_default)
         self.tutorial_audio_explicit = bool(tutorial_audio_explicit)
         super().__init__(server_address, StudioRequestHandler)
+
+    def server_close(self) -> None:
+        try:
+            self.chimera.cleanup_shm()
+            self.chimera.reap_stale_shm()
+        except Exception:
+            pass
+        super().server_close()
 
 
 class StudioRequestHandler(BaseHTTPRequestHandler):
@@ -637,6 +665,39 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
 
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            return
+
+        if path in ("/health", "/api/health"):
+            health_payload = self.kernel.adapter.health()
+            caps = health_payload.get("capabilities") if isinstance(health_payload.get("capabilities"), dict) else {}
+            studio_live = bool(health_payload.get("live"))
+            kv_native_live = bool(studio_live and caps.get("native_kv_bricks"))
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "service": "kvdeck_studio",
+                    "live": kv_native_live if path == "/api/health" else studio_live,
+                    "studio_live": studio_live,
+                    "kv_native_live": kv_native_live,
+                    "adapter": health_payload.get("adapter"),
+                    "model_id": health_payload.get("model_id"),
+                    "gpu_metrics": health_payload.get("gpu_metrics") or {},
+                    "zero_gpu_mode": not kv_native_live,
+                },
+            )
+            return
+
+        if path == "/api/gpu_vram_map":
+            vmap = self.kernel.adapter.vram_map()
+            self.send_json(200, vmap if isinstance(vmap, dict) else {"ok": True, "zero_gpu_mode": True})
+            return
+
         if path == "/api/studio/state":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_state(actor=view.principal, view=view))
@@ -680,6 +741,37 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/snapshots":
+            mid = (qs.get("message_id") or [None])[0]
+            raw_swipe = (qs.get("swipe_index") or qs.get("swipe_id") or [None])[0]
+            tid = (qs.get("thread_id") or [None])[0]
+            scope = str((qs.get("scope") or qs.get("kind") or [""])[0]).strip().lower()
+            if (
+                mid is not None
+                or raw_swipe is not None
+                or scope in ("state", "swipe", "swipes")
+                or (tid is not None and scope != "session")
+            ):
+                try:
+                    if mid and raw_swipe is not None:
+                        snap = self.server.state_snapshots.get_snapshot(mid, int(raw_swipe))
+                        if snap is None:
+                            self.send_json(404, {"ok": False, "error": f"No snapshot for {mid}#{raw_swipe}"})
+                        else:
+                            self.send_json(200, {"ok": True, "snapshot": snap})
+                    else:
+                        snaps = self.server.state_snapshots.list_snapshots(message_id=mid)
+                        if tid:
+                            snaps = [
+                                s
+                                for s in snaps
+                                if s.get("thread_id") == tid
+                                or (isinstance(s.get("state"), dict) and s["state"].get("thread_id") == tid)
+                                or str(s.get("message_id") or "").startswith(f"{tid}:")
+                            ]
+                        self.send_json(200, {"ok": True, "snapshots": snaps})
+                except (ValueError, TypeError) as e:
+                    self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SNAPSHOT_QUERY"})
+                return
             view = self._resolve_caller_view(qs)
             self.send_json(200, {
                 "ok": True,
@@ -1004,6 +1096,30 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "traces": self.kernel.arena.list_traces()})
             return
 
+        if path in ("/ws/studio/chimera/direct_audio", "/ws/chimera"):
+            upgrade = str(self.headers.get("Upgrade") or "").strip().lower()
+            ws_key = str(self.headers.get("Sec-WebSocket-Key") or "").strip()
+            if upgrade != "websocket" or not ws_key:
+                self.send_json(
+                    426,
+                    {
+                        "ok": False,
+                        "error": "WebSocket Upgrade required for Direct Neural Audio stream",
+                        "ws_endpoint": "/ws/studio/chimera/direct_audio",
+                    },
+                )
+                return
+            enable_tcp_nodelay(self.connection)
+            self.close_connection = True
+            serve_rfc6455_direct_audio_connection(
+                self.connection,
+                ws_key,
+                session_factory=self.server.chimera.create_direct_audio_session,
+                on_session_open=self.server.chimera.register_ws_session,
+                on_session_close=self.server.chimera.unregister_ws_session,
+            )
+            return
+
         if path == "/api/studio/chimera/status":
             self.send_json(200, self.server.chimera.get_status())
             return
@@ -1012,9 +1128,45 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.server.chimera.get_config())
             return
 
+        if path == "/api/studio/chimera/organs":
+            raw_dirs = qs.get("dir") or []
+            clean_dirs: list[str] = []
+            try:
+                for d in raw_dirs:
+                    clean_dirs.append(_validate_core_fs_path(d, field_name="dir"))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ORGAN_DIR"})
+                return
+            self.send_json(200, self.server.chimera.list_organs(search_dirs=clean_dirs or None))
+            return
+
+        if path == "/api/studio/chimera/telemetry":
+            self.send_json(200, self.server.chimera.get_live_telemetry(watchdog=self.server.lcars_watchdog))
+            return
+
         if path == "/api/studio/chimera/flare_audio/health":
             probe_live = str((qs.get("probe") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
             self.send_json(200, self.server.chimera.get_flare_audio_health(probe_live=probe_live))
+            return
+
+        if path == "/api/studio/chimera/lora":
+            self.send_json(200, self.server.chimera.get_steerspeech_lora())
+            return
+
+        if path == "/api/studio/watchdog/status":
+            summary = self.server.lcars_watchdog.summary()
+            self.send_json(
+                200,
+                {
+                    "ok": True,
+                    "defcon": summary.get("alert_level", "GREEN"),
+                    **summary,
+                },
+            )
+            return
+
+        if path == "/api/studio/sidecars/config":
+            self.send_json(200, self.server.sidecar_orchestrator.get_config())
             return
 
         if path == "/api/studio/timeline":
@@ -1162,6 +1314,36 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         return False
 
     def _serve_static(self, path: str) -> None:
+        # Serve already-vendored 3D Bus (`tools/spatial_lens/`) lazily on demand (0% idle GPU)
+        if path == "/tools/spatial_lens" or path.startswith("/tools/spatial_lens/"):
+            lens_root = (Path(__file__).resolve().parents[2] / "tools" / "spatial_lens").resolve()
+            rel_lens = (
+                "index.html"
+                if path in ("/tools/spatial_lens", "/tools/spatial_lens/")
+                else path[len("/tools/spatial_lens/") :].lstrip("/")
+            )
+            if "\x00" in rel_lens or ".." in rel_lens.split("/"):
+                self.send_error(403)
+                return
+            target = (lens_root / rel_lens).resolve()
+            if not target.is_relative_to(lens_root):
+                self.send_error(403)
+                return
+            if not target.exists() or not target.is_file():
+                self.send_error(404)
+                return
+            data = target.read_bytes()
+            ctype = self._guess_mime(target)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         # External workspace skins served strictly under sandboxed CSP (never receive human token!)
         if path.startswith("/ext_skins/"):
             ext_root = (self.kernel.workspace_root / ".kvstudio" / "skins").resolve()
@@ -2284,6 +2466,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_CONFIG"})
             return
 
+        if path == "/api/studio/chimera/organs/select":
+            enable_tcp_nodelay(self.request)
+            try:
+                if body.get("ear_config_path"):
+                    _validate_core_fs_path(str(body["ear_config_path"]), field_name="ear_config_path")
+                res = self.server.chimera.select_organ(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError, FileNotFoundError, KeyError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_ORGAN_SELECT"})
+            return
+
         if path == "/api/studio/chimera/voice_pack":
             enable_tcp_nodelay(self.request)
             try:
@@ -2291,6 +2484,163 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError, KeyError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_VOICE_PACK"})
+            return
+
+        if path == "/api/studio/chimera/lora":
+            enable_tcp_nodelay(self.request)
+            try:
+                res = self.server.chimera.update_steerspeech_lora(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError, KeyError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_LORA"})
+            return
+
+        if path == "/api/studio/sidecars/config":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.server.sidecar_orchestrator.update_config(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SIDECAR_CONFIG"})
+            return
+
+        if path == "/api/studio/sidecars/run":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                turns = body.get("turns") if isinstance(body.get("turns"), list) else []
+                state_snap = body.get("state_snapshot") if isinstance(body.get("state_snapshot"), dict) else None
+                soul_sum = body.get("soul_summary") if isinstance(body.get("soul_summary"), dict) else None
+                lookback_ov = body.get("lookback_turns")
+                timeout_s = body.get("timeout_s")
+                if body.get("stage"):
+                    res = self.server.sidecar_orchestrator.run_stage(
+                        str(body["stage"]),
+                        turns,
+                        state_snapshot=state_snap,
+                        soul_summary=soul_sum,
+                        task_ids=body.get("task_ids") if isinstance(body.get("task_ids"), list) else None,
+                        lookback_override=int(lookback_ov) if lookback_ov is not None else None,
+                        timeout_s=float(timeout_s) if timeout_s is not None else None,
+                    )
+                else:
+                    stages = body.get("stages") if isinstance(body.get("stages"), list) else list(VALID_SIDECAR_STAGES)
+                    res = self.server.sidecar_orchestrator.run_all_stages(
+                        turns,
+                        stages=stages,
+                        state_snapshot=state_snap,
+                        soul_summary=soul_sum,
+                        lookback_override=int(lookback_ov) if lookback_ov is not None else None,
+                        timeout_s=float(timeout_s) if timeout_s is not None else None,
+                    )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SIDECAR_RUN"})
+            return
+
+        if path == "/api/studio/snapshots/commit":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                core = self.kernel.active_memory_core or self.kernel.sync_active_memory_core()
+                prefix_sha = str(body.get("prefix_sha256") or core.compute_core_sha256())
+                res = self.server.state_snapshots.commit(
+                    str(body.get("message_id") or ""),
+                    int(body.get("swipe_index") or 0),
+                    state=body.get("state") if isinstance(body.get("state"), dict) else None,
+                    field_locks=body.get("field_locks") if isinstance(body.get("field_locks"), dict) else None,
+                    manual_overrides=body.get("manual_overrides") if isinstance(body.get("manual_overrides"), dict) else None,
+                    prefix_sha256=prefix_sha,
+                    source=str(body.get("source") or "human_commit"),
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SNAPSHOT_COMMIT"})
+            return
+
+        if path == "/api/studio/snapshots/rollback":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                raw_swipe = body.get("swipe_index")
+                raw_ver = body.get("target_version")
+                res = self.server.state_snapshots.rollback(
+                    str(body.get("message_id") or ""),
+                    int(raw_swipe) if raw_swipe is not None else None,
+                    target_version=int(raw_ver) if raw_ver is not None else None,
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "SNAPSHOT_NOT_FOUND"})
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SNAPSHOT_ROLLBACK"})
+            return
+
+        if path == "/api/studio/snapshots/lock":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                core = self.kernel.active_memory_core or self.kernel.sync_active_memory_core()
+                res = self.server.state_snapshots.lock_fields(
+                    str(body.get("message_id") or ""),
+                    int(body.get("swipe_index") or 0),
+                    field_locks=body.get("field_locks") if isinstance(body.get("field_locks"), dict) else None,
+                    field_name=str(body["field_name"]) if body.get("field_name") is not None else None,
+                    locked=bool(body.get("locked", True)),
+                    manual_overrides=body.get("manual_overrides") if isinstance(body.get("manual_overrides"), dict) else None,
+                    clear_overrides=body.get("clear_overrides") if isinstance(body.get("clear_overrides"), list) else None,
+                    prefix_sha256=core.compute_core_sha256(),
+                )
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SNAPSHOT_LOCK"})
+            return
+
+        if path == "/api/studio/wizard/compile_kvcore":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                _reject_subpath_traversal(body)
+                answers = body.get("answers") if isinstance(body.get("answers"), dict) else body
+                want_save = bool(body.get("save", False))
+                save_root: Optional[Path] = None
+                if want_save:
+                    raw_sdir = body.get("save_dir")
+                    if raw_sdir:
+                        _validate_core_fs_path(str(raw_sdir), field_name="save_dir")
+                        save_root = Path(str(raw_sdir))
+                    else:
+                        save_root = self.kernel.state_dir / "kvcores"
+                compiled = compile_kvcore_starter(
+                    answers,
+                    save_root=save_root,
+                    tag=str(body.get("tag") or "wizard_starter"),
+                )
+                compiled_core = compiled.pop("memory_core")
+                if bool(body.get("apply_to_active", True)):
+                    self.kernel.attach_memory_core(compiled_core, apply_overrides=False)
+                    vp = compiled["layers"]["01_soul"].get("voice_pack")
+                    if vp:
+                        try:
+                            self.server.chimera.update_streaming_config({"persona_preset": vp})
+                        except Exception:
+                            pass
+                    if compiled.get("bundle_dir"):
+                        self.server.last_saved_core_dir = str(compiled["bundle_dir"])
+                    self.kernel.emit(
+                        "state_sync",
+                        {"reason": "wizard_compile_kvcore", "core_sha256": compiled["core_sha256"]},
+                    )
+                self.send_json(200, compiled)
+            except (ValueError, TypeError, CoreIntegrityError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_WIZARD_KVCORE"})
             return
 
         if path == "/api/studio/adapter/reconfigure":
@@ -2452,6 +2802,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     kv_type=str(body.get("kv_type") or "q8_0"),
                     primer_id=body.get("primer_id"),
                     kvb3_path=body.get("kvb3_path"),
+                    keyed_2r_key=body.get("keyed_2r_key"),
+                    keyed_2r_mac=body.get("keyed_2r_mac"),
                     confirm_one_time_write=bool(body.get("confirm_one_time_write", False)),
                 )
                 self.send_json(200, res)
@@ -2469,8 +2821,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": "Pinned library pack ID is required"})
                 return
             try:
-                res = self.kernel.mount_pinned_library(pid)
-                self.send_json(200, res)
+                res = self.kernel.mount_pinned_library(
+                    pid,
+                    keyed_2r_key=body.get("keyed_2r_key") if isinstance(body, dict) else None,
+                )
+                status_code = 200 if res.get("ok") else 409
+                self.send_json(status_code, res)
             except KeyError as e:
                 self.send_json(404, {"ok": False, "error": str(e)})
             except Exception as e:
@@ -2575,6 +2931,126 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ops = body.get("ops") if isinstance(body.get("ops"), list) else []
             res = self.kernel.update_working_memory(ops, actor="human")
             self.send_json(200, res)
+            return
+
+        if path == "/api/studio/memory/sleep_consolidate":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                decay_factor = float(body.get("decay_factor", 0.90))
+                raw_ids = body.get("brick_ids")
+                brick_ids = [str(b) for b in raw_ids] if isinstance(raw_ids, list) else None
+                hippo = self.kernel.hippocampal_index
+
+                with hippo._lock:
+                    before_vals = [float(rec.salience) for rec in hippo._bricks.values()]
+                mean_before = round(sum(before_vals) / len(before_vals), 6) if before_vals else 0.0
+
+                decayed_count = hippo.decay_salience(factor=decay_factor, brick_ids=brick_ids)
+
+                homeostatic_report: Optional[dict[str, Any]] = None
+                if bool(body.get("apply_homeostatic_renormalization", False)) and len(before_vals) > 0:
+                    homeostatic_report = hippo.apply_homeostatic_sleep_downscaling(
+                        decay_rate=decay_factor,
+                        protected_ids=list(body.get("protected_ids") or ()),
+                    )
+
+                with hippo._lock:
+                    after_vals = [float(rec.salience) for rec in hippo._bricks.values()]
+                mean_after = round(sum(after_vals) / len(after_vals), 6) if after_vals else 0.0
+
+                core = self.kernel.sync_active_memory_core()
+                distillation: dict[str, Any] = {"attempted": False, "applied": False}
+                if bool(body.get("distill_to_soul", False)):
+                    distillation["attempted"] = True
+                    try:
+                        sidecar_url = normalize_sidecar_url(
+                            str(body.get("sidecar_url") or self.server.sidecar_orchestrator.default_sidecar_url)
+                        )
+                        model = str(body.get("model") or self.server.sidecar_orchestrator.default_model)
+                        recent_events = [ev.to_dict() for ev in core.history.events[-12:]]
+                        distill_task = SidecarTaskSpec(
+                            task_id="episodic_soul_distill",
+                            name="SHY Sleep Episodic-to-Soul Distiller",
+                            stage="post_turn",
+                            sidecar_url=sidecar_url,
+                            model=model,
+                            instructions=(
+                                "Distill recurring episodic lessons into at most 2 concise durable "
+                                "soul notes without inventing facts."
+                            ),
+                            output_schema={
+                                "type": "object",
+                                "properties": {
+                                    "distilled_lessons": {"type": "array", "items": {"type": "string"}},
+                                    "summary": {"type": "string"},
+                                },
+                                "required": ["distilled_lessons", "summary"],
+                                "additionalProperties": False,
+                            },
+                        )
+                        temp_orch = SidecarOrchestrator(
+                            tasks=[distill_task],
+                            default_sidecar_url=sidecar_url,
+                            default_model=model,
+                            request_timeout_s=float(body.get("timeout_s", 5.0)),
+                            transport_fn=self.server.sidecar_orchestrator._transport_fn,
+                            models_probe_fn=self.server.sidecar_orchestrator._models_probe_fn,
+                        )
+                        temp_orch._model_limit_cache = self.server.sidecar_orchestrator._model_limit_cache
+                        turns_in = [
+                            {
+                                "role": "user",
+                                "content": json.dumps(
+                                    {
+                                        "soul_name": core.soul.name,
+                                        "recent_events": recent_events,
+                                        "lessons_md": core.history.lessons_md[:2000],
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ]
+                        run_res = temp_orch.run_stage("post_turn", turns_in, timeout_s=float(body.get("timeout_s", 5.0)))
+                        out_d = (run_res.get("results") or {}).get("episodic_soul_distill")
+                        if isinstance(out_d, dict) and out_d.get("distilled_lessons"):
+                            extra = "\n".join(
+                                f"- [SHY Sleep] {str(ln).strip()}"
+                                for ln in out_d["distilled_lessons"]
+                                if str(ln or "").strip()
+                            )
+                            if extra:
+                                core.history.lessons_md = (core.history.lessons_md.rstrip() + "\n" + extra + "\n").lstrip("\n")
+                                distillation["applied"] = True
+                                distillation["lessons_added"] = len(out_d["distilled_lessons"])
+                                distillation["summary"] = str(out_d.get("summary") or "")
+                        else:
+                            distillation["note"] = str(run_res.get("errors") or "no_lessons_emitted")
+                    except Exception as distill_exc:
+                        distillation["note"] = f"idle_sidecar_unavailable: {distill_exc}"
+
+                core.reflexes.step_t += 1
+                core_sha = core.compute_core_sha256()
+                self.kernel.emit(
+                    "state_sync",
+                    {"reason": "shy_sleep_consolidate", "decayed_bricks": decayed_count, "core_sha256": core_sha},
+                )
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "decayed_bricks": int(decayed_count),
+                        "decay_factor": round(decay_factor, 4),
+                        "mean_salience_before": mean_before,
+                        "mean_salience_after": mean_after,
+                        "homeostatic_renormalization": homeostatic_report,
+                        "distillation": distillation,
+                        "core_sha256": core_sha,
+                    },
+                )
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SLEEP_CONSOLIDATE"})
             return
 
         if path == "/api/studio/arena/reset":
@@ -3121,6 +3597,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 enable_tools=bool(body.get("enable_tools", True)),
                 max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
+                model=body.get("model"),
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

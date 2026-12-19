@@ -2772,6 +2772,7 @@ class OpenAIFallbackAdapter:
         provider: str = "openai",
         supports_prefix_cache_control: Optional[bool] = None,
         is_thinking_model: bool = True,
+        max_model_len: Optional[int] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY", "")
@@ -2784,6 +2785,8 @@ class OpenAIFallbackAdapter:
             else (self.provider in ("anthropic", "claude", "openai", "gemini"))
         )
         self.is_thinking_model = bool(is_thinking_model)
+        self._max_model_len: Optional[int] = int(max_model_len) if max_model_len and int(max_model_len) > 0 else None
+        self._max_model_len_probed: bool = self._max_model_len is not None
         self.dpo_scale = validate_dpo_scale(dpo_scale)
         self.loop_detector_profile: str = "python"
         self.loop_breaker_mode: str = validate_loop_breaker_mode(loop_breaker_mode)
@@ -2923,12 +2926,21 @@ class OpenAIFallbackAdapter:
             req = urllib.request.Request(f"{self.base_url}/v1/models", headers=headers)
             with urllib.request.urlopen(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                mid = data["data"][0]["id"] if data.get("data") else self.default_model
+                first_item = (data.get("data") or [{}])[0] if isinstance(data, dict) else {}
+                mid = first_item.get("id") if isinstance(first_item, dict) and first_item.get("id") else self.default_model
+                if isinstance(first_item, dict):
+                    for lk in ("max_model_len", "context_window", "max_context_length", "n_ctx"):
+                        lv = first_item.get(lk)
+                        if isinstance(lv, (int, float)) and int(lv) > 0:
+                            self._max_model_len = int(lv)
+                            self._max_model_len_probed = True
+                            break
                 return {
                     "live": True,
                     "adapter": self.name,
                     "model_id": mid,
                     "endpoint": self.base_url,
+                    "max_model_len": self._max_model_len,
                     "capabilities": self.capabilities(),
                     "gpu_metrics": {},
                 }
@@ -2938,6 +2950,7 @@ class OpenAIFallbackAdapter:
                 "adapter": self.name,
                 "model_id": self.default_model,
                 "endpoint": self.base_url,
+                "max_model_len": self._max_model_len,
                 "capabilities": self.capabilities(),
                 "error": str(e),
                 "gpu_metrics": {},
@@ -3137,12 +3150,15 @@ class OpenAIFallbackAdapter:
                 prefix_msgs.append({"role": "user", "content": "\n".join(chunks)})
                 prefix_msgs.append({"role": "assistant", "content": "Workspace context bricks mounted."})
             assembled_msgs = prefix_msgs + assembled_msgs
+        req_model = str(model_id or "").strip()
+        eff_model = req_model if (req_model and req_model.lower() != "auto") else self.default_model
         payload: dict[str, Any] = {
-            "model": model_id or self.default_model,
+            "model": eff_model,
             "messages": assembled_msgs,
             "max_tokens": eff_max,
             **QWEN4_THINKING_SAMPLING,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if tools:
             payload["tools"] = list(tools)
@@ -3152,6 +3168,56 @@ class OpenAIFallbackAdapter:
         if loop_breaker_mode is not None:
             payload["loop_breaker_mode"] = validate_loop_breaker_mode(loop_breaker_mode)
         return payload
+
+    def _resolve_max_model_len(self) -> Optional[int]:
+        if self._max_model_len_probed:
+            return self._max_model_len
+        self._max_model_len_probed = True
+        try:
+            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+            req = urllib.request.Request(f"{self.base_url}/v1/models", headers=headers)
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                for item in (data.get("data") or []) if isinstance(data, dict) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    for lk in ("max_model_len", "context_window", "max_context_length", "n_ctx"):
+                        lv = item.get(lk)
+                        if isinstance(lv, (int, float)) and int(lv) > 0:
+                            self._max_model_len = int(lv)
+                            return self._max_model_len
+        except Exception:
+            pass
+        return self._max_model_len
+
+    @staticmethod
+    def _estimate_payload_prompt_tokens(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]] = None) -> int:
+        try:
+            chars = len(json.dumps(messages, ensure_ascii=False, default=str))
+            if tools:
+                chars += len(json.dumps(tools, ensure_ascii=False, default=str))
+        except Exception:
+            chars = sum(len(str(m.get("content") or "")) for m in messages)
+        # Conservative ~3 chars/token + overhead safety margin for chat templates & special tokens
+        return max(128, (chars // 3) + 512)
+
+    @staticmethod
+    def _parse_context_overflow_max_tokens(err_body: str, requested_max: int) -> Optional[int]:
+        """Extract exact server-permitted completion headroom from vLLM/SGLang HTTP 400 messages."""
+        import re as _re
+
+        m_ctx = _re.search(r"maximum context length is (\d+) tokens", err_body, _re.IGNORECASE)
+        m_inp = _re.search(r"(\d+) tokens from the input messages", err_body, _re.IGNORECASE)
+        if m_ctx and m_inp:
+            avail = int(m_ctx.group(1)) - int(m_inp.group(1)) - 128
+            if 1 <= avail < requested_max:
+                return avail
+        m_comp = _re.search(r"supports at most (\d+) completion tokens", err_body, _re.IGNORECASE)
+        if m_comp:
+            avail = int(m_comp.group(1)) - 1024
+            if 1 <= avail < requested_max:
+                return avail
+        return None
 
     def stream_completion(
         self,
@@ -3177,15 +3243,27 @@ class OpenAIFallbackAdapter:
             loop_breaker_mode=loop_breaker_mode,
             tools=tools,
         )
+        # Context-fit max_tokens dynamically against server max_model_len (zero artificial sandbagging;
+        # preserves >= 65536 floor whenever the backend window permits it).
+        srv_ctx = self._resolve_max_model_len()
+        if srv_ctx and srv_ctx > 0:
+            est_prompt = self._estimate_payload_prompt_tokens(payload.get("messages") or [], tools=tools)
+            avail = srv_ctx - est_prompt - 1024
+            if avail > 0 and int(payload["max_tokens"]) > avail:
+                payload["max_tokens"] = avail
+
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        req = urllib.request.Request(
-            f"{self.base_url}/v1/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+
+        def _make_req(body_dict: dict[str, Any]) -> urllib.request.Request:
+            return urllib.request.Request(
+                f"{self.base_url}/v1/chat/completions",
+                data=json.dumps(body_dict).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+
         t0 = time.perf_counter()
         first_t: Optional[float] = None
         think_toks = 0
@@ -3194,7 +3272,38 @@ class OpenAIFallbackAdapter:
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
+
+        resp_ctx = None
+        retried_max = False
+        retried_stream_opts = False
+        for _attempt in range(3):
+            req = _make_req(payload)
+            try:
+                resp_ctx = urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s)))
+                break
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace").strip()
+                except Exception:
+                    pass
+                retry_max = (
+                    self._parse_context_overflow_max_tokens(err_body, int(payload["max_tokens"]))
+                    if exc.code == 400 and err_body and not retried_max
+                    else None
+                )
+                if retry_max is not None and retry_max > 0:
+                    payload["max_tokens"] = retry_max
+                    retried_max = True
+                    continue
+                if exc.code in (400, 422) and "stream_options" in payload and not retried_stream_opts:
+                    payload.pop("stream_options", None)
+                    retried_stream_opts = True
+                    continue
+                detail = f"{exc.reason}: {err_body[:400]}" if err_body else str(exc.reason)
+                raise urllib.error.HTTPError(req.full_url, exc.code, detail, exc.headers, None) from None
+
+        with resp_ctx as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
@@ -3265,9 +3374,11 @@ class OpenAIFallbackAdapter:
         t_end = time.perf_counter()
         ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
-        comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
+        has_usage_comp = usage.get("completion_tokens") is not None
+        comp_toks = int(usage["completion_tokens"]) if has_usage_comp else (think_toks + content_chunks)
         done_ev: dict[str, Any] = {
             "type": "done",
+            "model": payload["model"],
             "ttft_ms": round(ttft_ms, 2),
             "wall_s": round(t_end - t0, 2),
             "prompt_tokens": int(usage.get("prompt_tokens") or 0),

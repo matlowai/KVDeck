@@ -13,9 +13,11 @@ Key shift from append-only coding agents:
 from __future__ import annotations
 
 import codecs
+import difflib
 import fnmatch
 import hashlib
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -60,6 +62,175 @@ _BASH_SCAN_SKIP_DIRS = frozenset({
 
 class WorkspaceSecurityError(PermissionError):
     """Raised when a tool attempts to escape `workspace_root` or access secret files."""
+
+
+_HASHLINE_ANCHOR_RE = re.compile(r"^\s*(\d+)\s*:\s*([0-9a-fA-F]{2,8})\s*$")
+
+_PI_STYLE_ALIASES: dict[str, dict[str, str]] = {
+    "read": {"path": "file_path", "filepath": "file_path", "file": "file_path", "filename": "file_path"},
+    "write": {"path": "file_path", "filepath": "file_path", "file": "file_path", "filename": "file_path", "text": "content"},
+    "edit": {
+        "path": "file_path",
+        "filepath": "file_path",
+        "file": "file_path",
+        "filename": "file_path",
+        "old_str": "old_string",
+        "old_text": "old_string",
+        "new_str": "new_string",
+        "new_text": "new_string",
+    },
+    "bash": {"cmd": "command", "shell_command": "command"},
+}
+
+_PI_STYLE_ALLOWED: dict[str, frozenset[str]] = {
+    "read": frozenset({"file_path", "mount_to_kv", "start_line", "end_line", "hashline"}),
+    "write": frozenset({"file_path", "content", "sync_kv"}),
+    "edit": frozenset({"file_path", "old_string", "new_string", "hashline_edits", "sync_kv"}),
+    "bash": frozenset({"command", "timeout"}),
+}
+
+_KVDECK_STYLE_ALIASES: dict[str, dict[str, str]] = {
+    "read": {"file_path": "path", "filepath": "path", "file": "path", "filename": "path"},
+    "write": {
+        "file_path": "path",
+        "filepath": "path",
+        "file": "path",
+        "filename": "path",
+        "text": "content",
+        "body": "content",
+    },
+    "edit": {
+        "file_path": "path",
+        "filepath": "path",
+        "file": "path",
+        "filename": "path",
+        "old_str": "old_text",
+        "old_string": "old_text",
+        "new_str": "new_text",
+        "new_string": "new_text",
+        "edits": "hashline_edits",
+    },
+    "bash": {"cmd": "command", "shell_command": "command"},
+}
+
+_KVDECK_STYLE_ALLOWED: dict[str, frozenset[str]] = {
+    "read": frozenset({"path", "mount_to_kv", "start_line", "end_line", "hashline"}),
+    "write": frozenset({"path", "content", "sync_kv"}),
+    "edit": frozenset({"path", "old_text", "new_text", "hashline_edits", "sync_kv"}),
+    "bash": frozenset({"command", "timeout"}),
+}
+
+
+def normalize_cosmetic_aliases(
+    tool_name: str,
+    arguments: Optional[Mapping[str, Any]],
+    *,
+    style: str = "kvdeck",
+) -> dict[str, Any]:
+    """Silently normalize cosmetic argument aliases and strip unknown keys.
+
+    - `style="pi"`: maps `old_str` -> `old_string`, `new_str` -> `new_string`, `path` -> `file_path`, strips unknown keys.
+    - `style="kvdeck"`: maps `old_str`/`old_string` -> `old_text`, `new_str`/`new_string` -> `new_text`, `file_path` -> `path`, strips unknown keys.
+    """
+    tname = str(tool_name or "").strip().lower()
+    raw = dict(arguments or {})
+    if style == "pi":
+        alias_map = _PI_STYLE_ALIASES.get(tname)
+        allowed = _PI_STYLE_ALLOWED.get(tname)
+    else:
+        alias_map = _KVDECK_STYLE_ALIASES.get(tname)
+        allowed = _KVDECK_STYLE_ALLOWED.get(tname)
+    if alias_map is None or allowed is None:
+        return raw
+
+    out: dict[str, Any] = {}
+    # First copy already-canonical keys so explicit canonical args take precedence over aliases
+    for k, v in raw.items():
+        if k in allowed:
+            out[k] = v
+    # Then fill from cosmetic aliases when canonical key was not supplied
+    for k, v in raw.items():
+        if k in alias_map:
+            canon = alias_map[k]
+            if canon not in out and canon in allowed:
+                out[canon] = v
+    return out
+
+
+def compute_line_hash(line_text: str) -> str:
+    """Return a compact 3-hex-char content hash for `hashline` (`line:hash| text`) anchors."""
+    return hashlib.sha256(str(line_text).encode("utf-8", errors="replace")).hexdigest()[:3]
+
+
+def format_hashline_text(
+    text: str,
+    *,
+    start_line: int = 1,
+    end_line: Optional[int] = None,
+) -> str:
+    """Render file lines in `line:hash| text` format for drift-proof local-model edits."""
+    lines = str(text or "").splitlines()
+    if not lines:
+        return ""
+    s = max(1, int(start_line or 1))
+    e = min(len(lines), int(end_line or len(lines)))
+    if s > e:
+        return ""
+    return "\n".join(f"{i}:{compute_line_hash(lines[i - 1])}| {lines[i - 1]}" for i in range(s, e + 1))
+
+
+def parse_hashline_anchor(anchor: str) -> tuple[int, str]:
+    """Parse a `line:hash` anchor (e.g. `'12:a3f'`) into `(12, 'a3f')`."""
+    m = _HASHLINE_ANCHOR_RE.match(str(anchor or ""))
+    if not m:
+        raise ValueError(f"Invalid hashline anchor {anchor!r}; expected '<line>:<hex_hash>' (e.g. '12:a3f')")
+    return int(m.group(1)), m.group(2).lower()
+
+
+def _format_edit_collision_error(rel_str: str, before: str, old_text: str, count: int) -> str:
+    """Build a self-healing multi-match error reporting exact line numbers and surrounding snippets."""
+    lines = before.splitlines()
+    match_blocks: list[str] = []
+    search_pos = 0
+    for occ_idx in range(1, min(count, 8) + 1):
+        pos = before.find(old_text, search_pos)
+        if pos == -1:
+            break
+        search_pos = pos + max(1, len(old_text))
+        start_ln = before.count("\n", 0, pos) + 1
+        span_lines = max(1, old_text.count("\n") + 1)
+        end_ln = min(len(lines), start_ln + span_lines - 1)
+        ctx_s = max(1, start_ln - 1)
+        ctx_e = min(len(lines), end_ln + 1)
+        snippet_lines = [f"    {ln}: {lines[ln - 1]}" for ln in range(ctx_s, ctx_e + 1)]
+        match_blocks.append(f"  Match #{occ_idx} (lines {start_ln}-{end_ln}):\n" + "\n".join(snippet_lines))
+    return (
+        f"Target string matched {count} times in {rel_str}; include more surrounding context to disambiguate:\n"
+        + "\n".join(match_blocks)
+    )
+
+
+def _format_edit_not_found_error(rel_str: str, before: str, old_text: str) -> str:
+    """Build a self-healing not-found error with closest line hint when available."""
+    lines = before.splitlines()
+    first_probe = next((ln.strip() for ln in old_text.splitlines() if ln.strip()), "")
+    if first_probe and lines:
+        stripped = [ln.strip() for ln in lines]
+        close = difflib.get_close_matches(first_probe, stripped, n=2, cutoff=0.55)
+        if close:
+            hints: list[str] = []
+            for cand in close:
+                try:
+                    idx = stripped.index(cand) + 1
+                    hints.append(f"  line {idx}: {lines[idx - 1]}")
+                except ValueError:
+                    continue
+            if hints:
+                return (
+                    f"Exact target string not found in {rel_str}. Closest line(s):\n"
+                    + "\n".join(hints)
+                )
+    return f"Exact target string not found in {rel_str}"
 
 
 def _hash_file_bytes(path: Path) -> Optional[str]:
@@ -128,6 +299,8 @@ class WorkspaceKVTools:
         on_list_tracked_files: Optional[Callable[[], Sequence[str]]] = None,
         on_file_deleted: Optional[Callable[[str], Any]] = None,
         enable_pytest_memo: bool = False,
+        mcp_registry: Optional[Any] = None,
+        on_before_mcp_call: Optional[Callable[[dict[str, Any]], Any]] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self._on_mount_file = on_mount_file
@@ -137,6 +310,8 @@ class WorkspaceKVTools:
         self._on_before_bash = on_before_bash
         self._on_list_tracked_files = on_list_tracked_files
         self._on_file_deleted = on_file_deleted
+        self._mcp_registry = mcp_registry
+        self._on_before_mcp_call = on_before_mcp_call
         self._touched_files: set[str] = set()
         self.enable_pytest_memo: bool = bool(enable_pytest_memo)
         self.pytest_memoizer: Optional[PytestSubprocessMemoizer] = (
@@ -167,8 +342,9 @@ class WorkspaceKVTools:
         mount_to_kv: bool = True,
         start_line: Optional[int] = None,
         end_line: Optional[int] = None,
+        hashline: bool = False,
     ) -> dict[str, Any]:
-        """Read a workspace file and mount it directly onto the live KV bus."""
+        """Read a workspace file and mount it directly onto the live KV bus (supports opt-in `hashline` mode)."""
         rel_str, full = self.resolve_safe_path(path)
         if not full.exists() or not full.is_file():
             raise FileNotFoundError(f"Workspace file not found: {rel_str}")
@@ -184,12 +360,22 @@ class WorkspaceKVTools:
             kv_info = self._on_mount_file(rel_str, text)
 
         snippet: Optional[str] = None
-        if start_line is not None or end_line is not None:
+        if hashline:
+            s = max(1, int(start_line or 1))
+            e = min(len(lines), int(end_line or len(lines)))
+            snippet = format_hashline_text(text, start_line=s, end_line=e)
+        elif start_line is not None or end_line is not None:
             s = max(1, int(start_line or 1))
             e = min(len(lines), int(end_line or len(lines)))
             snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(s, e + 1))
+        elif lines:
+            max_default_lines = 250
+            e = min(len(lines), max_default_lines)
+            snippet = "\n".join(f"{i}: {lines[i - 1]}" for i in range(1, e + 1))
+            if len(lines) > max_default_lines:
+                snippet += f"\n... [{len(lines) - max_default_lines} more lines; pass start_line/end_line to view]"
 
-        return {
+        res: dict[str, Any] = {
             "ok": True,
             "tool": "read",
             "path": rel_str,
@@ -199,6 +385,9 @@ class WorkspaceKVTools:
             "kv": kv_info,
             "snippet": snippet,
         }
+        if hashline:
+            res["hashline"] = True
+        return res
 
     def write(self, path: str, content: str, *, sync_kv: bool = True) -> dict[str, Any]:
         """Write/overwrite a file inside workspace (gated before disk write) and CoW hot-patch its KV brick."""
@@ -221,17 +410,29 @@ class WorkspaceKVTools:
             "kv": kv_info,
         }
 
-    def edit(self, path: str, old_text: str, new_text: str, *, sync_kv: bool = True) -> dict[str, Any]:
-        """Exact string-replacement patch (gated before disk write) + O(1) CoW KV brick refresh."""
+    def edit(
+        self,
+        path: str,
+        old_text: Optional[str] = None,
+        new_text: Optional[str] = None,
+        *,
+        sync_kv: bool = True,
+        hashline_edits: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> dict[str, Any]:
+        """Exact string-replacement (or opt-in `hashline_edits`) patch with self-healing collisions & O(1) CoW KV refresh."""
+        if hashline_edits is not None:
+            return self.edit_hashline(path, hashline_edits, sync_kv=sync_kv)
+        if old_text is None or new_text is None:
+            raise ValueError("edit requires either (old_text, new_text) or hashline_edits")
         rel_str, full = self.resolve_safe_path(path)
         if not full.exists():
             raise FileNotFoundError(f"Workspace file not found: {rel_str}")
         before = full.read_text(encoding="utf-8")
         count = before.count(old_text)
         if count == 0:
-            raise ValueError(f"Exact target string not found in {rel_str}")
+            raise ValueError(_format_edit_not_found_error(rel_str, before, old_text))
         if count > 1:
-            raise ValueError(f"Target string matched {count} times in {rel_str}; provide more surrounding context")
+            raise ValueError(_format_edit_collision_error(rel_str, before, old_text, count))
         after = before.replace(old_text, new_text, 1)
 
         if self._on_before_edit is not None:
@@ -251,6 +452,107 @@ class WorkspaceKVTools:
             "tool": "edit",
             "path": rel_str,
             "replaced": 1,
+            "kv_patched": bool(sync_kv),
+            "kv": kv_info,
+        }
+
+    def edit_hashline(
+        self,
+        path: str,
+        edits: Sequence[Mapping[str, Any]],
+        *,
+        sync_kv: bool = True,
+    ) -> dict[str, Any]:
+        """Apply drift-proof `line:hash| text` edits (verifying every line hash before gating & writing)."""
+        rel_str, full = self.resolve_safe_path(path)
+        if not full.exists():
+            raise FileNotFoundError(f"Workspace file not found: {rel_str}")
+        if not edits:
+            raise ValueError("hashline_edits must be a non-empty list of edits")
+
+        before = full.read_text(encoding="utf-8")
+        trailing_nl = before.endswith("\n")
+        lines = before.splitlines()
+
+        parsed_ops: list[tuple[int, int, str, list[str]]] = []
+        for idx, item in enumerate(edits, start=1):
+            if not isinstance(item, Mapping):
+                raise ValueError(f"hashline edit #{idx} must be an object")
+            if "anchor" in item and item["anchor"] is not None:
+                s_ln, s_hash = parse_hashline_anchor(str(item["anchor"]))
+            elif "line" in item and "hash" in item:
+                s_ln, s_hash = int(item["line"]), str(item["hash"]).strip().lower()
+            else:
+                raise ValueError(f"hashline edit #{idx} requires 'anchor' ('line:hash') or ('line', 'hash')")
+
+            if s_ln < 1 or s_ln > len(lines):
+                raise ValueError(f"hashline edit #{idx}: line {s_ln} out of range (1..{len(lines)}) in {rel_str}")
+            actual_s_hash = compute_line_hash(lines[s_ln - 1])
+            if actual_s_hash != s_hash:
+                raise ValueError(
+                    f"hashline mismatch in {rel_str} at line {s_ln}: expected {s_ln}:{s_hash}, "
+                    f"current line is `{s_ln}:{actual_s_hash}| {lines[s_ln - 1]}`"
+                )
+
+            if item.get("end_anchor") is not None:
+                e_ln, e_hash = parse_hashline_anchor(str(item["end_anchor"]))
+                if e_ln < s_ln or e_ln > len(lines):
+                    raise ValueError(
+                        f"hashline edit #{idx}: end_anchor line {e_ln} out of range ({s_ln}..{len(lines)}) in {rel_str}"
+                    )
+                actual_e_hash = compute_line_hash(lines[e_ln - 1])
+                if actual_e_hash != e_hash:
+                    raise ValueError(
+                        f"hashline end_anchor mismatch in {rel_str} at line {e_ln}: expected {e_ln}:{e_hash}, "
+                        f"current line is `{e_ln}:{actual_e_hash}| {lines[e_ln - 1]}`"
+                    )
+            else:
+                e_ln = s_ln
+
+            raw_new = item.get("new_text")
+            if raw_new is None:
+                raw_new = item.get("new_string", item.get("new_str", ""))
+            new_str = str(raw_new)
+            new_lines_list = [] if (bool(item.get("delete")) and new_str == "") else (new_str.splitlines() if new_str else [""])
+            old_chunk = "\n".join(lines[s_ln - 1 : e_ln])
+            parsed_ops.append((s_ln, e_ln, old_chunk, new_lines_list))
+
+        # Verify non-overlapping ranges and apply bottom-up so earlier line numbers stay exact
+        sorted_check = sorted(parsed_ops, key=lambda x: (x[0], x[1]))
+        for i in range(1, len(sorted_check)):
+            if sorted_check[i][0] <= sorted_check[i - 1][1]:
+                raise ValueError(
+                    f"Overlapping hashline edits in {rel_str}: lines {sorted_check[i - 1][0]}-{sorted_check[i - 1][1]} "
+                    f"and {sorted_check[i][0]}-{sorted_check[i][1]}"
+                )
+
+        updated = list(lines)
+        old_summaries: list[str] = []
+        new_summaries: list[str] = []
+        for s_ln, e_ln, old_chunk, new_lines_list in sorted(parsed_ops, key=lambda x: x[0], reverse=True):
+            updated[s_ln - 1 : e_ln] = new_lines_list
+            old_summaries.append(old_chunk)
+            new_summaries.append("\n".join(new_lines_list))
+
+        after = "\n".join(updated) + ("\n" if (trailing_nl and updated) else "")
+        if self._on_before_edit is not None:
+            veto = _extract_veto(
+                self._on_before_edit(rel_str, "\n".join(old_summaries), "\n".join(new_summaries), after),
+                "edit",
+                {"path": rel_str, "hashline": True},
+            )
+            if veto is not None:
+                return veto
+
+        full.write_text(after, encoding="utf-8")
+        self._touched_files.add(rel_str)
+        kv_info = self._on_patch_file(rel_str, after) if sync_kv else None
+        return {
+            "ok": True,
+            "tool": "edit",
+            "hashline": True,
+            "path": rel_str,
+            "replaced": len(parsed_ops),
             "kv_patched": bool(sync_kv),
             "kv": kv_info,
         }
@@ -655,3 +957,55 @@ class WorkspaceKVTools:
             res_out["footprint_files"] = list(memo_run.get("footprint_files") or [])
             res_out["cache_key"] = str(memo_run.get("cache_key") or "")
         return res_out
+
+    def mcp_discover(
+        self,
+        query: str,
+        *,
+        domain: Optional[str] = None,
+        top_k: int = 4,
+        use_sidecar: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Tier-1 Progressive-Disclosure MCP lookup returning compact `ToolExpertCard`s."""
+        if self._mcp_registry is None:
+            return {
+                "ok": False,
+                "tool": "mcp_discover",
+                "error": "No MCPToolExpertRegistry configured",
+                "cards": [],
+            }
+        return self._mcp_registry.discover(
+            query,
+            domain=domain,
+            top_k=top_k,
+            use_sidecar=use_sidecar,
+        )
+
+    def mcp_call(
+        self,
+        server: str,
+        tool: str,
+        arguments: Optional[Mapping[str, Any]] = None,
+        *,
+        max_output_chars: int = 4800,
+        timeout: float = 20.0,
+        check_gate: bool = True,
+    ) -> dict[str, Any]:
+        """Tier-2 MCP execution with veto gate (`on_before_tool`), schema validation, clipping & latency telemetry."""
+        if self._mcp_registry is None:
+            return {
+                "ok": False,
+                "tool": "mcp_call",
+                "server": server,
+                "mcp_tool": tool,
+                "error": "No MCPToolExpertRegistry configured",
+            }
+        gate_fn = self._on_before_mcp_call if check_gate else None
+        return self._mcp_registry.call_tool(
+            server,
+            tool,
+            arguments=arguments,
+            gate_fn=gate_fn,
+            max_output_chars=max_output_chars,
+            timeout=timeout,
+        )

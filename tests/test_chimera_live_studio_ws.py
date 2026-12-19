@@ -1,0 +1,805 @@
+#!/usr/bin/env python3
+"""Comprehensive CPU End-to-End Tests for Talk-to-Chimera Live Studio & Direct Neural Audio WS Engine.
+
+Zero GPU touch (`CUDA_VISIBLE_DEVICES=""`). Verifies:
+  1. `20 ms` atomic PCM16 WS framing (`320` samples / `640` bytes @ `16 kHz` mono) +
+     dynamic `FrameTickAccumulator` driven by each organ's `config.json` (`20 ms` v5,
+     `40 ms` 25 Hz, `80 ms` v4b + `8x10 ms` DSP sub-frames).
+  2. Dynamic shape compatibility across `PlatoEar v3` (`[T/2+6, 2048]`), `PlatoEar v4`
+     (`[T/2+6, 2048]`), and `PlatoEar v5` variable dynamic-zoom (`[L+10, 2048]`) via `config.json`.
+  3. Abrupt WebSocket disconnect & mid-span `asyncio.CancelledError` -> `0` leaked
+     `/dev/shm/kvdeck_platoear_*` segments + `reap_stale_shm_spans` dead-vs-live PID safety.
+  4. 5x rapid consecutive mid-sentence barge-ins -> exact `PreTurnSnapshotHandle` 30-layer
+     GDN + KV snapshot restore order, zero stale bleed, zero GDN epoch drift, zero async tool deadlock.
+  5. `Chimera-Skydive` 4-channel async voice + parallel tool execution (non-blocking `Duplex-JEPA`
+     ticks while tool executes, clean next-turn-boundary delivery).
+  6. Studio REST/WS endpoints (`/ws/studio/chimera/direct_audio`, `/api/studio/chimera/organs`,
+     `/api/studio/chimera/organs/select`, `/api/studio/chimera/telemetry`), `SteerSpeech` 8-dial
+     clamping, `launch_chimera_studio --dry-run` CLI, `Moonshine`-removal check, Node pure UI
+     helpers, and zero-banned-term firewall check.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from kvlink.chimera import (
+    ATOMIC_WS_FRAME_BYTES,
+    ATOMIC_WS_FRAME_MS,
+    ATOMIC_WS_FRAME_SAMPLES,
+    ATOMIC_WS_SAMPLE_RATE,
+    DEFAULT_BRAIN_MAX_TOKENS,
+    FLARE_AUDIO_HIDDEN_SIZE,
+    FLARE_AUDIO_SHM_PREFIX,
+    QWEN4_GDN_RECURRENT_LAYERS,
+    STEERSPEECH_ALPHA_MAX_ANGRY,
+    STEERSPEECH_DIAL_AXES,
+    AsyncToolRequest,
+    ChimeraStudioLaunchConfig,
+    DirectAudioSkydiveSession,
+    DirectAudioWsServer,
+    DualMouthAdapter,
+    DuplexJepaReflexHook,
+    FrameTickAccumulator,
+    PlatoEarCartridgeRegistry,
+    PluggableEarBridge,
+    RetconRollbackManager,
+    RetconShearB10Ledger,
+    ShmBf16AudioSpanWriter,
+    SteerSpeechCH3v3DialClamp,
+    count_shm_spans,
+    reap_stale_shm_spans,
+    run_chimera_studio_dry_run,
+)
+from kvlink.studio.adapters import HeliosAdapter
+from kvlink.studio.guardrails import GuardrailsEngine
+from kvlink.studio.kernel import StudioKernel
+from kvlink.studio.server import StudioHTTPServer
+
+
+def _make_pcm16_tone(
+    duration_s: float,
+    *,
+    sr: int = ATOMIC_WS_SAMPLE_RATE,
+    amp: float = 0.25,
+    f0_hz: float = 180.0,
+    mod_hz: float = 0.0,
+) -> bytes:
+    n = int(round(duration_s * sr))
+    out = bytearray(n * 2)
+    two_pi = 2.0 * math.pi
+    for i in range(n):
+        t = i / float(sr)
+        env = amp * (0.5 + 0.5 * math.sin(two_pi * mod_hz * t)) if mod_hz > 0 else amp
+        sig = env * (0.65 * math.sin(two_pi * f0_hz * t) + 0.35 * math.sin(two_pi * 2.0 * f0_hz * t))
+        val = max(-32767, min(32767, int(round(sig * 32767.0))))
+        struct.pack_into("<h", out, i * 2, val)
+    return bytes(out)
+
+
+def _make_20ms_frame(amp: float = 0.20, f0_hz: float = 180.0) -> bytes:
+    frame = _make_pcm16_tone(0.020, amp=amp, f0_hz=f0_hz)
+    assert len(frame) == ATOMIC_WS_FRAME_BYTES
+    return frame
+
+
+class TestAtomic20msFramingAndDynamicTickAccumulator(unittest.TestCase):
+    def test_20ms_atomic_framing_and_dynamic_organ_tick_accumulation(self) -> None:
+        self.assertEqual(ATOMIC_WS_SAMPLE_RATE, 16_000)
+        self.assertEqual(ATOMIC_WS_FRAME_MS, 20)
+        self.assertEqual(ATOMIC_WS_FRAME_SAMPLES, 320)
+        self.assertEqual(ATOMIC_WS_FRAME_BYTES, 640)
+
+        frame_20ms = _make_20ms_frame()
+
+        # 1. Duplex-JEPA v5 / PlatoEar v5: tick_ms = 20 (1 atomic frame -> 1 tick)
+        acc_v5 = FrameTickAccumulator.from_organ_config({"tick_ms": 20}, strict_atomic_input=True)
+        self.assertEqual(acc_v5.tick_ms, 20.0)
+        self.assertEqual(acc_v5.frames_per_tick, 1)
+        ticks = acc_v5.push_atomic_frame(frame_20ms)
+        self.assertEqual(len(ticks), 1)
+        self.assertEqual(len(ticks[0]), 640)
+
+        # 2. Future 25 Hz organ: input_frame_rate_hz = 25 -> tick_ms = 40 (2 atomic frames -> 1 tick)
+        acc_25hz = FrameTickAccumulator.from_organ_config({"input_frame_rate_hz": 25.0}, strict_atomic_input=True)
+        self.assertEqual(acc_25hz.tick_ms, 40.0)
+        self.assertEqual(acc_25hz.frames_per_tick, 2)
+        self.assertEqual(acc_25hz.push_atomic_frame(frame_20ms), [])
+        ticks_40 = acc_25hz.push_atomic_frame(frame_20ms)
+        self.assertEqual(len(ticks_40), 1)
+        self.assertEqual(len(ticks_40[0]), 1280)
+
+        # 3. Duplex-JEPA v4b / PlatoEar v4: input_frame_rate_hz = 12.5 -> tick_ms = 80 (4 atomic frames -> 1 tick)
+        acc_v4b = FrameTickAccumulator.from_organ_config({"input_frame_rate_hz": 12.5}, strict_atomic_input=True)
+        self.assertEqual(acc_v4b.tick_ms, 80.0)
+        self.assertEqual(acc_v4b.frames_per_tick, 4)
+        for _ in range(3):
+            self.assertEqual(acc_v4b.push_atomic_frame(frame_20ms), [])
+        ticks_80 = acc_v4b.push_atomic_frame(frame_20ms)
+        self.assertEqual(len(ticks_80), 1)
+        self.assertEqual(len(ticks_80[0]), 2560)
+
+        # Verify 8x10 ms DSP sub-frame slicing for PlatoEar v4
+        dsp_subs = acc_v4b.iter_10ms_dsp_subframes(ticks_80[0])
+        self.assertEqual(len(dsp_subs), 8)
+        self.assertTrue(all(len(s) == 320 for s in dsp_subs))
+
+        # Live hot-swap reconfiguration (80 ms -> 20 ms) with zero WS refactor
+        acc_v4b.reconfigure_tick_ms(20.0)
+        self.assertEqual(acc_v4b.frames_per_tick, 1)
+        self.assertEqual(len(acc_v4b.push_atomic_frame(frame_20ms)), 1)
+
+        # Strict atomic framing rejects wrong-sized frames fail-closed
+        with self.assertRaises(ValueError):
+            acc_v5.push_atomic_frame(b"\x00" * 100)
+        with self.assertRaises(ValueError):
+            acc_v5.reconfigure_tick_ms(30.0)  # not integer multiple of 20 ms
+
+
+class TestDynamicPlatoEarCartridgeShapes(unittest.TestCase):
+    def test_v3_v4_and_v5_dynamic_zoom_shapes_from_config_json(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            v3_cfg = {
+                "display_name": "PlatoEar v3 (6.25 Hz · 52.4 MB)",
+                "category": "Direct Neural Audio",
+                "version": "v3_cfg",
+                "architecture": "TemporalAudioToQwen4ProjectorV3",
+                "weights_file": "platoear_v3_bridge.safetensors",
+                "qwen_dim": 2048,
+                "input_frame_rate_hz": 12.5,
+                "output_frame_rate_hz": 6.25,
+                "num_prosody_tokens": 4,
+                "size_bf16_mb": 52.41,
+            }
+            v4_cfg = {
+                "display_name": "PlatoEar v4 (Multi-Depth + 8x10ms DSP · 51.9 MB)",
+                "category": "Direct Neural Audio",
+                "version": "v4_cfg",
+                "architecture": "TemporalAudioToQwen4ProjectorV4Universal",
+                "weights_file": "platoear_v4_moss_to_qwen4_bridge.safetensors",
+                "qwen_dim": 2048,
+                "depth_indices": [8, 16, 24, 31],
+                "dsp_subframes": 8,
+                "input_frame_rate_hz": 12.5,
+                "output_frame_rate_hz": 6.25,
+                "num_prosody_tokens": 4,
+                "size_bf16_mb": 51.89,
+            }
+            v5_cfg = {
+                "display_name": "PlatoEar v5 (3.6-12.3 Hz Dynamic-Zoom + 8 Turn/JELAR)",
+                "category": "Direct Neural Audio",
+                "version": "v5_cfg",
+                "architecture": "TemporalAudioToQwen4ProjectorV5DynamicZoom",
+                "weights_file": "platoear_v5_dynamic_zoom_bridge.safetensors",
+                "qwen_dim": 2048,
+                "dynamic_zoom": True,
+                "min_frame_rate_hz": 3.6,
+                "max_frame_rate_hz": 12.3,
+                "num_turn_jelar_tokens": 8,
+                "tick_ms": 20.0,
+                "size_bf16_mb": 54.0,
+            }
+            (root / "platoear_v3_config.json").write_text(json.dumps(v3_cfg), encoding="utf-8")
+            (root / "platoear_v4_config.json").write_text(json.dumps(v4_cfg), encoding="utf-8")
+            (root / "platoear_v5_config.json").write_text(json.dumps(v5_cfg), encoding="utf-8")
+
+            reg = PlatoEarCartridgeRegistry(search_dirs=[root])
+            versions = reg.list_versions()
+            for v in ("v3_cfg", "v4_cfg", "v5_cfg"):
+                self.assertIn(v, versions)
+
+            bridge = PluggableEarBridge(version="v3_cfg", registry=reg)
+            # 0.80 s @ 16 kHz = 10 MOSS frames (T=10 @ 12.5 Hz) -> T/2 = 5 -> [T/2 + 6, 2048] = [11, 2048]
+            pcm_08s = _make_pcm16_tone(0.80, amp=0.25)
+
+            raw_v3, n_v3, h_v3 = bridge.project_pcm16_to_bf16(pcm_08s)
+            self.assertEqual((n_v3, h_v3), (11, 2048))
+            self.assertEqual(len(raw_v3), 11 * 2048 * 2)
+            self.assertEqual(bridge.tick_ms, 80.0)
+
+            bridge.select_bridge("v4_cfg")
+            raw_v4, n_v4, h_v4 = bridge.project_pcm16_to_bf16(pcm_08s)
+            self.assertEqual((n_v4, h_v4), (11, 2048))
+            self.assertEqual(bridge.spec.depth_indices, (8, 16, 24, 31))
+            self.assertEqual(bridge.spec.dsp_subframes, 8)
+            self.assertEqual(bridge.tick_ms, 80.0)
+
+            # PlatoEar v5: variable dynamic zoom [L + 10, 2048] (quiet vs active speech -> distinct L!)
+            bridge.select_bridge("v5_cfg")
+            self.assertEqual(bridge.tick_ms, 20.0)
+            self.assertTrue(bridge.spec.dynamic_zoom)
+            self.assertEqual(bridge.spec.extra_tokens, 10)  # 2 boundary + 8 Turn/JELAR
+
+            quiet_2s = _make_pcm16_tone(2.0, amp=0.005, f0_hz=150.0)
+            active_2s = _make_pcm16_tone(2.0, amp=0.45, f0_hz=210.0, mod_hz=14.0)
+            _, n_quiet, h_q = bridge.project_pcm16_to_bf16(quiet_2s)
+            _, n_active, h_a = bridge.project_pcm16_to_bf16(active_2s)
+            self.assertEqual((h_q, h_a), (2048, 2048))
+            # L_quiet = n_quiet - 10, L_active = n_active - 10
+            self.assertGreater(n_active, n_quiet)
+            self.assertGreaterEqual(n_quiet - 10, int(round(2.0 * 3.6)))
+            self.assertLessEqual(n_active - 10, int(round(2.0 * 12.3)))
+
+
+class TestShmLeakPreventionAndAbruptDisconnect(unittest.TestCase):
+    def test_mid_span_cancelled_error_and_abrupt_ws_disconnect_zero_shm_leaks(self) -> None:
+        unique_prefix = f"{FLARE_AUDIO_SHM_PREFIX}test_{uuid.uuid4().hex[:8]}_"
+
+        async def _run_cancel_and_disconnect() -> None:
+            writer = ShmBf16AudioSpanWriter(prefix=unique_prefix, session_id="cancel_test")
+            entered_span = asyncio.Event()
+            observed_shm_path: list[str] = []
+
+            async def _stalled_brain_turn(ctx: dict) -> dict:
+                observed_shm_path.append(ctx["shm_path"])
+                assert Path(ctx["shm_path"]).is_file(), "SHM span must exist while in-flight"
+                entered_span.set()
+                await asyncio.sleep(30.0)  # Simulates stalled GPU request
+                return {"ok": True, "content": "<say>unreachable</say>", "token_ids": [1]}
+
+            # Part A: In-process mid-span asyncio.CancelledError via abrupt session.close()
+            sess = DirectAudioSkydiveSession(
+                session_id="cancel_test",
+                shm_writer=writer,
+                brain_turn_fn=_stalled_brain_turn,
+            )
+            await sess.start()
+            await sess.commit_utterance(pcm16_override=_make_pcm16_tone(0.24))
+            await asyncio.wait_for(entered_span.wait(), timeout=2.0)
+            self.assertEqual(writer.active_count(), 1)
+            self.assertEqual(count_shm_spans(prefix=unique_prefix), 1)
+
+            # Abruptly close session right in the middle of the active /dev/shm audio span!
+            await sess.close()
+            self.assertEqual(writer.active_count(), 0)
+            self.assertEqual(writer.active_paths(), ())
+            self.assertFalse(Path(observed_shm_path[0]).exists())
+            self.assertEqual(count_shm_spans(prefix=unique_prefix), 0)
+
+            # Part B: Real WebSocket abrupt TCP disconnect mid-span against DirectAudioWsServer
+            ws_entered = asyncio.Event()
+            ws_shm_paths: list[str] = []
+
+            async def _stalled_ws_brain(ctx: dict) -> dict:
+                ws_shm_paths.append(ctx["shm_path"])
+                ws_entered.set()
+                await asyncio.sleep(30.0)
+                return {"ok": True, "content": "<say>unreachable</say>", "token_ids": [1]}
+
+            def _factory() -> DirectAudioSkydiveSession:
+                w = ShmBf16AudioSpanWriter(prefix=unique_prefix, session_id="ws_drop")
+                return DirectAudioSkydiveSession(
+                    session_id="ws_drop",
+                    shm_writer=w,
+                    brain_turn_fn=_stalled_ws_brain,
+                )
+
+            ws_srv = DirectAudioWsServer(host="127.0.0.1", port=0, shm_prefix=unique_prefix, session_factory=_factory)
+            port = await ws_srv.start()
+            try:
+                import websockets
+
+                ws = await websockets.connect(f"ws://127.0.0.1:{port}/ws/studio/chimera/direct_audio")
+                ready_msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                self.assertEqual(ready_msg["type"], "session_ready")
+                self.assertEqual(ready_msg["atomic_frame_ms"], 20)
+
+                # Stream 4 x 20ms frames and commit utterance so server enters active SHM span
+                for _ in range(4):
+                    await ws.send(_make_20ms_frame())
+                await ws.send(json.dumps({"type": "commit_utterance"}))
+                await asyncio.wait_for(ws_entered.wait(), timeout=2.0)
+                self.assertGreaterEqual(count_shm_spans(prefix=unique_prefix), 1)
+
+                # Abruptly tear down underlying transport (simulating hard browser crash / cable pull)
+                ws.transport.abort()
+                # Wait briefly for server handler finally-block to unwind
+                for _ in range(40):
+                    if count_shm_spans(prefix=unique_prefix) == 0:
+                        break
+                    await asyncio.sleep(0.025)
+                self.assertEqual(count_shm_spans(prefix=unique_prefix), 0)
+                self.assertFalse(Path(ws_shm_paths[0]).exists())
+            finally:
+                await ws_srv.stop()
+                self.assertIsNotNone(ws_srv.boot_reap_report)
+                self.assertIsNotNone(ws_srv.shutdown_reap_report)
+
+        asyncio.run(_run_cancel_and_disconnect())
+
+    def test_startup_reaper_cleans_dead_pids_and_preserves_live_pids(self) -> None:
+        unique_prefix = f"{FLARE_AUDIO_SHM_PREFIX}reap_{uuid.uuid4().hex[:8]}_"
+        live_pid = os.getpid()
+        dead_pid = 999998
+
+        live_file = Path("/dev/shm") / f"{unique_prefix}{live_pid}_sess_live_aaaa1111.bf16"
+        dead_file = Path("/dev/shm") / f"{unique_prefix}{dead_pid}_sess_dead_bbbb2222.bf16"
+        try:
+            live_file.write_bytes(b"\x00" * 64)
+            dead_file.write_bytes(b"\x00" * 64)
+
+            report = reap_stale_shm_spans(
+                prefix=unique_prefix,
+                max_age_sec=300.0,
+                pid_alive_fn=lambda pid: pid == live_pid,
+            )
+            self.assertEqual(report["reaped_count"], 1)
+            self.assertEqual(report["skipped_live_count"], 1)
+            self.assertFalse(dead_file.exists())
+            self.assertTrue(live_file.exists())
+        finally:
+            for p in (live_file, dead_file):
+                try:
+                    p.unlink()
+                except FileNotFoundError:
+                    pass
+
+
+class TestFiveRapidBargeInsAndFourChannelSkydiveBus(unittest.TestCase):
+    def test_five_rapid_consecutive_mid_sentence_barge_ins_gdn30_restore(self) -> None:
+        unique_prefix = f"{FLARE_AUDIO_SHM_PREFIX}barge_{uuid.uuid4().hex[:8]}_"
+
+        async def _run_stress() -> None:
+            with tempfile.TemporaryDirectory() as td:
+                kvcore_dir = Path(td) / ".kvcore"
+                ledger = RetconShearB10Ledger(kvcore_dir=kvcore_dir)
+                api_calls: list[tuple[str, dict]] = []
+
+                def _mock_snapshot_api(path: str, body: dict) -> tuple[int, dict]:
+                    api_calls.append((path, dict(body)))
+                    return 200, {
+                        "ok": True,
+                        "snapshot_id": body["snapshot_id"],
+                        "recurrent_layers": QWEN4_GDN_RECURRENT_LAYERS,
+                        "backend": "flare_cow_gdn30",
+                    }
+
+                rollback = RetconRollbackManager(
+                    recurrent_layers=QWEN4_GDN_RECURRENT_LAYERS,
+                    retconshear_ledger=ledger,
+                    snapshot_transport_fn=_mock_snapshot_api,
+                )
+                writer = ShmBf16AudioSpanWriter(prefix=unique_prefix, session_id="barge5")
+                reflex = DuplexJepaReflexHook(version="v4b", retconshear=ledger)
+                mouth = DualMouthAdapter(mode="moss_realtime")
+
+                # Start a safe background tool BEFORE the 5 barge-ins to verify zero tool deadlock!
+                bg_tool_finished = asyncio.Event()
+
+                async def _bg_tool_runner(req: AsyncToolRequest) -> dict:
+                    await asyncio.sleep(0.08)
+                    bg_tool_finished.set()
+                    return {"tool_ok": True, "name": req.tool_name}
+
+                async def _brain_fn(ctx: dict) -> dict:
+                    await asyncio.sleep(0.005)
+                    tid = ctx["turn_id"]
+                    return {
+                        "ok": True,
+                        "max_tokens": DEFAULT_BRAIN_MAX_TOKENS,
+                        "content": f"<think>Turn {tid} plan.</think><say>This is a long sentence for turn {tid} that will be interrupted mid speech.</say>",
+                        "token_ids": [tid * 100 + i for i in range(1, 9)],
+                    }
+
+                sess = DirectAudioSkydiveSession(
+                    session_id="barge5",
+                    reflex_hook=reflex,
+                    shm_writer=writer,
+                    rollback_manager=rollback,
+                    mouth_adapter=mouth,
+                    brain_turn_fn=_brain_fn,
+                    tool_runner_fn=_bg_tool_runner,
+                    chunk_delay_s=0.04,  # Keep speak channel mid-sentence long enough for barge-in
+                )
+                try:
+                    await sess.start()
+                    bg_tid = await sess.enqueue_tool_call("index_refresh", {"scope": "repo"}, safe_on_barge_in=True)
+
+                    initial_kv_pos = rollback.status()["kv_token_pos"]
+                    initial_gdn_digest = rollback.status()["gdn_state_digest"]
+
+                    restored_epochs: list[int] = []
+                    for i in range(1, 6):
+                        await sess.commit_utterance(pcm16_override=_make_pcm16_tone(0.16))
+                        # Wait until speak channel has entered mid-sentence playback
+                        for _ in range(50):
+                            if sess._is_speaking:
+                                break
+                            await asyncio.sleep(0.005)
+                        self.assertTrue(sess._is_speaking, f"Turn {i} did not enter speak phase")
+
+                        # Trigger <BARGE_IN> via 4x20ms Duplex-JEPA v4b tick with high barge_in prob
+                        barge_probs = {
+                            "idle": 0.01,
+                            "wait": 0.02,
+                            "yield_speak": 0.02,
+                            "backchannel": 0.03,
+                            "barge_in": 0.92,
+                        }
+                        for _ in range(4):
+                            await sess.ingest_pcm_frame(_make_20ms_frame(amp=0.35), duplex_probs_override=barge_probs)
+
+                        self.assertFalse(sess._is_speaking)
+                        self.assertEqual(writer.active_count(), 0)
+                        self.assertEqual(count_shm_spans(prefix=unique_prefix), 0)
+
+                        rb_status = rollback.status()
+                        last_rb = rb_status["last_rollback"]
+                        self.assertIsNotNone(last_rb)
+                        self.assertEqual(last_rb["restore_mode"], "cow_kv_and_30layer_gdn_recurrent_state")
+                        self.assertFalse(last_rb["naive_kv_truncate_only"])
+                        self.assertEqual(last_rb["gdn_recurrent_layers_restored"], 30)
+                        self.assertEqual(last_rb["gdn_epoch_drift"], 0)
+                        self.assertEqual(last_rb["restored_kv_token_pos"], initial_kv_pos)
+                        self.assertEqual(last_rb["restored_gdn_state_digest"], initial_gdn_digest)
+                        restored_epochs.append(last_rb["restored_to_epoch"])
+
+                    # Exact monotonic snapshot restore order [1, 2, 3, 4, 5] & zero stale bleed
+                    self.assertEqual(restored_epochs, [1, 2, 3, 4, 5])
+                    self.assertEqual(rollback.status()["rollbacks_executed"], 5)
+                    self.assertEqual(len(ledger.events), 5)
+
+                    # Verify POST /v1/kv/snapshot & /v1/kv/snapshot/restore alternated cleanly 5x
+                    paths_called = [p for p, _ in api_calls]
+                    self.assertEqual(
+                        paths_called,
+                        ["/v1/kv/snapshot", "/v1/kv/snapshot/restore"] * 5,
+                    )
+
+                    # Safe background async tool MUST have completed without deadlock!
+                    await asyncio.wait_for(bg_tool_finished.wait(), timeout=2.0)
+                    # Final uninterrupted turn receives the completed tool result at turn boundary
+                    sess.chunk_delay_s = 0.002
+                    await sess.commit_utterance(pcm16_override=_make_pcm16_tone(0.16), wait_for_completion=True)
+                    final_turn = sess.turn_history[-1]
+                    self.assertEqual(len(final_turn["tool_results_delivered"]), 1)
+                    self.assertEqual(final_turn["tool_results_delivered"][0]["tool_id"], bg_tid)
+                finally:
+                    await sess.close()
+                    self.assertEqual(count_shm_spans(prefix=unique_prefix), 0)
+
+        asyncio.run(_run_stress())
+
+    def test_four_channel_async_voice_and_parallel_tool_execution(self) -> None:
+        async def _run_parallel() -> None:
+            tool_started = asyncio.Event()
+            release_tool = asyncio.Event()
+
+            async def _slow_tool(req: AsyncToolRequest) -> dict:
+                tool_started.set()
+                await release_tool.wait()
+                return {"status": "compiled", "query": req.arguments.get("q")}
+
+            # Use Duplex-JEPA v5 (20 ms tick!) so every 20 ms frame evaluates immediately
+            reflex_v5 = DuplexJepaReflexHook(version="v5")
+            sess = DirectAudioSkydiveSession(
+                session_id="parallel_4ch",
+                reflex_hook=reflex_v5,
+                tool_runner_fn=_slow_tool,
+                chunk_delay_s=0.002,
+            )
+            try:
+                await sess.start()
+                tid = await sess.enqueue_tool_call("code_search", {"q": "RetconRollbackManager"})
+                await asyncio.wait_for(tool_started.wait(), timeout=2.0)
+
+                # While tool is blocked in-flight, `listen` channel keeps ticking at 20 ms with zero blocking!
+                t0 = time.perf_counter()
+                ticks_processed = 0
+                for _ in range(10):
+                    decs = await sess.ingest_pcm_frame(
+                        _make_20ms_frame(),
+                        duplex_probs_override={
+                            "idle": 0.05,
+                            "wait": 0.85,
+                            "yield_speak": 0.05,
+                            "backchannel": 0.03,
+                            "barge_in": 0.02,
+                        },
+                    )
+                    ticks_processed += len(decs)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertEqual(ticks_processed, 10)
+                self.assertLess(elapsed_ms, 500.0)
+                self.assertIn(tid, sess._in_flight_tools)
+
+                # Complete tool concurrently while listening, then commit utterance -> delivered at turn boundary!
+                release_tool.set()
+                for _ in range(40):
+                    if len(sess._completed_tool_results) == 1:
+                        break
+                    await asyncio.sleep(0.01)
+                self.assertEqual(len(sess._completed_tool_results), 1)
+
+                await sess.commit_utterance(wait_for_completion=True)
+                self.assertEqual(len(sess.turn_history), 1)
+                delivered = sess.turn_history[0]["tool_results_delivered"]
+                self.assertEqual(len(delivered), 1)
+                self.assertEqual(delivered[0]["tool_id"], tid)
+                self.assertEqual(delivered[0]["result"]["status"], "compiled")
+            finally:
+                await sess.close()
+
+        asyncio.run(_run_parallel())
+
+
+class TestStudioEndpointsLiveWsCockpitAndHygiene(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+        self.guardrails = GuardrailsEngine(self.root)
+        adapter = HeliosAdapter(base_url="http://127.0.0.1:9")
+        self.kernel = StudioKernel(
+            workspace_root=self.root,
+            adapter=adapter,
+            guardrails=self.guardrails,
+            state_dir=self.root / ".studio_state",
+            studio_ui_dir=REPO_ROOT / "studio",
+            auto_persist=False,
+        )
+        self.server = StudioHTTPServer(("127.0.0.1", 0), self.kernel)
+        self.port = self.server.server_address[1]
+        self.token = self.guardrails.human_token
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    def _api(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        url = f"http://127.0.0.1:{self.port}{path}"
+        headers = {
+            "Host": f"127.0.0.1:{self.port}",
+            "X-Studio-Human-Token": self.token,
+            "Origin": f"http://127.0.0.1:{self.port}",
+        }
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_studio_organs_select_telemetry_and_live_rfc6455_ws(self) -> None:
+        # 1. GET /api/studio/chimera/organs
+        code, organs = self._api("GET", "/api/studio/chimera/organs")
+        self.assertEqual(code, 200)
+        self.assertTrue(organs["ok"])
+        self.assertEqual(organs["ws_endpoint"], "/ws/studio/chimera/direct_audio")
+        self.assertEqual(organs["ws_atomic_frame_ms"], 20)
+        self.assertEqual(organs["max_tokens"], DEFAULT_BRAIN_MAX_TOKENS)
+        ear_versions = [s["version"] for s in organs["organs"]["platoear"]]
+        for v in ("v3", "v4", "v5"):
+            self.assertIn(v, ear_versions)
+        self.assertGreaterEqual(len(organs["organs"]["platokey"]), 2)
+        self.assertEqual(len(organs["organs"]["steerspeech"]["axes"]), 8)
+
+        # 2. POST /api/studio/chimera/organs/select: hot-swap to PlatoEar v5, Duplex v5 (20ms), H3 mouth & 8-dial clamp
+        code, sel = self._api(
+            "POST",
+            "/api/studio/chimera/organs/select",
+            {
+                "ear_version": "v5",
+                "duplex_version": "v5",
+                "mouth_mode": "h3_32x32",
+                "steering_scales": [0.5, 1.0, 0.4, 0.2, 0.0, 0.3, 0.0, 0.1],
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(sel["ok"])
+        self.assertEqual(sel["ear_bridge"]["active_version"], "v5")
+        self.assertEqual(sel["duplex_jepa"]["version"], "v5")
+        self.assertEqual(sel["duplex_jepa"]["tick_ms"], 20.0)
+        self.assertEqual(sel["mouth_mode"], "h3_32x32")
+        # SteerSpeech clamp: calm -> 0.0, angry 1.0 -> 0.75!
+        self.assertEqual(sel["steering"]["effective_scales"][0], 0.0)
+        self.assertEqual(sel["steering"]["effective_scales"][1], STEERSPEECH_ALPHA_MAX_ANGRY)
+        self.assertTrue(sel["steering"]["any_clamped"])
+
+        # Reset all 8 dials to 0.0 -> exact identity bypass
+        code, sel0 = self._api(
+            "POST",
+            "/api/studio/chimera/organs/select",
+            {"steering_scales": [0.0] * len(STEERSPEECH_DIAL_AXES)},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(sel0["steering"]["all_identity_bypass"])
+
+        # Fail-closed on invalid mouth mode / wrong dial count / traversal
+        c_bad_m, _ = self._api("POST", "/api/studio/chimera/organs/select", {"mouth_mode": "invalid_mouth"})
+        self.assertEqual(c_bad_m, 400)
+        c_bad_d, _ = self._api("POST", "/api/studio/chimera/organs/select", {"steering_scales": [0.1, 0.2]})
+        self.assertEqual(c_bad_d, 400)
+        c_bad_p, _ = self._api("POST", "/api/studio/chimera/organs/select", {"ear_config_path": "../../etc/passwd"})
+        self.assertEqual(c_bad_p, 400)
+
+        # 3. GET /api/studio/chimera/telemetry
+        code, telem = self._api("GET", "/api/studio/chimera/telemetry")
+        self.assertEqual(code, 200)
+        self.assertTrue(telem["ok"])
+        self.assertEqual(telem["ws_atomic_frame_ms"], 20)
+        self.assertEqual(
+            set(telem["duplex_jepa_5state"]["probs"].keys()),
+            {"idle", "wait", "yield_speak", "backchannel", "barge_in"},
+        )
+        self.assertEqual(telem["retconshear_gdn30"]["recurrent_layers"], 30)
+        self.assertEqual(telem["shm_spans"]["active_tracked"], 0)
+        self.assertIn("alert_level", telem["lcars_watchdog"])
+
+        # 4. Non-WS GET to /ws/studio/chimera/direct_audio returns 426 Upgrade Required
+        c_no_ws, no_ws = self._api("GET", "/ws/studio/chimera/direct_audio")
+        self.assertEqual(c_no_ws, 426)
+        self.assertFalse(no_ws["ok"])
+
+        # 5. Live RFC-6455 WebSocket round-trip directly against StudioHTTPServer!
+        async def _ws_e2e() -> None:
+            import websockets
+
+            async with websockets.connect(
+                f"ws://127.0.0.1:{self.port}/ws/studio/chimera/direct_audio"
+            ) as ws:
+                ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                self.assertEqual(ready["type"], "session_ready")
+                self.assertEqual(ready["atomic_frame_ms"], 20)
+                self.assertEqual(ready["tick_ms"], 20.0)
+
+                # Send 20 ms atomic PCM16 binary frame -> receive 5-state duplex_telemetry immediately!
+                await ws.send(_make_20ms_frame())
+                ev = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                self.assertEqual(ev["type"], "duplex_telemetry")
+                self.assertEqual(ev["tick_ms"], 20.0)
+                self.assertIn("idle", ev["duplex_probs"])
+
+                # Hot-swap to Duplex-JEPA v4b (80 ms) over WS control plane
+                await ws.send(json.dumps({"type": "organ_swap", "duplex_version": "v4b", "mouth_mode": "moss_realtime"}))
+                swap_ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                self.assertEqual(swap_ack["type"], "organ_swap_ack")
+                self.assertEqual(swap_ack["accumulator"]["tick_ms"], 80.0)
+                self.assertEqual(swap_ack["accumulator"]["frames_per_tick"], 4)
+
+                # Update SteerSpeech 8-dial clamp over WS
+                await ws.send(json.dumps({"type": "dial_update", "steering_scales": [0.0, 0.95, 0, 0, 0, 0, 0, 0]}))
+                dial_ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                self.assertEqual(dial_ack["type"], "dial_update_ack")
+                self.assertEqual(dial_ack["steering"]["effective_scales"][1], 0.75)
+
+                # Query snapshot_status
+                await ws.send(json.dumps({"type": "snapshot_status"}))
+                snap_ev = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                self.assertEqual(snap_ev["type"], "snapshot_status")
+                self.assertEqual(snap_ev["rollback_manager"]["recurrent_layers"], 30)
+                self.assertEqual(snap_ev["active_shm_spans"], 0)
+
+        asyncio.run(_ws_e2e())
+
+    def test_launch_chimera_studio_dry_run_cli_and_hygiene_firewall(self) -> None:
+        # 1. Direct Python API dry-run
+        rep = run_chimera_studio_dry_run(ChimeraStudioLaunchConfig(dry_run=True, ear_bridge_version="v5", duplex_version="v5"))
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["max_tokens"], 262_144)
+        self.assertEqual(rep["atomic_ws_frame_ms"], 20)
+        self.assertEqual(rep["active_shm_spans"], 0)
+        self.assertTrue(rep["anti_cheat_receipt"]["hard_rule_8_verified"])
+
+        # 2. Subprocess CLI `python -m kvlink.chimera.launch_chimera_studio --dry-run`
+        proc = subprocess.run(
+            [sys.executable, "-m", "kvlink.chimera.launch_chimera_studio", "--dry-run", "--ear-bridge-version", "v4"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        cli_out = json.loads(proc.stdout)
+        self.assertTrue(cli_out["ok"])
+        self.assertEqual(cli_out["max_tokens"], 262_144)
+
+        # 3. Moonshine removal check across Studio UI files
+        for rel in ("studio/voice_wizard.js", "studio/index.html", "studio/chimera_voice_ui.js", "studio/studio-sdk.js"):
+            src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("moonshine", src.lower(), f"Legacy Moonshine stub found in {rel}")
+            self.assertNotIn("whisper", src.lower(), f"Forbidden whisper reference found in {rel}")
+
+        # 4. Zero-banned-term firewall check across ALL new Python & edited Studio files
+        banned_terms = (
+            "Zero" + "-ASR",
+            "Zero" + "-32B",
+            "0 GB text" + " encoder",
+            "de" + "af",
+            "Ban" + "tam",
+            "thinking_token" + "_budget",
+        )
+        new_files = (
+            REPO_ROOT / "kvlink" / "chimera" / "direct_audio_ws_server.py",
+            REPO_ROOT / "kvlink" / "chimera" / "launch_chimera_studio.py",
+            REPO_ROOT / "studio" / "voice_wizard.js",
+            REPO_ROOT / "studio" / "chimera_voice_ui.js",
+        )
+        for p in new_files:
+            txt = p.read_text(encoding="utf-8")
+            low = txt.lower()
+            for term in banned_terms:
+                self.assertNotIn(term.lower(), low, f"Banned term {term!r} found in {p.name}")
+            self.assertNotIn("/mnt/work", txt)
+            self.assertNotIn("/mnt/weights", txt)
+            self.assertNotIn("/home/", txt)
+
+        # 5. Node verification of new pure UI helpers + 20 ms PCM16 framing
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin)
+        chi_url = (REPO_ROOT / "studio" / "chimera_voice_ui.js").resolve().as_uri()
+        wiz_url = (REPO_ROOT / "studio" / "voice_wizard.js").resolve().as_uri()
+        js_code = f"""
+        import {{
+          renderDuplexJepaBarsHtml,
+          renderSteerSpeechDialsHtml,
+          renderCockpitTelemetryHtml,
+          float32ToPcm16Bytes,
+        }} from {json.dumps(chi_url)};
+        import {{ getSpeechProviders }} from {json.dumps(wiz_url)};
+
+        const providers = getSpeechProviders();
+        const ids = providers.map(p => p.id);
+        if (ids.includes("local_onnx_webgpu")) throw new Error("Legacy Moonshine provider still present!");
+        if (!ids.includes("platoear_direct_neural_audio")) throw new Error("PlatoEar provider missing!");
+
+        // 20 ms @ 48 kHz = 960 float samples -> 320 16 kHz Int16 samples = 640 bytes
+        const pcm20 = float32ToPcm16Bytes(new Float32Array(960), 48000, 16000);
+        if (pcm20.length !== 640) throw new Error("Expected 640 bytes for 20ms atomic frame, got " + pcm20.length);
+
+        const bars5 = renderDuplexJepaBarsHtml(
+          {{ idle: 0.85, wait: 0.05, yield_speak: 0.04, backchannel: 0.03, barge_in: 0.03 }},
+          {{ tau_idle: 0.50, tau_yield: 0.45, tau_backchannel: 0.45, tau_barge: 0.45 }}
+        );
+        for (const lbl of ["IDLE", "WAIT", "YIELD", "BACKCHANNEL", "BARGE-IN", "85%"]) {{
+          if (!bars5.includes(lbl)) throw new Error("5-state bars missing " + lbl);
+        }}
+
+        const dials = renderSteerSpeechDialsHtml([0.2, 1.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        if (!dials.includes("0.75*")) throw new Error("Angry dial clamp <= 0.75 missing");
+
+        const telem = renderCockpitTelemetryHtml({{
+          duplex_jepa_5state: {{ tick_ms: 20 }},
+          retconshear_gdn30: {{ active_gdn_epoch: 5, rollbacks_executed: 5 }},
+          shm_spans: {{ active_tracked: 0 }},
+          lcars_watchdog: {{ alert_level: "GREEN", mem_available_gib: 64.2 }},
+        }});
+        for (const tok of ["Tick 20ms", "GDN-30 Ep 5", "/dev/shm: 0", "LCARS GREEN"]) {{
+          if (!telem.includes(tok)) throw new Error("Telemetry badge missing " + tok);
+        }}
+        console.log("CHIMERA_LIVE_STUDIO_NODE_OK");
+        """
+        node_proc = subprocess.run([node_bin, "--input-type=module", "-e", js_code], capture_output=True, text=True, check=False)
+        self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
+        self.assertIn("CHIMERA_LIVE_STUDIO_NODE_OK", node_proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

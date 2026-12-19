@@ -328,10 +328,10 @@ export async function mount(sdk, container, ctx) {
             <span id="ide-mode-badge" class="badge">ro</span>
           </div>
           <div class="ide-toolbar-right">
-            <button id="ide-btn-mount-hot" class="btn btn-xs btn-emerald" title="Mount as Hot T2 on GPU">🔥 Hot T2</button>
-            <button id="ide-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV">✂ Excise Selection</button>
+            <button id="ide-btn-mount-hot" class="btn btn-xs btn-emerald" title="Mount as Hot T2 on GPU" disabled>🔥 Hot T2</button>
+            <button id="ide-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV" disabled>✂ Excise Selection</button>
             <button id="ide-btn-wrap" class="btn btn-xs" title="Toggle line soft-wrap">↩ Wrap</button>
-            <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)">💾 Save (Ctrl+S)</button>
+            <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)" disabled>💾 Save (Ctrl+S)</button>
           </div>
         </div>
         <div class="ide-editor-wrap">
@@ -619,6 +619,13 @@ export async function mount(sdk, container, ctx) {
     const fpEl = container.querySelector("#ide-filepath");
     const tierEl = container.querySelector("#ide-tier-badge");
     const modeEl = container.querySelector("#ide-mode-badge");
+    const hasFile = Boolean(currentFile);
+    const btnSave = container.querySelector("#ide-btn-save");
+    const btnHot = container.querySelector("#ide-btn-mount-hot");
+    const btnExcise = container.querySelector("#ide-btn-excise");
+    if (btnSave) btnSave.disabled = !hasFile;
+    if (btnHot) btnHot.disabled = !hasFile;
+    if (btnExcise) btnExcise.disabled = !hasFile;
     if (!currentFile) {
       fpEl.textContent = "No file open — select one on the left";
       tierEl.className = "badge";

@@ -64,6 +64,7 @@ kvlink = "kvlink.cli:main"
 kvlink-server = "kvlink.server:main"
 kvlink-studio = "kvlink.studio.server:main"
 kvlink-os = "kvlink.os_core.cli:main"
+kvdeck = "kvlink.os_core.cli:main"
 kvdeckd = "kvlink.os_core.kvdeckd:main"
 
 [tool.setuptools]
@@ -72,6 +73,7 @@ packages = [
   "kvlink",
   "kvlink.arch",
   "kvlink.backends",
+  "kvlink.chimera",
   "kvlink.os_core",
   "kvlink.studio",
   "kvlink._studio_assets",
@@ -108,6 +110,7 @@ kvlink = "kvlink"
 "kvlink._studio_assets.skins.graph_explorer" = ["*"]
 "kvlink._studio_assets.skins._template" = ["*"]
 "kvlink._docs_assets" = [
+  "QUICKSTART_PI_AND_CHIMERA.md",
   "STUDIO_PILOT.md",
   "STUDIO_CACHE_CHECKPOINTS.md",
   "STUDIO_FEEDBACK_RESEARCH.md",

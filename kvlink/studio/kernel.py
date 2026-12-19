@@ -68,6 +68,13 @@ from kvlink.studio.auto_router import (
     register_kvb2_offload_brick as _register_kvb2_offload_brick,
     select_compose_mode as _select_k_regime_compose_mode,
 )
+from kvlink.studio.brick_mount_guard import (
+    REASON_BACKEND_REJECTED,
+    TABLE191_POLICY_ID,
+    FailClosedBrickMountGuard,
+    compute_keyed_2r_mac,
+    is_zero_filled_qsa_payload,
+)
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
@@ -334,6 +341,7 @@ class StudioKernel:
         self.active_bricks: list[dict[str, Any]] = []
         self.vault_bricks: dict[str, dict[str, Any]] = {}
         self.pinned_libraries: list[dict[str, Any]] = []
+        self.brick_mount_guard = FailClosedBrickMountGuard()
         self.headroom_staged: dict[str, dict[str, Any]] = {}
         self.working_memory = WorkingMemoryBoard()
         self.autonomous_kv_os: bool = False
@@ -915,6 +923,8 @@ class StudioKernel:
         kv_type: str = "q8_0",
         primer_id: Optional[str] = None,
         kvb3_path: Optional[str] = None,
+        keyed_2r_key: Optional[str] = None,
+        keyed_2r_mac: Optional[str] = None,
         confirm_one_time_write: bool = False,
     ) -> dict[str, Any]:
         """Manually pin a static read-only KVB3 library pack (write-once, 0 B/read SSD wear)."""
@@ -931,11 +941,15 @@ class StudioKernel:
         else:
             primer = recommend_canonical_primer_for_files(stats["files"])
 
+        pack_id = f"lib_{uuid.uuid4().hex[:8]}"
+
         # Optional fail-closed KVB3 v3.0 artifact verification when a compiled .kvb3 path is supplied
         verified_kvb3_path: Optional[str] = None
         kvb3_verified = False
         kvb3_idx_k_contiguous: Optional[bool] = None
         kvb3_n_tokens: Optional[int] = None
+        kvb3_payload_hash_hex: Optional[str] = None
+        resolved_keyed_2r_mac: Optional[str] = str(keyed_2r_mac or "").strip().lower() or None
         index_state = "manifest_pinned"
         clean_kvb3 = str(kvb3_path or "").strip()
         if clean_kvb3:
@@ -946,20 +960,38 @@ class StudioKernel:
                 kp = kp.resolve(strict=False)
             if not kp.is_file():
                 raise ValueError(f"KVB3 artifact not found: {clean_kvb3!r}")
-            from kvlink.kvb_format import find_contiguous_idx_k_range, read_kvb3
+            from kvlink.kvb_format import (
+                KvbSectionKind,
+                find_contiguous_idx_k_range,
+                read_kvb3,
+            )
             try:
                 brick = read_kvb3(kp, verify_sections=True)
             except Exception as exc:
                 raise ValueError(f"Fail-closed KVB3 verification failed: {exc}") from exc
+            _qsa_kinds = (int(KvbSectionKind.ATTN_K), int(KvbSectionKind.ATTN_V), int(KvbSectionKind.ATTN_KV_GROUP))
+            for sec in brick.sections:
+                if int(sec.kind) in _qsa_kinds and is_zero_filled_qsa_payload(sec.payload):
+                    raise ValueError(
+                        f"Table 191 fail-closed reject: KVB3 artifact contains zero-filled QSA section "
+                        f"(kind={sec.kind}, layer={sec.layer})"
+                    )
             idx_range = find_contiguous_idx_k_range(brick)
             verified_kvb3_path = str(kp)
             kvb3_verified = True
             kvb3_idx_k_contiguous = idx_range is not None
             kvb3_n_tokens = int(brick.superblock.n_tokens)
+            kvb3_payload_hash_hex = brick.superblock.payload_hash.hex()
+            if keyed_2r_key is not None and str(keyed_2r_key):
+                resolved_keyed_2r_mac = compute_keyed_2r_mac(
+                    kvb3_payload_hash_hex,
+                    str(keyed_2r_key),
+                    brick_id=f"kvb3:{pack_id}",
+                )
             index_state = "kvb3_verified_on_disk"
 
         pack: dict[str, Any] = {
-            "id": f"lib_{uuid.uuid4().hex[:8]}",
+            "id": pack_id,
             "name": clean_name,
             "note": str(note or "").strip()[:240],
             "input_paths": [str(p).strip() for p in paths if str(p).strip()],
@@ -979,6 +1011,8 @@ class StudioKernel:
             "kvb3_verified": kvb3_verified,
             "kvb3_idx_k_contiguous": kvb3_idx_k_contiguous,
             "kvb3_n_tokens": kvb3_n_tokens,
+            "kvb3_payload_hash_hex": kvb3_payload_hash_hex,
+            "keyed_2r_mac": resolved_keyed_2r_mac,
             "est_kvb3_bytes": stats["est_kvb3_bytes"],
             "est_kvb3_mib": stats["est_kvb3_mib"],
             "est_provenance": "derived",
@@ -1021,8 +1055,122 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "pinned_library_delete", "pack_id": pid})
         return {"ok": True, "deleted_id": pid, "undo_event_id": undo_ev["id"]}
 
-    def mount_pinned_library(self, pack_id: str) -> dict[str, Any]:
-        """Mount a pinned read-only library pack onto the active KV bus (P0-3 KVB3 Stripped when available, else honest T1 fallback)."""
+    def _unmount_invalid_brick_fail_closed(
+        self,
+        *,
+        brick_id: str,
+        reason_code: str,
+        error: str,
+        pack_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Table 191 Fail-Closed Invalid-Brick Unmount: seq_len=0, purge active mounts & staged KV/GDN handles."""
+        def _evict_backend(bid: str) -> None:
+            if hasattr(self.adapter, "evict_brick"):
+                try:
+                    self.adapter.evict_brick(bid)
+                except Exception:
+                    pass
+
+        receipt = self.brick_mount_guard.force_unmount(
+            brick_id,
+            reason_code=reason_code,
+            error=error,
+            evict_fn=_evict_backend,
+        )
+        removed_ids: list[str] = []
+        with self._lock:
+            kept: list[dict[str, Any]] = []
+            for b in self.active_bricks:
+                if b.get("id") == brick_id or (pack_id is not None and b.get("pinned_library_id") == pack_id):
+                    removed_ids.append(str(b.get("id") or ""))
+                    self._active_helios_ids.pop(str(b.get("id") or ""), None)
+                    self._active_brick_keys.pop(str(b.get("id") or ""), None)
+                    self.brick_page_map.pop(str(b.get("id") or ""), None)
+                else:
+                    kept.append(b)
+            self.active_bricks = kept
+            self._active_helios_ids.pop(brick_id, None)
+            self._active_brick_keys.pop(brick_id, None)
+            self.brick_page_map.pop(brick_id, None)
+            if pack_id is not None:
+                for p in self.pinned_libraries:
+                    if p.get("id") == pack_id:
+                        p["kvb3_verified"] = False
+                        p["index_state"] = "unmounted_invalid_brick"
+                        p["last_mount_mode"] = "fail_closed_unmounted"
+                        p["last_seq_len"] = 0
+                        break
+            self.bus_revision += 1
+        self._save_persisted_pinned_libraries()
+        self.emit(
+            "state_sync",
+            {
+                "reason": TABLE191_POLICY_ID,
+                "brick_id": brick_id,
+                "pack_id": pack_id,
+                "unmounted": True,
+                "seq_len": 0,
+                "reason_code": reason_code,
+            },
+        )
+        return {
+            **receipt.to_dict(),
+            "mounted_files": [],
+            "mounted_count": 0,
+            "removed_brick_ids": removed_ids,
+            "mount_mode": "fail_closed_unmounted",
+            "bus_layout": self.get_v7_bus_layout(),
+        }
+
+    def verify_and_mount_kvb_brick(
+        self,
+        brick_id: str,
+        *,
+        kvb_path: str | Path | None = None,
+        qsa_payload: Any = None,
+        seq_len: Optional[int] = None,
+        expected_identity: Optional[Any] = None,
+        require_identity: bool = False,
+        keyed_2r_expected_mac: Optional[str] = None,
+        keyed_2r_key: bytes | str | None = None,
+        require_keyed_2r: bool = False,
+        staged_kv_handle: Any = None,
+        staged_gdn_handle: Any = None,
+        decode_fn: Optional[Any] = None,
+    ) -> dict[str, Any]:
+        """Verify and mount a `.kvb`/`.kvb3` brick under Table 191 fail-closed unmount semantics."""
+        def _evict_backend(bid: str) -> None:
+            if hasattr(self.adapter, "evict_brick"):
+                try:
+                    self.adapter.evict_brick(bid)
+                except Exception:
+                    pass
+
+        res = self.brick_mount_guard.verify_and_mount(
+            brick_id,
+            kvb_path=kvb_path,
+            qsa_payload=qsa_payload,
+            seq_len=seq_len,
+            expected_identity=expected_identity,
+            require_identity=require_identity,
+            keyed_2r_expected_mac=keyed_2r_expected_mac,
+            keyed_2r_key=keyed_2r_key,
+            require_keyed_2r=require_keyed_2r,
+            staged_kv_handle=staged_kv_handle,
+            staged_gdn_handle=staged_gdn_handle,
+            decode_fn=decode_fn,
+            evict_fn=_evict_backend,
+        )
+        if not res.ok:
+            return self._unmount_invalid_brick_fail_closed(
+                brick_id=brick_id,
+                reason_code=res.reason_code or REASON_BACKEND_REJECTED,
+                error=res.error or f"Brick {brick_id!r} failed Table 191 verification",
+            )
+        return res.to_dict()
+
+    def mount_pinned_library(self, pack_id: str, *, keyed_2r_key: Optional[str] = None) -> dict[str, Any]:
+        """Mount a pinned read-only library pack onto the active KV bus (Table 191 fail-closed on invalid `.kvb3`)."""
         pid = str(pack_id or "").strip()
         with self._lock:
             pack = next((p for p in self.pinned_libraries if p.get("id") == pid), None)
@@ -1033,9 +1181,34 @@ class StudioKernel:
             pack_primer_hash = str(pack.get("primer_hash_hex") or "")
             pack_kvb3_path = pack.get("kvb3_path")
             pack_kvb3_verified = bool(pack.get("kvb3_verified", False))
+            pack_keyed_2r_mac = pack.get("keyed_2r_mac")
             prev_active = copy.deepcopy(self.active_bricks)
             prev_vault = copy.deepcopy(self.vault_bricks)
             prev_lens = self.active_lens_id
+
+        # Table 191 Fail-Closed Guard: whenever a .kvb3 artifact is attached, ALWAYS re-verify
+        # on-disk schema, CRC32C/BLAKE2b integrity, non-zero QSA, and Keyed-2R key before mount!
+        kvb3_brick_id = f"kvb3:{pid}"
+        if pack_kvb3_path:
+            self.brick_mount_guard.stage_handles(
+                kvb3_brick_id,
+                kv_handle={"pack_id": pid, "path": str(pack_kvb3_path)},
+                gdn_handle={"pack_id": pid, "recurrent_layers": 30},
+            )
+            verify_res = self.brick_mount_guard.verify_and_mount(
+                kvb3_brick_id,
+                kvb_path=str(pack_kvb3_path),
+                keyed_2r_expected_mac=str(pack_keyed_2r_mac) if pack_keyed_2r_mac else None,
+                keyed_2r_key=keyed_2r_key,
+                require_keyed_2r=bool(pack_keyed_2r_mac),
+            )
+            if not verify_res.ok:
+                return self._unmount_invalid_brick_fail_closed(
+                    brick_id=kvb3_brick_id,
+                    pack_id=pid,
+                    reason_code=verify_res.reason_code or REASON_BACKEND_REJECTED,
+                    error=verify_res.error or "KVB3 artifact failed Table 191 verification",
+                )
 
         # Try Helios P0-3 direct Stripped KVB3 registration when a verified .kvb3 artifact is attached
         kvb3_reg: Optional[dict[str, Any]] = None
@@ -1043,15 +1216,28 @@ class StudioKernel:
         if pack_kvb3_path and pack_kvb3_verified and hasattr(self.adapter, "register_kvb3"):
             try:
                 kvb3_reg = self.adapter.register_kvb3(
-                    f"kvb3:{pid}",
+                    kvb3_brick_id,
                     str(pack_kvb3_path),
                     primer_hash_hex=pack_primer_hash,
                     state_stripped=True,
                 )
                 if kvb3_reg.get("ok"):
                     mount_mode = "kvb3_odirect_stripped"
+                elif kvb3_reg.get("supported", True) and int(kvb3_reg.get("status") or 0) not in (404, 405, 501):
+                    # Backend rejected a corrupt/tampered/wrong-key brick -> FAIL CLOSED & UNMOUNT!
+                    return self._unmount_invalid_brick_fail_closed(
+                        brick_id=kvb3_brick_id,
+                        pack_id=pid,
+                        reason_code=REASON_BACKEND_REJECTED,
+                        error=str(kvb3_reg.get("error") or f"Backend rejected KVB3 brick {kvb3_brick_id!r}"),
+                    )
             except Exception as exc:
-                kvb3_reg = {"ok": False, "supported": False, "error": str(exc)}
+                return self._unmount_invalid_brick_fail_closed(
+                    brick_id=kvb3_brick_id,
+                    pack_id=pid,
+                    reason_code=REASON_BACKEND_REJECTED,
+                    error=f"KVB3 registration raised fail-closed error: {exc}",
+                )
 
         mounted: list[str] = []
         for rel in files:
@@ -10105,6 +10291,7 @@ class StudioKernel:
         max_tokens: Optional[int] = None,
         view: Optional[CallerView] = None,
         max_rounds: int = 8,
+        model: Optional[str] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Streaming Studio chat with immutable per-generation `bus_revision` pinning and strict `CallerView` filtering."""
         eff_max_tokens = enforce_thinking_max_tokens(
@@ -10140,7 +10327,11 @@ class StudioKernel:
             yield ("done", {"ok": False})
             return
 
-        model_id = str(health.get("model_id") or "qwen4")
+        req_model = str(model or "").strip()
+        if req_model and req_model.lower() != "auto":
+            model_id = req_model
+        else:
+            model_id = str(health.get("model_id") or getattr(self.adapter, "default_model", None) or "qwen4")
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         w0_before = self.working_memory.snapshot()
@@ -11037,7 +11228,11 @@ class StudioKernel:
         health = self.adapter.health()
         if not health.get("live"):
             raise RuntimeError(f"Backend ({self.adapter.name}) offline: {health.get('error', 'unreachable')}")
-        model_id = str(health.get("model_id") or "qwen4")
+        req_model = str(model or "").strip()
+        if req_model and req_model.lower() != "auto":
+            model_id = req_model
+        else:
+            model_id = str(health.get("model_id") or getattr(self.adapter, "default_model", None) or "qwen4")
 
         with self._lock:
             pool_by_id = {b["id"]: copy.deepcopy(b) for b in self.active_bricks}
@@ -12858,10 +13053,11 @@ class StudioKernel:
             self.evict_mounted_bricks()
         except Exception:
             pass
-        tm = getattr(self, "time_machine", None)
-        close_tm = getattr(tm, "close", None)
-        if callable(close_tm):
-            try:
-                close_tm()
-            except Exception:
-                pass
+        for attr in ("time_machine", "mem_search", "catalog"):
+            obj = getattr(self, attr, None)
+            closer = getattr(obj, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:
+                    pass

@@ -19,6 +19,7 @@ import { createCodingAgentController } from "/viz_coding_agent.js";
 import { initTutorials } from "/tutorials.js";
 import { initConfigAndReflectionUI } from "/config_reflection_ui.js";
 import { initChimeraVoiceUI } from "/chimera_voice_ui.js";
+import { initChimeraChatUX } from "/chimera_chat_ux.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
@@ -29,6 +30,7 @@ let codingAgentCtrl = null;
 let tutorialsCtrl = null;
 let configReflectionCtrl = null;
 let chimeraVoiceCtrl = null;
+let chimeraChatUxCtrl = null;
 
 let cachedFiles = [];
 let filesLoadedOnce = false;
@@ -2512,7 +2514,10 @@ async function sendChatMessage(explicitMsg = null) {
           window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: true, content: contentAcc, receipt: r || null } }));
         },
       },
-      { enableTools: $("#chk-enable-tools")?.checked }
+      {
+        enableTools: $("#chk-enable-tools")?.checked,
+        model: $("#composer-model-select")?.value || "",
+      }
     );
   } catch (err) {
     contentEl.textContent = `Error: ${err.message}`;
@@ -2588,6 +2593,16 @@ async function mountSkin(skinManifest) {
   });
 
   unsubSkinOpenTab = sdk.ui.onLocal("open_tab", ({ tabId }) => {
+    if (document.body.classList.contains("chat-first-mode")) {
+      document.body.classList.remove("chat-first-mode");
+      document.body.classList.add("brain-telemetry-open");
+      const brainBtn = $("#btn-toggle-brain-telemetry");
+      if (brainBtn) {
+        brainBtn.setAttribute("aria-pressed", "true");
+        brainBtn.classList.add("btn-accent");
+        brainBtn.textContent = "🧠 Brain: On";
+      }
+    }
     if (tabs.some((t) => t.id === tabId)) selectTab(tabId);
   });
 
@@ -2643,9 +2658,21 @@ function renderShell(st) {
   }
 
   const rp = st.runtimeParams || {};
+  const dpoWrap = $("#dpo-control-wrap");
   const dpoSlider = $("#dpo-scale-slider");
   const dpoVal = $("#dpo-scale-val");
   const dpoBadge = $("#dpo-mode-badge");
+  const hasActiveDpoAdapter = Boolean(
+    isBackendLive && (
+      rp.dpo_adapter_active ||
+      rp.lora_active ||
+      rp.dpo_scale_mode === "baked_dpo_v4" ||
+      (rp.supports_live_dpo_scale && st.adapter?.adapter && st.adapter.adapter !== "openai_fallback")
+    )
+  );
+  if (dpoWrap) {
+    dpoWrap.classList.toggle("hidden", !hasActiveDpoAdapter);
+  }
   if (dpoSlider && dpoVal) {
     const val = Number(rp.dpo_scale ?? 0.35);
     dpoSlider.value = val.toFixed(2);
@@ -3554,6 +3581,38 @@ function buildCommandPaletteItems(rawQuery) {
       run: () => configReflectionCtrl?.openConfigDrawer("kvcore"),
     },
     {
+      id: "act_open_kvcore_wizard",
+      icon: "✨",
+      title: "Launch 60-Second .kvcore/ Setup Wizard",
+      sub: "Compile a deterministic 4-layer .kvcore/ starter with persona, memory rules & cast visibility",
+      keywords: "wizard 60s kvcore soul starter cast epistemic compile",
+      run: () => chimeraChatUxCtrl?.openKvCoreWizard(),
+    },
+    {
+      id: "act_run_shy_sleep_consolidate",
+      icon: "🌙",
+      title: "Run SHY Sleep Consolidation",
+      sub: "Decay stale HippocampalIndex salience and refresh active .kvcore/ episodic memory",
+      keywords: "shy sleep consolidate salience decay memory episodic soul",
+      run: () => chimeraChatUxCtrl?.runSleepConsolidate(),
+    },
+    {
+      id: "act_toggle_brain_telemetry",
+      icon: "🧠",
+      title: "Toggle Brain / Telemetry Workbench (9 Visualizers)",
+      sub: "Switch between Chat-First default layout and the 9 KV/Telemetry visualizers",
+      keywords: "brain telemetry visualizers chat-first workbench toggle",
+      run: () => chimeraChatUxCtrl?.setBrainTelemetryOpen(!chimeraChatUxCtrl?.isBrainTelemetryOpen()),
+    },
+    {
+      id: "act_open_spatial_lens",
+      icon: "🧊",
+      title: "Open 3D KV Bus (spatial_lens)",
+      sub: "Lazy 0%-idle-GPU 3D KV bus visualizer modal",
+      keywords: "3d bus spatial_lens spatial lens webgl visualizer",
+      run: () => chimeraChatUxCtrl?.openSpatialLensModal(),
+    },
+    {
       id: "act_challenge_decision",
       icon: "⚖",
       title: "Challenge This Decision (4-core / 16-full)",
@@ -3910,7 +3969,14 @@ function renderCommandPalette() {
 }
 
 function trapModalFocus(container, ev) {
-  if (!container || ev.key !== "Tab") return;
+  if (!container) return () => {};
+  // Support 1-argument installer signature: trapFocusInModal(overlay) -> cleanup()
+  if (!ev) {
+    const onKeyDown = (e) => trapModalFocus(container, e);
+    container.addEventListener("keydown", onKeyDown);
+    return () => container.removeEventListener("keydown", onKeyDown);
+  }
+  if (ev.key !== "Tab") return;
   const focusable = Array.from(
     container.querySelectorAll(
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -3941,6 +4007,8 @@ function syncModalInert() {
     "#webmcp-guide-overlay",
     "#tutorial-hub-overlay",
     "#tutorial-complete-overlay",
+    "#kvcore-wizard-overlay",
+    "#spatial-lens-overlay",
   ].some((sel) => {
     const el = $(sel);
     return Boolean(el && !el.classList.contains("hidden"));
@@ -4242,6 +4310,18 @@ window.KVLinkStudioDirector = {
     chimeraVoiceCtrl?.openDrawer();
     return Boolean(chimeraVoiceCtrl);
   },
+  openKvCoreWizard() {
+    chimeraChatUxCtrl?.openKvCoreWizard();
+    return Boolean(chimeraChatUxCtrl);
+  },
+  openSpatialLens() {
+    chimeraChatUxCtrl?.openSpatialLensModal();
+    return Boolean(chimeraChatUxCtrl);
+  },
+  setBrainTelemetryOpen(open) {
+    chimeraChatUxCtrl?.setBrainTelemetryOpen(Boolean(open));
+    return Boolean(chimeraChatUxCtrl);
+  },
   refreshCheckpoint(opts = {}) {
     return configReflectionCtrl?.refreshCheckpoint(opts);
   },
@@ -4272,6 +4352,15 @@ async function boot() {
     showBreadcrumb,
     syncOverlayInert: syncModalInert,
     trapFocusInModal: trapModalFocus,
+  });
+  chimeraChatUxCtrl = initChimeraChatUX({
+    sdk,
+    announceLive,
+    showBreadcrumb,
+    syncOverlayInert: syncModalInert,
+    trapFocusInModal: trapModalFocus,
+    openConfigDrawer: (group) => configReflectionCtrl?.openConfigDrawer(group),
+    refreshShell: () => sdk.refreshState(),
   });
   webmcpBridgeCtrl = initWebMCPAndCompanionKB({
     sdk,

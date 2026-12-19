@@ -21,6 +21,17 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 
+from .mcp_experts import TIER0_MCP_META_TOOLS
+from .session_filters import ConservativeBatchEvictor, EvictionPlan
+from .tool_repair import (
+    PerModelEditFormatRouter,
+    _apply_patch_to_hunk_pair,
+    deterministic_repair_arguments,
+    extract_leaked_invoke_blocks,
+    repair_with_sidecar,
+)
+from .tools import normalize_cosmetic_aliases
+
 _TOOL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
 _TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
 _PATCH_TAG_RE = re.compile(r"<patch>\s*(.*?)\s*</patch>", re.S | re.I)
@@ -156,8 +167,13 @@ def parse_patch_blocks(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     return calls, errors
 
 
-def parse_tool_calls(text: str, *, include_patch_fallback: bool = True) -> list[dict[str, Any]]:
-    """Extract structured tool calls from `<tool_call>{...}</tool_call>`, ```tool_call, or `<patch>` blocks."""
+def parse_tool_calls(
+    text: str,
+    *,
+    include_patch_fallback: bool = True,
+    include_invoke_fallback: bool = True,
+) -> list[dict[str, Any]]:
+    """Extract structured tool calls from `<tool_call>{...}</tool_call>`, ```tool_call, `<patch>`, or leaked `<invoke>` blocks."""
     raw = str(text or "")
     matches = list(_TOOL_TAG_RE.finditer(raw))
     if not matches:
@@ -187,6 +203,10 @@ def parse_tool_calls(text: str, *, include_patch_fallback: bool = True) -> list[
     if not calls and include_patch_fallback and _PATCH_TAG_RE.search(raw):
         patch_calls, _errs = parse_patch_blocks(raw)
         calls.extend(patch_calls)
+    if not calls and include_invoke_fallback and "<invoke" in raw.lower():
+        for inv in extract_leaked_invoke_blocks(raw):
+            if inv.tool_name:
+                calls.append({"name": inv.tool_name, "arguments": dict(inv.arguments)})
     return calls
 
 
@@ -221,13 +241,22 @@ class AgentLoop:
         *,
         max_rounds: int = 16,
         expose_kv_tools: bool = False,
+        expose_mcp_tools: Optional[bool] = None,
         allowed_tools: Optional[Sequence[str]] = None,
         excluded_tools: Optional[Sequence[str]] = None,
         no_tools: bool = False,
+        edit_format_router: Optional[PerModelEditFormatRouter] = None,
+        auto_hashline_read: bool = False,
+        enable_tool_repair: bool = True,
+        repair_sidecar_url: Optional[str] = None,
+        repair_sidecar_model: Optional[str] = None,
+        repair_http_post_fn: Optional[Callable[[str, dict[str, str], bytes, float], dict[str, Any]]] = None,
+        batch_evictor: Optional[ConservativeBatchEvictor] = None,
     ) -> None:
         self.runtime = runtime
         self.max_rounds = max(1, int(max_rounds))
         self.expose_kv_tools = bool(expose_kv_tools)
+        self.expose_mcp_tools = expose_mcp_tools
         self.allowed_tools: Optional[frozenset[str]] = (
             frozenset(str(t).strip() for t in allowed_tools if str(t).strip())
             if allowed_tools is not None
@@ -237,9 +266,130 @@ class AgentLoop:
             str(t).strip() for t in (excluded_tools or ()) if str(t).strip()
         )
         self.no_tools: bool = bool(no_tools)
+        self.edit_format_router: PerModelEditFormatRouter = (
+            edit_format_router if edit_format_router is not None else PerModelEditFormatRouter()
+        )
+        self.auto_hashline_read: bool = bool(auto_hashline_read)
+        self.enable_tool_repair: bool = bool(enable_tool_repair)
+        self.repair_sidecar_url: Optional[str] = repair_sidecar_url
+        self.repair_sidecar_model: Optional[str] = repair_sidecar_model
+        self._repair_http_post_fn = repair_http_post_fn
+        self.batch_evictor: Optional[ConservativeBatchEvictor] = batch_evictor
+        self.last_tool_repair: Optional[dict[str, Any]] = None
+        self.last_eviction_plan: Optional[dict[str, Any]] = None
         self._steer_queue: queue.Queue[str] = getattr(runtime, "_steer_queue", None) or queue.Queue()
         self._follow_up_queue: queue.Queue[str] = getattr(runtime, "_follow_up_queue", None) or queue.Queue()
         self._abort_event: threading.Event = getattr(runtime, "_abort_event", None) or threading.Event()
+
+    def _active_model_name(self) -> Optional[str]:
+        bridge = getattr(self.runtime, "bridge", None)
+        adapter = getattr(self.runtime, "adapter", None)
+        resolve_fn = getattr(bridge, "resolve_model_id", None)
+        if callable(resolve_fn) and adapter is not None:
+            try:
+                mid = resolve_fn(adapter)
+                if mid:
+                    return str(mid)
+            except Exception:
+                pass
+        return getattr(adapter, "default_model", None) or getattr(adapter, "model", None)
+
+    def edit_format_for_active_model(self) -> str:
+        """Select optimal edit wire format for the runtime's currently active model."""
+        return self.edit_format_router.select_format(self._active_model_name())
+
+    def plan_history_eviction(self, round_history: Sequence[str]) -> Optional[EvictionPlan]:
+        """Run `ConservativeBatchEvictor.plan_eviction` over accumulated multi-round observations."""
+        if self.batch_evictor is None:
+            return None
+        counts = [max(1, (len(str(entry)) + 3) // 4) for entry in round_history]
+        return self.batch_evictor.plan_eviction(counts)
+
+    def _schema_for_tool(self, tname: str, raw_args: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        if tname == "edit" and ("hashline_edits" in raw_args or "edits" in raw_args):
+            return {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "hashline_edits": {"type": "array"},
+                    "sync_kv": {"type": "boolean"},
+                },
+                "required": ["path", "hashline_edits"],
+            }
+        for spec in self.list_tools(expose_kv_tools=True, expose_mcp_tools=True):
+            if str(spec.get("name") or "") == tname:
+                params = spec.get("parameters") or spec.get("schema")
+                return dict(params) if isinstance(params, Mapping) else None
+        return None
+
+    def _prepare_tool_arguments(
+        self,
+        tname: str,
+        arguments: Optional[Mapping[str, Any] | str],
+    ) -> tuple[dict[str, Any], Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+        raw_input: Mapping[str, Any] | str | None = arguments
+        if isinstance(arguments, Mapping) and "_raw_arguments" in arguments and len(arguments) == 1:
+            raw_input = str(arguments["_raw_arguments"])
+
+        if tname == "edit" and isinstance(raw_input, Mapping):
+            raw_copy = dict(raw_input)
+            if "patch" in raw_copy and "old_text" not in raw_copy and "hashline_edits" not in raw_copy and "edits" not in raw_copy:
+                old_t, new_t = _apply_patch_to_hunk_pair(str(raw_copy.pop("patch")))
+                raw_copy["old_text"] = old_t
+                raw_copy["new_text"] = new_t
+            raw_input = raw_copy
+
+        schema = self._schema_for_tool(tname, raw_input if isinstance(raw_input, Mapping) else {})
+
+        if isinstance(raw_input, Mapping) and isinstance(schema, Mapping):
+            req_set = set(schema.get("required") or [])
+            raw_input = {k: v for k, v in raw_input.items() if v is not None or k in req_set}
+
+        coerced, repairs, val_errors = deterministic_repair_arguments(
+            tname,
+            raw_input,
+            schema=schema,
+            style="kvdeck",
+        )
+        repair_meta: Optional[dict[str, Any]] = None
+        if repairs:
+            repair_meta = {
+                "ok": not val_errors,
+                "source": "deterministic",
+                "repairs_applied": list(repairs),
+                "validation_errors": list(val_errors),
+            }
+
+        if val_errors and self.enable_tool_repair and isinstance(schema, Mapping):
+            sc_url = self.repair_sidecar_url or getattr(self.runtime, "sidecar_url", None)
+            if sc_url or self._repair_http_post_fn is not None:
+                sess_tree = getattr(self.runtime, "session_tree", None)
+                sess_id = getattr(sess_tree, "head_id", None) if sess_tree is not None else None
+                rres = repair_with_sidecar(
+                    tname,
+                    coerced,
+                    schema,
+                    style="kvdeck",
+                    sidecar_url=sc_url or "http://127.0.0.1:18820",
+                    sidecar_model=self.repair_sidecar_model,
+                    session_id=str(sess_id) if sess_id else None,
+                    http_post_fn=self._repair_http_post_fn,
+                )
+                repair_meta = rres.to_dict()
+                self.last_tool_repair = repair_meta
+                if rres.ok:
+                    return rres.arguments, repair_meta, None
+                return rres.arguments, repair_meta, {
+                    "ok": False,
+                    "tool": tname,
+                    "error": rres.error or "; ".join(rres.validation_errors),
+                    "validation_errors": list(rres.validation_errors),
+                    "tool_repair": repair_meta,
+                }
+
+        if repair_meta is not None:
+            self.last_tool_repair = repair_meta
+        return coerced, repair_meta, None
 
     def steer(self, message: str) -> dict[str, Any]:
         """Thread-safely enqueue a live mid-turn steering message (applied immediately after active tool round)."""
@@ -294,8 +444,13 @@ class AgentLoop:
             return False
         return True
 
-    def list_tools(self, *, expose_kv_tools: Optional[bool] = None) -> list[dict[str, Any]]:
-        """Return minimalist 4-tool foreground (`read`, `write`, `edit`, `bash`) + optional `consult_oracle` (+ opt-in KV tools)."""
+    def list_tools(
+        self,
+        *,
+        expose_kv_tools: Optional[bool] = None,
+        expose_mcp_tools: Optional[bool] = None,
+    ) -> list[dict[str, Any]]:
+        """Return minimalist 4-tool foreground (`read`, `write`, `edit`, `bash`) + optional `consult_oracle` & Tier-0 MCP meta-tools."""
         core_tools: list[dict[str, Any]] = [
             {
                 "name": "read",
@@ -368,6 +523,21 @@ class AgentLoop:
                     "required": ["question"],
                 },
             })
+
+        has_mcp_fn = getattr(self.runtime, "has_mcp_experts", None)
+        if expose_mcp_tools is not None:
+            show_mcp = bool(expose_mcp_tools)
+        elif self.expose_mcp_tools is not None:
+            show_mcp = bool(self.expose_mcp_tools)
+        else:
+            show_mcp = bool(callable(has_mcp_fn) and has_mcp_fn())
+        if show_mcp:
+            for meta_tool in TIER0_MCP_META_TOOLS:
+                core_tools.append({
+                    "name": meta_tool["name"],
+                    "description": meta_tool["description"],
+                    "parameters": dict(meta_tool["parameters"]),
+                })
 
         show_kv = self.expose_kv_tools if expose_kv_tools is None else bool(expose_kv_tools)
         if show_kv:
@@ -486,14 +656,27 @@ class AgentLoop:
     ) -> dict[str, Any]:
         """Dispatch one core, KV-native, or extension tool with `on_before_tool` gate enforcement."""
         tname = str(name or "").strip()
-        args = dict(arguments or {})
-
         if not self._tool_permitted(tname):
             return {"ok": False, "tool": tname, "error": f"Tool disabled by CLI/runtime policy: {tname!r}"}
 
+        args, repair_meta, repair_err = self._prepare_tool_arguments(tname, arguments)
+        if repair_err is not None:
+            return repair_err
+
+        gate_payload: dict[str, Any] = {"tool": tname, "arguments": args, "round": round_idx}
+        if tname == "mcp_call":
+            _mcp_srv = str(args.get("server") or "").strip().lower()
+            _mcp_tool = str(args.get("tool") or "").strip()
+            _inner_args = args.get("arguments")
+            gate_payload["mcp_server"] = _mcp_srv
+            gate_payload["mcp_tool"] = _mcp_tool
+            gate_payload["qualified_name"] = f"mcp.{_mcp_srv}.{_mcp_tool}" if _mcp_srv else _mcp_tool
+            gate_payload["arguments"] = dict(_inner_args) if isinstance(_inner_args, Mapping) else {}
+            gate_payload["raw_arguments"] = args
+
         gate = self.runtime.extensions.emit_gate(
             "on_before_tool",
-            {"tool": tname, "arguments": args, "round": round_idx},
+            gate_payload,
         )
         if not gate.allowed:
             return {
@@ -508,11 +691,22 @@ class AgentLoop:
 
         try:
             if tname == "read":
+                use_hashline = (
+                    bool(args["hashline"])
+                    if "hashline" in args
+                    else (
+                        self.auto_hashline_read
+                        and bool(
+                            self.edit_format_router.read_kwargs_for_model(self._active_model_name()).get("hashline")
+                        )
+                    )
+                )
                 res = self.runtime.tools.read(
                     str(args["path"]),
                     mount_to_kv=bool(args.get("mount_to_kv", True)),
                     start_line=args.get("start_line"),
                     end_line=args.get("end_line"),
+                    hashline=use_hashline,
                 )
             elif tname == "write":
                 res = self.runtime.tools.write(
@@ -521,10 +715,10 @@ class AgentLoop:
                     sync_kv=bool(args.get("sync_kv", True)),
                 )
             elif tname == "edit":
-                res = self.runtime.tools.edit(
-                    str(args["path"]),
-                    str(args["old_text"]),
-                    str(args["new_text"]),
+                res = self.edit_format_router.execute_edit(
+                    self.runtime.tools,
+                    self._active_model_name(),
+                    args,
                     sync_kv=bool(args.get("sync_kv", True)),
                 )
             elif tname == "bash":
@@ -540,6 +734,19 @@ class AgentLoop:
                     failing_traceback=str(args.get("failing_traceback") or ""),
                     budget_tokens=int(args.get("budget_tokens", 10_000)),
                     template=args.get("template"),
+                )
+            elif tname == "mcp_discover":
+                res = self.runtime.tools.mcp_discover(
+                    str(args.get("query") or ""),
+                    domain=args.get("domain"),
+                    top_k=int(args.get("top_k", 4)),
+                )
+            elif tname == "mcp_call":
+                res = self.runtime.tools.mcp_call(
+                    str(args.get("server") or ""),
+                    str(args.get("tool") or ""),
+                    arguments=args.get("arguments"),
+                    check_gate=False,
                 )
             elif tname == "mem.search":
                 self.runtime.ast_index.sync()
@@ -584,6 +791,8 @@ class AgentLoop:
         except Exception as exc:
             return {"ok": False, "tool": tname, "error": str(exc)}
 
+        if isinstance(res, dict) and repair_meta is not None:
+            res.setdefault("tool_repair", repair_meta)
         if isinstance(res, dict) and res.get("vetoed"):
             res.setdefault(
                 "instruction",
@@ -702,6 +911,16 @@ class AgentLoop:
                             "decision": lc_dec.to_dict(),
                             "wrap": wrap_res,
                         }
+                        if self.batch_evictor is not None and round_history:
+                            ev_plan = self.plan_history_eviction(round_history)
+                            if ev_plan is not None and ev_plan.should_evict:
+                                self.last_eviction_plan = ev_plan.to_dict()
+                                round_history = self.batch_evictor.apply_eviction(round_history, ev_plan)
+                                yield {
+                                    "type": "batch_eviction",
+                                    "round": round_idx,
+                                    "plan": ev_plan.to_dict(),
+                                }
 
                 content_parts: list[str] = []
                 native_calls: list[dict[str, Any]] = []
@@ -913,7 +1132,20 @@ class AgentLoop:
                     + steer_block
                 )
                 round_history.append(round_entry)
-                history_block = "\n\n".join(round_history[-8:])
+                if self.batch_evictor is not None:
+                    ev_plan = self.plan_history_eviction(round_history)
+                    if ev_plan is not None:
+                        self.last_eviction_plan = ev_plan.to_dict()
+                        if ev_plan.should_evict:
+                            round_history = self.batch_evictor.apply_eviction(round_history, ev_plan)
+                            yield {
+                                "type": "batch_eviction",
+                                "round": round_idx,
+                                "plan": ev_plan.to_dict(),
+                            }
+                    history_block = "\n\n".join(round_history)
+                else:
+                    history_block = "\n\n".join(round_history[-8:])
                 prefix = f"{schema_block}\n\n" if schema_block else ""
                 continue_note = (
                     "Apply the LIVE USER STEERING instructions above, then continue solving the request."

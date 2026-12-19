@@ -119,7 +119,7 @@ Inside `pages_blob`:
 - **Selector planes** (`plane_unit_bytes == 4096` for Qwen4's `10` QSA layers) store **`16` block-4 compressed records per 64-token page** × `128` BF16 dims (`16 × 128 × 2 = 4,096 B/page`).
 - `extract_nope_idxk_from_kvb2_bytes()` unpacks BF16 → FP32 (in `<1 ms` with NumPy, or pure-stdlib fallback), slices the **NoPE half `arr[:, 64:128]`**, drops the first **`sink_drop_records = 4`** attention-sink records (`16` tokens), and mean-pools across real records → a **`10 × 64 = 640-d`** position-invariant brick fingerprint!
 
-#### Honest Production Bug Catch: `<|...|>` Special-Token Injection
+#### Honest Production Bug Catch: `<|...|>` Special-Token Injection & Fail-Closed Zero-Fill Unmount Law
 During real repository indexing, we hit a nasty silent failure: source code files inside ML repos frequently contain literal special-token strings like `"<|im_end|>"`, `"<|vision_start|>"`, `"<|image_pad|>"`, or `"<|endoftext|>"` inside Python/JSON string literals! Passing raw `body_text` straight to `/v1/kv/extract` caused the tokenizer to parse those literals as **live control tokens** — terminating the brick mid-file or triggering multimodal pad errors!
 
 **Production Fix ([kvlink/studio/adapters.py](../../../kvlink/studio/adapters.py#L215-L238)):**
@@ -135,6 +135,12 @@ def _sanitize_brick_body_text_with_count(text: str) -> tuple[str, int]:
 - Leaves ordinary code operators (`a < b`, `(a | b) > 0`, `f <| x |> g` with spaces) **bit-identical**!
 - Tracked live by **Sensor #5 (Brick Structural Health Lint)** (`total_neutralized_special_tokens`, `bricks_page_aligned_64`, locked down by [`test_extract_brick_sanitizes_special_tokens_in_body_only`](../../../tests/test_audit_sandbag_fixes.py#L162-L223)).
 
+#### Universal Bounded-vs-Unbounded Hybrid State Dichotomy & Fail-Closed Unmount Law
+Across **two distinct modern hybrid architectures** — MoE SSM-Attention (**`Qwen4-35B-A3B`**: `30` GDN + `10` QSA, `head_dim = 256`) and Dense SWA-NoPE (**`Igor` / `Muse-Glimmer-1.5-30B-NVFP4`**: `39` SWA-2048 + `13` Global-NoPE, `head_dim = 128`) — cold `.kvb` persistence obeys one universal split (see [M09 §4.6](M09_lowlevel_kernels_and_arch.md) for the SM120 Triton kernels and PCIe Gen5 timings):
+1. **Bounded Local / Recurrent State Stays Bit-Exact Lossless (`0.00000000` Delta):** `Qwen4`'s `30`-layer GDN (`30.0 MiB` fixed, heavy-tail kurtosis `360–14,796` that loses `7.34%` SV1 under 2-bit) and `Igor`'s `39`-layer SWA-2048 (`78.0 MiB` fixed) are tiny and constant in sequence length — keep them **100% lossless (`0.00000000` max delta across all contexts up to `128k`)**.
+2. **Unbounded Global KV Compresses Data-Free via `RHT + Bounded E8P-18b` (`2.3125–2.375 b/dim`):** Applying Randomized Hadamard Transform (`RHT-256` on `Qwen4`, `RHT-128` on `Igor`) Gaussianizes extreme global-KV outliers (`V` kurtosis `486.5 → Gaussian` on `Qwen4`, `10.90 → 2.83` on `Igor`), letting `E8P-18b` shrink a **`1M`-token cold brick to `1.92 GiB` (`Igor`) / `2.79 GiB` (`Qwen4`)** with zero calibration data — preserving **`100.0%` (`15/15`) S-NIAH EM all the way to `128k`** (`Keyed-2R` Right Key `79.2%` RULER EM, `ΔNLL +0.0302`, `400.0 MiB = 6.47×` vs. Wrong Key **`0.0%` EM, `-2.55` margin**!).
+3. **Zero-Fill Attention-Sink Security Law ([`kvlink/studio/brick_mount_guard.py`](../../../kvlink/studio/brick_mount_guard.py)):** Never zero-fill a rejected, corrupted, or wrong-key global KV brick: `K = 0` tokens create a uniform `exp(0) = 1` softmax sink that silently bleeds into concurrent Vision (`12/12 → 8/12`) and Audio (`10/12 → 5/12`) organs! Always verify MAC/key before mount and **fail-closed unmount (`seq_len = 0`)**.
+
 ---
 
 ### Real Lab Receipts (Wins & Bug Catches)
@@ -145,8 +151,9 @@ def _sanitize_brick_body_text_with_count(text: str) -> tuple[str, int]:
 | **Live `+64`-tok Shift Invariance** | **`NoPE cos = 0.9923`** vs. **`RoPE cos = 0.6913`** | Block-4 `IDX_K[:, 64:128]` is genuinely position-invariant for routing (`M05`) |
 | **Qwen4 Hybrid KV Footprint** | **`696,320 B/page`** (`10,880 B/tok`) vs. Llama-3-8B `131,072 B/tok` | `12×` smaller KV per token enables `1M` tokens in `10.625 GiB` |
 | **`<\|...\|>` Injection Bug Caught** | `17/17` special tokens neutralized, `0` false positives on normal code | Sanitize `body_text` only; never sanitize `system_prompt` |
+| **Cold Lattice Hybrid Split (`T188–189, 198B, 199`)** | **`1.92 GiB`** `1M` `Igor` (`78 MiB` SWA lossless) / **`2.79 GiB`** `1M` `Qwen4` (`30 MiB` GDN lossless); **`100%` (`15/15`) S-NIAH to `128k`** | Keep fixed GDN/SWA exact (`0.00000000`), compress unbounded global KV via `RHT + E8P-18b`, and fail-closed unmount (`seq_len = 0`) invalid bricks (`brick_mount_guard.py`) |
 
-**Code Anchors:** [kvlink/arch/base.py](../../../kvlink/arch/base.py) · [kvlink/arch/registry.py](../../../kvlink/arch/registry.py) · [kvlink/arch/qwen4_gdn_mrope.py](../../../kvlink/arch/qwen4_gdn_mrope.py) · [kvlink/arch/mistral5_nope_gdp.py](../../../kvlink/arch/mistral5_nope_gdp.py) · [kvlink/arch/qwen35_gdn_imrope.py](../../../kvlink/arch/qwen35_gdn_imrope.py) · [kvlink/arch/nope_gdn.py](../../../kvlink/arch/nope_gdn.py) · [kvlink/arch/gemma4_hybrid.py](../../../kvlink/arch/gemma4_hybrid.py) · [kvlink/backends/playground.py](../../../kvlink/backends/playground.py) · [kvlink/studio/adapters.py](../../../kvlink/studio/adapters.py) · [kvlink/studio/auto_router.py](../../../kvlink/studio/auto_router.py)
+**Code Anchors:** [kvlink/arch/base.py](../../../kvlink/arch/base.py) · [kvlink/arch/registry.py](../../../kvlink/arch/registry.py) · [kvlink/arch/qwen4_gdn_mrope.py](../../../kvlink/arch/qwen4_gdn_mrope.py) · [kvlink/arch/mistral5_nope_gdp.py](../../../kvlink/arch/mistral5_nope_gdp.py) · [kvlink/arch/qwen35_gdn_imrope.py](../../../kvlink/arch/qwen35_gdn_imrope.py) · [kvlink/arch/nope_gdn.py](../../../kvlink/arch/nope_gdn.py) · [kvlink/arch/gemma4_hybrid.py](../../../kvlink/arch/gemma4_hybrid.py) · [kvlink/backends/playground.py](../../../kvlink/backends/playground.py) · [kvlink/studio/adapters.py](../../../kvlink/studio/adapters.py) · [kvlink/studio/auto_router.py](../../../kvlink/studio/auto_router.py) · [kvlink/studio/brick_mount_guard.py](../../../kvlink/studio/brick_mount_guard.py)
 
 ---
 

@@ -83,6 +83,7 @@ from .discovery import (
     render_skill_index,
 )
 from .extensions import ExtensionManager, GateDecision
+from .mcp_experts import MCPToolExpertRegistry
 from .session_tree import SessionNode, SessionTree
 from .tools import WorkspaceKVTools
 from .watcher import ConstitutionalWatcher, WatchReport
@@ -153,6 +154,10 @@ class KVOSRuntime:
         no_tools: bool = False,
         offline: bool = False,
         state_dir: Optional[str | Path] = None,
+        mcp_registry: Optional[MCPToolExpertRegistry] = None,
+        mcp_config_paths: Optional[Sequence[str | Path]] = None,
+        sidecar_url: Optional[str] = None,
+        expose_mcp_tools: Optional[bool] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.adapter = adapter
@@ -289,6 +294,21 @@ class KVOSRuntime:
                 "context_mode": self.tier.value,
             })
 
+        self.sidecar_url: Optional[str] = (
+            str(sidecar_url).strip().rstrip("/") if sidecar_url and str(sidecar_url).strip() else None
+        )
+        self.last_check_report: Optional[dict[str, Any]] = None
+        self.mcp_experts: MCPToolExpertRegistry = (
+            mcp_registry
+            if mcp_registry is not None
+            else MCPToolExpertRegistry(
+                self.workspace_root,
+                state_dir=self._state_dir,
+                config_paths=mcp_config_paths,
+                sidecar_url=self.sidecar_url,
+            )
+        )
+
         self.tools = WorkspaceKVTools(
             self.workspace_root,
             on_mount_file=self.mount_file_text,
@@ -299,11 +319,14 @@ class KVOSRuntime:
             on_list_tracked_files=self._tracked_workspace_files,
             on_file_deleted=self._handle_deleted_file,
             enable_pytest_memo=enable_pytest_memo,
+            mcp_registry=self.mcp_experts,
+            on_before_mcp_call=lambda payload: self.extensions.emit_gate("on_before_tool", payload),
         )
         self.agent_loop = AgentLoop(
             self,
             max_rounds=max_loop_rounds,
             expose_kv_tools=expose_kv_tools,
+            expose_mcp_tools=expose_mcp_tools,
             allowed_tools=allowed_tools,
             excluded_tools=excluded_tools,
             no_tools=no_tools,
@@ -369,6 +392,9 @@ class KVOSRuntime:
             or self.capability().supports_oracle_escalation
         )
 
+    def has_mcp_experts(self) -> bool:
+        return self.mcp_experts.tool_count > 0
+
     def _uses_adapter_brick_store(self) -> bool:
         return bool(self.capability().native_kv_bricks or isinstance(self.adapter, OpenAIFallbackAdapter))
 
@@ -428,6 +454,10 @@ class KVOSRuntime:
         """Evict mounted KV-native bricks (best-effort) and release internal resources cleanly."""
         try:
             self.evict_mounted_bricks()
+        except Exception:
+            pass
+        try:
+            self.mcp_experts.close()
         except Exception:
             pass
         self.ast_index.close()
@@ -1836,6 +1866,7 @@ class KVOSRuntime:
         dec = self.check_context_lifecycle()
         cow = self.cow_tracker.summary()
         telem = self.bridge.telemetry()
+        mcp_sav = self.mcp_experts.token_savings_report()
         return {
             "tier": cap.tier.value,
             "adapter": cap.adapter_name,
@@ -1858,6 +1889,13 @@ class KVOSRuntime:
             "context_files_count": len(self.context_files),
             "skills_count": len(self.skills),
             "prompt_templates_count": len(self.prompt_templates),
+            "mcp_servers_count": mcp_sav["server_count"],
+            "mcp_tools_count": mcp_sav["tool_count"],
+            "mcp_experts_count": mcp_sav["expert_domain_count"],
+            "mcp_saved_tokens": mcp_sav["saved_tokens"],
+            "last_check_verdict": (
+                self.last_check_report.get("verdict") if isinstance(self.last_check_report, dict) else None
+            ),
         }
 
     def format_status_line(self) -> str:
@@ -2141,12 +2179,144 @@ class KVOSRuntime:
             return {"ok": True, "status": s, "output": self.format_status_line()}
         if cmd == "help":
             help_txt = (
-                "Core commands: /model [spec] | /soul [name] | /wrap [summary] | /tree | /rewind [ref] | "
-                "/ask <question> | /status | /help | /quit\n"
+                "Core commands: /model [spec] | /soul [name] | /core | /wrap [summary] | /check [path] | "
+                "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
+                "/ask <question> | /status | /think | /reload | /help | /quit\n"
                 "KV / Session commands: /mount /ast-mount /yoink /reload-brick /bus "
-                "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch /reload"
+                "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch"
             )
             return {"ok": True, "output": help_txt}
+        if cmd == "mcp":
+            try:
+                toks = shlex.split(arg) if arg else []
+            except ValueError:
+                toks = arg.split()
+            sub = toks[0].lower() if toks else "list"
+            if sub in ("list", "status", ""):
+                return {
+                    "ok": True,
+                    "servers": self.mcp_experts.list_servers(),
+                    "experts": self.mcp_experts.list_experts(),
+                    "token_savings": self.mcp_experts.token_savings_report(),
+                    "output": self.mcp_experts.format_summary_text(),
+                }
+            if sub == "experts":
+                experts = self.mcp_experts.list_experts()
+                sav = self.mcp_experts.token_savings_report()
+                lines = [
+                    f"MCP Domain Tool Experts ({len(experts)} domains, {sav['tool_count']} tools, "
+                    f"saved {sav['saved_tokens']}t / {sav['saved_pct']:.1f}% vs flat T0):"
+                ]
+                for e in experts:
+                    lines.append(
+                        f"  [{e['domain']}] {e['tool_count']} tool(s) (~{e['flat_schema_tokens']}t flat): {e['sample_summary']}"
+                    )
+                if not experts:
+                    lines.append("  (none registered)")
+                return {"ok": True, "experts": experts, "token_savings": sav, "output": "\n".join(lines)}
+            if sub == "reload":
+                connect_live = "--connect" in toks[1:]
+                res = self.mcp_experts.reload(connect_live=connect_live)
+                sav = res["token_savings"]
+                return {
+                    **res,
+                    "output": (
+                        f"Reloaded MCP registry: {res['server_count']} server(s), {res['tool_count']} tool(s), "
+                        f"{sav['expert_domain_count']} expert(s), saved {sav['saved_tokens']}t ({sav['saved_pct']:.1f}%)"
+                    ),
+                }
+            if sub == "savings":
+                sav = self.mcp_experts.token_savings_report()
+                return {
+                    "ok": True,
+                    "token_savings": sav,
+                    "output": (
+                        f"MCP T0 Token Savings: flat={sav['flat_t0_tokens']}t vs progressive_tier0="
+                        f"{sav['progressive_tier0_tokens']}t -> saved {sav['saved_tokens']}t "
+                        f"({sav['saved_pct']:.1f}%, t0_prefix_growth={sav['t0_prefix_growth_bytes']}B)"
+                    ),
+                }
+            if sub == "discover":
+                dom_arg: Optional[str] = None
+                top_k_arg = 4
+                q_parts: list[str] = []
+                i = 1
+                while i < len(toks):
+                    if toks[i] == "--domain" and i + 1 < len(toks):
+                        dom_arg = toks[i + 1]
+                        i += 2
+                    elif toks[i] == "--top-k" and i + 1 < len(toks):
+                        try:
+                            top_k_arg = int(toks[i + 1])
+                        except ValueError:
+                            top_k_arg = 4
+                        i += 2
+                    else:
+                        q_parts.append(toks[i])
+                        i += 1
+                query_str = " ".join(q_parts).strip()
+                if not query_str:
+                    return {"ok": False, "error": "Usage: /mcp discover <query> [--domain <d>] [--top-k N]"}
+                disc = self.mcp_experts.discover(query_str, domain=dom_arg, top_k=top_k_arg)
+                return {**disc, "output": disc["t2_card_block"]}
+            return {
+                "ok": False,
+                "error": f"Unknown /mcp subcommand {sub!r}; expected list|experts|discover|reload|savings",
+            }
+        if cmd == "check":
+            from .red_teamer import run_blind_red_team_check
+
+            target = arg.strip()
+            artifact_text = ""
+            artifact_label = target or "workspace"
+            if target:
+                try:
+                    rel_str, full = self.tools.resolve_safe_path(target)
+                    if full.is_file():
+                        artifact_text = full.read_text(encoding="utf-8", errors="replace")[:65_536]
+                        artifact_label = rel_str
+                    else:
+                        return {"ok": False, "error": f"File not found: {rel_str}"}
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+            else:
+                # Inspect mounted files or fallback static check on workspace manifest
+                if self._mounted:
+                    chunks = [
+                        f"# FILE: {lid}\n{self._file_sources.get(lid, '')[:8192]}"
+                        for lid in self._mounted[:4]
+                    ]
+                    artifact_text = "\n\n".join(chunks)
+                    artifact_label = f"mounted({len(self._mounted)} files)"
+                else:
+                    artifact_text = self._t0_text or f"workspace={self.workspace_root.name}"
+                    artifact_label = "workspace_snapshot"
+            rep = run_blind_red_team_check(
+                spec=f"Audit {artifact_label} against KVDeck standing orders and correctness invariants.",
+                diff_or_config=artifact_text,
+                sidecar_url=None if self.offline else self.sidecar_url,
+                artifact_label=artifact_label,
+            )
+            rep_dict = rep.to_dict()
+            self.last_check_report = rep_dict
+            findings_preview = "; ".join(
+                f"[{f.severity}] {f.line_or_key}: {f.issue}" for f in rep.findings[:3]
+            )
+            out_msg = f"/check {artifact_label}: {rep.verdict} ({len(rep.findings)} finding(s))"
+            if findings_preview:
+                out_msg += f" — {findings_preview}"
+            return {"ok": True, "report": rep_dict, "verdict": rep.verdict, "output": out_msg}
+        if cmd == "canary":
+            from .boot_canary import run_boot_canary
+
+            b_url = str(getattr(self.adapter, "base_url", "") or "").strip() or "http://127.0.0.1:8010"
+            rep = run_boot_canary(
+                b_url,
+                sidecar_url=None if self.offline else self.sidecar_url,
+                tool_schemas=self.agent_loop.openai_tool_schemas(),
+                require_reachable=False if (self.offline or not getattr(self.adapter, "base_url", None)) else True,
+            )
+            return {"ok": rep.ok, "report": rep.to_dict(), "output": rep.format_cli()}
         if cmd == "core":
             toks = arg.split(None, 1)
             sub = toks[0].lower() if toks else "status"
@@ -2167,6 +2337,27 @@ class KVOSRuntime:
                 "output": f".kvcore {self.memory_core.core_id} soul={self.memory_core.soul.soul_id} sha={self.memory_core.compute_core_sha256()[:12]}",
             }
         if cmd == "tree":
+            if arg:
+                toks = arg.split()
+                if toks[0].lower() == "fork":
+                    src = toks[1] if len(toks) > 1 else None
+                    lbl = " ".join(toks[2:]) if len(toks) > 2 else ""
+                    node = self.fork_session(src, label=lbl)
+                    return {
+                        "ok": True,
+                        "node_id": node.node_id,
+                        "output": f"Forked -> {node.node_id} ({node.label})\n{self.session_tree.render_tree()}",
+                    }
+                res = self.switch_session(toks[0])
+                if not res.get("ok"):
+                    return {**res, "output": f"Switch vetoed: {res.get('reasons')}"}
+                return {
+                    **res,
+                    "output": (
+                        f"Switched to {res['node_id']} (VRAM={res['mounted_bricks']}, RAM={res['ram_warm_bricks']})\n"
+                        f"{self.session_tree.render_tree()}"
+                    ),
+                }
             return {"ok": True, "output": self.session_tree.render_tree()}
         if cmd == "bus":
             m = self.kv_manifest()

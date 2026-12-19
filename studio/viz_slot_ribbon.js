@@ -23,6 +23,40 @@ function fmtTokens(n) {
   return String(Math.round(v));
 }
 
+export function resolveContextWindowTokens(st, ribbonData = null) {
+  const candidates = [
+    ribbonData?.n_ctx,
+    ribbonData?.max_model_len,
+    st?.adapter?.max_model_len,
+    st?.adapter?.n_ctx,
+    st?.adapter?.context_window,
+    st?.adapter?.capabilities?.max_model_len,
+    st?.adapter?.capabilities?.n_ctx,
+    st?.runtimeParams?.n_ctx,
+    st?.runtimeParams?.max_model_len,
+  ];
+  for (const raw of candidates) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+
+export function formatContextWindowLabel(nCtx) {
+  if (!nCtx || !Number.isFinite(nCtx) || nCtx <= 0) return "196k";
+  if (nCtx >= 1_000_000) {
+    const m = nCtx / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  if (nCtx >= 1024 && nCtx % 1024 === 0) {
+    return `${nCtx / 1024}k`;
+  }
+  if (nCtx >= 1000) {
+    return `${Math.round(nCtx / 1000)}k`;
+  }
+  return String(Math.round(nCtx));
+}
+
 let lastFlashedBusRev = null;
 let flashTimerId = null;
 
@@ -77,7 +111,8 @@ export function renderSlotRibbon(ribbonEl, st, { onSelectSlot } = {}) {
   const activeTokSum = slots.reduce((acc, s) => acc + Number(s.tokens || 0), 0);
   const displayToks = Number(ribbonData?.total_tokens || lm.total_tokens || 0) || activeTokSum;
   const composeMs = Number(ribbonData?.compose_ms ?? lm.compose_ms ?? 0);
-  const metricsText = `${fmtTokens(displayToks)} / 196k · ${composeMs.toFixed(1)}ms`;
+  const ctxLimitLabel = formatContextWindowLabel(resolveContextWindowTokens(st, ribbonData));
+  const metricsText = `${fmtTokens(displayToks)} / ${ctxLimitLabel} · ${composeMs.toFixed(1)}ms`;
 
   const avoidedToks = Number(ribbonData?.tokens_recompute_avoided ?? sv.tokens_recompute_avoided ?? 0);
   const hasMidFront = mut && Number(mut.front_untouched_tokens ?? mut.front_tokens ?? 0) > 0;
