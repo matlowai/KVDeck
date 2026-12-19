@@ -63,6 +63,7 @@ Even with clean caps, cold caches, and valid $p$-values, a treatment can still w
 - **Thinking-Length Confound (`flat_matched_effort`):** What if a KV method only looks better because its prompt framing nudges the model to think longer? In our lab audit, running a matched-effort flat control (`flat_matched_effort`) dropped a suspected confound (`9/16 → 8/16`), refuting the thinking-length explanation and isolating the real memory effect.
 - **Shuffled-Prefix Placebo (`M06`):** In `CacheBridge X2`, adding a receiver LoRA without a `shuffled+LoRA` control hides **defensive gating** (the LoRA learns to ignore noisy KV, faking `~67%` of the apparent KL gain!).
 - **Length-Matched Edit Pairs (`M05`):** Without `0.0%` token-diff length-matched pairs, neural state-norm surprise (`VoE-CoW`) looks plausible — length-matched pairs immediately exposed its true `0.22–0.58` AUROC and triggered an honest kill-switch!
+- **Hard Rule `#8` — Zero Cascaded ASR/Whisper Anti-Cheat Receipts (`M06` / `M10`):** Any cross-modal neural hearing or Zero-ASR full-duplex voice claim MUST ship both a runtime + AST anti-cheat receipt (`whisper_imported=False`, `asr_calls=0`, `caller_transcript_passed_to_llm=False`, `audio_bytes_sent_to_31b=0`, `gate0_base_kv_max_kl=0.00000000`) and paired `slot_zero` + `shuffled_audio` negative controls (Tables `157–158, 160–161, 163, 165`) — **never** pass a cascaded `ASR/Whisper -> LLM -> TTS` pipeline off as neural audio fusion!
 
 ### 6. Durable Local Raw Capture (Audit Trail Without Trace Leakage)
 
