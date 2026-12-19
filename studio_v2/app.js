@@ -12,7 +12,7 @@ import {
   createMicPcm16Streamer,
   evaluateEchoGuard,
   linearRmsToDbfs,
-} from "/v2/api.js";
+} from "./api.js";
 
 export function escapeHtml(val) {
   return String(val ?? "")
@@ -58,6 +58,108 @@ export function resolvePlatoEarPairing(capabilities, chimeraStatus, providerRece
     return `${earLabel} (MOSS-0.6B → Qwen4-35B)`;
   }
   return `${earLabel} (MOSS-0.6B → ${candidates[0] || "Qwen4-35B"})`;
+}
+
+export const TIER0_CHECK_SUBTITLE =
+  "Your mic is live locally (speak to see the orb react) — attach GPU PlatoEar for live neural replies.";
+
+export function resolveVoiceOrbPresentation({
+  capabilities = null,
+  chimeraStatus = null,
+  voiceSessionReady = null,
+  providerReceipt = null,
+  orbState = "listening",
+  micMuted = false,
+  speakerActive = false,
+  echoMode = "full_duplex_aec",
+  pttPressed = false,
+  voiceCaption = "",
+} = {}) {
+  const audioDirect = capabilities?.features?.["audio.direct"] || { state: "unsupported", verified: false };
+  const audioDuplex = capabilities?.features?.["audio.duplex"] || { state: "unsupported", verified: false };
+  const audioRollback = capabilities?.features?.["audio.gdn_restore"] || { state: "unsupported", verified: false };
+
+  const perOrgan =
+    voiceSessionReady?.per_organ_modes ||
+    providerReceipt?.per_organ_modes ||
+    chimeraStatus?.per_organ_modes ||
+    {};
+
+  const isTier2Live = Boolean(audioDirect.verified && audioDuplex.verified && audioRollback.verified);
+  const isDirectAudioLive = Boolean(
+    isTier2Live ||
+      audioDirect.verified ||
+      voiceSessionReady?.direct_audio_brain_ready ||
+      voiceSessionReady?.live_neural_verified ||
+      providerReceipt?.live_neural_verified ||
+      chimeraStatus?.live_neural_verified ||
+      (perOrgan.ear === "live_neural" && perOrgan.brain === "live_neural"),
+  );
+  const isMouthLive = Boolean(
+    isDirectAudioLive ||
+      voiceSessionReady?.mouth_ready ||
+      perOrgan.mouth === "live_neural" ||
+      chimeraStatus?.per_organ_modes?.mouth === "live_neural",
+  );
+
+  const pairing = resolvePlatoEarPairing(capabilities, chimeraStatus, providerReceipt);
+
+  if (!isDirectAudioLive) {
+    const effOrb = micMuted ? "muted" : speakerActive ? "speaking" : "check";
+    const title = micMuted
+      ? "Muted"
+      : speakerActive
+        ? "Speaking"
+        : "Mic & AEC3 Check";
+    const subtitle =
+      voiceCaption &&
+      voiceCaption !== "Speak naturally — AEC3 and top-end limiting active."
+        ? voiceCaption
+        : TIER0_CHECK_SUBTITLE;
+    const honestNote = isMouthLive
+      ? "Mic & AEC3 local · Live MOSS-TTS-Realtime speaker ready (attach GPU PlatoEar for neural replies)"
+      : "Mic & AEC3 local · Use text chat or attach GPU PlatoEar for live neural replies";
+    return {
+      isTier2Live: false,
+      isDirectAudioLive: false,
+      isMouthLive,
+      pairing,
+      orbClass: effOrb,
+      title,
+      subtitle,
+      honestNote,
+      showTestMouth: isMouthLive,
+      showSendTurn: false,
+    };
+  }
+
+  const effOrb = micMuted ? "muted" : speakerActive ? "speaking" : orbState || "listening";
+  const titleMap = {
+    listening:
+      echoMode === "push_to_talk"
+        ? pttPressed
+          ? "Listening (PTT)"
+          : "Hold Space to Talk"
+        : "Listening",
+    thinking: "Thinking",
+    speaking: "Speaking",
+    muted: "Muted",
+    check: "Listening",
+  };
+  return {
+    isTier2Live,
+    isDirectAudioLive: true,
+    isMouthLive,
+    pairing,
+    orbClass: effOrb === "check" ? "listening" : effOrb,
+    title: titleMap[effOrb] || "Listening",
+    subtitle: voiceCaption || "Speak naturally — Direct Neural Audio and AEC3 active.",
+    honestNote: isTier2Live
+      ? `${pairing} · Tier 2 Live Direct Neural Audio`
+      : `${pairing} · Live Direct Neural Audio`,
+    showTestMouth: isMouthLive,
+    showSendTurn: !micMuted && !speakerActive && effOrb !== "thinking",
+  };
 }
 
 function fmtNum(n) {
@@ -134,8 +236,14 @@ const state = {
   echoMode: "full_duplex_aec",
   pttPressed: false,
   lastAutoBargeInMs: 0,
-  voiceCaption: "Speak naturally — AEC3 and top-end limiting active.",
-  voiceOrbState: "listening",
+  voiceCaption: "",
+  voiceOrbState: "check",
+  voiceSessionReady: null,
+  voiceStatus: null,
+  lastDuplexState: null,
+  testingMouth: false,
+  speechDetected: false,
+  appendedVoiceTurnIds: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -507,50 +615,84 @@ function updateMicMeterUi(rms, dbfsInfo = null) {
     state.micPeakNorm = Math.max(info.normalized, state.micPeakNorm - 0.035);
   }
 
+  const speechNow = !state.micMuted && rms >= 0.015;
+  state.speechDetected = speechNow;
+
   const orb = $("voice-orb");
   if (orb) {
     orb.style.setProperty("--orb-level", state.micMuted ? "0" : info.normalized.toFixed(3));
+    orb.classList.toggle("is-speech-detected", speechNow);
   }
   const fill = $("mic-rms-fill");
   const peak = $("mic-peak-hold");
   const dbfsLabel = $("mic-dbfs-label");
+  const liveMeter = $("voice-live-meter");
+  const roundedDb = Math.round(state.micDbfs);
   if (fill) fill.style.width = `${Math.round(state.micNormLevel * 100)}%`;
   if (peak) {
     peak.style.left = `${Math.min(98, Math.round(state.micPeakNorm * 100))}%`;
     peak.style.opacity = state.micPeakNorm > 0.02 ? "0.95" : "0";
   }
-  if (dbfsLabel) dbfsLabel.textContent = `${Math.round(state.micDbfs)} dB`;
+  if (dbfsLabel) dbfsLabel.textContent = `${roundedDb} dB`;
+  if (liveMeter) {
+    liveMeter.classList.toggle("is-speech", speechNow);
+    if (state.micMuted) {
+      liveMeter.textContent = "Mic muted";
+    } else if (speechNow) {
+      liveMeter.textContent = `Speech detected · ${roundedDb} dB`;
+    } else if (state.micActive) {
+      liveMeter.textContent = `Mic live · ${roundedDb} dB`;
+    } else {
+      liveMeter.textContent = `Mic ready · ${roundedDb} dB`;
+    }
+  }
+}
+
+function appendCompletedVoiceTurnToChat(msg) {
+  const say = String(msg?.say || msg?.text || "").trim();
+  if (!say) return;
+  const turnKey = `${msg.session_id || "voice"}:${msg.turn_id ?? Date.now()}`;
+  if (state.appendedVoiceTurnIds.has(turnKey)) return;
+  state.appendedVoiceTurnIds.add(turnKey);
+  state.chatTurns.push({ role: "user", content: "[Direct Neural Audio turn]" });
+  state.chatTurns.push({
+    role: "assistant",
+    content: say,
+    think: String(msg.think || ""),
+    streaming: false,
+    receipt: {
+      context_mode: "direct_audio",
+      max_tokens: msg.max_tokens || DEFAULT_MAX_TOKENS,
+    },
+  });
+  renderChatMessages();
 }
 
 function renderVoiceStage() {
   const caps = state.capabilities;
-  const audioDirect = caps?.features?.["audio.direct"] || { state: "unsupported", verified: false };
-  const audioDuplex = caps?.features?.["audio.duplex"] || { state: "unsupported", verified: false };
-  const audioRollback = caps?.features?.["audio.gdn_restore"] || { state: "unsupported", verified: false };
-  const isTier2Live = Boolean(audioDirect.verified && audioDuplex.verified && audioRollback.verified);
   const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
-  const receipt = snap.latestProviderReceipt || state.chimeraStatus?.provider_receipt || null;
-  const pairing = resolvePlatoEarPairing(caps, state.chimeraStatus, receipt);
+  const receipt = snap.latestProviderReceipt || state.voiceSessionReady?.provider_receipt || state.chimeraStatus?.provider_receipt || null;
+  const view = resolveVoiceOrbPresentation({
+    capabilities: caps,
+    chimeraStatus: state.chimeraStatus,
+    voiceSessionReady: state.voiceSessionReady,
+    providerReceipt: receipt,
+    orbState: state.voiceOrbState,
+    micMuted: state.micMuted,
+    speakerActive: Boolean(snap.speakerActive),
+    echoMode: state.echoMode,
+    pttPressed: state.pttPressed,
+    voiceCaption: state.voiceCaption,
+  });
 
   const orb = $("voice-orb");
-  const orbState = state.micMuted
-    ? "muted"
-    : snap.speakerActive
-      ? "speaking"
-      : state.voiceOrbState || "listening";
-  if (orb) orb.className = `voice-orb state-${orbState}`;
+  if (orb) {
+    orb.className = `voice-orb state-${view.orbClass}${state.speechDetected && !state.micMuted ? " is-speech-detected" : ""}`;
+  }
 
-  const titleMap = {
-    listening: state.echoMode === "push_to_talk" ? (state.pttPressed ? "Listening (PTT)" : "Hold Space to Talk") : "Listening",
-    thinking: "Thinking",
-    speaking: "Speaking",
-    muted: "Muted",
-  };
-  $("voice-state-title").textContent = titleMap[orbState] || "Listening";
-  $("voice-caption").textContent = state.voiceCaption;
-  $("voice-honest-note").textContent = isTier2Live
-    ? `${pairing} · Live Direct Neural Audio`
-    : "Tier 0 Preview · Local Mic + AEC3 active (attach GPU PlatoEar for live neural replies)";
+  $("voice-state-title").textContent = view.title;
+  $("voice-caption").textContent = view.subtitle;
+  $("voice-honest-note").textContent = view.honestNote;
 
   const muteBtn = $("btn-voice-mute");
   muteBtn.classList.toggle("is-muted", state.micMuted);
@@ -563,16 +705,93 @@ function renderVoiceStage() {
   pttBtn.classList.toggle("btn-ptt-active", isPtt && state.pttPressed);
   pttBtn.textContent = state.pttPressed ? "Talking… (Release)" : "Hold Space to Talk";
 
-  $("voice-pairing-meta").textContent = pairing;
+  const sendTurnBtn = $("btn-voice-send-turn");
+  if (sendTurnBtn) {
+    sendTurnBtn.classList.toggle("is-hidden", !view.showSendTurn);
+  }
+
+  const testMouthBtn = $("btn-voice-test-mouth");
+  if (testMouthBtn) {
+    testMouthBtn.classList.toggle("is-hidden", !view.showTestMouth);
+    testMouthBtn.disabled = Boolean(state.testingMouth);
+    testMouthBtn.textContent = state.testingMouth ? "Testing Speaker…" : "Test Voice Output";
+  }
+
+  $("voice-pairing-meta").textContent = view.pairing;
   $("voice-guard-meta").textContent = `${state.echoMode} · ${snap.aec3ReferenceRouted ? "AEC3 ref" : "std out"} · ${state.micFramesSent} fr`;
   renderAudioDiagnostics();
 }
 
+function sendManualVoiceTurn() {
+  const rx = ensureAudioReceiver();
+  rx.unlockSpeaker();
+  if (state.audioWs && state.audioWs.readyState === 1) {
+    try {
+      state.voiceOrbState = "thinking";
+      state.voiceCaption = "Sending turn…";
+      state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
+      renderVoiceStage();
+    } catch {
+      showToast("Voice socket unavailable", true);
+    }
+  }
+}
+
+async function runTestMouthOutput() {
+  const rx = ensureAudioReceiver();
+  rx.unlockSpeaker();
+  state.testingMouth = true;
+  state.voiceCaption = "Testing live MOSS-TTS-Realtime speaker output…";
+  renderVoiceStage();
+
+  const text = "KVDeck voice output and echo cancellation are online.";
+  if (state.audioWs && state.audioWs.readyState === 1) {
+    try {
+      state.audioWs.send(JSON.stringify({ type: "test_mouth", text }));
+      return;
+    } catch {
+      // Fall through to HTTP test_mouth
+    }
+  }
+  try {
+    const res = await api.testChimeraMouth(text);
+    if (res?.ok && res.pcm16_b64) {
+      rx.playBase64Pcm16(res.pcm16_b64, res.sample_rate || 24000);
+      state.voiceCaption = res.spoken_text || text;
+    } else {
+      state.voiceCaption = res?.error || "Live MOSS-TTS-Realtime mouth endpoint is not connected.";
+      showToast(state.voiceCaption, true);
+    }
+  } catch (err) {
+    state.voiceCaption = err?.message || "Voice output test failed.";
+    showToast(state.voiceCaption, true);
+  } finally {
+    state.testingMouth = false;
+    renderVoiceStage();
+  }
+}
+
 async function enterVoiceMode() {
+  // Unlock playback AudioContext & WebRTC AEC3 <audio> synchronously inside user click gesture!
+  const rx = ensureAudioReceiver();
+  rx.unlockSpeaker();
+
   state.voiceModeActive = true;
   state.micMuted = false;
-  state.voiceOrbState = "listening";
-  state.voiceCaption = "Speak naturally — AEC3 and top-end limiting active.";
+  state.voiceStatus = null;
+  state.testingMouth = false;
+  state.speechDetected = false;
+  const initView = resolveVoiceOrbPresentation({
+    capabilities: state.capabilities,
+    chimeraStatus: state.chimeraStatus,
+    voiceSessionReady: state.voiceSessionReady,
+    echoMode: state.echoMode,
+  });
+  state.voiceOrbState = initView.isDirectAudioLive ? "listening" : "check";
+  state.voiceCaption = initView.isDirectAudioLive
+    ? "Speak naturally — Direct Neural Audio and AEC3 active."
+    : TIER0_CHECK_SUBTITLE;
+
   $("chat-stage").classList.add("is-hidden");
   $("voice-stage").classList.remove("is-hidden");
   $("voice-stage").setAttribute("aria-hidden", "false");
@@ -582,23 +801,95 @@ async function enterVoiceMode() {
 
   // One-click: automatically connect WS + start mic capture
   if (!state.audioWs || state.audioWs.readyState > 1) {
-    const rx = ensureAudioReceiver();
     state.audioWsStatus = "connecting";
     state.audioWs = connectDirectAudioWs({
       onStatus(st) {
         state.audioWsStatus = st;
         if (st === "closed" || st === "error") {
           rx.flushSpeakerOutput();
+          state.testingMouth = false;
         }
         renderVoiceStage();
       },
       onJson(msg) {
+        if (!msg || typeof msg !== "object") return;
         rx.handleJson(msg);
-        if (msg.type === "transcript" || msg.type === "say" || msg.text) {
-          state.voiceCaption = String(msg.text || msg.content || state.voiceCaption);
+        const t = String(msg.type || "");
+        if (t === "session_ready") {
+          state.voiceSessionReady = msg;
+          if (!state.chimeraStatus) state.chimeraStatus = {};
+          if (msg.per_organ_modes) state.chimeraStatus.per_organ_modes = msg.per_organ_modes;
+          if (typeof msg.live_neural_verified === "boolean") {
+            state.chimeraStatus.live_neural_verified = msg.live_neural_verified;
+          }
+          if (msg.provider_receipt) state.chimeraStatus.provider_receipt = msg.provider_receipt;
+          const liveNow = Boolean(msg.direct_audio_brain_ready || msg.live_neural_verified);
+          state.voiceOrbState = state.micMuted ? "muted" : liveNow ? "listening" : "check";
+          if (liveNow && state.voiceCaption === TIER0_CHECK_SUBTITLE) {
+            state.voiceCaption = "Speak naturally — Direct Neural Audio and AEC3 active.";
+          }
+          renderVoiceStage();
+          return;
         }
-        if (msg.type === "thinking") state.voiceOrbState = "thinking";
-        renderVoiceStage();
+        if (t === "duplex_telemetry") {
+          state.lastDuplexState = msg.state || null;
+          if (state.drawerOpen && state.drawerTab === "audio") {
+            renderAudioDiagnostics();
+          }
+          return;
+        }
+        if (t === "voice_status") {
+          state.voiceStatus = msg;
+          state.testingMouth = false;
+          if (msg.message) state.voiceCaption = String(msg.message);
+          if (msg.ready === false || msg.code === "DIRECT_AUDIO_BRAIN_OFFLINE") {
+            state.voiceOrbState = state.micMuted ? "muted" : "check";
+          }
+          renderVoiceStage();
+          return;
+        }
+        if (t === "thinking") {
+          state.voiceOrbState = "thinking";
+          state.voiceCaption = "Thinking…";
+          renderVoiceStage();
+          return;
+        }
+        if (t === "brain_reply") {
+          const spoken = String(msg.say || msg.text || "").trim();
+          if (spoken) state.voiceCaption = spoken;
+          renderVoiceStage();
+          return;
+        }
+        if (t === "turn_complete") {
+          state.voiceOrbState = state.micMuted ? "muted" : "listening";
+          const spoken = String(msg.say || msg.text || "").trim();
+          if (spoken) state.voiceCaption = spoken;
+          appendCompletedVoiceTurnToChat(msg);
+          renderVoiceStage();
+          return;
+        }
+        if (t === "test_mouth_ack") {
+          state.testingMouth = false;
+          if (msg.text) state.voiceCaption = String(msg.text);
+          renderVoiceStage();
+          return;
+        }
+        if (t === "provider_receipt") {
+          renderVoiceStage();
+          return;
+        }
+        if (t === "error") {
+          state.testingMouth = false;
+          state.voiceOrbState = state.micMuted ? "muted" : "listening";
+          state.voiceCaption = String(msg.error || "Voice session error");
+          showToast(state.voiceCaption, true);
+          renderVoiceStage();
+          return;
+        }
+        if (t === "transcript" || t === "say" || msg.text) {
+          state.voiceCaption = String(msg.text || msg.say || msg.content || state.voiceCaption);
+          renderVoiceStage();
+        }
       },
       onBinary(buf) {
         rx.handleBinary(buf);
@@ -1372,10 +1663,24 @@ function wireEvents() {
   });
 
   const pttBtn = $("btn-voice-ptt");
-  pttBtn.addEventListener("pointerdown", () => setPttPressed(true));
+  pttBtn.addEventListener("pointerdown", () => {
+    ensureAudioReceiver().unlockSpeaker();
+    setPttPressed(true);
+  });
   pttBtn.addEventListener("pointerup", () => setPttPressed(false));
   pttBtn.addEventListener("pointerleave", () => setPttPressed(false));
   pttBtn.addEventListener("pointercancel", () => setPttPressed(false));
+
+  const sendTurnBtn = $("btn-voice-send-turn");
+  if (sendTurnBtn) {
+    sendTurnBtn.addEventListener("click", () => sendManualVoiceTurn());
+  }
+  const testMouthBtn = $("btn-voice-test-mouth");
+  if (testMouthBtn) {
+    testMouthBtn.addEventListener("click", () => {
+      runTestMouthOutput().catch(() => {});
+    });
+  }
 
   window.addEventListener("keydown", (evt) => {
     if (evt.code !== "Space" || evt.repeat) return;

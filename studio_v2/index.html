@@ -170,16 +170,21 @@
           <div class="voice-ambient" aria-hidden="true"></div>
 
           <div class="voice-center">
-            <div id="voice-orb" class="voice-orb state-listening">
+            <div id="voice-orb" class="voice-orb state-check">
               <div class="orb-halo"></div>
               <div class="orb-ring"></div>
               <div class="orb-core"></div>
             </div>
 
-            <div id="voice-state-title" class="voice-state-title">Listening</div>
-            <div id="voice-caption" class="voice-caption">Speak naturally — AEC3 and top-end limiting active.</div>
+            <div id="voice-state-title" class="voice-state-title">Mic &amp; AEC3 Check</div>
+            <div id="voice-caption" class="voice-caption">Your mic is live locally (speak to see the orb react) — attach GPU PlatoEar for live neural replies.</div>
+            <div id="voice-live-meter" class="voice-live-meter mono">Mic ready · -54 dB</div>
             <div id="voice-honest-note" class="voice-honest-note"></div>
-            <button type="button" id="btn-voice-ptt" class="btn btn-secondary btn-sm is-hidden">Hold Space to Talk</button>
+            <div class="voice-action-pills">
+              <button type="button" id="btn-voice-ptt" class="btn btn-secondary btn-sm is-hidden">Hold Space to Talk</button>
+              <button type="button" id="btn-voice-send-turn" class="btn btn-primary btn-sm is-hidden">Send Turn</button>
+              <button type="button" id="btn-voice-test-mouth" class="btn btn-secondary btn-sm is-hidden">Test Voice Output</button>
+            </div>
           </div>
 
           <div class="voice-dock-wrap">

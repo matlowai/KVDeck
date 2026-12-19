@@ -21,6 +21,7 @@ Zero GPU touch (`CUDA_VISIBLE_DEVICES=""`). Verifies:
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import math
 import os
@@ -33,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Any, Optional
 import unittest
 import urllib.error
 import urllib.request
@@ -799,6 +801,287 @@ class TestStudioEndpointsLiveWsCockpitAndHygiene(unittest.TestCase):
         node_proc = subprocess.run([node_bin, "--input-type=module", "-e", js_code], capture_output=True, text=True, check=False)
         self.assertEqual(node_proc.returncode, 0, node_proc.stderr)
         self.assertIn("CHIMERA_LIVE_STUDIO_NODE_OK", node_proc.stdout)
+
+
+class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
+    def test_igor_direct_audio_request_builder_and_live_box0_sidecar_e2e_and_fail_closed(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from kvlink.chimera.chimerad import (
+            ChimeraDaemon,
+            MUSE_GLIMMER_AUDIO_HIDDEN_SIZE,
+            OrganEndpointConfig,
+            build_igor_direct_audio_request,
+        )
+        from kvlink.studio.adapters import OpenAIFallbackAdapter
+        from kvlink.studio.guardrails import GuardrailsEngine
+        from kvlink.studio.kernel import StudioKernel
+        from kvlink.studio.server import StudioHTTPServer
+
+        # 1. Verify PlatoEar -> Igor precomputed_embeddings_b64 request construction
+        n_tok = 4
+        h_dim = MUSE_GLIMMER_AUDIO_HIDDEN_SIZE
+        bf16_raw = struct.pack("<H", 0x3F80) * (n_tok * h_dim)
+        precomp_b64 = base64.b64encode(bf16_raw).decode("ascii")
+        precomp_payload = {
+            "format": "processor_output",
+            "modality": "image",
+            "dtype": "bfloat16",
+            "num_tokens": n_tok,
+            "hidden_size": h_dim,
+            "hash": 123456789,
+            "hash_feature_digest": "ab" * 32,
+            "precomputed_embeddings_b64": precomp_b64,
+        }
+        gen_url, gen_body = build_igor_direct_audio_request(
+            precomp_payload,
+            igor_audio_url="http://127.0.0.1:18820/generate",
+            brain_model="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+            max_tokens=262_144,
+            available_ctx=130_000,
+        )
+        self.assertEqual(gen_url, "http://127.0.0.1:18820/generate")
+        self.assertIn("<|patch|>", gen_body["text"])
+        self.assertEqual(len(gen_body["image_data"]), 1)
+        self.assertEqual(gen_body["image_data"][0]["precomputed_embeddings_b64"], precomp_b64)
+        self.assertEqual(gen_body["image_data"][0]["hidden_size"], 6656)
+        self.assertEqual(gen_body["sampling_params"]["max_new_tokens"], 130_000)
+        self.assertNotIn("thinking_token_budget", gen_body)
+        self.assertNotIn("thinking_token_budget", gen_body["sampling_params"])
+
+        # 2. Spin up deterministic mock sidecar (ear + mouth + reflex + igor) & test full live WS turn + test_mouth!
+        mock_hits: dict[str, list[dict[str, Any]]] = {
+            "ear": [],
+            "mouth": [],
+            "reflex": [],
+            "igor": [],
+            "text_brain": [],
+        }
+        mouth_pcm_bytes = struct.pack("<h", 1800) * 960  # 40 ms @ 24 kHz
+        mouth_pcm_b64 = base64.b64encode(mouth_pcm_bytes).decode("ascii")
+
+        class _MockSidecarHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                pass
+
+            def _reply(self, code: int, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+                if self.path == "/v1/ear/project":
+                    mock_hits["ear"].append(body)
+                    self._reply(
+                        200,
+                        {
+                            "ok": True,
+                            "format": "processor_output",
+                            "precomputed_embeddings_b64": precomp_b64,
+                            "num_tokens": n_tok,
+                            "hidden_size": h_dim,
+                            "hash": 987654321,
+                            "hash_feature_digest": "cd" * 32,
+                            "effective_hz": 12.0,
+                        },
+                    )
+                elif self.path == "/v1/mouth/speak":
+                    mock_hits["mouth"].append(body)
+                    self._reply(200, {"ok": True, "pcm16_b64": mouth_pcm_b64, "sample_rate": 24_000})
+                elif self.path == "/v1/reflex/tick":
+                    mock_hits["reflex"].append(body)
+                    self._reply(
+                        200,
+                        {
+                            "label": "YIELD_SPEAK",
+                            "probs": {"idle": 0.02, "wait": 0.06, "yield_speak": 0.88, "backchannel": 0.02, "barge_in": 0.02},
+                            "sad_speech_prob": 0.92,
+                            "should_trigger_brain": True,
+                            "should_cancel_mouth": False,
+                        },
+                    )
+                elif self.path == "/generate":
+                    mock_hits["igor"].append(body)
+                    self._reply(
+                        200,
+                        {
+                            "text": "<think>Internal reasoning over direct neural audio.</think>Hello Dylan, I heard you directly!",
+                            "output_ids": [101, 102, 103, 104],
+                            "meta_info": {"finish_reason": {"type": "stop"}},
+                        },
+                    )
+                elif self.path == "/v1/chat/completions":
+                    mock_hits["text_brain"].append(body)
+                    self._reply(200, {"choices": [{"message": {"content": "SHOULD NOT BE CALLED"}}]})
+                else:
+                    self._reply(404, {"ok": False})
+
+        sidecar_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockSidecarHandler)
+        sidecar_port = sidecar_srv.server_address[1]
+        threading.Thread(target=sidecar_srv.serve_forever, daemon=True).start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws_root = Path(td) / "ws"
+                ws_root.mkdir()
+                guardrails = GuardrailsEngine(ws_root, audit_path=Path(td) / "audit.jsonl")
+                kernel = StudioKernel(
+                    workspace_root=ws_root,
+                    adapter=OpenAIFallbackAdapter(base_url=f"http://127.0.0.1:{sidecar_port}"),
+                    guardrails=guardrails,
+                    studio_ui_dir=REPO_ROOT / "studio",
+                    state_dir=Path(td) / "state",
+                )
+                srv = StudioHTTPServer(
+                    ("127.0.0.1", 0),
+                    kernel,
+                    chimera_mode="live",
+                    chimera_ear_url=f"http://127.0.0.1:{sidecar_port}/v1/ear/project",
+                    chimera_mouth_url=f"http://127.0.0.1:{sidecar_port}/v1/mouth/speak",
+                    chimera_reflex_url=f"http://127.0.0.1:{sidecar_port}/v1/reflex/tick",
+                    chimera_igor_audio_url=f"http://127.0.0.1:{sidecar_port}/generate",
+                )
+                port = srv.server_address[1]
+                token = guardrails.human_token
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+                try:
+                    # 2a. Human-scoped POST /api/studio/chimera/test_mouth fails closed without token, works with token
+                    req_unauth = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/studio/chimera/test_mouth",
+                        data=json.dumps({"text": "Test speaker"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Host": f"127.0.0.1:{port}"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                        urllib.request.urlopen(req_unauth, timeout=5.0)
+                    self.assertEqual(ctx_err.exception.code, 403)
+
+                    req_auth = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/studio/chimera/test_mouth",
+                        data=json.dumps({"text": "Test speaker"}).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Host": f"127.0.0.1:{port}",
+                            "X-Studio-Human-Token": token,
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_auth, timeout=5.0) as resp:
+                        tm = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(tm["ok"])
+                    self.assertTrue(tm["live_mouth"])
+                    self.assertEqual(tm["pcm16_b64"], mouth_pcm_b64)
+
+                    # 2b. Full RFC-6455 WS roundtrip: commit_utterance -> ear -> igor -> mouth -> binary PCM16 -> turn_complete!
+                    async def _ws_live_igor() -> None:
+                        import websockets
+
+                        async with websockets.connect(
+                            f"ws://127.0.0.1:{port}/ws/studio/chimera/direct_audio?token={token}"
+                        ) as ws:
+                            ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                            self.assertEqual(ready["type"], "session_ready")
+                            self.assertTrue(ready["direct_audio_brain_ready"])
+                            self.assertTrue(ready["mouth_ready"])
+                            self.assertTrue(ready["live_neural_verified"])
+
+                            # Trigger turn via commit_utterance (verifies event loop is NOT blocked waiting for next frame!)
+                            await ws.send(json.dumps({"type": "commit_utterance"}))
+
+                            seen_types: list[str] = []
+                            binary_chunks: list[bytes] = []
+                            brain_reply_ev: Optional[dict[str, Any]] = None
+                            turn_complete_ev: Optional[dict[str, Any]] = None
+                            for _ in range(25):
+                                msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(msg, bytes):
+                                    binary_chunks.append(msg)
+                                    continue
+                                ev = json.loads(msg)
+                                seen_types.append(ev.get("type", ""))
+                                if ev.get("type") == "brain_reply":
+                                    brain_reply_ev = ev
+                                elif ev.get("type") == "turn_complete":
+                                    turn_complete_ev = ev
+                                    break
+
+                            self.assertIn("thinking", seen_types)
+                            self.assertIsNotNone(brain_reply_ev)
+                            self.assertEqual(brain_reply_ev["say"], "Hello Dylan, I heard you directly!")
+                            self.assertNotIn("<think>", brain_reply_ev["say"])
+                            self.assertGreaterEqual(len(binary_chunks), 1)
+                            self.assertIsNotNone(turn_complete_ev)
+                            self.assertTrue(turn_complete_ev["live_neural_verified"])
+                            self.assertEqual(turn_complete_ev["audio_hidden_size"], 6656)
+
+                            # Also verify WS test_mouth streams binary PCM16 + test_mouth_ack
+                            await ws.send(json.dumps({"type": "test_mouth", "text": "Speaker check"}))
+                            tm_bin = 0
+                            tm_ack = None
+                            for _ in range(15):
+                                m = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(m, bytes):
+                                    tm_bin += 1
+                                else:
+                                    e = json.loads(m)
+                                    if e.get("type") == "test_mouth_ack":
+                                        tm_ack = e
+                                        break
+                            self.assertIsNotNone(tm_ack)
+                            self.assertTrue(tm_ack["ok"])
+                            self.assertGreaterEqual(tm_bin, 1)
+
+                    asyncio.run(_ws_live_igor())
+                    self.assertEqual(len(mock_hits["ear"]), 1)
+                    self.assertEqual(len(mock_hits["igor"]), 1)
+                    self.assertEqual(mock_hits["igor"][0]["image_data"][0]["precomputed_embeddings_b64"], precomp_b64)
+                    self.assertEqual(len(mock_hits["text_brain"]), 0)
+                    self.assertEqual(len(srv.chimera._direct_audio_audit_log), 1)
+                    self.assertIn(
+                        "<think>Internal reasoning over direct neural audio.</think>",
+                        srv.chimera._direct_audio_audit_log[0]["raw_content"],
+                    )
+                    audit_jsonl = Path(td) / "state" / "chimera_direct_audio_audit.jsonl"
+                    self.assertTrue(audit_jsonl.is_file())
+                    self.assertIn("Internal reasoning over direct neural audio", audit_jsonl.read_text(encoding="utf-8"))
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+            # 3. Fail-closed check: mode="live" with text-only brain_url (NO PlatoEar/Igor audio) NEVER calls text_brain!
+            daemon_text_only = ChimeraDaemon(
+                mode="live",
+                endpoints=OrganEndpointConfig(brain_url=f"http://127.0.0.1:{sidecar_port}/v1/chat/completions"),
+                flare_audio_enabled=False,
+            )
+            sess_offline = daemon_text_only.create_direct_audio_session()
+            self.assertFalse(sess_offline.build_session_ready_payload()["direct_audio_brain_ready"])
+
+            async def _run_offline_turn() -> None:
+                try:
+                    await sess_offline.commit_utterance(wait_for_completion=True)
+                finally:
+                    await sess_offline.close()
+
+            asyncio.run(_run_offline_turn())
+            self.assertEqual(len(mock_hits["text_brain"]), 0, "MUST NEVER send fake placeholder text to text-only brain!")
+            status_evs = [e for e in sess_offline.emitted_json_events if e.get("type") == "voice_status"]
+            self.assertEqual(len(status_evs), 1)
+            self.assertFalse(status_evs[0]["ready"])
+            self.assertEqual(status_evs[0]["code"], "DIRECT_AUDIO_BRAIN_OFFLINE")
+            self.assertEqual(len(sess_offline.emitted_audio_chunks), 0)
+
+            tm_off = daemon_text_only.test_mouth({"text": "Hi"})
+            self.assertFalse(tm_off["ok"])
+            self.assertEqual(tm_off["code"], "MOUTH_OFFLINE")
+        finally:
+            sidecar_srv.shutdown()
+            sidecar_srv.server_close()
 
 
 if __name__ == "__main__":

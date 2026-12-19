@@ -164,6 +164,10 @@ export const api = {
     return requestJson("/api/studio/chimera/barge_in", { method: "POST", body: { reason } });
   },
 
+  testChimeraMouth(text = "KVDeck voice output and echo cancellation are online.") {
+    return requestJson("/api/studio/chimera/test_mouth", { method: "POST", body: { text } });
+  },
+
   async streamChat(
     {
       message,
@@ -426,6 +430,7 @@ export function createEpochSafeAudioReceiver({
   let speakerMediaDest = null;
   let speakerAudioEl = null;
   let aec3ReferenceRouted = false;
+  let speakerUnlocked = false;
   let nextPlayTime = 0;
   let activeSources = new Set();
   let speakerRms = 0;
@@ -575,6 +580,44 @@ export function createEpochSafeAudioReceiver({
     return out;
   }
 
+  function unlockSpeaker() {
+    if (!enableSpeakerOutput) {
+      return { unlocked: false, state: "disabled", aec3ReferenceRouted };
+    }
+    const ctx = ensureSpeakerChain(defaultSampleRate);
+    if (!ctx) {
+      return { unlocked: false, state: "headless", aec3ReferenceRouted: false };
+    }
+    try {
+      if (typeof ctx.resume === "function") {
+        ctx.resume().catch(() => {});
+      }
+      if (speakerAudioEl && typeof speakerAudioEl.play === "function") {
+        speakerAudioEl.play().catch(() => {});
+      }
+      speakerUnlocked = true;
+      return { unlocked: true, state: String(ctx.state || "running"), aec3ReferenceRouted };
+    } catch {
+      return { unlocked: false, state: "error", aec3ReferenceRouted };
+    }
+  }
+
+  function playBase64Pcm16(b64, sampleRate = defaultSampleRate) {
+    if (!b64 || typeof atob !== "function") return { accepted: false, reason: "empty_b64" };
+    const bin = atob(String(b64));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const pcm = pcm16ToFloat32(bytes.buffer);
+    if (!pcm.length) return { accepted: false, reason: "empty_pcm" };
+    playedChunks += 1;
+    const sr = Number(sampleRate) > 0 ? Math.trunc(sampleRate) : defaultSampleRate;
+    playToSpeaker(pcm, sr);
+    onPlayPcm(pcm, { sampleRate: sr, epoch: activeEpoch, sessionId: activeSessionId });
+    return { accepted: true, samplesCount: pcm.length, epoch: activeEpoch };
+  }
+
   function getSpeakerState(nowMs = Date.now()) {
     const speakerActive = activeSources.size > 0 || nowMs < speakerEndMs;
     const inEchoTail =
@@ -668,6 +711,8 @@ export function createEpochSafeAudioReceiver({
 
     flushSpeakerOutput,
     disposeSpeakerOutput,
+    unlockSpeaker,
+    playBase64Pcm16,
     getSpeakerState,
 
     getSnapshot() {
@@ -678,6 +723,7 @@ export function createEpochSafeAudioReceiver({
         interrupted,
         playedChunks,
         droppedChunks,
+        speakerUnlocked,
         latestProviderReceipt,
         ...getSpeakerState(),
       };

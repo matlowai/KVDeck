@@ -24,6 +24,8 @@ import io
 import ipaddress
 import json
 import math
+import os
+from pathlib import Path
 import re
 import struct
 import threading
@@ -128,6 +130,113 @@ def _is_allowed_local_endpoint(url: str, *, allow_ws: bool = False) -> bool:
 
 VALID_MOUTH_ENGINES: tuple[str, ...] = ("moss_tts_realtime", "minimax_h3_cinema")
 VALID_TRANSPORT_MODES: tuple[str, ...] = ("direct_audio_ws", "http_loopback")
+MUSE_GLIMMER_AUDIO_HIDDEN_SIZE: int = 6656
+
+
+def build_igor_direct_audio_request(
+    precomputed_payload: Mapping[str, Any],
+    *,
+    igor_audio_url: str,
+    brain_model: str = "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+    max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS,
+    available_ctx: Optional[int] = None,
+    b10_facts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
+    recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
+) -> tuple[str, dict[str, Any]]:
+    """Build a genuine SGLang Direct Neural Audio request (`precomputed_embeddings_b64` + `<|patch|>`).
+
+    Strict invariants:
+      - Direct Neural Audio only (zero ASR/transcript text injection).
+      - `max_tokens` obeys standing ceiling `min(max(65536, max_tokens), available_ctx)` with zero `thinking_token_budget`.
+      - Outbound URL is restricted to loopback or private LAN.
+    """
+    raw_url = str(igor_audio_url or "").strip().rstrip("/")
+    if not raw_url or not _is_allowed_local_endpoint(raw_url):
+        raise ValueError(f"igor_audio_url must target loopback or private LAN, got {igor_audio_url!r}")
+    if not isinstance(precomputed_payload, Mapping) or not str(
+        precomputed_payload.get("precomputed_embeddings_b64") or ""
+    ).strip():
+        raise ValueError("precomputed_payload must include non-empty 'precomputed_embeddings_b64'")
+    num_tokens = int(precomputed_payload.get("num_tokens") or 0)
+    hidden_size = int(precomputed_payload.get("hidden_size") or 0)
+    if num_tokens <= 0 or hidden_size <= 0:
+        raise ValueError(
+            f"precomputed_payload must specify positive num_tokens and hidden_size, got ({num_tokens}, {hidden_size})"
+        )
+
+    clean_mm_item: dict[str, Any] = {
+        "format": str(precomputed_payload.get("format") or "processor_output"),
+        "modality": str(precomputed_payload.get("modality") or "image"),
+        "dtype": str(precomputed_payload.get("dtype") or "bfloat16"),
+        "num_tokens": num_tokens,
+        "hidden_size": hidden_size,
+        "precomputed_embeddings_b64": str(precomputed_payload["precomputed_embeddings_b64"]),
+    }
+    if precomputed_payload.get("hash") is not None:
+        clean_mm_item["hash"] = int(precomputed_payload["hash"])
+    if precomputed_payload.get("hash_feature_digest"):
+        clean_mm_item["hash_feature_digest"] = str(precomputed_payload["hash_feature_digest"])
+
+    req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
+    if available_ctx is not None and int(available_ctx) > 0:
+        eff_max = min(req_max, int(available_ctx))
+    else:
+        eff_max = req_max
+
+    fact_lines = "; ".join(f"{f['key']}={f['value']}" for f in list(b10_facts)[:12] if f.get("key"))
+    tomb_clause = ""
+    if recent_tombstones:
+        tomb_parts = [
+            f"{t['key']}: superseded {t.get('superseded_value')} -> active {t.get('replaced_by')}"
+            for t in list(recent_tombstones)[-8:]
+            if t.get("key")
+        ]
+        if tomb_parts:
+            tomb_clause = (
+                " SUPERSEDED/TOMBSTONED facts (NEVER report superseded values as active): "
+                + "; ".join(tomb_parts)
+                + "."
+            )
+    fact_clause = f" Active .kvcore/ B10 facts: ({fact_lines})." if fact_lines else ""
+    sys_prompt = (
+        "You are Chimera Brain running on KVDeck via Direct Neural Audio (PlatoEar)."
+        f"{fact_clause}{tomb_clause} "
+        "Listen directly to the user's audio embeddings and reply concisely in natural spoken English."
+    )
+
+    if raw_url.endswith("/v1/chat/completions") or raw_url.endswith("/chat/completions"):
+        return raw_url, {
+            "model": str(brain_model),
+            "max_tokens": eff_max,
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": "<|patch|>"},
+            ],
+            "image_data": [clean_mm_item],
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "stream": False,
+        }
+
+    target_url = raw_url if raw_url.endswith("/generate") else f"{raw_url}/generate"
+    prompt_text = (
+        f"<|begin_of_text|><|start|>system<|message|>{sys_prompt}<|eot|>"
+        f"<|start|>user<|message|><|patch|><|eot|>"
+        f"<|start|>assistant to=user<|message|>"
+    )
+    return target_url, {
+        "text": prompt_text,
+        "image_data": [clean_mm_item],
+        "sampling_params": {
+            "max_new_tokens": eff_max,
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+        },
+        "return_logprob": False,
+        "stream": False,
+    }
 
 
 @dataclass(frozen=True)
@@ -137,6 +246,7 @@ class OrganEndpointConfig:
     ear_url: Optional[str] = None
     reflex_url: Optional[str] = None
     brain_url: Optional[str] = None
+    igor_audio_url: Optional[str] = None
     memory_url: Optional[str] = None
     mouth_url: Optional[str] = None
     world_url: Optional[str] = None
@@ -149,7 +259,15 @@ class OrganEndpointConfig:
             raise ValueError(
                 f"OrganEndpointConfig.max_tokens ({self.max_tokens}) must be >= {HARD_MIN_BRAIN_MAX_TOKENS}"
             )
-        for field_name in ("ear_url", "reflex_url", "brain_url", "memory_url", "mouth_url", "world_url"):
+        for field_name in (
+            "ear_url",
+            "reflex_url",
+            "brain_url",
+            "igor_audio_url",
+            "memory_url",
+            "mouth_url",
+            "world_url",
+        ):
             val = getattr(self, field_name)
             if val is not None and not _is_allowed_local_endpoint(val):
                 raise ValueError(
@@ -304,8 +422,11 @@ class ChimeraDaemon:
             tau_yield=float(self.controller.config.duplex_tau_yield),
             tau_backchannel=float(self.controller.config.duplex_tau_backchannel),
             tau_barge=float(self.controller.config.duplex_tau_barge),
+            reflex_http_url=self.endpoints.reflex_url,
+            session_id=session_id,
             retconshear=self.retconshear,
         )
+        self._direct_audio_audit_log: list[dict[str, Any]] = []
         self._onset_guard_enabled = bool(onset_guard_enabled)
         self.onset_guard = OnsetBreathChimeGuard()
         self.steerspeech_clamp = SteerSpeechCH3v3DialClamp()
@@ -372,18 +493,32 @@ class ChimeraDaemon:
         mode: str = "auto",
         ear_url: Optional[str] = None,
         mouth_url: Optional[str] = None,
+        reflex_url: Optional[str] = None,
+        igor_audio_url: Optional[str] = None,
         config: SpeculativeTurnConfig | None = None,
         session_id: str = "kvdeck-chimera-session",
     ) -> "ChimeraDaemon":
         """Build a `ChimeraDaemon` bound to a `StudioKernel`, auto-wiring a live HTTP Brain when available."""
         daemon = cls(
             mode="loopback_echo" if mode != "live" else "live",
-            endpoints=OrganEndpointConfig(ear_url=ear_url, mouth_url=mouth_url),
+            endpoints=OrganEndpointConfig(
+                ear_url=ear_url,
+                reflex_url=reflex_url,
+                igor_audio_url=igor_audio_url,
+                mouth_url=mouth_url,
+            ),
             kernel=kernel,
             config=config,
             session_id=session_id,
         )
-        daemon.sync_from_kernel(kernel, mode=mode, ear_url=ear_url, mouth_url=mouth_url)
+        daemon.sync_from_kernel(
+            kernel,
+            mode=mode,
+            ear_url=ear_url,
+            mouth_url=mouth_url,
+            reflex_url=reflex_url,
+            igor_audio_url=igor_audio_url,
+        )
         return daemon
 
     def sync_from_kernel(
@@ -393,13 +528,17 @@ class ChimeraDaemon:
         mode: str = "auto",
         ear_url: Optional[str] = None,
         mouth_url: Optional[str] = None,
+        reflex_url: Optional[str] = None,
+        igor_audio_url: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Auto-wire or refresh the live Brain organ from `StudioKernel.adapter` when live."""
+        """Auto-wire or refresh the live Brain & Direct Neural Audio organs from `StudioKernel.adapter`."""
         if mode not in ("auto", "loopback_echo", "live"):
             raise ValueError(f"Unsupported chimerad sync mode={mode!r}; expected 'auto', 'loopback_echo', or 'live'")
         self.kernel = kernel
         eff_ear = ear_url if ear_url is not None else self.endpoints.ear_url
         eff_mouth = mouth_url if mouth_url is not None else self.endpoints.mouth_url
+        eff_reflex = reflex_url if reflex_url is not None else self.endpoints.reflex_url
+        eff_igor_audio = igor_audio_url if igor_audio_url is not None else self.endpoints.igor_audio_url
         eff_max = max(
             HARD_MIN_BRAIN_MAX_TOKENS,
             int(getattr(kernel, "default_max_tokens", DEFAULT_BRAIN_MAX_TOKENS) or DEFAULT_BRAIN_MAX_TOKENS),
@@ -410,10 +549,14 @@ class ChimeraDaemon:
                 self.mode = "loopback_echo"
                 self.endpoints = OrganEndpointConfig(
                     ear_url=eff_ear,
+                    reflex_url=eff_reflex,
                     brain_url=None,
+                    igor_audio_url=eff_igor_audio,
                     mouth_url=eff_mouth,
                     max_tokens=eff_max,
                 )
+                self.ear_bridge.ear_http_url = eff_ear
+                self.duplex_reflex.reflex_http_url = eff_reflex
                 self._descriptors = self._build_descriptors()
             return {"mode": self.mode, "brain_url": None}
 
@@ -442,27 +585,41 @@ class ChimeraDaemon:
                     else f"{base_url}/v1/chat/completions"
                 )
 
-        target_mode = "live" if (mode == "live" or (mode == "auto" and live and brain_url)) else "loopback_echo"
+        has_live_sidecar = bool(eff_ear or eff_mouth or eff_reflex or eff_igor_audio)
+        target_mode = (
+            "live"
+            if (mode == "live" or (mode == "auto" and ((live and brain_url) or has_live_sidecar)))
+            else "loopback_echo"
+        )
         with self._lock:
             self.mode = target_mode
             self.endpoints = OrganEndpointConfig(
                 ear_url=eff_ear,
+                reflex_url=eff_reflex,
                 brain_url=brain_url if target_mode == "live" else None,
+                igor_audio_url=eff_igor_audio,
                 mouth_url=eff_mouth,
                 brain_model=brain_model,
                 max_tokens=eff_max,
                 request_timeout_s=self.endpoints.request_timeout_s,
             )
+            self.ear_bridge.ear_http_url = eff_ear
+            self.duplex_reflex.reflex_http_url = eff_reflex
             self._descriptors = self._build_descriptors()
             self.upsert_b10_fact("brain_max_tokens", str(eff_max), source="standing_order")
-        return {"mode": self.mode, "brain_url": self.endpoints.brain_url, "brain_model": self.endpoints.brain_model}
+        return {
+            "mode": self.mode,
+            "brain_url": self.endpoints.brain_url,
+            "igor_audio_url": self.endpoints.igor_audio_url,
+            "brain_model": self.endpoints.brain_model,
+        }
 
     def _build_descriptors(self) -> dict[OrganRole, ProviderDescriptor]:
         is_loopback = self.mode == "loopback_echo"
         available_roles = {
             OrganRole.EAR: is_loopback or bool(self.endpoints.ear_url),
             OrganRole.REFLEX: True,
-            OrganRole.BRAIN: is_loopback or bool(self.endpoints.brain_url),
+            OrganRole.BRAIN: is_loopback or bool(self.endpoints.brain_url or self.endpoints.igor_audio_url),
             OrganRole.MEMORY: True,
             OrganRole.MOUTH: is_loopback or bool(self.endpoints.mouth_url),
             OrganRole.WORLD: bool(self.endpoints.world_url),
@@ -761,6 +918,108 @@ class ChimeraDaemon:
             shm_dir=self.flare_client.shm_writer.shm_dir,
         )
 
+    def _record_direct_audio_audit(self, record: Mapping[str, Any]) -> None:
+        """Preserve original model response bodies & token IDs durably locally before spoken filtering."""
+        entry = {
+            "ts_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            **dict(record),
+        }
+        with self._lock:
+            self._direct_audio_audit_log.append(entry)
+            if len(self._direct_audio_audit_log) > 128:
+                del self._direct_audio_audit_log[:-128]
+            audit_dir = self._flare_audit_dir
+            if not audit_dir and self.kernel is not None:
+                k_state = getattr(self.kernel, "state_dir", None)
+                if k_state:
+                    audit_dir = str(k_state)
+        if audit_dir:
+            try:
+                p = Path(audit_dir)
+                p.mkdir(parents=True, exist_ok=True)
+                with (p / "chimera_direct_audio_audit.jsonl").open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+
+    def _estimate_available_ctx(self, *, audio_tokens: int = 0) -> Optional[int]:
+        """Compute available output context window from attached kernel adapter when known."""
+        adapter = getattr(self.kernel, "adapter", None) if self.kernel is not None else None
+        if adapter is None:
+            return None
+        n_ctx = getattr(adapter, "n_ctx", None)
+        if n_ctx is None and callable(getattr(adapter, "health", None)):
+            try:
+                h = adapter.health()
+                if isinstance(h, Mapping):
+                    n_ctx = h.get("n_ctx")
+            except Exception:
+                n_ctx = None
+        if n_ctx is None:
+            return None
+        try:
+            n_ctx_int = int(n_ctx)
+        except (TypeError, ValueError):
+            return None
+        if n_ctx_int <= 0:
+            return None
+        # Reserve modest prompt overhead (system instructions + audio tokens)
+        prompt_reserve = max(256, int(audio_tokens) + 256)
+        return max(1, n_ctx_int - prompt_reserve)
+
+    def test_mouth(self, payload: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Synthesize a short live MOSS-TTS-Realtime test phrase over HTTP (fail-closed if offline)."""
+        data = dict(payload or {})
+        text = str(data.get("text") or "KVDeck voice output and echo cancellation are online.").strip()[:240]
+        spoken = normalize_for_speech(text) or "KVDeck voice output and echo cancellation are online."
+        t0 = time.perf_counter()
+        with self._lock:
+            mouth_url = self.endpoints.mouth_url
+            is_live = self.mode == "live" and bool(mouth_url)
+            timeout_s = float(self.endpoints.request_timeout_s)
+            eff_scales = list(self._steering_scales_8["effective_scales"])
+            scales_map = {axis: float(val) for axis, val in zip(STEERSPEECH_DIAL_AXES, eff_scales)}
+        if not is_live or not mouth_url:
+            return {
+                "ok": False,
+                "live_mouth": False,
+                "code": "MOUTH_OFFLINE",
+                "error": "Live MOSS-TTS-Realtime mouth endpoint is not configured.",
+            }
+        try:
+            resp = _http_post_json(
+                mouth_url,
+                {
+                    "text": spoken,
+                    "steering_scales": scales_map,
+                    "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
+                },
+                timeout_s=timeout_s,
+            )
+            pcm_b64 = str(resp.get("pcm16_b64") or "")
+            wav_b64 = str(resp.get("audio_wav_b64") or "")
+            if not pcm_b64 and wav_b64:
+                raw_wav = base64.b64decode(wav_b64)
+                pcm_raw = raw_wav[44:] if len(raw_wav) > 44 else raw_wav
+                pcm_b64 = base64.b64encode(pcm_raw).decode("ascii")
+            return {
+                "ok": bool(pcm_b64 or wav_b64),
+                "live_mouth": True,
+                "spoken_text": spoken,
+                "sample_rate": int(resp.get("sample_rate", DEFAULT_MOUTH_SAMPLE_RATE)),
+                "pcm16_b64": pcm_b64,
+                "audio_wav_b64": wav_b64,
+                "mouth_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "provider_id": self._descriptors[OrganRole.MOUTH].provider_id,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "live_mouth": False,
+                "code": "MOUTH_REQUEST_FAILED",
+                "error": f"Live mouth request failed: {exc}",
+            }
+
     def execution_mode_summary(self) -> dict[str, Any]:
         """Compute honest per-organ and overall Direct Neural Audio execution mode (fail-closed)."""
         with self._lock:
@@ -769,7 +1028,14 @@ class ChimeraDaemon:
                 and (self.endpoints.ear_url or getattr(self.ear_bridge, "checkpoint_path", None))
             )
             reflex_live = bool(self.mode == "live" and self.endpoints.reflex_url)
-            brain_neural_live = bool(self._flare_audio_enabled and self._flare_audio_url)
+            igor_direct_live = bool(
+                self.mode == "live"
+                and self.endpoints.igor_audio_url
+                and self.endpoints.ear_url
+            )
+            brain_neural_live = bool(
+                (self._flare_audio_enabled and self._flare_audio_url) or igor_direct_live
+            )
             brain_http_live = bool(self.mode == "live" and self.endpoints.brain_url)
             mouth_live = bool(self.mode == "live" and self.endpoints.mouth_url)
             tools_live = self.kernel is not None
@@ -835,6 +1101,8 @@ class ChimeraDaemon:
                 tau_barge=self.duplex_reflex.tau_barge,
                 tau_idle=self.duplex_reflex.tau_idle,
                 tick_ms=self.duplex_reflex.tick_ms,
+                reflex_http_url=self.endpoints.reflex_url,
+                session_id=session_id or self.clock.session_id,
                 retconshear=self.retconshear,
             )
 
@@ -844,12 +1112,22 @@ class ChimeraDaemon:
                 timeout_s = float(self.endpoints.request_timeout_s)
 
                 def _live_http_mouth_synth(spoken_text: str, meta: dict[str, Any]) -> list[bytes]:
+                    raw_scales = meta.get("steering_scales_map")
+                    if not isinstance(raw_scales, Mapping):
+                        seq_scales = meta.get("steering_scales")
+                        if isinstance(seq_scales, (list, tuple)):
+                            raw_scales = {
+                                axis: float(val)
+                                for axis, val in zip(STEERSPEECH_DIAL_AXES, seq_scales)
+                            }
+                        else:
+                            raw_scales = {axis: 0.0 for axis in STEERSPEECH_DIAL_AXES}
                     resp = _http_post_json(
                         mouth_url,
                         {
                             "text": spoken_text,
                             "mouth_mode": meta.get("mouth_mode"),
-                            "steering_scales": meta.get("steering_scales"),
+                            "steering_scales": dict(raw_scales),
                             "sample_rate": DEFAULT_MOUTH_SAMPLE_RATE,
                         },
                         timeout_s=timeout_s,
@@ -922,29 +1200,129 @@ class ChimeraDaemon:
 
                 eff_brain_fn = _flare_brain_turn
                 eff_brain_mode = "live_neural"
-            elif self.mode == "live" and self.endpoints.brain_url:
-                async def _http_brain_turn(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+            elif self.mode == "live" and self.endpoints.igor_audio_url and self.endpoints.ear_url:
+                igor_url = str(self.endpoints.igor_audio_url)
+                brain_model = str(self.endpoints.brain_model)
+                req_timeout = float(self.endpoints.request_timeout_s)
+                brain_pid = f"sglang-igor-direct-audio:{brain_model}"
+
+                async def _igor_direct_audio_brain_turn(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                    precomp = turn_ctx.get("precomputed_audio_payload")
+                    if not isinstance(precomp, Mapping) or not precomp.get("precomputed_embeddings_b64"):
+                        return {
+                            "ok": False,
+                            "direct_audio_offline": True,
+                            "code": "DIRECT_AUDIO_BRAIN_OFFLINE",
+                            "scripted_fallback": False,
+                            "brain_mode": "offline",
+                            "message": (
+                                "Ear sidecar did not return precomputed_embeddings_b64 — "
+                                "refusing text fallback (Direct Neural Audio only)."
+                            ),
+                        }
                     b10 = self._collect_b10_facts()
-                    res = await asyncio.to_thread(
-                        self._run_brain,
-                        f"[DirectAudio turn {turn_ctx['turn_id']}: {turn_ctx['num_tokens']}x{turn_ctx['hidden_size']} BF16]",
-                        prosody_label="calm",
+                    with self._lock:
+                        recent_tombs = list(self._b10_tombstones[-8:])
+                    avail_ctx = self._estimate_available_ctx(audio_tokens=int(turn_ctx.get("num_tokens") or 0))
+                    target_url, req_body = build_igor_direct_audio_request(
+                        precomp,
+                        igor_audio_url=igor_url,
+                        brain_model=brain_model,
+                        max_tokens=int(turn_ctx["max_tokens"]),
+                        available_ctx=avail_ctx,
                         b10_facts=b10,
-                        premount_topics=(),
+                        recent_tombstones=recent_tombs,
+                    )
+                    resp = await asyncio.to_thread(
+                        _http_post_json,
+                        target_url,
+                        req_body,
+                        timeout_s=req_timeout,
+                    )
+                    raw_content = ""
+                    reasoning_content = ""
+                    token_ids: list[int] = []
+                    if isinstance(resp.get("choices"), list) and resp["choices"]:
+                        c0 = resp["choices"][0]
+                        if isinstance(c0, Mapping):
+                            msg = c0.get("message") or {}
+                            raw_content = str(msg.get("content") or c0.get("text") or "")
+                            reasoning_content = str(
+                                msg.get("reasoning_content") or msg.get("reasoning") or ""
+                            ).strip()
+                            raw_ids = c0.get("token_ids") or resp.get("output_ids") or resp.get("token_ids") or ()
+                            token_ids = [int(t) for t in raw_ids if isinstance(t, int)]
+                    else:
+                        raw_content = str(resp.get("text") or resp.get("content") or "")
+                        meta_info = resp.get("meta_info") if isinstance(resp.get("meta_info"), Mapping) else {}
+                        raw_ids = (
+                            resp.get("output_ids")
+                            or meta_info.get("output_ids")
+                            or resp.get("token_ids")
+                            or ()
+                        )
+                        token_ids = [int(t) for t in raw_ids if isinstance(t, int)]
+
+                    raw_combined = (
+                        f"<think>{reasoning_content}</think>\n{raw_content}"
+                        if reasoning_content and "<think>" not in raw_content.lower()
+                        else raw_content
+                    )
+                    # Preserve full raw model output & token IDs durably locally before stripping <think> for speech
+                    self._record_direct_audio_audit(
+                        {
+                            "session_id": turn_ctx.get("session_id"),
+                            "turn_id": turn_ctx.get("turn_id"),
+                            "route": "platoear_to_igor_sglang_precomputed",
+                            "target_url": target_url,
+                            "model": brain_model,
+                            "audio_num_tokens": int(precomp.get("num_tokens") or 0),
+                            "audio_hidden_size": int(precomp.get("hidden_size") or 0),
+                            "audio_hash_feature_digest": precomp.get("hash_feature_digest"),
+                            "raw_content": raw_combined,
+                            "token_ids": token_ids,
+                            "raw_response": resp,
+                        }
                     )
                     return {
-                        "ok": not bool(res.get("degraded_reason")),
-                        "scripted_fallback": bool(res.get("degraded_reason")),
-                        "brain_mode": "stub" if res.get("degraded_reason") else "live_http",
-                        "provider_id": res.get("provider_id", self._descriptors[OrganRole.BRAIN].provider_id),
-                        "max_tokens": int(res.get("max_tokens", turn_ctx["max_tokens"])),
-                        "content": res.get("raw", ""),
+                        "ok": True,
+                        "scripted_fallback": False,
+                        "brain_mode": "live_neural",
+                        "provider_id": brain_pid,
+                        "max_tokens": int(
+                            req_body.get("max_tokens")
+                            or (req_body.get("sampling_params") or {}).get("max_new_tokens")
+                            or turn_ctx["max_tokens"]
+                        ),
+                        "content": raw_combined,
+                        "token_ids": token_ids,
+                        "tool_calls": [],
+                    }
+
+                eff_brain_fn = _igor_direct_audio_brain_turn
+                eff_brain_mode = "live_neural"
+            elif self.mode == "live":
+                # Hard Rule #8: NEVER send fake placeholder text to a text-only HTTP brain!
+                async def _direct_audio_offline_brain_turn(_turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                    return {
+                        "ok": False,
+                        "direct_audio_offline": True,
+                        "code": "DIRECT_AUDIO_BRAIN_OFFLINE",
+                        "scripted_fallback": False,
+                        "brain_mode": "offline",
+                        "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
+                        "message": (
+                            "Mic & AEC3 active locally — live Direct Neural Audio requires "
+                            "GPU PlatoEar attached to Igor/Qwen4."
+                        ),
+                        "content": "",
                         "token_ids": [],
                         "tool_calls": [],
                     }
 
-                eff_brain_fn = _http_brain_turn
-                eff_brain_mode = "live_http"
+                _direct_audio_offline_brain_turn.is_direct_audio_offline = True  # type: ignore[attr-defined]
+                eff_brain_fn = _direct_audio_offline_brain_turn
+                eff_brain_mode = "live_http" if self.endpoints.brain_url else "stub"
 
             eff_tool_fn = tool_runner_fn
             eff_tool_mode = "live" if eff_tool_fn is not None else per_organ["tools"]
@@ -1128,6 +1506,8 @@ class ChimeraDaemon:
                     tau_backchannel=float(self.controller.config.duplex_tau_backchannel),
                     tau_barge=float(self.controller.config.duplex_tau_barge),
                     tick_ms=tick_override,
+                    reflex_http_url=self.endpoints.reflex_url,
+                    session_id=self.clock.session_id,
                     retconshear=self.retconshear,
                 )
                 self._direct_audio_config["organ_tick_ms"] = float(self.duplex_reflex.tick_ms)
@@ -1428,6 +1808,7 @@ class ChimeraDaemon:
                     "ear_url": self.endpoints.ear_url or "",
                     "reflex_url": self.endpoints.reflex_url or "",
                     "brain_url": self.endpoints.brain_url or "",
+                    "igor_audio_url": self.endpoints.igor_audio_url or "",
                     "memory_url": self.endpoints.memory_url or "",
                     "mouth_url": self.endpoints.mouth_url or "",
                     "world_url": self.endpoints.world_url or "",
@@ -1524,6 +1905,8 @@ class ChimeraDaemon:
                     tau_yield=float(self.controller.config.duplex_tau_yield),
                     tau_backchannel=float(self.controller.config.duplex_tau_backchannel),
                     tau_barge=float(self.controller.config.duplex_tau_barge),
+                    reflex_http_url=self.endpoints.reflex_url,
+                    session_id=self.clock.session_id,
                     retconshear=self.retconshear,
                 )
 
@@ -1561,7 +1944,7 @@ class ChimeraDaemon:
             # Optional organ endpoint routing updates (validated loopback/private-LAN!)
             ep_in = data.get("endpoints") if isinstance(data.get("endpoints"), Mapping) else {}
             merged_ep: dict[str, Any] = {}
-            for k in ("ear_url", "reflex_url", "brain_url", "memory_url", "mouth_url", "world_url"):
+            for k in ("ear_url", "reflex_url", "brain_url", "igor_audio_url", "memory_url", "mouth_url", "world_url"):
                 if k in ep_in:
                     merged_ep[k] = str(ep_in[k]).strip() or None
                 elif k in data:
@@ -1571,6 +1954,7 @@ class ChimeraDaemon:
                     ear_url=merged_ep.get("ear_url", self.endpoints.ear_url),
                     reflex_url=merged_ep.get("reflex_url", self.endpoints.reflex_url),
                     brain_url=merged_ep.get("brain_url", self.endpoints.brain_url),
+                    igor_audio_url=merged_ep.get("igor_audio_url", self.endpoints.igor_audio_url),
                     memory_url=merged_ep.get("memory_url", self.endpoints.memory_url),
                     mouth_url=merged_ep.get("mouth_url", self.endpoints.mouth_url),
                     world_url=merged_ep.get("world_url", self.endpoints.world_url),
@@ -1578,6 +1962,8 @@ class ChimeraDaemon:
                     max_tokens=int(self.endpoints.max_tokens),
                     request_timeout_s=self.endpoints.request_timeout_s,
                 )
+                self.ear_bridge.ear_http_url = self.endpoints.ear_url
+                self.duplex_reflex.reflex_http_url = self.endpoints.reflex_url
                 self._descriptors = self._build_descriptors()
 
             cfg_dict = self.streaming_config.to_dict()
@@ -1587,6 +1973,7 @@ class ChimeraDaemon:
                 "ear_url": self.endpoints.ear_url or "",
                 "reflex_url": self.endpoints.reflex_url or "",
                 "brain_url": self.endpoints.brain_url or "",
+                "igor_audio_url": self.endpoints.igor_audio_url or "",
                 "memory_url": self.endpoints.memory_url or "",
                 "mouth_url": self.endpoints.mouth_url or "",
                 "world_url": self.endpoints.world_url or "",
@@ -1775,6 +2162,7 @@ class ChimeraDaemon:
                 "ear_url": self.endpoints.ear_url or "",
                 "reflex_url": self.endpoints.reflex_url or "",
                 "brain_url": self.endpoints.brain_url or "",
+                "igor_audio_url": self.endpoints.igor_audio_url or "",
                 "memory_url": self.endpoints.memory_url or "",
                 "mouth_url": self.endpoints.mouth_url or "",
                 "world_url": self.endpoints.world_url or "",
@@ -2170,8 +2558,10 @@ def main() -> None:
 
 __all__ = [
     "DEFAULT_MOUTH_SAMPLE_RATE",
+    "MUSE_GLIMMER_AUDIO_HIDDEN_SIZE",
     "OrganEndpointConfig",
     "analyze_pcm16_bytes",
+    "build_igor_direct_audio_request",
     "synthesize_loopback_wav_24khz",
     "ChimeraDaemon",
     "create_chimera_http_server",

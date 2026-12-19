@@ -268,8 +268,19 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"node --check failed on {js_file.name}:\n{proc.stderr}")
 
         # Verify pure ES module helpers, soft limiter, dBFS meter, 3-mode echo guard,
-        # epoch-safe WS receiver & 20 ms mic PCM16 streamer in Node.js
+        # epoch-safe WS receiver, AudioContext gesture unlock, honest Tier-0 vs Tier-2 orb state
+        # & 20 ms mic PCM16 streamer in Node.js
         api_uri = (STUDIO_V2_DIR / "api.js").resolve().as_uri()
+        app_uri = (STUDIO_V2_DIR / "app.js").resolve().as_uri()
+        app_src = (STUDIO_V2_DIR / "app.js").read_text(encoding="utf-8")
+        html_src = (STUDIO_V2_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="voice-live-meter"', html_src)
+        self.assertIn('id="btn-voice-send-turn"', html_src)
+        self.assertIn('id="btn-voice-test-mouth"', html_src)
+        # Verify enterVoiceMode unlocks speaker synchronously BEFORE any await!
+        enter_m = re.search(r"async function enterVoiceMode\(\)\s*\{([\s\S]*?)await\s+", app_src)
+        self.assertIsNotNone(enter_m, "enterVoiceMode() not found")
+        self.assertIn("unlockSpeaker()", enter_m.group(1), "enterVoiceMode must call unlockSpeaker() synchronously before await")
         script = f"""
         import {{
           DEFAULT_MAX_TOKENS,
@@ -282,6 +293,10 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
           resampleFloat32ToPcm16,
           softLimitSample,
         }} from {json.dumps(api_uri)};
+        import {{
+          TIER0_CHECK_SUBTITLE,
+          resolveVoiceOrbPresentation,
+        }} from {json.dumps(app_uri)};
 
         if (DEFAULT_MAX_TOKENS !== 262144 || MIN_THINKING_MAX_TOKENS !== 65536) {{
           throw new Error("Invalid max_tokens defaults");
@@ -379,6 +394,122 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
         mic.stop();
         if (mic.getStats().pendingBytes !== 0 || lastLevel !== 0 || lastDbfs !== -54) {{
           throw new Error("mic.stop() did not reset state");
+        }}
+
+        // 6. AudioContext gesture unlock inside click handler (WebRTC AEC3 MediaStreamDestination -> <audio>)
+        let ctxResumed = false;
+        let audioElPlayed = false;
+        const fakeStream = {{ id: "aec3-stream" }};
+        const fakeNode = {{ connect() {{}} }};
+        globalThis.window = {{
+          AudioContext: class FakeAudioContext {{
+            constructor() {{
+              this.state = "suspended";
+              this.currentTime = 0;
+              this.destination = fakeNode;
+            }}
+            resume() {{
+              ctxResumed = true;
+              this.state = "running";
+              return Promise.resolve();
+            }}
+            createDynamicsCompressor() {{
+              return {{
+                threshold: {{ value: 0 }},
+                knee: {{ value: 0 }},
+                ratio: {{ value: 0 }},
+                attack: {{ value: 0 }},
+                release: {{ value: 0 }},
+                connect() {{}},
+              }};
+            }}
+            createMediaStreamDestination() {{
+              return {{ stream: fakeStream }};
+            }}
+            close() {{}}
+          }},
+        }};
+        globalThis.document = {{
+          body: {{ appendChild() {{}} }},
+          createElement(tag) {{
+            if (tag !== "audio") throw new Error("Expected audio element");
+            return {{
+              style: {{}},
+              play() {{
+                audioElPlayed = true;
+                return Promise.resolve();
+              }},
+              pause() {{}},
+              remove() {{}},
+            }};
+          }},
+        }};
+        const rxUnlock = createEpochSafeAudioReceiver({{ enableSpeakerOutput: true }});
+        const unlockRes = rxUnlock.unlockSpeaker();
+        if (!unlockRes.unlocked || !ctxResumed || !audioElPlayed || !unlockRes.aec3ReferenceRouted) {{
+          throw new Error("AudioContext gesture unlock failed: " + JSON.stringify({{ unlockRes, ctxResumed, audioElPlayed }}));
+        }}
+        if (!rxUnlock.getSnapshot().speakerUnlocked) {{
+          throw new Error("speakerUnlocked not reflected in snapshot");
+        }}
+        rxUnlock.disposeSpeakerOutput();
+        delete globalThis.window;
+        delete globalThis.document;
+
+        // 7. Honest Tier-0 vs Live Direct Neural Audio / Tier-2 Voice Orb presentation
+        const tier0View = resolveVoiceOrbPresentation({{
+          capabilities: {{
+            operational_tier: "tier_0_http",
+            features: {{
+              "audio.direct": {{ state: "simulated", verified: false }},
+              "audio.duplex": {{ state: "simulated", verified: false }},
+              "audio.gdn_restore": {{ state: "simulated", verified: false }},
+            }},
+          }},
+          chimeraStatus: {{ per_organ_modes: {{ ear: "simulated", brain: "live_http", mouth: "simulated" }}, live_neural_verified: false }},
+        }});
+        if (tier0View.title !== "Mic & AEC3 Check" || tier0View.orbClass !== "check" || tier0View.showSendTurn || tier0View.showTestMouth) {{
+          throw new Error("Tier-0 orb must show honest Mic & AEC3 Check: " + JSON.stringify(tier0View));
+        }}
+        if (tier0View.subtitle !== TIER0_CHECK_SUBTITLE) {{
+          throw new Error("Tier-0 subtitle mismatch: " + tier0View.subtitle);
+        }}
+
+        const tier0WithLiveMouth = resolveVoiceOrbPresentation({{
+          capabilities: {{ operational_tier: "tier_0_http", features: {{}} }},
+          chimeraStatus: {{ per_organ_modes: {{ ear: "simulated", brain: "live_http", mouth: "live_neural" }}, live_neural_verified: false }},
+        }});
+        if (tier0WithLiveMouth.title !== "Mic & AEC3 Check" || !tier0WithLiveMouth.showTestMouth || tier0WithLiveMouth.showSendTurn) {{
+          throw new Error("Tier-0 with live mouth should show Test Voice Output only: " + JSON.stringify(tier0WithLiveMouth));
+        }}
+
+        const liveIgorView = resolveVoiceOrbPresentation({{
+          capabilities: {{
+            operational_tier: "tier_0_http",
+            deployment: {{ model_id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4" }},
+            features: {{
+              "audio.direct": {{ state: "enabled", verified: true }},
+              "audio.duplex": {{ state: "enabled", verified: true }},
+              "audio.gdn_restore": {{ state: "simulated", verified: false }},
+            }},
+          }},
+          voiceSessionReady: {{
+            direct_audio_brain_ready: true,
+            mouth_ready: true,
+            live_neural_verified: true,
+            per_organ_modes: {{ ear: "live_neural", brain: "live_neural", mouth: "live_neural", reflex: "live_neural" }},
+          }},
+          orbState: "listening",
+        }});
+        if (liveIgorView.title !== "Listening" || !liveIgorView.isDirectAudioLive || !liveIgorView.showSendTurn || !liveIgorView.showTestMouth) {{
+          throw new Error("Live Igor Direct Neural Audio view mismatch: " + JSON.stringify(liveIgorView));
+        }}
+        const thinkingView = resolveVoiceOrbPresentation({{
+          capabilities: {{ features: {{ "audio.direct": {{ verified: true }} }} }},
+          orbState: "thinking",
+        }});
+        if (thinkingView.title !== "Thinking" || thinkingView.orbClass !== "thinking") {{
+          throw new Error("Thinking view mismatch: " + JSON.stringify(thinkingView));
         }}
         console.log("V2_NODE_HELPERS_OK");
         """

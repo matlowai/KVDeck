@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import mimetypes
+import os
 import queue
 import signal
 import threading
@@ -165,6 +166,8 @@ class StudioHTTPServer(ThreadingHTTPServer):
         chimera_mode: str = "auto",
         chimera_ear_url: Optional[str] = None,
         chimera_mouth_url: Optional[str] = None,
+        chimera_reflex_url: Optional[str] = None,
+        chimera_igor_audio_url: Optional[str] = None,
         require_auth: Optional[bool] = None,
     ) -> None:
         self.kernel = kernel
@@ -182,6 +185,8 @@ class StudioHTTPServer(ThreadingHTTPServer):
             mode=chimera_mode,
             ear_url=chimera_ear_url,
             mouth_url=chimera_mouth_url,
+            reflex_url=chimera_reflex_url,
+            igor_audio_url=chimera_igor_audio_url,
         )
         self.chimera_boot_reap = self.chimera.reap_stale_shm()
         self.last_saved_core_dir: Optional[str] = None
@@ -2958,6 +2963,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_LORA"})
             return
 
+        if path == "/api/studio/chimera/test_mouth":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            enable_tcp_nodelay(self.request)
+            try:
+                res = self.server.chimera.test_mouth(body)
+                self.send_json(200 if res.get("ok") else 503, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_TEST_MOUTH"})
+            return
+
         if path == "/api/studio/sidecars/config":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
@@ -4106,6 +4123,8 @@ def create_server(
     chimera_mode: str = "auto",
     chimera_ear_url: Optional[str] = None,
     chimera_mouth_url: Optional[str] = None,
+    chimera_reflex_url: Optional[str] = None,
+    chimera_igor_audio_url: Optional[str] = None,
 ) -> StudioHTTPServer:
     from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
@@ -4162,8 +4181,10 @@ def create_server(
         tutorial_audio_default=tutorial_audio_default,
         tutorial_audio_explicit=tutorial_audio_explicit,
         chimera_mode=chimera_mode,
-        chimera_ear_url=chimera_ear_url,
-        chimera_mouth_url=chimera_mouth_url,
+        chimera_ear_url=chimera_ear_url or os.environ.get("KVDECK_CHIMERA_EAR_URL") or None,
+        chimera_mouth_url=chimera_mouth_url or os.environ.get("KVDECK_CHIMERA_MOUTH_URL") or None,
+        chimera_reflex_url=chimera_reflex_url or os.environ.get("KVDECK_CHIMERA_REFLEX_URL") or None,
+        chimera_igor_audio_url=chimera_igor_audio_url or os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL") or None,
     )
 
 
@@ -4200,8 +4221,26 @@ def main() -> None:
         default="auto",
         help="Chimera voice orchestrator mode (auto promotes to live Brain when Studio backend is live)",
     )
-    ap.add_argument("--chimera-ear-url", default=None, help="Optional live Chimera Ear HTTP endpoint")
-    ap.add_argument("--chimera-mouth-url", default=None, help="Optional live Chimera Mouth TTS HTTP endpoint")
+    ap.add_argument(
+        "--chimera-ear-url",
+        default=os.environ.get("KVDECK_CHIMERA_EAR_URL"),
+        help="Optional live Chimera Ear HTTP endpoint (env: KVDECK_CHIMERA_EAR_URL)",
+    )
+    ap.add_argument(
+        "--chimera-mouth-url",
+        default=os.environ.get("KVDECK_CHIMERA_MOUTH_URL"),
+        help="Optional live Chimera Mouth TTS HTTP endpoint (env: KVDECK_CHIMERA_MOUTH_URL)",
+    )
+    ap.add_argument(
+        "--chimera-reflex-url",
+        default=os.environ.get("KVDECK_CHIMERA_REFLEX_URL"),
+        help="Optional live Chimera Duplex-JEPA Reflex HTTP endpoint (env: KVDECK_CHIMERA_REFLEX_URL)",
+    )
+    ap.add_argument(
+        "--chimera-igor-audio-url",
+        default=os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL"),
+        help="Optional live SGLang Igor Direct Neural Audio endpoint (env: KVDECK_CHIMERA_IGOR_AUDIO_URL)",
+    )
     args = ap.parse_args()
 
     if args.mute_tutorial_audio:
@@ -4234,6 +4273,8 @@ def main() -> None:
         chimera_mode=args.chimera_mode,
         chimera_ear_url=args.chimera_ear_url,
         chimera_mouth_url=args.chimera_mouth_url,
+        chimera_reflex_url=args.chimera_reflex_url,
+        chimera_igor_audio_url=args.chimera_igor_audio_url,
     )
     h = srv.kernel.adapter.health()
     print(
