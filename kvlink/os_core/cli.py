@@ -1000,6 +1000,10 @@ def main(
             )
         if head == "canary":
             return run_canary_cli(argv_list[1:], stdout=stdout)
+        if head == "pack":
+            from .seam_packs import run_pack_cli
+
+            return run_pack_cli(argv_list[1:])
     return _main_legacy(
         argv_list,
         adapter=adapter,

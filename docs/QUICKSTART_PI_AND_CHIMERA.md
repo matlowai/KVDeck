@@ -1,0 +1,111 @@
+# KVDeck Quickstart: `kvdeck pi`, `kvdeck chat`, & Chimera Chat
+
+Get running in under 2 minutes with zero heavy ML dependencies required for Tier 0. Every CLI flag and slash command below is verified against `feat/chimera-live-studio @ 7a80bf0`.
+
+## Prerequisites & Install
+
+Requires Python `>= 3.11` (`pyproject.toml` installs the `kvdeck` and `kvdeckd` entry points).
+
+```bash
+git clone https://github.com/matlowai/KVDeck.git
+cd KVDeck
+pip install -e .
+```
+
+---
+
+## Tier 0 — Works Today on ANY OpenAI-Compatible Backend
+
+Works out of the box with `llama.cpp` (`:8080`), `SGLang` / `Igor` (`:18820`), `vLLM` (`:8000`), `Ollama` (`:11434`), `hyperflare-inference` (`:18091`), or cloud OpenAI-compatible endpoints. Even without `.kvb` brick endpoints, `kvdeckd` transparently provides Two-Plane Prefix-Lock, `.kvcore/` Souls, `RetconShear (B10)`, `CrossCheck (B4/B9)`, progressive-disclosure MCP Tool Experts (zero `T0` bloat), `<think>` loop rescue, and blind `/check` red-teaming.
+
+### 1. Run the 3-Second Boot Canary (Sensor #1)
+
+```bash
+kvdeck canary --backend auto --sidecar http://127.0.0.1:18820
+```
+
+Add `--json` for structured CI output, `--allow-offline` to warn instead of fail when no server is running, or `--allow-remote` when pointing at a non-LAN URL.
+
+### 2. Launch `kvdeck pi` or Fast Interactive `kvdeck chat`
+
+```bash
+# Attach pi-coding-agent through kvdeckd with auto backend discovery:
+kvdeck pi --workspace . --backend auto --sidecar http://127.0.0.1:18820 --soul strict_systems_engineer
+
+# Or launch the native inline KVDeckTUI (< 80 ms boot, zero torch):
+kvdeck chat --workspace . --backend auto --sidecar http://127.0.0.1:18820 --soul strict_systems_engineer
+```
+
+*Preview any launch plan without spawning a session by appending `--dry-run --json`.*
+
+**Verified Interactive Slash Commands (`KVDeckTUI`):**
+
+| Command | Action |
+| :--- | :--- |
+| `/help` | Show interactive command reference |
+| `/soul [preset]` | Inspect or switch `.kvcore/` Soul preset |
+| `/core` | Inspect active `.kvcore/` bundle status |
+| `/wrap` | Trigger conservative context compaction wrap |
+| `/check [path]` | Run blind clean-room config/diff red-team check via sidecar |
+| `/canary` | Re-run Sensor #1 backend & policy health canary |
+| `/mcp` | Inspect progressive-disclosure MCP Tool Experts & `T0` token savings |
+| `/tree` | View ASCII session branch tree |
+| `/think` | Toggle collapsed/expanded `<think>` reasoning blocks |
+| `/reload` | Hot-reload workspace `.kv_os/extensions/*.py` |
+| `/quit` | Exit session cleanly |
+
+*(Use `--show-think` to expand reasoning blocks by default, `--no-tui` to disable ANSI chrome, or `--no-session` for ephemeral runs.)*
+
+### 3. Launch Chimera Chat Web Studio (Zero Audio GPU Required)
+
+```bash
+python -m kvlink.studio.server
+```
+
+Open `http://127.0.0.1:8770` for the chat-first Studio UI with:
+* Live `.kvcore/` Soul & Episodic Memory Sidebar + 60-Second Setup Wizard (`POST /api/studio/wizard/compile_kvcore`)
+* 3-Stage Batched JSON Sidecars (`GET/POST /api/studio/sidecars/config`, `POST /api/studio/sidecars/run`) ready for `Igor` (`:18820`)
+* Swipe-Anchored Committed State Snapshots (`POST /api/studio/snapshots/{commit,rollback,lock}`)
+* Header `LCARSWatchdog` pill (`GET /api/studio/watchdog/status`) & SHY Sleep Consolidation (`POST /api/studio/memory/sleep_consolidate`)
+
+---
+
+## Tier 1 — Automatic Upgrade on `hyperflare-inference` + `.kvb` Bricks
+
+Start your local `flare` server on `:18091` (the first port probed by `--backend auto`) and run the exact same `kvdeck pi` or `kvdeck chat` command:
+
+```bash
+kvdeck chat --workspace . --backend auto --tier kv_native --sidecar http://127.0.0.1:18820
+```
+
+`backend_discovery.py` automatically detects `flare_kvb` capabilities (`has_kvb`, `supports_lightning_5m`) and upgrades `kvdeckd` from Tier 0 to persistent `.kvb` bricks, `RetconShear (B10)` tombstones, and `Lightning-5M` without changing your workspace config.
+
+Useful `kvdeckd` introspection endpoints (default `127.0.0.1:18740` when launched via `kvdeck pi`):
+* `GET /health` and `GET /v1/kvdeck/status`
+* `GET /v1/kvdeck/canary` and `GET /v1/kvdeck/mcp/experts`
+* `POST /v1/kvdeck/mcp/discover`, `POST /v1/kvdeck/loop_check`, `POST /v1/kvdeck/check`
+
+---
+
+## Tier 2 — Direct Neural Audio Duplex (`PlatoEar` + `Duplex-JEPA v5` + `SteerSpeech`)
+
+When you have a Blackwell / RTX GPU running `flare-h7-chimera-audio` (`:18091`) and public HF Collection #3 organ checkpoints, launch the 20 ms WebSocket Direct Neural Audio bridge alongside Studio (`:8770`):
+
+```bash
+# 100% CPU smoke test first (verifies wiring and prints JSON):
+python -m kvlink.chimera.launch_chimera_studio --dry-run
+
+# Live 20 ms Direct Neural Audio duplex server (:8780):
+python -m kvlink.chimera.launch_chimera_studio \
+  --host 127.0.0.1 \
+  --port 8780 \
+  --flare-url http://127.0.0.1:18091 \
+  --studio-url http://127.0.0.1:8770 \
+  --ear-bridge-version v5 \
+  --mouth-mode moss_realtime \
+  --max-tokens 262144
+```
+
+* Audio-free text models stay bit-exact (`0.00000000` Text KL) via `PlatoEar` boundary grafting.
+* Tune live `SteerSpeech` emotion dials safely through `GET/POST /api/studio/chimera/lora` (`alpha=0.0` exact identity bypass).
+* Keep `--audit-dir .qwen-audit/chimera_direct_audio` local and unpublished.
