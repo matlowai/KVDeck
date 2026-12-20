@@ -842,8 +842,11 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
         self.assertEqual(gen_url, "http://127.0.0.1:18820/generate")
         self.assertIn("<|patch|>", gen_body["text"])
         self.assertEqual(len(gen_body["image_data"]), 1)
-        self.assertEqual(gen_body["image_data"][0]["precomputed_embeddings_b64"], precomp_b64)
-        self.assertEqual(gen_body["image_data"][0]["hidden_size"], 6656)
+        data_url = gen_body["image_data"][0]
+        self.assertTrue(isinstance(data_url, str) and data_url.startswith("data:application/x-platoear-bf16;"))
+        self.assertIn(f"num_tokens={n_tok}", data_url)
+        self.assertIn("hidden_size=6656", data_url)
+        self.assertTrue(data_url.endswith(f";base64,{precomp_b64}"))
         self.assertEqual(gen_body["sampling_params"]["max_new_tokens"], 130_000)
         self.assertNotIn("thinking_token_budget", gen_body)
         self.assertNotIn("thinking_token_budget", gen_body["sampling_params"])
@@ -1039,7 +1042,8 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
                     asyncio.run(_ws_live_igor())
                     self.assertEqual(len(mock_hits["ear"]), 1)
                     self.assertEqual(len(mock_hits["igor"]), 1)
-                    self.assertEqual(mock_hits["igor"][0]["image_data"][0]["precomputed_embeddings_b64"], precomp_b64)
+                    igor_img = mock_hits["igor"][0]["image_data"][0]
+                    self.assertTrue(isinstance(igor_img, str) and igor_img.endswith(f";base64,{precomp_b64}"))
                     self.assertEqual(len(mock_hits["text_brain"]), 0)
                     self.assertEqual(len(srv.chimera._direct_audio_audit_log), 1)
                     self.assertIn(

@@ -164,22 +164,21 @@ def build_igor_direct_audio_request(
             f"precomputed_payload must specify positive num_tokens and hidden_size, got ({num_tokens}, {hidden_size})"
         )
 
-    clean_mm_item: dict[str, Any] = {
-        "format": str(precomputed_payload.get("format") or "processor_output"),
-        "modality": str(precomputed_payload.get("modality") or "image"),
-        "dtype": str(precomputed_payload.get("dtype") or "bfloat16"),
-        "num_tokens": num_tokens,
-        "hidden_size": hidden_size,
-        "precomputed_embeddings_b64": str(precomputed_payload["precomputed_embeddings_b64"]),
-    }
-    if precomputed_payload.get("hash") is not None:
-        clean_mm_item["hash"] = int(precomputed_payload["hash"])
-    if precomputed_payload.get("hash_feature_digest"):
-        clean_mm_item["hash_feature_digest"] = str(precomputed_payload["hash_feature_digest"])
+    digest = str(precomputed_payload.get("hash_feature_digest") or "").strip()
+    precomp_b64 = str(precomputed_payload["precomputed_embeddings_b64"]).strip()
+    url_parts = [f"num_tokens={num_tokens}", f"hidden_size={hidden_size}"]
+    if digest:
+        url_parts.append(f"sha256={digest}")
+    # RFC-2397 data URL accepted natively by SGLang's strict `/generate` image_data schema
+    # and decoded directly by `MuseGlimmerDirectAudioOverlayMixin` on Igor :18820.
+    platoear_data_url = f"data:application/x-platoear-bf16;{';'.join(url_parts)};base64,{precomp_b64}"
 
     req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
     if available_ctx is not None and int(available_ctx) > 0:
         eff_max = min(req_max, int(available_ctx))
+    elif "muse-glimmer" in str(brain_model or "").lower():
+        # Clamp cleanly inside Igor's 124k live KV pool while preserving >= 65,536 floor
+        eff_max = min(req_max, 120_000)
     else:
         eff_max = req_max
 
@@ -203,6 +202,7 @@ def build_igor_direct_audio_request(
         f"{fact_clause}{tomb_clause} "
         "Listen directly to the user's audio embeddings and reply concisely in natural spoken English."
     )
+    top_k = 64 if "muse-glimmer" in str(brain_model or "").lower() else 20
 
     if raw_url.endswith("/v1/chat/completions") or raw_url.endswith("/chat/completions"):
         return raw_url, {
@@ -212,10 +212,10 @@ def build_igor_direct_audio_request(
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": "<|patch|>"},
             ],
-            "image_data": [clean_mm_item],
+            "image_data": [platoear_data_url],
             "temperature": 1.0,
             "top_p": 0.95,
-            "top_k": 20,
+            "top_k": top_k,
             "stream": False,
         }
 
@@ -227,12 +227,12 @@ def build_igor_direct_audio_request(
     )
     return target_url, {
         "text": prompt_text,
-        "image_data": [clean_mm_item],
+        "image_data": [platoear_data_url],
         "sampling_params": {
             "max_new_tokens": eff_max,
             "temperature": 1.0,
             "top_p": 0.95,
-            "top_k": 20,
+            "top_k": top_k,
         },
         "return_logprob": False,
         "stream": False,
