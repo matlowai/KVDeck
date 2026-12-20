@@ -16,7 +16,7 @@ export function classifyLinkBadge(linkType) {
     return { dotClass: "link-neural", pillClass: "pill-emerald", shortType: "Neural Link" };
   }
   if (lt === "affect_linked_tts") {
-    return { dotClass: "link-affect", pillClass: "pill-amber", shortType: "Affect-Linked TTS" };
+    return { dotClass: "link-affect", pillClass: "pill-amber", shortType: "Neural Affect" };
   }
   if (lt === "tts_pipeline") {
     return { dotClass: "link-tts", pillClass: "pill-sky", shortType: "TTS Pipeline" };

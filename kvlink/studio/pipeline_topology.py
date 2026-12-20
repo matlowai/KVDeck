@@ -635,16 +635,16 @@ def build_pipeline_topology(
     elif affect_linked:
         mouth_link_type = "affect_linked_tts"
         mouth_badge = (
-            "Affect-Linked TTS · MOSS-TTS-Realtime + SteerSpeech"
+            "Neural Affect · MOSS-TTS-Realtime + SteerSpeech"
             if mouth_mode == "moss_realtime"
-            else "Affect-Linked TTS · MiniMax-H3 + SteerSpeech"
+            else "Neural Affect · MiniMax-H3 + SteerSpeech"
         )
     else:
         mouth_link_type = "tts_pipeline"
         mouth_badge = (
-            "TTS Pipeline · MOSS-TTS-Realtime"
+            "TTS Pipeline · MOSS-TTS-Realtime (Neural Affect ready)"
             if mouth_mode == "moss_realtime"
-            else "TTS Pipeline · MiniMax-H3"
+            else "TTS Pipeline · MiniMax-H3 (Neural Affect ready)"
         )
 
     # 4. Reflex
