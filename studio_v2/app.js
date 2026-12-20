@@ -501,6 +501,8 @@ async function streamAssistantReply(msg, assistantTurn) {
               think: assistantTurn.think,
               receipt: assistantTurn.receipt,
               fieldLocks: { ...(assistantTurn.fieldLocks || {}) },
+              serverTurnId: assistantTurn.serverTurnId ?? null,
+              turnIndex: assistantTurn.turnIndex ?? null,
             };
             api
               .commitSnapshot({
@@ -555,13 +557,24 @@ async function regenerateAssistantTurn(idx) {
     think: turn.think,
     receipt: turn.receipt,
     fieldLocks: { ...(turn.fieldLocks || {}) },
+    serverTurnId: turn.serverTurnId ?? null,
+    turnIndex: turn.turnIndex ?? null,
   };
   const nextSwipeIdx = turn.swipes.length;
-  turn.swipes.push({ content: "", think: "", receipt: null, fieldLocks: { ...(turn.fieldLocks || {}) } });
+  turn.swipes.push({
+    content: "",
+    think: "",
+    receipt: null,
+    fieldLocks: { ...(turn.fieldLocks || {}) },
+    serverTurnId: null,
+    turnIndex: null,
+  });
   turn.activeSwipe = nextSwipeIdx;
   turn.content = "";
   turn.think = "";
   turn.receipt = null;
+  turn.serverTurnId = null;
+  turn.turnIndex = null;
   turn.streaming = true;
   await streamAssistantReply(prompt, turn);
 }

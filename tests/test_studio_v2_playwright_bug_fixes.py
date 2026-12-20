@@ -303,3 +303,190 @@ def test_mission_control_pinned_arcs_bounded_and_door_scrollable():
     door_block = layout_css.split(".door-view {", 1)[1].split("}", 1)[0]
     assert "min-height: 0" in door_block
     assert "overflow-y: auto" in door_block
+
+
+def test_commit3_compact_vram_card_null_pages_and_drag_estimate_label():
+    out = _run_node_module(
+        """
+        import fs from "node:fs";
+        import vm from "node:vm";
+
+        const src = fs.readFileSync("./tools/spatial_lens/app.js", "utf8");
+        function extractFn(name) {
+          const idx = src.indexOf(`function ${name}(`);
+          if (idx < 0) throw new Error(`Missing function ${name}`);
+          const parenClose = src.indexOf(")", idx);
+          const bodyOpen = src.indexOf("{", parenClose);
+          let depth = 0;
+          for (let i = bodyOpen; i < src.length; i++) {
+            if (src[i] === "{") depth++;
+            else if (src[i] === "}") {
+              depth--;
+              if (depth === 0) return src.slice(idx, i + 1);
+            }
+          }
+          throw new Error(`Unclosed function ${name}`);
+        }
+
+        const surgicalBar = { className: "", innerHTML: "" };
+        let lastSel = null;
+        const sandbox = {
+          explorerSelection: null,
+          store: {
+            brickPageMap: {},
+            bricks: {
+              "expressions.py": { id: "expressions.py", name: "expressions.py", table: "T1", tokens: 512, content: "B".repeat(2000) },
+            },
+            setHighlight: () => {},
+            getActiveTokenSpans() {
+              return [
+                { brick: { id: "b0", name: "Brick 0", tokens: 640, content: "A".repeat(2000) }, pageMeta: null },
+                { brick: { id: "expressions.py", name: "expressions.py", tokens: 512, content: "B".repeat(2000) }, pageMeta: null },
+              ];
+            },
+          },
+          document: {
+            getElementById: (id) => (id === "surgical-bar" ? surgicalBar : null),
+            querySelectorAll: () => [],
+          },
+          escapeHtml: (s) => String(s ?? ""),
+          Math,
+          Number,
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(
+          extractFn("buildCompactVramCardHtml") + "\\n" +
+          extractFn("resolveBrickPageSpan") + "\\n" +
+          extractFn("updateExplorerSelectionHighlight") + "\\n" +
+          extractFn("handlePreSelection"),
+          sandbox,
+        );
+
+        const compactHtml = sandbox.buildCompactVramCardHtml({
+          gpu: null,
+          weights_resident_mib: null,
+          runtime_graphs_mib: null,
+          kv_arena_mib: null,
+          total_kv_pages: null,
+          free_kv_pages: null,
+          session_alloc: { new_way_pages: 0, old_way_pages: 0, old_way_squirrel_pages: 0 },
+        });
+
+        const exprBrick = sandbox.store.bricks["expressions.py"];
+        sandbox.handlePreSelection(null, exprBrick, 0, 250);
+        const dragSel = { ...sandbox.explorerSelection };
+        const dragBarHtml = surgicalBar.innerHTML;
+
+        sandbox.handlePreSelection(null, exprBrick, 0, 250, { exactPage: 10 });
+        const tileSel = { ...sandbox.explorerSelection };
+        const tileBarHtml = surgicalBar.innerHTML;
+
+        console.log(JSON.stringify({
+          compactHasFallback: compactHtml.includes("Page counts unavailable") && compactHtml.includes("Telemetry unavailable"),
+          compactHasNaN: compactHtml.includes("NaN"),
+          dragIsEstimate: dragSel.isEstimate,
+          dragLabelHasEstimate: dragBarHtml.includes("Estimated Pages"),
+          tileIsEstimate: tileSel.isEstimate,
+          tileLabelHasExact: tileBarHtml.includes("Exact Page P10"),
+        }));
+        """
+    )
+    assert out["compactHasFallback"] is True
+    assert out["compactHasNaN"] is False
+    assert out["dragIsEstimate"] is True
+    assert out["dragLabelHasEstimate"] is True
+    assert out["tileIsEstimate"] is False
+    assert out["tileLabelHasExact"] is True
+
+
+def test_commit3_per_swipe_turn_identity_and_fail_closed():
+    out = _run_node_module(
+        """
+        import {
+          ensureTurnSwipes,
+          stepTurnSwipe,
+          resolveStoredTurnId,
+          resolveForkTurnCount,
+        } from "./studio_v2/modules/message_actions.js";
+
+        const serverTurns = [
+          { id: "turn_A", user: "Q", assistant: "variant 0" },
+          { id: "turn_B", user: "Q", assistant: "variant 1" },
+        ];
+
+        // Case 1: Both swipes carry their own serverTurnId & turnIndex
+        const row = ensureTurnSwipes({
+          id: "a_1",
+          role: "assistant",
+          content: "variant 0",
+          receipt: { id: "turn_A" },
+          serverTurnId: "turn_A",
+          turnIndex: 0,
+        });
+        row.swipes.push({
+          content: "variant 1",
+          think: "",
+          receipt: { id: "turn_B" },
+          fieldLocks: {},
+          serverTurnId: "turn_B",
+          turnIndex: 1,
+        });
+        stepTurnSwipe(row, 1); // now on swipe 1 (turn_B)
+        const chatTurns = [{ role: "user", content: "Q", serverTurnId: "turn_A" }, row];
+        const onB = {
+          swipe: row.activeSwipe,
+          content: row.content,
+          turnId: resolveStoredTurnId(chatTurns, 1, serverTurns),
+          forkCount: resolveForkTurnCount(chatTurns, 1, serverTurns),
+        };
+
+        stepTurnSwipe(row, -1); // back to swipe 0 (turn_A)
+        const onA = {
+          swipe: row.activeSwipe,
+          content: row.content,
+          turnId: resolveStoredTurnId(chatTurns, 1, serverTurns),
+          forkCount: resolveForkTurnCount(chatTurns, 1, serverTurns),
+        };
+
+        stepTurnSwipe(row, 1); // return to swipe 1 (turn_B)
+        const backOnB = {
+          swipe: row.activeSwipe,
+          content: row.content,
+          turnId: resolveStoredTurnId(chatTurns, 1, serverTurns),
+          forkCount: resolveForkTurnCount(chatTurns, 1, serverTurns),
+        };
+
+        // Case 2: Swipe 0 has NO serverTurnId/turnIndex -> must fail closed (never target turn_B!)
+        const unresolvedRow = ensureTurnSwipes({
+          id: "a_2",
+          role: "assistant",
+          content: "local draft 0",
+          receipt: null,
+        });
+        unresolvedRow.swipes.push({
+          content: "variant 1",
+          think: "",
+          receipt: { id: "turn_B" },
+          fieldLocks: {},
+          serverTurnId: "turn_B",
+          turnIndex: 1,
+        });
+        stepTurnSwipe(unresolvedRow, 1); // on turn_B
+        stepTurnSwipe(unresolvedRow, -1); // back to unresolved swipe 0
+        const chat2 = [{ role: "user", content: "Q" }, unresolvedRow];
+        const unresolved = {
+          swipe: unresolvedRow.activeSwipe,
+          rowServerTurnId: unresolvedRow.serverTurnId,
+          turnId: resolveStoredTurnId(chat2, 1, serverTurns),
+          forkCount: resolveForkTurnCount(chat2, 1, serverTurns),
+        };
+
+        console.log(JSON.stringify({ onB, onA, backOnB, unresolved }));
+        """
+    )
+
+    assert out["onB"] == {"swipe": 1, "content": "variant 1", "turnId": "turn_B", "forkCount": 2}
+    assert out["onA"] == {"swipe": 0, "content": "variant 0", "turnId": "turn_A", "forkCount": 1}
+    assert out["backOnB"] == {"swipe": 1, "content": "variant 1", "turnId": "turn_B", "forkCount": 2}
+    assert out["unresolved"] == {"swipe": 0, "rowServerTurnId": None, "turnId": "", "forkCount": None}
+

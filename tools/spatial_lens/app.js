@@ -2865,10 +2865,13 @@ function updateExplorerSelectionHighlight(sel) {
     const estTok = Math.max(1, Math.round((sel.endChar - sel.startChar) / 3.8));
     if (bar) {
       bar.className = 'surgical-bar active-sel';
+      const pageRangeLabel = sel.isEstimate
+        ? `<b>≈ Estimated Pages P${sel.pageStart}..P${sel.pageEnd}</b> (char-ratio estimate · ${pageCount} × 64-tok FP8 = ${mib} MiB)`
+        : `<b>Exact Page${pageCount > 1 ? 's' : ''} P${sel.pageStart}${sel.pageEnd > sel.pageStart ? `..P${sel.pageEnd}` : ''}</b> (${pageCount} × 64-tok FP8 = ${mib} MiB)`;
       bar.innerHTML = `
         <div>
           <b>🔥 LIT UP ON GPU 0:</b> ${sel.endChar - sel.startChar} chars (~${estTok}t) inside <code>${escapeHtml(b?.name || sel.brickId)}</code>
-          → <b>Pages P${sel.pageStart}..P${sel.pageEnd}</b> (${pageCount} × 64-tok FP8 = ${mib} MiB)
+          → ${pageRangeLabel}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           ${b?.table !== 'T0' ? `<button class="mini-btn rose" id="btn-excise-sel">✂ Excise Selected Text & Rebuild on GPU 0</button>` : ''}
@@ -2991,12 +2994,14 @@ function handlePreSelection(preEl, brick, startChar, endChar, opts = {}) {
     pageStart = p0 + relStart;
     pageEnd = p0 + relEnd;
   }
+  const isEstimate = !Number.isInteger(opts.exactPage);
   updateExplorerSelectionHighlight({
     brickId: brick.id,
     startChar,
     endChar,
     pageStart,
     pageEnd,
+    isEstimate,
     text: brick.content.slice(startChar, endChar),
   });
 }
@@ -3245,21 +3250,39 @@ function renderXrayModal() {
  * ========================================================================== */
 
 function buildCompactVramCardHtml(v) {
-  const totalMib = Math.max(1, v.gpu?.total_mib || 97887);
-  const wPct = ((v.weights_resident_mib / totalMib) * 100).toFixed(1);
-  const rPct = ((v.runtime_graphs_mib / totalMib) * 100).toFixed(1);
-  const kvPct = ((v.kv_arena_mib / totalMib) * 100).toFixed(1);
+  if (!v) return '';
+  const num = (val, fallback = 0) => (typeof val === 'number' && Number.isFinite(val) ? val : fallback);
+  const hasNum = (val) => typeof val === 'number' && Number.isFinite(val);
+  const gpu = v.gpu || {};
+  const hasGpu = hasNum(gpu.total_mib) && gpu.total_mib > 0 && hasNum(gpu.used_mib);
+  const totalMib = Math.max(1, num(gpu.total_mib, 97887));
+  const usedMib = num(gpu.used_mib, 0);
+  const weightsMib = num(v.weights_resident_mib, 0);
+  const rtMib = num(v.runtime_graphs_mib, 0);
+  const kvArenaMib = num(v.kv_arena_mib, 0);
+  const hasPages = hasNum(v.total_kv_pages);
+  const totalKvPages = num(v.total_kv_pages, 0);
+  const freeKvPages = num(v.free_kv_pages, 0);
+  const wPct = ((weightsMib / totalMib) * 100).toFixed(1);
+  const rPct = ((rtMib / totalMib) * 100).toFixed(1);
+  const kvPct = ((kvArenaMib / totalMib) * 100).toFixed(1);
   const alloc = v.session_alloc || {};
+  const gpuHeadline = hasGpu
+    ? `${(usedMib / 1024).toFixed(1)} / ${(totalMib / 1024).toFixed(1)} GiB${hasNum(gpu.util_pct) ? ` · ${gpu.util_pct}% util` : ''}`
+    : 'Telemetry unavailable';
+  const kvLabel = hasPages
+    ? `FP8 KV Arena ${(kvArenaMib / 1024).toFixed(1)}G (${totalKvPages.toLocaleString()} × 64t pages · ${freeKvPages.toLocaleString()} free)`
+    : `FP8 KV Arena ${(kvArenaMib / 1024).toFixed(1)}G (Page counts unavailable)`;
   return `
     <div class="card-2d">
       <h3>
-        <span>🧬 Physical Blackwell GPU 0 VRAM (${(v.gpu.used_mib / 1024).toFixed(1)} / ${(totalMib / 1024).toFixed(1)} GiB · ${v.gpu.util_pct}% util)</span>
-        <span style="font-family:var(--mono);color:var(--cyan)">New-Way: ${alloc.new_way_pages || 0} pg · Old-Way: ${alloc.old_way_pages || 0} pg (${alloc.old_way_squirrel_pages || 0} stuck)</span>
+        <span>🧬 Physical Blackwell GPU 0 VRAM (${gpuHeadline})</span>
+        <span style="font-family:var(--mono);color:var(--cyan)">New-Way: ${num(alloc.new_way_pages, 0)} pg · Old-Way: ${num(alloc.old_way_pages, 0)} pg (${num(alloc.old_way_squirrel_pages, 0)} stuck)</span>
       </h3>
       <div class="vram-bar-96" style="height:34px">
-        <div class="vram-seg weights" style="width:${wPct}%">Weights ${(v.weights_resident_mib / 1024).toFixed(1)}G</div>
-        <div class="vram-seg runtime" style="width:${rPct}%">RT ${(v.runtime_graphs_mib / 1024).toFixed(1)}G</div>
-        <div class="vram-seg kv-cached" style="width:${kvPct}%">FP8 KV Arena ${(v.kv_arena_mib / 1024).toFixed(1)}G (${v.total_kv_pages.toLocaleString()} × 64t pages · ${v.free_kv_pages.toLocaleString()} free)</div>
+        <div class="vram-seg weights" style="width:${wPct}%">Weights ${(weightsMib / 1024).toFixed(1)}G</div>
+        <div class="vram-seg runtime" style="width:${rPct}%">RT ${(rtMib / 1024).toFixed(1)}G</div>
+        <div class="vram-seg kv-cached" style="width:${kvPct}%">${kvLabel}</div>
       </div>
     </div>
   `;

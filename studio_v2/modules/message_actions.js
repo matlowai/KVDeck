@@ -58,7 +58,7 @@ export function applyDisplayRenderFilters(rawText = "", filters = DEFAULT_DISPLA
   return html;
 }
 
-/** Ensure an assistant turn has swipe-anchored array + fieldLocks metadata. */
+/** Ensure an assistant turn has swipe-anchored array + fieldLocks + per-swipe turn identity. */
 export function ensureTurnSwipes(turn) {
   if (!turn.id) turn.id = `m_${Math.random().toString(36).slice(2, 10)}`;
   if (!Array.isArray(turn.swipes) || !turn.swipes.length) {
@@ -68,6 +68,8 @@ export function ensureTurnSwipes(turn) {
         think: String(turn.think || ""),
         receipt: turn.receipt || null,
         fieldLocks: { ...(turn.fieldLocks || {}) },
+        serverTurnId: turn.serverTurnId ?? null,
+        turnIndex: turn.turnIndex ?? null,
       },
     ];
     turn.activeSwipe = 0;
@@ -75,19 +77,21 @@ export function ensureTurnSwipes(turn) {
   return turn;
 }
 
-/** Pure helper: step active swipe index and sync displayed content + preserved fieldLocks. */
+/** Pure helper: step active swipe index and sync displayed content, turn identity, and fieldLocks. */
 export function stepTurnSwipe(turn, delta) {
   ensureTurnSwipes(turn);
   const count = turn.swipes.length;
   if (count <= 1) return { changed: false, activeSwipe: 0, count };
   const prev = Number(turn.activeSwipe || 0);
-  // Save current edit/fieldLocks back to current swipe slot before switching
+  // Save current edit/fieldLocks/turn identity back to current swipe slot before switching
   turn.swipes[prev] = {
     ...turn.swipes[prev],
     content: turn.content,
     think: turn.think,
     receipt: turn.receipt,
     fieldLocks: { ...(turn.fieldLocks || turn.swipes[prev].fieldLocks || {}) },
+    serverTurnId: turn.serverTurnId ?? turn.swipes[prev].serverTurnId ?? null,
+    turnIndex: turn.turnIndex ?? turn.swipes[prev].turnIndex ?? null,
   };
   const next = (prev + delta + count) % count;
   turn.activeSwipe = next;
@@ -96,6 +100,8 @@ export function stepTurnSwipe(turn, delta) {
   turn.think = target.think;
   turn.receipt = target.receipt;
   turn.fieldLocks = { ...(target.fieldLocks || {}) };
+  turn.serverTurnId = target.serverTurnId ?? null;
+  turn.turnIndex = target.turnIndex ?? null;
   return { changed: true, prev, activeSwipe: next, count, swipe: target };
 }
 
@@ -174,17 +180,27 @@ export function resolveForkTurnCount(chatTurns = [], idx = 0, serverTurns = []) 
   const stored = Array.isArray(serverTurns) ? serverTurns : [];
   if (!rows.length || idx < 0 || idx >= rows.length) return 0;
   const row = rows[idx];
-  const sid = String(row?.serverTurnId || row?.turnId || row?.turn_id || "").trim();
+  const isMultiSwipe = Array.isArray(row?.swipes) && row.swipes.length > 1;
+  const activeSwipeObj = isMultiSwipe ? row.swipes[Number(row.activeSwipe || 0)] : null;
+  const sid = String(
+    (isMultiSwipe ? activeSwipeObj?.serverTurnId || activeSwipeObj?.turnId || activeSwipeObj?.turn_id : "") ||
+      row?.serverTurnId ||
+      row?.turnId ||
+      row?.turn_id ||
+      "",
+  ).trim();
   if (sid && stored.length) {
     const sIdx = stored.findIndex((t) => String(t?.id || "") === sid);
     if (sIdx >= 0) {
       return row.role === "assistant" ? sIdx + 1 : sIdx;
     }
   }
-  if (Number.isInteger(row?.turnIndex) && row.turnIndex >= 0) {
-    const count = row.role === "assistant" ? row.turnIndex + 1 : row.turnIndex;
+  const tIdx = isMultiSwipe ? activeSwipeObj?.turnIndex ?? row?.turnIndex : row?.turnIndex;
+  if (Number.isInteger(tIdx) && tIdx >= 0) {
+    const count = row.role === "assistant" ? tIdx + 1 : tIdx;
     return stored.length ? Math.min(stored.length, count) : count;
   }
+  if (isMultiSwipe) return null;
   const end = row?.role === "assistant" ? idx + 1 : idx;
   let completed = 0;
   for (let i = 0; i < end; i++) {
@@ -196,13 +212,20 @@ export function resolveForkTurnCount(chatTurns = [], idx = 0, serverTurns = []) 
 
 /**
  * Resolve the server-stored turn ID (`turn_...`) for chat row `idx`.
- * Returns "" if no stored turn ID can be resolved.
+ * Returns "" if no stored turn ID can be resolved (failing closed on multi-swipe rows).
  */
 export function resolveStoredTurnId(chatTurns = [], idx = 0, serverTurns = []) {
   const rows = Array.isArray(chatTurns) ? chatTurns : [];
   const stored = Array.isArray(serverTurns) ? serverTurns : [];
   if (!rows.length || idx < 0 || idx >= rows.length) return "";
   const row = rows[idx];
+  const isMultiSwipe = Array.isArray(row?.swipes) && row.swipes.length > 1;
+  if (isMultiSwipe) {
+    const activeSwipeObj = row.swipes[Number(row.activeSwipe || 0)];
+    return String(
+      activeSwipeObj?.serverTurnId || activeSwipeObj?.turnId || activeSwipeObj?.turn_id || row?.serverTurnId || "",
+    ).trim();
+  }
   const direct = String(row?.serverTurnId || row?.turnId || row?.turn_id || "").trim();
   if (direct) return direct;
   if (!stored.length) return "";
@@ -211,9 +234,10 @@ export function resolveStoredTurnId(chatTurns = [], idx = 0, serverTurns = []) {
     exchIdx = row.turnIndex;
   } else if (row?.role === "assistant") {
     const count = resolveForkTurnCount(rows, idx, []);
-    exchIdx = count > 0 ? count - 1 : -1;
+    exchIdx = typeof count === "number" && count > 0 ? count - 1 : -1;
   } else {
-    exchIdx = resolveForkTurnCount(rows, idx, []);
+    const count = resolveForkTurnCount(rows, idx, []);
+    exchIdx = typeof count === "number" ? count : -1;
   }
   if (exchIdx >= 0 && exchIdx < stored.length && stored[exchIdx]?.id) {
     return String(stored[exchIdx].id).trim();
@@ -312,6 +336,10 @@ export function createMessageActionsController({
         const activeId = state.studioState?.activeThreadId || null;
         const activeThread = threads.find((t) => t.id === activeId) || null;
         const turnCount = resolveForkTurnCount(state.chatTurns, idx, activeThread?.turns || []);
+        if (turnCount === null || turnCount === undefined) {
+          showToast("Fork failed: active swipe has no resolved server turn identity", true);
+          return;
+        }
         const res = await api.forkThread({
           thread_id: activeThread?.id || undefined,
           turn_count: turnCount,
