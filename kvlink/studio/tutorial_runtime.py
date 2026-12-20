@@ -506,14 +506,34 @@ def _clear_ephemeral_bricks(kernel: Any) -> dict[str, Any]:
     return {"ok": True, "removed": removed, "sync": sync_res}
 
 
+_TUTORIAL_SCENE_ALIASES: dict[str, str] = {
+    "restore": "clear",
+    "tetris_snake": "tetris_setup",
+    "policy_surgery": "policy_setup",
+    "blast_radius": "paging_issue1",
+    "sigkv_ploop": "sigkv_v1",
+}
+
+
 def stage_tutorial_scene(kernel: Any, scene: str, *, actor: str = "human") -> dict[str, Any]:
     """Stage an interactive Penguin-video tutorial scene (0 disk mutations, real GPU KV sync)."""
     if actor != "human":
         raise PermissionError("Interactive tutorial staging requires human principal")
-    sc = str(scene or "").strip().lower()
+    raw_sc = str(scene or "").strip().lower()
+    sc = _TUTORIAL_SCENE_ALIASES.get(raw_sc, raw_sc)
 
     if sc == "clear":
         return _clear_ephemeral_bricks(kernel)
+
+    if sc == "a11y_voice_kb":
+        return {
+            "ok": True,
+            "scene": sc,
+            "headline": "Voice, Accessibility, WebMCP & Companion KB tutorial staged (0 files written to disk).",
+            "glow_targets": ["studio.voice_btn", "studio.settings_btn", "studio.more_nav", "studio.ephemeral_btn"],
+            "compose_ms": 0.0,
+            "total_tokens": 0,
+        }
 
     if sc == "tetris_setup":
         sync = _upsert_ephemeral_bricks(

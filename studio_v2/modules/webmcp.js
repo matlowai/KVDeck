@@ -421,6 +421,7 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
     runKbSearch,
     pinCompanionKbBrick,
     wire,
+    getAllToolDescriptors: () => getAllTools(),
     getStatus: () => ({
       isSecureContext: Boolean(typeof window !== "undefined" && window.isSecureContext),
       nativeActive: Boolean(getNativeModelContext()),

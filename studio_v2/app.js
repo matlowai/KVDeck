@@ -782,38 +782,31 @@ async function bootstrap() {
   state.voiceGreetingMode = prefs.voiceGreetingMode;
   state.voiceGreetingText = prefs.voiceGreetingText;
 
+  // Stage 1: Instant critical-path hydration (< 100 ms) — decoupled from file walks & overview
   try {
-    const [caps, st, eff, core, presetsRes, filesRes, replay, chimera, topo, overviewSnap] = await Promise.all([
+    const [caps, st, eff, core, presetsRes, replay, chimera, topo] = await Promise.all([
       api.getCapabilities(),
       api.getState(),
       api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
       api.getCanonicalCoreLayers().catch(() => null),
       api.listCorePresets().catch(() => ({ presets: [] })),
-      api.listFiles().catch(() => ({ files: [] })),
       api.replayEvents({ afterCursor: 0, limit: 128 }).catch(() => ({ events: [], latest_cursor: 0 })),
       api.getChimeraStatus().catch(() => null),
       api.getPipelineTopology().catch(() => null),
-      api.getOverview().catch(() => null),
     ]);
     state.capabilities = caps;
     state.studioState = st;
     state.effectiveConfig = eff;
     state.canonicalCore = core;
     state.presets = presetsRes?.presets || [];
-    state.files = filesRes?.files || [];
     state.events = replay?.events || [];
     state.latestCursor = Number(replay?.latest_cursor || 0);
     state.chimeraStatus = chimera;
     state.topology = topo;
-    state.overview = overviewSnap;
     if (topo?.voice_reasoning_effort) {
       state.voiceReasoningEffort = topo.voice_reasoning_effort;
     } else if (chimera?.voice_reasoning_effort) {
       state.voiceReasoningEffort = chimera.voice_reasoning_effort;
-    }
-    if (state.files.length) {
-      const firstPath = typeof state.files[0] === "string" ? state.files[0] : state.files[0].path;
-      if (firstPath) state.compareSelectedFiles.add(firstPath);
     }
 
     renderChrome();
@@ -835,7 +828,34 @@ async function bootstrap() {
     startSse();
   } catch (err) {
     showToast(`Failed to connect KVDeck: ${err.message}`, true);
+    return;
   }
+
+  // Stage 2: Non-blocking background hydration for workspace files & overview snapshot
+  api.listFiles("", { includeHashes: false })
+    .then((filesRes) => {
+      state.files = filesRes?.files || [];
+      if (state.files.length && state.compareSelectedFiles.size === 0) {
+        const firstPath = typeof state.files[0] === "string" ? state.files[0] : state.files[0].path;
+        if (firstPath) state.compareSelectedFiles.add(firstPath);
+      }
+      renderSidebarLists();
+      memoryLab?.renderSlotRibbon();
+      arenaCompare?.renderAll();
+      if ($("chat-input")?.value?.includes("@")) {
+        slashComposer?.handleInput();
+      }
+    })
+    .catch(() => {});
+
+  api.getOverview()
+    .then((overviewSnap) => {
+      if (!overviewSnap) return;
+      state.overview = overviewSnap;
+      layoutModes?.renderProjectRail();
+      overviewHud?.renderPreComposerBar();
+    })
+    .catch(() => {});
 }
 
 function wireEvents() {
@@ -910,6 +930,8 @@ function wireEvents() {
     onDisplayFiltersChanged: () => renderChatMessages(),
     getGeneralAdditionsHtml: () => appearancePrefs?.renderGeneralAdditionsHtml() || "",
     onBindGeneralAdditions: (host) => appearancePrefs?.bindGeneralAdditions(host),
+    getLayoutMode: () => state.layoutMode || "knowledge",
+    onSelectLayoutMode: (mode) => layoutModes?.setLayoutMode(mode),
     onRenderAppearanceTab: (host) => appearancePrefs?.renderAppearanceTab(host),
     onRenderModelsCloudTab: (host) => {
       cloudProvidersUi?.renderInto(host);
@@ -1034,7 +1056,7 @@ function wireEvents() {
 
   guardrailsCtrl = createGuardrailsController({
     state,
-    getWebMCPTools: () => webmcp?.getStatus()?.allTools?.map((n) => ({ name: n })) || [],
+    getWebMCPTools: () => webmcp?.getAllToolDescriptors?.() || [],
   });
 
   tutorialsCtrl = createTutorialEngineController({
@@ -1133,16 +1155,22 @@ function wireEvents() {
   cloudProvidersUi.wire();
   appearancePrefs.wire();
 
-  $("btn-sidebar-collapse")?.addEventListener("click", () => {
-    state.sidebarCollapsed = true;
-    $("sidebar")?.classList.add("is-collapsed");
-    $("btn-sidebar-expand")?.classList.remove("is-hidden");
-  });
-  $("btn-sidebar-expand")?.addEventListener("click", () => {
-    state.sidebarCollapsed = false;
-    $("sidebar")?.classList.remove("is-collapsed");
-    $("btn-sidebar-expand")?.classList.add("is-hidden");
-  });
+  const setSidebarCollapsed = (collapsed) => {
+    state.sidebarCollapsed = Boolean(collapsed);
+    $("sidebar")?.classList.toggle("is-collapsed", state.sidebarCollapsed);
+    $("btn-sidebar-expand")?.classList.toggle("is-hidden", !state.sidebarCollapsed);
+  };
+  let wasMobileViewport = typeof window !== "undefined" && window.innerWidth <= 768;
+  if (wasMobileViewport) setSidebarCollapsed(true);
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", () => {
+      const isMobile = window.innerWidth <= 768;
+      if (isMobile && !wasMobileViewport) setSidebarCollapsed(true);
+      wasMobileViewport = isMobile;
+    });
+  }
+  $("btn-sidebar-collapse")?.addEventListener("click", () => setSidebarCollapsed(true));
+  $("btn-sidebar-expand")?.addEventListener("click", () => setSidebarCollapsed(false));
 
   $("nav-new-chat")?.addEventListener("click", () => {
     if (state.voiceModeActive) voiceStage.exitVoiceMode();

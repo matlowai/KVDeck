@@ -59,7 +59,7 @@ export function renderOpenRouterCatalogHtml({
       </div>
       <div class="form-row" style="align-items:center;flex-wrap:wrap;gap:6px;">
         <input id="or-cat-search" type="search" class="input input-sm" style="flex:1 1 160px;" value="${escapeHtml(query)}" placeholder="Search models (e.g. intellect, qwen, claude)…" aria-label="Search OpenRouter models" />
-        <button type="button" id="or-cat-free-pill" class="chip-btn${freeOnly ? " is-active" : ""}" aria-pressed="${String(Boolean(freeOnly))}">Free Only</button>
+        <button type="button" id="or-cat-free-pill" class="chip-btn${freeOnly ? " is-active" : ""}" style="flex:0 0 auto;" aria-pressed="${String(Boolean(freeOnly))}">Free Only</button>
         <select id="or-cat-sort" class="select select-sm" aria-label="Sort OpenRouter models">
           <option value="newest"${sort === "newest" ? " selected" : ""}>Sort: Newest Released</option>
           <option value="context"${sort === "context" ? " selected" : ""}>Sort: Largest Context</option>

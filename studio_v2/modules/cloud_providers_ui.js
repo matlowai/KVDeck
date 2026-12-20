@@ -24,7 +24,7 @@ export function formatStorageBackendBadge(backend) {
 export function buildRoleModelOptions({ topology = null, cloudState = null } = {}) {
   const opts = [];
   const activeBrain = topology?.brain?.active || {};
-  const activeLabel = activeBrain.model_id || "Local Default (Qwen4 / Active Backbone)";
+  const activeLabel = activeBrain.model_id || "Qwen4 / Active Backbone";
   opts.push({ value: "local:default", label: `Local · ${activeLabel}` });
 
   for (const b of topology?.brain?.candidates || []) {
@@ -187,12 +187,15 @@ export function createCloudProvidersUiController({
           <div class="popover-row" style="flex-wrap:wrap;">
             <button type="button" id="btn-openrouter-pkce" class="btn btn-primary btn-sm">Connect with OpenRouter (OAuth PKCE)</button>
             ${orp.connected ? `<button type="button" id="btn-openrouter-disconnect" class="btn btn-danger-ghost btn-sm">Disconnect</button>` : ""}
-            <button type="button" class="chip-btn" data-or-quick="prime-intellect/intellect-4:free">prime-intellect/intellect-4:free</button>
-            <button type="button" class="chip-btn" data-or-quick="openrouter/auto">openrouter/auto</button>
+            <button type="button" class="chip-btn" style="flex:0 0 auto;" data-or-quick="prime-intellect/intellect-4:free">prime-intellect/intellect-4:free</button>
+            <button type="button" class="chip-btn" style="flex:0 0 auto;" data-or-quick="openrouter/auto">openrouter/auto</button>
           </div>
-          <form id="cloud-or-config-form" class="form-row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
+          <form id="cloud-or-config-form" class="form-row" style="margin-top:8px;flex-wrap:wrap;gap:6px;align-items:center;">
             <input id="cloud-or-model" class="input input-sm mono" style="flex:1 1 200px;" value="${escapeHtml(orp.default_model || "prime-intellect/intellect-4:free")}" placeholder="Model ID" />
-            <input id="cloud-or-cap" type="number" min="0" class="input input-sm mono" style="width:120px;" value="${Number(orp.session_request_cap || 0)}" title="Session request cap (0 = unlimited)" placeholder="Req cap" />
+            <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;" title="External OpenRouter request cap per session (0 = unlimited; never applies to local models)">
+              <span class="muted-xs">Req Cap (0=∞)</span>
+              <input id="cloud-or-cap" type="number" min="0" class="input input-sm mono" style="width:76px;flex:0 0 auto;" value="${Number(orp.session_request_cap || 0)}" aria-label="OpenRouter session request cap" />
+            </label>
             <button type="submit" class="btn btn-secondary btn-sm">Save</button>
           </form>
           ${renderOpenRouterCatalogHtml(catalogState)}

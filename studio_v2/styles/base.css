@@ -29,6 +29,7 @@
   ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 
   code, pre, .mono { font-family: var(--font-mono); }
+  input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--emerald-hi); }
   .is-hidden { display: none !important; }
   .muted-xs { color: var(--text-2); font-size: 11.5px; }
 

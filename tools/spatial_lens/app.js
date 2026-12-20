@@ -1872,12 +1872,39 @@ class SpatialRenderer {
     });
   }
 
+  static probeWebGL() {
+    try {
+      const probe = document.createElement('canvas');
+      const gl = probe.getContext('webgl2') || probe.getContext('webgl') || probe.getContext('experimental-webgl');
+      if (!gl) return false;
+      const ext = gl.getExtension('WEBGL_lose_context');
+      if (ext) ext.loseContext();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   mount() {
-    if (this.running) return;
+    if (this.running) return true;
     const w = this.host.clientWidth || 900;
     const h = this.host.clientHeight || 600;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    if (!SpatialRenderer.probeWebGL()) {
+      this.webglUnavailable = true;
+      this.webglReason = 'WebGL context unavailable (GPU acceleration disabled or headless browser)';
+      return false;
+    }
+
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    } catch (err) {
+      this.webglUnavailable = true;
+      this.webglReason = (err && err.message) ? err.message : 'WebGL context creation failed';
+      this.renderer = null;
+      return false;
+    }
+    this.webglUnavailable = false;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2658,7 +2685,17 @@ function renderFocus2D() {
   const el = document.getElementById('view-2d');
   const composeStr = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : 'syncing…';
 
+  const fallbackBanner = spatial.webglUnavailable
+    ? `<div class="card-2d" style="border-color:rgba(56,226,255,0.4);background:rgba(56,226,255,0.08);margin-bottom:10px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <div style="font-size:12px;color:#dff8ff;">
+          <b style="color:var(--cyan);">Focus 2D Fallback Active (0% GPU)</b> — ${escapeHtml(spatial.webglReason || 'WebGL is unavailable in this browser session.')} All live KV Bus inspection, eviction, and VRAM map controls remain fully interactive.
+        </div>
+        <span style="font-family:var(--mono);font-size:10.5px;color:var(--emerald);white-space:nowrap;">2D Mode</span>
+      </div>`
+    : '';
+
   el.innerHTML = `
+    ${fallbackBanner}
     <div class="card-2d">
       <h3>
         <span>Active GPU VRAM Bus (Focus 2D — WebGL Unmounted · 0% GPU)</span>
@@ -2750,8 +2787,17 @@ function renderAll() {
   if (store.mode === '2d') {
     spatial.destroy();
   } else {
-    if (!spatial.running) spatial.mount();
-    spatial.syncLayout();
+    const mounted = spatial.running || spatial.mount() !== false;
+    if (!mounted) {
+      store.mode = '2d';
+      pane.classList.add('mode-2d');
+      pane.classList.remove('mode-bench', 'mode-orrery');
+      document.querySelectorAll('.mode-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.mode === '2d');
+      });
+    } else {
+      spatial.syncLayout();
+    }
   }
 
   renderHeliosPill();

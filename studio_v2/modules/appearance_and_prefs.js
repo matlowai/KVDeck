@@ -21,10 +21,15 @@ export const DEFAULT_APPEARANCE_PREFS = {
 };
 
 export const DEFAULT_SHORTCUTS = [
+  { id: "cmd_palette", label: "Command Palette", keys: "Ctrl+K", category: "Navigation" },
+  { id: "settings", label: "Open Settings", keys: "Ctrl+/", category: "Navigation" },
   { id: "file_search", label: "Quick File Search", keys: "Ctrl+P", category: "Navigation" },
   { id: "cmd_palette_alt", label: "Command Palette (Extended)", keys: "Ctrl+Shift+P", category: "Navigation" },
   { id: "maximize_pane", label: "Maximize Split Pane", keys: "Ctrl+Shift+M", category: "Workspace" },
   { id: "overview_hud", label: "Toggle Overview HUD", keys: "Ctrl+Alt+O", category: "Workspace" },
+  { id: "incognito", label: "Toggle Incognito / Ephemeral Chat", keys: "Ctrl+Shift+I", category: "Privacy" },
+  { id: "describe_view", label: "Describe Active View", keys: "Alt+D", category: "Accessibility" },
+  { id: "sr_passthrough", label: "Toggle Screen-Reader Passthrough", keys: "Alt+Shift+S", category: "Accessibility" },
   { id: "prev_chat", label: "Previous Chat Thread", keys: "Alt+ArrowUp", category: "Threads" },
   { id: "next_chat", label: "Next Chat Thread", keys: "Alt+ArrowDown", category: "Threads" },
 ];

@@ -317,9 +317,10 @@ export function createLayoutModesController({
   function toggleAutomationsDrawer(forceOpen = null) {
     const drawer = $("automations-drawer");
     if (!drawer) return;
-    const isHidden = drawer.classList.contains("is-hidden");
-    const open = forceOpen === null ? isHidden : Boolean(forceOpen);
+    const isCurrentlyOpen = drawer.classList.contains("is-open") && !drawer.classList.contains("is-hidden");
+    const open = forceOpen === null ? !isCurrentlyOpen : Boolean(forceOpen);
     drawer.classList.toggle("is-hidden", !open);
+    drawer.classList.toggle("is-open", open);
     drawer.setAttribute("aria-hidden", String(!open));
     if (open) renderAutomationsDrawer();
   }

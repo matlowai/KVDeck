@@ -4613,10 +4613,15 @@ class StudioKernel:
         limit: Optional[int] = None,
         view: Optional[CallerView] = None,
         max_file_bytes: Optional[int] = None,
+        include_hashes: bool = True,
     ) -> list[dict[str, Any]]:
         eff_view = self.resolve_view(view, actor=actor)
         pref = prefix.strip().lstrip("/").lower()
         results: list[dict[str, Any]] = []
+        hash_cache: dict[str, tuple[int, int, str]] = getattr(self, "_file_hash_cache", None)
+        if hash_cache is None:
+            hash_cache = {}
+            self._file_hash_cache = hash_cache
         for root, dirs, files in os.walk(self.workspace_root):
             kept_dirs: list[str] = []
             for d in sorted(dirs):
@@ -4647,19 +4652,28 @@ class StudioKernel:
                 if p.suffix.lower() not in ALLOWED_TEXT_EXTS and fn not in ("Makefile", "Dockerfile", "LICENSE"):
                     continue
                 try:
-                    sz = p.stat().st_size
+                    st_res = p.stat()
+                    sz = st_res.st_size
+                    mtime_ns = st_res.st_mtime_ns
                 except OSError:
                     continue
                 if max_file_bytes is not None and max_file_bytes > 0 and sz > max_file_bytes:
                     continue
-                try:
-                    raw_text = p.read_text(encoding="utf-8", errors="replace")
-                    chash = _content_hash(raw_text)
-                except OSError:
-                    continue
                 brick = self._find_brick_by_path(rel)
-                if brick and not self.is_path_visible_in_view(rel, eff_view, content=raw_text):
-                    continue
+                chash: Optional[str] = None
+                if include_hashes or brick is not None:
+                    cached = hash_cache.get(rel)
+                    if cached is not None and cached[0] == mtime_ns and cached[1] == sz and brick is None:
+                        chash = cached[2]
+                    else:
+                        try:
+                            raw_text = p.read_text(encoding="utf-8", errors="replace")
+                            chash = _content_hash(raw_text)
+                            hash_cache[rel] = (mtime_ns, sz, chash)
+                        except OSError:
+                            continue
+                        if brick and not self.is_path_visible_in_view(rel, eff_view, content=raw_text):
+                            continue
                 results.append({
                     "path": rel,
                     "name": fn,

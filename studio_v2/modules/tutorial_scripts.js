@@ -10,7 +10,7 @@ export const V2_TUTORIALS = [
   {
     id: "t1_tetris_snake",
     title: "1. Instant Context Swap (Tetris ↔ Snake)",
-    scene: "tetris_snake",
+    scene: "tetris_setup",
     summary: "See KV-as-RAM swap active workspace files with zero full-prefix re-prefill.",
     steps: [
       {
@@ -66,7 +66,7 @@ export const V2_TUTORIALS = [
   {
     id: "t2_policy_surgery",
     title: "2. Policy Surgery (SPRING20 → FLASH50)",
-    scene: "policy_surgery",
+    scene: "policy_setup",
     summary: "Surgical RetconShear (B10) tombstoning and Layer 1 Guardrails enforcement.",
     steps: [
       { id: "t2_s1", audio: "/assets/tutorial_vo/t2_s1.mp3", target: "studio.memory_nav", door: "memory", title: "Inspect 4-Layer .kvcore/ Cartridge", body: "Active episodic facts live strictly separate from superseded tombstones." },
@@ -80,7 +80,7 @@ export const V2_TUTORIALS = [
   {
     id: "t3_blast_radius",
     title: "3. Blast Radius & Multi-Workspace Paging",
-    scene: "blast_radius",
+    scene: "paging_issue1",
     summary: "Navigate Chronicler, Code IDE, Knowledge Graph, and Spatial Lens 3D without clutter.",
     steps: [
       { id: "t3_s1", audio: "/assets/tutorial_vo/t3_s1.mp3", target: "studio.mode_toggle", door: "chat", title: "Chat | </> 2-Icon Toggle", body: "Switch seamlessly between Calm Chat and the full-canvas Code IDE Workbench." },
@@ -93,7 +93,7 @@ export const V2_TUTORIALS = [
   {
     id: "t4_sigkv_ploop",
     title: "4. SIGKV Steering, Dev Inspector & Compare",
-    scene: "sigkv_ploop",
+    scene: "sigkv_v1",
     summary: "Steer mid-thought with SIGKV and unlock Developer Mode diagnostics.",
     steps: [
       { id: "t4_s1", audio: "/assets/tutorial_vo/t4_s1.mp3", target: "studio.composer", door: "chat", title: "Live SIGKV Mid-Thought Nudges", body: "While the model is thinking, type directly into the composer or use /sigkv to steer without aborting." },

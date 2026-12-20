@@ -32,7 +32,8 @@ export function mountSandboxedIframeSkin({
   iframe.setAttribute("sandbox", attrs.sandbox);
   iframe.setAttribute("referrerpolicy", attrs.referrerpolicy);
   iframe.setAttribute("title", `${manifest.name || manifest.id} Workspace`);
-  iframe.src = `${baseUrl}/${entry}`;
+  const initTheme = getCurrentTheme ? getCurrentTheme() : "obsidian-dark";
+  iframe.src = `${baseUrl}/${entry}${entry.includes("?") ? "&" : "?"}theme=${encodeURIComponent(initTheme)}`;
 
   const channel = new MessageChannel();
   const port = channel.port1;

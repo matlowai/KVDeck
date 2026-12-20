@@ -136,6 +136,10 @@
     padding: 12px 14px;
     border-bottom: 1px solid var(--border);
   }
+  .cmd-palette-head .input {
+    width: 100%;
+    box-sizing: border-box;
+  }
   .cmd-palette-list {
     max-height: 360px;
     overflow-y: auto;
@@ -244,11 +248,15 @@
   .watchdog-alert-pill {
     font-size: 10.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    padding: 2px 6px;
+    padding: 2px 8px;
     border-radius: 999px;
     border: 1px solid var(--amber-bd);
     background: var(--amber-bg);
     color: var(--amber);
+    white-space: nowrap;
+    align-self: flex-start;
+    flex-shrink: 0;
+    line-height: 1.35;
   }
   .watchdog-alert-pill.sev-red {
     border-color: var(--red-bd);

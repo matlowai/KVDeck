@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -275,6 +276,37 @@ def get_git_file_diff(
     }
 
 
+_OVERVIEW_FILE_COUNT_CACHE: dict[tuple[str, str, str], tuple[float, int]] = {}
+_OVERVIEW_FILE_COUNT_TTL_S = 10.0
+
+
+def _count_workspace_files_fast(
+    kernel: Any,
+    ws_root: Path,
+    *,
+    actor: str = "human",
+    view: Any = None,
+) -> int:
+    """Fast TTL-cached guardrail-aware file count without reading/hashing every file."""
+    view_key = str(getattr(view, "view_id", "") or "")
+    cache_key = (str(ws_root), str(actor), view_key)
+    now = time.monotonic()
+    cached = _OVERVIEW_FILE_COUNT_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < _OVERVIEW_FILE_COUNT_TTL_S:
+        return cached[1]
+    count = 0
+    try:
+        try:
+            files = kernel.list_files(prefix="", actor=actor, view=view, include_hashes=False)
+        except TypeError:
+            files = kernel.list_files(prefix="", actor=actor, view=view)
+        count = len(files)
+    except Exception:
+        count = 0
+    _OVERVIEW_FILE_COUNT_CACHE[cache_key] = (now, count)
+    return count
+
+
 def build_overview_snapshot(
     kernel: Any,
     *,
@@ -286,10 +318,7 @@ def build_overview_snapshot(
     git_summary = get_git_summary(ws_root)
 
     actor = getattr(view, "principal", "human") if view is not None else "human"
-    try:
-        files = kernel.list_files(prefix="", actor=actor, view=view)
-    except Exception:
-        files = []
+    file_count = _count_workspace_files_fast(kernel, ws_root, actor=actor, view=view)
 
     webmcp_tools = getattr(kernel, "webmcp_tools", {}) or {}
     mcp_servers: list[dict[str, Any]] = []
@@ -396,7 +425,7 @@ def build_overview_snapshot(
         "workspace": {
             "root": str(ws_root),
             "name": ws_root.name or "workspace",
-            "file_count": len(files),
+            "file_count": file_count,
             "active_bricks": len(active_bricks),
         },
         "plugins": {

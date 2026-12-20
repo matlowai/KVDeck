@@ -14,13 +14,10 @@ import { renderPipelineManager } from "./pipeline_topology.js";
 import {
   DEFAULT_VOICE_GREETING_MODE,
   DEFAULT_VOICE_GREETING_TEXT,
-  STUDIO_THEMES,
   applyDevMode,
-  applyTheme,
   getClearPromptOnSubmit,
   getDevMode,
   getNeuralLinkXray,
-  getSavedTheme,
   getShowVoiceTranscript,
   getVoiceGreetingMode,
   getVoiceGreetingText,
@@ -65,6 +62,8 @@ export function createSettingsModalController({
   onDisplayFiltersChanged = () => {},
   getGeneralAdditionsHtml = () => "",
   onBindGeneralAdditions = () => {},
+  getLayoutMode = () => "knowledge",
+  onSelectLayoutMode = () => {},
   onRenderAppearanceTab = () => {},
   onRenderModelsCloudTab = () => {},
   onRenderProjectsTab = () => {},
@@ -78,7 +77,7 @@ export function createSettingsModalController({
   function renderGeneralTab() {
     const host = $("settings-pane-general");
     if (!host) return;
-    const currentTheme = getSavedTheme();
+    const activeLayout = String(getLayoutMode() || state.layoutMode || "knowledge").toLowerCase();
     const devMode = getDevMode();
     const neuralXray =
       state.neuralLinkXray !== undefined ? Boolean(state.neuralLinkXray) : getNeuralLinkXray();
@@ -91,21 +90,27 @@ export function createSettingsModalController({
     host.innerHTML = `
       <div class="subcard">
         <div class="subcard-title">
-          <span>Appearance &amp; Themes (8 WCAG Palettes)</span>
-          <span class="pill pill-mono">${escapeHtml(currentTheme)}</span>
+          <span>Interface Layout</span>
+          <span class="pill pill-mono">${escapeHtml(activeLayout === "engineering" ? "Software Engineering" : "Knowledge Work")}</span>
         </div>
-        <div class="theme-grid">
-          ${STUDIO_THEMES.map(
-            (t) => `
-            <button type="button" class="theme-card${t.id === currentTheme ? " is-active" : ""}" data-pick-theme="${escapeHtml(t.id)}">
-              <div class="theme-swatches">
-                ${t.swatches.map((hex) => `<span class="theme-swatch" style="background:${hex}"></span>`).join("")}
-              </div>
-              <div class="theme-card-name">${escapeHtml(t.name)}</div>
-              <div class="theme-card-meta">${escapeHtml(t.mode)} · WCAG ${escapeHtml(t.wcag)}</div>
-            </button>
-          `,
-          ).join("")}
+        <div class="layout-card-grid">
+          <button type="button" class="layout-choice-card${activeLayout !== "engineering" ? " is-active" : ""}" data-pick-layout="knowledge" aria-pressed="${String(activeLayout !== "engineering")}">
+            <div class="layout-wireframe wf-knowledge" aria-hidden="true">
+              <div class="wf-pane"></div>
+              <div class="wf-pane wf-accent"></div>
+            </div>
+            <div class="layout-choice-title">Knowledge Work</div>
+            <div class="layout-choice-desc">Ultra-calm chat, writing &amp; research workspace with developer chrome tucked away.</div>
+          </button>
+          <button type="button" class="layout-choice-card${activeLayout === "engineering" ? " is-active" : ""}" data-pick-layout="engineering" aria-pressed="${String(activeLayout === "engineering")}">
+            <div class="layout-wireframe wf-engineering" aria-hidden="true">
+              <div class="wf-pane"></div>
+              <div class="wf-pane"></div>
+              <div class="wf-pane wf-accent"></div>
+            </div>
+            <div class="layout-choice-title">Software Engineering</div>
+            <div class="layout-choice-desc">Reveals Overview HUD, Right Split Pane (Diff/Preview/Log), IDE switcher, and pre-composer git bar.</div>
+          </button>
         </div>
       </div>
 
@@ -184,13 +189,10 @@ export function createSettingsModalController({
     `;
     onBindGeneralAdditions(host);
 
-    host.querySelectorAll("[data-pick-theme]").forEach((btn) => {
+    host.querySelectorAll("[data-pick-layout]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const chosen = applyTheme(btn.dataset.pickTheme);
-        state.theme = chosen;
-        onThemeChanged?.(chosen);
+        onSelectLayoutMode(btn.dataset.pickLayout);
         renderGeneralTab();
-        showToast(`Theme → ${chosen}`);
       });
     });
 
@@ -543,6 +545,8 @@ export function createSettingsModalController({
 
   function selectTab(tab) {
     activeTab = tab || "general";
+    const sc = document.querySelector(".settings-content");
+    if (sc) sc.scrollTop = 0;
     document.querySelectorAll(".settings-tab").forEach((b) => {
       const act = b.dataset.stab === activeTab;
       b.classList.toggle("is-active", act);

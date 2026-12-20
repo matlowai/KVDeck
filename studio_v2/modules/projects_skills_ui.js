@@ -77,7 +77,7 @@ export function createProjectsSkillsUiController() {
               (s) => `<div class="or-model-row">
                 <div class="or-model-meta">
                   <div class="or-model-name">${escapeHtml(s.name)}</div>
-                  <div class="or-model-sub"><span>${escapeHtml(s.description || "")}</span></div>
+                  <div class="skill-desc-clamp" title="${escapeHtml(s.description || "")}">${escapeHtml(s.description || "")}</div>
                 </div>
                 <div class="or-model-acts">
                   <span class="pill ${s.scope === "Project" ? "pill-emerald" : "pill-mono"}">${escapeHtml(s.scope)}</span>

@@ -1115,10 +1115,26 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/files":
             prefix = (qs.get("prefix") or [""])[0]
+            raw_limit = (qs.get("limit") or [""])[0].strip()
+            limit: Optional[int] = None
+            if raw_limit:
+                try:
+                    limit = max(1, min(5000, int(raw_limit)))
+                except ValueError:
+                    limit = None
+            raw_hashes = (qs.get("include_hashes") or [""])[0].strip().lower()
+            raw_fast = (qs.get("fast") or [""])[0].strip().lower()
+            include_hashes = not (raw_hashes in ("0", "false", "no") or raw_fast in ("1", "true", "yes"))
             view = self._resolve_caller_view(qs)
             self.send_json(200, {
                 "root": str(self.kernel.workspace_root),
-                "files": self.kernel.list_files(prefix=prefix, actor=view.principal, view=view),
+                "files": self.kernel.list_files(
+                    prefix=prefix,
+                    actor=view.principal,
+                    limit=limit,
+                    view=view,
+                    include_hashes=include_hashes,
+                ),
             })
             return
 

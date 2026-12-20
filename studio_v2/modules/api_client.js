@@ -154,9 +154,13 @@ export const api = {
     return requestJson("/api/studio/memory/sleep_consolidate", { method: "POST", body: payload });
   },
 
-  listFiles(prefix = "") {
-    const q = prefix ? `?prefix=${encodeURIComponent(prefix)}` : "";
-    return requestJson(`/api/studio/files${q}`);
+  listFiles(prefix = "", { includeHashes = false, limit = null } = {}) {
+    const qs = new URLSearchParams();
+    if (prefix) qs.set("prefix", prefix);
+    if (!includeHashes) qs.set("include_hashes", "0");
+    if (limit != null && Number(limit) > 0) qs.set("limit", String(Number(limit)));
+    const q = qs.toString();
+    return requestJson(`/api/studio/files${q ? `?${q}` : ""}`);
   },
 
   mountFile(path, tier = "T1") {

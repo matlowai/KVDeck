@@ -186,7 +186,7 @@ export function createTutorialEngineController({ onSwitchDoor, onOpenWorkspace }
     const hud = $("v2-tutorial-hud");
     if (hud) hud.classList.add("is-hidden");
     if (restore) {
-      await api.stageTutorialScene("restore").catch(() => {});
+      await api.stageTutorialScene("clear").catch(() => {});
     }
   }
 

@@ -114,17 +114,19 @@
       </div>
 
       <div class="sidebar-footer">
-        <button type="button" class="footer-status" id="tier-pill" title="Open Pipeline &amp; Backbone Settings" data-target="studio.tier_pill">
-          <span id="conn-dot" class="status-dot dot-idle" aria-hidden="true"></span>
-          <div class="footer-status-text">
-            <div id="tier-label" class="footer-tier">Detecting…</div>
-            <div id="model-sub" class="footer-model">—</div>
-          </div>
-          <span id="watchdog-alert-pill" class="watchdog-alert-pill is-hidden" aria-live="polite"></span>
-        </button>
-        <button type="button" id="btn-sidebar-settings" class="icon-btn" title="Settings (Ctrl+/)" aria-label="Settings" data-target="studio.settings_btn">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
-        </button>
+        <span id="watchdog-alert-pill" class="watchdog-alert-pill is-hidden" aria-live="polite"></span>
+        <div class="sidebar-footer-main">
+          <button type="button" class="footer-status" id="tier-pill" title="Open Pipeline &amp; Backbone Settings" data-target="studio.tier_pill">
+            <span id="conn-dot" class="status-dot dot-idle" aria-hidden="true"></span>
+            <div class="footer-status-text">
+              <div id="tier-label" class="footer-tier">Detecting…</div>
+              <div id="model-sub" class="footer-model">—</div>
+            </div>
+          </button>
+          <button type="button" id="btn-sidebar-settings" class="icon-btn" title="Settings (Ctrl+/)" aria-label="Settings" data-target="studio.settings_btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -260,11 +262,19 @@
           <header class="split-head">
             <div id="right-split-tabs" class="split-tabs" role="tablist"></div>
             <div class="split-actions">
-              <button type="button" id="btn-split-new-review" class="btn btn-ghost btn-xs" title="Git Review Tab">Review</button>
-              <button type="button" id="btn-split-new-preview" class="btn btn-ghost btn-xs" title="Local URL Preview Tab">Preview</button>
-              <button type="button" id="btn-split-new-terminal" class="btn btn-ghost btn-xs" title="Terminal &amp; Task Log">Log</button>
-              <button type="button" id="btn-split-maximize" class="btn btn-ghost btn-xs" aria-pressed="false" title="Maximize Pane (Ctrl+Shift+M)">Max</button>
-              <button type="button" id="btn-split-close" class="btn btn-ghost btn-xs" title="Close Side Panel">×</button>
+              <button type="button" id="btn-split-new-review" class="btn btn-ghost btn-xs split-act-btn" title="Open Git Review Tab" aria-label="Open Git Review Tab">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+              </button>
+              <button type="button" id="btn-split-new-preview" class="btn btn-ghost btn-xs split-act-btn" title="Open Local URL Preview Tab" aria-label="Open Local URL Preview Tab">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+              </button>
+              <button type="button" id="btn-split-new-terminal" class="btn btn-ghost btn-xs split-act-btn" title="Open Terminal &amp; Task Log" aria-label="Open Terminal &amp; Task Log">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              </button>
+              <button type="button" id="btn-split-maximize" class="btn btn-ghost btn-xs split-act-btn" aria-pressed="false" title="Maximize Pane (Ctrl+Shift+M)" aria-label="Maximize Pane">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+              <button type="button" id="btn-split-close" class="btn btn-ghost btn-xs split-act-btn" title="Close Side Panel" aria-label="Close Side Panel">×</button>
             </div>
           </header>
           <div id="right-split-body" class="split-body"></div>
