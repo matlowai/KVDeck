@@ -1,0 +1,50 @@
+{
+  "schema_version": "kvdeck.course_sync_state.v1",
+  "ritual": "Ritual #7",
+  "iteration": 15,
+  "course_version": "v0.5.11",
+  "synced_at_utc": "2026-12-20T20:58:00Z",
+  "previous_watermark": {
+    "iteration": 14,
+    "course_version": "v0.5.10",
+    "kvlink_sha": "71a34aa",
+    "course_commit_sha": "e23f2f6",
+    "comfyui_mainodes_sha": "731852a",
+    "checkpoint": "CP52+"
+  },
+  "current_watermark": {
+    "kvlink_sha": "4948fe9",
+    "comfyui_mainodes_sha": "5ca7e86",
+    "checkpoint": "CP54+ / T231 / T222f / T219an"
+  },
+  "synced_milestones": [
+    "P04 GuardedSpark (1.75x-1.92x live ComfyUI E2E, LogMelCos 0.906-0.917, honest consumer vs large-card tiering)",
+    "T219ac S_dual_H (Dual-Sided H^{1/2} QR-SVD r=+0.9962, AUROC=0.9900, 49.2 ms)",
+    "T219ad/ae Exact Distance-Compensated Tombstone Power Law ((1+Delta/64)^0.28 > 0.00383, AUROC=1.0000 10/10 cells)",
+    "T219af/ai Fused SwiGLU+RMSNorm + K-Concat Single-GEMM (-2.69..-3.66 ms/blk, 2.01x-2.04x projected E2E)",
+    "T219aj/ak/al/am GO_BUILD_ALPHA_V05 (AWR_av_bal 0/48 regressions, +1.51/+4.65 dB Vid, 0.000 ms online) & FreeLong (5.67x @ 400k)",
+    "T219an HiDraft (195x drafter KV cut) & Tessera (1.48x async prefetch, PrefixCure-gated)",
+    "T219 PlatoMouth Pilot PASS (24.59 MiB, n=120 exact-text opposite-affect AUROC=1.00000, pair_cos=-0.142)",
+    "P01 Part 2 PlatoEar v7 Qwen4 live :18096 C8 (516 reqs, Cutoffs=0, +50.0 pp causal AST Foley)",
+    "T214d 720p Swordswoman YaRN + P06 3-Shot Step4HolonomyGate live catch (cos_dist=0.1432 -> False, Retake 0.0212 -> True)",
+    "T214 Step-2 v1 honest 4x penguin Goodhart strobe catch (being fixed in P13b v2)",
+    "T221o 249 zero-slip dpo_v7 pairs (24.5% ASF, 0 overlaps)",
+    "T225b 94.44% $0.00 Local 2-Family Union (68/72 checks, 10/12 full tasks)",
+    "T227 Flywheel v6 LIVE (16/16 100%)",
+    "T228b Retro-Aha! v2 2-Family Union (85.4/100, 12/12 recall)",
+    "T222f KG-44 (44/44 consensus, 0 errors)",
+    "T231 KG-v2 Open-Vocab Concepts (942 canonical concepts, 969 edges, 18 invisible cross-paper bridges)",
+    "KVLink Studio v2 & Lens hardening (71a34aa -> 4948fe9)"
+  ],
+  "modules_updated": [
+    "docs/course/README.md",
+    "docs/course/COURSE_BLUEPRINT.md",
+    "docs/course/modules/M00_measurement_hygiene.md",
+    "docs/course/modules/M06_cross_scale_kv_transport.md",
+    "docs/course/modules/M08_frontier_math_capstones.md",
+    "docs/course/modules/M09_lowlevel_kernels_and_arch.md",
+    "docs/course/modules/M10_kvos_coherency_and_timemachine.md",
+    "docs/course/modules/M11_execution_loops_and_harnesses.md",
+    "docs/course/course_sync_state.json"
+  ]
+}
