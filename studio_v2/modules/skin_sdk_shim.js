@@ -4,7 +4,27 @@
  * Routes all API calls through `api_client.js` (closure-isolated X-Studio-Human-Token).
  * Third-party / iframe skins NEVER receive the human token, audit logs, or guardrail internals.
  */
-import { buildHeaders, requestJson } from "./api_client.js";
+import { requestJson } from "./api_client.js";
+import {
+  serializeAbCloneDirB,
+  serializeAbRun,
+  serializeAbSaveNote,
+  serializeAbSteer,
+  serializeApplyIds,
+  serializeArenaIndexSnapshot,
+  serializeArenaReset,
+  serializeArenaStreamRace,
+  serializeArenaStreamTurn,
+  serializeCreateThread,
+  serializeGraphReorder,
+  serializeLensActivate,
+  serializeLensSave,
+  serializeMemSearch,
+  serializeMountSubdoc,
+  serializePinnedLibraryPin,
+  serializeSwarmPromote,
+  streamPostSse,
+} from "./sdk_serializers.js";
 
 export const IFRAME_RESERVED_WEBMCP_NAMESPACES = new Set([
   "ui",
@@ -82,49 +102,6 @@ export function validateIframeToolRegistration(manifest = {}, tool = {}) {
     };
   }
   return { ok: true, name, namespace: ns };
-}
-
-async function streamPostSse(url, body, onEvent) {
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: buildHeaders(true),
-    body: JSON.stringify(body || {}),
-    cache: "no-store",
-  });
-  if (!resp.ok || !resp.body) {
-    const txt = await resp.text().catch(() => "");
-    throw new Error(txt || `SSE HTTP ${resp.status} on ${url}`);
-  }
-  const reader = resp.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buf = "";
-  const emitBlock = (block) => {
-    let evName = "message";
-    const data = [];
-    for (const ln of block.split(/\r?\n/)) {
-      if (ln.startsWith("event:")) evName = ln.slice(6).trim();
-      else if (ln.startsWith("data:")) data.push(ln.slice(5).trimStart());
-    }
-    if (!data.length) return;
-    let parsed = {};
-    try {
-      parsed = JSON.parse(data.join("\n"));
-    } catch {
-      parsed = { raw: data.join("\n") };
-    }
-    onEvent?.(evName, parsed);
-  };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf("\n\n")) !== -1) {
-      emitBlock(buf.slice(0, idx));
-      buf = buf.slice(idx + 2);
-    }
-  }
-  if (buf.trim()) emitBlock(buf);
 }
 
 export function createSkinSdkShim({
@@ -299,27 +276,30 @@ export function createSkinSdkShim({
         }),
       pin: (brickId, pinned = true) =>
         requestJson("/api/studio/kv/pin", { method: "POST", body: { brick_id: brickId, pinned } }),
-      applyIds: (opts) => requestJson("/api/studio/kv/apply_ids", { method: "POST", body: opts || {} }),
-      mountSubdoc: (opts) => requestJson("/api/studio/kv/mount_subdoc", { method: "POST", body: opts || {} }),
-      pinnedLibraries: () => requestJson("/api/studio/kv/pinned_libraries"),
+      applyIds: (opts) => requestJson("/api/studio/kv/apply_ids", { method: "POST", body: serializeApplyIds(opts) }),
+      mountSubdoc: (opts) => requestJson("/api/studio/kv/mount_subdoc", { method: "POST", body: serializeMountSubdoc(opts) }),
+      pinnedLibraries: {
+        list: () => requestJson("/api/studio/kv/pinned_libraries"),
+        pin: (opts = {}) => requestJson("/api/studio/kv/pinned_libraries", { method: "POST", body: serializePinnedLibraryPin(opts) }),
+        remove: (packId) => requestJson(`/api/studio/kv/pinned_libraries/${encodeURIComponent(packId)}`, { method: "DELETE" }),
+        mount: (packId) => requestJson(`/api/studio/kv/pinned_libraries/${encodeURIComponent(packId)}/mount`, { method: "POST", body: {} }),
+      },
     },
     lenses: {
       list: () => requestJson("/api/studio/lenses"),
-      save: (lens) => requestJson("/api/studio/lenses", { method: "POST", body: lens }),
-      activate: (lensId) => requestJson("/api/studio/lenses", { method: "POST", body: { activate: lensId } }),
+      save: (lens) => requestJson("/api/studio/lenses", { method: "POST", body: serializeLensSave(lens) }),
+      activate: (lensId) => requestJson("/api/studio/lenses", { method: "POST", body: serializeLensActivate(lensId) }),
     },
     graph: {
       get: () => requestJson("/api/studio/graph"),
-      upsertEntity: (entity) => requestJson("/api/studio/graph", { method: "POST", body: { entity } }),
-      reorder: (parentId, orderedIds) =>
-        requestJson("/api/studio/graph/reorder", {
-          method: "POST",
-          body: { parent_id: parentId, ordered_ids: orderedIds },
-        }),
+      upsertEntity: (entity) => requestJson("/api/studio/graph", { method: "POST", body: { action: "upsert_entity", entity } }),
+      addEdge: (from, to, rel, order = null) => requestJson("/api/studio/graph", { method: "POST", body: { action: "add_edge", from, to, rel, order } }),
+      reorder: (parentId, orderedChildIds, rel = "contains") =>
+        requestJson("/api/studio/graph/reorder", { method: "POST", body: serializeGraphReorder(parentId, orderedChildIds, rel) }),
     },
     guardrails: {
       get: () => requestJson("/api/studio/guardrails"),
-      update: (policy) => requestJson("/api/studio/guardrails", { method: "PUT", body: policy }),
+      update: (policy) => requestJson("/api/studio/guardrails", { method: "PUT", body: { policy } }),
     },
     catalog: {
       coverage: () => requestJson("/api/studio/catalog/coverage"),
@@ -327,7 +307,7 @@ export function createSkinSdkShim({
     },
     mem: {
       staged: () => requestJson("/api/studio/mem/staged"),
-      search: (opts = {}) => requestJson("/api/studio/mem/search", { method: "POST", body: opts }),
+      search: (opts = {}) => requestJson("/api/studio/mem/search", { method: "POST", body: serializeMemSearch(opts) }),
       stage: (opts = {}) => requestJson("/api/studio/mem/stage", { method: "POST", body: opts }),
       promote: (opts = {}) => requestJson("/api/studio/mem/promote", { method: "POST", body: opts }),
       dismiss: (path) => {
@@ -335,55 +315,62 @@ export function createSkinSdkShim({
         return requestJson(`/api/studio/mem/staged/${encodeURIComponent(String(rel ?? ""))}`, { method: "DELETE" });
       },
     },
+    memory: {
+      update: (ops = []) => requestJson("/api/studio/memory/update", { method: "POST", body: { ops } }),
+    },
     chat: {
-      createThread: (opts = {}) => requestJson("/api/studio/threads", { method: "POST", body: opts }),
+      createThread: (opts = {}) => requestJson("/api/studio/threads", { method: "POST", body: serializeCreateThread(opts) }),
+      fork: (threadId = null, title = null, { turnIndex = null, harnessOverrides = null } = {}) =>
+        requestJson("/api/studio/threads/fork", {
+          method: "POST",
+          body: { thread_id: threadId, title, turn_index: turnIndex, harness_overrides: harnessOverrides },
+        }),
     },
-    perf: {
-      get: () => requestJson("/api/studio/perf"),
-    },
+    perf: { get: () => requestJson("/api/studio/perf") },
     sigkv: {
       active: () => requestJson("/api/studio/sigkv/active"),
       hotswap: (payload = {}) => requestJson("/api/studio/sigkv/hotswap", { method: "POST", body: payload }),
     },
     timeline: {
-      get: (threadId = null) =>
-        requestJson(`/api/studio/timeline${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`),
-      inspectFrame: (frameId) =>
-        requestJson(`/api/studio/turn_frame?frame_id=${encodeURIComponent(frameId)}`),
+      get: (threadId = null) => requestJson(`/api/studio/timeline${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`),
+      inspectFrame: (frameId) => requestJson(`/api/studio/turn_frame?frame_id=${encodeURIComponent(frameId)}`),
       simulateLoad: ({ nAgents = 10, nTransient = 40, threadId = null } = {}) =>
-        requestJson("/api/studio/timeline/simulate_load", {
-          method: "POST",
-          body: { n_agents: nAgents, n_transient: nTransient, thread_id: threadId },
-        }),
-      importKvfr: ({ path = "", jsonl = "" } = {}) =>
-        requestJson("/api/studio/timeline/import_kvfr", {
-          method: "POST",
-          body: { path, jsonl },
-        }),
+        requestJson("/api/studio/timeline/simulate_load", { method: "POST", body: { n_agents: nAgents, n_transient: nTransient, thread_id: threadId } }),
+      importKvfr: ({ path = "", jsonl = "" } = {}) => requestJson("/api/studio/timeline/import_kvfr", { method: "POST", body: { path, jsonl } }),
+    },
+    scouts: {
+      runBlindspot: ({ task = "", scoutPaths = [], query = "", threadId = null } = {}) =>
+        requestJson("/api/studio/scout/run", { method: "POST", body: { task, scout_paths: scoutPaths, query, thread_id: threadId } }),
     },
     swarm: {
-      plan: (opts = {}) => requestJson("/api/studio/swarm/plan", { method: "POST", body: opts }),
-      fanout: (opts = {}) => requestJson("/api/studio/swarm/fanout", { method: "POST", body: opts }),
-      promote: (opts = {}) => requestJson("/api/studio/swarm/promote", { method: "POST", body: opts }),
+      plan: ({ preset = "full_plus_trim", customLanes = null, custom_lanes = null } = {}) =>
+        requestJson("/api/studio/swarm/plan", { method: "POST", body: { preset, custom_lanes: custom_lanes ?? customLanes } }),
+      fanout: ({ prompt, lanes, maxTokens = 262144, max_tokens = null, preset = "custom" } = {}) =>
+        requestJson("/api/studio/swarm/fanout", {
+          method: "POST",
+          body: { prompt, lanes, max_tokens: Math.max(65536, Number(max_tokens || maxTokens || 262144)), preset },
+        }),
+      promote: (opts = {}) => requestJson("/api/studio/swarm/promote", { method: "POST", body: serializeSwarmPromote(opts) }),
     },
     arena: {
       state: () => requestJson("/api/studio/arena/state"),
-      reset: (opts = {}) => requestJson("/api/studio/arena/reset", { method: "POST", body: opts }),
-      indexSnapshot: (opts = {}) => requestJson("/api/studio/arena/index_snapshot", { method: "POST", body: opts }),
-      grade: (opts = {}) => requestJson("/api/studio/arena/grade", { method: "POST", body: opts }),
+      reset: (opts = {}) => requestJson("/api/studio/arena/reset", { method: "POST", body: serializeArenaReset(opts) }),
+      indexSnapshot: (opts = {}) => requestJson("/api/studio/arena/index_snapshot", { method: "POST", body: serializeArenaIndexSnapshot(opts) }),
+      grade: ({ cmd = null, cwd = null, timeoutS = 45, timeout_s = null } = {}) =>
+        requestJson("/api/studio/arena/grade", { method: "POST", body: { cmd, cwd, timeout_s: timeout_s ?? timeoutS } }),
       loadTrace: (rid) => requestJson(`/api/studio/arena/traces/${encodeURIComponent(rid)}`),
-      streamTurn: (opts, onEvent) => streamPostSse("/api/studio/arena/turn", opts, onEvent),
-      streamRace: (opts, onEvent) => streamPostSse("/api/studio/arena/race", opts, onEvent),
+      streamTurn: (opts, handlers) => streamPostSse("/api/studio/arena/turn", serializeArenaStreamTurn(opts), handlers),
+      streamRace: (opts, handlers) => streamPostSse("/api/studio/arena/race", serializeArenaStreamRace(opts), handlers),
     },
     ab: {
       status: () => requestJson("/api/studio/ab/status"),
       diff: () => requestJson("/api/studio/ab/diff"),
       exportMarkdown: () => requestJson("/api/studio/ab/export"),
       configure: (opts = {}) => requestJson("/api/studio/ab/configure", { method: "POST", body: opts }),
-      cloneDirB: (opts = {}) => requestJson("/api/studio/ab/clone-dir-b", { method: "POST", body: opts }),
-      steer: (opts = {}) => requestJson("/api/studio/ab/steer", { method: "POST", body: opts }),
-      saveNote: (opts = {}) => requestJson("/api/studio/ab/note", { method: "POST", body: opts }),
-      run: (opts = {}) => requestJson("/api/studio/ab/run", { method: "POST", body: opts }),
+      cloneDirB: (labelOrObj = "pi_sandbox") => requestJson("/api/studio/ab/clone-dir-b", { method: "POST", body: serializeAbCloneDirB(labelOrObj) }),
+      steer: (laneOrObj, message) => requestJson("/api/studio/ab/steer", { method: "POST", body: serializeAbSteer(laneOrObj, message) }),
+      saveNote: (opts = {}) => requestJson("/api/studio/ab/note", { method: "POST", body: serializeAbSaveNote(opts) }),
+      run: (opts = {}, handlers = {}) => streamPostSse("/api/studio/ab/run", serializeAbRun(opts), handlers),
     },
     kb: {
       search: (q, topK = 6) =>

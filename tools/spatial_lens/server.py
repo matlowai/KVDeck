@@ -119,13 +119,25 @@ def nvidia_smi_gpu0() -> dict:
         ).strip()
         parts = [p.strip() for p in out.splitlines()[0].split(",")]
         return {
+            "ok": True,
+            "available": True,
             "name": parts[0],
             "used_mib": int(parts[1]),
             "total_mib": int(parts[2]),
             "util_pct": int(parts[3]),
+            "observed_at": round(time.time(), 3),
         }
-    except Exception:
-        return {"name": "RTX PRO 6000 Blackwell", "used_mib": 0, "total_mib": 97887, "util_pct": 0}
+    except Exception as exc:
+        return {
+            "ok": False,
+            "available": False,
+            "error": str(exc) or "Device query failed",
+            "name": None,
+            "used_mib": None,
+            "total_mib": None,
+            "util_pct": None,
+            "observed_at": round(time.time(), 3),
+        }
 
 
 def helios_post(path: str, payload: dict, timeout: int = 180) -> tuple[int, dict]:
@@ -202,44 +214,66 @@ def helios_health() -> dict:
 
 
 def build_gpu_vram_map() -> dict:
-    """Real physical VRAM block breakdown combining nvidia-smi + disk weights + backend metrics."""
+    """Real physical VRAM block breakdown combining observed nvidia-smi + backend metrics (zero invented fallbacks)."""
     nv = nvidia_smi_gpu0()
     gm = helios_metrics()
-    pt = int(gm.get("flare_kv_page_tokens", _page_tokens()))
-    default_total_pages = 0 if ADAPTER_TYPE == "llama_cpp" else 109888
-    total_pages = int(gm.get("flare_total_kv_pages", default_total_pages))
-    free_pages = int(gm.get("flare_free_kv_pages", 0))
-    cached_pages = int(gm.get("flare_cached_kv_pages", 0))
-    used_pages = max(0, total_pages - free_pages)
-    active_other_pages = max(0, used_pages - cached_pages)
+    gpu_ok = bool(nv.get("available"))
+    has_page_metrics = "flare_total_kv_pages" in gm
+    pt = int(gm["flare_kv_page_tokens"]) if "flare_kv_page_tokens" in gm else None
+    total_pages = int(gm["flare_total_kv_pages"]) if has_page_metrics else None
+    free_pages = int(gm["flare_free_kv_pages"]) if "flare_free_kv_pages" in gm else None
+    cached_pages = int(gm["flare_cached_kv_pages"]) if "flare_cached_kv_pages" in gm else None
+    if total_pages is not None and free_pages is not None:
+        used_pages = max(0, total_pages - free_pages)
+        active_other_pages = max(0, used_pages - (cached_pages or 0))
+    else:
+        active_other_pages = None
 
-    kv_arena_mib = (total_pages * KV_BYTES_PER_PAGE) / (1024 * 1024)
-    weights_mib = RESIDENT_WEIGHT_BYTES / (1024 * 1024)
-    engram_ram_mib = ENGRAM_RAM_BYTES / (1024 * 1024)
-    runtime_mib = max(0.0, nv["used_mib"] - weights_mib - kv_arena_mib)
+    kv_arena_mib = (
+        round((total_pages * KV_BYTES_PER_PAGE) / (1024 * 1024), 1)
+        if total_pages is not None
+        else None
+    )
+    weights_on_disk_mib = round(RESIDENT_WEIGHT_BYTES / (1024 * 1024), 1) if RESIDENT_WEIGHT_BYTES > 0 else None
+    engram_ram_mib = round(ENGRAM_RAM_BYTES / (1024 * 1024), 1) if ENGRAM_RAM_BYTES > 0 else None
+    # Never treat on-disk file sizes as measured GPU residency without live GPU telemetry
+    weights_resident_mib = weights_on_disk_mib if (gpu_ok and weights_on_disk_mib is not None) else None
+    runtime_mib = (
+        round(max(0.0, float(nv["used_mib"]) - float(weights_resident_mib or 0.0) - float(kv_arena_mib or 0.0)), 1)
+        if (gpu_ok and nv.get("used_mib") is not None and kv_arena_mib is not None)
+        else None
+    )
 
     with _TRACK_LOCK:
         alloc = dict(_SESSION_ALLOC)
 
     return {
         "adapter": ADAPTER_TYPE,
+        "observed_at": round(time.time(), 3),
+        "gpu_available": gpu_ok,
+        "metrics_available": bool(gm),
         "gpu": nv,
-        "weights_resident_mib": round(weights_mib, 1),
-        "engram_ram_mib": round(engram_ram_mib, 1),
-        "runtime_graphs_mib": round(runtime_mib, 1),
-        "kv_arena_mib": round(kv_arena_mib, 1),
-        "kv_bytes_per_page": KV_BYTES_PER_PAGE,
+        "weights_resident_mib": weights_resident_mib,
+        "weights_on_disk_mib": weights_on_disk_mib,
+        "engram_ram_mib": engram_ram_mib,
+        "runtime_graphs_mib": runtime_mib,
+        "kv_arena_mib": kv_arena_mib,
+        "kv_bytes_per_page": KV_BYTES_PER_PAGE if has_page_metrics else None,
         "kv_page_tokens": pt,
         "total_kv_pages": total_pages,
         "free_kv_pages": free_pages,
         "cached_kv_pages": cached_pages,
         "active_inflight_pages": active_other_pages,
-        "snapshot_capacity": int(gm.get("flare_snapshot_capacity", 0 if ADAPTER_TYPE == "llama_cpp" else 972)),
-        "free_snapshots": int(gm.get("flare_free_snapshots", 0)),
-        "cached_checkpoints": int(gm.get("flare_cached_checkpoints", 0)),
-        "active_requests": int(gm.get("flare_active_requests", 0)),
-        "free_request_slots": int(gm.get("flare_free_request_slots", 0)),
-        "host_cache_mib": round(gm.get("flare_host_cache_memory_bytes", 0) / (1024 * 1024), 1),
+        "snapshot_capacity": int(gm["flare_snapshot_capacity"]) if "flare_snapshot_capacity" in gm else None,
+        "free_snapshots": int(gm["flare_free_snapshots"]) if "flare_free_snapshots" in gm else None,
+        "cached_checkpoints": int(gm["flare_cached_checkpoints"]) if "flare_cached_checkpoints" in gm else None,
+        "active_requests": int(gm["flare_active_requests"]) if "flare_active_requests" in gm else None,
+        "free_request_slots": int(gm["flare_free_request_slots"]) if "flare_free_request_slots" in gm else None,
+        "host_cache_mib": (
+            round(gm["flare_host_cache_memory_bytes"] / (1024 * 1024), 1)
+            if "flare_host_cache_memory_bytes" in gm
+            else None
+        ),
         "session_alloc": alloc,
     }
 

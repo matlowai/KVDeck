@@ -1287,18 +1287,27 @@ export async function mount(sdk, container, ctx) {
 
         const detailHtml =
           selectedPageDetail && selectedPageDetail.brickId === b.id
-            ? `
+            ? (() => {
+                const hasAuthOffsets = Boolean(selectedPageDetail.authoritative && Number.isInteger(Number(b.rev)));
+                const exciseBtn =
+                  b.tier !== "T0"
+                    ? hasAuthOffsets
+                      ? `<button class="btn btn-xs btn-danger" data-excise-page="${escHtml(b.id)}" data-c0="${selectedPageDetail.c0}" data-c1="${selectedPageDetail.c1}" data-rev="${Number(b.rev)}" data-auth="1">✂ Excise Page</button>`
+                      : `<button class="btn btn-xs" disabled title="Exact authoritative page offsets required before excising">Waiting for page offsets</button>`
+                    : "";
+                return `
             <div class="page-detail-box">
               <div style="display:flex;justify-content:space-between;align-items:center;">
-                <span>Page #${selectedPageDetail.pageIndex} · Lines ${selectedPageDetail.l0}–${selectedPageDetail.l1} · chars ${selectedPageDetail.c0}..${selectedPageDetail.c1}</span>
+                <span>Page #${selectedPageDetail.pageIndex} · ${hasAuthOffsets ? "Exact" : "Estimated"} Lines ${selectedPageDetail.l0}–${selectedPageDetail.l1} · chars ${selectedPageDetail.c0}..${selectedPageDetail.c1}</span>
                 <span style="display:flex;gap:4px;">
                   ${b.file ? `<button class="btn btn-xs" data-jump-file="${escHtml(b.file)}" data-l0="${selectedPageDetail.l0}" data-l1="${selectedPageDetail.l1}">Jump to Lines</button>` : ""}
-                  ${b.tier !== "T0" ? `<button class="btn btn-xs btn-danger" data-excise-page="${escHtml(b.id)}" data-c0="${selectedPageDetail.c0}" data-c1="${selectedPageDetail.c1}" data-rev="${b.rev || 1}">✂ Excise Page</button>` : ""}
+                  ${exciseBtn}
                 </span>
               </div>
               <div class="muted-label" style="margin-top:4px;">${escHtml(selectedPageDetail.preview)}</div>
             </div>
-          `
+          `;
+              })()
             : "";
 
         return `
@@ -1331,6 +1340,7 @@ export async function mount(sdk, container, ctx) {
           l0: Number(cell.dataset.l0),
           l1: Number(cell.dataset.l1),
           preview: sp?.preview || "",
+          authoritative: Boolean(sp?.authoritative === true && pageMap[bid]?.page_spans_authoritative === true),
         };
         renderKVInspector(sdk.getState());
       });
@@ -1347,6 +1357,10 @@ export async function mount(sdk, container, ctx) {
 
     expEl.querySelectorAll("[data-excise-page]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        if (btn.dataset.auth !== "1") {
+          sdk.ui.emitLocal("toast", { message: "Excise Page blocked: waiting for authoritative page offsets" });
+          return;
+        }
         await sdk.kv.exciseRange(btn.dataset.excisePage, Number(btn.dataset.c0), Number(btn.dataset.c1), Number(btn.dataset.rev));
         selectedPageDetail = null;
         await sdk.refreshState();

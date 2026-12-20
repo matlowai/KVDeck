@@ -4662,7 +4662,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     str(body.get("thread_id") or "").strip()
                     or (scope.active_thread_id if scope and scope.active_thread_id else self.kernel.active_thread_id)
                 )
-                ephemeral = bool(body.get("ephemeral", False))
+                ephemeral = bool(body.get("ephemeral", False) or body.get("incognito", False))
                 if not ephemeral:
                     with self.kernel._lock:
                         if tid not in self.kernel.threads:
@@ -4700,6 +4700,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 reply_content = str(res.get("content") or "")
                 reply_think = str(res.get("think") or "")
                 receipt = dict(res.get("receipt") or {})
+                receipt["ephemeral"] = ephemeral
+                receipt["persisted"] = not ephemeral
                 turn_id = f"turn_{uuid.uuid4().hex[:8]}"
                 turn_payload: dict[str, Any] = {
                     "id": turn_id,
@@ -4712,6 +4714,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     "paged_out": False,
                     "kind": "chat",
                     "context_mode": f"cloud:{raw_cloud_provider}",
+                    "ephemeral": ephemeral,
+                    "persisted": not ephemeral,
                     "receipt": receipt,
                     "ts": round(time.time(), 3),
                 }
@@ -4731,6 +4735,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     "done",
                     {
                         "ok": True,
+                        "ephemeral": ephemeral,
+                        "persisted": not ephemeral,
                         "turn": turn_payload,
                         "receipt": receipt,
                     },
@@ -4759,6 +4765,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         try:
+            is_ephemeral = bool(body.get("ephemeral", False) or body.get("incognito", False))
             for ev_name, payload in self.kernel.stream_chat(
                 message=str(body.get("message") or ""),
                 thread_id=body.get("thread_id"),
@@ -4773,6 +4780,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 system_prompt_override=str(body["system_prompt_override"]) if body.get("system_prompt_override") else None,
                 backend_url_override=str(raw_backend_override).strip() if raw_backend_override else None,
                 lane_id=str(body["lane_id"]).strip() if body.get("lane_id") else None,
+                ephemeral=is_ephemeral,
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

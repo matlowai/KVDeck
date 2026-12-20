@@ -1,6 +1,7 @@
 /**
  * KVDeck Studio v2 — Sandboxed Iframe MessageChannel JSON-RPC Bridge (SKIN_CONTRACT.md)
  */
+import { requestJson } from "./api_client.js";
 import {
   sanitizeStateForIframe,
   validateIframeToolRegistration,
@@ -52,13 +53,14 @@ export function mountSandboxedIframeSkin({
   };
 
   const SAFE_RPC = {
-    "files.list": (params = {}) => sdk.files.list(params.prefix || ""),
+    "files.list": (params = {}) =>
+      requestJson(`/api/studio/files?prefix=${encodeURIComponent(String(params.prefix || ""))}&actor=agent`),
     "files.read": (params = {}) => {
       const p = String(params.path || "").trim();
       if (!p) throw new Error("files.read requires path");
-      return sdk.files.read(p);
+      return requestJson(`/api/studio/file?path=${encodeURIComponent(p)}&actor=agent`);
     },
-    "graph.get": () => sdk.graph.get(),
+    "graph.get": () => requestJson("/api/studio/graph?actor=agent"),
     "catalog.query": (params = {}) => sdk.catalog.query(params),
     "kv.mountFile": async (params = {}) => {
       const p = String(params.path || "").trim();

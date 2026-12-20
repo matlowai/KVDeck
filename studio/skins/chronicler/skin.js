@@ -3328,17 +3328,34 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     spawnBtn?.addEventListener("click", async () => {
       const raw = horizonInput?.value?.trim();
       const rank = raw !== "" && !Number.isNaN(Number(raw)) ? Math.max(0, Math.floor(Number(raw))) : defaultBlindRank;
+      const intendedProject = st?.activeLens || null;
       try {
         const res = await sdk.chat.createThread({
           title: `Blind Reader (≤ Rank ${rank})`,
+          projectId: intendedProject,
           horizonRank: rank,
           stripSummaries: true,
           select: true,
         });
+        const thr = res?.thread || null;
+        const missingProof = [];
+        if (!thr || !String(thr.id || "").trim()) missingProof.push("thread_id");
+        if (intendedProject && thr && (thr.project_id ?? thr.lens_id ?? null) !== intendedProject) {
+          missingProof.push(`project_id=${intendedProject}`);
+        }
+        if (!thr || thr.horizon_rank !== rank) missingProof.push(`horizon_rank=${rank}`);
+        if (!thr || thr.horizon_immutable !== true) missingProof.push("horizon_immutable=true");
+        if (!thr || thr.strip_summaries !== true) missingProof.push("strip_summaries=true");
+        if (missingProof.length) {
+          const msg = `Blind Reader blocked — unverified protection proof: ${missingProof.join(", ")}`;
+          setStatus(msg);
+          sdk.ui.emitLocal("toast", { message: msg });
+          return;
+        }
         await sdk.refreshState();
-        const title = res?.thread?.title || `Blind Reader (≤ Rank ${rank})`;
-        setStatus(`Spawned immutable thread '${title}' (synopses stripped)`);
-        sdk.ui.emitLocal("toast", { message: `Active chat switched to '${title}' (immutable horizon ≤ ${rank})` });
+        const title = thr.title || `Blind Reader (≤ Rank ${rank})`;
+        setStatus(`Verified immutable thread '${title}' (id=${thr.id}, horizon ≤ ${thr.horizon_rank}, synopses stripped)`);
+        sdk.ui.emitLocal("toast", { message: `Active chat switched to '${title}' (verified immutable horizon ≤ ${thr.horizon_rank})` });
       } catch (err) {
         setStatus(`Spawn Blind-Reader Thread failed: ${err.message}`);
       }

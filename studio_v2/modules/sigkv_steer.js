@@ -41,14 +41,18 @@ export function buildSigkvHotswapPayload({
 export function createSigkvController({ state } = {}) {
   const $ = (id) => document.getElementById(id);
   let cachedActive = null;
+  let lastError = null;
   let history = [];
 
   async function refreshActive() {
     try {
       cachedActive = await api.getSigkvActive();
+      lastError = null;
       renderInspectorPane();
       return cachedActive;
-    } catch {
+    } catch (err) {
+      lastError = err?.message || "SIGKV read failed";
+      renderInspectorPane();
       return null;
     }
   }
@@ -57,6 +61,11 @@ export function createSigkvController({ state } = {}) {
     const clean = String(text || "").trim();
     if (!clean) return { ok: false, error: "Empty nudge" };
     const active = (await refreshActive()) || cachedActive || {};
+    if (active.supported === false) {
+      const msg = active.reason || "SIGKV mid-thought steering unsupported by active backend";
+      showToast(`SIGKV unsupported: ${msg}`, true);
+      return { ok: false, error: msg };
+    }
     const built = buildSigkvHotswapPayload({
       confirmToken: active.confirm_token || active.confirmToken || "",
       text: clean,
@@ -69,7 +78,15 @@ export function createSigkvController({ state } = {}) {
     }
     try {
       const res = await api.sigkvHotswap(built.payload);
-      history.unshift({ ts: new Date().toLocaleTimeString(), text: clean, status: res?.ok === false ? "error" : "sent" });
+      if (!res || res.ok === false) {
+        const errMsg = res?.error || res?.reason || "SIGKV hotswap rejected by server";
+        history.unshift({ ts: new Date().toLocaleTimeString(), text: clean, status: `error: ${errMsg}` });
+        if (history.length > 16) history.pop();
+        renderInspectorPane();
+        showToast(`SIGKV hotswap rejected: ${errMsg}`, true);
+        return { ok: false, error: errMsg, response: res };
+      }
+      history.unshift({ ts: new Date().toLocaleTimeString(), text: clean, status: "sent" });
       if (history.length > 16) history.pop();
       renderInspectorPane();
       showToast(`SIGKV injected mid-thought: "${clean.slice(0, 48)}"`);
@@ -90,7 +107,7 @@ export function createSigkvController({ state } = {}) {
       input.placeholder = "Steer mid-thought (SIGKV)… Enter injects without aborting";
       form?.classList.add("is-sigkv-streaming");
     } else {
-      input.placeholder = state.ephemeralMode ? "Ask KVDeck (Incognito — zero episodic writes)" : "Ask KVDeck";
+      input.placeholder = state.ephemeralMode ? "Ask KVDeck (Incognito — non-persistent turns)" : "Ask KVDeck";
       form?.classList.remove("is-sigkv-streaming");
     }
   }
@@ -103,18 +120,36 @@ export function createSigkvController({ state } = {}) {
       : Array.isArray(cachedActive?.active)
         ? cachedActive.active
         : [];
+    const unsupported = cachedActive?.supported === false;
     const hasTok = Boolean(cachedActive?.confirm_token);
+    const tokLabel = lastError
+      ? `Disconnected (${lastError})`
+      : unsupported
+        ? `Unsupported (${cachedActive?.reason || "backend lacks SIGKV"})`
+        : hasTok
+          ? "Armed (per-session token verified)"
+          : cachedActive
+            ? "Waiting for confirm token"
+            : "Waiting for SIGKV status (click Refresh)";
+    const slotCountBadge = lastError || unsupported || !cachedActive ? "n/a" : `${slots.length} live`;
+    const emptySlotMsg = lastError
+      ? `SIGKV status disconnected: ${escapeHtml(lastError)}`
+      : unsupported
+        ? `SIGKV unsupported on active backend: ${escapeHtml(cachedActive?.reason || "native SIGKV unavailable")}`
+        : !cachedActive
+          ? "Waiting for SIGKV status observation…"
+          : "Connected · 0 active streaming slots right now.";
     host.innerHTML = `
       <div class="kv-mini">
         <div class="kv-mini-label">Confirm-Token Handshake</div>
-        <div class="kv-mini-val">${hasTok ? "Armed (per-session token verified)" : "Standby (click Refresh)"}</div>
+        <div class="kv-mini-val">${escapeHtml(tokLabel)}</div>
       </div>
       <form id="sigkv-inspector-form" class="form-row" style="margin-top:8px;">
         <input id="sigkv-inspector-input" class="input" placeholder="Send SIGKV nudge to active slots…" />
-        <button type="submit" class="btn btn-primary btn-sm">Inject</button>
+        <button type="submit" class="btn btn-primary btn-sm"${unsupported ? " disabled" : ""}>Inject</button>
       </form>
       <div class="subcard" style="margin-top:8px;">
-        <div class="subcard-title"><span>Active Multi-Slot Monitor</span><span class="pill pill-mono">${slots.length} live</span></div>
+        <div class="subcard-title"><span>Active Multi-Slot Monitor</span><span class="pill pill-mono">${escapeHtml(slotCountBadge)}</span></div>
         ${
           slots.length
             ? slots
@@ -123,7 +158,7 @@ export function createSigkvController({ state } = {}) {
                     `<div class="fact-row"><span class="mono">${escapeHtml(s.agent_id || s.slot_id || s.id || "slot")}</span><span class="muted-xs mono">${escapeHtml(s.phase || s.status || "active")}</span></div>`,
                 )
                 .join("")
-            : `<div class="muted-xs">No active streaming slots detected right now.</div>`
+            : `<div class="muted-xs">${emptySlotMsg}</div>`
         }
       </div>
       <div class="subcard" style="margin-top:8px;">

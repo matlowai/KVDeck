@@ -8,20 +8,20 @@ import { api } from "./api_client.js";
 import { computeWebMCPPolicyCounts } from "./webmcp.js";
 import { escapeHtml, showToast } from "./utils.js";
 
-/** Pure helper: immutably apply a Guardrail policy mutation (defaultMode, rules, deny_tags). */
+/** Pure helper: immutably apply a Guardrail policy mutation using canonical `default_file_mode`. */
 export function buildUpdatedGuardrailPolicy(
   currentPolicy = {},
   { defaultMode = null, addRule = null, removeRuleIndex = null, addDenyTag = null, removeDenyTag = null } = {},
 ) {
+  const curMode = String(currentPolicy.default_file_mode || currentPolicy.default_mode || "ro").toLowerCase();
+  const effMode = defaultMode === "ro" || defaultMode === "rw" ? defaultMode : curMode === "rw" ? "rw" : "ro";
   const next = {
     ...currentPolicy,
-    default_mode: currentPolicy.default_mode || "ro",
+    default_file_mode: effMode,
+    default_mode: effMode,
     rules: Array.isArray(currentPolicy.rules) ? currentPolicy.rules.map((r) => ({ ...r })) : [],
     deny_tags: Array.isArray(currentPolicy.deny_tags) ? [...currentPolicy.deny_tags] : ["secret", "private"],
   };
-  if (defaultMode === "ro" || defaultMode === "rw") {
-    next.default_mode = defaultMode;
-  }
   if (addRule && String(addRule.glob || addRule.pattern || "").trim()) {
     const pattern = String(addRule.glob || addRule.pattern).trim();
     const mode = ["ro", "rw", "deny"].includes(addRule.mode) ? addRule.mode : "deny";
@@ -61,12 +61,23 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
 
   async function savePolicy(nextPolicy, toastMsg = "Guardrails policy updated") {
     try {
-      const res = await api.updateGuardrails(nextPolicy);
-      if (res && res.policy) {
-        lastPayload = { ...lastPayload, policy: res.policy, summary: res.summary || lastPayload?.summary };
-      } else {
-        await refresh();
+      const payloadToSend = { ...nextPolicy };
+      delete payloadToSend.default_mode;
+      const res = await api.updateGuardrails({ policy: payloadToSend });
+      if (!res || res.ok === false || !res.policy) {
+        throw new Error(res?.error || "Server did not return verified policy");
       }
+      const reqMode = String(payloadToSend.default_file_mode || "").toLowerCase();
+      const gotMode = String(res.policy.default_file_mode || "").toLowerCase();
+      if (reqMode && gotMode && reqMode !== gotMode) {
+        lastPayload = { ...lastPayload, policy: res.policy, summary: res.summary || lastPayload?.summary };
+        state.guardrailsData = lastPayload;
+        renderDoor();
+        showToast(`Guardrail mismatch: requested ${reqMode}, server enforced ${gotMode}`, true);
+        return;
+      }
+      lastPayload = { ...lastPayload, policy: res.policy, summary: res.summary || lastPayload?.summary };
+      state.guardrailsData = lastPayload;
       renderDoor();
       showToast(toastMsg);
     } catch (err) {
@@ -85,11 +96,12 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
     const pol = payload.policy || {};
     const summary = payload.summary || {};
     const audit = Array.isArray(payload.recent_audit) ? payload.recent_audit : [];
-    const defaultMode = String(pol.default_mode || summary.default_mode || "ro").toLowerCase();
+    const defaultMode = String(pol.default_file_mode || summary.default_file_mode || pol.default_mode || "ro").toLowerCase();
     const rules = Array.isArray(pol.rules) ? pol.rules : [];
     const denyPatterns = Array.isArray(summary.deny_patterns) ? summary.deny_patterns : [];
     const denyTags = Array.isArray(pol.deny_tags) ? pol.deny_tags : summary.deny_tags || [];
     const webmcpCounts = computeWebMCPPolicyCounts(getWebMCPTools(), pol);
+    const webmcpScopeLabel = webmcpCounts.evaluatedByServer ? "Workspace policy" : "Declared tool risks · Waiting for policy evaluation";
 
     host.innerHTML = `
       <div class="layer-grid">
@@ -150,7 +162,7 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
           <div class="card-head">
             <div>
               <h2 class="card-title">WebMCP Policy &amp; Security Audit</h2>
-              <p class="card-sub">Live breakdown of auto / confirm / deny tool gates and recent audit decisions.</p>
+              <p class="card-sub">${escapeHtml(webmcpScopeLabel)} — recent server audit decisions shown below.</p>
             </div>
             <div class="webmcp-policy-row">
               <span class="pill pill-emerald">auto: ${webmcpCounts.auto}</span>
@@ -185,10 +197,11 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
 
   function renderSettingsSummaryHtml() {
     const pol = (lastPayload || state.guardrailsData)?.policy || {};
-    const mode = String(pol.default_mode || "ro").toUpperCase();
+    const mode = String(pol.default_file_mode || pol.default_mode || "ro").toUpperCase();
     const rulesCount = Array.isArray(pol.rules) ? pol.rules.length : 0;
     const denyTags = Array.isArray(pol.deny_tags) ? pol.deny_tags : ["secret", "private"];
     const counts = computeWebMCPPolicyCounts(getWebMCPTools(), pol);
+    const gateLabel = counts.evaluatedByServer ? "WebMCP Policy Rules" : "Declared Tool Risks";
     return `
       <div class="subcard" style="margin-top:12px;">
         <div class="subcard-title">
@@ -197,7 +210,7 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
         </div>
         <div class="slot-grid">
           <div class="kv-mini"><div class="kv-mini-label">Custom Rules / Deny Tags</div><div class="kv-mini-val">${rulesCount} rules · ${denyTags.length} deny tags</div></div>
-          <div class="kv-mini"><div class="kv-mini-label">WebMCP Gates</div><div class="kv-mini-val">auto ${counts.auto} · confirm ${counts.confirm} · deny ${counts.deny}</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">${escapeHtml(gateLabel)}</div><div class="kv-mini-val">auto ${counts.auto} · confirm ${counts.confirm} · deny ${counts.deny}</div></div>
         </div>
         <div class="popover-row" style="margin-top:8px;">
           <button type="button" id="btn-settings-open-guardrails" class="btn btn-secondary btn-sm">Open Guardrails &amp; Audit</button>

@@ -68,14 +68,16 @@ export function getNativeModelContext() {
   return mc && typeof mc.registerTool === "function" ? mc : null;
 }
 
-/** Summarize auto / confirm / deny policy counts across registered tools + guardrails. */
+/** Summarize auto / confirm / deny policy counts using canonical `webmcp_policy` first. */
 export function computeWebMCPPolicyCounts(tools = [], guardrailPolicy = null) {
-  const toolPolicies = guardrailPolicy?.webmcp_policies || guardrailPolicy?.tool_policies || {};
+  const rawPol = guardrailPolicy?.webmcp_policy || guardrailPolicy?.webmcp_policies || guardrailPolicy?.tool_policies || null;
+  const toolPolicies = rawPol && typeof rawPol === "object" ? rawPol : {};
+  const hasExplicitMap = Boolean(rawPol && typeof rawPol === "object" && Object.keys(rawPol).length > 0);
   let auto = 0;
   let confirm = 0;
   let deny = 0;
   for (const t of tools) {
-    const explicit = String(toolPolicies[t.name] || "").toLowerCase();
+    const explicit = String(toolPolicies[t.name] || toolPolicies.default_mode || "").toLowerCase();
     if (explicit === "deny") deny += 1;
     else if (explicit === "confirm") confirm += 1;
     else if (explicit === "auto") auto += 1;
@@ -86,7 +88,14 @@ export function computeWebMCPPolicyCounts(tools = [], guardrailPolicy = null) {
       else auto += 1;
     }
   }
-  return { total: tools.length, auto, confirm, deny };
+  return {
+    total: tools.length,
+    auto,
+    confirm,
+    deny,
+    evaluatedByServer: hasExplicitMap,
+    label: hasExplicitMap ? "Workspace policy" : "Declared tool risks",
+  };
 }
 
 export function createWebMCPController({ state, onOpenWorkspace, onDescribeView, onRefreshLight } = {}) {
@@ -95,9 +104,10 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
   let mirroredNames = [];
   let skinTools = [];
   let kbPinnedReceipt = null;
-  let cachedSkills = [];
-  let cachedMcpServers = [];
+  let cachedSkills = null;
+  let cachedMcpServers = null;
   let cachedGuardrails = null;
+  let packsReadError = null;
 
   function buildCanonicalTools() {
     return [
@@ -215,29 +225,17 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
       risk: t.risk || "read_ui",
       skinId: t.skinId,
       inputSchema: t.inputSchema || { type: "object", properties: {} },
-      annotations: {
-        readOnlyHint: String(t.risk || "read_ui").startsWith("read"),
-        consequentialHint: !String(t.risk || "read_ui").startsWith("read"),
-        untrustedContentHint: false,
-      },
+      annotations: { readOnlyHint: String(t.risk || "read_ui").startsWith("read"), consequentialHint: !String(t.risk || "read_ui").startsWith("read"), untrustedContentHint: false },
       async execute(args) {
         const check = checkArgs(this.inputSchema, args);
-        if (!check.ok) return normalizeToolResultForMCP(check);
-        return normalizeToolResultForMCP(await t.handler(args || {}));
+        return normalizeToolResultForMCP(check.ok ? await t.handler(args || {}) : check);
       },
     }));
     return [...buildCanonicalTools(), ...mappedSkin];
   }
 
   function mirrorToNativeWebMCP() {
-    if (abortCtrl) {
-      try {
-        abortCtrl.abort();
-      } catch {
-        // ignore
-      }
-      abortCtrl = null;
-    }
+    if (abortCtrl) { try { abortCtrl.abort(); } catch { /* ignore */ } abortCtrl = null; }
     mirroredNames = [];
     const allTools = getAllTools();
     const mc = getNativeModelContext();
@@ -248,20 +246,9 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
     abortCtrl = new AbortController();
     for (const t of allTools) {
       try {
-        mc.registerTool(
-          {
-            name: t.name,
-            description: t.description,
-            inputSchema: t.inputSchema,
-            annotations: t.annotations,
-            execute: (input) => t.execute(input),
-          },
-          { signal: abortCtrl.signal },
-        );
+        mc.registerTool({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations, execute: (input) => t.execute(input) }, { signal: abortCtrl.signal });
         mirroredNames.push(t.name);
-      } catch {
-        // skip unsupported duplicate
-      }
+      } catch { /* skip unsupported duplicate */ }
     }
     renderToolsDoor();
     return { nativeActive: true, mirroredCount: mirroredNames.length, tools: [...mirroredNames] };
@@ -273,14 +260,17 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
   }
 
   async function refreshPacksAndStatus() {
+    packsReadError = null;
+    const errs = [];
     const [skillsRes, mcpRes, guardRes] = await Promise.all([
-      api.getSkills().catch(() => ({ skills: [] })),
-      api.getMcpServers().catch(() => ({ servers: [] })),
-      api.getGuardrails().catch(() => null),
+      api.getSkills().catch((e) => { errs.push(`skills: ${e.message}`); return null; }),
+      api.getMcpServers().catch((e) => { errs.push(`mcp: ${e.message}`); return null; }),
+      api.getGuardrails().catch((e) => { errs.push(`guardrails: ${e.message}`); return null; }),
     ]);
-    cachedSkills = Array.isArray(skillsRes?.skills) ? skillsRes.skills : [];
-    cachedMcpServers = Array.isArray(mcpRes?.servers) ? mcpRes.servers : [];
+    cachedSkills = Array.isArray(skillsRes?.skills) ? skillsRes.skills : null;
+    cachedMcpServers = Array.isArray(mcpRes?.servers) ? mcpRes.servers : null;
     cachedGuardrails = guardRes?.policy || guardRes || null;
+    if (errs.length) packsReadError = errs.join("; ");
     renderToolsDoor();
   }
 
@@ -305,7 +295,9 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
           : `Local Bridge (${allTools.length} tools · non-HTTPS context)`;
     }
     if (countsEl) {
+      const scopeTag = counts.evaluatedByServer ? "Policy" : "Declared tool risks";
       countsEl.innerHTML =
+        `<span class="pill pill-mono">${escapeHtml(scopeTag)}</span>` +
         `<span class="pill pill-emerald">auto: ${counts.auto}</span>` +
         `<span class="pill pill-amber">confirm: ${counts.confirm}</span>` +
         `<span class="pill">deny: ${counts.deny}</span>`;
@@ -322,28 +314,27 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
       pinBadge.textContent = `Pinned: ${kbPinnedReceipt.primer_id || "canon:docs_md:v1"} (${kbPinnedReceipt.estimated_tokens || 0}t · 0 B SSD wear)`;
     }
     if (packsEl) {
-      const packs = [
-        ...cachedSkills.map((s) => ({
-          name: s.name || s.id || "Seam Pack",
-          kind: "kvdeck pack",
-          desc: s.description || s.path || "Workspace SKILL.md pack",
-          badge: s.loaded ? "Loaded" : "Available",
-        })),
-        ...cachedMcpServers.map((m) => ({
-          name: m.name || m.id || "MCP Server",
-          kind: "MCP Server",
-          desc: m.command || m.url || "External MCP server",
-          badge: m.connected ? "Connected" : "Idle",
-        })),
-      ];
-      packsEl.innerHTML = packs.length
-        ? packs
-            .map(
-              (p) =>
-                `<div class="brick-item"><div class="brick-head"><span class="brick-title">${escapeHtml(p.name)}</span><span class="pill pill-mono">${escapeHtml(p.badge)}</span></div><div class="muted-xs">${escapeHtml(p.kind)} · ${escapeHtml(p.desc)}</div></div>`,
-            )
-            .join("")
-        : `<div class="muted-xs">No external Seam Packs or MCP servers configured yet. Add a <code>SKILL.md</code> or <code>kvdeck pack</code> to populate this shelf.</div>`;
+      if (cachedSkills === null && cachedMcpServers === null) {
+        packsEl.innerHTML = `<div class="muted-xs">${packsReadError ? `Pack status unavailable (${escapeHtml(packsReadError)})` : "Waiting for workspace pack & MCP connection…"}</div>`;
+      } else {
+        const packs = [
+          ...(cachedSkills || []).map((s) => ({
+            name: s.name || s.id || "Seam Pack",
+            kind: "kvdeck pack",
+            desc: s.description || s.path || "Workspace SKILL.md pack",
+            badge: (s.mounted ?? s.loaded) ? "Mounted" : "Available",
+          })),
+          ...(cachedMcpServers || []).map((m) => ({
+            name: m.name || m.id || "MCP Server",
+            kind: "MCP Server",
+            desc: m.command || m.url || "External MCP server",
+            badge: m.connected ? "Connected" : "Idle",
+          })),
+        ];
+        packsEl.innerHTML = packs.length
+          ? packs.map((p) => `<div class="brick-item"><div class="brick-head"><span class="brick-title">${escapeHtml(p.name)}</span><span class="pill pill-mono">${escapeHtml(p.badge)}</span></div><div class="muted-xs">${escapeHtml(p.kind)} · ${escapeHtml(p.desc)}</div></div>`).join("")
+          : `<div class="muted-xs">Connected · No external Seam Packs or MCP servers registered.</div>`;
+      }
     }
   }
 

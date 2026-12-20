@@ -291,9 +291,21 @@ export const api = {
     return requestJson("/api/studio/webmcp/result", { method: "POST", body: payload });
   },
 
-  // Wave B — Undo, Watchdog, Tutorials, Catalog & Lenses
+  // Wave B — Undo, Approvals, Watchdog, Tutorials, Catalog & Lenses
   undoLast() {
     return requestJson("/api/studio/undo", { method: "POST", body: {} });
+  },
+
+  resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false } = {}) {
+    return requestJson("/api/studio/approval", {
+      method: "POST",
+      body: {
+        approval_id: String(approvalId || ""),
+        call_id: callId,
+        args_sha256: argsSha256,
+        approved: Boolean(approved),
+      },
+    });
   },
 
   getWatchdogStatus() {
@@ -320,7 +332,7 @@ export const api = {
   },
 
   activateLens(lensId) {
-    return requestJson("/api/studio/lenses", { method: "POST", body: { activate: lensId } });
+    return requestJson("/api/studio/lenses", { method: "POST", body: { action: "activate", lens_id: lensId } });
   },
 
   // Wave D — SIGKV, Challenge, Swipes/Snapshots, Scout, Wizard, Sensors & VRAM Map
@@ -344,8 +356,13 @@ export const api = {
     return requestJson("/api/studio/reflection/drift");
   },
 
-  checkLifecycleReset() {
-    return requestJson("/api/studio/lifecycle/check_reset");
+  checkLifecycleReset({ currentTokens = null, windowTokens = null, fillThreshold = null } = {}) {
+    const params = new URLSearchParams();
+    if (currentTokens !== null && currentTokens !== undefined) params.set("current_tokens", String(currentTokens));
+    if (windowTokens !== null && windowTokens !== undefined) params.set("window_tokens", String(windowTokens));
+    if (fillThreshold !== null && fillThreshold !== undefined) params.set("fill_threshold", String(fillThreshold));
+    const q = params.toString();
+    return requestJson(`/api/studio/lifecycle/check_reset${q ? `?${q}` : ""}`);
   },
 
   forkThread(payload = {}) {
@@ -494,12 +511,14 @@ export const api = {
       backendUrlOverride = null,
       laneId = null,
       ephemeral = false,
+      incognito = false,
       codingAgent = false,
       cloudProvider = null,
     },
     handlers = {},
   ) {
     const effectiveMax = Math.max(MIN_THINKING_MAX_TOKENS, Number(maxTokens) || DEFAULT_MAX_TOKENS);
+    const isIncognito = Boolean(ephemeral || incognito);
     const body = {
       message,
       thread_id: threadId,
@@ -508,7 +527,10 @@ export const api = {
       enable_tools: Boolean(enableTools),
       allow_native_bricks: Boolean(allowNativeBricks),
     };
-    if (ephemeral) body.ephemeral = true;
+    if (isIncognito) {
+      body.ephemeral = true;
+      body.incognito = true;
+    }
     if (codingAgent) body.coding_agent = true;
     if (cloudProvider) body.cloud_provider = cloudProvider;
     if (sessionId) body.session_id = sessionId;
@@ -608,8 +630,14 @@ export const api = {
       "audit_alert",
       "approval_required",
       "approval_resolved",
+      "undo_event",
+      "ttl_evicted",
+      "perf_sample",
       "sigkv_hotswap",
       "swarm_lane_tick",
+      "kv_offload",
+      "timeline_span_start",
+      "timeline_span_end",
       "loop_telemetry",
       "done",
       "state.resync_required",

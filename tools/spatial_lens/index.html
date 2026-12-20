@@ -13,7 +13,7 @@
       <div class="brand-mark">KV</div>
       <div>
         <div class="brand-title">KVDeck Spatial Lens</div>
-        <div class="brand-sub">WARMIND-Qwen4 · SM120 Blackwell · Virtual Memory</div>
+        <div class="brand-sub" id="brand-sub">Virtual Memory Inspector · Unbound</div>
       </div>
     </div>
 
@@ -30,24 +30,24 @@
     </div>
 
     <div class="topbar-right">
-      <span id="helios-pill" class="helios-pill off">○ Checking Helios…</span>
-      <button id="btn-vram" class="pill-btn" title="Live Physical 96 GiB Blackwell GPU VRAM Block Graph (Weights vs New-Way KVDeck vs Old-Way Blocks)">
+      <span id="helios-pill" class="helios-pill off">○ Waiting for workspace connection</span>
+      <button id="btn-vram" class="pill-btn" title="Observed GPU VRAM & KV Arena Telemetry">
         🧬 GPU VRAM Map
       </button>
-      <button id="btn-xray" class="pill-btn" title="Interactive Text-to-KV-Block Explorer: highlight any text to light up its exact 64-tok GPU pages and remove them live">
+      <button id="btn-xray" class="pill-btn" title="Interactive Source-to-KV Block Explorer">
         🔍 Block Explorer
       </button>
-      <button id="btn-inject" class="pill-btn primary" title="Select any real workspace file or custom text and inject it into the middle of the KV Bus">
-        ＋ Inject File
+      <button id="btn-inject" class="pill-btn primary" title="Select a real workspace file to mount onto the KV Bus">
+        ＋ Mount File
       </button>
       <button id="btn-slowmo" class="pill-btn" title="Time-dilate 3D animations to 0.15x">
         ⏱ 0.15×
       </button>
-      <button id="btn-contrast" class="pill-btn" title="Run side-by-side A/B benchmark: Append-Only Chat vs. KVDeck Eviction">
-        ⇄ Old vs New Live
+      <button id="btn-contrast" class="pill-btn" title="Compare Append-Only vs KVDeck Eviction (requires live backend)">
+        ⇄ Old vs New
       </button>
-      <button id="btn-tour" class="pill-btn primary" title="Open interactive guided labs">
-        🎓 Tutorials
+      <button id="btn-tour" class="pill-btn primary" title="Open interactive reference guide">
+        🎓 Guide
       </button>
     </div>
   </header>
@@ -73,28 +73,28 @@
 
       <div class="composer">
         <div class="chat-input-row">
-          <textarea id="chat-input" class="chat-textarea" placeholder="Ask live WARMIND on GPU 0 about mounted KV bricks, or say 'forget squirrels' / 'evict lookups.py'... (Enter to send)"></textarea>
+          <textarea id="chat-input" class="chat-textarea" placeholder="Ask about mounted workspace KV bricks once connected… (Enter to send)"></textarea>
           <button id="btn-send" class="send-btn">Send ↵</button>
         </div>
         <div class="composer-meta">
           <div style="display:flex;gap:10px;align-items:center">
-            <label><input id="chk-tools" type="checkbox" checked /> Live Curator KV Tools</label>
-            <span id="composer-engine-status" style="color:var(--muted)">○ Checking backend…</span>
+            <label><input id="chk-tools" type="checkbox" checked /> Curator KV Tools</label>
+            <span id="composer-engine-status" style="color:var(--muted)">○ Waiting for workspace connection</span>
           </div>
-          <span>max_tokens=65536</span>
+          <span>max_tokens=262144</span>
         </div>
         <div class="quick-actions">
           <button id="act-xray" class="action-btn recall-btn">
-            <span>🔍 Block Explorer (Select→Evict)</span><span class="ms">64t/pg</span>
+            <span>🔍 Block Explorer</span><span class="ms">Pages</span>
           </button>
           <button id="act-vram" class="action-btn patch-btn">
-            <span>🧬 96 GiB GPU VRAM Map</span><span class="ms">Live</span>
+            <span>🧬 GPU VRAM Map</span><span class="ms">Telemetry</span>
           </button>
           <button id="act-inject" class="action-btn patch-btn">
-            <span>＋ Inject File Mid-Bus</span><span class="ms">GPU RoPE</span>
+            <span>＋ Mount Workspace File</span><span class="ms">KV Bus</span>
           </button>
           <button id="act-fanout" class="action-btn fan-btn">
-            <span>◈ Real Parallel Fan-Out</span><span class="ms">C=4 Live</span>
+            <span>◈ Parallel Fan-Out</span><span class="ms">Multi-Lane</span>
           </button>
         </div>
       </div>
@@ -133,7 +133,7 @@
         <div class="fanout-head" id="fanout-drag-handle" title="Drag to move Fan-Out panel">
           <div style="display:flex;align-items:center;gap:6px">
             <span class="drag-grip">⋮⋮</span>
-            <b style="font-size:12px;color:var(--cyan)">◈ LIVE SHARED-VRAM FAN-OUT (REAL HELIOS GPU 0)</b>
+            <b style="font-size:12px;color:var(--cyan)">◈ SHARED-VRAM PARALLEL FAN-OUT</b>
           </div>
           <button id="btn-close-fanout" class="mini-btn">✕</button>
         </div>
@@ -200,7 +200,7 @@
             <span class="drag-grip">⋮⋮</span>
             <div>
               <div style="font-family:var(--mono);font-size:11px;color:var(--cyan);font-weight:700">SIDE-BY-SIDE BENCHMARK · APPEND-ONLY TAPE VS. KVLINK BUS</div>
-              <h2 style="margin:3px 0 0 0;font-size:16px">Live "Forget the Squirrels" Hardware Proof (Real WARMIND-Qwen4-35B-A3B on :8010)</h2>
+              <h2 style="margin:3px 0 0 0;font-size:16px">Side-by-Side Eviction Verification (Active Backend)</h2>
             </div>
           </div>
           <div style="display:flex;gap:6px">
@@ -211,14 +211,14 @@
 
         <div class="squirrel-bar">
           <div style="flex:1;min-width:260px">
-            <div style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-bottom:4px">VERIFICATION PROMPT SENT LIVE TO BOTH ARMS ON GPU 0 (max_tokens=65536):</div>
-            <input id="compare-question" class="file-search" value="Check ONLY what is in your context right now and reply in 4 short bullets: (1) Mice (GARAGE_GAP_MM / MOUSE_SEAL_MATERIAL)? (2) Squirrels (BAFFLE_DIAMETER_INCHES / BIRDSEED_ADDITIVE)? (3) Rabbits (FENCE_HEIGHT_INCHES / FAVORITE_CROP)? (4) Raccoons (COMPOST_LATCH_TYPE / RACCOON_VISIT_HOUR)? If an animal is not in context, say NOT IN CONTEXT." />
+            <div style="font-family:var(--mono);font-size:10px;color:var(--muted);margin-bottom:4px">VERIFICATION PROMPT SENT TO BOTH ARMS (max_tokens=262144):</div>
+            <input id="compare-question" class="file-search" value="" placeholder="Enter a verification prompt grounded in currently mounted workspace files…" />
           </div>
           <div style="display:flex;gap:6px;align-items:center">
-            <button id="btn-run-compare" class="pill-btn primary">⚡ Run Real GPU 0 Proof</button>
+            <button id="btn-run-compare" class="pill-btn primary">⚡ Run Comparison</button>
           </div>
         </div>
-        <div id="compare-status" class="compare-status">Ready — click <b>⚡ Run Real GPU 0 Proof</b> to execute Arm A (Old Append-Only Chat) and Arm B (KVDeck Extract → /v1/kv/evict → /v1/kv/mount) live on Blackwell GPU 0.</div>
+        <div id="compare-status" class="compare-status">Waiting for live backend connection before running side-by-side comparison.</div>
 
         <div class="contrast-grid" id="contrast-dynamic-grid"></div>
       </div>
@@ -234,8 +234,8 @@
         <div style="display:flex;align-items:center;gap:6px">
           <span class="drag-grip">⋮⋮</span>
           <div>
-            <h3 id="xray-title">🔍 Interactive Text-to-KV-Block Explorer (Real 64-Token GPU Pages)</h3>
-            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)" id="xray-sub">Highlight ANY text inside a mounted brick below to light up its exact 64-tok GPU KV pages & 3D brick, then surgically excise or evict live on GPU 0</div>
+            <h3 id="xray-title">🔍 Interactive Source-to-KV Block Explorer</h3>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)" id="xray-sub">Inspect mounted workspace bricks, observed page mappings, and source content</div>
           </div>
         </div>
         <button id="xray-close" class="pill-btn">✕ Close</button>
@@ -258,8 +258,8 @@
         <div style="display:flex;align-items:center;gap:6px">
           <span class="drag-grip">⋮⋮</span>
           <div>
-            <h3>🧬 Physical 96 GiB GPU VRAM Map</h3>
-            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Exact resident safetensors weights + CUDA runtime + 109,888-page FP8 KV Arena (New-Way KVDeck blocks vs Old-Way Append-Only blocks vs Cached/Free)</div>
+            <h3>🧬 Observed GPU VRAM Map</h3>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Observed device memory and KV arena telemetry (hidden when totals are unavailable)</div>
           </div>
         </div>
         <div style="display:flex;gap:6px">
@@ -278,8 +278,8 @@
         <div style="display:flex;align-items:center;gap:6px">
           <span class="drag-grip">⋮⋮</span>
           <div>
-            <h3>Inject Real File Into Active GPU KV Bus</h3>
-            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Pick any real file from the active workspace (or paste a custom test canary) and splice it into ANY slot position via SM120 RoPE</div>
+            <h3>Mount Workspace File Into KV Bus</h3>
+            <div style="font-family:var(--mono);font-size:10.5px;color:var(--muted)">Select a real file from the connected workspace to mount at the chosen slot</div>
           </div>
         </div>
         <button id="inject-close" class="pill-btn">✕ Close</button>
@@ -290,9 +290,7 @@
           <div class="file-list-box">
             <input id="file-search" class="file-search" placeholder="Filter workspace files (e.g. ecs.py, join_table, server, ROADMAP)..." />
             <div style="display:flex;gap:6px">
-              <button id="btn-quick-slotbroker" class="mini-btn em" style="flex:1">⚡ Load kvlink/ecs.py</button>
-              <button id="btn-custom-canary" class="mini-btn am" style="flex:1">✎ Custom Canary</button>
-              <button id="btn-refresh-files" class="mini-btn">↻</button>
+              <button id="btn-refresh-files" class="mini-btn" style="flex:1">↻ Refresh Workspace Files</button>
             </div>
             <div id="file-list" class="file-scroll"></div>
           </div>

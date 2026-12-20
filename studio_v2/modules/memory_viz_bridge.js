@@ -71,6 +71,89 @@ export function renderWorldInfoInspectorHtml(entries = []) {
     .join("");
 }
 
+/**
+ * Pure helper: evaluate Sensors pane state truthfully from actual request outcomes.
+ * Never maps HTTP 400, network failure, or unmeasured adapter lint to "Nominal" or "0 leaked pages".
+ */
+export function evaluateSensorsView({ lintResult = null, driftResult = null, resetResult = null, oscLoaded = false } = {}) {
+  const allFailed = Boolean(
+    lintResult && driftResult && resetResult && !lintResult.ok && !driftResult.ok && !resetResult.ok,
+  );
+  if (allFailed) {
+    return {
+      disconnected: true,
+      banner: "Sensors disconnected · Retry",
+      resetText: "Unreported · sensors disconnected",
+      lintText: "Unreported · sensors disconnected",
+      driftText: "Unreported · sensors disconnected",
+      oscText: oscLoaded ? "Module imported · sensors disconnected" : "Not loaded",
+    };
+  }
+
+  let resetText = "Waiting for context size";
+  if (!resetResult || !resetResult.ok) {
+    const errMsg = String(resetResult?.error || "");
+    resetText =
+      resetResult?.status === 400 || /window|context/i.test(errMsg)
+        ? "Reset check failed · missing context size"
+        : `Reset check failed · ${errMsg || "request failed"}`;
+  } else if (resetResult.data?.ok === false) {
+    resetText = `Reset check failed · ${resetResult.data.error || "rejected"}`;
+  } else {
+    const d = resetResult.data || {};
+    if (d.recommendation) resetText = String(d.recommendation);
+    else if (d.should_reset) resetText = "Wrap recommended";
+    else if (Number(d.window_tokens) > 0) resetText = `Within window · ${fmtNum(d.current_tokens ?? 0)} / ${fmtNum(d.window_tokens)} tok`;
+    else resetText = "Waiting for context size";
+  }
+
+  let lintText = "No lint observations · Leak count unavailable";
+  if (!lintResult || !lintResult.ok) {
+    lintText = `Lint read failed · ${lintResult?.error || "unavailable"}`;
+  } else if (lintResult.data?.ok === false) {
+    lintText = `${(lintResult.data.issues || []).length} lint issues`;
+  } else {
+    const d = lintResult.data || {};
+    const entries = Array.isArray(d.entries) ? d.entries : [];
+    const totalExtracted = Number(d.summary?.total_extracted || 0);
+    const supported = d.supported !== false;
+    const measured = d.measured === true || entries.length > 0 || totalExtracted > 0;
+    if (!supported || !measured) {
+      lintText = "No lint observations · Leak count unavailable";
+    } else {
+      lintText = `${fmtNum(totalExtracted)} bricks checked · ${entries.length} entries (leak count unmeasured)`;
+    }
+  }
+
+  let driftText = "Waiting for drift observations";
+  if (!driftResult || !driftResult.ok) {
+    driftText = `Drift read failed · ${driftResult?.error || "unavailable"}`;
+  } else if (driftResult.data?.ok === false) {
+    driftText = `Drift check failed · ${driftResult.data.error || "rejected"}`;
+  } else {
+    const d = driftResult.data || {};
+    const alerts = Array.isArray(d.alerts) ? d.alerts : [];
+    const samples = Array.isArray(d.samples) ? d.samples : [];
+    const count = Number(d.sample_count ?? d.total_samples ?? samples.length);
+    if (d.drift_detected) {
+      driftText = `Drift detected · ${alerts.length} alert(s)`;
+    } else if (count > 0) {
+      driftText = `${alerts.length} alerts · ${count} samples observed`;
+    } else {
+      driftText = `Waiting for drift observations · ${alerts.length} alerts`;
+    }
+  }
+
+  return {
+    disconnected: false,
+    banner: "",
+    resetText,
+    lintText,
+    driftText,
+    oscText: oscLoaded ? "Module imported · waiting for loop telemetry" : "Not loaded",
+  };
+}
+
 /** Lazy-render 4-Zone Page Ruler & W0 Working Memory + Timeline DAW + Swarm Gantt on tab open. */
 export function createLazyMemoryVizBridge({ state } = {}) {
   const $ = (id) => document.getElementById(id);
@@ -91,26 +174,36 @@ export function createLazyMemoryVizBridge({ state } = {}) {
     const host = $("memory-addr-ruler-host");
     if (!host) return;
     host.innerHTML = `<div class="muted-xs">Loading 4-Zone Virtual KV Address Ruler…</div>`;
+    let vramErr = null;
     const [vram, mod] = await Promise.all([
-      api.getVramMap().catch(() => null),
+      api.getVramMap().catch((e) => { vramErr = e; return null; }),
       safeLazyImport("/viz_addr_ruler.js"),
     ]);
-    if (mod && typeof mod.renderAddrRuler === "function" && vram) {
+    const rulerFn = mod?.renderVirtualAddressRuler || mod?.renderAddrRuler;
+    if (typeof rulerFn === "function" && (vram || state.studioState)) {
       host.innerHTML = "";
       try {
-        mod.renderAddrRuler(host, vram);
+        rulerFn(host, state.studioState || vram, { vramMap: vram });
         return;
       } catch {
         // fallback cleanly below
       }
     }
-    const zones = Array.isArray(vram?.zones) ? vram.zones : [];
-    const freePages = vram?.free_pages ?? vram?.leak_watch?.free_pages ?? "—";
-    const totalPages = vram?.total_pages ?? state.studioState?.busSlotRibbon?.total_pages ?? 0;
+    if (!vram) {
+      host.innerHTML = `<div class="muted-xs">VRAM map unavailable (${escapeHtml(vramErr?.message || "waiting for connection")})</div>`;
+      return;
+    }
+    const zones = Array.isArray(vram.virtual_address_zones)
+      ? vram.virtual_address_zones
+      : Array.isArray(vram.zones)
+        ? vram.zones
+        : [];
+    const freePages = vram.free_pages ?? vram.leak_watch?.free_pages ?? null;
+    const totalPages = vram.total_pages ?? state.studioState?.busSlotRibbon?.total_pages ?? null;
     host.innerHTML = `
       <div class="slot-grid">
-        <div class="kv-mini"><div class="kv-mini-label">Virtual Zones</div><div class="kv-mini-val">${zones.length || 4} Zones (Zone 0..3 · ΔL==0 slab)</div></div>
-        <div class="kv-mini"><div class="kv-mini-label">Pages / FreePages Leak-Watch</div><div class="kv-mini-val">${escapeHtml(fmtNum(totalPages))} active · free ${escapeHtml(String(freePages))}</div></div>
+        <div class="kv-mini"><div class="kv-mini-label">Virtual Address Zones</div><div class="kv-mini-val">${zones.length ? `${zones.length} observed zones` : "No virtual zones reported"}</div></div>
+        <div class="kv-mini"><div class="kv-mini-label">Pages / FreePages Leak-Watch</div><div class="kv-mini-val">${totalPages != null ? `${escapeHtml(fmtNum(totalPages))} active` : "Pages unavailable"} · free ${freePages != null ? escapeHtml(String(freePages)) : "unavailable"}</div></div>
       </div>
     `;
   }
@@ -118,24 +211,28 @@ export function createLazyMemoryVizBridge({ state } = {}) {
   async function renderW0Card() {
     const host = $("memory-w0-host");
     if (!host) return;
-    const mod = await safeLazyImport("/viz_w0_memory.js");
-    const w0 = state.studioState?.workingMemory || state.studioState?.w0 || {};
-    if (mod && typeof mod.renderW0Memory === "function") {
-      host.innerHTML = "";
-      try {
-        mod.renderW0Memory(host, w0);
-        return;
-      } catch {
-        // fallback cleanly
-      }
-    }
-    const facts = Array.isArray(state.canonicalCore?.canonical_layers?.["02_episodic"]?.facts)
+    const w0 = state.studioState?.workingMemory || null;
+    const sections = w0?.sections && typeof w0.sections === "object" ? w0.sections : {};
+    const sectionNames = Object.keys(sections);
+    const w0ItemCount =
+      typeof w0?.item_count === "number"
+        ? w0.item_count
+        : sectionNames.reduce((acc, k) => acc + (Array.isArray(sections[k]) ? sections[k].length : 0), 0);
+    const episodicFacts = Array.isArray(state.canonicalCore?.canonical_layers?.["02_episodic"]?.facts)
       ? state.canonicalCore.canonical_layers["02_episodic"].facts
-      : [];
+      : null;
+    if (!w0) {
+      host.innerHTML = `<div class="muted-xs">Waiting for W0 Working Memory state from server…</div>`;
+      return;
+    }
+    const secSummary = sectionNames.length
+      ? sectionNames.map((k) => `${k}: ${Array.isArray(sections[k]) ? sections[k].length : 0}`).join(" · ")
+      : "No W0 sections populated";
     host.innerHTML = `
       <div class="slot-grid">
-        <div class="kv-mini"><div class="kv-mini-label">Verified W0 Facts</div><div class="kv-mini-val">${facts.length} active facts</div></div>
-        <div class="kv-mini"><div class="kv-mini-label">Capsules / Hypotheses</div><div class="kv-mini-val">${(w0.capsules || []).length} capsules · ${(w0.hypotheses || []).length} active</div></div>
+        <div class="kv-mini"><div class="kv-mini-label">W0 Working Memory (rev ${escapeHtml(String(w0.revision ?? 0))})</div><div class="kv-mini-val">${w0ItemCount} W0 items</div></div>
+        <div class="kv-mini"><div class="kv-mini-label">W0 Sections</div><div class="kv-mini-val">${escapeHtml(secSummary)}</div></div>
+        ${episodicFacts !== null ? `<div class="kv-mini"><div class="kv-mini-label">02_episodic Layer (Separate)</div><div class="kv-mini-val">${episodicFacts.length} episodic facts</div></div>` : ""}
       </div>
     `;
   }
@@ -144,21 +241,18 @@ export function createLazyMemoryVizBridge({ state } = {}) {
     const host = $("memory-timeline-host");
     if (!host) return;
     host.innerHTML = `<div class="muted-xs">Lazy-loading Timeline DAW…</div>`;
+    let tlErr = null;
     const [tl, mod] = await Promise.all([
-      api.getTimeline().catch(() => null),
+      api.getTimeline().catch((e) => { tlErr = e; return null; }),
       safeLazyImport("/viz_timeline_daw.js"),
     ]);
-    if (mod && typeof mod.mountTimelineDAW === "function") {
-      host.innerHTML = "";
-      try {
-        mod.mountTimelineDAW(host, tl || {});
-        return;
-      } catch {
-        // fallback cleanly
-      }
+    if (!tl) {
+      host.innerHTML = `<div class="muted-xs mono">Timeline disconnected (${escapeHtml(tlErr?.message || "fetch failed")})</div>`;
+      return;
     }
-    const spans = Array.isArray(tl?.spans) ? tl.spans : [];
-    host.innerHTML = `<div class="muted-xs mono">Timeline DAW ready · ${spans.length} recorded spans (KVFR-v1 compatible).</div>`;
+    const spans = Array.isArray(tl.spans) ? tl.spans : Array.isArray(tl.frames) ? tl.frames : [];
+    const label = mod?.mountTimelineDawPanel ? "Timeline DAW module ready" : "Timeline table";
+    host.innerHTML = `<div class="muted-xs mono">${label} · ${spans.length} recorded spans/frames (thread ${escapeHtml(String(tl.thread_id || state.studioState?.activeThreadId || "active"))}).</div>`;
   }
 
   async function renderSwarmGantt() {
@@ -166,34 +260,49 @@ export function createLazyMemoryVizBridge({ state } = {}) {
     if (!host) return;
     host.innerHTML = `<div class="muted-xs">Lazy-loading Swarm Gantt…</div>`;
     const mod = await safeLazyImport("/viz_swarm_gantt.js");
-    const lanes = state.studioState?.swarmLanes || [];
-    if (mod && typeof mod.renderSwarmGantt === "function" && lanes.length) {
-      host.innerHTML = "";
+    const gantt = state.studioState?.lastSwarmGantt || state.studioState?.lastSwarmRun?.gantt || null;
+    if (mod && typeof mod.renderSwarmGanttMarkup === "function" && gantt) {
       try {
-        mod.renderSwarmGantt(host, lanes);
+        host.innerHTML = mod.renderSwarmGanttMarkup(gantt);
         return;
       } catch {
         // fallback cleanly
       }
     }
-    host.innerHTML = `<div class="muted-xs mono">Swarm Gantt idle · ${lanes.length} active C8 lanes (auto-populates on multi-agent fanout).</div>`;
+    const laneCount = Array.isArray(gantt?.lanes) ? gantt.lanes.length : 0;
+    host.innerHTML = gantt
+      ? `<div class="muted-xs mono">Last swarm run · ${laneCount} lane(s) recorded.</div>`
+      : `<div class="muted-xs mono">Waiting for swarm run · 0 recorded lanes.</div>`;
   }
 
   async function renderSensorsAndOscilloscope() {
     const host = $("sensors-inspector-pane");
     if (!host) return;
-    const [lint, drift, reset] = await Promise.all([
-      api.getHealthLint().catch(() => null),
-      api.getReflectionDrift().catch(() => null),
-      api.checkLifecycleReset().catch(() => null),
+    const winTokens =
+      state.topology?.brain?.active?.context_window ||
+      state.capabilities?.limits?.context_tokens ||
+      null;
+    const curTokens = state.studioState?.busSlotRibbon?.total_tokens ?? 0;
+    const wrapRead = (promise) =>
+      promise
+        .then((data) => ({ ok: true, status: 200, data }))
+        .catch((err) => ({ ok: false, status: err?.status ?? 0, error: err?.message || "request failed" }));
+
+    const [lintResult, driftResult, resetResult, oscMod] = await Promise.all([
+      wrapRead(api.getHealthLint()),
+      wrapRead(api.getReflectionDrift()),
+      wrapRead(api.checkLifecycleReset({ currentTokens: curTokens, windowTokens: winTokens })),
+      safeLazyImport("/viz_oscilloscope.js"),
     ]);
-    const oscMod = await safeLazyImport("/viz_oscilloscope.js");
+    const view = evaluateSensorsView({ lintResult, driftResult, resetResult, oscLoaded: Boolean(oscMod) });
     host.innerHTML = `
-      <div class="kv-mini"><div class="kv-mini-label">Sensor #2 · Hippocampal / Reset</div><div class="kv-mini-val">${escapeHtml(reset?.recommendation || (reset?.should_reset ? "Wrap recommended" : "Nominal"))}</div></div>
-      <div class="kv-mini"><div class="kv-mini-label">Sensor #5 · Brick Health Lint (64-tok)</div><div class="kv-mini-val">${escapeHtml(lint?.ok === false ? `${(lint.issues || []).length} issues` : "Aligned · 0 leaked pages")}</div></div>
-      <div class="kv-mini"><div class="kv-mini-label">Sensor #6 · Envelope / Rehearsal Drift</div><div class="kv-mini-val">${escapeHtml(drift?.status || (drift?.drift_detected ? "Drift detected" : "Nominal"))}</div></div>
-      <div class="kv-mini"><div class="kv-mini-label">Oscilloscope (p_loop / Zero-H1)</div><div class="kv-mini-val">${oscMod ? "Module loaded (Off | Monitor | Nudge)" : "Standby"}</div></div>
+      ${view.disconnected ? `<div class="kv-mini" style="border-color:var(--amber)"><div class="kv-mini-label">${escapeHtml(view.banner)}</div><button type="button" id="btn-sensors-retry" class="btn btn-secondary btn-xs" style="margin-top:4px">Retry Sensor Reads</button></div>` : ""}
+      <div class="kv-mini"><div class="kv-mini-label">Sensor #2 · Hippocampal / Reset</div><div class="kv-mini-val">${escapeHtml(view.resetText)}</div></div>
+      <div class="kv-mini"><div class="kv-mini-label">Sensor #5 · Brick Health Lint (64-tok)</div><div class="kv-mini-val">${escapeHtml(view.lintText)}</div></div>
+      <div class="kv-mini"><div class="kv-mini-label">Sensor #6 · Envelope / Rehearsal Drift</div><div class="kv-mini-val">${escapeHtml(view.driftText)}</div></div>
+      <div class="kv-mini"><div class="kv-mini-label">Oscilloscope (p_loop / Zero-H1)</div><div class="kv-mini-val">${escapeHtml(view.oscText)}</div></div>
     `;
+    $("btn-sensors-retry")?.addEventListener("click", () => renderSensorsAndOscilloscope());
   }
 
   return {

@@ -65,6 +65,7 @@ const state = {
   ephemeralMode: false,
   codingAgentMode: false,
   enableToolsMode: false,
+  activeAgentRun: null,
   displayFilters: getDisplayFilters(),
   theme: "obsidian-dark",
   layoutMode: "knowledge",
@@ -155,6 +156,56 @@ let rightSplit = null;
 let threadMenu = null;
 let cloudProvidersUi = null;
 let appearancePrefs = null;
+
+function renderApprovalsChrome() {
+  const host = $("approval-chrome");
+  if (!host) return;
+  const pending = Array.isArray(state.studioState?.pendingApprovals)
+    ? state.studioState.pendingApprovals.filter((a) => !a.status || a.status === "pending")
+    : [];
+  if (!pending.length) {
+    host.classList.add("is-hidden");
+    host.innerHTML = "";
+    return;
+  }
+  host.classList.remove("is-hidden");
+  host.innerHTML = pending
+    .map(
+      (a) => `
+    <div class="subcard approval-card" style="margin:8px 16px;">
+      <div class="subcard-title">
+        <span>Approval Required · <code>${escapeHtml(a.tool_name || a.name || "tool")}</code></span>
+        <span class="pill pill-amber mono">${escapeHtml(a.call_id || a.id || "")}</span>
+      </div>
+      <pre class="muted-xs mono" style="max-height:120px;overflow:auto;margin:6px 0;">${escapeHtml(JSON.stringify(a.arguments || {}, null, 2))}</pre>
+      <div class="popover-row" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-danger-ghost btn-xs" data-apr-resolve="reject" data-apr-id="${escapeHtml(a.id || a.approval_id || "")}" data-apr-call="${escapeHtml(a.call_id || "")}" data-apr-sha="${escapeHtml(a.args_sha256 || "")}">Reject</button>
+        <button type="button" class="btn btn-primary btn-xs" data-apr-resolve="approve" data-apr-id="${escapeHtml(a.id || a.approval_id || "")}" data-apr-call="${escapeHtml(a.call_id || "")}" data-apr-sha="${escapeHtml(a.args_sha256 || "")}">Approve (Human)</button>
+      </div>
+    </div>`,
+    )
+    .join("");
+  host.querySelectorAll("[data-apr-resolve]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const approved = btn.dataset.aprResolve === "approve";
+      btn.disabled = true;
+      try {
+        const res = await api.resolveApproval({
+          approvalId: btn.dataset.aprId,
+          callId: btn.dataset.aprCall || null,
+          argsSha256: btn.dataset.aprSha || null,
+          approved,
+        });
+        if (!res || res.ok === false) throw new Error(res?.error || "Approval resolution rejected");
+        showToast(approved ? "Human approval confirmed" : "Tool call rejected");
+        await refreshLightState();
+      } catch (err) {
+        btn.disabled = false;
+        showToast(`Approval failed: ${err.message}`, true);
+      }
+    });
+  });
+}
 
 function renderChrome() {
   const caps = state.capabilities;
@@ -364,12 +415,13 @@ function appendCompletedVoiceTurnToChat(msg) {
   const turnKey = `${msg.session_id || "voice"}:${msg.turn_id ?? Date.now()}`;
   if (state.appendedVoiceTurnIds.has(turnKey)) return;
   state.appendedVoiceTurnIds.add(turnKey);
-  state.chatTurns.push({ role: "user", content: "[Direct Neural Audio turn]" });
+  state.chatTurns.push({ role: "user", content: "[Direct Neural Audio turn]", localOnly: true });
   state.chatTurns.push({
     role: "assistant",
     content: say,
     think: String(msg.think || ""),
     streaming: false,
+    localOnly: true,
     receipt: { context_mode: "direct_audio", max_tokens: msg.max_tokens || DEFAULT_MAX_TOKENS },
   });
   renderChatMessages();
@@ -392,12 +444,13 @@ async function handleSlashDispatch({ cmd, arg }) {
       const res = await api.queryCatalog(arg || "SELECT path FROM files LIMIT 10");
       const rows = Array.isArray(res?.rows) ? res.rows.length : 0;
       showToast(`KQL returned ${rows} row(s)`);
-      state.chatTurns.push({ role: "assistant", content: `KQL result (${rows} rows):\n${JSON.stringify(res?.rows || res, null, 2).slice(0, 1400)}`, think: "", streaming: false });
+      state.chatTurns.push({ role: "assistant", content: `KQL result (${rows} rows):\n${JSON.stringify(res?.rows || res, null, 2).slice(0, 1400)}`, think: "", streaming: false, localOnly: true });
       renderChatMessages();
     } else if (cmd === "/lens") {
       if (!arg) return showToast("Usage: /lens <lens_id>", true);
-      await api.activateLens(arg);
-      showToast(`Activated lens: ${arg}`);
+      const res = await api.activateLens(arg);
+      if (!res || res.ok === false) throw new Error(res?.error || "Lens activation rejected");
+      showToast(`Activated lens: ${res.active_lens || arg}`);
       await refreshLightState();
     } else if (cmd === "/soul") {
       if (!arg) return showToast("Usage: /soul <preset_id>", true);
@@ -444,14 +497,15 @@ function toggleEphemeralMode() {
   state.ephemeralMode = !state.ephemeralMode;
   renderChrome();
   const msg = state.ephemeralMode
-    ? "Ephemeral / Incognito Chat ON (02_episodic writes disabled)"
-    : "Ephemeral / Incognito Chat OFF";
+    ? "Incognito ON (turns will not be persisted to thread history or episodic memory)"
+    : "Incognito OFF (turns persist to active thread)";
   a11yCtrl?.announceLive(msg);
   showToast(msg);
 }
 
 async function streamAssistantReply(msg, assistantTurn) {
   const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
+  const reqIncognito = Boolean(state.ephemeralMode);
   state.chatStreaming = true;
   sigkvCtrl?.syncComposerStreamingMode(true);
   renderChatMessages();
@@ -460,11 +514,12 @@ async function streamAssistantReply(msg, assistantTurn) {
     await api.streamChat(
       {
         message: msg,
-        contextMode: state.ephemeralMode ? "legacy" : state.policyMode,
+        contextMode: reqIncognito ? "legacy" : state.policyMode,
         maxTokens: DEFAULT_MAX_TOKENS,
         enableTools: Boolean(state.enableToolsMode),
         allowNativeBricks: allowNative,
-        ephemeral: Boolean(state.ephemeralMode),
+        ephemeral: reqIncognito,
+        incognito: reqIncognito,
         codingAgent: Boolean(state.codingAgentMode),
       },
       {
@@ -478,7 +533,21 @@ async function streamAssistantReply(msg, assistantTurn) {
           } else if (evName === "done") {
             assistantTurn.streaming = false;
             assistantTurn.receipt = payload?.turn?.receipt || payload?.receipt || null;
-            const serverTurnId = payload?.turn?.id || payload?.turn_id || null;
+            const isEphemeralDone = Boolean(payload?.ephemeral ?? payload?.turn?.ephemeral ?? assistantTurn.receipt?.ephemeral);
+            const isPersisted = payload?.persisted !== undefined ? Boolean(payload.persisted) : !isEphemeralDone;
+            assistantTurn.ephemeral = isEphemeralDone;
+            assistantTurn.persisted = isPersisted;
+            if (reqIncognito && isPersisted) {
+              showToast("Warning: server did not confirm non-persistent incognito retention for this turn", true);
+            }
+            if (isEphemeralDone || !isPersisted) {
+              assistantTurn.localOnly = true;
+              const aIdx = state.chatTurns.indexOf(assistantTurn);
+              if (aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user") {
+                state.chatTurns[aIdx - 1].localOnly = true;
+              }
+            }
+            const serverTurnId = isPersisted ? payload?.turn?.id || payload?.turn_id || null : null;
             if (serverTurnId) {
               assistantTurn.serverTurnId = String(serverTurnId);
               if (payload?.turn?.turn_index !== undefined && payload?.turn?.turn_index !== null) {
@@ -504,14 +573,16 @@ async function streamAssistantReply(msg, assistantTurn) {
               serverTurnId: assistantTurn.serverTurnId ?? null,
               turnIndex: assistantTurn.turnIndex ?? null,
             };
-            api
-              .commitSnapshot({
-                message_id: assistantTurn.id,
-                swipe_index: assistantTurn.activeSwipe,
-                state: { content_len: assistantTurn.content.length },
-                field_locks: assistantTurn.fieldLocks || {},
-              })
-              .catch(() => {});
+            if (!isEphemeralDone && isPersisted) {
+              api
+                .commitSnapshot({
+                  message_id: assistantTurn.id,
+                  swipe_index: assistantTurn.activeSwipe,
+                  state: { content_len: assistantTurn.content.length },
+                  field_locks: assistantTurn.fieldLocks || {},
+                })
+                .catch(() => {});
+            }
             if (assistantTurn.receipt?.config_receipt) {
               state.effectiveConfig = assistantTurn.receipt.config_receipt;
               inspector?.renderEffectiveConfig();
@@ -736,6 +807,7 @@ async function refreshLightState() {
     if (topo.voice_reasoning_effort) state.voiceReasoningEffort = topo.voice_reasoning_effort;
   }
   renderChrome();
+  renderApprovalsChrome();
   renderSidebarLists();
   renderBackboneMenu();
   memoryLab?.renderSlotRibbon();
@@ -759,6 +831,7 @@ async function refreshCoreAndEvents() {
     state.latestCursor = Number(replay.latest_cursor || state.latestCursor);
   }
   renderChrome();
+  renderApprovalsChrome();
   renderSidebarLists();
   memoryLab?.renderCoreInspector();
   arenaCompare?.renderAll();
@@ -793,8 +866,18 @@ function startSse() {
         state.latestCursor = Math.max(state.latestCursor, payload.latest_cursor);
         if ($("cursor-badge")) $("cursor-badge").textContent = `c${state.latestCursor}`;
       }
-      if (evName === "state_sync" || evName === "kv_mount" || evName === "kv_evict") {
+      if (evName === "state_sync" || evName === "kv_mount" || evName === "kv_evict" || evName === "approval_required" || evName === "approval_resolved") {
+        if (evName === "approval_required" && payload?.run_id) {
+          state.activeAgentRun = { runId: payload.run_id, event: evName, status: "awaiting_approval" };
+        } else if (evName === "approval_resolved" && state.activeAgentRun) {
+          state.activeAgentRun = { ...state.activeAgentRun, event: evName, status: "resumed" };
+        }
         refreshLightState().catch(() => {});
+      }
+      if (evName === "timeline_span_start" && payload?.span_id) {
+        state.activeAgentRun = { runId: payload.span_id, event: evName, status: "running" };
+      } else if (evName === "timeline_span_end" && state.activeAgentRun) {
+        state.activeAgentRun = { ...state.activeAgentRun, event: evName, status: "idle" };
       }
       if (evName === "soul_swapped" || evName === "memory_diff") {
         refreshCoreAndEvents().catch(() => {});
@@ -1317,11 +1400,15 @@ function wireEvents() {
   });
   $("btn-hairline-undo")?.addEventListener("click", async () => {
     try {
-      await api.undoLast();
-      showToast("Undid last KV/file mutation");
+      const res = await api.undoLast();
+      if (!res || res.ok === false) {
+        showToast(`Undo unavailable: ${res?.error || res?.reason || "nothing to undo"}`, true);
+        return;
+      }
+      showToast(`Undid last mutation${res.event_id ? ` (${res.event_id})` : ""}`);
       await refreshLightState();
     } catch (err) {
-      showToast(`Undo: ${err.message}`, true);
+      showToast(`Undo failed: ${err.message}`, true);
     }
   });
 

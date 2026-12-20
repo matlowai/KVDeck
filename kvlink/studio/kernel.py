@@ -263,6 +263,8 @@ def _compute_line_page_spans(content: str, page_start: int, total_pages: int) ->
             "line_start": char_to_line(c0),
             "line_end": char_to_line(max(c0, c1 - 1)),
             "preview": preview,
+            "authoritative": False,
+            "mapping_kind": "proportional_char_estimate",
         })
     return spans
 
@@ -3654,8 +3656,24 @@ class StudioKernel:
         summary_fn = getattr(self.adapter, "brick_health_lint_summary", None)
         log_fn = getattr(self.adapter, "brick_health_lint_log", None)
         if callable(summary_fn) and callable(log_fn):
-            return {"ok": True, "summary": summary_fn(), "entries": log_fn(limit=limit)}
-        return {"ok": True, "summary": {"total_extracted": 0, "entries_tracked": 0}, "entries": []}
+            summary = summary_fn()
+            entries = log_fn(limit=limit)
+            has_obs = bool(entries) or int((summary or {}).get("total_extracted") or 0) > 0
+            return {
+                "ok": True,
+                "supported": True,
+                "measured": has_obs,
+                "summary": summary,
+                "entries": entries,
+            }
+        return {
+            "ok": True,
+            "supported": False,
+            "measured": False,
+            "reason": "Active adapter does not expose brick health lint telemetry",
+            "summary": {"total_extracted": 0, "entries_tracked": 0},
+            "entries": [],
+        }
 
     def update_guardrails_policy(
         self,
@@ -6911,6 +6929,8 @@ class StudioKernel:
                     "page_end": p_end,
                     "cached": bool(info.get("cached", False)),
                     "extract_ms": round(float(info.get("extract_ms", 0.0)), 2),
+                    "page_spans_authoritative": False,
+                    "page_spans_kind": "proportional_char_estimate",
                     "page_spans": _compute_line_page_spans(str(b.get("content") or ""), p_start, int(info["pages"])),
                 })
             try:
@@ -10934,8 +10954,11 @@ class StudioKernel:
         system_prompt_override: Optional[str] = None,
         backend_url_override: Optional[str] = None,
         lane_id: Optional[str] = None,
+        ephemeral: bool = False,
+        incognito: bool = False,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Streaming Studio chat with policy-based execution (`kv_os` | `legacy`), per-session isolation, and normalized receipts."""
+        is_ephemeral = bool(ephemeral or incognito)
         eff_max_tokens = enforce_thinking_max_tokens(
             max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
         )
@@ -10946,7 +10969,9 @@ class StudioKernel:
         else:
             eff_mode = self.get_session_context_mode(session_id, thread_id=tid)
         use_native_kv = (eff_mode == "kv_os") or bool(allow_native_bricks)
-        if auto_page_turns is not None:
+        if is_ephemeral:
+            eff_auto_page = False
+        elif auto_page_turns is not None:
             eff_auto_page = bool(auto_page_turns)
         elif scope is not None and scope.auto_page_turns is not None:
             eff_auto_page = bool(scope.auto_page_turns)
@@ -10955,27 +10980,28 @@ class StudioKernel:
         else:
             eff_auto_page = bool(self.auto_page_turns)
 
-        with self._lock:
-            if tid not in self.threads:
-                self.threads[tid] = {
-                    "id": tid,
-                    "title": "Session",
-                    "parent_id": None,
-                    "fork_turn_index": None,
-                    "base_checkpoint_id": None,
-                    "horizon_rank": None,
-                    "horizon_immutable": False,
-                    "strip_summaries": False,
-                    "mode": eff_mode,
-                    "turns": [],
-                    "created_at": round(time.time(), 3),
-                }
-            elif not self.threads[tid].get("turns") and not self.threads[tid].get("mode"):
-                self.threads[tid]["mode"] = eff_mode
-        if session_id is None:
-            self.active_thread_id = tid
-        elif scope is not None:
-            scope.active_thread_id = tid
+        if not is_ephemeral:
+            with self._lock:
+                if tid not in self.threads:
+                    self.threads[tid] = {
+                        "id": tid,
+                        "title": "Session",
+                        "parent_id": None,
+                        "fork_turn_index": None,
+                        "base_checkpoint_id": None,
+                        "horizon_rank": None,
+                        "horizon_immutable": False,
+                        "strip_summaries": False,
+                        "mode": eff_mode,
+                        "turns": [],
+                        "created_at": round(time.time(), 3),
+                    }
+                elif not self.threads[tid].get("turns") and not self.threads[tid].get("mode"):
+                    self.threads[tid]["mode"] = eff_mode
+            if session_id is None:
+                self.active_thread_id = tid
+            elif scope is not None:
+                scope.active_thread_id = tid
         chat_view = self._effective_chat_view(tid, view=view)
 
         def _is_cancelled() -> bool:
@@ -11561,6 +11587,8 @@ class StudioKernel:
             "tool_calls": tool_calls_log,
             "ttl_evicted": expired_t3,
             "config_receipt": config_receipt,
+            "ephemeral": is_ephemeral,
+            "persisted": not is_ephemeral,
         }
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
@@ -11571,11 +11599,13 @@ class StudioKernel:
             "id": turn_id,
             "user": cleaned_msg,
             "assistant": final_answer,
-            "paged_out": bool(eff_auto_page),
+            "paged_out": bool(eff_auto_page) and not is_ephemeral,
             "has_thinking": bool(thinking_txt),
-            "turn_index": turn_index,
+            "turn_index": None if is_ephemeral else turn_index,
             "kind": "chat",
             "context_mode": eff_mode,
+            "ephemeral": is_ephemeral,
+            "persisted": not is_ephemeral,
             "frame_summary": {
                 "n_bricks": len(world_inputs.get("bricks") or []) if use_native_kv else 0,
                 "brick_tokens": sum(int(b.get("tokens") or 0) for b in (world_inputs.get("bricks") or [])) if use_native_kv else 0,
@@ -11586,27 +11616,30 @@ class StudioKernel:
             "receipt": receipt,
             "ts": round(time.time(), 3),
         }
-        with self._lock:
-            self.threads[tid]["turns"].append(turn_record)
-            self.threads[tid]["updated_at"] = turn_record["ts"]
-        self._persist_thread_context(tid)
-        tm_res = self.time_machine.record_turn_frame(
-            thread_id=tid,
-            turn_record=turn_record,
-            turn_index=turn_index,
-            kind="chat",
-            thinking_text=thinking_txt,
-            world_inputs=world_inputs,
-            tool_events=tool_calls_log,
-            parent_frame_id=parent_fid,
-            base_ms=turn_base_ms,
-            round_timings=chat_round_timings,
-        )
-        turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
-        self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done"}, session_id=session_id)
+        if not is_ephemeral:
+            with self._lock:
+                self.threads[tid]["turns"].append(turn_record)
+                self.threads[tid]["updated_at"] = turn_record["ts"]
+            self._persist_thread_context(tid)
+            tm_res = self.time_machine.record_turn_frame(
+                thread_id=tid,
+                turn_record=turn_record,
+                turn_index=turn_index,
+                kind="chat",
+                thinking_text=thinking_txt,
+                world_inputs=world_inputs,
+                tool_events=tool_calls_log,
+                parent_frame_id=parent_fid,
+                base_ms=turn_base_ms,
+                round_timings=chat_round_timings,
+            )
+            turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
+        self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
 
         yield ("done", {
             "ok": True,
+            "ephemeral": is_ephemeral,
+            "persisted": not is_ephemeral,
             "turn": turn_record,
             "receipt": receipt,
             "vram_map": self.adapter.vram_map() if use_native_kv else {},

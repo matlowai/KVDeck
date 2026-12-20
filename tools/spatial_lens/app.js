@@ -636,16 +636,21 @@ class KVWorkspaceStore {
   constructor() {
     this.mode = 'bench';
     this.slowMo = false;
-    this.bricks = structuredClone(INITIAL_BRICKS);
-    this.turns = structuredClone(INITIAL_TURNS);
-    this.nextTurnNum = 4;
-    this.selectedBrickId = 'query';
+    // ASTRA-012 / ASTRA-015: Start cleanly UNBOUND — ZERO automatic cloning of INITIAL_BRICKS or INITIAL_TURNS!
+    this.bricks = {};
+    this.turns = [];
+    this.nextTurnNum = 1;
+    this.selectedBrickId = null;
     this.dockTab = 'vault';
     this.snapshotTurnId = null;
     this.savedLiveBricks = null;
 
+    this.studioLive = false;
+    this.kvNativeLive = false;
     this.heliosLive = false;
     this.heliosModel = null;
+    this.workspaceBound = false;
+    this.workspaceStatus = 'Waiting for workspace connection';
     this.gpuMetrics = {};
     this.vramMap = null;
     this.brickPageMap = {};
@@ -659,7 +664,7 @@ class KVWorkspaceStore {
     this.concurrency = 1;
     this.h20History = [];
     this.cues = [
-      { t: '00:00.00', ev: 'boot', detail: 'Connecting to Helios :8010 on GPU 0' },
+      { t: '00:00.00', ev: 'boot', detail: 'Waiting for workspace connection' },
     ];
     this.eventSeq = 1;
     this.startWall = performance.now();
@@ -676,7 +681,7 @@ class KVWorkspaceStore {
     this.compareRunning = false;
     this.compareStartTs = 0;
     this.lastCompareResult = null;
-    this.activeScenario = null; // { id, title, brickIds, savedBricks, savedSelectedBrickId }
+    this.activeScenario = null;
 
     this.directorIdx = -1;
     this.listeners = new Set();
@@ -772,18 +777,106 @@ class KVWorkspaceStore {
     };
   }
 
+  computeWorkspaceStatus() {
+    if (!this.workspaceBound && !this.studioLive && !this.heliosLive) {
+      return 'Waiting for workspace connection';
+    }
+    const activeCount = this.getActiveBricks().length;
+    if (activeCount === 0 && !this.kvNativeLive) {
+      return 'Workspace connected · No bricks mounted · Native GPU mapping unavailable';
+    }
+    if (activeCount === 0) {
+      return 'Workspace connected · No bricks mounted';
+    }
+    if (!this.kvNativeLive) {
+      return 'Workspace connected · Native GPU mapping unavailable';
+    }
+    return `Workspace connected · ${activeCount} mounted brick(s)`;
+  }
+
+  async hydrateFromStudioStateReadOnly() {
+    try {
+      const r = await fetch('/api/studio/state', { cache: 'no-store' });
+      if (!r.ok) return false;
+      const st = await r.json();
+      if (!st || typeof st !== 'object') return false;
+      const nextBricks = {};
+      const activeList = Array.isArray(st.activeBricks) ? st.activeBricks : [];
+      const vaultList = Array.isArray(st.vaultBricks) ? st.vaultBricks : [];
+      activeList.forEach((b, idx) => {
+        const id = String(b.id || b.file || `b_${idx}`);
+        nextBricks[id] = {
+          id,
+          name: b.title || b.name || b.file || id,
+          file: b.file || id,
+          table: b.tier || 'T1',
+          tokens: Number(b.tokens || 0),
+          rev: Number(b.rev || 1),
+          pinned: Boolean(b.pinned),
+          state: b.tier === 'T2' ? 'hot' : 'mounted',
+          slotOrder: idx,
+          reason: b.reason || 'Mounted in active workspace',
+          desc: b.desc || '',
+          content: String(b.content || ''),
+        };
+      });
+      vaultList.forEach((b, idx) => {
+        const id = String(b.id || b.file || `v_${idx}`);
+        if (nextBricks[id]) return;
+        nextBricks[id] = {
+          id,
+          name: b.title || b.name || b.file || id,
+          file: b.file || id,
+          table: b.tier || 'T4',
+          tokens: Number(b.tokens || 0),
+          rev: Number(b.rev || 1),
+          pinned: Boolean(b.pinned),
+          state: 'vault',
+          slotOrder: 100 + idx,
+          reason: b.reason || 'Archived in workspace vault',
+          desc: b.desc || '',
+          content: String(b.content || ''),
+        };
+      });
+      this.bricks = nextBricks;
+      if (st.brickPageMap && typeof st.brickPageMap === 'object') {
+        this.brickPageMap = st.brickPageMap;
+      }
+      if (!this.selectedBrickId || !this.bricks[this.selectedBrickId]) {
+        const firstActive = this.getActiveBricks()[0];
+        this.selectedBrickId = firstActive ? firstActive.id : null;
+      }
+      this.workspaceBound = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async checkHeliosHealth() {
     try {
-      const r = await fetch('/api/health');
+      const r = await fetch('/api/health', { cache: 'no-store' });
       const d = await r.json();
-      this.heliosLive = Boolean(d.live);
+      this.studioLive = Boolean(d.studio_live ?? d.live);
+      this.kvNativeLive = Boolean(d.kv_native_live ?? d.live);
+      this.heliosLive = this.kvNativeLive;
       this.heliosModel = d.model_id || null;
       this.gpuMetrics = d.gpu_metrics || {};
+      if (this.studioLive || this.heliosLive) {
+        this.workspaceBound = true;
+        await this.hydrateFromStudioStateReadOnly();
+      } else {
+        this.workspaceBound = false;
+      }
     } catch {
+      this.studioLive = false;
+      this.kvNativeLive = false;
       this.heliosLive = false;
       this.heliosModel = null;
+      this.workspaceBound = false;
       this.gpuMetrics = {};
     }
+    this.workspaceStatus = this.computeWorkspaceStatus();
     this.emit();
     return this.heliosLive;
   }
@@ -2423,33 +2516,48 @@ const spatial = new SpatialRenderer(document.getElementById('canvas-host'));
 function renderHeliosPill() {
   const pill = document.getElementById('helios-pill');
   const composerStatus = document.getElementById('composer-engine-status');
+  const brandSub = document.getElementById('brand-sub');
   const act = store.gpuMetrics.flare_active_requests;
   const free = store.gpuMetrics.flare_free_request_slots;
+  const statusText = store.computeWorkspaceStatus();
+  if (brandSub) {
+    brandSub.textContent = store.heliosModel ? `${store.heliosModel} · Virtual Memory` : statusText;
+  }
   if (store.heliosLive) {
     if (pill) {
       pill.className = 'helios-pill live';
       const slotStr = act !== undefined && free !== undefined ? ` · ${act}/${act + free} slots` : '';
-      pill.textContent = `● HELIOS :8010${slotStr}`;
-      pill.title = `Connected to ${store.heliosModel}`;
+      pill.textContent = `● ${store.heliosModel || 'Native KV Backend'}${slotStr}`;
+      pill.title = statusText;
     }
     if (composerStatus) {
-      composerStatus.textContent = '● Live Helios :8010';
+      composerStatus.textContent = `● ${statusText}`;
       composerStatus.style.color = 'var(--emerald)';
+    }
+  } else if (store.studioLive || store.workspaceBound) {
+    if (pill) {
+      pill.className = 'helios-pill off';
+      pill.textContent = `○ ${statusText}`;
+      pill.title = statusText;
+    }
+    if (composerStatus) {
+      composerStatus.textContent = `○ ${statusText}`;
+      composerStatus.style.color = 'var(--amber)';
     }
   } else {
     if (pill) {
       pill.className = 'helios-pill off';
-      pill.textContent = '○ Sample Workspace (Demo Data)';
-      pill.title = 'Helios backend offline — displaying Sample Workspace (Demo Data)';
+      pill.textContent = '○ Waiting for workspace connection';
+      pill.title = 'Waiting for workspace connection';
     }
     if (composerStatus) {
-      composerStatus.textContent = '○ Sample Workspace (Demo Data)';
-      composerStatus.style.color = 'var(--amber)';
+      composerStatus.textContent = '○ Waiting for workspace connection';
+      composerStatus.style.color = 'var(--muted)';
     }
   }
   const btnSend = document.getElementById('btn-send');
   if (btnSend) {
-    btnSend.disabled = store.streaming;
+    btnSend.disabled = store.streaming || !store.workspaceBound;
     btnSend.textContent = store.streaming ? 'Streaming…' : 'Send ↵';
   }
 }
@@ -2457,30 +2565,29 @@ function renderHeliosPill() {
 function renderAmbient() {
   const active = store.getActiveBricks();
   const hot = active.find((b) => b.state === 'hot');
+  const t0 = active.find((b) => b.table === 'T0');
   const refs = active.filter((b) => b.table !== 'T0' && b.state !== 'hot');
   const totalTok = store.getActiveTokens();
   const is2d = store.mode === '2d';
-  const totalPages = Object.values(store.brickPageMap).reduce((a, m) => a + (m.pages || 0), 0);
+  const totalPages = Object.values(store.brickPageMap).reduce((a, m) => a + (Number(m?.pages) || 0), 0);
+  const statusText = store.computeWorkspaceStatus();
 
   document.getElementById('ambient-chips').innerHTML = `
-    <span class="chip t0">🗺️ T0 Anchor</span>
-    <span class="chip t1">📦 ${refs.length} Bricks (${refs.reduce((a, b) => a + b.tokens, 0).toLocaleString()}t)</span>
+    <span class="chip">${escapeHtml(statusText)}</span>
+    ${t0 ? `<span class="chip t0">🗺️ T0 Anchor</span>` : ''}
+    ${refs.length ? `<span class="chip t1">📦 ${refs.length} Bricks (${refs.reduce((a, b) => a + b.tokens, 0).toLocaleString()}t)</span>` : ''}
     ${hot ? `<span class="chip t2">🔥 Hot: ${escapeHtml(hot.name)} v${hot.rev}</span>` : ''}
-    ${!store.heliosLive
-      ? `<span class="chip" style="border-color:rgba(245,165,36,0.55);background:rgba(245,165,36,0.14);color:#ffe4a8">🧪 Sample Workspace (Demo Data)</span>`
-      : (totalPages ? `<span class="chip binder">🧬 ${totalPages} × 64t GPU Pages</span>` : `<span class="chip binder">🔗 Live GPU Bus</span>`)}
-    ${store.activeScenario ? `<button id="btn-unload-scenario-chip" class="chip" style="cursor:pointer;border-color:rgba(245,165,36,0.65);background:rgba(245,165,36,0.18);color:#ffe4a8" title="Evict tutorial scenario bricks from GPU 0 and restore your clean workspace">🧪 Tutorial Scenario Loaded · ✕ Unload</button>` : ''}
-    <span class="chip ${is2d ? 'gpu-off' : 'gpu-on'}">${is2d ? 'WebGL: OFF (0% GPU)' : 'WebGL: Three.js Spatial'}</span>
+    ${totalPages ? `<span class="chip binder">🧬 ${totalPages} KV Pages</span>` : ''}
+    <span class="chip ${is2d ? 'gpu-off' : 'gpu-on'}">${is2d ? '2D Renderer' : '3D Spatial Renderer'}</span>
   `;
-  document.getElementById('btn-unload-scenario-chip')?.addEventListener('click', () => store.unloadScenario('manual unload'));
 
-  const composeTxt = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : (store.heliosLive ? 'syncing…' : 'Demo Mode');
+  const composeTxt = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : '—';
   const decodeTxt = store.activeDecodeTps !== null ? `${store.activeDecodeTps} tok/s (C=${store.concurrency})` : 'idle';
   document.getElementById('ambient-metrics').innerHTML = `
-    <span>${store.heliosLive ? 'GPU Mount' : 'Workspace'}: <b class="good">${composeTxt}</b></span>
-    <span>Bus: <b>${totalTok.toLocaleString()} / 196,608</b></span>
+    <span>Compose: <b>${composeTxt}</b></span>
+    <span>Mounted: <b>${totalTok.toLocaleString()} tok</b></span>
     <span>Vault: <b>${store.getVaultBricks().length} archived</b></span>
-    <span>Decode: <b class="good">${decodeTxt}</b></span>
+    <span>Decode: <b>${decodeTxt}</b></span>
   `;
 
   const elCompose = document.getElementById('tel-compose');
@@ -2489,22 +2596,22 @@ function renderAmbient() {
       const tpsEff = totalTok / Math.max(0.0001, store.lastComposeMs / 1000);
       elCompose.textContent = `${store.lastComposeMs.toFixed(2)} ms (${(tpsEff / 1e6).toFixed(1)}M t/s)`;
     } else {
-      elCompose.textContent = store.heliosLive ? 'syncing GPU 0…' : 'Demo Mode (offline)';
+      elCompose.textContent = store.heliosLive ? 'Awaiting sync' : 'Native GPU mapping unavailable';
     }
   }
   const elTtft = document.getElementById('tel-ttft');
-  if (elTtft) elTtft.textContent = store.lastTtftMs !== null ? `${store.lastTtftMs.toFixed(1)} ms` : '— (send chat)';
+  if (elTtft) elTtft.textContent = store.lastTtftMs !== null ? `${store.lastTtftMs.toFixed(1)} ms` : '—';
   const elDec = document.getElementById('tel-decode');
-  if (elDec) elDec.textContent = store.activeDecodeTps !== null ? `${store.activeDecodeTps} tok/s (C=${store.concurrency})` : '— (idle)';
+  if (elDec) elDec.textContent = store.activeDecodeTps !== null ? `${store.activeDecodeTps} tok/s (C=${store.concurrency})` : '—';
   const elOcc = document.getElementById('tel-occ');
-  if (elOcc) elOcc.textContent = `${totalTok.toLocaleString()} / 196,608 (${totalPages || '?'} pg)`;
+  if (elOcc) elOcc.textContent = active.length ? `${totalTok.toLocaleString()} tok (${totalPages || 'unmapped'} pg)` : '0 bricks mounted';
 
   const vramEl = document.getElementById('tel-vram');
   if (vramEl) {
     const g = store.vramMap?.gpu;
     const hasValidVram = Boolean(
-      store.heliosLive &&
       g &&
+      g.ok !== false &&
       typeof g.used_mib === 'number' &&
       Number.isFinite(g.used_mib) &&
       typeof g.total_mib === 'number' &&
@@ -2514,20 +2621,30 @@ function renderAmbient() {
     if (hasValidVram) {
       const utilStr = typeof g.util_pct === 'number' && Number.isFinite(g.util_pct) ? `${g.util_pct}% GPU` : 'util n/a';
       vramEl.textContent = `${(g.used_mib / 1024).toFixed(1)} / ${(g.total_mib / 1024).toFixed(1)} GiB (${utilStr})`;
+    } else if (g && g.ok === false) {
+      vramEl.textContent = 'Device query failed';
     } else {
-      vramEl.textContent = store.heliosLive ? 'GPU telemetry unavailable' : 'GPU telemetry unavailable (Demo Mode)';
+      vramEl.textContent = 'Waiting for GPU telemetry';
     }
   }
 
   const gm = store.gpuMetrics || {};
   const pgEl = document.getElementById('tel-gpu-pages');
   const snEl = document.getElementById('tel-gpu-snaps');
-  if (pgEl && gm.flare_total_kv_pages) {
-    pgEl.textContent = `${(gm.flare_cached_kv_pages || 0).toLocaleString()} / ${gm.flare_total_kv_pages.toLocaleString()} (${((gm.flare_cached_kv_tokens || 0) / 1e6).toFixed(2)}M t)`;
+  if (pgEl) {
+    if (typeof gm.flare_total_kv_pages === 'number' && Number.isFinite(gm.flare_total_kv_pages) && gm.flare_total_kv_pages > 0) {
+      pgEl.textContent = `${(gm.flare_cached_kv_pages || 0).toLocaleString()} / ${gm.flare_total_kv_pages.toLocaleString()}`;
+    } else {
+      pgEl.textContent = 'Page counts unavailable';
+    }
   }
-  if (snEl && gm.flare_snapshot_capacity) {
-    const usedSnaps = gm.flare_snapshot_capacity - (gm.flare_free_snapshots || 0);
-    snEl.textContent = `${usedSnaps} / ${gm.flare_snapshot_capacity} (${gm.flare_free_snapshots} free)`;
+  if (snEl) {
+    if (typeof gm.flare_snapshot_capacity === 'number' && Number.isFinite(gm.flare_snapshot_capacity) && gm.flare_snapshot_capacity > 0 && typeof gm.flare_free_snapshots === 'number') {
+      const usedSnaps = Math.max(0, gm.flare_snapshot_capacity - gm.flare_free_snapshots);
+      snEl.textContent = `${usedSnaps} / ${gm.flare_snapshot_capacity} (${gm.flare_free_snapshots} free)`;
+    } else {
+      snEl.textContent = 'Unavailable';
+    }
   }
   drawSparkline();
 }
@@ -2698,11 +2815,11 @@ function renderFocus2D() {
     ${fallbackBanner}
     <div class="card-2d">
       <h3>
-        <span>Active GPU VRAM Bus (Focus 2D — WebGL Unmounted · 0% GPU)</span>
-        <span style="color:var(--emerald);font-family:var(--mono)">${store.getActiveTokens().toLocaleString()}t · GPU Mount ${composeStr}</span>
+        <span>Active KV Bus (Focus 2D — WebGL Unmounted)</span>
+        <span style="color:var(--emerald);font-family:var(--mono)">${store.getActiveTokens().toLocaleString()}t · Compose ${composeStr}</span>
       </h3>
       <div class="bus-2d-bar">
-        ${spans.map(({ slot, brick: b, pageMeta }) => {
+        ${spans.length ? spans.map(({ slot, brick: b, pageMeta }) => {
           const cls = b.state === 'hot' ? 'T2' : b.table;
           const pgLabel = pageMeta ? `P${pageMeta.page_start}..P${pageMeta.page_end - 1} (${pageMeta.pages}pg)` : `~${b.tokens}t`;
           return `
@@ -2711,19 +2828,19 @@ function renderFocus2D() {
               <div class="b-bot"><span>${pgLabel}</span><span>v${b.rev}</span></div>
             </div>
           `;
-        }).join('')}
-        <div class="brick-2d BINDER">
+        }).join('') : `<div style="padding:10px;font-family:var(--mono);font-size:11.5px;color:var(--muted)">${escapeHtml(store.computeWorkspaceStatus())}</div>`}
+        ${spans.length ? `<div class="brick-2d BINDER">
           <div class="b-top">🔗 Live Tail</div>
-          <div class="b-bot"><span>Join-Table</span><span>GPU 0</span></div>
-        </div>
+          <div class="b-bot"><span>Join-Table</span><span>${store.kvNativeLive ? 'Mapped' : 'Unmapped'}</span></div>
+        </div>` : ''}
       </div>
       <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <span style="font-size:11.5px;color:var(--muted)">Selected: <b style="color:#fff;font-family:var(--mono)">${escapeHtml(store.bricks[store.selectedBrickId]?.name)}</b></span>
-        <button class="mini-btn em" id="f2d-view">🔍 Block Explorer (Select→Evict)</button>
-        <button class="mini-btn" id="f2d-vram">🧬 96 GiB GPU VRAM Map</button>
-        <button class="mini-btn em" id="f2d-inject">＋ Inject File Mid-Bus</button>
+        <span style="font-size:11.5px;color:var(--muted)">Selected: <b style="color:#fff;font-family:var(--mono)">${escapeHtml(store.bricks[store.selectedBrickId]?.name || 'None')}</b></span>
+        <button class="mini-btn em" id="f2d-view">🔍 Block Explorer</button>
+        <button class="mini-btn" id="f2d-vram">🧬 GPU VRAM Map</button>
+        <button class="mini-btn em" id="f2d-inject">＋ Mount File</button>
         <button class="mini-btn em" id="f2d-hot">🔥 Promote Hot</button>
-        <button class="mini-btn vi" id="f2d-evict">🗑 Evict From GPU</button>
+        <button class="mini-btn vi" id="f2d-evict">🗑 Evict Brick</button>
       </div>
     </div>
 
@@ -2861,47 +2978,29 @@ function updateExplorerSelectionHighlight(sel) {
     store.setHighlight(sel.brickId, [sel.pageStart, sel.pageEnd]);
     const b = store.bricks[sel.brickId];
     const pageCount = Math.max(1, sel.pageEnd - sel.pageStart + 1);
-    const mib = (pageCount * 696320 / (1024 * 1024)).toFixed(2);
     const estTok = Math.max(1, Math.round((sel.endChar - sel.startChar) / 3.8));
+    const hasAuthOffsets = Boolean(!sel.isEstimate && sel.authoritative === true);
     if (bar) {
       bar.className = 'surgical-bar active-sel';
       const pageRangeLabel = sel.isEstimate
-        ? `<b>≈ Estimated Pages P${sel.pageStart}..P${sel.pageEnd}</b> (char-ratio estimate · ${pageCount} × 64-tok FP8 = ${mib} MiB)`
-        : `<b>Exact Page${pageCount > 1 ? 's' : ''} P${sel.pageStart}${sel.pageEnd > sel.pageStart ? `..P${sel.pageEnd}` : ''}</b> (${pageCount} × 64-tok FP8 = ${mib} MiB)`;
+        ? `<b>≈ Estimated Pages P${sel.pageStart}..P${sel.pageEnd}</b> (Source selected · Waiting for page offsets)`
+        : `<b>Exact Page${pageCount > 1 ? 's' : ''} P${sel.pageStart}${sel.pageEnd > sel.pageStart ? `..P${sel.pageEnd}` : ''}</b>`;
       bar.innerHTML = `
         <div>
-          <b>🔥 LIT UP ON GPU 0:</b> ${sel.endChar - sel.startChar} chars (~${estTok}t) inside <code>${escapeHtml(b?.name || sel.brickId)}</code>
+          <b>Source selected:</b> ${sel.endChar - sel.startChar} chars (~${estTok}t) inside <code>${escapeHtml(b?.name || sel.brickId)}</code>
           → ${pageRangeLabel}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${b?.table !== 'T0' ? `<button class="mini-btn rose" id="btn-excise-sel">✂ Excise Selected Text & Rebuild on GPU 0</button>` : ''}
-          ${b?.id === 'squirrels' && store.bricks.rabbits ? `<button class="mini-btn em" id="btn-swap-sq-rabbits">🐇 Swap Squirrels → Rabbits In-Place (Middle Slot!)</button>` : ''}
-          ${b?.table !== 'T0' && !b?.pinned ? `<button class="mini-btn am" id="btn-evict-sel-brick">🗑 Evict Entire Brick (/v1/kv/evict)</button>` : ''}
-          <button class="mini-btn em" id="btn-verify-warmind">🧪 Ask Real WARMIND Now</button>
+          ${b?.table !== 'T0' ? (hasAuthOffsets ? `<button class="mini-btn rose" id="btn-excise-sel">✂ Excise Selected Range</button>` : `<button class="mini-btn" disabled title="Authoritative page offsets required before excising">Waiting for page offsets</button>`) : ''}
+          ${b?.table !== 'T0' && !b?.pinned ? `<button class="mini-btn am" id="btn-evict-sel-brick">🗑 Evict Entire Brick</button>` : ''}
         </div>
       `;
       document.getElementById('btn-excise-sel')?.addEventListener('click', () => exciseCurrentSelection());
-      document.getElementById('btn-swap-sq-rabbits')?.addEventListener('click', async () => {
-        explorerSelection = null;
-        await store.swapBrickInPlace('squirrels', 'rabbits');
-        renderXrayModal();
-        const seg = document.querySelector('#xray-body .kv-segment[data-seg-brick="rabbits"]');
-        seg?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
       document.getElementById('btn-evict-sel-brick')?.addEventListener('click', async () => {
         const bid = sel.brickId;
         explorerSelection = null;
         await store.evictBrick(bid);
         renderXrayModal();
-      });
-      document.getElementById('btn-verify-warmind')?.addEventListener('click', () => {
-        const bName = b?.name || sel.brickId;
-        // Keep Block Explorer open right beside the live unblurred Chat Pane!
-        store.sendLiveMessage(
-          ['mice', 'squirrels', 'rabbits', 'raccoons'].includes(b?.id)
-            ? 'Check ONLY your currently mounted GPU KV bricks and reply in 4 short bullets: (1) Mice (GARAGE_GAP_MM / MOUSE_SEAL_MATERIAL)? (2) Squirrels (BAFFLE_DIAMETER_INCHES / BIRDSEED_ADDITIVE)? (3) Rabbits (FENCE_HEIGHT_INCHES / FAVORITE_CROP)? (4) Raccoons (COMPOST_LATCH_TYPE / RACCOON_VISIT_HOUR)? If an animal is not in context, say NOT IN CONTEXT.'
-            : `Check ONLY your currently mounted GPU KV bricks right now: what is currently inside ${bName}?`
-        );
       });
     }
   } else {
@@ -2909,8 +3008,8 @@ function updateExplorerSelectionHighlight(sel) {
     if (bar) {
       bar.className = 'surgical-bar';
       bar.innerHTML = `
-        <div>👆 <b>Highlight any text inside a brick below with your mouse</b> (or click any 64-tok GPU Page tile <code>P#</code> above) to light up its exact GPU KV blocks & 3D cartridge!</div>
-        <div style="font-size:10px;color:var(--muted)">1 page = 64 tok = 0.664 MiB FP8</div>
+        <div>👆 <b>Select text inside a mounted brick</b> or click an observed page tile to inspect source mapping.</div>
+        <div style="font-size:10px;color:var(--muted)">Direct source edits use Full Brick Editor; page excision requires authoritative page offsets.</div>
       `;
     }
   }
@@ -2918,19 +3017,19 @@ function updateExplorerSelectionHighlight(sel) {
 
 async function exciseCurrentSelection() {
   if (!explorerSelection) return;
+  if (explorerSelection.isEstimate || explorerSelection.authoritative !== true) {
+    toast('Excise blocked: waiting for authoritative page offsets');
+    return;
+  }
   const { brickId, startChar, endChar } = explorerSelection;
   const b = store.bricks[brickId];
   if (!b || b.table === 'T0') return;
   const before = b.content.slice(0, startChar);
   const after = b.content.slice(endChar);
-  const next = (before + after).replace(/\n{3,}/g, '\n\n').trim();
+  const next = before + after;
   explorerSelection = null;
   store.setHighlight(null, null);
-  if (next.length < 40) {
-    await store.evictBrick(brickId);
-  } else {
-    await store.updateBrickContent(brickId, next + '\n');
-  }
+  await store.updateBrickContent(brickId, next);
   renderXrayModal();
 }
 
@@ -3013,56 +3112,7 @@ function renderXrayModal() {
   const sq = store.bricks.squirrels;
   const inWildlifeLab = activeClassId === 'squirrels_real' && store.activeScenario?.id === 'wildlife';
   if (helpers) {
-    if (!inWildlifeLab) {
-      // Outside Lab 1, keep Block Explorer 100% clean — zero tutorial wildlife buttons!
-      helpers.innerHTML = store.activeScenario
-        ? `<button class="mini-btn" id="btn-xray-unload-wildlife">✕ Unload Active Scenario</button>`
-        : '';
-      document.getElementById('btn-xray-unload-wildlife')?.addEventListener('click', async () => {
-        await store.unloadScenario('unloaded from Block Explorer');
-        renderXrayModal();
-      });
-    } else if (sq && sq.state !== 'vault') {
-      helpers.innerHTML = `
-        <button class="mini-btn am" id="btn-xray-hl-baffle">🎯 Highlight Squirrels</button>
-        <button class="mini-btn em" id="btn-xray-swap-rabbits">🐇 Excise Squirrels & Splice Rabbits!</button>
-        <button class="mini-btn rose" id="btn-xray-evict-sq">🗑 Evict Squirrels</button>
-        <button class="mini-btn" id="btn-xray-unload-wildlife">✕ Unload Scenario</button>
-      `;
-      document.getElementById('btn-xray-hl-baffle')?.addEventListener('click', () => selectSubstringInExplorer('squirrels', '# Section 1'));
-      document.getElementById('btn-xray-swap-rabbits')?.addEventListener('click', async () => {
-        await store.swapBrickInPlace('squirrels', 'rabbits');
-        renderXrayModal();
-        const seg = document.querySelector('#xray-body .kv-segment[data-seg-brick="rabbits"]');
-        seg?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
-      document.getElementById('btn-xray-evict-sq')?.addEventListener('click', async () => {
-        await store.evictBrick('squirrels');
-        renderXrayModal();
-      });
-      document.getElementById('btn-xray-unload-wildlife')?.addEventListener('click', async () => {
-        await store.unloadScenario('unloaded from Block Explorer');
-        renderXrayModal();
-      });
-    } else {
-      helpers.innerHTML = `
-        <button class="mini-btn em" id="btn-xray-ask-4">🧪 Ask Real WARMIND All 4 Animals Now</button>
-        <button class="mini-btn" id="btn-xray-reset-wildlife">↺ Reset Sandwich</button>
-        <button class="mini-btn" id="btn-xray-unload-wildlife">✕ Unload Scenario</button>
-      `;
-      document.getElementById('btn-xray-ask-4')?.addEventListener('click', () => {
-        // Keep Block Explorer open right beside the live unblurred Chat Pane!
-        store.sendLiveMessage('Check ONLY your currently mounted GPU KV bricks and reply in 4 short bullets: (1) Mice (GARAGE_GAP_MM / MOUSE_SEAL_MATERIAL)? (2) Squirrels (BAFFLE_DIAMETER_INCHES / BIRDSEED_ADDITIVE)? (3) Rabbits (FENCE_HEIGHT_INCHES / FAVORITE_CROP)? (4) Raccoons (COMPOST_LATCH_TYPE / RACCOON_VISIT_HOUR)? If an animal is not in context, say NOT IN CONTEXT.');
-      });
-      document.getElementById('btn-xray-reset-wildlife')?.addEventListener('click', async () => {
-        await store.mountWildlifeSandwich();
-        renderXrayModal();
-      });
-      document.getElementById('btn-xray-unload-wildlife')?.addEventListener('click', async () => {
-        await store.unloadScenario('unloaded from Block Explorer');
-        renderXrayModal();
-      });
-    }
+    helpers.innerHTML = '';
   }
 
   const body = document.getElementById('xray-body');
@@ -3070,19 +3120,22 @@ function renderXrayModal() {
   if (xrayTab === 'full') {
     const spans = store.getActiveTokenSpans();
     const activeHist = store.turns.filter((t) => !t.pagedOut && t.agent);
+    if (!spans.length) {
+      body.innerHTML = `<div style="padding:20px;font-family:var(--mono);color:var(--muted)">${escapeHtml(store.computeWorkspaceStatus())}</div>`;
+      return;
+    }
 
-    // Build real 64-token GPU page tiles across all mounted bricks
-    let fallbackCursor = 0;
+    // Build page tiles only from observed page maps
     const pageTiles = [];
     spans.forEach(({ brick: b, pageMeta }) => {
-      const pages = pageMeta ? pageMeta.pages : Math.max(1, Math.ceil(b.tokens / 64));
-      const pStart = pageMeta ? pageMeta.page_start : fallbackCursor;
-      fallbackCursor = pStart + pages;
-      const tileCls = b.id === 'squirrels' ? 'SQUIRREL' : (b.state === 'hot' ? 'T2' : b.table);
+      if (!pageMeta || !Number.isFinite(Number(pageMeta.pages))) return;
+      const pages = Math.max(0, Number(pageMeta.pages));
+      const pStart = Number(pageMeta.page_start || 0);
+      const tileCls = b.state === 'hot' ? 'T2' : b.table;
       for (let i = 0; i < pages; i++) {
         const pIdx = pStart + i;
         pageTiles.push(`
-          <div class="kv-page-tile ${tileCls}" data-page="${pIdx}" data-brick-id="${b.id}" data-rel-idx="${i}" data-rel-total="${pages}" title="GPU KV Page P${pIdx} (64 tok · 0.664 MiB FP8) → ${escapeHtml(b.name)}">
+          <div class="kv-page-tile ${tileCls}" data-page="${pIdx}" data-brick-id="${b.id}" data-rel-idx="${i}" data-rel-total="${pages}" title="Page P${pIdx} → ${escapeHtml(b.name)}">
             P${pIdx}
           </div>
         `);
@@ -3090,24 +3143,23 @@ function renderXrayModal() {
     });
 
     const totalPages = pageTiles.length;
-    const totalMib = (totalPages * 696320 / (1024 * 1024)).toFixed(2);
-    const syncedBadge = Object.keys(store.brickPageMap).length
-      ? `<span style="color:var(--emerald)">● LIVE GPU 0 SYNCED (${totalPages} × 64-tok pages · ${totalMib} MiB FP8)</span>`
-      : `<span style="color:var(--amber)">⏳ Syncing exact GPU page offsets…</span>`;
+    const syncedBadge = totalPages > 0
+      ? `<span style="color:var(--emerald)">● ${totalPages} observed KV pages</span>`
+      : `<span style="color:var(--amber)">${store.kvNativeLive ? 'Waiting for page offsets' : 'Page mapping unsupported'}</span>`;
 
     let html = `
       <div class="explorer-dock-top">
         <div class="vram-card" style="padding:10px 12px;gap:7px">
           <div class="vram-card-head">
-            <span><b>REAL 64-TOKEN GPU KV PAGE BLOCKS</b> (Click a page tile OR highlight text below to light up exact pages!)</span>
+            <span><b>OBSERVED KV PAGE BLOCKS</b></span>
             ${syncedBadge}
           </div>
-          <div id="explorer-page-grid" class="kv-page-grid">${pageTiles.join('')}</div>
+          <div id="explorer-page-grid" class="kv-page-grid">${pageTiles.length ? pageTiles.join('') : `<div style="font-family:var(--mono);font-size:11px;color:var(--muted)">${store.kvNativeLive ? 'Waiting for page offsets' : 'Page mapping unsupported on current backend'}</div>`}</div>
         </div>
 
         <div id="surgical-bar" class="surgical-bar" style="position:static">
-          <div>👆 <b>Highlight any text inside a brick below with your mouse</b> (or click any 64-tok GPU Page tile <code>P#</code> above) to light up its exact GPU KV blocks & 3D cartridge!</div>
-          <div style="font-size:10px;color:var(--muted)">1 page = 64 tok = 0.664 MiB FP8</div>
+          <div>👆 <b>Select text inside a mounted brick</b> or click an observed page tile to inspect source mapping.</div>
+          <div style="font-size:10px;color:var(--muted)">Page excision requires authoritative page offsets.</div>
         </div>
       </div>
 
@@ -3225,15 +3277,19 @@ function renderXrayModal() {
       });
     });
   } else {
-    const b = store.bricks[store.selectedBrickId] || store.bricks.query;
+    const b = store.bricks[store.selectedBrickId] || store.getActiveBricks()[0] || null;
+    if (!b) {
+      body.innerHTML = `<div style="padding:20px;font-family:var(--mono);color:var(--muted)">No brick selected — mount a workspace file first.</div>`;
+      return;
+    }
     body.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11.5px">
         <span>Editing: <b style="color:#fff">${escapeHtml(b.file)}</b> (v${b.rev} · ${b.tokens}t)</span>
-        <span style="color:var(--emerald)">Saves directly to live Blackwell GPU 0 via /v1/kv/extract + /v1/kv/mount!</span>
+        <span style="color:var(--emerald)">Direct source edit · updates active workspace brick</span>
       </div>
       <textarea id="xray-editor" class="kv-editor">${escapeHtml(b.content)}</textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px">
-        <button id="xray-save-gpu" class="pill-btn primary">⚡ Save & Rebuild Brick on Real GPU 0</button>
+        <button id="xray-save-gpu" class="pill-btn primary">Save Source Brick</button>
       </div>
     `;
     document.getElementById('xray-save-gpu').addEventListener('click', async () => {
@@ -3246,7 +3302,7 @@ function renderXrayModal() {
 }
 
 /* ============================================================================
- * 5B. PHYSICAL 96 GiB BLACKWELL GPU VRAM BLOCK GRAPH MODAL
+ * 5B. OBSERVED GPU VRAM BLOCK GRAPH MODAL (REAL TELEMETRY ONLY)
  * ========================================================================== */
 
 function buildCompactVramCardHtml(v) {
@@ -3254,36 +3310,39 @@ function buildCompactVramCardHtml(v) {
   const num = (val, fallback = 0) => (typeof val === 'number' && Number.isFinite(val) ? val : fallback);
   const hasNum = (val) => typeof val === 'number' && Number.isFinite(val);
   const gpu = v.gpu || {};
-  const hasGpu = hasNum(gpu.total_mib) && gpu.total_mib > 0 && hasNum(gpu.used_mib);
-  const totalMib = Math.max(1, num(gpu.total_mib, 97887));
-  const usedMib = num(gpu.used_mib, 0);
-  const weightsMib = num(v.weights_resident_mib, 0);
-  const rtMib = num(v.runtime_graphs_mib, 0);
-  const kvArenaMib = num(v.kv_arena_mib, 0);
-  const hasPages = hasNum(v.total_kv_pages);
-  const totalKvPages = num(v.total_kv_pages, 0);
-  const freeKvPages = num(v.free_kv_pages, 0);
-  const wPct = ((weightsMib / totalMib) * 100).toFixed(1);
-  const rPct = ((rtMib / totalMib) * 100).toFixed(1);
-  const kvPct = ((kvArenaMib / totalMib) * 100).toFixed(1);
+  const hasGpu = gpu.ok !== false && hasNum(gpu.total_mib) && gpu.total_mib > 0 && hasNum(gpu.used_mib);
+  const hasPages = hasNum(v.total_kv_pages) && v.total_kv_pages > 0;
   const alloc = v.session_alloc || {};
   const gpuHeadline = hasGpu
-    ? `${(usedMib / 1024).toFixed(1)} / ${(totalMib / 1024).toFixed(1)} GiB${hasNum(gpu.util_pct) ? ` · ${gpu.util_pct}% util` : ''}`
-    : 'Telemetry unavailable';
+    ? `${(gpu.used_mib / 1024).toFixed(1)} / ${(gpu.total_mib / 1024).toFixed(1)} GiB${hasNum(gpu.util_pct) ? ` · ${gpu.util_pct}% util` : ''}`
+    : (gpu.ok === false ? 'Device query failed · Telemetry unavailable' : 'Telemetry unavailable');
   const kvLabel = hasPages
-    ? `FP8 KV Arena ${(kvArenaMib / 1024).toFixed(1)}G (${totalKvPages.toLocaleString()} × 64t pages · ${freeKvPages.toLocaleString()} free)`
-    : `FP8 KV Arena ${(kvArenaMib / 1024).toFixed(1)}G (Page counts unavailable)`;
+    ? `KV Arena${hasNum(v.kv_arena_mib) ? ` ${(v.kv_arena_mib / 1024).toFixed(1)}G` : ''} (${v.total_kv_pages.toLocaleString()} pages · ${num(v.free_kv_pages, 0).toLocaleString()} free)`
+    : 'Page counts unavailable';
+  const barHtml = hasGpu
+    ? (() => {
+        const totalMib = gpu.total_mib;
+        const wMib = hasNum(v.weights_resident_mib) ? v.weights_resident_mib : 0;
+        const rMib = hasNum(v.runtime_graphs_mib) ? v.runtime_graphs_mib : 0;
+        const kMib = hasNum(v.kv_arena_mib) ? v.kv_arena_mib : 0;
+        const wPct = ((wMib / totalMib) * 100).toFixed(1);
+        const rPct = ((rMib / totalMib) * 100).toFixed(1);
+        const kvPct = ((kMib / totalMib) * 100).toFixed(1);
+        return `
+      <div class="vram-bar-96" style="height:34px">
+        ${wMib > 0 ? `<div class="vram-seg weights" style="width:${wPct}%">Weights ${(wMib / 1024).toFixed(1)}G</div>` : ''}
+        ${rMib > 0 ? `<div class="vram-seg runtime" style="width:${rPct}%">RT ${(rMib / 1024).toFixed(1)}G</div>` : ''}
+        ${kMib > 0 ? `<div class="vram-seg kv-cached" style="width:${kvPct}%">${kvLabel}</div>` : ''}
+      </div>`;
+      })()
+    : `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);padding:6px 0">${kvLabel} · Waiting for GPU telemetry</div>`;
   return `
     <div class="card-2d">
       <h3>
-        <span>🧬 Physical Blackwell GPU 0 VRAM (${gpuHeadline})</span>
-        <span style="font-family:var(--mono);color:var(--cyan)">New-Way: ${num(alloc.new_way_pages, 0)} pg · Old-Way: ${num(alloc.old_way_pages, 0)} pg (${num(alloc.old_way_squirrel_pages, 0)} stuck)</span>
+        <span>🧬 ${escapeHtml(gpu.name || 'GPU VRAM')} (${gpuHeadline})</span>
+        <span style="font-family:var(--mono);color:var(--cyan)">New-Way: ${num(alloc.new_way_pages, 0)} pg · Old-Way: ${num(alloc.old_way_pages, 0)} pg</span>
       </h3>
-      <div class="vram-bar-96" style="height:34px">
-        <div class="vram-seg weights" style="width:${wPct}%">Weights ${(weightsMib / 1024).toFixed(1)}G</div>
-        <div class="vram-seg runtime" style="width:${rPct}%">RT ${(rtMib / 1024).toFixed(1)}G</div>
-        <div class="vram-seg kv-cached" style="width:${kvPct}%">${kvLabel}</div>
-      </div>
+      ${barHtml}
     </div>
   `;
 }
@@ -3309,192 +3368,96 @@ function renderVramModal() {
   if (!body) return;
   const v = store.vramMap;
   if (!v) {
-    body.innerHTML = `<div style="padding:20px;font-family:var(--mono);color:var(--muted)">Fetching live nvidia-smi + Helios Prometheus gauges from GPU 0…</div>`;
+    body.innerHTML = `<div style="padding:20px;font-family:var(--mono);color:var(--muted)">Waiting for GPU telemetry…</div>`;
     return;
   }
 
   const num = (val, fallback = 0) => (typeof val === 'number' && Number.isFinite(val) ? val : fallback);
   const hasNum = (val) => typeof val === 'number' && Number.isFinite(val);
   const gpu = v.gpu || {};
-  const hasGpuTelemetry = hasNum(gpu.total_mib) && gpu.total_mib > 0 && hasNum(gpu.used_mib);
-  const totalMib = Math.max(1, num(gpu.total_mib, 97887));
-  const usedMib = num(gpu.used_mib, 0);
-  const weightsMib = num(v.weights_resident_mib, 0);
-  const engramMib = num(v.engram_ram_mib, 0);
-  const rtMib = num(v.runtime_graphs_mib, 0);
-  const kvArenaMib = num(v.kv_arena_mib, 0);
-  const hasPageCounts = hasNum(v.total_kv_pages);
-  const totalKvPages = num(v.total_kv_pages, 0);
-  const cachedKvPages = num(v.cached_kv_pages, 0);
-  const freeKvPages = num(v.free_kv_pages, 0);
-  const snapCap = num(v.snapshot_capacity, 972);
-  const freeSnaps = num(v.free_snapshots, 0);
-  const activeReqs = num(v.active_requests, 0);
-  const freeReqSlots = num(v.free_request_slots, 0);
-  const hostCacheMib = num(v.host_cache_mib, 0);
-
-  const wPct = (weightsMib / totalMib) * 100;
-  const rtPct = (rtMib / totalMib) * 100;
-  const kvTotalPct = (kvArenaMib / totalMib) * 100;
-
-  // Breakdown INSIDE the 71.3 GiB KV arena
-  const totalP = Math.max(1, totalKvPages);
+  const gpuFailed = gpu.ok === false;
+  const hasGpuTelemetry = !gpuFailed && hasNum(gpu.total_mib) && gpu.total_mib > 0 && hasNum(gpu.used_mib);
+  const totalMib = hasGpuTelemetry ? gpu.total_mib : null;
+  const usedMib = hasGpuTelemetry ? gpu.used_mib : null;
+  const hasWeights = hasNum(v.weights_resident_mib);
+  const hasRt = hasNum(v.runtime_graphs_mib);
+  const hasKvArena = hasNum(v.kv_arena_mib) && v.kv_arena_mib > 0;
+  const hasPageCounts = hasNum(v.total_kv_pages) && v.total_kv_pages > 0;
+  const totalKvPages = hasPageCounts ? v.total_kv_pages : null;
+  const cachedKvPages = hasNum(v.cached_kv_pages) ? v.cached_kv_pages : null;
+  const freeKvPages = hasNum(v.free_kv_pages) ? v.free_kv_pages : null;
+  const hasSnapCap = hasNum(v.snapshot_capacity) && v.snapshot_capacity > 0 && hasNum(v.free_snapshots);
+  const snapCap = hasSnapCap ? v.snapshot_capacity : null;
+  const freeSnaps = hasSnapCap ? v.free_snapshots : null;
+  const usedSnaps = hasSnapCap ? Math.max(0, snapCap - freeSnaps) : null;
+  const snapPct = hasSnapCap ? Math.min(100, (usedSnaps / snapCap) * 100) : null;
+  const hasReqSlots = hasNum(v.active_requests) && hasNum(v.free_request_slots);
   const alloc = v.session_alloc || {};
   const newPages = num(alloc.new_way_pages, 0);
   const oldPages = num(alloc.old_way_pages, 0);
-  const oldSqPages = num(alloc.old_way_squirrel_pages, 0);
-  const cachedOtherPages = Math.max(0, cachedKvPages - newPages);
-  const inflightPages = num(v.active_inflight_pages, 0);
-  const freePages = freeKvPages;
+  const pageTokens = hasNum(v.kv_page_tokens) ? v.kv_page_tokens : null;
 
-  const kvArenaCachedPct = (cachedOtherPages / totalP) * kvTotalPct;
-  const kvArenaInflightPct = (inflightPages / totalP) * kvTotalPct;
-  const kvArenaNewPct = Math.max(newPages > 0 ? 1.2 : 0, (newPages / totalP) * kvTotalPct);
-  const kvArenaOldPct = Math.max(oldPages > 0 ? 1.2 : 0, (oldPages / totalP) * kvTotalPct);
-  const kvArenaFreePct = Math.max(2, kvTotalPct - kvArenaCachedPct - kvArenaInflightPct - kvArenaNewPct - kvArenaOldPct);
-
-  const usedSnaps = Math.max(0, snapCap - freeSnaps);
-  const snapPct = Math.min(100, (usedSnaps / Math.max(1, snapCap)) * 100);
-
-  // Build individual 64-tok page tiles for NEW WAY (real bricks from Helios!)
-  const newBricks = alloc.new_way_bricks || [];
-  const newTilesHtml = newBricks.length
-    ? newBricks.map((bm) => {
-        const cls = bm.id === 'squirrels' ? 'SQUIRREL' : bm.table;
-        let out = '';
-        for (let p = bm.page_start; p < bm.page_end; p++) {
-          out += `<div class="kv-page-tile ${cls}" data-jump-brick="${bm.id}" title="KVDeck New-Way Page P${p} (64t · 0.664 MiB) — ${escapeHtml(bm.name)}">P${p}</div>`;
-        }
-        return out;
-      }).join('')
-    : `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);padding:6px">Click "↻ Refresh Live GPU" or mount any brick to see exact New-Way 64-tok pages!</div>`;
-
-  // Build individual 64-tok page tiles for OLD WAY (from real /api/compare_live run!)
-  let oldTilesHtml = '';
-  if (oldPages > 0) {
-    const cleanOldPages = Math.max(0, oldPages - oldSqPages);
-    const maxShow = Math.min(oldPages, 120);
-    for (let i = 0; i < maxShow; i++) {
-      const isSq = i >= Math.floor(cleanOldPages * 0.65) && i < Math.floor(cleanOldPages * 0.65) + oldSqPages;
-      oldTilesHtml += `<div class="kv-page-tile ${isSq ? 'OLD-STUCK' : 'OLD-BASE'}" title="${isSq ? 'STUCK SQUIRREL PAGE (cannot evict in classic append-only chat!)' : 'Classic append-only prompt page'}">${isSq ? `🐿${i}` : `A${i}`}</div>`;
-    }
-    if (oldPages > maxShow) {
-      oldTilesHtml += `<div class="kv-page-tile OLD-BASE">+${oldPages - maxShow} more</div>`;
-    }
-  } else {
-    oldTilesHtml = `
-      <div style="padding:8px;font-size:11.5px;color:var(--muted);line-height:1.45">
-        No Old-Way append-only benchmark measured yet in this session.<br/>
-        <button class="mini-btn am" id="vram-run-compare" style="margin-top:7px">⚡ Run Real Old-vs-New GPU 0 Proof Now</button>
-      </div>
-    `;
-  }
-
-  body.innerHTML = `
-    <div class="vram-summary-grid">
-      <div class="vram-kpi">
-        <span>PHYSICAL GPU 0 (nvidia-smi)</span>
-        <b style="color:var(--cyan)">${hasGpuTelemetry ? `${(usedMib / 1024).toFixed(2)} / ${(totalMib / 1024).toFixed(2)} GiB` : 'Telemetry unavailable'}</b>
-        <small>${escapeHtml(gpu.name || 'No live GPU connected')}${hasNum(gpu.util_pct) ? ` · Util ${gpu.util_pct}%` : ''}</small>
-      </div>
-      <div class="vram-kpi">
-        <span>RESIDENT MODEL WEIGHTS</span>
-        <b style="color:var(--amber)">${(weightsMib / 1024).toFixed(2)} GiB VRAM</b>
-        <small>+ ${(engramMib / 1024).toFixed(2)} GiB Engram PLE in Host RAM</small>
-      </div>
-      <div class="vram-kpi">
-        <span>FP8 KV PAGE ARENA (64t / pg)</span>
-        <b style="color:var(--emerald)">${hasPageCounts ? `${(kvArenaMib / 1024).toFixed(2)} GiB (${totalKvPages.toLocaleString()} pg)` : 'Page counts unavailable'}</b>
-        <small>${hasPageCounts ? `${freeKvPages.toLocaleString()} free · ${cachedKvPages.toLocaleString()} cached (${((cachedKvPages * 64) / 1e6).toFixed(2)}M tok)` : 'Attach live Helios GPU backend for page arena gauges'}</small>
-      </div>
-      <div class="vram-kpi">
-        <span>GDN STATE_ROWS SNAPSHOTS</span>
-        <b style="color:var(--violet)">${usedSnaps} / ${snapCap} used</b>
-        <small>${freeSnaps} free · ${activeReqs}/${activeReqs + freeReqSlots} active req slots</small>
-      </div>
-    </div>
-
+  const proportionalMapHtml =
+    hasGpuTelemetry && totalMib
+      ? (() => {
+          const wPct = hasWeights ? (v.weights_resident_mib / totalMib) * 100 : 0;
+          const rtPct = hasRt ? (v.runtime_graphs_mib / totalMib) * 100 : 0;
+          const kvTotalPct = hasKvArena ? (v.kv_arena_mib / totalMib) * 100 : 0;
+          return `
     <div class="vram-card">
       <div class="vram-card-head">
-        <span><b>FULL 95.6 GiB BLACKWELL GPU 0 MEMORY BLOCK MAP</b> (Exact Physical Proportions)</span>
-        <span>0.664 MiB per 64-token FP8 KV page · Host KV cache: ${hostCacheMib} MiB</span>
+        <span><b>OBSERVED GPU MEMORY MAP (${(totalMib / 1024).toFixed(1)} GiB · ${escapeHtml(gpu.name || 'Device')})</b></span>
+        <span>${hasNum(v.host_cache_mib) ? `Host KV cache: ${v.host_cache_mib} MiB` : 'Host KV cache: unavailable'}</span>
       </div>
       <div class="vram-bar-96">
-        <div class="vram-seg weights" style="width:${wPct.toFixed(2)}%" title="Resident model weights from disk safetensors (layer-000..039 + draft/head): ${(weightsMib/1024).toFixed(2)} GiB">
-          Weights ${(weightsMib / 1024).toFixed(1)}G
-        </div>
-        <div class="vram-seg runtime" style="width:${rtPct.toFixed(2)}%" title="CUDA Runtime, Graphs & Scratchpads: ${(rtMib/1024).toFixed(2)} GiB">
-          RT ${(rtMib / 1024).toFixed(1)}G
-        </div>
-        ${newPages > 0 ? `<div class="vram-seg kv-new" style="width:${kvArenaNewPct.toFixed(2)}%" title="KVDeck New-Way Active Bus: ${newPages} pages (${num(alloc.new_way_tokens, 0)} tok · ${(newPages * 0.664).toFixed(1)} MiB)">New</div>` : ''}
-        ${oldPages > 0 ? `<div class="vram-seg kv-old" style="width:${kvArenaOldPct.toFixed(2)}%" title="Old-Way Append-Only Chat: ${oldPages} pages (${num(alloc.old_way_tokens, 0)} tok, ${oldSqPages} stuck squirrel pages)">Old</div>` : ''}
-        ${kvArenaCachedPct > 0.5 ? `<div class="vram-seg kv-cached" style="width:${kvArenaCachedPct.toFixed(2)}%" title="Other Helios Cached Prefix Pages: ${cachedOtherPages.toLocaleString()} pages (${((cachedOtherPages * 696320)/(1024**3)).toFixed(2)} GiB)">Cached KV ${((cachedOtherPages * 696320) / (1024 ** 3)).toFixed(1)}G</div>` : ''}
-        ${kvArenaInflightPct > 0.5 ? `<div class="vram-seg kv-inflight" style="width:${kvArenaInflightPct.toFixed(2)}%" title="Active In-Flight Request Pages: ${inflightPages.toLocaleString()} pages">Active</div>` : ''}
-        <div class="vram-seg kv-free" style="width:${kvArenaFreePct.toFixed(2)}%" title="Free Pre-Allocated FP8 KV Arena Pages: ${freePages.toLocaleString()} pages (${((freePages * 696320)/(1024**3)).toFixed(2)} GiB)">
-          Free KV Arena: ${freePages.toLocaleString()} pages (${((freePages * 696320) / (1024 ** 3)).toFixed(1)} GiB)
-        </div>
+        ${hasWeights && wPct > 0 ? `<div class="vram-seg weights" style="width:${wPct.toFixed(2)}%">Weights ${(v.weights_resident_mib / 1024).toFixed(1)}G</div>` : ''}
+        ${hasRt && rtPct > 0 ? `<div class="vram-seg runtime" style="width:${rtPct.toFixed(2)}%">RT ${(v.runtime_graphs_mib / 1024).toFixed(1)}G</div>` : ''}
+        ${hasKvArena && kvTotalPct > 0 ? `<div class="vram-seg kv-free" style="width:${kvTotalPct.toFixed(2)}%">KV Arena ${(v.kv_arena_mib / 1024).toFixed(1)}G</div>` : ''}
       </div>
-      <div class="vram-legend">
-        <span><i class="vram-dot" style="background:#c97a16"></i>Resident Weights (${(weightsMib / 1024).toFixed(2)} GiB)</span>
-        <span><i class="vram-dot" style="background:#3e4c66"></i>CUDA Runtime (${(rtMib / 1024).toFixed(2)} GiB)</span>
-        <span><i class="vram-dot" style="background:#10b981"></i>KVDeck New-Way (${newPages} pg · ${(newPages * 0.664).toFixed(1)} MiB)</span>
-        <span><i class="vram-dot" style="background:#e11d48"></i>Old-Way Append-Only (${oldPages} pg · ${oldSqPages} stuck)</span>
-        <span><i class="vram-dot" style="background:#3b82f6"></i>Other Cached KV (${cachedOtherPages.toLocaleString()} pg)</span>
-        <span><i class="vram-dot" style="background:#1e2636;border:1px solid #445"></i>Free KV Arena (${freePages.toLocaleString()} pg)</span>
-      </div>
-      <div style="display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:10.5px;color:var(--muted)">
+    </div>`;
+        })()
+      : `<div class="vram-card"><div style="font-family:var(--mono);font-size:11.5px;color:var(--muted);padding:8px">${gpuFailed ? `Device query failed (${escapeHtml(gpu.error || 'nvidia-smi error')}) — proportional VRAM gauge hidden.` : 'Waiting for GPU telemetry — proportional VRAM gauge hidden until totals are observed.'}</div></div>`;
+
+  const snapBarHtml = hasSnapCap
+    ? `
+      <div style="display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:8px">
         <span>STATE_ROWS Pool:</span>
         <div style="flex:1;height:8px;background:#070a10;border:1px solid var(--border);border-radius:99px;overflow:hidden">
           <div style="width:${snapPct.toFixed(1)}%;height:100%;background:linear-gradient(90deg,var(--violet),var(--cyan))"></div>
         </div>
         <span>${usedSnaps} / ${snapCap} (${freeSnaps} free)</span>
+      </div>`
+    : `<div style="font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-top:8px">STATE_ROWS Pool: Snapshot telemetry unavailable (gauge hidden)</div>`;
+
+  body.innerHTML = `
+    <div class="vram-summary-grid">
+      <div class="vram-kpi">
+        <span>OBSERVED GPU TELEMETRY</span>
+        <b style="color:var(--cyan)">${hasGpuTelemetry ? `${(usedMib / 1024).toFixed(2)} / ${(totalMib / 1024).toFixed(2)} GiB` : (gpuFailed ? 'Device query failed · Telemetry unavailable' : 'Telemetry unavailable · Waiting for GPU telemetry')}</b>
+        <small>${escapeHtml(gpu.name || (gpuFailed ? (gpu.error || 'Device query failed') : 'No device observed'))}${hasGpuTelemetry && hasNum(gpu.util_pct) ? ` · Util ${gpu.util_pct}%` : ''}</small>
+      </div>
+      <div class="vram-kpi">
+        <span>RESIDENT MODEL WEIGHTS</span>
+        <b style="color:var(--amber)">${hasWeights ? `${(v.weights_resident_mib / 1024).toFixed(2)} GiB VRAM` : 'Unavailable'}</b>
+        <small>${hasNum(v.engram_ram_mib) ? `+ ${(v.engram_ram_mib / 1024).toFixed(2)} GiB Engram in RAM` : 'Waiting for residency observation'}</small>
+      </div>
+      <div class="vram-kpi">
+        <span>KV PAGE ARENA${pageTokens ? ` (${pageTokens}t / pg)` : ''}</span>
+        <b style="color:var(--emerald)">${hasPageCounts ? `${hasKvArena ? `${(v.kv_arena_mib / 1024).toFixed(2)} GiB ` : ''}(${totalKvPages.toLocaleString()} pg)` : 'Page counts unavailable'}</b>
+        <small>${hasPageCounts ? `${freeKvPages ?? '—'} free · ${cachedKvPages ?? '—'} cached` : 'Native KV page metrics unavailable'}</small>
+      </div>
+      <div class="vram-kpi">
+        <span>STATE_ROWS SNAPSHOTS</span>
+        <b style="color:var(--violet)">${hasSnapCap ? `${usedSnaps} / ${snapCap} used` : 'Unavailable'}</b>
+        <small>${hasSnapCap ? `${freeSnaps} free` : 'Snapshot pool unavailable'}${hasReqSlots ? ` · ${v.active_requests}/${v.active_requests + v.free_request_slots} req slots` : ''}</small>
       </div>
     </div>
-
-    <div class="vram-compare-blocks">
-      <div class="vram-lane-box new-way">
-        <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11px">
-          <b style="color:var(--emerald)">⚡ NEW WAY: KVDeck Modular GPU KV Blocks</b>
-          <span>${newPages} × 64t pages (${(alloc.new_way_tokens || 0).toLocaleString()} tok · ${(newPages * 0.664).toFixed(2)} MiB)</span>
-        </div>
-        <div style="font-size:11px;color:var(--muted)">
-          Every brick is an independently evictable & editable set of 64-tok FP8 pages. Click any tile to jump straight into 🔍 Block Explorer & highlight its text!
-        </div>
-        <div class="kv-page-grid">${newTilesHtml}</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${newBricks.map((bm) => `
-            <span class="chip ${bm.table === 'T0' ? 't0' : bm.table === 'T2' ? 't2' : 't1'}" style="font-size:10px;cursor:pointer" data-jump-brick="${bm.id}">
-              ${escapeHtml(bm.name)}: P${bm.page_start}..P${bm.page_end - 1} (${bm.tokens}t)
-            </span>
-          `).join('')}
-        </div>
-      </div>
-
-      <div class="vram-lane-box old-way">
-        <div style="display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11px">
-          <b style="color:#ff9ab0">📼 OLD WAY: Classic Append-Only KV Blocks</b>
-          <span>${oldPages > 0 ? `${oldPages} × 64t pages (${(alloc.old_way_tokens || 0).toLocaleString()} tok · ${oldSqPages} 🐿️ stuck!)` : 'Not measured yet'}</span>
-        </div>
-        <div style="font-size:11px;color:var(--muted)">
-          In classic linear chat, saying "forget squirrels" appends MORE tokens while keeping all ${oldSqPages || 'N'} squirrel pages glued inside the KV sequence!
-        </div>
-        <div class="kv-page-grid">${oldTilesHtml}</div>
-      </div>
+    ${proportionalMapHtml}
+    ${snapBarHtml}
+    <div class="vram-card" style="margin-top:8px">
+      <div style="font-family:var(--mono);font-size:11px;color:var(--muted)">Session allocations: New-Way ${newPages} pg · Old-Way ${oldPages} pg</div>
     </div>
   `;
-
-  body.querySelectorAll('[data-jump-brick]').forEach((el) => {
-    el.addEventListener('click', () => {
-      const bid = el.dataset.jumpBrick;
-      closeModals();
-      openXrayModal('full', bid);
-    });
-  });
-  body.querySelector('#vram-run-compare')?.addEventListener('click', () => {
-    closeModals();
-    store.toggleContrast(true);
-    store.runLiveCompare();
-  });
 }
 
 /* ============================================================================
@@ -3515,8 +3478,8 @@ function renderFanoutPanel() {
   const doneCnt = f.lanes.filter((l) => l.status === 'done').length;
   const aggTps = Math.round(f.lanes.reduce((a, l) => a + (l.decode_tps || 0), 0));
   st.textContent = f.running
-    ? `⏳ Running ${f.lanes.length} real concurrent requests on Helios GPU 0 (${doneCnt}/${f.lanes.length} finished)…`
-    : `✓ ${doneCnt}/${f.lanes.length} real GPU 0 lanes completed in ${f.wallS}s · Aggregate decode: ${aggTps} tok/s`;
+    ? `⏳ Running ${f.lanes.length} concurrent requests (${doneCnt}/${f.lanes.length} finished)…`
+    : `✓ ${doneCnt}/${f.lanes.length} lanes completed in ${f.wallS}s · Aggregate decode: ${aggTps} tok/s`;
 
   grid.innerHTML = f.lanes.map((l) => `
     <div class="fanout-lane-card ${l.status === 'done' ? 'done' : l.status === 'error' ? 'err' : ''}">
@@ -4017,26 +3980,13 @@ document.getElementById('inject-content').addEventListener('input', (e) => {
   const est = Math.max(64, Math.round(e.target.value.length / 3.8));
   document.getElementById('inject-tok-est').textContent = `~${est.toLocaleString()} tok`;
 });
-document.getElementById('btn-custom-canary').addEventListener('click', () => {
-  document.getElementById('inject-name').value = 'custom/mid_bus_canary.py';
-  const canary = `# MID-BUS INJECTION VERIFICATION CANARY
-ORBITAL_SECRET_CODE = "BLACKFORGE-9941-COBALT"
-LAUNCH_WINDOW_PROTOCOL = "SPLIT-PLANE-ALPHA"
+document.getElementById('btn-custom-canary')?.addEventListener('click', () => {});
 
-def verify_mid_bus_injection():
-    """If WARMIND reads this constant accurately after mid-bus RoPE relocation,
-    GPU KV surgical middle-insertion worked with zero corruption!"""
-    return f"{ORBITAL_SECRET_CODE}::{LAUNCH_WINDOW_PROTOCOL}"
-`;
-  document.getElementById('inject-content').value = canary;
-  document.getElementById('inject-tok-est').textContent = `~${Math.max(64, Math.round(canary.length / 3.8))} tok`;
-});
-
-document.getElementById('btn-confirm-inject').addEventListener('click', async () => {
-  const filePath = document.getElementById('inject-name').value.trim() || 'custom/injected_brick.py';
+document.getElementById('btn-confirm-inject')?.addEventListener('click', async () => {
+  const filePath = document.getElementById('inject-name').value.trim();
   const content = document.getElementById('inject-content').value;
-  if (!content.trim()) {
-    toast('Pick a file or enter text before injecting!');
+  if (!filePath || !content.trim()) {
+    toast('Select a workspace file and content before mounting');
     return;
   }
   const active = store.getActiveBricks();
@@ -4049,20 +3999,17 @@ document.getElementById('btn-confirm-inject').addEventListener('click', async ()
     content,
     insertIndex: chosenInsertSlot,
     makeHot,
-    reason: `Injected mid-bus at slot #${chosenInsertSlot}`,
+    reason: `Mounted at slot #${chosenInsertSlot}`,
   });
 });
 
 store.onChange(renderAll);
 renderAll();
 
-// Live startup sequence: check Helios GPU 0 -> fetch physical VRAM map -> sync initial GPU KV bus!
+// Read-only startup sequence (ASTRA-012 / ASTRA-015): zero boot-time writes or example syncing!
 (async () => {
-  const live = await store.checkHeliosHealth();
+  await store.checkHeliosHealth();
   await store.fetchGpuVramMap();
-  if (live) {
-    await store.syncLiveGpuBus('initial boot');
-  }
 })();
 setInterval(() => {
   store.fetchGpuVramMap();

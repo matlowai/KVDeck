@@ -35,10 +35,30 @@ export function stripThinkBlocksForSpeech(rawText, { thinkTokens = 0, readThinki
  * Expands amber/red alert badge ONLY on YELLOW/RED or MemAvailable < 14 GiB.
  */
 export function computeWatchdogDotState(status = null) {
-  if (!status || typeof status !== "object") {
-    return { defcon: "GREEN", showAlert: false, severity: "nominal", badgeText: "", title: "Watchdog nominal" };
+  if (!status || typeof status !== "object" || status.disconnected || status.ok === false) {
+    const reason = status?.error ? ` (${status.error})` : "";
+    const prevTs = status?.lastObservedAt ? ` · last verified ${status.lastObservedAt}` : "";
+    return {
+      defcon: "UNKNOWN",
+      showAlert: false,
+      severity: "unknown",
+      badgeText: "",
+      title: `Watchdog disconnected${reason}${prevTs}`,
+      memAvailableGib: null,
+    };
   }
-  const defcon = String(status.defcon || status.alert_level || "GREEN").toUpperCase();
+  const rawDefcon = status.defcon || status.alert_level || "";
+  if (!rawDefcon) {
+    return {
+      defcon: "UNKNOWN",
+      showAlert: false,
+      severity: "unknown",
+      badgeText: "",
+      title: "Watchdog status unreported",
+      memAvailableGib: null,
+    };
+  }
+  const defcon = String(rawDefcon).toUpperCase();
   const memRaw = status.metrics?.mem_available_gib ?? status.mem_available_gib;
   const memVal = Number(memRaw);
   const lowMem = Number.isFinite(memVal) && memVal < 14.0;
@@ -121,6 +141,7 @@ export function createA11yAndWatchdogController({
   let earconsEnabled = true;
   let watchdogTimer = null;
   let lastWatchdog = null;
+  let lastWatchdogObservedAt = null;
 
   try {
     srPassthrough = typeof localStorage !== "undefined" && localStorage.getItem(SR_KEY) === "1";
@@ -193,10 +214,7 @@ export function createA11yAndWatchdogController({
   }
 
   async function refreshWatchdog() {
-    try {
-      const data = await api.getWatchdogStatus();
-      lastWatchdog = data;
-      const view = computeWatchdogDotState(data);
+    const applyView = (view) => {
       const pill = $("watchdog-alert-pill");
       const dot = $("conn-dot");
       if (pill) {
@@ -208,9 +226,19 @@ export function createA11yAndWatchdogController({
       if (dot && view.showAlert) {
         dot.className = `status-dot ${view.severity === "red" ? "dot-err" : "dot-warn"}`;
         dot.title = view.title;
+      } else if (dot && view.severity === "unknown") {
+        dot.title = view.title;
       }
+    };
+    try {
+      const data = await api.getWatchdogStatus();
+      lastWatchdog = data;
+      lastWatchdogObservedAt = new Date().toISOString();
+      applyView(computeWatchdogDotState(data));
       return data;
-    } catch {
+    } catch (err) {
+      lastWatchdog = { disconnected: true, error: err?.message || "unreachable", lastObservedAt: lastWatchdogObservedAt };
+      applyView(computeWatchdogDotState(lastWatchdog));
       return null;
     }
   }

@@ -22,21 +22,13 @@ export function getDisplayFilters() {
   try {
     const raw = typeof localStorage !== "undefined" ? localStorage.getItem(DISPLAY_FILTERS_KEY) : null;
     if (raw) return { ...DEFAULT_DISPLAY_FILTERS, ...JSON.parse(raw) };
-  } catch {
-    // ignore
-  }
+  } catch { /* ignore */ }
   return { ...DEFAULT_DISPLAY_FILTERS };
 }
 
 export function saveDisplayFilters(next) {
   const merged = { ...DEFAULT_DISPLAY_FILTERS, ...(next || {}) };
-  try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(DISPLAY_FILTERS_KEY, JSON.stringify(merged));
-    }
-  } catch {
-    // ignore
-  }
+  try { if (typeof localStorage !== "undefined") localStorage.setItem(DISPLAY_FILTERS_KEY, JSON.stringify(merged)); } catch { /* ignore */ }
   return merged;
 }
 
@@ -110,27 +102,12 @@ export function buildChatExportBundle(turns = [], format = "markdown", { canonic
   const safeTurns = Array.isArray(turns) ? turns : [];
   if (format === "jsonl") {
     const content = safeTurns
-      .map((t, i) =>
-        JSON.stringify({
-          index: i,
-          id: t.id || `m_${i}`,
-          role: t.role,
-          content: t.content || "",
-          activeSwipe: t.activeSwipe ?? 0,
-          swipeCount: Array.isArray(t.swipes) ? t.swipes.length : 1,
-          receipt: t.receipt || null,
-        }),
-      )
+      .map((t, i) => JSON.stringify({ index: i, id: t.id || `m_${i}`, role: t.role, content: t.content || "", activeSwipe: t.activeSwipe ?? 0, swipeCount: Array.isArray(t.swipes) ? t.swipes.length : 1, receipt: t.receipt || null }))
       .join("\n");
     return { filename: "kvdeck_chat.jsonl", mime: "application/x-ndjson", content };
   }
   if (format === "html") {
-    const body = safeTurns
-      .map(
-        (t) =>
-          `<section class="turn ${escapeHtml(t.role)}"><h3>${escapeHtml(t.role)}</h3><pre>${escapeHtml(t.content || "")}</pre></section>`,
-      )
-      .join("\n");
+    const body = safeTurns.map((t) => `<section class="turn ${escapeHtml(t.role)}"><h3>${escapeHtml(t.role)}</h3><pre>${escapeHtml(t.content || "")}</pre></section>`).join("\n");
     const content = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>${escapeHtml(title)}</title><style>body{background:#0f0f11;color:#ececf1;font-family:system-ui,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font-family:inherit}.turn{padding:12px 16px;border-radius:12px;margin:12px 0;background:#1c1c21}.turn.user{background:#24242b}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
     return { filename: "kvdeck_chat.html", mime: "text/html", content };
   }
@@ -138,16 +115,7 @@ export function buildChatExportBundle(turns = [], format = "markdown", { canonic
     return {
       filename: "kvdeck_chat_kvcore.json",
       mime: "application/json",
-      content: JSON.stringify(
-        {
-          schema: "kvdeck.kvcore.4layer.v1",
-          exported_at_utc: new Date().toISOString(),
-          canonical_core: canonicalCore || null,
-          turns: safeTurns.map((t) => ({ id: t.id, role: t.role, content: t.content, activeSwipe: t.activeSwipe ?? 0 })),
-        },
-        null,
-        2,
-      ),
+      content: JSON.stringify({ schema: "kvdeck.kvcore.4layer.v1", exported_at_utc: new Date().toISOString(), canonical_core: canonicalCore || null, turns: safeTurns.map((t) => ({ id: t.id, role: t.role, content: t.content, activeSwipe: t.activeSwipe ?? 0 })) }, null, 2),
     };
   }
   const md = safeTurns
@@ -205,10 +173,12 @@ export function resolveForkTurnCount(chatTurns = [], idx = 0, serverTurns = []) 
   let completed = 0;
   for (let i = 0; i < end; i++) {
     const t = rows[i];
-    if (t?.role === "assistant" && !t.streaming) completed += 1;
+    if (t?.role === "assistant" && !t.streaming && !t.localOnly) completed += 1;
   }
   return stored.length ? Math.min(stored.length, completed) : completed;
 }
+
+export const resolveRewindTurnCount = resolveForkTurnCount;
 
 /**
  * Resolve the server-stored turn ID (`turn_...`) for chat row `idx`.
@@ -301,26 +271,43 @@ export function createMessageActionsController({
     if (!turn) return;
 
     if (act === "edit_rewind") {
-      const inp = $("chat-input");
-      if (inp) {
-        inp.value = turn.content || "";
-        inp.focus();
+      try {
+        const threads = state.studioState?.threads || [];
+        const activeId = state.studioState?.activeThreadId || null;
+        const activeThread = threads.find((t) => t.id === activeId) || null;
+        const turnCount = resolveRewindTurnCount(state.chatTurns, idx, activeThread?.turns || []);
+        if (turnCount === null || turnCount === undefined) {
+          showToast("Rewind blocked: turn has no resolved server identity", true);
+          return;
+        }
+        const res = await api.rewindThread({ thread_id: activeThread?.id || undefined, turn_index: turnCount });
+        if (!res || res.ok === false) throw new Error(res?.error || "Server rejected rewind");
+        const inp = $("chat-input");
+        if (inp) { inp.value = turn.content || ""; inp.focus(); }
+        state.chatTurns = state.chatTurns.slice(0, idx);
+        onRenderChat?.();
+        showToast(`Rewound conversation to exchange ${turnCount}`);
+        await onRefreshLight?.();
+      } catch (err) {
+        showToast(`Rewind failed: ${err.message}`, true);
       }
-      state.chatTurns = state.chatTurns.slice(0, idx);
-      api.rewindThread({ turn_index: idx }).catch(() => {});
-      onRenderChat?.();
-      showToast("Rewound conversation to edit prompt");
       return;
     }
 
     if (act === "swipe_prev" || act === "swipe_next") {
+      const prevSwipe = Number(turn.activeSwipe || 0);
       const res = stepTurnSwipe(turn, act === "swipe_prev" ? -1 : 1);
       if (res.changed) {
-        await api
-          .rollbackSnapshot({ message_id: turn.id, swipe_index: res.activeSwipe })
-          .catch(() => {});
-        onRenderChat?.();
-        showToast(`Swipe ${res.activeSwipe + 1}/${res.count} (snapshot restored)`);
+        try {
+          const ack = await api.rollbackSnapshot({ message_id: turn.id, swipe_index: res.activeSwipe });
+          if (!ack || ack.ok === false) throw new Error(ack?.error || "Snapshot rollback rejected");
+          onRenderChat?.();
+          showToast(`Swipe ${res.activeSwipe + 1}/${res.count} (snapshot restored)`);
+        } catch (err) {
+          stepTurnSwipe(turn, prevSwipe - res.activeSwipe);
+          onRenderChat?.();
+          showToast(`Swipe rollback failed: ${err.message}`, true);
+        }
       }
       return;
     }
@@ -406,16 +393,16 @@ export function createMessageActionsController({
 
     if (act === "lock_fields") {
       ensureTurnSwipes(turn);
-      turn.fieldLocks = { ...(turn.fieldLocks || {}), content: true };
-      turn.swipes[turn.activeSwipe].fieldLocks = { ...turn.fieldLocks };
-      await api
-        .lockSnapshot({
-          message_id: turn.id,
-          swipe_index: turn.activeSwipe,
-          field_locks: turn.fieldLocks,
-        })
-        .catch(() => {});
-      showToast(`Locked snapshot fields for swipe ${turn.activeSwipe + 1}`);
+      const nextLocks = { ...(turn.fieldLocks || {}), content: true };
+      try {
+        const ack = await api.lockSnapshot({ message_id: turn.id, swipe_index: turn.activeSwipe, field_locks: nextLocks });
+        if (!ack || ack.ok === false) throw new Error(ack?.error || "Snapshot lock rejected");
+        turn.fieldLocks = nextLocks;
+        turn.swipes[turn.activeSwipe].fieldLocks = { ...nextLocks };
+        showToast(`Locked snapshot fields for swipe ${turn.activeSwipe + 1}`);
+      } catch (err) {
+        showToast(`Lock failed: ${err.message}`, true);
+      }
     }
   }
 
