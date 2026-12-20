@@ -1,0 +1,48 @@
+/* KVDeck Studio v2 Theme: Sage Light (WCAG AA) */
+[data-theme="sage-light"] {
+  color-scheme: light;
+  --canvas: #eef5f0;
+  --rail: #e4efe8;
+  --surface: #ffffff;
+  --surface-2: #dae9df;
+  --hover-bg: rgba(15, 35, 28, 0.06);
+  --border: #cfe0d6;
+  --border-strong: #7d9e8c;
+  --text-1: #0f231c;
+  --text-2: #264037;
+  --text-3: #425e54;
+  --pill-send-ink: #ffffff;
+
+  --emerald: #17684e;
+  --emerald-hi: #12543e;
+  --emerald-bg: rgba(23, 104, 78, 0.13);
+  --emerald-bd: rgba(23, 104, 78, 0.4);
+  --sky: #165e75;
+  --sky-bg: rgba(22, 94, 117, 0.13);
+  --sky-bd: rgba(22, 94, 117, 0.38);
+  --blue: #2b59a2;
+  --indigo: #5c3fb5;
+  --amber: #8a5008;
+  --amber-bg: rgba(138, 80, 8, 0.12);
+  --amber-bd: rgba(138, 80, 8, 0.38);
+  --red: #a9322d;
+  --red-bg: rgba(169, 50, 45, 0.12);
+  --red-bd: rgba(169, 50, 45, 0.38);
+  --btn-primary-ink: #ffffff;
+
+  --bg: var(--canvas);
+  --bg-elev: var(--surface);
+  --bg-panel: var(--rail);
+  --text: var(--text-1);
+  --text-dim: var(--text-2);
+  --text-muted: var(--text-3);
+  --accent: var(--emerald);
+  --accent-soft: var(--emerald-bg);
+  --t0: #5c3fb5;
+  --t1: #165e75;
+  --t2: #126a4a;
+  --t3: #8a5008;
+  --t4: #3f4eb3;
+  --danger: var(--red);
+  --warn: var(--amber);
+}

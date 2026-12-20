@@ -832,14 +832,16 @@ class ShmBf16AudioSpanWriter:
         *,
         dtype: str = FLARE_AUDIO_DTYPE,
         num_tokens: int | None = None,
+        expected_hidden_size: int | None = None,
         tag: str = "turn",
         session_id: Optional[str] = None,
         turn_id: Optional[int | str] = None,
     ) -> ShmBf16SpanLease:
         """Validate, pack, and atomically write BF16 embeddings into `/dev/shm` (`CancelledError`-safe)."""
+        eff_hidden = int(expected_hidden_size) if expected_hidden_size is not None else self.expected_hidden_size
         raw, t_len, h_dim = pack_bf16_audio_embeds(
             embeds,
-            expected_hidden_size=self.expected_hidden_size,
+            expected_hidden_size=eff_hidden,
             dtype=dtype,
             max_tokens=self.max_tokens,
             num_tokens=num_tokens,
@@ -1148,6 +1150,50 @@ DEFAULT_EAR_BRIDGE_SPECS: dict[str, EarBridgeSpec] = {
         architecture="TemporalAudioToQwen4ProjectorV5DynamicZoom",
         notes="PlatoEar v5 dynamic-zoom variable-shape [L+10, 2048] cartridge with 20 ms cadence.",
     ),
+    "v6": EarBridgeSpec(
+        version="v6",
+        checkpoint_name="platoear_v6_omni_moss_bridge.safetensors",
+        hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
+        frame_hz=12.5,
+        output_frame_hz=6.25,
+        tick_ms=20.0,
+        placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
+        includes_boundary_tokens=True,
+        num_prosody_tokens=0,
+        num_turn_jelar_tokens=0,
+        dynamic_zoom=True,
+        min_frame_hz=3.6,
+        max_frame_hz=12.5,
+        depth_indices=(8, 16, 24, 31),
+        dsp_subframes=8,
+        size_mb=76.25,
+        display_name="PlatoEar v6 Omni (MOSS-0.6B Universal Bridge)",
+        architecture="TemporalAudioProjectorV6Omni",
+        notes="PlatoEar v6 universal omni bridge cartridge.",
+    ),
+    "v6.1": EarBridgeSpec(
+        version="v6.1",
+        checkpoint_name="platoear_v61_omni_moss_to_qwen4_bridge.safetensors",
+        hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
+        frame_hz=12.5,
+        output_frame_hz=6.25,
+        tick_ms=20.0,
+        placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
+        includes_boundary_tokens=True,
+        num_prosody_tokens=0,
+        num_turn_jelar_tokens=0,
+        dynamic_zoom=True,
+        min_frame_hz=3.6,
+        max_frame_hz=12.5,
+        depth_indices=(8, 16, 24, 31),
+        dsp_subframes=8,
+        size_mb=76.25,
+        display_name="PlatoEar v6.1 Omni (MOSS-0.6B Dual-Backbone Bridge)",
+        architecture="TemporalAudioProjectorV61Omni",
+        notes="PlatoEar v6.1 Omni bridge supporting Muse-Glimmer (6656-d) and Qwen4 (2048-d).",
+    ),
 }
 
 
@@ -1221,6 +1267,8 @@ class PlatoEarCartridgeRegistry:
     def get(self, version: str) -> EarBridgeSpec:
         with self._lock:
             ver = str(version or DEFAULT_EAR_BRIDGE_VERSION).strip()
+            if ver.lower() == "v61":
+                ver = "v6.1"
             if ver not in self._specs:
                 raise ValueError(
                     f"Unknown PlatoEar cartridge version={ver!r}; registered={sorted(self._specs.keys())}"
@@ -1660,6 +1708,7 @@ class PluggableEarBridge:
             raise ValueError(f"ear_http_url must target loopback or private LAN, got {ear_http_url!r}")
         self.ear_http_url = ear_http_url
         self._projector_fn = projector_fn
+        self.last_precomputed_payload: Optional[dict[str, Any]] = None
         self.sad_gate = sad_gate or DetachedSadNoveltyGate(enabled=bool(detached_sad_gate))
         if sad_gate is not None:
             self.sad_gate.enabled = bool(detached_sad_gate)
@@ -1770,10 +1819,11 @@ class PluggableEarBridge:
         sample_rate: int = 16_000,
         sad_prob_override: Optional[float] = None,
     ) -> tuple[bytes, int, int]:
-        """Project mono 16 kHz PCM16 bytes into validated shape-agnostic `[T_out, 2048]` BF16 bytes."""
+        """Project mono 16 kHz PCM16 bytes into validated shape-agnostic `[T_out, D]` BF16 bytes."""
         sr = int(sample_rate)
         if sr <= 0:
             raise ValueError(f"sample_rate must be positive, got {sr}")
+        self.last_precomputed_payload = None
         if self._projector_fn is not None:
             raw = self._projector_fn(pcm16_bytes, sr)
             return pack_bf16_audio_embeds(raw, expected_hidden_size=self.spec.hidden_size)
@@ -1795,24 +1845,65 @@ class PluggableEarBridge:
             )
             with urllib.request.urlopen(req, timeout=30.0) as resp:
                 body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if "precomputed_embeddings_b64" in body:
+                b64_str = str(body["precomputed_embeddings_b64"])
+                raw_b = base64.b64decode(b64_str.encode("ascii"), validate=True)
+                h_dim = int(body.get("hidden_size") or self.spec.hidden_size)
+                n_tok = int(body.get("num_tokens") or (len(raw_b) // max(1, h_dim * 2)))
+                validated = validate_bf16_bytes(
+                    raw_b,
+                    num_tokens=n_tok,
+                    hidden_size=h_dim,
+                    expected_hidden_size=h_dim,
+                )
+                hex_digest = str(body.get("hash_feature_digest") or "").strip()
+                raw_hash = body.get("hash")
+                if not hex_digest or raw_hash is None:
+                    h = hashlib.sha256()
+                    h.update(b"platoear_audio|bfloat16|")
+                    h.update(f"{n_tok}x{h_dim}|".encode("ascii"))
+                    h.update(validated)
+                    d_bytes = h.digest()
+                    if not hex_digest:
+                        hex_digest = d_bytes.hex()
+                    if raw_hash is None:
+                        h_int = int.from_bytes(d_bytes[:8], "little", signed=False) & ((1 << 63) - 1)
+                        raw_hash = h_int if h_int != 0 else 1
+                self.last_precomputed_payload = {
+                    "format": str(body.get("format") or "processor_output"),
+                    "modality": str(body.get("modality") or "image"),
+                    "dtype": str(body.get("dtype") or "bfloat16"),
+                    "num_tokens": n_tok,
+                    "hidden_size": h_dim,
+                    "hash": int(raw_hash),
+                    "hash_feature_digest": hex_digest,
+                    "precomputed_embeddings_b64": b64_str,
+                }
+                if body.get("effective_hz") is not None:
+                    self.last_precomputed_payload["effective_hz"] = float(body["effective_hz"])
+                return validated, n_tok, h_dim
             if "audio_embeds_b64" in body:
                 raw_b = base64.b64decode(str(body["audio_embeds_b64"]).encode("ascii"), validate=True)
-                n_tok = int(body.get("num_tokens") or (len(raw_b) // (self.spec.hidden_size * 2)))
+                h_dim = int(body.get("hidden_size") or self.spec.hidden_size)
+                n_tok = int(body.get("num_tokens") or (len(raw_b) // max(1, h_dim * 2)))
                 return pack_bf16_audio_embeds(
                     raw_b,
-                    expected_hidden_size=self.spec.hidden_size,
+                    expected_hidden_size=h_dim,
                     num_tokens=n_tok,
                 )
             if "audio_embeds_shm_path" in body:
                 shm_p = _validate_clean_shm_path(str(body["audio_embeds_shm_path"]))
                 raw_b = Path(shm_p).read_bytes()
-                n_tok = int(body.get("num_tokens") or (len(raw_b) // (self.spec.hidden_size * 2)))
+                h_dim = int(body.get("hidden_size") or self.spec.hidden_size)
+                n_tok = int(body.get("num_tokens") or (len(raw_b) // max(1, h_dim * 2)))
                 return pack_bf16_audio_embeds(
                     raw_b,
-                    expected_hidden_size=self.spec.hidden_size,
+                    expected_hidden_size=h_dim,
                     num_tokens=n_tok,
                 )
-            raise ValueError("Live Ear endpoint did not return audio_embeds_b64 or audio_embeds_shm_path")
+            raise ValueError(
+                "Live Ear endpoint did not return precomputed_embeddings_b64, audio_embeds_b64, or audio_embeds_shm_path"
+            )
 
         # Pure-stdlib deterministic CPU acoustic-envelope -> BF16 projection
         usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
@@ -1910,9 +2001,12 @@ class DuplexJepaReflexDecision:
     should_commit_retconshear: bool
     should_trigger_brain: bool
     rms: float
+    in_speech: Optional[bool] = None
+    sad_confirmed_speech: Optional[bool] = None
+    sad_speech_prob: Optional[float] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "version": self.version,
             "label": self.label,
             "probs": dict(self.probs),
@@ -1922,6 +2016,13 @@ class DuplexJepaReflexDecision:
             "should_trigger_brain": self.should_trigger_brain,
             "rms": round(float(self.rms), 6),
         }
+        if self.in_speech is not None:
+            out["in_speech"] = bool(self.in_speech)
+        if self.sad_confirmed_speech is not None:
+            out["sad_confirmed_speech"] = bool(self.sad_confirmed_speech)
+        if self.sad_speech_prob is not None:
+            out["sad_speech_prob"] = round(float(self.sad_speech_prob), 5)
+        return out
 
 
 class RetconShearB10Ledger:
@@ -2015,12 +2116,19 @@ class DuplexJepaReflexHook:
         tau_idle: float = 0.50,
         tick_ms: Optional[float] = None,
         scorer_fn: Optional[Callable[[bytes, bool], Mapping[str, float]]] = None,
+        reflex_http_url: Optional[str] = None,
+        session_id: Optional[str] = None,
+        http_timeout_s: float = 0.75,
         retconshear: Optional[RetconShearB10Ledger] = None,
     ) -> None:
         ver = str(version or DEFAULT_DUPLEX_JEPA_VERSION).strip().lower()
         if ver not in VALID_DUPLEX_JEPA_VERSIONS:
             raise ValueError(
                 f"Unsupported Duplex-JEPA version={ver!r}; expected one of {VALID_DUPLEX_JEPA_VERSIONS}"
+            )
+        if reflex_http_url is not None and str(reflex_http_url).strip() and not is_allowed_local_endpoint(reflex_http_url):
+            raise ValueError(
+                f"reflex_http_url must target loopback or private LAN, got {reflex_http_url!r}"
             )
         self.version = ver
         self.tick_ms = float(
@@ -2031,8 +2139,53 @@ class DuplexJepaReflexHook:
         self.tau_barge = float(tau_barge)
         self.tau_idle = float(tau_idle)
         self._scorer_fn = scorer_fn
+        self.reflex_http_url: Optional[str] = str(reflex_http_url).strip() or None if reflex_http_url is not None else None
+        self._session_id: str = str(session_id or "default")
+        self._http_timeout_s: float = max(0.05, float(http_timeout_s))
         self.retconshear = retconshear or RetconShearB10Ledger()
         self._history: list[dict[str, Any]] = []
+        # Stateful CPU fallback speech->silence endpointing counters
+        self._speech_frames: int = 0
+        self._silence_after_speech_frames: int = 0
+        self._speech_ms: float = 0.0
+        self._silence_after_speech_ms: float = 0.0
+
+    def reset_endpointing(self) -> None:
+        """Reset stateful CPU fallback speech->silence endpointing counters."""
+        self._speech_frames = 0
+        self._silence_after_speech_frames = 0
+        self._speech_ms = 0.0
+        self._silence_after_speech_ms = 0.0
+
+    def _query_reflex_http(
+        self,
+        pcm16_bytes: bytes,
+        *,
+        is_chimera_speaking: bool,
+    ) -> Optional[dict[str, Any]]:
+        if not self.reflex_http_url:
+            return None
+        try:
+            body = json.dumps(
+                {
+                    "pcm16_b64": base64.b64encode(pcm16_bytes).decode("ascii"),
+                    "sample_rate": 16_000,
+                    "is_speaking": bool(is_chimera_speaking),
+                    "session_id": self._session_id,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                self.reflex_http_url,
+                data=body,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=self._http_timeout_s) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
 
     @property
     def supports_idle(self) -> bool:
@@ -2088,45 +2241,176 @@ class DuplexJepaReflexHook:
         is_chimera_speaking: bool = False,
         probs: Mapping[str, float] | None = None,
     ) -> DuplexJepaReflexDecision:
-        """Evaluate one 80 ms (1280-sample @ 16 kHz) audio frame."""
+        """Evaluate one audio frame (`tick_ms` = 20 ms / 40 ms / 80 ms @ 16 kHz mono PCM16)."""
         rms = self._frame_rms(pcm16_80ms)
+        http_resp: Optional[dict[str, Any]] = None
         if probs is not None:
             norm = self._normalize_probs(probs)
         elif self._scorer_fn is not None:
             norm = self._normalize_probs(self._scorer_fn(pcm16_80ms, bool(is_chimera_speaking)))
         else:
-            # Deterministic energy-only CPU dry-run fallback when no live GPU Duplex-JEPA head is attached
-            if rms < 0.005:
-                if self.supports_idle:
-                    norm = {"idle": 0.90, "wait": 0.06, "yield_speak": 0.02, "backchannel": 0.01, "barge_in": 0.01}
-                else:
-                    norm = {"wait": 0.88, "yield_speak": 0.08, "backchannel": 0.02, "barge_in": 0.02}
-            elif is_chimera_speaking:
-                if rms >= 0.08:
-                    norm = (
-                        {"idle": 0.02, "wait": 0.05, "yield_speak": 0.03, "backchannel": 0.08, "barge_in": 0.82}
-                        if self.supports_idle
-                        else {"wait": 0.06, "yield_speak": 0.04, "backchannel": 0.08, "barge_in": 0.82}
-                    )
-                else:
-                    norm = (
-                        {"idle": 0.03, "wait": 0.08, "yield_speak": 0.04, "backchannel": 0.77, "barge_in": 0.08}
-                        if self.supports_idle
-                        else {"wait": 0.10, "yield_speak": 0.05, "backchannel": 0.77, "barge_in": 0.08}
-                    )
+            if self.reflex_http_url:
+                http_resp = self._query_reflex_http(pcm16_80ms, is_chimera_speaking=bool(is_chimera_speaking))
+            if http_resp is not None and isinstance(http_resp.get("probs"), Mapping):
+                norm = self._normalize_probs(http_resp["probs"])
+                if http_resp.get("should_trigger_brain") and not is_chimera_speaking and norm.get("yield_speak", 0.0) < self.tau_yield:
+                    norm = self._normalize_probs({**norm, "yield_speak": max(0.85, self.tau_yield + 0.1)})
+                if http_resp.get("should_cancel_mouth") and is_chimera_speaking and norm.get("barge_in", 0.0) < self.tau_barge:
+                    norm = self._normalize_probs({**norm, "barge_in": max(0.85, self.tau_barge + 0.1)})
             else:
-                norm = (
-                    {"idle": 0.04, "wait": 0.76, "yield_speak": 0.14, "backchannel": 0.04, "barge_in": 0.02}
-                    if self.supports_idle
-                    else {"wait": 0.78, "yield_speak": 0.16, "backchannel": 0.04, "barge_in": 0.02}
-                )
+                # Stateful energy-based CPU fallback when no live GPU Duplex-JEPA head is attached.
+                usable = len(pcm16_80ms) - (len(pcm16_80ms) % 2)
+                frame_ms = ((usable / 2.0) / 16.0) if usable > 0 else float(self.tick_ms)
+                if is_chimera_speaking:
+                    self.reset_endpointing()
+                    if rms < 0.005:
+                        norm = (
+                            {"idle": 0.90, "wait": 0.06, "yield_speak": 0.02, "backchannel": 0.01, "barge_in": 0.01}
+                            if self.supports_idle
+                            else {"wait": 0.88, "yield_speak": 0.08, "backchannel": 0.02, "barge_in": 0.02}
+                        )
+                    elif rms >= 0.08:
+                        norm = (
+                            {"idle": 0.02, "wait": 0.05, "yield_speak": 0.03, "backchannel": 0.08, "barge_in": 0.82}
+                            if self.supports_idle
+                            else {"wait": 0.06, "yield_speak": 0.04, "backchannel": 0.08, "barge_in": 0.82}
+                        )
+                    else:
+                        norm = (
+                            {"idle": 0.03, "wait": 0.08, "yield_speak": 0.04, "backchannel": 0.77, "barge_in": 0.08}
+                            if self.supports_idle
+                            else {"wait": 0.10, "yield_speak": 0.05, "backchannel": 0.77, "barge_in": 0.08}
+                        )
+                elif rms >= 0.015:
+                    # Active user speech: accumulate sustained speech duration, reset trailing silence
+                    self._speech_frames += 1
+                    self._speech_ms += frame_ms
+                    self._silence_after_speech_frames = 0
+                    self._silence_after_speech_ms = 0.0
+                    norm = (
+                        {"idle": 0.04, "wait": 0.76, "yield_speak": 0.14, "backchannel": 0.04, "barge_in": 0.02}
+                        if self.supports_idle
+                        else {"wait": 0.78, "yield_speak": 0.16, "backchannel": 0.04, "barge_in": 0.02}
+                    )
+                elif rms < 0.008:
+                    if self._speech_ms >= 160.0:
+                        self._silence_after_speech_frames += 1
+                        self._silence_after_speech_ms += frame_ms
+                        if self._silence_after_speech_ms >= 560.0:
+                            # Sustained speech (>= 160 ms) followed by sustained silence (>= 560 ms) -> YIELD_SPEAK!
+                            self.reset_endpointing()
+                            norm = (
+                                {"idle": 0.05, "wait": 0.07, "yield_speak": 0.85, "backchannel": 0.02, "barge_in": 0.01}
+                                if self.supports_idle
+                                else {"wait": 0.10, "yield_speak": 0.85, "backchannel": 0.03, "barge_in": 0.02}
+                            )
+                        else:
+                            # Brief pause after speech (< 560 ms) -> hold WAIT
+                            norm = (
+                                {"idle": 0.25, "wait": 0.55, "yield_speak": 0.17, "backchannel": 0.02, "barge_in": 0.01}
+                                if self.supports_idle
+                                else {"wait": 0.75, "yield_speak": 0.20, "backchannel": 0.03, "barge_in": 0.02}
+                            )
+                    else:
+                        self.reset_endpointing()
+                        if rms < 0.005:
+                            norm = (
+                                {"idle": 0.90, "wait": 0.06, "yield_speak": 0.02, "backchannel": 0.01, "barge_in": 0.01}
+                                if self.supports_idle
+                                else {"wait": 0.88, "yield_speak": 0.08, "backchannel": 0.02, "barge_in": 0.02}
+                            )
+                        else:
+                            norm = (
+                                {"idle": 0.72, "wait": 0.20, "yield_speak": 0.05, "backchannel": 0.02, "barge_in": 0.01}
+                                if self.supports_idle
+                                else {"wait": 0.84, "yield_speak": 0.10, "backchannel": 0.03, "barge_in": 0.03}
+                            )
+                else:
+                    # Mid-band low energy (0.008 <= rms < 0.015): hold WAIT without falsely triggering endpoint
+                    norm = (
+                        {"idle": 0.04, "wait": 0.76, "yield_speak": 0.14, "backchannel": 0.04, "barge_in": 0.02}
+                        if self.supports_idle
+                        else {"wait": 0.78, "yield_speak": 0.16, "backchannel": 0.04, "barge_in": 0.02}
+                    )
 
         p_idle = norm.get("idle", 0.0)
         p_yield = norm.get("yield_speak", 0.0)
         p_bc = norm.get("backchannel", 0.0)
         p_barge = norm.get("barge_in", 0.0)
 
-        if self.supports_idle and p_idle >= self.tau_idle and p_idle >= max(p_yield, p_bc, p_barge):
+        # When a live stateful reflex HTTP sidecar (Detached SAD + Duplex-JEPA v5) returns
+        # explicit gated booleans, respect them directly so raw background `YIELD_SPEAK`
+        # probabilities on silence NEVER fire 50 Hz re-trigger storms.
+        http_trigger_override = (
+            bool(http_resp["should_trigger_brain"])
+            if (http_resp is not None and "should_trigger_brain" in http_resp)
+            else None
+        )
+        http_cancel_override = (
+            bool(http_resp["should_cancel_mouth"])
+            if (http_resp is not None and "should_cancel_mouth" in http_resp)
+            else None
+        )
+        http_in_speech = (
+            bool(http_resp["in_speech"])
+            if (http_resp is not None and "in_speech" in http_resp)
+            else None
+        )
+        http_sad_confirmed = (
+            bool(http_resp["sad_confirmed_speech"])
+            if (http_resp is not None and "sad_confirmed_speech" in http_resp)
+            else None
+        )
+        http_sad_prob = (
+            float(http_resp["sad_speech_prob"])
+            if (http_resp is not None and "sad_speech_prob" in http_resp and http_resp["sad_speech_prob"] is not None)
+            else None
+        )
+
+        if http_cancel_override is True and is_chimera_speaking:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="BARGE_IN",
+                probs=norm,
+                action="barge_in_flush",
+                should_cancel_mouth=True,
+                should_commit_retconshear=True,
+                should_trigger_brain=False,
+                rms=rms,
+                in_speech=http_in_speech,
+                sad_confirmed_speech=http_sad_confirmed,
+                sad_speech_prob=http_sad_prob,
+            )
+        elif http_trigger_override is True and not is_chimera_speaking:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="YIELD_SPEAK",
+                probs=norm,
+                action="yield_speak",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=True,
+                rms=rms,
+                in_speech=http_in_speech,
+                sad_confirmed_speech=http_sad_confirmed,
+                sad_speech_prob=http_sad_prob,
+            )
+        elif http_trigger_override is False and not is_chimera_speaking:
+            label = "IDLE" if (self.supports_idle and p_idle >= self.tau_idle) else "WAIT"
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label=label,
+                probs=norm,
+                action="idle_hold" if label == "IDLE" else "wait_listen",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=False,
+                rms=rms,
+                in_speech=http_in_speech,
+                sad_confirmed_speech=http_sad_confirmed,
+                sad_speech_prob=http_sad_prob,
+            )
+        elif self.supports_idle and p_idle >= self.tau_idle and p_idle >= max(p_yield, p_bc, p_barge):
             dec = DuplexJepaReflexDecision(
                 version=self.version,
                 label="IDLE",
@@ -2137,7 +2421,7 @@ class DuplexJepaReflexHook:
                 should_trigger_brain=False,
                 rms=rms,
             )
-        elif is_chimera_speaking and p_barge >= self.tau_barge and p_barge >= p_bc:
+        elif is_chimera_speaking and (http_cancel_override is not False) and p_barge >= self.tau_barge and p_barge >= p_bc:
             dec = DuplexJepaReflexDecision(
                 version=self.version,
                 label="BARGE_IN",
@@ -2222,6 +2506,7 @@ class DuplexJepaReflexHook:
             },
             "retconshear_events": len(self.retconshear.events),
             "total_tombstoned_tokens": self.retconshear.total_tombstoned_tokens,
+            "http_reflex_configured": bool(self.reflex_http_url),
         }
 
 

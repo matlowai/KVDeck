@@ -633,6 +633,111 @@ class TestLauncherDryRunStudioEndpointsAndHardRule8(unittest.TestCase):
             self.assertNotIn("/home/", src)
             self.assertNotIn(forbidden_brand, src.lower())
 
+    def test_duplex_jepa_cpu_fallback_speech_then_silence_endpointing_and_http_reflex(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        def _make_pcm_frame(ms: int, amp: float) -> bytes:
+            n = int(16_000 * ms / 1000)
+            buf = bytearray(n * 2)
+            for i in range(n):
+                val = int(round(amp * math.sin(2.0 * math.pi * 240.0 * (i / 16_000.0)) * 32767.0))
+                struct.pack_into("<h", buf, i * 2, max(-32768, min(32767, val)))
+            return bytes(buf)
+
+        speech_20ms = _make_pcm_frame(20, 0.20)
+        silence_20ms = b"\x00" * len(speech_20ms)
+
+        # 1. Pure silence never triggers YIELD_SPEAK
+        hook = DuplexJepaReflexHook(version="v5")
+        for _ in range(40):
+            dec = hook.evaluate_frame(silence_20ms, is_chimera_speaking=False)
+            self.assertEqual(dec.label, "IDLE")
+            self.assertFalse(dec.should_trigger_brain)
+
+        # 2. Brief speech (< 160 ms, e.g. 80 ms) followed by silence resets cleanly without firing
+        for _ in range(4):
+            dec = hook.evaluate_frame(speech_20ms, is_chimera_speaking=False)
+            self.assertEqual(dec.label, "WAIT")
+            self.assertFalse(dec.should_trigger_brain)
+        for _ in range(35):
+            dec = hook.evaluate_frame(silence_20ms, is_chimera_speaking=False)
+            self.assertFalse(dec.should_trigger_brain)
+
+        # 3. Sustained speech (>= 160 ms) followed by sustained silence (>= 560 ms) triggers YIELD_SPEAK once and resets!
+        for _ in range(10):  # 200 ms speech
+            dec = hook.evaluate_frame(speech_20ms, is_chimera_speaking=False)
+            self.assertEqual(dec.label, "WAIT")
+            self.assertFalse(dec.should_trigger_brain)
+
+        triggered = []
+        for idx in range(30):  # up to 600 ms silence
+            dec = hook.evaluate_frame(silence_20ms, is_chimera_speaking=False)
+            if dec.should_trigger_brain:
+                triggered.append((idx, dec))
+        self.assertEqual(len(triggered), 1, f"Expected exactly 1 YIELD_SPEAK trigger, got {triggered}")
+        fire_idx, fire_dec = triggered[0]
+        self.assertEqual(fire_idx, 27)  # 28th frame * 20 ms = 560 ms
+        self.assertEqual(fire_dec.label, "YIELD_SPEAK")
+        self.assertGreaterEqual(fire_dec.probs["yield_speak"], hook.tau_yield)
+        self.assertEqual(hook._speech_frames, 0)
+        self.assertEqual(hook._silence_after_speech_frames, 0)
+
+        # Subsequent silence after reset stays IDLE
+        post_dec = hook.evaluate_frame(silence_20ms, is_chimera_speaking=False)
+        self.assertEqual(post_dec.label, "IDLE")
+        self.assertFalse(post_dec.should_trigger_brain)
+
+        # 4. Optional reflex_http_url uses remote probs and falls back cleanly when unreachable
+        received_bodies: list[dict[str, Any]] = []
+
+        class _ReflexHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+                received_bodies.append(body)
+                out = json.dumps(
+                    {
+                        "label": "YIELD_SPEAK",
+                        "probs": {"idle": 0.02, "wait": 0.06, "yield_speak": 0.88, "backchannel": 0.02, "barge_in": 0.02},
+                        "sad_speech_prob": 0.91,
+                        "should_trigger_brain": True,
+                        "should_cancel_mouth": False,
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _ReflexHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            http_hook = DuplexJepaReflexHook(
+                version="v5",
+                reflex_http_url=f"http://127.0.0.1:{port}/v1/reflex/tick",
+                session_id="reflex-test",
+            )
+            dec = http_hook.evaluate_frame(speech_20ms, is_chimera_speaking=False)
+            self.assertEqual(dec.label, "YIELD_SPEAK")
+            self.assertTrue(dec.should_trigger_brain)
+            self.assertEqual(len(received_bodies), 1)
+            self.assertEqual(received_bodies[0]["session_id"], "reflex-test")
+            self.assertEqual(received_bodies[0]["sample_rate"], 16_000)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # After shutdown, unreachable reflex_http_url falls back cleanly to CPU endpointing without raising!
+        fb_dec = http_hook.evaluate_frame(silence_20ms, is_chimera_speaking=False)
+        self.assertEqual(fb_dec.label, "IDLE")
+        self.assertFalse(fb_dec.should_trigger_brain)
+
 
 if __name__ == "__main__":
     unittest.main()

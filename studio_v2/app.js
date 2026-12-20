@@ -1,0 +1,713 @@
+/**
+ * KVDeck Studio v2 — Thin Multi-Door Bootstrapper & Door 1 Chat Controller
+ */
+import { DBFS_FLOOR, DEFAULT_MAX_TOKENS, api } from "./api.js";
+import { createArenaCompareController } from "./modules/arena_compare.js";
+import { createMemoryLabController } from "./modules/door_memory.js";
+import { createVoiceStageController } from "./modules/door_voice.js";
+import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
+import { renderBackbonePopover } from "./modules/pipeline_topology.js";
+import { createSettingsModalController } from "./modules/settings_modal.js";
+import { initThemeAndPrefs } from "./modules/theme_manager.js";
+import {
+  TIER0_CHECK_SUBTITLE,
+  escapeHtml,
+  fmtCtx,
+  fmtMs,
+  fmtNum,
+  formatTierDisplay,
+  resolvePlatoEarPairing,
+  resolveVoiceOrbPresentation,
+  showToast,
+} from "./modules/utils.js";
+
+// Back-compat re-exports for existing unit tests & consumers
+export {
+  TIER0_CHECK_SUBTITLE,
+  escapeHtml,
+  formatTierDisplay,
+  resolvePlatoEarPairing,
+  resolveVoiceOrbPresentation,
+};
+
+const state = {
+  activeDoor: "chat",
+  voiceModeActive: false,
+  sidebarCollapsed: false,
+  activeLayer: "00_core",
+  drawerOpen: false,
+  drawerTab: "config",
+  policyMode: "kv_os",
+  theme: "obsidian-dark",
+  devMode: false,
+  clearPromptOnSubmit: true,
+  showVoiceTranscript: true,
+  voiceReasoningEffort: "low",
+  voiceGreetingMode: "static",
+  voiceGreetingText: "Yo! Ready when you are.",
+  voiceGreetingSent: false,
+  capabilities: null,
+  topology: null,
+  probeMap: {},
+  studioState: null,
+  effectiveConfig: null,
+  canonicalCore: null,
+  presets: [],
+  files: [],
+  chimeraStatus: null,
+  events: [],
+  latestCursor: 0,
+  chatTurns: [],
+  chatStreaming: false,
+  lastCompareResult: null,
+  compareSelectedFiles: new Set(),
+  sse: null,
+  audioWs: null,
+  audioWsStatus: "disconnected",
+  audioReceiver: null,
+  micStreamer: null,
+  micActive: false,
+  micMuted: false,
+  micFramesSent: 0,
+  micFramesSuppressed: 0,
+  micRms: 0,
+  micDbfs: DBFS_FLOOR,
+  micNormLevel: 0,
+  micPeakNorm: 0,
+  micPeakHoldTs: 0,
+  echoMode: "push_to_talk",
+  pttPressed: false,
+  lastAutoBargeInMs: 0,
+  voiceCaption: "",
+  voiceOrbState: "check",
+  voiceSessionReady: null,
+  voiceStatus: null,
+  voiceLiveTurnId: null,
+  voiceLiveThinking: "",
+  voiceLiveText: "",
+  voiceLiveThinkingOpen: true,
+  voiceLiveThinkingUserToggled: false,
+  voiceLiveStreaming: false,
+  lastDuplexState: null,
+  testingMouth: false,
+  speechDetected: false,
+  appendedVoiceTurnIds: new Set(),
+};
+
+const $ = (id) => document.getElementById(id);
+
+let voiceStage = null;
+let inspector = null;
+let memoryLab = null;
+let arenaCompare = null;
+let settingsModal = null;
+
+function renderChrome() {
+  const caps = state.capabilities;
+  const tierInfo = formatTierDisplay(caps);
+  const activeBrain = state.topology?.brain?.active || {};
+  const live = Boolean(activeBrain.status === "live" || caps?.deployment?.live);
+  const modelId = activeBrain.model_id || caps?.deployment?.model_id || "KVDeck";
+  const ctxStr = fmtCtx(activeBrain.context_window || caps?.limits?.context_tokens);
+  const soulName =
+    state.canonicalCore?.canonical_layers?.["01_soul"]?.name ||
+    state.canonicalCore?.soul_id ||
+    "Default";
+
+  if ($("tier-label")) $("tier-label").textContent = tierInfo.short;
+  if ($("model-sub")) $("model-sub").textContent = ctxStr ? `${modelId} · ${ctxStr}` : modelId;
+  if ($("conn-dot")) $("conn-dot").className = `status-dot ${live ? "dot-live" : "dot-warn"}`;
+  if ($("cursor-badge")) $("cursor-badge").textContent = `c${state.latestCursor}`;
+
+  const shortModel = modelId.length > 22 ? `${modelId.slice(0, 20)}…` : modelId;
+  if ($("composer-model-label")) $("composer-model-label").textContent = shortModel;
+  if ($("composer-policy-tag")) {
+    $("composer-policy-tag").textContent = state.policyMode === "legacy" ? "Flat" : "KV-OS";
+  }
+  if ($("hero-subtitle")) {
+    $("hero-subtitle").textContent = `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
+  }
+  document.querySelectorAll(".chip-btn[data-policy]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.policy === state.policyMode);
+  });
+}
+
+function renderSidebarLists() {
+  const soulsHost = $("sidebar-souls");
+  const activeSoulId =
+    state.canonicalCore?.soul_id ||
+    state.canonicalCore?.canonical_layers?.["01_soul"]?.soul_id ||
+    "";
+  const presets = state.presets || [];
+
+  if (soulsHost) {
+    soulsHost.innerHTML = presets.length
+      ? presets
+          .map((p) => {
+            const id = p.soul_id || p.id || String(p);
+            const name = p.name || id;
+            const active = id === activeSoulId ? " is-active" : "";
+            return `<button type="button" class="rail-row${active}" data-swap-soul="${escapeHtml(id)}" title="Swap 01_soul to ${escapeHtml(name)}"><span class="rail-dot"></span><span class="rail-row-label">${escapeHtml(name)}</span></button>`;
+          })
+          .join("")
+      : `<div class="muted-xs" style="padding:4px 10px;">No soul presets</div>`;
+  }
+
+  const sel = $("soul-select");
+  if (sel) {
+    sel.innerHTML = presets
+      .map((p) => {
+        const id = p.soul_id || p.id || String(p);
+        const name = p.name || id;
+        return `<option value="${escapeHtml(id)}"${id === activeSoulId ? " selected" : ""}>${escapeHtml(name)}</option>`;
+      })
+      .join("");
+  }
+
+  const sessHost = $("sidebar-sessions");
+  const threads = state.studioState?.threads || [];
+  const activeTid = state.studioState?.activeThreadId || null;
+  if (sessHost) {
+    if (threads.length) {
+      sessHost.innerHTML = threads
+        .slice(0, 16)
+        .map((t) => {
+          const title = t.title || t.name || t.id || "Session";
+          const active = t.id === activeTid ? " is-active" : "";
+          return `<button type="button" class="rail-row${active}" data-thread-id="${escapeHtml(t.id)}"><span class="rail-row-label">${escapeHtml(title)}</span></button>`;
+        })
+        .join("");
+    } else {
+      const files = (state.files || []).slice(0, 6);
+      sessHost.innerHTML = files.length
+        ? files
+            .map((f) => `<div class="rail-row"><span class="rail-row-label">${escapeHtml(typeof f === "string" ? f : f.path)}</span></div>`)
+            .join("")
+        : `<div class="muted-xs" style="padding:4px 10px;">Active workspace ready</div>`;
+    }
+  }
+
+  const quickSel = $("quick-mount-select");
+  if (quickSel) {
+    const files = state.files || [];
+    quickSel.innerHTML = files.length
+      ? files
+          .map((f) => {
+            const p = typeof f === "string" ? f : f.path;
+            return `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`;
+          })
+          .join("")
+      : `<option value="">No workspace files</option>`;
+  }
+}
+
+function syncComposerButtons() {
+  const hasText = String($("chat-input")?.value || "").trim().length > 0;
+  $("btn-chat-send")?.classList.toggle("is-hidden", !hasText);
+}
+
+function renderChatMessages() {
+  const stage = $("chat-stage");
+  const host = $("chat-messages");
+  if (!stage || !host) return;
+  const hasMsgs = state.chatTurns.length > 0;
+  stage.classList.toggle("is-empty", !hasMsgs);
+  stage.classList.toggle("has-messages", hasMsgs);
+  if (!hasMsgs) {
+    host.innerHTML = "";
+    return;
+  }
+  host.innerHTML = state.chatTurns
+    .map((t) => {
+      if (t.role === "user") {
+        return `<div class="msg-row is-user"><div class="msg-user-bubble">${escapeHtml(t.content)}</div></div>`;
+      }
+      const thinkBlock = t.think
+        ? `<details class="msg-think"><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
+        : "";
+      let metaLine = "";
+      if (t.receipt) {
+        const r = t.receipt;
+        const parts = [];
+        if (r.cached_tokens !== null && r.cached_tokens !== undefined) parts.push(`${fmtNum(r.cached_tokens)} cached`);
+        const elapsed = r.total_ms ?? (r.wall_s != null ? r.wall_s * 1000 : null);
+        if (elapsed != null) parts.push(fmtMs(elapsed));
+        if (r.context_mode) parts.push(r.context_mode);
+        const effMax = r.config_receipt?.effective?.default_max_tokens ?? r.max_tokens;
+        if (effMax) parts.push(`${fmtNum(effMax)} max`);
+        metaLine = `<div class="msg-meta-line dev-only">${escapeHtml(parts.join(" · "))}</div>`;
+      } else if (t.streaming) {
+        metaLine = `<div class="msg-meta-line">Generating…</div>`;
+      }
+      return `
+        <div class="msg-row is-assistant">
+          <div class="msg-assistant-block">
+            <div class="msg-assistant-mark" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 40 40" fill="none"><path d="M20 2C21.6 12.2 27.8 18.4 38 20C27.8 21.6 21.6 27.8 20 38C18.4 27.8 12.2 21.6 2 20C12.2 18.4 18.4 12.2 20 2Z" fill="var(--emerald-hi)"/></svg>
+            </div>
+            <div class="msg-assistant-content">
+              ${thinkBlock}
+              <div class="msg-body">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div>
+              ${metaLine}
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+  host.scrollTop = host.scrollHeight;
+}
+
+function appendCompletedVoiceTurnToChat(msg) {
+  const say = String(msg?.say || msg?.text || "").trim();
+  if (!say) return;
+  const turnKey = `${msg.session_id || "voice"}:${msg.turn_id ?? Date.now()}`;
+  if (state.appendedVoiceTurnIds.has(turnKey)) return;
+  state.appendedVoiceTurnIds.add(turnKey);
+  state.chatTurns.push({ role: "user", content: "[Direct Neural Audio turn]" });
+  state.chatTurns.push({
+    role: "assistant",
+    content: say,
+    think: String(msg.think || ""),
+    streaming: false,
+    receipt: { context_mode: "direct_audio", max_tokens: msg.max_tokens || DEFAULT_MAX_TOKENS },
+  });
+  renderChatMessages();
+}
+
+async function handleSendChat(evt) {
+  evt.preventDefault();
+  if (state.chatStreaming) return;
+  const input = $("chat-input");
+  const msg = String(input?.value || "").trim();
+  if (!msg) return;
+
+  if (state.clearPromptOnSubmit) {
+    input.value = "";
+    input.style.height = "auto";
+    syncComposerButtons();
+  }
+
+  const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
+  state.chatTurns.push({ role: "user", content: msg });
+  const assistantTurn = { role: "assistant", content: "", think: "", streaming: true, receipt: null };
+  state.chatTurns.push(assistantTurn);
+  state.chatStreaming = true;
+  if ($("btn-chat-send")) $("btn-chat-send").disabled = true;
+  renderChatMessages();
+
+  try {
+    await api.streamChat(
+      {
+        message: msg,
+        contextMode: state.policyMode,
+        maxTokens: DEFAULT_MAX_TOKENS,
+        enableTools: false,
+        allowNativeBricks: allowNative,
+      },
+      {
+        onEvent(evName, payload) {
+          if (evName === "think" && payload.delta) {
+            assistantTurn.think += String(payload.delta);
+            renderChatMessages();
+          } else if (evName === "content" && payload.delta) {
+            assistantTurn.content += String(payload.delta);
+            renderChatMessages();
+          } else if (evName === "done") {
+            assistantTurn.streaming = false;
+            assistantTurn.receipt = payload?.turn?.receipt || payload?.receipt || null;
+            if (!assistantTurn.content && payload?.turn?.content) {
+              assistantTurn.content = String(payload.turn.content);
+            }
+            if (assistantTurn.receipt?.config_receipt) {
+              state.effectiveConfig = assistantTurn.receipt.config_receipt;
+              inspector?.renderEffectiveConfig();
+            }
+            renderChatMessages();
+          } else if (evName === "error") {
+            assistantTurn.streaming = false;
+            assistantTurn.content += `\n[Error: ${payload.error || "Unknown stream error"}]`;
+            renderChatMessages();
+          }
+        },
+      },
+    );
+  } catch (err) {
+    assistantTurn.streaming = false;
+    assistantTurn.content = `[Request error: ${err.message}]`;
+    showToast(err.message, true);
+  } finally {
+    assistantTurn.streaming = false;
+    state.chatStreaming = false;
+    if ($("btn-chat-send")) $("btn-chat-send").disabled = false;
+    renderChatMessages();
+    refreshLightState().catch(() => {});
+  }
+}
+
+async function swapSoulByPreset(presetId) {
+  if (!presetId) return;
+  try {
+    const res = await api.swapWorkspaceSoul({ soul_preset: presetId });
+    showToast(`Soul → ${res.new_soul_id} (02_episodic preserved, 0 gen)`);
+    await refreshCoreAndEvents();
+  } catch (err) {
+    showToast(`Soul swap failed: ${err.message}`, true);
+  }
+}
+
+async function enterVoiceMode() {
+  // Unlock playback AudioContext synchronously inside user click gesture BEFORE any await!
+  voiceStage?.unlockSpeaker();
+  await voiceStage?.startVoiceSession();
+}
+
+function switchDoor(door) {
+  if (door !== "chat" && state.voiceModeActive) voiceStage?.exitVoiceMode();
+  state.activeDoor = door;
+  $("plus-popover")?.classList.add("is-hidden");
+  $("backbone-popover")?.classList.add("is-hidden");
+  document.querySelectorAll(".nav-item[data-door]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.door === door);
+  });
+  document.querySelectorAll(".door-view").forEach((view) => {
+    view.classList.toggle("is-active", view.id === `door-${door}`);
+  });
+  if (door === "compare") {
+    arenaCompare?.refreshElo();
+    arenaCompare?.renderAll();
+  }
+}
+
+function applyTopologyUpdate(topo, caps = null) {
+  if (topo) {
+    state.topology = topo;
+    if (topo.voice_reasoning_effort) state.voiceReasoningEffort = topo.voice_reasoning_effort;
+  }
+  if (caps) state.capabilities = caps;
+  renderChrome();
+  voiceStage?.renderVoiceStage();
+  renderBackboneMenu();
+  arenaCompare?.renderAll();
+}
+
+function renderBackboneMenu() {
+  renderBackbonePopover($("backbone-popover"), state.topology, {
+    policyMode: state.policyMode,
+    probeMap: state.probeMap,
+    onSelectPolicy(pol) {
+      state.policyMode = pol;
+      renderChrome();
+      renderBackboneMenu();
+      showToast(`Policy → ${pol === "kv_os" ? "KV-OS" : "Classic Flat"}`);
+    },
+    onBackboneSelected(res) {
+      applyTopologyUpdate(res.topology, res.capabilities);
+      refreshLightState().catch(() => {});
+    },
+    onProbeUpdated(probes) {
+      state.probeMap = { ...state.probeMap, ...probes };
+      renderBackboneMenu();
+    },
+    onOpenSettings(tab) {
+      settingsModal?.open(tab);
+    },
+  });
+}
+
+async function refreshLightState() {
+  const [caps, st, eff, topo] = await Promise.all([
+    api.getCapabilities(),
+    api.getState(),
+    api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
+    api.getPipelineTopology().catch(() => null),
+  ]);
+  state.capabilities = caps;
+  state.studioState = st;
+  if (eff) state.effectiveConfig = eff;
+  if (topo) {
+    state.topology = topo;
+    if (topo.voice_reasoning_effort) state.voiceReasoningEffort = topo.voice_reasoning_effort;
+  }
+  renderChrome();
+  renderSidebarLists();
+  renderBackboneMenu();
+  memoryLab?.renderSlotRibbon();
+  inspector?.renderEffectiveConfig();
+  inspector?.renderAudioDiagnostics();
+  voiceStage?.renderVoiceStage();
+}
+
+async function refreshCoreAndEvents() {
+  const [core, replay] = await Promise.all([
+    api.getCanonicalCoreLayers().catch(() => null),
+    api.replayEvents({ afterCursor: 0, limit: 128 }).catch(() => null),
+  ]);
+  if (core) state.canonicalCore = core;
+  if (replay && Array.isArray(replay.events)) {
+    state.events = replay.events;
+    state.latestCursor = Number(replay.latest_cursor || state.latestCursor);
+  }
+  renderChrome();
+  renderSidebarLists();
+  memoryLab?.renderCoreInspector();
+  arenaCompare?.renderAll();
+  inspector?.renderEventsLog();
+}
+
+function startSse() {
+  if (state.sse) state.sse.close();
+  state.sse = api.subscribeEvents({
+    afterCursor: state.latestCursor,
+    onStatus(st) {
+      if (st === "open") {
+        $("conn-dot").className = `status-dot ${state.capabilities?.deployment?.live ? "dot-live" : "dot-warn"}`;
+      } else if (st === "error") {
+        $("conn-dot").className = "status-dot dot-err";
+      }
+    },
+    onEvent(evName, payload) {
+      if (typeof payload.cursor === "number") {
+        state.latestCursor = Math.max(state.latestCursor, payload.cursor);
+        state.events.push({
+          cursor: payload.cursor,
+          kind: payload.kind || evName,
+          legacy_type: evName,
+          workspace_revision: payload.workspace_revision ?? state.studioState?.busRevision ?? 0,
+          payload,
+        });
+        if (state.events.length > 200) state.events.shift();
+        if ($("cursor-badge")) $("cursor-badge").textContent = `c${state.latestCursor}`;
+        if (state.drawerOpen && state.drawerTab === "events") inspector?.renderEventsLog();
+      } else if (evName === "connected" && typeof payload.latest_cursor === "number") {
+        state.latestCursor = Math.max(state.latestCursor, payload.latest_cursor);
+        if ($("cursor-badge")) $("cursor-badge").textContent = `c${state.latestCursor}`;
+      }
+      if (evName === "state_sync" || evName === "kv_mount" || evName === "kv_evict") {
+        refreshLightState().catch(() => {});
+      }
+      if (evName === "soul_swapped" || evName === "memory_diff") {
+        refreshCoreAndEvents().catch(() => {});
+      }
+    },
+  });
+}
+
+async function bootstrap() {
+  const prefs = initThemeAndPrefs();
+  state.theme = prefs.theme;
+  state.devMode = prefs.devMode;
+  state.clearPromptOnSubmit = prefs.clearPrompt;
+  state.showVoiceTranscript = prefs.showVoiceTranscript;
+  state.voiceGreetingMode = prefs.voiceGreetingMode;
+  state.voiceGreetingText = prefs.voiceGreetingText;
+
+  try {
+    const [caps, st, eff, core, presetsRes, filesRes, replay, chimera, topo] = await Promise.all([
+      api.getCapabilities(),
+      api.getState(),
+      api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
+      api.getCanonicalCoreLayers().catch(() => null),
+      api.listCorePresets().catch(() => ({ presets: [] })),
+      api.listFiles().catch(() => ({ files: [] })),
+      api.replayEvents({ afterCursor: 0, limit: 128 }).catch(() => ({ events: [], latest_cursor: 0 })),
+      api.getChimeraStatus().catch(() => null),
+      api.getPipelineTopology().catch(() => null),
+    ]);
+    state.capabilities = caps;
+    state.studioState = st;
+    state.effectiveConfig = eff;
+    state.canonicalCore = core;
+    state.presets = presetsRes?.presets || [];
+    state.files = filesRes?.files || [];
+    state.events = replay?.events || [];
+    state.latestCursor = Number(replay?.latest_cursor || 0);
+    state.chimeraStatus = chimera;
+    state.topology = topo;
+    if (topo?.voice_reasoning_effort) {
+      state.voiceReasoningEffort = topo.voice_reasoning_effort;
+    } else if (chimera?.voice_reasoning_effort) {
+      state.voiceReasoningEffort = chimera.voice_reasoning_effort;
+    }
+    if (state.files.length) {
+      const firstPath = typeof state.files[0] === "string" ? state.files[0] : state.files[0].path;
+      if (firstPath) state.compareSelectedFiles.add(firstPath);
+    }
+
+    renderChrome();
+    renderSidebarLists();
+    renderBackboneMenu();
+    renderChatMessages();
+    voiceStage?.renderVoiceStage();
+    memoryLab?.renderSlotRibbon();
+    memoryLab?.renderCoreInspector();
+    arenaCompare?.renderAll();
+    arenaCompare?.refreshElo();
+    inspector?.renderEffectiveConfig();
+    inspector?.renderEventsLog();
+    inspector?.renderAudioDiagnostics();
+    startSse();
+  } catch (err) {
+    showToast(`Failed to connect KVDeck: ${err.message}`, true);
+  }
+}
+
+function wireEvents() {
+  voiceStage = createVoiceStageController({
+    state,
+    onAppendVoiceTurn: appendCompletedVoiceTurnToChat,
+    onOpenPipelineSettings: () => settingsModal?.open("pipeline"),
+    onDiagnosticsChanged: () => inspector?.renderAudioDiagnostics(),
+    onMicMeterChanged: (norm, dbfs) => settingsModal?.updateMicMeter(norm, dbfs),
+    onAecStatusChanged: (badge) => {
+      settingsModal?.updateAecBadge(badge);
+      inspector?.renderAudioDiagnostics();
+    },
+    onShowVoiceTranscriptChanged(enabled) {
+      const cb = $("set-show-voice-transcript");
+      if (cb) cb.checked = Boolean(enabled);
+    },
+  });
+  inspector = createInspectorDrawerController({
+    state,
+    onTriggerBargeIn: (reason) => voiceStage?.triggerBargeIn(reason),
+    onChromeUpdate: renderChrome,
+  });
+  memoryLab = createMemoryLabController({
+    state,
+    onRefreshLight: refreshLightState,
+    onRefreshCore: refreshCoreAndEvents,
+  });
+  arenaCompare = createArenaCompareController({
+    state,
+    onRefreshCore: refreshCoreAndEvents,
+  });
+  settingsModal = createSettingsModalController({
+    state,
+    onTopologyChanged: applyTopologyUpdate,
+    onProbeUpdated(probes) {
+      state.probeMap = { ...state.probeMap, ...probes };
+      renderBackboneMenu();
+    },
+    onOpenDoor: switchDoor,
+    onRunTestMouth: () => voiceStage?.runTestMouthOutput().catch(() => {}),
+    onEchoModeChanged(mode) {
+      state.echoMode = mode || "full_duplex_aec";
+      if ($("audio-echo-mode")) $("audio-echo-mode").value = state.echoMode;
+      voiceStage?.renderVoiceStage();
+    },
+    onShowVoiceTranscriptChanged() {
+      voiceStage?.renderVoiceStage();
+    },
+    onRefreshCore: refreshCoreAndEvents,
+  });
+
+  voiceStage.wire();
+  inspector.wire();
+  memoryLab.wire();
+  arenaCompare.wire();
+  settingsModal.wire();
+
+  $("btn-sidebar-collapse")?.addEventListener("click", () => {
+    state.sidebarCollapsed = true;
+    $("sidebar")?.classList.add("is-collapsed");
+    $("btn-sidebar-expand")?.classList.remove("is-hidden");
+  });
+  $("btn-sidebar-expand")?.addEventListener("click", () => {
+    state.sidebarCollapsed = false;
+    $("sidebar")?.classList.remove("is-collapsed");
+    $("btn-sidebar-expand")?.classList.add("is-hidden");
+  });
+
+  $("nav-new-chat")?.addEventListener("click", () => {
+    if (state.voiceModeActive) voiceStage.exitVoiceMode();
+    state.chatTurns = [];
+    switchDoor("chat");
+    renderChatMessages();
+    $("chat-input")?.focus();
+  });
+  $("nav-memory")?.addEventListener("click", () => switchDoor("memory"));
+  $("nav-compare")?.addEventListener("click", () => switchDoor("compare"));
+  $("tier-pill")?.addEventListener("click", () => settingsModal.open("pipeline"));
+  $("btn-sidebar-settings")?.addEventListener("click", () => settingsModal.open("general"));
+  $("sidebar-souls")?.addEventListener("click", (evt) => {
+    const btn = evt.target.closest("[data-swap-soul]");
+    if (btn) swapSoulByPreset(btn.dataset.swapSoul);
+  });
+
+  $("chat-form")?.addEventListener("submit", handleSendChat);
+  $("chat-input")?.addEventListener("input", (e) => {
+    e.target.style.height = "auto";
+    e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
+    syncComposerButtons();
+  });
+  $("chat-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("chat-form")?.requestSubmit();
+    }
+  });
+
+  $("btn-composer-plus")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("backbone-popover")?.classList.add("is-hidden");
+    const closed = $("plus-popover")?.classList.toggle("is-hidden");
+    $("btn-composer-plus")?.setAttribute("aria-expanded", String(!closed));
+  });
+  $("btn-policy-chip")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("plus-popover")?.classList.add("is-hidden");
+    renderBackboneMenu();
+    const closed = $("backbone-popover")?.classList.toggle("is-hidden");
+    $("btn-policy-chip")?.setAttribute("aria-expanded", String(!closed));
+  });
+  $("plus-popover")?.addEventListener("click", (e) => {
+    const pol = e.target.closest("[data-policy]");
+    if (pol) {
+      state.policyMode = pol.dataset.policy;
+      renderChrome();
+      renderBackboneMenu();
+    }
+  });
+  $("btn-quick-mount")?.addEventListener("click", async () => {
+    const file = $("quick-mount-select")?.value;
+    if (!file) return;
+    try {
+      await api.mountFile(file, "T1");
+      $("plus-popover")?.classList.add("is-hidden");
+      showToast(`Mounted ${file} into T1`);
+      await refreshLightState();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $("btn-soul-swap")?.addEventListener("click", async () => {
+    const preset = $("soul-select")?.value;
+    if (!preset) return;
+    $("plus-popover")?.classList.add("is-hidden");
+    await swapSoulByPreset(preset);
+  });
+
+  $("btn-launch-voice")?.addEventListener("click", () => enterVoiceMode());
+  $("mode-btn-voice")?.addEventListener("click", () => enterVoiceMode());
+  $("mode-btn-chat")?.addEventListener("click", () => {
+    if (state.voiceModeActive) voiceStage.exitVoiceMode();
+  });
+
+  document.addEventListener("click", (evt) => {
+    if (!evt.target.closest("#plus-popover") && !evt.target.closest("#btn-composer-plus")) {
+      $("plus-popover")?.classList.add("is-hidden");
+    }
+    if (!evt.target.closest("#backbone-popover") && !evt.target.closest("#btn-policy-chip")) {
+      $("backbone-popover")?.classList.add("is-hidden");
+    }
+    if (!evt.target.closest("#voice-settings-popover") && !evt.target.closest("#btn-voice-settings")) {
+      $("voice-settings-popover")?.classList.add("is-hidden");
+    }
+  });
+}
+
+if (typeof document !== "undefined") {
+  wireEvents();
+  bootstrap();
+}

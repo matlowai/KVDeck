@@ -1,0 +1,52 @@
+/* KVDeck Studio v2 Theme: Archmage Dark (Astral Observatory, WCAG AA) */
+[data-theme="archmage-dark"] {
+  color-scheme: dark;
+  --canvas: #070b18;
+  --rail: #0e162b;
+  --surface: #15213d;
+  --surface-2: #1c2c50;
+  --hover-bg: rgba(99, 179, 247, 0.1);
+  --border: #2a4170;
+  --border-strong: #4868a6;
+  --text-1: #e6f0fa;
+  --text-2: #c2d1e8;
+  --text-3: #98b0d4;
+  --pill-send-ink: #070b18;
+
+  --emerald: #3ddc84;
+  --emerald-hi: #6ee7b7;
+  --emerald-bg: rgba(61, 220, 132, 0.15);
+  --emerald-bd: rgba(61, 220, 132, 0.48);
+  --sky: #63b3f7;
+  --sky-bg: rgba(99, 179, 247, 0.16);
+  --sky-bd: rgba(99, 179, 247, 0.48);
+  --blue: #7ba8ff;
+  --indigo: #c4b5fd;
+  --amber: #f5b82e;
+  --amber-bg: rgba(245, 184, 46, 0.15);
+  --amber-bd: rgba(245, 184, 46, 0.46);
+  --red: #ff7568;
+  --red-bg: rgba(255, 117, 104, 0.16);
+  --red-bd: rgba(255, 117, 104, 0.48);
+  --btn-primary-ink: #070b18;
+
+  --bg: var(--canvas);
+  --bg-elev: var(--surface);
+  --bg-panel: var(--rail);
+  --text: var(--text-1);
+  --text-dim: var(--text-2);
+  --text-muted: var(--text-3);
+  --accent: var(--sky);
+  --accent-soft: var(--sky-bg);
+  --t0: #7ba8ff;
+  --t1: #a7f2eb;
+  --t2: #3ddc84;
+  --t3: #f5b82e;
+  --t4: #c4b5fd;
+  --danger: var(--red);
+  --warn: var(--amber);
+}
+
+[data-theme="archmage-dark"] .brand-crest {
+  display: inline-block;
+}

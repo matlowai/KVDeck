@@ -1,0 +1,102 @@
+/* Door 2: Memory Lab (Slot Ribbon & 4-Layer .kvcore/ Inspector) */
+@layer doors {
+  .slot-ribbon-bar {
+    display: flex;
+    gap: 4px;
+    height: 36px;
+    padding: 4px;
+    border-radius: var(--radius-md);
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    margin-bottom: 12px;
+    overflow: hidden;
+  }
+
+  .ribbon-seg {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border: 1px solid transparent;
+  }
+
+  .seg-T0 { background: var(--sky-bg); border-color: var(--sky-bd); color: var(--t0); }
+  .seg-W0 { background: rgba(168, 85, 247, 0.16); border-color: rgba(168, 85, 247, 0.35); color: var(--indigo); }
+  .seg-T1 { background: var(--emerald-bg); border-color: var(--emerald-bd); color: var(--emerald-hi); }
+  .seg-T2 { background: var(--amber-bg); border-color: var(--amber-bd); color: var(--amber); }
+  .seg-T3 { background: var(--hover-bg); border-color: var(--border-strong); color: var(--text-2); }
+  .ribbon-empty { width: 100%; display: flex; align-items: center; justify-content: center; color: var(--text-3); font-size: 12px; }
+
+  .slot-brick-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+
+  .brick-item {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .brick-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .brick-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .brick-meta { display: flex; flex-wrap: wrap; gap: 6px; font-family: var(--font-mono); font-size: 11px; color: var(--text-2); }
+  .brick-actions { display: flex; gap: 6px; }
+
+  .layer-tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+    flex-wrap: wrap;
+  }
+
+  .layer-tab {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--canvas);
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .layer-tab.is-active { background: var(--emerald-bg); border-color: var(--emerald-bd); color: var(--emerald-hi); }
+  .layer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+
+  .form-stack { display: flex; flex-direction: column; gap: 8px; }
+  .form-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .item-list { display: flex; flex-direction: column; gap: 6px; max-height: 250px; overflow-y: auto; }
+
+  .fact-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+
+  .fact-row.is-tombstone { border-color: var(--amber-bd); background: var(--amber-bg); }
+  .fact-key { font-family: var(--font-mono); color: var(--emerald-hi); font-weight: 600; }
+  .is-tombstone .fact-key { color: var(--amber); text-decoration: line-through; }
+
+  @media (max-width: 1040px) {
+    .layer-grid { grid-template-columns: 1fr; }
+  }
+}

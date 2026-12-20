@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import mimetypes
+import os
 import queue
 import signal
 import threading
@@ -165,6 +166,9 @@ class StudioHTTPServer(ThreadingHTTPServer):
         chimera_mode: str = "auto",
         chimera_ear_url: Optional[str] = None,
         chimera_mouth_url: Optional[str] = None,
+        chimera_reflex_url: Optional[str] = None,
+        chimera_igor_audio_url: Optional[str] = None,
+        chimera_qwen4_audio_url: Optional[str] = None,
         require_auth: Optional[bool] = None,
     ) -> None:
         self.kernel = kernel
@@ -177,11 +181,22 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.lcars_watchdog = LCARSWatchdog()
         self.sidecar_orchestrator = SidecarOrchestrator()
         self.state_snapshots = SwipeStateSnapshotStore()
+        if hasattr(kernel, "register_backbone_audio_url_overrides"):
+            try:
+                kernel.register_backbone_audio_url_overrides(
+                    igor_audio_url=chimera_igor_audio_url,
+                    qwen4_audio_url=chimera_qwen4_audio_url,
+                )
+            except ValueError:
+                pass
         self.chimera = ChimeraDaemon.from_kernel(
             kernel,
             mode=chimera_mode,
             ear_url=chimera_ear_url,
             mouth_url=chimera_mouth_url,
+            reflex_url=chimera_reflex_url,
+            igor_audio_url=chimera_igor_audio_url,
+            qwen4_audio_url=chimera_qwen4_audio_url,
         )
         self.chimera_boot_reap = self.chimera.reap_stale_shm()
         self.last_saved_core_dir: Optional[str] = None
@@ -906,6 +921,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     sidecar_orchestrator=self.server.sidecar_orchestrator,
                 ),
             )
+            return
+
+        if path == "/api/studio/pipeline/topology":
+            from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+            topo = build_pipeline_topology(
+                self.kernel,
+                self.server.chimera,
+                custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+            )
+            self.send_json(200, topo)
+            return
+
+        if path == "/api/studio/compare/elo":
+            self.send_json(200, self.kernel.arena_elo.snapshot())
             return
 
         if path == "/api/studio/config/effective" or path == "/api/studio/v1/config/effective":
@@ -1671,6 +1703,57 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         return False
 
     def _serve_static(self, path: str) -> None:
+        # Serve KVDeck Studio v2 multi-door Web UI cleanly from `studio_v2/`
+        if path == "/v2" or path == "/v2/" or path.startswith("/v2/"):
+            v2_root = (Path(__file__).resolve().parents[2] / "studio_v2").resolve()
+            raw_rel = "" if path in ("/v2", "/v2/") else path[len("/v2/") :]
+            decoded_rel = urllib.parse.unquote(raw_rel).lstrip("/")
+            rel_v2 = "index.html" if decoded_rel == "" else decoded_rel
+            if (
+                "\x00" in raw_rel
+                or "\x00" in rel_v2
+                or "\\" in raw_rel
+                or "\\" in rel_v2
+                or ".." in raw_rel.split("/")
+                or ".." in rel_v2.split("/")
+            ):
+                self.send_error(403)
+                return
+            target = (v2_root / rel_v2).resolve()
+            if not target.is_relative_to(v2_root):
+                self.send_error(403)
+                return
+            if not target.exists() or not target.is_file():
+                self.send_error(404)
+                return
+            if rel_v2 == "index.html":
+                html = target.read_text(encoding="utf-8")
+                token_script = (
+                    f"<script>"
+                    f"window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};"
+                    f"</script>"
+                )
+                if "<!--__STUDIO_TOKEN__-->" in html:
+                    html = html.replace("<!--__STUDIO_TOKEN__-->", token_script, 1)
+                else:
+                    html = html.replace("</head>", f"  {token_script}\n</head>", 1)
+                data = html.encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            else:
+                data = target.read_bytes()
+                ctype = self._guess_mime(target)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if rel_v2 == "index.html":
+                self.send_header("Content-Security-Policy", SHELL_CSP)
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         # Serve already-vendored 3D Bus (`tools/spatial_lens/`) lazily on demand (0% idle GPU)
         if path == "/tools/spatial_lens" or path.startswith("/tools/spatial_lens/"):
             lens_root = (Path(__file__).resolve().parents[2] / "tools" / "spatial_lens").resolve()
@@ -2696,6 +2779,154 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_COMPARE_REQUEST"})
             return
 
+        if path == "/api/studio/compare/vote":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.arena_elo.record_vote(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ARENA_VOTE"})
+            return
+
+        if path == "/api/studio/backend/select" or path == "/api/studio/pipeline/swap_backbone":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+                res = self.kernel.select_backend(
+                    body,
+                    chimera=self.server.chimera,
+                    chimera_mode=self.server.chimera_mode,
+                    actor=view.principal,
+                )
+                topo = build_pipeline_topology(
+                    self.kernel,
+                    self.server.chimera,
+                    custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                    boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                    active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                )
+                caps = self.kernel.get_capabilities(
+                    view=view,
+                    chimera=self.server.chimera,
+                    sidecar_orchestrator=self.server.sidecar_orchestrator,
+                )
+                self.send_json(200, {**res, "topology": topo, "capabilities": caps})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_BACKEND_SELECT"})
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            return
+
+        if path == "/api/studio/pipeline/swap_ear":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            enable_tcp_nodelay(self.request)
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+                res = self.kernel.swap_ear(
+                    body,
+                    chimera=self.server.chimera,
+                    chimera_mode=self.server.chimera_mode,
+                    actor=view.principal,
+                    default_auto_sync_brain=True,
+                    default_reload_sidecar=True,
+                )
+                topo = build_pipeline_topology(
+                    self.kernel,
+                    self.server.chimera,
+                    custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                    boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                    active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                )
+                caps = self.kernel.get_capabilities(
+                    view=view,
+                    chimera=self.server.chimera,
+                    sidecar_orchestrator=self.server.sidecar_orchestrator,
+                )
+                self.send_json(200, {**res, "topology": topo, "capabilities": caps})
+            except (ValueError, TypeError, KeyError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_PIPELINE_SWAP_EAR"})
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            return
+
+        if path == "/api/studio/backend/probe":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology, probe_backend_endpoint
+
+                timeout_s = float(body.get("timeout_s") or 2.0)
+                if body.get("backend_url") or body.get("url"):
+                    raw_u = str(body.get("backend_url") or body.get("url"))
+                    single = probe_backend_endpoint(raw_u, timeout_s=timeout_s)
+                    self.send_json(200, single)
+                    return
+                urls = body.get("urls")
+                if not isinstance(urls, list) or not urls:
+                    topo = build_pipeline_topology(
+                        self.kernel,
+                        self.server.chimera,
+                        custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                        boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                        active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                    )
+                    urls = [
+                        b.get("backend_url")
+                        for b in topo["brain"]["available_backbones"]
+                        if b.get("backend_url")
+                    ]
+                results: dict[str, Any] = {}
+                for u in urls[:12]:
+                    su = str(u or "").strip()
+                    if su:
+                        results[su.rstrip("/")] = probe_backend_endpoint(su, timeout_s=timeout_s)
+                self.send_json(200, {"ok": True, "probes": results})
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_BACKEND_PROBE"})
+            return
+
+        if path == "/api/studio/chimera/pipeline/select":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            enable_tcp_nodelay(self.request)
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+                res = self.kernel.swap_ear(
+                    body,
+                    chimera=self.server.chimera,
+                    chimera_mode=self.server.chimera_mode,
+                    actor=view.principal,
+                    default_auto_sync_brain=False,
+                    default_reload_sidecar=False,
+                )
+                topo = build_pipeline_topology(
+                    self.kernel,
+                    self.server.chimera,
+                    custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                    boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                    active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                )
+                caps = self.kernel.get_capabilities(
+                    view=view,
+                    chimera=self.server.chimera,
+                    sidecar_orchestrator=self.server.sidecar_orchestrator,
+                )
+                self.send_json(200, {**res, "topology": topo, "capabilities": caps})
+            except (ValueError, TypeError, KeyError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_PIPELINE_SELECT"})
+            return
+
         if path == "/api/studio/core/switch":
             preset_id = str(body.get("preset_id") or body.get("preset") or "").strip()
             if not preset_id:
@@ -2905,6 +3136,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError, KeyError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_LORA"})
+            return
+
+        if path == "/api/studio/chimera/test_mouth":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            enable_tcp_nodelay(self.request)
+            try:
+                res = self.server.chimera.test_mouth(body)
+                self.send_json(200 if res.get("ok") else 503, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_TEST_MOUTH"})
             return
 
         if path == "/api/studio/sidecars/config":
@@ -4003,6 +4246,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._send_sse("ab_done", {"ok": False, "error": str(e)})
 
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
+        raw_backend_override = body.get("backend_url_override")
+        if raw_backend_override is not None and str(raw_backend_override).strip():
+            from kvlink.studio.pipeline_topology import validate_lan_url
+
+            try:
+                validate_lan_url(str(raw_backend_override), field_name="backend_url_override")
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc), "code": "INVALID_BACKEND_OVERRIDE"})
+                return
+
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -4016,10 +4269,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 enable_tools=bool(body.get("enable_tools", True)),
                 max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
-                model=body.get("model"),
+                model=body.get("model_override") or body.get("model"),
                 context_mode=body.get("context_mode"),
                 session_id=body.get("session_id"),
                 allow_native_bricks=bool(body.get("allow_native_bricks", False)),
+                soul_preset=str(body["soul_preset"]).strip() if body.get("soul_preset") else None,
+                system_prompt_override=str(body["system_prompt_override"]) if body.get("system_prompt_override") else None,
+                backend_url_override=str(raw_backend_override).strip() if raw_backend_override else None,
+                lane_id=str(body["lane_id"]).strip() if body.get("lane_id") else None,
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:
@@ -4055,6 +4312,9 @@ def create_server(
     chimera_mode: str = "auto",
     chimera_ear_url: Optional[str] = None,
     chimera_mouth_url: Optional[str] = None,
+    chimera_reflex_url: Optional[str] = None,
+    chimera_igor_audio_url: Optional[str] = None,
+    chimera_qwen4_audio_url: Optional[str] = None,
 ) -> StudioHTTPServer:
     from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
@@ -4111,8 +4371,11 @@ def create_server(
         tutorial_audio_default=tutorial_audio_default,
         tutorial_audio_explicit=tutorial_audio_explicit,
         chimera_mode=chimera_mode,
-        chimera_ear_url=chimera_ear_url,
-        chimera_mouth_url=chimera_mouth_url,
+        chimera_ear_url=chimera_ear_url or os.environ.get("KVDECK_CHIMERA_EAR_URL") or None,
+        chimera_mouth_url=chimera_mouth_url or os.environ.get("KVDECK_CHIMERA_MOUTH_URL") or None,
+        chimera_reflex_url=chimera_reflex_url or os.environ.get("KVDECK_CHIMERA_REFLEX_URL") or None,
+        chimera_igor_audio_url=chimera_igor_audio_url or os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL") or None,
+        chimera_qwen4_audio_url=chimera_qwen4_audio_url or os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL") or None,
     )
 
 
@@ -4149,8 +4412,31 @@ def main() -> None:
         default="auto",
         help="Chimera voice orchestrator mode (auto promotes to live Brain when Studio backend is live)",
     )
-    ap.add_argument("--chimera-ear-url", default=None, help="Optional live Chimera Ear HTTP endpoint")
-    ap.add_argument("--chimera-mouth-url", default=None, help="Optional live Chimera Mouth TTS HTTP endpoint")
+    ap.add_argument(
+        "--chimera-ear-url",
+        default=os.environ.get("KVDECK_CHIMERA_EAR_URL"),
+        help="Optional live Chimera Ear HTTP endpoint (env: KVDECK_CHIMERA_EAR_URL)",
+    )
+    ap.add_argument(
+        "--chimera-mouth-url",
+        default=os.environ.get("KVDECK_CHIMERA_MOUTH_URL"),
+        help="Optional live Chimera Mouth TTS HTTP endpoint (env: KVDECK_CHIMERA_MOUTH_URL)",
+    )
+    ap.add_argument(
+        "--chimera-reflex-url",
+        default=os.environ.get("KVDECK_CHIMERA_REFLEX_URL"),
+        help="Optional live Chimera Duplex-JEPA Reflex HTTP endpoint (env: KVDECK_CHIMERA_REFLEX_URL)",
+    )
+    ap.add_argument(
+        "--chimera-igor-audio-url",
+        default=os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL"),
+        help="Optional live SGLang Igor Direct Neural Audio endpoint (env: KVDECK_CHIMERA_IGOR_AUDIO_URL)",
+    )
+    ap.add_argument(
+        "--chimera-qwen4-audio-url",
+        default=os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL"),
+        help="Optional live compiled flare-h7-chimera-audio Qwen4 Direct Neural Audio endpoint (env: KVDECK_CHIMERA_QWEN4_AUDIO_URL)",
+    )
     args = ap.parse_args()
 
     if args.mute_tutorial_audio:
@@ -4183,6 +4469,9 @@ def main() -> None:
         chimera_mode=args.chimera_mode,
         chimera_ear_url=args.chimera_ear_url,
         chimera_mouth_url=args.chimera_mouth_url,
+        chimera_reflex_url=args.chimera_reflex_url,
+        chimera_igor_audio_url=args.chimera_igor_audio_url,
+        chimera_qwen4_audio_url=args.chimera_qwen4_audio_url,
     )
     h = srv.kernel.adapter.health()
     print(

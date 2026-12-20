@@ -86,6 +86,22 @@ _MILLISECONDS_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*ms\b")
 
 _THINK_BLOCK_RE = re.compile(r"<think>([\s\S]*?)</think>", re.IGNORECASE)
 _OPEN_THINK_RE = re.compile(r"<think>([\s\S]*)$", re.IGNORECASE)
+_MUSE_SELF_BLOCK_RE = re.compile(
+    r"(?:<\|start\|>\s*(?:assistant\s+)?)?(?:to=self|thought)<\|message\|>([\s\S]*?)(?:<\|eom\|>|<\|eot\|>|<\|end\|>|(?=<\|start\|>))",
+    re.IGNORECASE,
+)
+_MUSE_OPEN_SELF_RE = re.compile(
+    r"(?:<\|start\|>\s*(?:assistant\s+)?)?(?:to=self|thought)<\|message\|>([\s\S]*)$",
+    re.IGNORECASE,
+)
+_MUSE_USER_HEADER_RE = re.compile(
+    r"(?:<\|start\|>\s*(?:assistant\s+)?)?(?:to=user|assistant)<\|message\|>",
+    re.IGNORECASE,
+)
+_MUSE_SPECIAL_TOKEN_RE = re.compile(
+    r"<\|(?:begin_of_text|start|message|eom|eot|end|patch)\|>",
+    re.IGNORECASE,
+)
 _SAY_BLOCK_RE = re.compile(r"<say>([\s\S]*?)</say>", re.IGNORECASE)
 _CONTROL_TAG_RE = re.compile(
     r"</?(?:say|hear|see|act|WAIT|YIELD_SPEAK|BARGE_IN|SIGKV)[^>]*>",
@@ -194,19 +210,44 @@ def _normalize_milliseconds(match: re.Match[str]) -> str:
 def split_think_and_say(raw_text: str) -> Tuple[str, str]:
     """Split raw Brain output into ``(think_text, say_text)`` cleanly.
 
-    Preserves internal `<think>...</think>` reasoning for Studio display and audit
-    while extracting only the speakable `<say>` / visible reply for TTS.
+    Preserves internal `<think>...</think>` AND Muse-Glimmer
+    (`to=self<|message|>...<|eom|>` / `<|start|>thought<|message|>...<|eot|>`)
+    reasoning for Studio display and audit while extracting only the speakable
+    `<say>` / `to=user<|message|>` / visible reply for TTS.
     """
     src = str(raw_text or "")
-    think_parts: List[str] = [m.group(1).strip() for m in _THINK_BLOCK_RE.finditer(src) if m.group(1).strip()]
+    think_parts: List[str] = []
+
+    # 1. Extract standard `<think>...</think>` blocks
+    for m in _THINK_BLOCK_RE.finditer(src):
+        if m.group(1).strip():
+            think_parts.append(m.group(1).strip())
     remainder = _THINK_BLOCK_RE.sub(" ", src)
 
+    # 2. Extract Muse-Glimmer `to=self<|message|>...<|eom|>` and `<|start|>thought<|message|>...<|eot|>` blocks
+    for m in _MUSE_SELF_BLOCK_RE.finditer(remainder):
+        if m.group(1).strip():
+            think_parts.append(m.group(1).strip())
+    remainder = _MUSE_SELF_BLOCK_RE.sub(" ", remainder)
+
+    # 3. Handle unclosed `<think>...` or unclosed Muse-Glimmer `to=self<|message|>...`
     open_match = _OPEN_THINK_RE.search(remainder)
     if open_match:
         tail_think = open_match.group(1).strip()
         if tail_think:
             think_parts.append(tail_think)
         remainder = _OPEN_THINK_RE.sub(" ", remainder)
+
+    open_muse = _MUSE_OPEN_SELF_RE.search(remainder)
+    if open_muse:
+        tail_think = open_muse.group(1).strip()
+        if tail_think:
+            think_parts.append(tail_think)
+        remainder = _MUSE_OPEN_SELF_RE.sub(" ", remainder)
+
+    # 4. Strip Muse-Glimmer `to=user<|message|>` header & special control tokens from spoken output
+    remainder = _MUSE_USER_HEADER_RE.sub(" ", remainder)
+    remainder = _MUSE_SPECIAL_TOKEN_RE.sub(" ", remainder)
 
     say_matches = [m.group(1).strip() for m in _SAY_BLOCK_RE.finditer(remainder) if m.group(1).strip()]
     if say_matches:
@@ -217,6 +258,285 @@ def split_think_and_say(raw_text: str) -> Tuple[str, str]:
     think_text = "\n\n".join(think_parts).strip()
     say_text = re.sub(r"\s{2,}", " ", visible).strip()
     return think_text, say_text
+
+
+_THINK_START_MARKERS: Tuple[str, ...] = (
+    "<think>",
+    "<|start|>assistant to=self<|message|>",
+    "<|start|>to=self<|message|>",
+    "<|start|>thought<|message|>",
+    "assistant to=self<|message|>",
+    "to=self<|message|>",
+    "thought<|message|>",
+)
+_ANSWER_START_MARKERS: Tuple[str, ...] = (
+    "<|start|>assistant to=user<|message|>",
+    "<|start|>to=user<|message|>",
+    "<|start|>assistant<|message|>",
+    "assistant to=user<|message|>",
+    "to=user<|message|>",
+    "<say>",
+)
+_THINK_END_MARKERS: Tuple[str, ...] = (
+    "</think>",
+    "<|eom|>",
+    "<|eot|>",
+    "<|end|>",
+)
+_ANSWER_STRIP_MARKERS: Tuple[str, ...] = (
+    "<|eot|>",
+    "<|eom|>",
+    "<|end|>",
+    "</think>",
+    "<|start|>assistant to=user<|message|>",
+    "<|start|>to=user<|message|>",
+    "<|start|>assistant<|message|>",
+    "assistant to=user<|message|>",
+    "to=user<|message|>",
+    "<say>",
+    "</say>",
+)
+
+
+def _longest_marker_prefix_tail(buf: str, markers: Tuple[str, ...]) -> int:
+    """Return length of the longest suffix of `buf` that is a strict prefix of any marker."""
+    if not buf:
+        return 0
+    low = buf.lower()
+    best = 0
+    for marker in markers:
+        mlen = len(marker)
+        max_k = min(len(low), mlen - 1)
+        for k in range(max_k, best, -1):
+            if marker.startswith(low[-k:]):
+                best = k
+                break
+    return best
+
+
+class StreamingThoughtAnswerParser:
+    """Incremental SSE parser separating thinking and spoken answer deltas in real time.
+
+    Supports:
+      - Standard `<think>...</think>` + optional `<say>...</say>`
+      - Muse-Glimmer native `to=self<|message|>...<|eom|><|start|>assistant to=user<|message|>...<|eot|>`
+      - Muse-Glimmer `<|start|>thought<|message|>...<|eot|><|start|>assistant to=user<|message|>...<|eot|>`
+      - Plain unformatted answers
+    Handles arbitrary chunk splits right across delimiter boundaries.
+    """
+
+    def __init__(self, *, initial_state: str = "init") -> None:
+        state = str(initial_state or "init").strip().lower()
+        if state not in ("init", "think", "between", "answer"):
+            raise ValueError(f"Unsupported initial_state={initial_state!r}")
+        self._state: str = state  # "init" | "think" | "between" | "answer"
+        self._direct_answer_mode: bool = state == "answer"
+        self._buf: str = ""
+        self._has_emitted_think: bool = False
+        self._has_emitted_answer: bool = False
+
+    def feed(self, chunk: str) -> Tuple[str, str]:
+        """Feed incremental raw text chunk; returns `(think_delta, answer_delta)`."""
+        if not chunk:
+            return "", ""
+        self._buf += str(chunk)
+        return self._drain(final=False)
+
+    def finish(self) -> Tuple[str, str]:
+        """Flush any buffered text at end-of-stream."""
+        return self._drain(final=True)
+
+    def _drain(self, *, final: bool) -> Tuple[str, str]:
+        think_out: List[str] = []
+        ans_out: List[str] = []
+
+        while self._buf:
+            if self._state in ("init", "between"):
+                stripped = self._buf.lstrip()
+                if not stripped:
+                    if final:
+                        self._buf = ""
+                    break
+                low = stripped.lower()
+
+                matched_think = next((m for m in _THINK_START_MARKERS if low.startswith(m)), None)
+                if matched_think is not None:
+                    self._buf = stripped[len(matched_think) :]
+                    if self._has_emitted_think:
+                        think_out.append("\n")
+                    self._state = "think"
+                    continue
+
+                matched_ans = next((m for m in _ANSWER_START_MARKERS if low.startswith(m)), None)
+                if matched_ans is not None:
+                    self._buf = stripped[len(matched_ans) :]
+                    self._state = "answer"
+                    continue
+
+                # Skip stray end tokens between sections
+                matched_end = next((m for m in _THINK_END_MARKERS if low.startswith(m)), None)
+                if matched_end is not None:
+                    self._buf = stripped[len(matched_end) :]
+                    continue
+
+                # If `stripped` is a prefix of any known start marker and not final, wait for more chunks
+                all_start = _THINK_START_MARKERS + _ANSWER_START_MARKERS + _THINK_END_MARKERS
+                if not final and any(m.startswith(low) for m in all_start):
+                    self._buf = stripped
+                    break
+
+                # Plain answer text (no leading delimiter)
+                self._buf = stripped if self._state == "between" else self._buf
+                self._state = "answer"
+                continue
+
+            if self._state == "think":
+                low = self._buf.lower()
+                # Check for earliest think-end marker
+                hit_pos = -1
+                hit_len = 0
+                for marker in _THINK_END_MARKERS:
+                    idx = low.find(marker)
+                    if idx != -1 and (hit_pos == -1 or idx < hit_pos):
+                        hit_pos = idx
+                        hit_len = len(marker)
+                # Also guard against `<|start|>assistant to=user<|message|>` directly without `<|eom|>`
+                for marker in _ANSWER_START_MARKERS:
+                    if marker == "<say>":
+                        continue
+                    idx = low.find(marker)
+                    if idx != -1 and (hit_pos == -1 or idx < hit_pos):
+                        hit_pos = idx
+                        hit_len = 0  # Leave answer marker in buffer for "between" state to consume
+
+                if hit_pos != -1:
+                    if hit_pos > 0:
+                        think_out.append(self._buf[:hit_pos])
+                        self._has_emitted_think = True
+                    self._buf = self._buf[hit_pos + hit_len :]
+                    self._state = "between"
+                    continue
+
+                if final:
+                    if self._buf:
+                        think_out.append(self._buf)
+                        self._has_emitted_think = True
+                    self._buf = ""
+                    break
+
+                hold = _longest_marker_prefix_tail(
+                    self._buf,
+                    _THINK_END_MARKERS + tuple(m for m in _ANSWER_START_MARKERS if m != "<say>"),
+                )
+                emit_len = len(self._buf) - hold
+                if emit_len > 0:
+                    think_out.append(self._buf[:emit_len])
+                    self._has_emitted_think = True
+                    self._buf = self._buf[emit_len:]
+                break
+
+            if self._state == "answer":
+                low = self._buf.lower()
+                # Check for mid-stream transition back to thinking OR answer-strip markers
+                hit_pos = -1
+                hit_len = 0
+                hit_kind = ""
+
+                for marker in _THINK_START_MARKERS:
+                    if marker in ("to=self<|message|>", "thought<|message|>", "assistant to=self<|message|>"):
+                        # Only match explicit `<think>` or `<|start|>...` mid-answer
+                        continue
+                    idx = low.find(marker)
+                    if idx != -1 and (hit_pos == -1 or idx < hit_pos):
+                        hit_pos = idx
+                        hit_len = len(marker)
+                        hit_kind = "think"
+
+                strip_markers = (
+                    tuple(m for m in _ANSWER_STRIP_MARKERS if m.startswith("<"))
+                    if self._direct_answer_mode
+                    else _ANSWER_STRIP_MARKERS
+                )
+                for marker in strip_markers:
+                    idx = low.find(marker)
+                    if idx != -1 and (hit_pos == -1 or idx < hit_pos):
+                        hit_pos = idx
+                        hit_len = len(marker)
+                        hit_kind = "strip"
+
+                if hit_pos != -1:
+                    if hit_pos > 0:
+                        ans_out.append(self._buf[:hit_pos])
+                        self._has_emitted_answer = True
+                    self._buf = self._buf[hit_pos + hit_len :]
+                    if hit_kind == "think":
+                        if self._has_emitted_think:
+                            think_out.append("\n")
+                        self._state = "think"
+                    continue
+
+                if final:
+                    if self._buf:
+                        cleaned = _MUSE_SPECIAL_TOKEN_RE.sub("", self._buf)
+                        cleaned = _CONTROL_TAG_RE.sub("", cleaned)
+                        if cleaned:
+                            ans_out.append(cleaned)
+                            self._has_emitted_answer = True
+                    self._buf = ""
+                    break
+
+                answer_watch = (
+                    "<think>",
+                    "<|start|>assistant to=self<|message|>",
+                    "<|start|>to=self<|message|>",
+                    "<|start|>thought<|message|>",
+                ) + strip_markers
+                hold = _longest_marker_prefix_tail(self._buf, answer_watch)
+                emit_len = len(self._buf) - hold
+                if emit_len > 0:
+                    ans_out.append(self._buf[:emit_len])
+                    self._has_emitted_answer = True
+                    self._buf = self._buf[emit_len:]
+                break
+
+        return "".join(think_out), "".join(ans_out)
+
+
+_SENTENCE_BOUNDARY_RE = re.compile(r"(?:[.!?](?:\s+|\n)|\n)")
+
+
+class SentenceStreamChunker:
+    """Flushes complete spoken sentences once `>= min_chars` for low-latency streaming TTS."""
+
+    def __init__(self, *, min_chars: int = 24) -> None:
+        self.min_chars = max(1, int(min_chars))
+        self._buf: str = ""
+
+    def push(self, delta: str) -> List[str]:
+        if not delta:
+            return []
+        self._buf += str(delta)
+        ready: List[str] = []
+        while self._buf:
+            cut_idx: int = -1
+            for m in _SENTENCE_BOUNDARY_RE.finditer(self._buf):
+                end_pos = m.end()
+                cand = self._buf[:end_pos].strip()
+                if len(cand) >= self.min_chars:
+                    cut_idx = end_pos
+                    break
+            if cut_idx == -1:
+                break
+            sent = self._buf[:cut_idx].strip()
+            self._buf = self._buf[cut_idx:].lstrip()
+            if sent:
+                ready.append(sent)
+        return ready
+
+    def flush(self) -> List[str]:
+        rem = self._buf.strip()
+        self._buf = ""
+        return [rem] if rem else []
 
 
 def normalize_for_speech(text: str) -> str:
@@ -324,6 +644,8 @@ def normalize_say_stream_chunks(text: str, *, max_clause_chars: int = 160) -> Li
 __all__ = [
     "PROFILE_PREFIX_MAP",
     "SPELL_ACRONYMS",
+    "StreamingThoughtAnswerParser",
+    "SentenceStreamChunker",
     "split_think_and_say",
     "normalize_for_speech",
     "normalize_say_stream_chunks",

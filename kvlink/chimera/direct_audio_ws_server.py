@@ -82,7 +82,11 @@ from kvlink.chimera.flare_audio_bridge import (
     reap_stale_shm_spans,
     validate_standing_max_tokens,
 )
-from kvlink.chimera.spoken_normalizer import normalize_for_speech, split_think_and_say
+from kvlink.chimera.spoken_normalizer import (
+    SentenceStreamChunker,
+    normalize_for_speech,
+    split_think_and_say,
+)
 from kvlink.studio.brick_mount_guard import FailClosedBrickMountGuard
 
 # ---------------------------------------------------------------------------
@@ -96,6 +100,9 @@ ATOMIC_WS_FRAME_BYTES = ATOMIC_WS_FRAME_SAMPLES * 2  # 640 bytes PCM16 LE mono
 
 QWEN4_GDN_RECURRENT_LAYERS = 30
 VALID_DUAL_MOUTH_MODES: tuple[str, ...] = ("moss_realtime", "h3_32x32")
+VALID_VOICE_GREETING_MODES: tuple[str, ...] = ("static", "llm_dynamic", "off")
+DEFAULT_VOICE_GREETING_MODE: str = "static"
+DEFAULT_VOICE_GREETING_TEXT: str = "Yo! Ready when you are."
 _MOUTH_MODE_ALIASES: dict[str, str] = {
     "moss_realtime": "moss_realtime",
     "moss_tts_realtime": "moss_realtime",
@@ -105,6 +112,16 @@ _MOUTH_MODE_ALIASES: dict[str, str] = {
 }
 
 _RFC6455_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def normalize_voice_greeting_mode(raw: str | None) -> str:
+    """Validate and normalize opening voice greeting mode (`static|llm_dynamic|off`)."""
+    key = str(raw or DEFAULT_VOICE_GREETING_MODE).strip().lower()
+    if key not in VALID_VOICE_GREETING_MODES:
+        raise ValueError(
+            f"Unsupported greeting_mode={raw!r}; expected one of {VALID_VOICE_GREETING_MODES}"
+        )
+    return key
 
 
 def normalize_mouth_mode(raw: str | None) -> str:
@@ -790,26 +807,43 @@ class DualMouthAdapter:
         """Async generator yielding `(pcm16_24k_bytes, meta)` chunks; cleanly cancellable on barge-in."""
         spoken = normalize_for_speech(text) or "Ready."
         if self._live_mouth_synth_fn is not None:
-            raw_chunks = self._live_mouth_synth_fn(
+            eff_scales = list(self.steering_state["effective_scales"])
+            scales_map = {
+                axis: float(val)
+                for axis, val in zip(STEERSPEECH_DIAL_AXES, eff_scales)
+            }
+            raw_chunks = await asyncio.to_thread(
+                self._live_mouth_synth_fn,
                 spoken,
                 {
                     "mouth_mode": self.mode,
-                    "steering_scales": list(self.steering_state["effective_scales"]),
+                    "steering_scales": eff_scales,
+                    "steering_scales_map": scales_map,
                 },
             )
-            for idx, ch in enumerate(raw_chunks):
-                if chunk_delay_s > 0:
-                    await asyncio.sleep(chunk_delay_s)
-                gated_pcm, gate_meta = self.mute_gate.process_pcm16(bytes(ch))
-                yield gated_pcm, {
-                    "mouth_mode": self.mode,
-                    "mouth_execution_mode": "live_neural",
-                    "synthetic_audio": False,
-                    "provider_id": self.provider_id,
-                    "chunk_idx": idx,
-                    "sample_rate": 24_000,
-                    "mute_gate": gate_meta,
-                }
+            # Slice multi-second buffers into ~160 ms (7680 B @ 24 kHz mono PCM16) sub-chunks for fast barge-in
+            max_chunk_bytes = 7_680
+            sub_idx = 0
+            for ch in raw_chunks:
+                raw_b = bytes(ch)
+                if not raw_b:
+                    continue
+                usable = len(raw_b) - (len(raw_b) % 2)
+                for off in range(0, usable, max_chunk_bytes):
+                    piece = raw_b[off : off + max_chunk_bytes]
+                    if chunk_delay_s > 0:
+                        await asyncio.sleep(chunk_delay_s)
+                    gated_pcm, gate_meta = self.mute_gate.process_pcm16(piece)
+                    yield gated_pcm, {
+                        "mouth_mode": self.mode,
+                        "mouth_execution_mode": "live_neural",
+                        "synthetic_audio": False,
+                        "provider_id": self.provider_id,
+                        "chunk_idx": sub_idx,
+                        "sample_rate": 24_000,
+                        "mute_gate": gate_meta,
+                    }
+                    sub_idx += 1
             return
 
         if self.mode == "h3_32x32":
@@ -934,6 +968,9 @@ class DirectAudioSkydiveSession:
         send_json_fn: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
         send_bytes_fn: Optional[Callable[[bytes], Awaitable[None]]] = None,
         brain_turn_fn: Optional[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = None,
+        greeting_llm_fn: Optional[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = None,
+        default_greeting_mode: str = DEFAULT_VOICE_GREETING_MODE,
+        default_greeting_text: str = DEFAULT_VOICE_GREETING_TEXT,
         tool_runner_fn: Optional[Callable[[AsyncToolRequest], Awaitable[dict[str, Any]]]] = None,
         provider_descriptors: Optional[Mapping[str, Any]] = None,
         execution_mode: Optional[str] = None,
@@ -987,6 +1024,9 @@ class DirectAudioSkydiveSession:
         self._send_json_fn = send_json_fn
         self._send_bytes_fn = send_bytes_fn
         self._brain_turn_fn = brain_turn_fn
+        self._greeting_llm_fn = greeting_llm_fn
+        self.default_greeting_mode = normalize_voice_greeting_mode(default_greeting_mode)
+        self.default_greeting_text = str(default_greeting_text or DEFAULT_VOICE_GREETING_TEXT).strip()[:240] or DEFAULT_VOICE_GREETING_TEXT
         self._tool_runner_fn = tool_runner_fn
 
         # Codex Astra P0.8: explicit per-organ execution modes & fail-closed live_neural verification
@@ -1041,6 +1081,10 @@ class DirectAudioSkydiveSession:
 
         # 4-channel state
         self._utterance_pcm = bytearray()
+        self._pre_roll_pcm: deque[bytes] = deque(maxlen=15)  # 300 ms @ 20 ms ticks
+        self._capturing_speech: bool = False
+        self._capture_silence_ticks: int = 0
+        self._ptt_active: bool = False
         self._turn_counter: int = 0
         self._epoch: int = 0
         self._is_speaking: bool = False
@@ -1171,6 +1215,13 @@ class DirectAudioSkydiveSession:
             "epoch": self._epoch,
             "execution_mode": self.execution_mode,
             "live_neural_verified": self.live_neural_verified,
+            "direct_audio_brain_ready": bool(
+                self.per_organ_modes.get("ear") == "live_neural"
+                and self.per_organ_modes.get("brain") == "live_neural"
+            ),
+            "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
+            "greeting_mode": self.default_greeting_mode,
+            "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
             "provider_descriptors": dict(self.provider_descriptors),
             "provider_receipt": self.build_provider_receipt(),
@@ -1311,17 +1362,105 @@ class DirectAudioSkydiveSession:
 
         decisions_out: list[dict[str, Any]] = []
         for tick_pcm in ticks:
-            self._utterance_pcm.extend(tick_pcm)
+            # Explicit Push-to-Talk: capture every 20 ms frame cleanly in RAM without
+            # burning per-tick HTTP reflex calls or letting auto-VAD cut/clear the hold!
+            if self._ptt_active:
+                self._capturing_speech = True
+                self._capture_silence_ticks = 0
+                self._utterance_pcm.extend(tick_pcm)
+                if len(self._utterance_pcm) > 640_000:
+                    del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                continue
+
             sad_dec = self.ear_bridge.evaluate_sad_gate(
                 tick_pcm,
                 sample_rate=ATOMIC_WS_SAMPLE_RATE,
             )
-            decision = self.reflex_hook.evaluate_frame(
-                tick_pcm,
-                is_chimera_speaking=self._is_speaking,
-                probs=duplex_probs_override,
-            )
+            if self.reflex_hook.reflex_http_url and duplex_probs_override is None:
+                decision = await asyncio.to_thread(
+                    self.reflex_hook.evaluate_frame,
+                    tick_pcm,
+                    is_chimera_speaking=self._is_speaking,
+                    probs=None,
+                )
+            else:
+                decision = self.reflex_hook.evaluate_frame(
+                    tick_pcm,
+                    is_chimera_speaking=self._is_speaking,
+                    probs=duplex_probs_override,
+                )
             self._last_duplex_decision = decision
+
+            # Speech-gated 300 ms pre-roll capture: never dump 5-15 s of dead room hum
+            # into PlatoEar ahead of the user's actual utterance!
+            # In explicit Push-to-Talk (`self._ptt_active`), capture EVERY frame strictly
+            # from press -> release and NEVER let auto-VAD clear or cut off the hold!
+            if self._ptt_active:
+                self._capturing_speech = True
+                self._capture_silence_ticks = 0
+                self._utterance_pcm.extend(tick_pcm)
+                if len(self._utterance_pcm) > 640_000:
+                    del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+            elif duplex_probs_override is not None:
+                self._utterance_pcm.extend(tick_pcm)
+            elif not self._is_speaking:
+                if decision.in_speech is not None:
+                    live_active = bool(decision.in_speech or decision.sad_confirmed_speech)
+                    if live_active:
+                        self._capture_silence_ticks = 0
+                        if not self._capturing_speech:
+                            self._capturing_speech = True
+                            self._utterance_pcm.clear()
+                            for pre_chunk in self._pre_roll_pcm:
+                                self._utterance_pcm.extend(pre_chunk)
+                            self._pre_roll_pcm.clear()
+                        self._utterance_pcm.extend(tick_pcm)
+                        if len(self._utterance_pcm) > 640_000:
+                            del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                    elif decision.should_trigger_brain:
+                        # Final endpointing tick right as box0 resets `in_speech` -> keep buffer for commit!
+                        if self._capturing_speech:
+                            self._utterance_pcm.extend(tick_pcm)
+                    else:
+                        # `box0` says not in speech and did NOT commit -> drop stale short noise!
+                        self._capturing_speech = False
+                        self._capture_silence_ticks = 0
+                        self._utterance_pcm.clear()
+                        self._pre_roll_pcm.append(tick_pcm)
+                else:
+                    active_speech = bool(
+                        sad_dec.speech_confirmed
+                        or (decision.rms >= 0.012 and decision.label not in ("IDLE",))
+                    )
+                    if active_speech:
+                        self._capture_silence_ticks = 0
+                        if not self._capturing_speech:
+                            self._capturing_speech = True
+                            self._utterance_pcm.clear()
+                            for pre_chunk in self._pre_roll_pcm:
+                                self._utterance_pcm.extend(pre_chunk)
+                            self._pre_roll_pcm.clear()
+                        self._utterance_pcm.extend(tick_pcm)
+                        if len(self._utterance_pcm) > 640_000:
+                            del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                    elif self._capturing_speech:
+                        self._capture_silence_ticks += 1
+                        if self._capture_silence_ticks > 75 and not decision.should_trigger_brain:
+                            # > 1.5 s continuous silence without commit -> drop stale noise burst
+                            self._capturing_speech = False
+                            self._capture_silence_ticks = 0
+                            self._utterance_pcm.clear()
+                            self._pre_roll_pcm.append(tick_pcm)
+                        else:
+                            self._utterance_pcm.extend(tick_pcm)
+                            if len(self._utterance_pcm) > 640_000:
+                                del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                    else:
+                        self._pre_roll_pcm.append(tick_pcm)
+            else:
+                self._capturing_speech = False
+                self._capture_silence_ticks = 0
+                self._pre_roll_pcm.clear()
             # Engage 24 ms non-destructive mute gate on <BACKCHANNEL> / <IDLE>
             self.mouth.set_reflex_state(decision.label)
             dec_dict = decision.to_dict()
@@ -1350,13 +1489,20 @@ class DirectAudioSkydiveSession:
                 }
             )
 
-            if decision.should_cancel_mouth:
+            if decision.should_cancel_mouth and not self._ptt_active:
                 await self.handle_barge_in(
                     reason=f"duplex_jepa_{self.reflex_hook.version}_barge_in",
                     barge_probs=decision.probs,
                 )
-            elif decision.should_trigger_brain and not self._is_speaking:
-                await self.commit_utterance()
+            elif decision.should_trigger_brain and not self._is_speaking and not self._ptt_active:
+                turn_in_flight = (
+                    self._active_turn_task is not None and not self._active_turn_task.done()
+                )
+                # Guard against reflex re-trigger storms cancelling an in-flight turn or
+                # firing on empty/tiny trailing-silence frames (< 160 ms = 5,120 B @ 16 kHz).
+                min_bytes = 5120 if duplex_probs_override is None else 0
+                if not turn_in_flight and len(self._utterance_pcm) >= min_bytes:
+                    await self.commit_utterance()
 
         return decisions_out
 
@@ -1369,11 +1515,15 @@ class DirectAudioSkydiveSession:
         *,
         pcm16_override: Optional[bytes] = None,
         wait_for_completion: bool = False,
+        from_ptt: bool = False,
     ) -> Optional[asyncio.Task[Any]]:
         """Launch a non-blocking `think` -> `speak` turn under PreTurnSnapshotHandle protection."""
         await self.start()
         pcm_data = bytes(pcm16_override) if pcm16_override is not None else bytes(self._utterance_pcm)
         self._utterance_pcm.clear()
+        self._pre_roll_pcm.clear()
+        self._capturing_speech = False
+        self._capture_silence_ticks = 0
         if not pcm_data:
             pcm_data = b"\x00\x02" * self.accumulator.tick_samples
 
@@ -1384,7 +1534,7 @@ class DirectAudioSkydiveSession:
         self._turn_counter += 1
         turn_id = self._turn_counter
         task = asyncio.create_task(
-            self._run_think_and_speak_turn(turn_id=turn_id, pcm16_data=pcm_data),
+            self._run_think_and_speak_turn(turn_id=turn_id, pcm16_data=pcm_data, from_ptt=bool(from_ptt)),
             name=f"turn_{self.session_id}_{turn_id}",
         )
         self._active_turn_task = task
@@ -1395,167 +1545,460 @@ class DirectAudioSkydiveSession:
                 pass
         return task
 
-    async def _run_think_and_speak_turn(self, *, turn_id: int, pcm16_data: bytes) -> dict[str, Any]:
-        """Stage BF16 span in `/dev/shm` (`try/finally` unlink!), capture GDN-30 snapshot, think & speak."""
+    async def _run_think_and_speak_turn(self, *, turn_id: int, pcm16_data: bytes, from_ptt: bool = False) -> dict[str, Any]:
+        """Stage BF16 span in `/dev/shm` (`try/finally` unlink!), capture GDN-30 snapshot, stream think/text & TTS."""
         self._in_flight_reply_text = ""
         self._in_flight_gen_tokens = []
         self._in_flight_audio_emitted_s = 0.0
         self._epoch += 1
         turn_epoch = self._epoch
+        self.reflex_hook.reset_endpointing()
+
+        # Fail closed immediately when no Direct Neural Audio brain is attached (Hard Rule #8)
+        if getattr(self._brain_turn_fn, "is_direct_audio_offline", False):
+            offline_msg = {
+                "type": "voice_status",
+                "ready": False,
+                "code": "DIRECT_AUDIO_BRAIN_OFFLINE",
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+                "epoch": turn_epoch,
+                "message": (
+                    "Mic & AEC3 active locally — live Direct Neural Audio requires "
+                    "GPU PlatoEar attached to Igor/Qwen4."
+                ),
+            }
+            await self._emit_json(offline_msg)
+            return offline_msg
+
+        await self._emit_json(
+            {
+                "type": "thinking",
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+                "epoch": turn_epoch,
+            }
+        )
 
         # Deliver any completed background tool results at this clean turn boundary
         boundary_tools = self.drain_completed_tool_results()
 
-        # 1. Project audio via active shape-agnostic PlatoEar cartridge
-        bf16_bytes, num_tokens, hidden_size = self.ear_bridge.project_pcm16_to_bf16(
-            pcm16_data,
-            sample_rate=ATOMIC_WS_SAMPLE_RATE,
-        )
+        cancel_event = threading.Event()
+        sentence_chunker = SentenceStreamChunker(min_chars=24)
+        tts_queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
+        tts_task: Optional[asyncio.Task[int]] = None
+        tts_error: Optional[str] = None
+        full_thinking = ""
+        full_text = ""
+        did_stream_thinking = False
+        did_stream_text = False
+        sentences_queued = 0
+        snap_handle: Optional[PreTurnSnapshotHandle] = None
 
-        # 2. Capture pre-turn CoW KV + 30-layer GDN recurrent-state snapshot BEFORE assistant reply!
-        snap_handle = self.rollback_manager.capture_pre_turn_snapshot(
-            session_id=self.session_id,
-            turn_id=turn_id,
-        )
-        self._active_snapshot = snap_handle
-        await self._emit_json(
-            {
-                "type": "snapshot_status",
-                "event": "pre_turn_snapshot_captured",
-                "session_id": self.session_id,
-                "turn_id": turn_id,
-                "epoch": turn_epoch,
-                "snapshot": snap_handle.to_dict(),
-                "tool_results_delivered": boundary_tools,
-            }
-        )
+        async def _tts_consumer() -> int:
+            nonlocal tts_error
+            emitted = 0
+            try:
+                while True:
+                    sent = await tts_queue.get()
+                    if sent is None:
+                        break
+                    if turn_epoch != self._epoch or cancel_event.is_set():
+                        break
+                    clean_sent = str(sent).strip()
+                    if not clean_sent:
+                        continue
+                    self._is_speaking = True
+                    async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
+                        clean_sent,
+                        chunk_delay_s=self.chunk_delay_s,
+                    ):
+                        if turn_epoch != self._epoch or cancel_event.is_set():
+                            break
+                        emitted += 1
+                        self._in_flight_audio_emitted_s += (len(pcm_chunk) / 2.0) / 24_000.0
+                        await self._emit_json(
+                            {
+                                "type": "speak_chunk",
+                                "session_id": self.session_id,
+                                "turn_id": turn_id,
+                                "epoch": turn_epoch,
+                                "bytes": len(pcm_chunk),
+                                **meta,
+                            }
+                        )
+                        await self._emit_audio_bytes(pcm_chunk)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                tts_error = str(exc)
+            finally:
+                self._is_speaking = False
+            return emitted
 
-        # 3. Stage BF16 audio span under strict `async with` + `try/finally` (CancelledError-safe!)
-        brain_reply: dict[str, Any]
-        async with self.shm_writer.stage_span(
-            bf16_bytes,
-            num_tokens=num_tokens,
-            tag=f"t{turn_id}",
-            session_id=self.session_id,
-            turn_id=turn_id,
-        ) as lease:
-            span_dict = lease.to_span_dict(
-                placeholder_tag="<|chimera_audio_0|>",
-                placeholder_token_id=self.ear_bridge.spec.placeholder_token_id,
-            )
-            turn_ctx = {
-                "session_id": self.session_id,
-                "turn_id": turn_id,
-                "epoch": turn_epoch,
-                "snapshot": snap_handle.to_dict(),
-                "audio_span": span_dict,
-                "shm_path": lease.shm_path,
-                "num_tokens": num_tokens,
-                "hidden_size": hidden_size,
-                "ear_version": self.ear_bridge.active_version,
-                "max_tokens": self.max_tokens,
-                "tool_results": boundary_tools,
-            }
-            if self._brain_turn_fn is not None:
-                brain_reply = await self._brain_turn_fn(turn_ctx)
-            else:
-                await asyncio.sleep(self.chunk_delay_s)
-                tool_note = f" Integrated {len(boundary_tools)} tool result(s)." if boundary_tools else ""
-                brain_reply = {
-                    "ok": True,
-                    "scripted_fallback": True,
-                    "brain_mode": "stub",
-                    "provider_id": "chimera-brain-scripted-stub",
-                    "max_tokens": self.max_tokens,
-                    "content": (
-                        f"<think>Direct Neural Audio turn {turn_id} via PlatoEar {self.ear_bridge.active_version} "
-                        f"({num_tokens}x{hidden_size} BF16).</think>"
-                        f"<say>Turn {turn_id} received directly through PlatoEar.{tool_note}</say>"
-                    ),
-                    "token_ids": [151667, 1000 + turn_id, 151668, 2000 + turn_id, 2100 + turn_id, 2200 + turn_id],
-                    "tool_calls": [],
-                }
-        # Exiting `async with` guarantees `lease.unlink()` has ALREADY executed before TTS starts!
+        def _is_no_reply(txt: str) -> bool:
+            s = str(txt or "").strip().strip("`\"'.").strip()
+            return s.upper() in ("[NO_REPLY]", "NO_REPLY", "<NO_REPLY>")
 
-        # 4. Dispatch any requested tool calls onto non-blocking `tool_exec` queue
-        dispatched_tools = 0
-        for tc in brain_reply.get("tool_calls") or ():
-            if isinstance(tc, Mapping) and tc.get("name"):
-                dispatched_tools += 1
-                await self.enqueue_tool_call(
-                    str(tc["name"]),
-                    tc.get("arguments") if isinstance(tc.get("arguments"), Mapping) else {},
-                    safe_on_barge_in=bool(tc.get("safe_on_barge_in", True)),
+        def _enqueue_sentence(sent: str) -> None:
+            nonlocal tts_task, sentences_queued
+            clean = str(sent or "").strip()
+            if not clean or _is_no_reply(clean) or turn_epoch != self._epoch or cancel_event.is_set():
+                return
+            if tts_task is None:
+                tts_task = asyncio.create_task(
+                    _tts_consumer(),
+                    name=f"tts_{self.session_id}_{turn_id}",
                 )
+            sentences_queued += 1
+            tts_queue.put_nowait(clean)
 
-        # 5. Parse `<think>` / `<say>` and stream through `speak` channel
-        raw_content = str(brain_reply.get("content") or "")
-        think_text, say_text = split_think_and_say(raw_content)
-        gen_tokens = [int(t) for t in (brain_reply.get("token_ids") or ())]
-        self._in_flight_reply_text = say_text
-        self._in_flight_gen_tokens = list(gen_tokens)
-        self.rollback_manager.advance_in_flight_generation(generated_tokens=max(1, len(gen_tokens)))
+        async def _on_thinking_delta(delta: str) -> None:
+            nonlocal full_thinking, did_stream_thinking
+            if not delta or turn_epoch != self._epoch or cancel_event.is_set():
+                return
+            did_stream_thinking = True
+            full_thinking += str(delta)
+            await self._emit_json(
+                {
+                    "type": "brain_thinking_delta",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "delta": str(delta),
+                    "full_thinking": full_thinking,
+                }
+            )
 
-        self._is_speaking = True
-        chunks_emitted = 0
+        async def _on_text_delta(delta: str) -> None:
+            nonlocal full_text, did_stream_text
+            if not delta or turn_epoch != self._epoch or cancel_event.is_set():
+                return
+            did_stream_text = True
+            full_text += str(delta)
+            self._in_flight_reply_text = full_text
+            await self._emit_json(
+                {
+                    "type": "brain_text_delta",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "delta": str(delta),
+                    "full_text": full_text,
+                }
+            )
+            for sent in sentence_chunker.push(str(delta)):
+                _enqueue_sentence(sent)
+
+        async def _cancel_tts() -> None:
+            nonlocal tts_task
+            cancel_event.set()
+            if tts_task is not None:
+                if not tts_task.done():
+                    tts_task.cancel()
+                    try:
+                        await tts_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                tts_task = None
+            self._is_speaking = False
+
         try:
-            async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
-                say_text,
-                chunk_delay_s=self.chunk_delay_s,
-            ):
-                if turn_epoch != self._epoch:
-                    break
-                chunks_emitted += 1
-                self._in_flight_audio_emitted_s += (len(pcm_chunk) / 2.0) / 24_000.0
+            # 0. Save single rolling owner-only last-utterance WAV for Ritual #6 ears inspection
+            if self.live_neural_verified and len(pcm16_data) >= 3200 and os.environ.get("KVLINK_SAVE_LAST_VOICE_WAV", "1") != "0":
+                try:
+                    import wave as _wave
+                    wav_dir = Path(os.path.expanduser("~/.local/state/kvlink"))
+                    wav_dir.mkdir(parents=True, exist_ok=True)
+                    wav_path = wav_dir / "last_voice_turn_raw.wav"
+                    tmp_path = wav_dir / "last_voice_turn_raw.wav.tmp"
+                    with _wave.open(str(tmp_path), "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(ATOMIC_WS_SAMPLE_RATE)
+                        wf.writeframes(pcm16_data)
+                    os.chmod(tmp_path, 0o600)
+                    os.replace(tmp_path, wav_path)
+                except Exception:
+                    pass
+
+            # 1. Project audio via active shape-agnostic PlatoEar cartridge
+            bf16_bytes, num_tokens, hidden_size = await asyncio.to_thread(
+                self.ear_bridge.project_pcm16_to_bf16,
+                pcm16_data,
+                sample_rate=ATOMIC_WS_SAMPLE_RATE,
+            )
+            precomputed_payload = (
+                dict(self.ear_bridge.last_precomputed_payload)
+                if isinstance(self.ear_bridge.last_precomputed_payload, Mapping)
+                else None
+            )
+
+            # 2. Capture pre-turn CoW KV + 30-layer GDN recurrent-state snapshot BEFORE assistant reply!
+            snap_handle = self.rollback_manager.capture_pre_turn_snapshot(
+                session_id=self.session_id,
+                turn_id=turn_id,
+            )
+            self._active_snapshot = snap_handle
+            await self._emit_json(
+                {
+                    "type": "snapshot_status",
+                    "event": "pre_turn_snapshot_captured",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "snapshot": snap_handle.to_dict(),
+                    "tool_results_delivered": boundary_tools,
+                }
+            )
+
+            # 3. Stage BF16 audio span under strict `async with` + `try/finally` (CancelledError-safe!)
+            brain_reply: dict[str, Any]
+            async with self.shm_writer.stage_span(
+                bf16_bytes,
+                num_tokens=num_tokens,
+                expected_hidden_size=hidden_size,
+                tag=f"t{turn_id}",
+                session_id=self.session_id,
+                turn_id=turn_id,
+            ) as lease:
+                span_dict = lease.to_span_dict(
+                    placeholder_tag="<|chimera_audio_0|>",
+                    placeholder_token_id=self.ear_bridge.spec.placeholder_token_id,
+                )
+                turn_ctx = {
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "snapshot": snap_handle.to_dict(),
+                    "audio_span": span_dict,
+                    "shm_path": lease.shm_path,
+                    "num_tokens": num_tokens,
+                    "hidden_size": hidden_size,
+                    "precomputed_audio_payload": precomputed_payload,
+                    "ear_version": self.ear_bridge.active_version,
+                    "max_tokens": self.max_tokens,
+                    "tool_results": boundary_tools,
+                    "on_thinking_delta": _on_thinking_delta,
+                    "on_text_delta": _on_text_delta,
+                    "cancel_event": cancel_event,
+                    "from_ptt": bool(from_ptt),
+                }
+                if self._brain_turn_fn is not None:
+                    brain_reply = await self._brain_turn_fn(turn_ctx)
+                else:
+                    await asyncio.sleep(self.chunk_delay_s)
+                    tool_note = f" Integrated {len(boundary_tools)} tool result(s)." if boundary_tools else ""
+                    brain_reply = {
+                        "ok": True,
+                        "scripted_fallback": True,
+                        "brain_mode": "stub",
+                        "provider_id": "chimera-brain-scripted-stub",
+                        "max_tokens": self.max_tokens,
+                        "content": (
+                            f"<think>Direct Neural Audio turn {turn_id} via PlatoEar {self.ear_bridge.active_version} "
+                            f"({num_tokens}x{hidden_size} BF16).</think>"
+                            f"<say>Turn {turn_id} received directly through PlatoEar.{tool_note}</say>"
+                        ),
+                        "token_ids": [151667, 1000 + turn_id, 151668, 2000 + turn_id, 2100 + turn_id, 2200 + turn_id],
+                        "tool_calls": [],
+                    }
+            # Exiting `async with` guarantees `lease.unlink()` has ALREADY executed before final TTS drain!
+
+            if brain_reply.get("direct_audio_offline") or brain_reply.get("code") == "DIRECT_AUDIO_BRAIN_OFFLINE":
+                await _cancel_tts()
+                self.rollback_manager.commit_turn_snapshot(snap_handle.snapshot_id)
+                self._active_snapshot = None
+                offline_ev = {
+                    "type": "voice_status",
+                    "ready": False,
+                    "code": "DIRECT_AUDIO_BRAIN_OFFLINE",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "message": str(
+                        brain_reply.get("message")
+                        or "Mic & AEC3 active locally — live Direct Neural Audio requires GPU PlatoEar attached to Igor/Qwen4."
+                    ),
+                }
+                await self._emit_json(offline_ev)
+                return offline_ev
+
+            # 4. Dispatch any requested tool calls onto non-blocking `tool_exec` queue
+            dispatched_tools = 0
+            for tc in brain_reply.get("tool_calls") or ():
+                if isinstance(tc, Mapping) and tc.get("name"):
+                    dispatched_tools += 1
+                    await self.enqueue_tool_call(
+                        str(tc["name"]),
+                        tc.get("arguments") if isinstance(tc.get("arguments"), Mapping) else {},
+                        safe_on_barge_in=bool(tc.get("safe_on_barge_in", True)),
+                    )
+
+            # 5. Reconcile `<think>` / `to=self` & `<say>` / `to=user` and handle `[NO_REPLY]` silent KV-drop
+            raw_content = str(brain_reply.get("content") or "")
+            parsed_think, parsed_say = split_think_and_say(raw_content)
+            think_text = full_thinking.strip() or parsed_think
+            say_text = full_text.strip() or parsed_say
+            gen_tokens = [int(t) for t in (brain_reply.get("token_ids") or ())]
+            self._in_flight_reply_text = say_text
+            self._in_flight_gen_tokens = list(gen_tokens)
+
+            if _is_no_reply(say_text):
+                await _cancel_tts()
+                rb_info = self.rollback_manager.restore_pre_turn_snapshot(
+                    snap_handle.snapshot_id,
+                    reason="no_reply_ambient_noise",
+                    reply_text="",
+                    gen_token_ids=(),
+                    cut_time_s=0.0,
+                    total_audio_s=0.0,
+                    barge_probs=None,
+                    duplex_version=self.reflex_hook.version,
+                )
+                self._active_snapshot = None
+                silent_ev = {
+                    "type": "voice_turn_silent",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "silent": True,
+                    "reason": "no_reply_ambient_noise",
+                    "think": think_text,
+                    "say": "",
+                    "text": "",
+                    "kv_rollback": rb_info,
+                }
+                await self._emit_json(silent_ev)
+                return silent_ev
+
+            self.rollback_manager.advance_in_flight_generation(generated_tokens=max(1, len(gen_tokens)))
+
+            if not did_stream_thinking and think_text:
+                await _on_thinking_delta(think_text)
+            if not did_stream_text and say_text:
+                did_stream_text = True
+                full_text = say_text
                 await self._emit_json(
                     {
-                        "type": "speak_chunk",
+                        "type": "brain_text_delta",
                         "session_id": self.session_id,
                         "turn_id": turn_id,
                         "epoch": turn_epoch,
-                        "bytes": len(pcm_chunk),
-                        **meta,
+                        "delta": say_text,
+                        "full_text": say_text,
                     }
                 )
-                await self._emit_audio_bytes(pcm_chunk)
-        finally:
-            self._is_speaking = False
+                for sent in sentence_chunker.push(say_text):
+                    _enqueue_sentence(sent)
 
-        # Clean completion without barge-in -> commit snapshot
-        commit_info = self.rollback_manager.commit_turn_snapshot(snap_handle.snapshot_id)
-        self._active_snapshot = None
-        provider_receipt = self.build_provider_receipt(
-            turn_id=turn_id,
-            audio_num_tokens=num_tokens,
-            audio_hidden_size=hidden_size,
-            snapshot_id=snap_handle.snapshot_id,
-            mouth_chunks_emitted=chunks_emitted,
-            tools_delivered=len(boundary_tools),
-            tools_dispatched=dispatched_tools,
-            brain_meta=brain_reply,
-        )
-        summary = {
-            "type": "turn_complete",
-            "session_id": self.session_id,
-            "turn_id": turn_id,
-            "epoch": turn_epoch,
-            "execution_mode": provider_receipt["execution_mode"],
-            "live_neural_verified": provider_receipt["live_neural_verified"],
-            "provider_receipt": provider_receipt,
-            "ear_version": self.ear_bridge.active_version,
-            "audio_num_tokens": num_tokens,
-            "audio_hidden_size": hidden_size,
-            "think": think_text,
-            "say": say_text,
-            "max_tokens": self.max_tokens,
-            "tool_results_delivered": boundary_tools,
-            "snapshot_commit": commit_info,
-            "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
-            "shm_ownership": self.shm_writer.session_telemetry(self.session_id),
-        }
-        self.turn_history.append(summary)
-        await self._emit_json(summary)
-        return summary
+            await self._emit_json(
+                {
+                    "type": "brain_reply",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "think": think_text,
+                    "say": say_text,
+                    "text": say_text,
+                    "provider_id": brain_reply.get("provider_id"),
+                    "brain_mode": brain_reply.get("brain_mode"),
+                }
+            )
+
+            # Flush any trailing sentence tail into streaming TTS
+            for tail_sent in sentence_chunker.flush():
+                _enqueue_sentence(tail_sent)
+
+            chunks_emitted = 0
+            if tts_task is not None:
+                tts_queue.put_nowait(None)
+                chunks_emitted = await tts_task
+                tts_task = None
+            elif say_text and turn_epoch == self._epoch:
+                # Defensive fallback if chunker produced nothing despite non-empty say_text
+                _enqueue_sentence(say_text)
+                if tts_task is not None:
+                    tts_queue.put_nowait(None)
+                    chunks_emitted = await tts_task
+                    tts_task = None
+
+            if tts_error:
+                await self._emit_json(
+                    {
+                        "type": "error",
+                        "session_id": self.session_id,
+                        "turn_id": turn_id,
+                        "epoch": turn_epoch,
+                        "error": f"Voice output error: {tts_error}",
+                    }
+                )
+
+            # Clean completion without barge-in -> commit snapshot (even if say_text was empty!)
+            commit_info = self.rollback_manager.commit_turn_snapshot(snap_handle.snapshot_id)
+            self._active_snapshot = None
+            provider_receipt = self.build_provider_receipt(
+                turn_id=turn_id,
+                audio_num_tokens=num_tokens,
+                audio_hidden_size=hidden_size,
+                snapshot_id=snap_handle.snapshot_id,
+                mouth_chunks_emitted=chunks_emitted,
+                tools_delivered=len(boundary_tools),
+                tools_dispatched=dispatched_tools,
+                brain_meta=brain_reply,
+            )
+            summary = {
+                "type": "turn_complete",
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+                "epoch": turn_epoch,
+                "execution_mode": provider_receipt["execution_mode"],
+                "live_neural_verified": provider_receipt["live_neural_verified"],
+                "provider_receipt": provider_receipt,
+                "ear_version": self.ear_bridge.active_version,
+                "audio_num_tokens": num_tokens,
+                "audio_hidden_size": hidden_size,
+                "think": think_text,
+                "say": say_text,
+                "sentences_streamed": sentences_queued,
+                "max_tokens": self.max_tokens,
+                "tool_results_delivered": boundary_tools,
+                "snapshot_commit": commit_info,
+                "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
+                "shm_ownership": self.shm_writer.session_telemetry(self.session_id),
+            }
+            self.turn_history.append(summary)
+            await self._emit_json(summary)
+            return summary
+        except asyncio.CancelledError:
+            await _cancel_tts()
+            raise
+        except Exception as exc:
+            await _cancel_tts()
+            if snap_handle is not None and self._active_snapshot is snap_handle:
+                try:
+                    self.rollback_manager.commit_turn_snapshot(snap_handle.snapshot_id)
+                except Exception:
+                    pass
+                self._active_snapshot = None
+            err_ev = {
+                "type": "error",
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+                "epoch": turn_epoch,
+                "error": str(exc),
+            }
+            await self._emit_json(err_ev)
+            return err_ev
+        finally:
+            cancel_event.set()
+            if tts_task is not None and not tts_task.done():
+                tts_task.cancel()
+                try:
+                    await tts_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            self._is_speaking = False
 
     # ------------------------------------------------------------------
     # Barge-In Rollback (Cancels Think+Speak, Restores 30-Layer GDN + KV!)
@@ -1578,6 +2021,7 @@ class DirectAudioSkydiveSession:
         # Advance monotonic epoch immediately so any trailing audio chunks are dropped cleanly
         self._epoch = max(self._epoch + 1, int(requested_epoch or 0))
         barge_epoch = self._epoch
+        self.reflex_hook.reset_endpointing()
 
         # 1. Cancel in-flight think/speak task and await clean unwinding (unlinks active /dev/shm!)
         task = self._active_turn_task
@@ -1816,7 +2260,39 @@ class DirectAudioSkydiveSession:
             await self._emit_json(resp)
             return resp
 
+        if mtype == "ptt_start":
+            if self._is_speaking or (self._active_turn_task is not None and not self._active_turn_task.done()):
+                await self.handle_barge_in(reason="ptt_start_barge_in")
+            self._ptt_active = True
+            self._capturing_speech = True
+            self._capture_silence_ticks = 0
+            self._utterance_pcm.clear()
+            self._pre_roll_pcm.clear()
+            ack = {"type": "ptt_ack", "session_id": self.session_id, "active": True, "committed": False}
+            await self._emit_json(ack)
+            return ack
+
+        if mtype == "ptt_end":
+            self._ptt_active = False
+            committed = False
+            if len(self._utterance_pcm) >= 3200:
+                await self.commit_utterance(wait_for_completion=bool(msg.get("wait", False)), from_ptt=True)
+                committed = True
+            else:
+                self._utterance_pcm.clear()
+                self._capturing_speech = False
+            ack = {
+                "type": "ptt_ack",
+                "session_id": self.session_id,
+                "active": False,
+                "committed": committed,
+                "turn_id": self._turn_counter if committed else None,
+            }
+            await self._emit_json(ack)
+            return ack
+
         if mtype == "commit_utterance":
+            self._ptt_active = False
             pcm_b64 = msg.get("pcm16_b64")
             pcm_override = base64.b64decode(str(pcm_b64)) if pcm_b64 else None
             await self.commit_utterance(
@@ -1824,6 +2300,236 @@ class DirectAudioSkydiveSession:
                 wait_for_completion=bool(msg.get("wait", False)),
             )
             return {"type": "commit_ack", "turn_id": self._turn_counter}
+
+        if mtype == "voice_greeting":
+            try:
+                g_mode = normalize_voice_greeting_mode(
+                    msg.get("mode") if msg.get("mode") is not None else self.default_greeting_mode
+                )
+            except ValueError as exc:
+                err_ev = {"type": "error", "session_id": self.session_id, "error": str(exc)}
+                await self._emit_json(err_ev)
+                return err_ev
+
+            if g_mode == "off":
+                ack_off = {
+                    "type": "voice_greeting_ack",
+                    "ok": True,
+                    "mode": "off",
+                    "skipped": True,
+                    "is_calibration_greeting": True,
+                    "session_id": self.session_id,
+                    "epoch": self._epoch,
+                    "chunks_emitted": 0,
+                    "text": "",
+                }
+                await self._emit_json(ack_off)
+                return ack_off
+
+            allow_sim = bool(msg.get("allow_simulated", False))
+            if self.mouth.execution_mode != "live_neural" and not allow_sim:
+                offline = {
+                    "type": "voice_status",
+                    "ready": False,
+                    "code": "MOUTH_OFFLINE",
+                    "session_id": self.session_id,
+                    "message": "Live MOSS-TTS-Realtime mouth endpoint is not connected.",
+                }
+                await self._emit_json(offline)
+                return offline
+
+            fallback_text = (
+                str(msg.get("text") if msg.get("text") is not None else self.default_greeting_text).strip()[:240]
+                or DEFAULT_VOICE_GREETING_TEXT
+            )
+            self._epoch += 1
+            greet_epoch = self._epoch
+            spoken = fallback_text
+            think_text = ""
+            soul_id: Optional[str] = None
+            reasoning_strength: Optional[int] = None
+            llm_fallback = False
+            llm_error: Optional[str] = None
+
+            if g_mode == "llm_dynamic":
+                if self._greeting_llm_fn is not None:
+                    try:
+                        llm_res = await self._greeting_llm_fn(
+                            {
+                                "session_id": self.session_id,
+                                "epoch": greet_epoch,
+                                "fallback_text": fallback_text,
+                                "max_tokens": self.max_tokens,
+                            }
+                        )
+                        raw_say = str((llm_res or {}).get("text") or (llm_res or {}).get("say") or "").strip()
+                        raw_think = str((llm_res or {}).get("think") or "").strip()
+                        if raw_say:
+                            p_think, p_say = split_think_and_say(raw_say)
+                            spoken = (p_say or raw_say).strip()[:240] or fallback_text
+                            think_text = raw_think or p_think
+                        else:
+                            llm_fallback = True
+                        soul_id = (llm_res or {}).get("soul_id")
+                        reasoning_strength = int((llm_res or {}).get("reasoning_strength") or 8)
+                    except Exception as exc:
+                        llm_fallback = True
+                        llm_error = str(exc)
+                        reasoning_strength = 8
+                else:
+                    llm_fallback = True
+                    reasoning_strength = 8
+
+            if think_text:
+                await self._emit_json(
+                    {
+                        "type": "brain_thinking_delta",
+                        "session_id": self.session_id,
+                        "turn_id": 0,
+                        "epoch": greet_epoch,
+                        "delta": think_text,
+                        "full_thinking": think_text,
+                        "is_calibration_greeting": True,
+                    }
+                )
+            await self._emit_json(
+                {
+                    "type": "brain_text_delta",
+                    "session_id": self.session_id,
+                    "turn_id": 0,
+                    "epoch": greet_epoch,
+                    "delta": spoken,
+                    "full_text": spoken,
+                    "is_calibration_greeting": True,
+                }
+            )
+            chunks_emitted = 0
+            self._is_speaking = True
+            try:
+                async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
+                    spoken,
+                    chunk_delay_s=self.chunk_delay_s,
+                ):
+                    if greet_epoch != self._epoch:
+                        break
+                    chunks_emitted += 1
+                    await self._emit_json(
+                        {
+                            "type": "speak_chunk",
+                            "session_id": self.session_id,
+                            "turn_id": 0,
+                            "epoch": greet_epoch,
+                            "bytes": len(pcm_chunk),
+                            "is_calibration_greeting": True,
+                            **meta,
+                        }
+                    )
+                    await self._emit_audio_bytes(pcm_chunk)
+            except Exception as exc:
+                err_ev = {
+                    "type": "error",
+                    "session_id": self.session_id,
+                    "epoch": greet_epoch,
+                    "error": f"Voice greeting failed: {exc}",
+                }
+                await self._emit_json(err_ev)
+                return err_ev
+            finally:
+                self._is_speaking = False
+
+            ack = {
+                "type": "voice_greeting_ack",
+                "ok": True,
+                "mode": g_mode,
+                "skipped": False,
+                "is_calibration_greeting": True,
+                "session_id": self.session_id,
+                "epoch": greet_epoch,
+                "chunks_emitted": chunks_emitted,
+                "mouth_mode": self.mouth.mode,
+                "mouth_execution_mode": self.mouth.execution_mode,
+                "sample_rate": 24_000,
+                "text": spoken,
+                "think": think_text,
+                "soul_id": soul_id,
+                "reasoning_strength": reasoning_strength,
+                "llm_fallback": llm_fallback,
+                "llm_error": llm_error,
+            }
+            await self._emit_json(ack)
+            return ack
+
+        if mtype == "test_mouth":
+            allow_sim = bool(msg.get("allow_simulated", False))
+            if self.mouth.execution_mode != "live_neural" and not allow_sim:
+                offline = {
+                    "type": "voice_status",
+                    "ready": False,
+                    "code": "MOUTH_OFFLINE",
+                    "session_id": self.session_id,
+                    "message": "Live MOSS-TTS-Realtime mouth endpoint is not connected.",
+                }
+                await self._emit_json(offline)
+                return offline
+            spoken = str(msg.get("text") or "KVDeck voice output and echo cancellation are online.").strip()[:240]
+            self._epoch += 1
+            test_epoch = self._epoch
+            await self._emit_json(
+                {
+                    "type": "brain_reply",
+                    "session_id": self.session_id,
+                    "turn_id": 0,
+                    "epoch": test_epoch,
+                    "say": spoken,
+                    "text": spoken,
+                    "is_mouth_test": True,
+                }
+            )
+            chunks_emitted = 0
+            self._is_speaking = True
+            try:
+                async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
+                    spoken,
+                    chunk_delay_s=self.chunk_delay_s,
+                ):
+                    if test_epoch != self._epoch:
+                        break
+                    chunks_emitted += 1
+                    await self._emit_json(
+                        {
+                            "type": "speak_chunk",
+                            "session_id": self.session_id,
+                            "turn_id": 0,
+                            "epoch": test_epoch,
+                            "bytes": len(pcm_chunk),
+                            **meta,
+                        }
+                    )
+                    await self._emit_audio_bytes(pcm_chunk)
+            except Exception as exc:
+                err_ev = {
+                    "type": "error",
+                    "session_id": self.session_id,
+                    "epoch": test_epoch,
+                    "error": f"Mouth test failed: {exc}",
+                }
+                await self._emit_json(err_ev)
+                return err_ev
+            finally:
+                self._is_speaking = False
+            ack = {
+                "type": "test_mouth_ack",
+                "ok": True,
+                "session_id": self.session_id,
+                "epoch": test_epoch,
+                "chunks_emitted": chunks_emitted,
+                "mouth_mode": self.mouth.mode,
+                "mouth_execution_mode": self.mouth.execution_mode,
+                "sample_rate": 24_000,
+                "text": spoken,
+            }
+            await self._emit_json(ack)
+            return ack
 
         if mtype == "snapshot_status":
             resp = {
@@ -1887,6 +2593,13 @@ class DirectAudioSkydiveSession:
             "epoch": self._epoch,
             "execution_mode": self.execution_mode,
             "live_neural_verified": self.live_neural_verified,
+            "direct_audio_brain_ready": bool(
+                self.per_organ_modes.get("ear") == "live_neural"
+                and self.per_organ_modes.get("brain") == "live_neural"
+            ),
+            "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
+            "greeting_mode": self.default_greeting_mode,
+            "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
             "provider_descriptors": dict(self.provider_descriptors),
             "provider_receipt": self.build_provider_receipt(),
@@ -2033,11 +2746,11 @@ def serve_rfc6455_direct_audio_connection(
     if on_session_open is not None:
         on_session_open(session)
 
-    try:
-        loop.run_until_complete(session.start())
-        loop.run_until_complete(_send_json(session.build_session_ready_payload()))
+    async def _driver() -> None:
+        await session.start()
+        await _send_json(session.build_session_ready_payload())
         while True:
-            opcode, payload = rfc6455_recv_frame(sock)
+            opcode, payload = await asyncio.to_thread(rfc6455_recv_frame, sock)
             if opcode == 0x8:  # Close
                 try:
                     _safe_send(0x8, payload[:2])
@@ -2050,15 +2763,18 @@ def serve_rfc6455_direct_audio_connection(
             if opcode == 0xA:  # Pong
                 continue
             if opcode == 0x2:  # Binary 20 ms atomic PCM16 frame
-                loop.run_until_complete(session.ingest_pcm_frame(payload))
+                await session.ingest_pcm_frame(payload)
             elif opcode == 0x1:  # JSON control frame
                 try:
                     msg = json.loads(payload.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError as exc:
-                    loop.run_until_complete(_send_json({"type": "error", "error": f"Invalid JSON: {exc}"}))
+                    await _send_json({"type": "error", "error": f"Invalid JSON: {exc}"})
                     continue
                 if isinstance(msg, Mapping):
-                    loop.run_until_complete(session.handle_control_message(msg))
+                    await session.handle_control_message(msg)
+
+    try:
+        loop.run_until_complete(_driver())
     except (EOFError, ConnectionResetError, BrokenPipeError, OSError):
         pass
     finally:
@@ -2298,7 +3014,11 @@ __all__ = [
     "ATOMIC_WS_FRAME_BYTES",
     "QWEN4_GDN_RECURRENT_LAYERS",
     "VALID_DUAL_MOUTH_MODES",
+    "VALID_VOICE_GREETING_MODES",
+    "DEFAULT_VOICE_GREETING_MODE",
+    "DEFAULT_VOICE_GREETING_TEXT",
     "normalize_mouth_mode",
+    "normalize_voice_greeting_mode",
     "extract_tick_ms_from_config",
     "FrameTickAccumulator",
     "PreTurnSnapshotHandle",
