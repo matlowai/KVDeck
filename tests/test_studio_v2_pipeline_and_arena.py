@@ -651,10 +651,14 @@ class TestStudioV2ModularAssetsThemesAndNode(unittest.TestCase):
             proc = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=10)
             self.assertEqual(proc.returncode, 0, f"node --check failed on {js.name}:\n{proc.stderr}")
 
-        # Verify zero stray "Send Turn" buttons on the text chat stage
+        # Verify zero stray "Send Turn" buttons on the text chat stage, and "Test Voice Output" lives inside Audio Settings popover (not center orb stage)
         html_src = (STUDIO_V2_DIR / "index.html").read_text(encoding="utf-8")
         chat_stage_block = html_src.split('id="voice-stage"', 1)[0]
         self.assertNotIn("Send Turn", chat_stage_block)
+        voice_center_block = html_src.split('class="voice-center"', 1)[1].split('id="voice-settings-popover"', 1)[0]
+        self.assertNotIn('id="btn-voice-test-mouth"', voice_center_block)
+        voice_popover_block = html_src.split('id="voice-settings-popover"', 1)[1].split('class="voice-dock"', 1)[0]
+        self.assertIn('id="btn-voice-test-mouth"', voice_popover_block)
 
         # Runtime Node.js verification: closure token isolation, Elo math, Blind masking, link badges, 8 themes, Wave A.5 voice prefs
         api_uri = (STUDIO_V2_DIR / "modules" / "api_client.js").resolve().as_uri()

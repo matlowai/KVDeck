@@ -203,6 +203,11 @@ export function createVoiceStageController({
       testMouthBtn.disabled = Boolean(state.testingMouth);
       testMouthBtn.textContent = state.testingMouth ? "Testing Speaker…" : "Test Voice Output";
     }
+    const setTestMouthBtn = $("set-test-mouth");
+    if (setTestMouthBtn) {
+      setTestMouthBtn.disabled = Boolean(state.testingMouth);
+      setTestMouthBtn.textContent = state.testingMouth ? "Testing Speaker…" : "Test Voice Output";
+    }
     if ($("voice-pairing-meta")) $("voice-pairing-meta").textContent = view.pairing;
     const aecBadgeText = formatAecStatusBadge(snap, {
       greetingMode: state.voiceGreetingMode || DEFAULT_VOICE_GREETING_MODE,
@@ -276,6 +281,7 @@ export function createVoiceStageController({
       if (res?.ok && res.pcm16_b64) {
         rx.playBase64Pcm16(res.pcm16_b64, res.sample_rate || 24000);
         state.voiceCaption = res.spoken_text || text;
+        showToast("Playing voice output test…");
       } else {
         state.voiceCaption = res?.error || "Live MOSS-TTS-Realtime mouth endpoint is not connected.";
         showToast(state.voiceCaption, true);
