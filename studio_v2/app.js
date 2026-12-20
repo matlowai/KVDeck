@@ -40,6 +40,8 @@ const state = {
   policyMode: "kv_os",
   theme: "obsidian-dark",
   devMode: false,
+  neuralLinkXray: false,
+  lastEarXray: null,
   clearPromptOnSubmit: true,
   showVoiceTranscript: true,
   voiceReasoningEffort: "low",
@@ -497,6 +499,7 @@ async function bootstrap() {
   const prefs = initThemeAndPrefs();
   state.theme = prefs.theme;
   state.devMode = prefs.devMode;
+  state.neuralLinkXray = prefs.neuralLinkXray;
   state.clearPromptOnSubmit = prefs.clearPrompt;
   state.showVoiceTranscript = prefs.showVoiceTranscript;
   state.voiceGreetingMode = prefs.voiceGreetingMode;
@@ -598,6 +601,10 @@ function wireEvents() {
     },
     onShowVoiceTranscriptChanged() {
       voiceStage?.renderVoiceStage();
+    },
+    onXrayPrefChanged(effectiveEnabled) {
+      voiceStage?.syncXrayPreference(effectiveEnabled);
+      inspector?.renderAudioDiagnostics();
     },
     onRefreshCore: refreshCoreAndEvents,
   });

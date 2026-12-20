@@ -67,7 +67,9 @@ from kvlink.chimera.spoken_normalizer import (
     split_think_and_say,
 )
 from kvlink.chimera.streaming_tts import (
+    StatefulMouthStreamClient,
     StreamingTTSConfig,
+    derive_mouth_stream_url,
     enable_tcp_nodelay,
 )
 from kvlink.chimera.direct_audio_ws_server import (
@@ -76,6 +78,7 @@ from kvlink.chimera.direct_audio_ws_server import (
     DEFAULT_VOICE_GREETING_TEXT,
     DirectAudioSkydiveSession,
     DualMouthAdapter,
+    DualMouthTurnStream,
     RetconRollbackManager,
     VALID_VOICE_GREETING_MODES,
     normalize_mouth_mode,
@@ -1182,6 +1185,8 @@ class ChimeraDaemon:
         self._reflex_enabled: bool = True
         self._voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT
         self._voice_packet_mode: str = "full_packet"  # full_packet (default) | clean_speech (strip 8 unaligned v5 prefix toks)
+        self._include_xray: bool = False  # Opt-in Neural Link X-Ray (Developer Mode only, zero overhead when off)
+        self._mouth_stream_client: Optional[StatefulMouthStreamClient] = None
         self._greeting_mode: str = DEFAULT_VOICE_GREETING_MODE
         self._greeting_text: str = DEFAULT_VOICE_GREETING_TEXT
         self._active_ws_sessions: dict[str, DirectAudioSkydiveSession] = {}
@@ -1944,9 +1949,19 @@ class ChimeraDaemon:
             )
 
             eff_mouth_fn = live_mouth_synth_fn
+            eff_mouth_stream_client: Optional[StatefulMouthStreamClient] = None
             if eff_mouth_fn is None and self.mode == "live" and self.endpoints.mouth_url:
                 mouth_url = str(self.endpoints.mouth_url)
                 timeout_s = float(self.endpoints.request_timeout_s)
+                if (
+                    self._mouth_stream_client is None
+                    or self._mouth_stream_client.speak_url != mouth_url
+                ):
+                    self._mouth_stream_client = StatefulMouthStreamClient(
+                        mouth_url=mouth_url,
+                        timeout_s=timeout_s,
+                    )
+                eff_mouth_stream_client = self._mouth_stream_client
 
                 def _live_http_mouth_synth(spoken_text: str, meta: dict[str, Any]) -> list[bytes]:
                     raw_scales = meta.get("steering_scales_map")
@@ -1984,7 +1999,8 @@ class ChimeraDaemon:
                 onset_guard_enabled=self._onset_guard_enabled,
                 steerspeech_clamp=self.steerspeech_clamp,
                 live_mouth_synth_fn=eff_mouth_fn,
-                provider_id=mouth_pid if eff_mouth_fn is not None else f"simulated-{self._mouth_mode}",
+                live_mouth_stream_client=eff_mouth_stream_client,
+                provider_id=mouth_pid if (eff_mouth_fn is not None or eff_mouth_stream_client is not None) else f"simulated-{self._mouth_mode}",
             )
             mouth.update_dials(self._steering_scales_8["requested_scales"])
 
@@ -2361,6 +2377,7 @@ class ChimeraDaemon:
                 mouth_adapter=mouth,
                 brick_guard=self.brick_guard,
                 detached_sad_gate=self.ear_bridge.detached_sad_gate,
+                include_xray=self._include_xray,
                 brain_turn_fn=eff_brain_fn,
                 greeting_llm_fn=eff_greeting_llm_fn,
                 default_greeting_mode=self._greeting_mode,
@@ -2565,6 +2582,13 @@ class ChimeraDaemon:
                 for ws_sess in self._active_ws_sessions.values():
                     ws_sess.default_greeting_text = self._greeting_text
 
+            if "include_xray" in data and data["include_xray"] is not None:
+                self._include_xray = bool(data["include_xray"])
+                self.ear_bridge.include_xray = self._include_xray
+                for ws_sess in self._active_ws_sessions.values():
+                    ws_sess.include_xray = self._include_xray
+                    ws_sess.ear_bridge.include_xray = self._include_xray
+
             self._direct_audio_config["duplex_version"] = self.duplex_reflex.version
 
             self.flare_client = FlareAudioEmbedsClient(
@@ -2709,6 +2733,13 @@ class ChimeraDaemon:
                 if pm not in ("clean_speech", "full_packet"):
                     raise ValueError(f"Unsupported voice_packet_mode={pm!r}; expected 'clean_speech' or 'full_packet'")
                 self._voice_packet_mode = pm
+
+            if "include_xray" in data and data.get("include_xray") is not None:
+                self._include_xray = bool(data["include_xray"])
+                self.ear_bridge.include_xray = self._include_xray
+                for ws_sess in self._active_ws_sessions.values():
+                    ws_sess.include_xray = self._include_xray
+                    ws_sess.ear_bridge.include_xray = self._include_xray
 
             if "greeting_mode" in data and data.get("greeting_mode") is not None:
                 self._greeting_mode = normalize_voice_greeting_mode(str(data["greeting_mode"]))

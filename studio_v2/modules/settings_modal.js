@@ -18,11 +18,13 @@ import {
   applyTheme,
   getClearPromptOnSubmit,
   getDevMode,
+  getNeuralLinkXray,
   getSavedTheme,
   getShowVoiceTranscript,
   getVoiceGreetingMode,
   getVoiceGreetingText,
   setClearPromptOnSubmit,
+  setNeuralLinkXray,
   setShowVoiceTranscript,
   setVoiceGreetingMode,
   setVoiceGreetingText,
@@ -48,6 +50,7 @@ export function createSettingsModalController({
   onRunTestMouth,
   onEchoModeChanged,
   onShowVoiceTranscriptChanged,
+  onXrayPrefChanged,
   onRefreshCore,
 }) {
   const $ = (id) => document.getElementById(id);
@@ -59,6 +62,8 @@ export function createSettingsModalController({
     if (!host) return;
     const currentTheme = getSavedTheme();
     const devMode = getDevMode();
+    const neuralXray =
+      state.neuralLinkXray !== undefined ? Boolean(state.neuralLinkXray) : getNeuralLinkXray();
     const clearPrompt = getClearPromptOnSubmit();
     const caps = state.capabilities || {};
     const activeBrain = state.topology?.brain?.active || {};
@@ -94,6 +99,14 @@ export function createSettingsModalController({
         <input id="set-dev-mode" type="checkbox"${devMode ? " checked" : ""} aria-label="Toggle Developer Mode" />
       </div>
 
+      <div id="set-neural-xray-row" class="setting-row setting-row-sub${devMode ? "" : " is-hidden"}">
+        <div>
+          <div class="setting-row-title">Neural Link X-Ray</div>
+          <div class="setting-row-desc">Inspect PlatoEar audio tokens mapped to LLM manifold neighbors ([PROS/JELAR], top-2 vocab &amp; cosine). Zero overhead when off.</div>
+        </div>
+        <input id="set-neural-xray" type="checkbox"${neuralXray ? " checked" : ""}${devMode ? "" : " disabled"} aria-label="Toggle Neural Link X-Ray" />
+      </div>
+
       <div class="setting-row">
         <div>
           <div class="setting-row-title">Clear prompt on submit</div>
@@ -124,7 +137,19 @@ export function createSettingsModalController({
 
     host.querySelector("#set-dev-mode")?.addEventListener("change", (ev) => {
       state.devMode = applyDevMode(ev.target.checked);
+      const xrayRow = host.querySelector("#set-neural-xray-row");
+      const xrayCb = host.querySelector("#set-neural-xray");
+      if (xrayRow) xrayRow.classList.toggle("is-hidden", !state.devMode);
+      if (xrayCb) xrayCb.disabled = !state.devMode;
+      onXrayPrefChanged?.(Boolean(state.devMode && state.neuralLinkXray));
       showToast(`Developer Mode ${state.devMode ? "ON" : "OFF"}`);
+    });
+
+    host.querySelector("#set-neural-xray")?.addEventListener("change", (ev) => {
+      state.neuralLinkXray = setNeuralLinkXray(ev.target.checked);
+      const effective = Boolean(state.devMode && state.neuralLinkXray);
+      onXrayPrefChanged?.(effective);
+      showToast(`Neural Link X-Ray ${effective ? "ON" : "OFF"}`);
     });
 
     host.querySelector("#set-clear-prompt")?.addEventListener("change", (ev) => {

@@ -4,6 +4,7 @@
 
 export const THEME_STORAGE_KEY = "kvdeck_v2_theme";
 export const DEV_MODE_STORAGE_KEY = "kvdeck_v2_dev_mode";
+export const NEURAL_XRAY_STORAGE_KEY = "kvdeck_v2_neural_link_xray";
 export const CLEAR_PROMPT_STORAGE_KEY = "kvdeck_v2_clear_prompt";
 export const SHOW_VOICE_TRANSCRIPT_STORAGE_KEY = "kvdeck_v2_show_voice_transcript";
 export const VOICE_GREETING_MODE_STORAGE_KEY = "kvdeck_v2_voice_greeting_mode";
@@ -214,12 +215,44 @@ export function setVoiceGreetingText(text) {
   return clean;
 }
 
+export function getNeuralLinkXray() {
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(NEURAL_XRAY_STORAGE_KEY) : null;
+    if (raw === "on" || raw === "true") return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export function setNeuralLinkXray(enabled) {
+  const on = Boolean(enabled);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(NEURAL_XRAY_STORAGE_KEY, on ? "on" : "off");
+    }
+  } catch {
+    // ignore
+  }
+  return on;
+}
+
 export function initThemeAndPrefs() {
   const theme = applyTheme(getSavedTheme());
   const devMode = applyDevMode(getDevMode());
+  const neuralLinkXray = getNeuralLinkXray();
   const clearPrompt = getClearPromptOnSubmit();
   const showVoiceTranscript = getShowVoiceTranscript();
   const voiceGreetingMode = getVoiceGreetingMode();
   const voiceGreetingText = getVoiceGreetingText();
-  return { theme, devMode, clearPrompt, showVoiceTranscript, voiceGreetingMode, voiceGreetingText };
+  return {
+    theme,
+    devMode,
+    neuralLinkXray,
+    clearPrompt,
+    showVoiceTranscript,
+    voiceGreetingMode,
+    voiceGreetingText,
+  };
 }

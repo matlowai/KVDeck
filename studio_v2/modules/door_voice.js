@@ -17,6 +17,7 @@ import {
   formatAecStatusBadge,
   linearRmsToDbfs,
 } from "../api.js";
+import { renderNeuralXrayStripHtml, shouldShowNeuralXray } from "./neural_xray.js";
 import { renderVoicePipelinePill } from "./pipeline_topology.js";
 import {
   DEFAULT_VOICE_GREETING_MODE,
@@ -152,6 +153,37 @@ export function createVoiceStageController({
     feed.scrollTop = feed.scrollHeight;
   }
 
+  function renderVoiceXrayStrip() {
+    const host = $("voice-xray-strip");
+    if (!host) return;
+    const enabled = shouldShowNeuralXray(state);
+    host.classList.toggle("is-hidden", !enabled);
+    if (!enabled) {
+      host.innerHTML = "";
+      return;
+    }
+    host.innerHTML = renderNeuralXrayStripHtml(state.lastEarXray, { compact: true });
+  }
+
+  async function syncXrayPreference(effectiveEnabled) {
+    const on = Boolean(effectiveEnabled);
+    if (state.audioWs && state.audioWs.readyState === 1) {
+      try {
+        state.audioWs.send(JSON.stringify({ type: "config", include_xray: on }));
+      } catch {
+        // non-fatal
+      }
+    }
+    try {
+      const res = await api.selectChimeraPipeline({ include_xray: on });
+      if (res?.topology) state.topology = res.topology;
+    } catch {
+      // non-fatal if offline
+    }
+    renderVoiceXrayStrip();
+    onDiagnosticsChanged?.();
+  }
+
   function renderVoiceStage() {
     const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
     const receipt =
@@ -253,6 +285,7 @@ export function createVoiceStageController({
       $("voice-guard-meta").textContent = `${state.echoMode} · ${state.micFramesSent} fr`;
     }
     renderVoiceLiveFeed();
+    renderVoiceXrayStrip();
     onDiagnosticsChanged?.();
   }
 
@@ -401,7 +434,18 @@ export function createVoiceStageController({
             if (msg.provider_receipt) state.chimeraStatus.provider_receipt = msg.provider_receipt;
             const liveNow = Boolean(msg.direct_audio_brain_ready || msg.live_neural_verified);
             state.voiceOrbState = state.micMuted ? "muted" : liveNow ? "listening" : "check";
+            if (shouldShowNeuralXray(state) && state.audioWs && state.audioWs.readyState === 1) {
+              try {
+                state.audioWs.send(JSON.stringify({ type: "config", include_xray: true }));
+              } catch {
+                // ignore
+              }
+            }
             maybeSendOpeningGreeting();
+          } else if (t === "ear_xray") {
+            state.lastEarXray = msg;
+            renderVoiceXrayStrip();
+            onDiagnosticsChanged?.();
           } else if (t === "voice_greeting_ack") {
             if (!msg.skipped && msg.text) state.voiceCaption = String(msg.text);
             state.voiceLiveStreaming = false;
@@ -469,6 +513,16 @@ export function createVoiceStageController({
           } else if (t === "turn_complete") {
             state.voiceLiveStreaming = false;
             state.voiceOrbState = state.micMuted ? "muted" : "listening";
+            if (Array.isArray(msg.xray_tokens)) {
+              state.lastEarXray = {
+                turn_id: msg.turn_id,
+                ear_version: msg.ear_version,
+                num_tokens: msg.audio_num_tokens,
+                hidden_size: msg.audio_hidden_size,
+                xray_tokens: msg.xray_tokens,
+                xray_meta: msg.xray_meta || {},
+              };
+            }
             const think = String(msg.think || "").trim();
             const spoken = String(msg.say || msg.text || "").trim();
             if (think) {
@@ -787,6 +841,8 @@ export function createVoiceStageController({
     startVoiceSession,
     exitVoiceMode,
     renderVoiceStage,
+    renderVoiceXrayStrip,
+    syncXrayPreference,
     runTestMouthOutput,
     triggerBargeIn,
     wire,

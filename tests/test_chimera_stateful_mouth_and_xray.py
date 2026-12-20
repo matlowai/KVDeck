@@ -1,0 +1,630 @@
+#!/usr/bin/env python3
+"""Unit & integration tests for Stateful Streaming TTS (`/v1/mouth/stream`) and Neural Link X-Ray.
+
+100% CPU-only (`pytest -v -p no:anyio -W error`). Covers:
+  1. `IncrementalSpeechDeltaBuffer` (immediate flush on `"Hey! "`, zero `min_chars=24` stall)
+     and `derive_mouth_stream_url`.
+  2. `StatefulMouthStreamClient` full lifecycle:
+       - `open` -> multi-chunk `push` -> `finish` (single continuous `stream_id`)
+       - mid-turn `abort` on barge-in (idempotent teardown)
+       - automatic backward-compatible fallback to `/v1/mouth/speak` on HTTP 404/405/501
+  3. `DirectAudioSkydiveSession` + `DualMouthAdapter` end-to-end async voice turns:
+       - continuous stateful streaming across multi-sentence LLM deltas
+       - barge-in cancellation calling `/v1/mouth/stream` `action="abort"` + zero SHM leaks
+       - seamless fallback to `/v1/mouth/speak` against an older sidecar
+  4. Opt-in `Neural Link X-Ray` end-to-end gating:
+       - zero overhead when off (`include_xray` omitted from `/v1/ear/project`, no `ear_xray` event)
+       - enabled via WS `config` or `select_pipeline` (`include_xray=True`) -> `ear_xray` + `turn_complete`
+  5. Studio v2 ES module & HTML calm-surface gating verification via Node.js.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from typing import Any, Mapping
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from kvlink.chimera.chimerad import ChimeraDaemon, OrganEndpointConfig
+from kvlink.chimera.direct_audio_ws_server import (
+    DirectAudioSkydiveSession,
+    DualMouthAdapter,
+)
+from kvlink.chimera.flare_audio_bridge import (
+    FLARE_AUDIO_HIDDEN_SIZE,
+    PluggableEarBridge,
+)
+from kvlink.chimera.streaming_tts import (
+    IncrementalSpeechDeltaBuffer,
+    StatefulMouthStreamClient,
+    derive_mouth_stream_url,
+)
+from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+STUDIO_V2_DIR = REPO_ROOT / "studio_v2"
+
+
+def _pcm16_tone(n_samples: int = 1920, amp: int = 3000) -> bytes:
+    return b"".join(struct.pack("<h", amp if (i % 2 == 0) else -amp) for i in range(n_samples))
+
+
+def _fake_bf16_b64(num_tokens: int = 12, hidden_size: int = FLARE_AUDIO_HIDDEN_SIZE) -> str:
+    # BF16 1.0 == 0x3F80 (little-endian: b"\x80\x3f")
+    raw = b"\x80\x3f" * (num_tokens * hidden_size)
+    return base64.b64encode(raw).decode("ascii")
+
+
+class _MockSidecarState:
+    def __init__(self, *, support_mouth_stream: bool = True) -> None:
+        self.support_mouth_stream = support_mouth_stream
+        self.lock = threading.Lock()
+        self.mouth_stream_calls: list[dict[str, Any]] = []
+        self.mouth_speak_calls: list[dict[str, Any]] = []
+        self.ear_project_calls: list[dict[str, Any]] = []
+        self.open_streams: dict[str, dict[str, Any]] = {}
+        self.stream_counter = 0
+        self.aborted_stream_ids: list[str] = []
+
+
+def _start_mock_sidecar(state: _MockSidecarState) -> tuple[ThreadingHTTPServer, int]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _fmt: str, *_args: Any) -> None:
+            return
+
+        def _send(self, code: int, obj: dict[str, Any]) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            cl = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(cl).decode("utf-8")) if cl > 0 else {}
+            path = self.path.split("?", 1)[0]
+
+            if path == "/v1/ear/project":
+                with state.lock:
+                    state.ear_project_calls.append(dict(body))
+                res: dict[str, Any] = {
+                    "ok": True,
+                    "format": "processor_output",
+                    "modality": "image",
+                    "dtype": "bfloat16",
+                    "num_tokens": 12,
+                    "hidden_size": FLARE_AUDIO_HIDDEN_SIZE,
+                    "effective_hz": 7.5,
+                    "precomputed_embeddings_b64": _fake_bf16_b64(12, FLARE_AUDIO_HIDDEN_SIZE),
+                }
+                if body.get("include_xray"):
+                    res["xray_tokens"] = [
+                        {"idx": 0, "slot_type": "boundary", "label": "<audio_start>", "norm": 1.0, "rms": 0.022, "top_neighbors": []},
+                        {"idx": 1, "slot_type": "prosody", "label": "PROS/0", "norm": 1.0, "rms": 0.022, "top_neighbors": [{"token": "[PROS]", "token_id": 10, "cosine": 0.06}]},
+                        {"idx": 9, "slot_type": "speech", "label": "", "norm": 1.0, "rms": 0.022, "top_neighbors": [{"token": "part", "token_id": 949, "cosine": 0.43}, {"token": "party", "token_id": 4614, "cosine": 0.41}]},
+                        {"idx": 10, "slot_type": "speech", "label": "", "norm": 1.0, "rms": 0.022, "top_neighbors": [{"token": "all", "token_id": 682, "cosine": 0.77}, {"token": "always", "token_id": 2744, "cosine": 0.51}]},
+                        {"idx": 11, "slot_type": "speech", "label": "", "norm": 1.0, "rms": 0.022, "top_neighbors": [{"token": "long", "token_id": 1317, "cosine": 0.81}, {"token": "along", "token_id": 3235, "cosine": 0.49}]},
+                    ]
+                    res["xray_meta"] = {
+                        "vocab_loaded": True,
+                        "manifold": "Qwen4-35B-A3B",
+                        "hidden_size": FLARE_AUDIO_HIDDEN_SIZE,
+                        "num_tokens": 12,
+                        "top_k": int(body.get("xray_top_k", 2)),
+                        "compute_ms": 1.4,
+                    }
+                self._send(200, res)
+                return
+
+            if path == "/v1/mouth/stream":
+                with state.lock:
+                    state.mouth_stream_calls.append(dict(body))
+                if not state.support_mouth_stream:
+                    self._send(404, {"ok": False, "error": "Unknown POST route: /v1/mouth/stream"})
+                    return
+                action = str(body.get("action") or "").lower()
+                if action == "open":
+                    with state.lock:
+                        state.stream_counter += 1
+                        sid = f"mstream_test_{state.stream_counter}"
+                        state.open_streams[sid] = {"deltas": [], "closed": False}
+                    self._send(200, {
+                        "ok": True,
+                        "stream_id": sid,
+                        "state": "open",
+                        "sample_rate": int(body.get("sample_rate", 24_000)),
+                        "provider_id": "mock_moss_tts_stream",
+                    })
+                    return
+                if action == "push":
+                    sid = str(body.get("stream_id") or "")
+                    with state.lock:
+                        st = state.open_streams.get(sid)
+                        if st is None or st["closed"]:
+                            self._send(404, {"ok": False, "error": f"Unknown stream {sid}"})
+                            return
+                        st["deltas"].append(str(body.get("text_delta", "")))
+                        n_d = len(st["deltas"])
+                    pcm_b64 = base64.b64encode(_pcm16_tone(1920, amp=2500 + n_d * 100)).decode("ascii")
+                    self._send(200, {
+                        "ok": True,
+                        "stream_id": sid,
+                        "state": "streaming",
+                        "eof": False,
+                        "sample_rate": 24_000,
+                        "pcm16_b64": pcm_b64,
+                        "ttfa_ms": 42.5,
+                        "chunk_idx": n_d,
+                        "provider_id": "mock_moss_tts_stream",
+                    })
+                    return
+                if action == "finish":
+                    sid = str(body.get("stream_id") or "")
+                    with state.lock:
+                        st = state.open_streams.get(sid)
+                        if st is None or st["closed"]:
+                            self._send(404, {"ok": False, "error": f"Unknown stream {sid}"})
+                            return
+                        st["closed"] = True
+                    pcm_b64 = base64.b64encode(_pcm16_tone(960, amp=2200)).decode("ascii")
+                    self._send(200, {
+                        "ok": True,
+                        "stream_id": sid,
+                        "state": "closed",
+                        "eof": True,
+                        "sample_rate": 24_000,
+                        "pcm16_b64": pcm_b64,
+                        "ttfa_ms": 42.5,
+                        "provider_id": "mock_moss_tts_stream",
+                    })
+                    return
+                if action == "abort":
+                    sid = str(body.get("stream_id") or "")
+                    with state.lock:
+                        st = state.open_streams.get(sid)
+                        if st is not None:
+                            st["closed"] = True
+                        state.aborted_stream_ids.append(sid)
+                    self._send(200, {"ok": True, "stream_id": sid, "aborted": True, "state": "aborted"})
+                    return
+                self._send(400, {"ok": False, "error": f"Bad action: {action}"})
+                return
+
+            if path == "/v1/mouth/speak":
+                with state.lock:
+                    state.mouth_speak_calls.append(dict(body))
+                pcm_b64 = base64.b64encode(_pcm16_tone(1920, amp=3000)).decode("ascii")
+                self._send(200, {
+                    "ok": True,
+                    "sample_rate": 24_000,
+                    "pcm16_b64": pcm_b64,
+                    "provider_id": "mock_moss_tts_speak",
+                })
+                return
+
+            self._send(404, {"ok": False, "error": f"Unknown route: {path}"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, port
+
+
+class TestStatefulMouthStreamClient(unittest.TestCase):
+    def test_derive_mouth_stream_url_and_incremental_delta_buffer(self) -> None:
+        self.assertEqual(
+            derive_mouth_stream_url("http://127.0.0.1:18830/v1/mouth/speak"),
+            "http://127.0.0.1:18830/v1/mouth/stream",
+        )
+        self.assertEqual(
+            derive_mouth_stream_url("http://127.0.0.1:18830/v1/mouth/stream"),
+            "http://127.0.0.1:18830/v1/mouth/stream",
+        )
+        self.assertEqual(
+            derive_mouth_stream_url("http://127.0.0.1:18830"),
+            "http://127.0.0.1:18830/v1/mouth/stream",
+        )
+
+        # Short opening "Hey! " MUST flush immediately (zero 24-char artificial delay!)
+        buf = IncrementalSpeechDeltaBuffer()
+        self.assertEqual(buf.push("H"), [])
+        self.assertEqual(buf.push("ey"), [])
+        self.assertEqual(buf.push("! "), ["Hey! "])
+        self.assertEqual(buf.push("How are you"), ["How ", "are "])
+        self.assertEqual(buf.flush(), ["you"])
+        self.assertEqual(buf.flush(), [])
+
+    def test_stateful_stream_open_multi_push_finish_and_barge_in_abort(self) -> None:
+        st = _MockSidecarState(support_mouth_stream=True)
+        srv, port = _start_mock_sidecar(st)
+        try:
+            client = StatefulMouthStreamClient(mouth_url=f"http://127.0.0.1:{port}/v1/mouth/speak")
+            # 1. Complete turn: open -> multi-chunk push -> finish
+            handle = client.open_turn(steering_scales={"warm": 0.4}, sample_rate=24_000)
+            self.assertEqual(handle.mode, "stateful_stream")
+            self.assertTrue(client.stream_supported)
+            self.assertIsNotNone(handle.stream_id)
+
+            c1 = handle.push_delta("Hey! ")
+            c2 = handle.push_delta("How are ")
+            c3 = handle.push_delta("you today?")
+            c_end = handle.finish()
+
+            self.assertEqual(len(c1), 1)
+            self.assertEqual(len(c2), 1)
+            self.assertEqual(len(c3), 1)
+            self.assertEqual(len(c_end), 1)
+            self.assertTrue(handle.closed)
+            self.assertEqual(len(st.mouth_speak_calls), 0)
+
+            actions = [c["action"] for c in st.mouth_stream_calls]
+            self.assertEqual(actions, ["open", "push", "push", "push", "finish"])
+            sids = {c.get("stream_id") for c in st.mouth_stream_calls if c["action"] != "open"}
+            self.assertEqual(sids, {handle.stream_id})
+
+            # 2. Barge-in abort lifecycle (idempotent)
+            handle2 = client.open_turn(steering_scales={}, sample_rate=24_000)
+            _ = handle2.push_delta("Interrupt me ")
+            abort_res = handle2.abort(reason="duplex_jepa_barge_in")
+            self.assertTrue(abort_res.get("aborted"))
+            self.assertIn(handle2.stream_id, st.aborted_stream_ids)
+            # Subsequent pushes/finish/abort are clean no-ops
+            self.assertEqual(handle2.push_delta("ignored"), [])
+            self.assertEqual(handle2.finish(), [])
+            handle2.abort(reason="second_abort_noop")
+            self.assertEqual(st.aborted_stream_ids.count(handle2.stream_id), 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_automatic_fallback_to_mouth_speak_when_stream_endpoint_absent(self) -> None:
+        st = _MockSidecarState(support_mouth_stream=False)
+        srv, port = _start_mock_sidecar(st)
+        try:
+            client = StatefulMouthStreamClient(mouth_url=f"http://127.0.0.1:{port}/v1/mouth/speak")
+            handle = client.open_turn(steering_scales={"calm": 0.25}, sample_rate=24_000)
+            self.assertEqual(handle.mode, "fallback_speak")
+            self.assertFalse(client.stream_supported)
+
+            c1 = handle.push_delta("Hey! ")
+            c2 = handle.push_delta("All good")
+            c_end = handle.finish()
+            self.assertEqual(len(c1), 1)
+            self.assertEqual(len(c2), 0)
+            self.assertEqual(len(c_end), 1)
+            self.assertEqual([c["text"] for c in st.mouth_speak_calls], ["Hey!", "All good"])
+
+            # Second turn skips probing /v1/mouth/stream again (cached capability)
+            prev_stream_probes = len(st.mouth_stream_calls)
+            handle2 = client.open_turn()
+            self.assertEqual(handle2.mode, "fallback_speak")
+            self.assertEqual(len(st.mouth_stream_calls), prev_stream_probes)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestDirectAudioSessionStatefulMouthAndXray(unittest.TestCase):
+    def test_session_streams_single_mouth_turn_and_gates_xray(self) -> None:
+        st = _MockSidecarState(support_mouth_stream=True)
+        srv, port = _start_mock_sidecar(st)
+        try:
+            async def _run() -> None:
+                ear_url = f"http://127.0.0.1:{port}/v1/ear/project"
+                mouth_url = f"http://127.0.0.1:{port}/v1/mouth/speak"
+                client = StatefulMouthStreamClient(mouth_url=mouth_url)
+                mouth = DualMouthAdapter(mode="moss_realtime", live_mouth_stream_client=client)
+                ear = PluggableEarBridge(ear_http_url=ear_url, include_xray=False)
+
+                async def _streaming_brain(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                    on_text = turn_ctx["on_text_delta"]
+                    for chunk in ("Hey! ", "Your ", "neural ", "link ", "is ", "ready."):
+                        await on_text(chunk)
+                        await asyncio.sleep(0.005)
+                    return {
+                        "ok": True,
+                        "brain_mode": "live_neural",
+                        "provider_id": "test-brain",
+                        "content": "Hey! Your neural link is ready.",
+                        "token_ids": [1, 2, 3, 4],
+                    }
+
+                _streaming_brain.is_live_neural = True  # type: ignore[attr-defined]
+                events: list[dict[str, Any]] = []
+                audio_out: list[bytes] = []
+
+                async def _send_json(ev: dict[str, Any]) -> None:
+                    events.append(ev)
+
+                async def _send_bytes(b: bytes) -> None:
+                    audio_out.append(b)
+
+                sess = DirectAudioSkydiveSession(
+                    ear_bridge=ear,
+                    mouth_adapter=mouth,
+                    brain_turn_fn=_streaming_brain,
+                    ear_mode="live_neural",
+                    brain_mode="live_neural",
+                    send_json_fn=_send_json,
+                    send_bytes_fn=_send_bytes,
+                    chunk_delay_s=0.0,
+                    include_xray=False,
+                )
+
+                # Turn 1: X-Ray OFF -> zero include_xray sent, zero ear_xray events!
+                await sess.commit_utterance(pcm16_override=_pcm16_tone(3200), wait_for_completion=True)
+                self.assertEqual(len(st.ear_project_calls), 1)
+                self.assertNotIn("include_xray", st.ear_project_calls[0])
+                self.assertFalse(any(e.get("type") == "ear_xray" for e in events))
+                self.assertGreater(len(audio_out), 0)
+
+                # Verify single continuous stateful /v1/mouth/stream turn
+                open_calls = [c for c in st.mouth_stream_calls if c["action"] == "open"]
+                push_calls = [c for c in st.mouth_stream_calls if c["action"] == "push"]
+                finish_calls = [c for c in st.mouth_stream_calls if c["action"] == "finish"]
+                self.assertEqual(len(open_calls), 1)
+                self.assertGreaterEqual(len(push_calls), 2)
+                self.assertEqual(push_calls[0]["text_delta"], "Hey! ")
+                self.assertEqual(len(finish_calls), 1)
+                self.assertEqual(len(st.mouth_speak_calls), 0)
+
+                turn1_complete = [e for e in events if e.get("type") == "turn_complete"][-1]
+                self.assertEqual(turn1_complete["mouth_stream_mode"], "stateful_stream")
+                self.assertNotIn("xray_tokens", turn1_complete)
+
+                # Turn 2: Enable Neural Link X-Ray via WS config -> ear_xray emitted + turn_complete includes tokens!
+                ack = await sess.handle_control_message({"type": "config", "include_xray": True})
+                self.assertTrue(ack["include_xray"])
+                events.clear()
+                await sess.commit_utterance(pcm16_override=_pcm16_tone(3200), wait_for_completion=True)
+                self.assertEqual(len(st.ear_project_calls), 2)
+                self.assertTrue(st.ear_project_calls[1].get("include_xray"))
+
+                xray_events = [e for e in events if e.get("type") == "ear_xray"]
+                self.assertEqual(len(xray_events), 1)
+                toks = xray_events[0]["xray_tokens"]
+                self.assertEqual(toks[1]["slot_type"], "prosody")
+                self.assertEqual(toks[2]["top_neighbors"][0]["token"], "part")
+                self.assertAlmostEqual(toks[2]["top_neighbors"][0]["cosine"], 0.43, places=2)
+                turn2_complete = [e for e in events if e.get("type") == "turn_complete"][-1]
+                self.assertEqual(len(turn2_complete["xray_tokens"]), 5)
+
+                await sess.close()
+
+            asyncio.run(_run())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_barge_in_aborts_active_stateful_mouth_stream(self) -> None:
+        st = _MockSidecarState(support_mouth_stream=True)
+        srv, port = _start_mock_sidecar(st)
+        try:
+            async def _run() -> None:
+                ear_url = f"http://127.0.0.1:{port}/v1/ear/project"
+                mouth_url = f"http://127.0.0.1:{port}/v1/mouth/speak"
+                client = StatefulMouthStreamClient(mouth_url=mouth_url)
+                mouth = DualMouthAdapter(mode="moss_realtime", live_mouth_stream_client=client)
+                ear = PluggableEarBridge(ear_http_url=ear_url)
+                first_chunk_sent = asyncio.Event()
+
+                async def _slow_brain(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                    on_text = turn_ctx["on_text_delta"]
+                    await on_text("Hey! ")
+                    await asyncio.sleep(0.05)
+                    for i in range(12):
+                        if turn_ctx["cancel_event"].is_set():
+                            break
+                        await on_text(f"word{i} ")
+                        await asyncio.sleep(0.03)
+                    return {"ok": True, "brain_mode": "live_neural", "content": "Hey!"}
+
+                _slow_brain.is_live_neural = True  # type: ignore[attr-defined]
+
+                async def _on_json(ev: dict[str, Any]) -> None:
+                    if ev.get("type") == "speak_chunk":
+                        first_chunk_sent.set()
+
+                sess = DirectAudioSkydiveSession(
+                    ear_bridge=ear,
+                    mouth_adapter=mouth,
+                    brain_turn_fn=_slow_brain,
+                    ear_mode="live_neural",
+                    brain_mode="live_neural",
+                    send_json_fn=_on_json,
+                    chunk_delay_s=0.01,
+                )
+                task = await sess.commit_utterance(pcm16_override=_pcm16_tone(3200), wait_for_completion=False)
+                self.assertIsNotNone(task)
+                await asyncio.wait_for(first_chunk_sent.wait(), timeout=5.0)
+
+                barge_ev = await sess.handle_barge_in(reason="test_mid_turn_barge_in")
+                self.assertEqual(barge_ev["type"], "barge_in_flush")
+                self.assertEqual(barge_ev["active_shm_spans"], 0)
+                self.assertGreaterEqual(len(st.aborted_stream_ids), 1)
+                await sess.close()
+
+            asyncio.run(_run())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_chimerad_select_pipeline_and_topology_expose_xray_and_stream_protocol(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            daemon = ChimeraDaemon(
+                mode="live",
+                endpoints=OrganEndpointConfig(
+                    ear_url="http://127.0.0.1:18830/v1/ear/project",
+                    mouth_url="http://127.0.0.1:18830/v1/mouth/speak",
+                    reflex_url="http://127.0.0.1:18830/v1/reflex/tick",
+                    igor_audio_url="http://127.0.0.1:18820",
+                ),
+                audit_dir=Path(td),
+            )
+            topo0 = build_pipeline_topology(None, daemon)
+            self.assertFalse(topo0["include_xray"])
+            self.assertEqual(topo0["audio_out"]["streaming_protocol"], "stateful_stream")
+            self.assertTrue(topo0["audio_out"]["stream_endpoint_url"].endswith("/v1/mouth/stream"))
+
+            daemon.update_pipeline({"include_xray": True})
+            topo1 = build_pipeline_topology(None, daemon)
+            self.assertTrue(topo1["include_xray"])
+            self.assertTrue(daemon.ear_bridge.include_xray)
+
+            sess = daemon.create_direct_audio_session()
+            self.assertTrue(sess.include_xray)
+            self.assertTrue(sess.mouth.supports_stateful_stream)
+
+    def test_session_end_to_end_fallback_to_mouth_speak(self) -> None:
+        st = _MockSidecarState(support_mouth_stream=False)
+        srv, port = _start_mock_sidecar(st)
+        try:
+            async def _run() -> None:
+                ear_url = f"http://127.0.0.1:{port}/v1/ear/project"
+                mouth_url = f"http://127.0.0.1:{port}/v1/mouth/speak"
+                client = StatefulMouthStreamClient(mouth_url=mouth_url)
+                mouth = DualMouthAdapter(mode="moss_realtime", live_mouth_stream_client=client)
+                ear = PluggableEarBridge(ear_http_url=ear_url)
+
+                async def _brain(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                    await turn_ctx["on_text_delta"]("Hey! ")
+                    await turn_ctx["on_text_delta"]("Fallback works cleanly.")
+                    return {"ok": True, "brain_mode": "live_neural", "content": "Hey! Fallback works cleanly."}
+
+                _brain.is_live_neural = True  # type: ignore[attr-defined]
+                events: list[dict[str, Any]] = []
+
+                async def _on_json(ev: dict[str, Any]) -> None:
+                    events.append(ev)
+
+                sess = DirectAudioSkydiveSession(
+                    ear_bridge=ear,
+                    mouth_adapter=mouth,
+                    brain_turn_fn=_brain,
+                    ear_mode="live_neural",
+                    brain_mode="live_neural",
+                    send_json_fn=_on_json,
+                    chunk_delay_s=0.0,
+                )
+                await sess.commit_utterance(pcm16_override=_pcm16_tone(3200), wait_for_completion=True)
+                self.assertFalse(client.stream_supported)
+                self.assertGreaterEqual(len(st.mouth_speak_calls), 1)
+                tc = [e for e in events if e.get("type") == "turn_complete"][-1]
+                self.assertEqual(tc["mouth_stream_mode"], "fallback_speak")
+                await sess.close()
+
+            asyncio.run(_run())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestStudioV2NeuralXrayFrontend(unittest.TestCase):
+    def test_neural_xray_module_gating_rendering_and_calm_html_defaults(self) -> None:
+        html_src = (STUDIO_V2_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="voice-xray-strip"', html_src)
+        self.assertIn('class="voice-xray-strip dev-only is-hidden"', html_src)
+        self.assertIn('id="inspector-xray-panel"', html_src)
+        self.assertIn('class="inspector-xray-panel is-hidden"', html_src)
+
+        xray_js = STUDIO_V2_DIR / "modules" / "neural_xray.js"
+        self.assertTrue(xray_js.is_file())
+        node = shutil.which("node")
+        self.assertIsNotNone(node, "node binary is required for JS verification")
+
+        for mod in (
+            xray_js,
+            STUDIO_V2_DIR / "modules" / "theme_manager.js",
+            STUDIO_V2_DIR / "modules" / "settings_modal.js",
+            STUDIO_V2_DIR / "modules" / "inspector_drawer.js",
+            STUDIO_V2_DIR / "modules" / "door_voice.js",
+            STUDIO_V2_DIR / "app.js",
+        ):
+            proc = subprocess.run([node, "--check", str(mod)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, f"node --check failed for {mod.name}:\n{proc.stderr}")
+
+        xray_uri = xray_js.resolve().as_uri()
+        theme_uri = (STUDIO_V2_DIR / "modules" / "theme_manager.js").resolve().as_uri()
+        script = f"""
+        import {{
+          formatXrayTokenChip,
+          renderNeuralXrayStripHtml,
+          shouldShowNeuralXray,
+        }} from {json.dumps(xray_uri)};
+        import {{
+          getDevMode,
+          getNeuralLinkXray,
+          initThemeAndPrefs,
+        }} from {json.dumps(theme_uri)};
+
+        // 1. Calm defaults: BOTH Developer Mode and Neural Link X-Ray are OFF by default
+        if (getDevMode() !== false || getNeuralLinkXray() !== false) {{
+          throw new Error("Expected devMode=false and neuralLinkXray=false by default");
+        }}
+        const initPrefs = initThemeAndPrefs();
+        if (initPrefs.devMode !== false || initPrefs.neuralLinkXray !== false) {{
+          throw new Error("initThemeAndPrefs must default devMode & neuralLinkXray to false");
+        }}
+
+        // 2. Strict gating: X-Ray renders ONLY when BOTH devMode and neuralLinkXray are true
+        if (shouldShowNeuralXray({{ devMode: false, neuralLinkXray: false }})) throw new Error("Must be false");
+        if (shouldShowNeuralXray({{ devMode: false, neuralLinkXray: true }})) throw new Error("Must stay hidden when devMode=false");
+        if (shouldShowNeuralXray({{ devMode: true, neuralLinkXray: false }})) throw new Error("Must stay hidden when opt-in toggle is off");
+        if (!shouldShowNeuralXray({{ devMode: true, neuralLinkXray: true }})) throw new Error("Must be true when both are enabled");
+
+        // 3. Token formatting & HTML rendering with XSS escaping
+        const prosChip = formatXrayTokenChip({{ idx: 1, slot_type: "prosody", label: "PROS/0", top_neighbors: [{{ token: "[PROS]", cosine: 0.04 }}] }});
+        if (prosChip.slotType !== "prosody" || prosChip.displayText !== "[PROS/0]") {{
+          throw new Error("Unexpected prosody chip: " + JSON.stringify(prosChip));
+        }}
+        const spChip = formatXrayTokenChip({{
+          idx: 9,
+          slot_type: "speech",
+          top_neighbors: [
+            {{ token: "part", token_id: 949, cosine: 0.43 }},
+            {{ token: "party", token_id: 4614, cosine: 0.41 }},
+          ],
+        }});
+        if (spChip.displayText !== "part/party" || spChip.cosineText !== "0.43" || spChip.cosineBand !== "mid") {{
+          throw new Error("Unexpected speech chip: " + JSON.stringify(spChip));
+        }}
+        const html = renderNeuralXrayStripHtml({{
+          turn_id: 3,
+          effective_hz: 7.5,
+          hidden_size: 2048,
+          xray_meta: {{ manifold: "Qwen4-35B-A3B", vocab_loaded: true, compute_ms: 1.8 }},
+          xray_tokens: [
+            {{ idx: 1, slot_type: "prosody", label: "PROS/0", top_neighbors: [{{ token: "[PROS]", cosine: 0.05 }}] }},
+            {{ idx: 9, slot_type: "speech", top_neighbors: [{{ token: "part", cosine: 0.43 }}, {{ token: "party", cosine: 0.41 }}] }},
+            {{ idx: 10, slot_type: "speech", top_neighbors: [{{ token: "all", cosine: 0.77 }}] }},
+            {{ idx: 11, slot_type: "speech", top_neighbors: [{{ token: "<script>long</script>", cosine: 0.81 }}] }},
+          ],
+        }}, {{ compact: true }});
+        if (!html.includes("part/party") || !html.includes("0.43") || !html.includes("0.77") || !html.includes("0.81")) {{
+          throw new Error("Missing expected X-Ray token values in rendered HTML");
+        }}
+        if (html.includes("<script>")) {{
+          throw new Error("XSS escape failure in X-Ray HTML");
+        }}
+        console.log("NEURAL_XRAY_FRONTEND_OK");
+        """
+        proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 0, f"Node X-Ray check failed:\n{proc.stderr}")
+        self.assertIn("NEURAL_XRAY_FRONTEND_OK", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

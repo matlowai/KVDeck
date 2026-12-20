@@ -32,4 +32,27 @@
   .cfg-row-head, .ev-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
   .cfg-vals { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-family: var(--font-mono); font-size: 11px; color: var(--text-2); }
   .ev-payload { font-family: var(--font-mono); font-size: 11px; color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
+
+  /* Optional Neural Link X-Ray Strip (Calm Matte Obsidian · Developer Mode Only) */
+  .setting-row-sub { margin-left: 14px; border-left: 2px solid var(--border-strong); padding-left: 12px; }
+  .voice-xray-strip { width: 100%; max-width: 580px; margin-top: 6px; text-align: left; }
+  .inspector-xray-panel { margin-top: 8px; }
+  .xray-strip-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .xray-strip-card.is-compact { background: color-mix(in srgb, var(--surface) 82%, transparent); padding: 8px 11px; border-radius: 12px; }
+  .xray-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .xray-title { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-2); }
+  .xray-meta { font-size: 10.5px; color: var(--text-3); }
+  .xray-empty, .xray-note { font-size: 11px; color: var(--text-3); line-height: 1.4; }
+  .xray-chip-strip { display: flex; flex-wrap: wrap; gap: 5px; max-height: 156px; overflow-y: auto; }
+  .xray-strip-card.is-compact .xray-chip-strip { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; max-height: none; padding-bottom: 2px; }
+  .xray-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 7px; border: 1px solid var(--border); background: var(--canvas); color: var(--text-1); font-size: 11.5px; white-space: nowrap; flex: 0 0 auto; }
+  .xray-idx { font-size: 10px; color: var(--text-3); }
+  .xray-tok { font-weight: 500; }
+  .xray-cos { font-size: 10.5px; color: var(--text-3); }
+  .xray-slot-prosody { border-color: color-mix(in srgb, #818cf8 42%, var(--border)); background: color-mix(in srgb, #818cf8 10%, var(--canvas)); color: #c7d2fe; }
+  .xray-slot-speech.xray-band-high { border-color: var(--emerald-bd); background: var(--emerald-bg); }
+  .xray-slot-speech.xray-band-high .xray-cos { color: var(--emerald-hi); }
+  .xray-slot-speech.xray-band-mid { border-color: color-mix(in srgb, var(--emerald-bd) 55%, var(--border)); }
+  .xray-slot-pause { opacity: 0.68; border-style: dashed; color: var(--text-3); }
+  .xray-slot-boundary { opacity: 0.62; font-size: 10.5px; color: var(--text-3); }
 }

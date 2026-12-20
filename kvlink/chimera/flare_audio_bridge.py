@@ -1699,6 +1699,7 @@ class PluggableEarBridge:
         registry: Optional[PlatoEarCartridgeRegistry] = None,
         detached_sad_gate: bool = DEFAULT_DETACHED_SAD_GATE_ENABLED,
         sad_gate: Optional[DetachedSadNoveltyGate] = None,
+        include_xray: bool = False,
     ) -> None:
         self.registry = registry or PlatoEarCartridgeRegistry(initial_specs=specs)
         if registry is not None and specs:
@@ -1708,7 +1709,9 @@ class PluggableEarBridge:
             raise ValueError(f"ear_http_url must target loopback or private LAN, got {ear_http_url!r}")
         self.ear_http_url = ear_http_url
         self._projector_fn = projector_fn
+        self.include_xray = bool(include_xray)
         self.last_precomputed_payload: Optional[dict[str, Any]] = None
+        self.last_xray_payload: Optional[dict[str, Any]] = None
         self.sad_gate = sad_gate or DetachedSadNoveltyGate(enabled=bool(detached_sad_gate))
         if sad_gate is not None:
             self.sad_gate.enabled = bool(detached_sad_gate)
@@ -1818,25 +1821,31 @@ class PluggableEarBridge:
         *,
         sample_rate: int = 16_000,
         sad_prob_override: Optional[float] = None,
+        include_xray: Optional[bool] = None,
+        xray_top_k: int = 2,
     ) -> tuple[bytes, int, int]:
         """Project mono 16 kHz PCM16 bytes into validated shape-agnostic `[T_out, D]` BF16 bytes."""
         sr = int(sample_rate)
         if sr <= 0:
             raise ValueError(f"sample_rate must be positive, got {sr}")
         self.last_precomputed_payload = None
+        self.last_xray_payload = None
+        eff_xray = self.include_xray if include_xray is None else bool(include_xray)
         if self._projector_fn is not None:
             raw = self._projector_fn(pcm16_bytes, sr)
             return pack_bf16_audio_embeds(raw, expected_hidden_size=self.spec.hidden_size)
 
         if self.ear_http_url:
-            payload = json.dumps(
-                {
-                    "pcm16_b64": base64.b64encode(pcm16_bytes).decode("ascii"),
-                    "sample_rate": sr,
-                    "bridge_version": self.active_version,
-                    "checkpoint_path": self.checkpoint_path,
-                }
-            ).encode("utf-8")
+            req_body: dict[str, Any] = {
+                "pcm16_b64": base64.b64encode(pcm16_bytes).decode("ascii"),
+                "sample_rate": sr,
+                "bridge_version": self.active_version,
+                "checkpoint_path": self.checkpoint_path,
+            }
+            if eff_xray:
+                req_body["include_xray"] = True
+                req_body["xray_top_k"] = max(1, min(5, int(xray_top_k)))
+            payload = json.dumps(req_body).encode("utf-8")
             req = urllib.request.Request(
                 self.ear_http_url,
                 data=payload,
@@ -1881,6 +1890,17 @@ class PluggableEarBridge:
                 }
                 if body.get("effective_hz") is not None:
                     self.last_precomputed_payload["effective_hz"] = float(body["effective_hz"])
+                if eff_xray and isinstance(body.get("xray_tokens"), list):
+                    xray_meta = dict(body.get("xray_meta") or {}) if isinstance(body.get("xray_meta"), Mapping) else {}
+                    self.last_precomputed_payload["xray_tokens"] = list(body["xray_tokens"])
+                    self.last_precomputed_payload["xray_meta"] = xray_meta
+                    self.last_xray_payload = {
+                        "xray_tokens": list(body["xray_tokens"]),
+                        "xray_meta": xray_meta,
+                        "num_tokens": n_tok,
+                        "hidden_size": h_dim,
+                        "effective_hz": self.last_precomputed_payload.get("effective_hz"),
+                    }
                 return validated, n_tok, h_dim
             if "audio_embeds_b64" in body:
                 raw_b = base64.b64decode(str(body["audio_embeds_b64"]).encode("ascii"), validate=True)

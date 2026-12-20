@@ -1539,6 +1539,7 @@ def build_pipeline_topology(
         "schema": SCHEMA_PIPELINE_TOPOLOGY,
         "voice_reasoning_effort": voice_reasoning_effort,
         "voice_packet_mode": str(getattr(chimera, "_voice_packet_mode", "full_packet") or "full_packet"),
+        "include_xray": bool(getattr(chimera, "_include_xray", False)),
         "thinking_enabled": thinking_enabled,
         "thinking_badge": thinking_badge,
         "greeting_mode": greeting_mode,
@@ -1595,6 +1596,19 @@ def build_pipeline_topology(
                 "all_identity_bypass": bool(steering_info.get("all_identity_bypass", True)),
             },
             "endpoint_url": mouth_url,
+            "stream_endpoint_url": (
+                (mouth_url[: -len("/v1/mouth/speak")] + "/v1/mouth/stream")
+                if mouth_url.endswith("/v1/mouth/speak")
+                else (mouth_url if mouth_url.endswith("/v1/mouth/stream") else "")
+            ),
+            "streaming_protocol": (
+                "stateless_speak_fallback"
+                if (
+                    getattr(chimera, "_mouth_stream_client", None) is not None
+                    and getattr(chimera._mouth_stream_client, "stream_supported", None) is False
+                )
+                else ("stateful_stream" if mouth_live else "simulated")
+            ),
             "live": mouth_live,
             "enabled": mouth_enabled,
             "available_mouths": [dict(m) for m in DEFAULT_MOUTH_CATALOG],

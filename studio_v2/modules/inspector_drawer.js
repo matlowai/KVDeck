@@ -2,6 +2,7 @@
  * KVDeck Studio v2 — Right-Hand Developer Inspector Drawer (Config | Events | Audio & Caps)
  */
 import { DEFAULT_ECHO_TAIL_MS, DEFAULT_MAX_TOKENS, api, formatAecStatusBadge } from "../api.js";
+import { renderNeuralXrayStripHtml, shouldShowNeuralXray } from "./neural_xray.js";
 import {
   escapeHtml,
   fmtNum,
@@ -75,7 +76,10 @@ export function createInspectorDrawerController({ state, onTriggerBargeIn, onChr
       ["Operational Tier", `${formatTierDisplay(caps).label} (${caps?.operational_tier || "tier_0_http"})`],
       ["Audio IN (Ear)", `${topo?.audio_in?.badge_label || pairing} (${topo?.audio_in?.hidden_size || 2048}d)`],
       ["LLM Backbone", `${topo?.brain?.active?.model_id || "—"} (${topo?.brain?.active?.hidden_size || 2048}d)`],
-      ["Audio OUT (Mouth)", topo?.audio_out?.badge_label || "Off"],
+      [
+        "Audio OUT (Mouth)",
+        `${topo?.audio_out?.badge_label || "Off"}${topo?.audio_out?.streaming_protocol ? ` · ${topo.audio_out.streaming_protocol}` : ""}`,
+      ],
       ["Reflex", topo?.reflex?.badge_label || "CPU Fallback"],
       ["Adaptive AEC", `${aecBadge}${aecMeta}`],
       ["Echo Guard", `${state.echoMode} (tail ${DEFAULT_ECHO_TAIL_MS} ms · suppressed ${state.micFramesSuppressed} fr)`],
@@ -84,6 +88,13 @@ export function createInspectorDrawerController({ state, onTriggerBargeIn, onChr
     host.innerHTML = cards
       .map(([k, v]) => `<div class="kv-mini"><div class="kv-mini-label">${escapeHtml(k)}</div><div class="kv-mini-val">${escapeHtml(v)}</div></div>`)
       .join("");
+
+    const xrayHost = $("inspector-xray-panel");
+    if (xrayHost) {
+      const showXray = shouldShowNeuralXray(state);
+      xrayHost.classList.toggle("is-hidden", !showXray);
+      xrayHost.innerHTML = showXray ? renderNeuralXrayStripHtml(state.lastEarXray, { compact: false }) : "";
+    }
   }
 
   function toggle(force, tab = null) {

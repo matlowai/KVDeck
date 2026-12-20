@@ -87,6 +87,11 @@ from kvlink.chimera.spoken_normalizer import (
     normalize_for_speech,
     split_think_and_say,
 )
+from kvlink.chimera.streaming_tts import (
+    IncrementalSpeechDeltaBuffer,
+    StatefulMouthStreamClient,
+    StatefulMouthTurnHandle,
+)
 from kvlink.studio.brick_mount_guard import FailClosedBrickMountGuard
 
 # ---------------------------------------------------------------------------
@@ -745,6 +750,129 @@ def _float_samples_to_pcm16_bytes(samples: Sequence[float]) -> bytes:
     return bytes(buf)
 
 
+class DualMouthTurnStream:
+    """Single-turn continuous stateful streaming mouth session bound to `DualMouthAdapter`."""
+
+    def __init__(
+        self,
+        adapter: "DualMouthAdapter",
+        *,
+        chunk_delay_s: float = 0.005,
+        style_cue: Optional[str] = None,
+    ) -> None:
+        self._adapter = adapter
+        self._chunk_delay_s = float(chunk_delay_s)
+        self._style_cue = style_cue
+        self._handle: Optional[StatefulMouthTurnHandle] = None
+        self._sub_idx: int = 0
+        self._aborted: bool = False
+        self._finished: bool = False
+
+    @property
+    def stream_id(self) -> Optional[str]:
+        return self._handle.stream_id if self._handle is not None else None
+
+    @property
+    def stream_mode(self) -> str:
+        if self._handle is not None:
+            return self._handle.mode
+        return self._adapter.streaming_protocol
+
+    async def _ensure_open(self) -> StatefulMouthTurnHandle:
+        if self._handle is not None:
+            return self._handle
+        client = self._adapter._live_mouth_stream_client
+        if client is None:
+            raise RuntimeError("DualMouthTurnStream requires a live_mouth_stream_client")
+        eff_scales = list(self._adapter.steering_state["effective_scales"])
+        scales_map = {
+            axis: float(val)
+            for axis, val in zip(STEERSPEECH_DIAL_AXES, eff_scales)
+        }
+        self._handle = await asyncio.to_thread(
+            client.open_turn,
+            steering_scales=scales_map,
+            sample_rate=24_000,
+            mouth_mode=self._adapter.mode,
+            style_cue=self._style_cue,
+        )
+        return self._handle
+
+    async def _yield_sliced_pcm(self, raw_chunks: Sequence[bytes]):
+        max_chunk_bytes = 7_680
+        handle = self._handle
+        mode_tag = handle.mode if handle is not None else "stateful_stream"
+        sid = handle.stream_id if handle is not None else None
+        pid = (handle.provider_id if handle is not None else None) or self._adapter.provider_id
+        for ch in raw_chunks:
+            if self._aborted:
+                return
+            raw_b = bytes(ch)
+            if not raw_b:
+                continue
+            usable = len(raw_b) - (len(raw_b) % 2)
+            for off in range(0, usable, max_chunk_bytes):
+                if self._aborted:
+                    return
+                piece = raw_b[off : off + max_chunk_bytes]
+                if self._chunk_delay_s > 0:
+                    await asyncio.sleep(self._chunk_delay_s)
+                gated_pcm, gate_meta = self._adapter.mute_gate.process_pcm16(piece)
+                yield gated_pcm, {
+                    "mouth_mode": self._adapter.mode,
+                    "mouth_execution_mode": "live_neural",
+                    "mouth_stream_mode": mode_tag,
+                    "stream_id": sid,
+                    "synthetic_audio": False,
+                    "provider_id": pid,
+                    "chunk_idx": self._sub_idx,
+                    "sample_rate": handle.sample_rate if handle is not None else 24_000,
+                    "mute_gate": gate_meta,
+                }
+                self._sub_idx += 1
+
+    async def push_delta(self, text_delta: str):
+        if self._aborted or self._finished or not str(text_delta or "").strip():
+            return
+        handle = await self._ensure_open()
+        if self._aborted:
+            return
+        raw_chunks = await asyncio.to_thread(handle.push_delta, str(text_delta))
+        async for item in self._yield_sliced_pcm(raw_chunks):
+            yield item
+
+    async def finish(self, text_delta: Optional[str] = None):
+        if self._aborted or self._finished:
+            return
+        self._finished = True
+        if self._handle is None:
+            if not text_delta or not str(text_delta).strip():
+                return
+            await self._ensure_open()
+        handle = self._handle
+        if handle is None or self._aborted:
+            return
+        raw_chunks = await asyncio.to_thread(handle.finish, text_delta)
+        async for item in self._yield_sliced_pcm(raw_chunks):
+            yield item
+
+    async def abort(self, reason: str = "barge_in") -> dict[str, Any]:
+        self._aborted = True
+        self._finished = True
+        handle = self._handle
+        if handle is None:
+            return {"ok": True, "aborted": True, "already_closed": True, "reason": reason}
+        return await asyncio.to_thread(handle.abort, reason)
+
+    def abort_sync(self, reason: str = "barge_in") -> dict[str, Any]:
+        self._aborted = True
+        self._finished = True
+        handle = self._handle
+        if handle is None:
+            return {"ok": True, "aborted": True, "already_closed": True, "reason": reason}
+        return handle.abort(reason)
+
+
 class DualMouthAdapter:
     """Unified Dual-Mouth interface (`moss_realtime` | `h3_32x32`) + OnsetGuard + 24 ms MuteGate + SteerSpeech 8-dial clamp."""
 
@@ -757,6 +885,7 @@ class DualMouthAdapter:
         mute_gate: Optional[NonDestructiveMuteGate] = None,
         h3_cinema_synth_fn: Optional[Callable[[str, dict[str, Any]], Sequence[bytes]]] = None,
         live_mouth_synth_fn: Optional[Callable[[str, dict[str, Any]], Sequence[bytes]]] = None,
+        live_mouth_stream_client: Optional[StatefulMouthStreamClient] = None,
         provider_id: Optional[str] = None,
     ) -> None:
         self.mode = normalize_mouth_mode(mode)
@@ -770,17 +899,43 @@ class DualMouthAdapter:
         )
         self._h3_cinema_synth_fn = h3_cinema_synth_fn
         self._live_mouth_synth_fn = live_mouth_synth_fn
+        self._live_mouth_stream_client = live_mouth_stream_client
+        has_live = (live_mouth_stream_client is not None) or (live_mouth_synth_fn is not None)
         self.provider_id = str(
             provider_id
-            or ("chimera-live-mouth" if live_mouth_synth_fn is not None else f"simulated-{self.mode}")
+            or ("chimera-live-mouth" if has_live else f"simulated-{self.mode}")
         )
 
     @property
     def execution_mode(self) -> str:
         """Honest mouth execution mode: `'live_neural'` ONLY when backed by a real live neural synthesizer."""
-        if self._live_mouth_synth_fn is not None:
+        if self._live_mouth_stream_client is not None or self._live_mouth_synth_fn is not None:
             return "live_neural"
         return "simulated"
+
+    @property
+    def supports_stateful_stream(self) -> bool:
+        """True when backed by a live `StatefulMouthStreamClient` (with automatic fallback if sidecar is older)."""
+        return self._live_mouth_stream_client is not None
+
+    @property
+    def streaming_protocol(self) -> str:
+        if self._live_mouth_stream_client is not None:
+            if self._live_mouth_stream_client.stream_supported is False:
+                return "stateless_speak_fallback"
+            return "stateful_stream"
+        if self._live_mouth_synth_fn is not None:
+            return "stateless_speak"
+        return "simulated"
+
+    def open_turn_stream(
+        self,
+        *,
+        chunk_delay_s: float = 0.005,
+        style_cue: Optional[str] = None,
+    ) -> DualMouthTurnStream:
+        """Open a single continuous stateful streaming turn handle for `DirectAudioSkydiveSession`."""
+        return DualMouthTurnStream(self, chunk_delay_s=chunk_delay_s, style_cue=style_cue)
 
     @property
     def is_synthetic(self) -> bool:
@@ -915,6 +1070,11 @@ class DualMouthAdapter:
         return {
             "mouth_mode": self.mode,
             "execution_mode": self.execution_mode,
+            "streaming_protocol": self.streaming_protocol,
+            "stateful_stream_supported": bool(
+                self._live_mouth_stream_client is not None
+                and self._live_mouth_stream_client.stream_supported is not False
+            ),
             "synthetic_audio": self.is_synthetic,
             "provider_id": self.provider_id,
             "onset_guard_enabled": self.onset_guard_enabled,
@@ -965,6 +1125,7 @@ class DirectAudioSkydiveSession:
         mouth_adapter: Optional[DualMouthAdapter] = None,
         brick_guard: Optional[FailClosedBrickMountGuard] = None,
         detached_sad_gate: bool = DEFAULT_DETACHED_SAD_GATE_ENABLED,
+        include_xray: bool = False,
         send_json_fn: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
         send_bytes_fn: Optional[Callable[[bytes], Awaitable[None]]] = None,
         brain_turn_fn: Optional[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = None,
@@ -987,13 +1148,17 @@ class DirectAudioSkydiveSession:
         self.session_id = str(session_id or f"skydive_{uuid.uuid4().hex[:10]}")
         self.max_tokens = int(max_tokens)
         self.chunk_delay_s = float(chunk_delay_s)
+        self.include_xray = bool(include_xray)
 
         self.ear_bridge = ear_bridge or PluggableEarBridge(
             version=DEFAULT_EAR_BRIDGE_VERSION,
             detached_sad_gate=bool(detached_sad_gate),
+            include_xray=self.include_xray,
         )
         if ear_bridge is not None and detached_sad_gate is not None:
             self.ear_bridge.detached_sad_gate = bool(detached_sad_gate)
+        if ear_bridge is not None:
+            self.ear_bridge.include_xray = self.include_xray
         self.reflex_hook = reflex_hook or DuplexJepaReflexHook(version=DEFAULT_DUPLEX_JEPA_VERSION)
         self.brick_guard = brick_guard or FailClosedBrickMountGuard()
         self.shm_writer = shm_writer or ShmBf16AudioSpanWriter(
@@ -1220,6 +1385,7 @@ class DirectAudioSkydiveSession:
                 and self.per_organ_modes.get("brain") == "live_neural"
             ),
             "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
+            "include_xray": bool(self.include_xray),
             "greeting_mode": self.default_greeting_mode,
             "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
@@ -1584,9 +1750,12 @@ class DirectAudioSkydiveSession:
         boundary_tools = self.drain_completed_tool_results()
 
         cancel_event = threading.Event()
-        sentence_chunker = SentenceStreamChunker(min_chars=24)
+        use_stateful_mouth = self.mouth.supports_stateful_stream
+        delta_buffer = IncrementalSpeechDeltaBuffer() if use_stateful_mouth else None
+        sentence_chunker = None if use_stateful_mouth else SentenceStreamChunker(min_chars=1)
         tts_queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
         tts_task: Optional[asyncio.Task[int]] = None
+        active_turn_stream: Optional[DualMouthTurnStream] = None
         tts_error: Optional[str] = None
         full_thinking = ""
         full_text = ""
@@ -1594,44 +1763,88 @@ class DirectAudioSkydiveSession:
         did_stream_text = False
         sentences_queued = 0
         snap_handle: Optional[PreTurnSnapshotHandle] = None
+        turn_xray_tokens: Optional[list[dict[str, Any]]] = None
+        turn_xray_meta: Optional[dict[str, Any]] = None
+
+        async def _emit_mouth_pcm(pcm_chunk: bytes, meta: Mapping[str, Any]) -> None:
+            self._in_flight_audio_emitted_s += (len(pcm_chunk) / 2.0) / 24_000.0
+            await self._emit_json(
+                {
+                    "type": "speak_chunk",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "bytes": len(pcm_chunk),
+                    **dict(meta),
+                }
+            )
+            await self._emit_audio_bytes(pcm_chunk)
 
         async def _tts_consumer() -> int:
-            nonlocal tts_error
+            nonlocal tts_error, active_turn_stream
             emitted = 0
             try:
-                while True:
-                    sent = await tts_queue.get()
-                    if sent is None:
-                        break
-                    if turn_epoch != self._epoch or cancel_event.is_set():
-                        break
-                    clean_sent = str(sent).strip()
-                    if not clean_sent:
-                        continue
-                    self._is_speaking = True
-                    async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
-                        clean_sent,
-                        chunk_delay_s=self.chunk_delay_s,
-                    ):
+                if use_stateful_mouth:
+                    active_turn_stream = self.mouth.open_turn_stream(chunk_delay_s=self.chunk_delay_s)
+                    while True:
+                        piece = await tts_queue.get()
+                        if piece is None:
+                            break
+                        if turn_epoch != self._epoch or cancel_event.is_set():
+                            await active_turn_stream.abort(reason="barge_in")
+                            break
+                        if not str(piece).strip():
+                            continue
+                        self._is_speaking = True
+                        async for pcm_chunk, meta in active_turn_stream.push_delta(str(piece)):
+                            if turn_epoch != self._epoch or cancel_event.is_set():
+                                await active_turn_stream.abort(reason="barge_in")
+                                break
+                            emitted += 1
+                            await _emit_mouth_pcm(pcm_chunk, meta)
+                    if turn_epoch == self._epoch and not cancel_event.is_set():
+                        self._is_speaking = True
+                        async for pcm_chunk, meta in active_turn_stream.finish():
+                            if turn_epoch != self._epoch or cancel_event.is_set():
+                                await active_turn_stream.abort(reason="barge_in")
+                                break
+                            emitted += 1
+                            await _emit_mouth_pcm(pcm_chunk, meta)
+                    else:
+                        await active_turn_stream.abort(reason="barge_in")
+                else:
+                    while True:
+                        sent = await tts_queue.get()
+                        if sent is None:
+                            break
                         if turn_epoch != self._epoch or cancel_event.is_set():
                             break
-                        emitted += 1
-                        self._in_flight_audio_emitted_s += (len(pcm_chunk) / 2.0) / 24_000.0
-                        await self._emit_json(
-                            {
-                                "type": "speak_chunk",
-                                "session_id": self.session_id,
-                                "turn_id": turn_id,
-                                "epoch": turn_epoch,
-                                "bytes": len(pcm_chunk),
-                                **meta,
-                            }
-                        )
-                        await self._emit_audio_bytes(pcm_chunk)
+                        clean_sent = str(sent).strip()
+                        if not clean_sent:
+                            continue
+                        self._is_speaking = True
+                        async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
+                            clean_sent,
+                            chunk_delay_s=self.chunk_delay_s,
+                        ):
+                            if turn_epoch != self._epoch or cancel_event.is_set():
+                                break
+                            emitted += 1
+                            await _emit_mouth_pcm(pcm_chunk, meta)
             except asyncio.CancelledError:
+                if active_turn_stream is not None:
+                    try:
+                        await active_turn_stream.abort(reason="barge_in_cancelled")
+                    except Exception:
+                        pass
                 raise
             except Exception as exc:
                 tts_error = str(exc)
+                if active_turn_stream is not None:
+                    try:
+                        await active_turn_stream.abort(reason="tts_error")
+                    except Exception:
+                        pass
             finally:
                 self._is_speaking = False
             return emitted
@@ -1640,10 +1853,10 @@ class DirectAudioSkydiveSession:
             s = str(txt or "").strip().strip("`\"'.").strip()
             return s.upper() in ("[NO_REPLY]", "NO_REPLY", "<NO_REPLY>")
 
-        def _enqueue_sentence(sent: str) -> None:
+        def _enqueue_speech_piece(piece: str) -> None:
             nonlocal tts_task, sentences_queued
-            clean = str(sent or "").strip()
-            if not clean or _is_no_reply(clean) or turn_epoch != self._epoch or cancel_event.is_set():
+            raw_piece = str(piece or "")
+            if not raw_piece.strip() or _is_no_reply(raw_piece) or turn_epoch != self._epoch or cancel_event.is_set():
                 return
             if tts_task is None:
                 tts_task = asyncio.create_task(
@@ -1651,7 +1864,23 @@ class DirectAudioSkydiveSession:
                     name=f"tts_{self.session_id}_{turn_id}",
                 )
             sentences_queued += 1
-            tts_queue.put_nowait(clean)
+            tts_queue.put_nowait(raw_piece if use_stateful_mouth else raw_piece.strip())
+
+        def _push_text_to_mouth(text_delta: str) -> None:
+            if delta_buffer is not None:
+                for piece in delta_buffer.push(str(text_delta)):
+                    _enqueue_speech_piece(piece)
+            elif sentence_chunker is not None:
+                for sent in sentence_chunker.push(str(text_delta)):
+                    _enqueue_speech_piece(sent)
+
+        def _flush_text_to_mouth() -> None:
+            if delta_buffer is not None:
+                for tail in delta_buffer.flush():
+                    _enqueue_speech_piece(tail)
+            elif sentence_chunker is not None:
+                for tail_sent in sentence_chunker.flush():
+                    _enqueue_speech_piece(tail_sent)
 
         async def _on_thinking_delta(delta: str) -> None:
             nonlocal full_thinking, did_stream_thinking
@@ -1687,12 +1916,16 @@ class DirectAudioSkydiveSession:
                     "full_text": full_text,
                 }
             )
-            for sent in sentence_chunker.push(str(delta)):
-                _enqueue_sentence(sent)
+            _push_text_to_mouth(str(delta))
 
-        async def _cancel_tts() -> None:
+        async def _cancel_tts(reason: str = "barge_in") -> None:
             nonlocal tts_task
             cancel_event.set()
+            if active_turn_stream is not None:
+                try:
+                    await active_turn_stream.abort(reason=reason)
+                except Exception:
+                    pass
             if tts_task is not None:
                 if not tts_task.done():
                     tts_task.cancel()
@@ -1727,12 +1960,38 @@ class DirectAudioSkydiveSession:
                 self.ear_bridge.project_pcm16_to_bf16,
                 pcm16_data,
                 sample_rate=ATOMIC_WS_SAMPLE_RATE,
+                include_xray=self.include_xray,
             )
             precomputed_payload = (
                 dict(self.ear_bridge.last_precomputed_payload)
                 if isinstance(self.ear_bridge.last_precomputed_payload, Mapping)
                 else None
             )
+            if (
+                self.include_xray
+                and isinstance(precomputed_payload, Mapping)
+                and isinstance(precomputed_payload.get("xray_tokens"), list)
+            ):
+                turn_xray_tokens = list(precomputed_payload["xray_tokens"])
+                turn_xray_meta = (
+                    dict(precomputed_payload.get("xray_meta") or {})
+                    if isinstance(precomputed_payload.get("xray_meta"), Mapping)
+                    else {}
+                )
+                await self._emit_json(
+                    {
+                        "type": "ear_xray",
+                        "session_id": self.session_id,
+                        "turn_id": turn_id,
+                        "epoch": turn_epoch,
+                        "ear_version": self.ear_bridge.active_version,
+                        "num_tokens": num_tokens,
+                        "hidden_size": hidden_size,
+                        "effective_hz": precomputed_payload.get("effective_hz"),
+                        "xray_tokens": turn_xray_tokens,
+                        "xray_meta": turn_xray_meta,
+                    }
+                )
 
             # 2. Capture pre-turn CoW KV + 30-layer GDN recurrent-state snapshot BEFORE assistant reply!
             snap_handle = self.rollback_manager.capture_pre_turn_snapshot(
@@ -1889,8 +2148,7 @@ class DirectAudioSkydiveSession:
                         "full_text": say_text,
                     }
                 )
-                for sent in sentence_chunker.push(say_text):
-                    _enqueue_sentence(sent)
+                _push_text_to_mouth(say_text)
 
             await self._emit_json(
                 {
@@ -1906,9 +2164,8 @@ class DirectAudioSkydiveSession:
                 }
             )
 
-            # Flush any trailing sentence tail into streaming TTS
-            for tail_sent in sentence_chunker.flush():
-                _enqueue_sentence(tail_sent)
+            # Flush any trailing text into streaming TTS
+            _flush_text_to_mouth()
 
             chunks_emitted = 0
             if tts_task is not None:
@@ -1916,8 +2173,8 @@ class DirectAudioSkydiveSession:
                 chunks_emitted = await tts_task
                 tts_task = None
             elif say_text and turn_epoch == self._epoch:
-                # Defensive fallback if chunker produced nothing despite non-empty say_text
-                _enqueue_sentence(say_text)
+                # Defensive fallback if buffer produced nothing despite non-empty say_text
+                _enqueue_speech_piece(say_text)
                 if tts_task is not None:
                     tts_queue.put_nowait(None)
                     chunks_emitted = await tts_task
@@ -1961,12 +2218,18 @@ class DirectAudioSkydiveSession:
                 "think": think_text,
                 "say": say_text,
                 "sentences_streamed": sentences_queued,
+                "mouth_stream_mode": (
+                    active_turn_stream.stream_mode if active_turn_stream is not None else self.mouth.streaming_protocol
+                ),
                 "max_tokens": self.max_tokens,
                 "tool_results_delivered": boundary_tools,
                 "snapshot_commit": commit_info,
                 "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
                 "shm_ownership": self.shm_writer.session_telemetry(self.session_id),
             }
+            if turn_xray_tokens is not None:
+                summary["xray_tokens"] = turn_xray_tokens
+                summary["xray_meta"] = turn_xray_meta or {}
             self.turn_history.append(summary)
             await self._emit_json(summary)
             return summary
@@ -2100,6 +2363,9 @@ class DirectAudioSkydiveSession:
                 self.mouth.select_mode(str(msg.get("mouth_mode") or msg.get("mouth_engine")))
             if "detached_sad_gate" in msg and msg.get("detached_sad_gate") is not None:
                 self.ear_bridge.detached_sad_gate = bool(msg["detached_sad_gate"])
+            if "include_xray" in msg and msg.get("include_xray") is not None:
+                self.include_xray = bool(msg["include_xray"])
+                self.ear_bridge.include_xray = self.include_xray
             if isinstance(msg.get("duplex_thresholds"), Mapping):
                 dt = msg["duplex_thresholds"]
                 if dt.get("tau_yield") is not None:
@@ -2121,6 +2387,7 @@ class DirectAudioSkydiveSession:
                 "reflex": self.reflex_hook.status(),
                 "mouth": self.mouth.status(),
                 "brick_mount_guard": self.brick_guard.status(),
+                "include_xray": bool(self.include_xray),
                 "max_tokens": self.max_tokens,
             }
             await self._emit_json(resp)
@@ -2598,6 +2865,7 @@ class DirectAudioSkydiveSession:
                 and self.per_organ_modes.get("brain") == "live_neural"
             ),
             "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
+            "include_xray": bool(self.include_xray),
             "greeting_mode": self.default_greeting_mode,
             "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
