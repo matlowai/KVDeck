@@ -384,6 +384,31 @@ class StudioKernel:
         self._comments_lock = threading.RLock()
         self._docs_kb: Optional[CompanionKBIndex] = None
         self._mcp_bridge: Optional[StudioMCPBridge] = None
+        from kvlink.studio.pipeline_topology import ArenaEloLedger, infer_hidden_size_for_model
+
+        self.arena_elo = ArenaEloLedger(self.workspace_root)
+        self._custom_backbones: list[dict[str, Any]] = []
+        self._active_backbone_id: Optional[str] = None
+        boot_model = str(getattr(self.adapter, "default_model", "") or "Qwen4-35B-A3B")
+        boot_url = str(getattr(self.adapter, "base_url", "") or "").strip().rstrip("/")
+        boot_dim = infer_hidden_size_for_model(boot_model)
+        self._active_backbone_hidden_size: Optional[int] = boot_dim
+        self._boot_backbone: dict[str, Any] = {
+            "id": "boot_active",
+            "label": f"{boot_model} ({boot_url or getattr(self.adapter, 'name', 'adapter')})",
+            "adapter": str(getattr(self.adapter, "name", "openai") or "openai"),
+            "backend_url": boot_url,
+            "model_id": boot_model,
+            "context_window": int(getattr(self.adapter, "n_ctx", 0) or 262_144),
+            "hidden_size": boot_dim,
+            "kv_native_supported": bool(
+                callable(getattr(self.adapter, "capability", None))
+                and getattr(self.adapter.capability(), "native_kv_bricks", False)
+            ),
+            "direct_audio_protocol": "sglang_precomputed_embeddings" if boot_dim == 6656 else "flare_audio_embeds",
+            "direct_audio_url": boot_url,
+            "builtin": False,
+        }
         eff_catalog_path = (
             Path(catalog_path)
             if catalog_path is not None
@@ -10750,6 +10775,9 @@ class StudioKernel:
         tool_transcript: str = "",
         context_mode: Optional[str] = None,
         auto_page_turns: Optional[bool] = None,
+        *,
+        soul_preset: Optional[str] = None,
+        system_prompt_override: Optional[str] = None,
     ) -> dict[str, Any]:
         """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
 
@@ -10763,14 +10791,32 @@ class StudioKernel:
         eff_view = self._effective_chat_view(tid, view=view)
         eff_mode = validate_context_mode(context_mode) if context_mode is not None else "kv_os"
 
+        # Non-mutating ephemeral per-request system/soul overlay (for Arena Compare & strategy A/B)
+        ephemeral_system_parts: list[str] = []
+        if system_prompt_override and str(system_prompt_override).strip():
+            ephemeral_system_parts.append(str(system_prompt_override).strip())
+        if soul_preset and str(soul_preset).strip():
+            sp_key = str(soul_preset).strip()
+            soul_obj = SOUL_PRESETS.get(sp_key)
+            if soul_obj is not None:
+                principles_lines = "\n".join(f"- {p}" for p in (soul_obj.principles or ()))
+                ephemeral_system_parts.append(
+                    f"[Ephemeral 01_soul Overlay: {soul_obj.name} ({soul_obj.soul_id})]\n"
+                    f"{soul_obj.description}\n{principles_lines}".strip()
+                )
+            else:
+                ephemeral_system_parts.append(f"[Ephemeral 01_soul Overlay: {sp_key}]")
+        ephemeral_system_text = "\n\n".join(ephemeral_system_parts).strip()
+
         if eff_mode == "legacy":
             with self._lock:
                 thr = self.threads.get(tid) or {}
                 linear_turns = list(thr.get("turns") or [])
             tools_section = self._build_tools_prompt_block() if enable_tools else ""
             messages: list[dict[str, Any]] = []
-            if tools_section:
-                messages.append({"role": "system", "content": tools_section.strip()})
+            sys_chunks = [c for c in (ephemeral_system_text, tools_section.strip()) if c]
+            if sys_chunks:
+                messages.append({"role": "system", "content": "\n\n".join(sys_chunks)})
             for t in linear_turns:
                 u_txt = str(t.get("user") or "")
                 a_txt = str(t.get("assistant") or "")
@@ -10824,7 +10870,10 @@ class StudioKernel:
 
         os_table = self._build_live_os_memory_table(eff_view)
         user_tail = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}{hist_section}\n### USER REQUEST\n{message}{tool_transcript}"
-        messages = [{"role": "user", "content": user_tail}]
+        messages = []
+        if ephemeral_system_text:
+            messages.append({"role": "system", "content": ephemeral_system_text})
+        messages.append({"role": "user", "content": user_tail})
         return {
             "view": eff_view,
             "context_mode": "kv_os",
@@ -10850,6 +10899,10 @@ class StudioKernel:
         session_id: Optional[str] = None,
         allow_native_bricks: bool = False,
         auto_page_turns: Optional[bool] = None,
+        soul_preset: Optional[str] = None,
+        system_prompt_override: Optional[str] = None,
+        backend_url_override: Optional[str] = None,
+        lane_id: Optional[str] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Streaming Studio chat with policy-based execution (`kv_os` | `legacy`), per-session isolation, and normalized receipts."""
         eff_max_tokens = enforce_thinking_max_tokens(
@@ -10910,17 +10963,32 @@ class StudioKernel:
             yield ("done", {"ok": True, "inline_only": True, "actions": inline_actions, "context_mode": eff_mode})
             return
 
-        health = self.adapter.health()
+        active_adapter = self.adapter
+        ephemeral_backend_url: Optional[str] = None
+        if backend_url_override and str(backend_url_override).strip():
+            from kvlink.studio.pipeline_topology import validate_lan_url
+
+            clean_override = validate_lan_url(str(backend_url_override), field_name="backend_url_override")
+            cur_base = str(getattr(self.adapter, "base_url", "") or "").strip().rstrip("/")
+            if clean_override != cur_base:
+                ephemeral_backend_url = clean_override
+                active_adapter = OpenAIFallbackAdapter(
+                    base_url=clean_override,
+                    default_model=str(model or getattr(self.adapter, "default_model", "qwen4") or "qwen4"),
+                )
+                use_native_kv = False
+
+        health = active_adapter.health()
         if not health.get("live"):
-            yield ("error", {"error": f"Backend ({self.adapter.name}) offline: {health.get('error', 'unreachable')}"})
-            yield ("done", {"ok": False, "context_mode": eff_mode})
+            yield ("error", {"error": f"Backend ({active_adapter.name}) offline: {health.get('error', 'unreachable')}", "lane_id": lane_id})
+            yield ("done", {"ok": False, "context_mode": eff_mode, "lane_id": lane_id})
             return
 
         req_model = str(model or "").strip()
         if req_model and req_model.lower() != "auto":
             model_id = req_model
         else:
-            model_id = str(health.get("model_id") or getattr(self.adapter, "default_model", None) or "qwen4")
+            model_id = str(health.get("model_id") or getattr(active_adapter, "default_model", None) or "qwen4")
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         w0_before = self.working_memory.snapshot()
@@ -10948,7 +11016,7 @@ class StudioKernel:
         try:
             adapter_supports_brick_ids = False
             try:
-                adapter_supports_brick_ids = "brick_ids" in inspect.signature(self.adapter.stream_completion).parameters
+                adapter_supports_brick_ids = "brick_ids" in inspect.signature(active_adapter.stream_completion).parameters
             except Exception:
                 adapter_supports_brick_ids = False
             for round_idx in range(eff_max_rounds):
@@ -11026,6 +11094,8 @@ class StudioKernel:
                     tool_transcript=tool_transcript,
                     context_mode="kv_os" if use_native_kv else "legacy",
                     auto_page_turns=eff_auto_page,
+                    soul_preset=soul_preset,
+                    system_prompt_override=system_prompt_override,
                 )
                 cur_bricks = composed["bricks"]
                 messages = composed["messages"]
@@ -11039,14 +11109,14 @@ class StudioKernel:
                 self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
                 active_loop_prof = self.resolve_loop_detector_profile(cur_bricks)["active"]
                 active_loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
-                if hasattr(self.adapter, "set_loop_detector_profile"):
+                if hasattr(active_adapter, "set_loop_detector_profile"):
                     try:
-                        self.adapter.set_loop_detector_profile(active_loop_prof)
+                        active_adapter.set_loop_detector_profile(active_loop_prof)
                     except Exception:
                         pass
-                if hasattr(self.adapter, "set_loop_breaker_mode"):
+                if hasattr(active_adapter, "set_loop_breaker_mode"):
                     try:
-                        self.adapter.set_loop_breaker_mode(active_loop_mode)
+                        active_adapter.set_loop_breaker_mode(active_loop_mode)
                     except Exception:
                         pass
                 stream_kwargs: dict[str, Any] = {
@@ -11057,7 +11127,7 @@ class StudioKernel:
                     "max_tokens": eff_max_tokens,
                 }
                 try:
-                    sig_params = inspect.signature(self.adapter.stream_completion).parameters
+                    sig_params = inspect.signature(active_adapter.stream_completion).parameters
                     if "loop_detector_profile" in sig_params or any(
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
                     ):
@@ -11082,7 +11152,7 @@ class StudioKernel:
                     round_first_content_ms: Optional[float] = None
                     live_out_sid: Optional[str] = None
                     round_p_loop_series: list[float] = []
-                    for ev in self.adapter.stream_completion(**stream_kwargs):
+                    for ev in active_adapter.stream_completion(**stream_kwargs):
                         if _is_cancelled():
                             cancelled = True
                             break
@@ -11435,7 +11505,13 @@ class StudioKernel:
             "tok_per_s": eff_tok_per_s,
             "wall_s": last_stats.get("wall_s", round(turn_total_ms / 1000.0, 3)),
             "cutoff": bool(last_stats.get("cutoff", False)),
+            "closed_think": not bool(last_stats.get("cutoff", False)),
             "max_tokens": eff_max_tokens,
+            "model_id": model_id,
+            "lane_id": lane_id,
+            "soul_preset_override": soul_preset,
+            "backend_url_override": ephemeral_backend_url,
+            "retcon_excised_count": eff_tombstones_applied,
             "dpo_scale": last_stats.get("dpo_scale", self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE)),
             "dpo_scale_mode": last_stats.get("dpo_scale_mode", self.get_runtime_params().get("dpo_scale_mode")),
             "kvlink_loop": last_stats.get("kvlink_loop"),
@@ -13699,6 +13775,149 @@ class StudioKernel:
             "min_thinking_max_tokens": MIN_THINKING_MAX_TOKENS,
             "clamped_to_64k_floor": clamped_from_floor,
             "health": health,
+        }
+
+    def select_backend(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        chimera: Any = None,
+        chimera_mode: str = "auto",
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Hot-swap the active LLM backbone live (loopback/LAN guarded, standing 256k/64k ceiling)."""
+        from kvlink.studio.pipeline_topology import (
+            DEFAULT_BACKBONE_PRESETS,
+            infer_hidden_size_for_model,
+            validate_lan_url,
+        )
+
+        if actor != "human":
+            raise PermissionError("Backend selection requires human principal")
+        data = dict(payload or {})
+        backbone_id = str(data.get("backbone_id") or data.get("id") or "").strip()
+
+        all_known = list(DEFAULT_BACKBONE_PRESETS) + list(self._custom_backbones)
+        if self._boot_backbone:
+            all_known.append(self._boot_backbone)
+        preset = next((p for p in all_known if p.get("id") == backbone_id), None) if backbone_id else None
+
+        adapter_type = str(
+            data.get("adapter")
+            or data.get("adapter_type")
+            or (preset.get("adapter") if preset else "")
+            or "openai"
+        ).strip().lower()
+        raw_backend_url = str(
+            data.get("backend_url")
+            or data.get("base_url")
+            or (preset.get("backend_url") if preset else "")
+            or ""
+        ).strip()
+        clean_backend_url = validate_lan_url(raw_backend_url, field_name="backend_url")
+
+        model_id = str(
+            data.get("model_id")
+            or data.get("default_model")
+            or (preset.get("model_id") if preset else "")
+            or "Qwen4-35B-A3B"
+        ).strip()
+        raw_igor_url = data.get("igor_audio_url")
+        if raw_igor_url is None and preset and preset.get("direct_audio_protocol") == "sglang_precomputed_embeddings":
+            raw_igor_url = preset.get("direct_audio_url")
+        clean_igor_url = (
+            validate_lan_url(str(raw_igor_url), allow_empty=True, field_name="igor_audio_url")
+            if raw_igor_url is not None
+            else None
+        )
+
+        raw_flare_url = data.get("flare_audio_url")
+        if raw_flare_url is None and preset and preset.get("direct_audio_protocol") == "flare_audio_embeds":
+            raw_flare_url = preset.get("direct_audio_url")
+        clean_flare_url = (
+            validate_lan_url(str(raw_flare_url), allow_empty=True, field_name="flare_audio_url")
+            if raw_flare_url is not None
+            else None
+        )
+
+        # Enforce standing 256k default / >= 64k floor (never silent cap)
+        req_max = data.get("max_tokens")
+        eff_max = enforce_thinking_max_tokens(
+            int(req_max) if req_max is not None else DEFAULT_THINKING_MAX_TOKENS
+        )
+
+        reconf = self.reconfigure_adapter(
+            adapter_type=adapter_type,
+            base_url=clean_backend_url,
+            default_model=model_id,
+            max_tokens=eff_max,
+            api_key=data.get("api_key"),
+            actor=actor,
+        )
+
+        hidden_size = infer_hidden_size_for_model(
+            model_id,
+            backbone_id,
+            explicit=data.get("hidden_size") or (preset.get("hidden_size") if preset else None),
+        )
+        eff_id = backbone_id or f"custom_{hashlib.sha256(f'{adapter_type}:{clean_backend_url}:{model_id}'.encode()).hexdigest()[:8]}"
+        eff_label = str(
+            data.get("label")
+            or (preset.get("label") if preset else "")
+            or f"{model_id} ({clean_backend_url})"
+        )
+
+        with self._lock:
+            self._active_backbone_id = eff_id
+            self._active_backbone_hidden_size = hidden_size
+            if preset is None and not any(b.get("id") == eff_id for b in self._custom_backbones):
+                self._custom_backbones.append(
+                    {
+                        "id": eff_id,
+                        "label": eff_label,
+                        "adapter": adapter_type,
+                        "backend_url": clean_backend_url,
+                        "model_id": model_id,
+                        "context_window": int(data.get("context_window") or 262_144),
+                        "hidden_size": hidden_size,
+                        "kv_native_supported": adapter_type in ("helios", "llama_cpp"),
+                        "direct_audio_protocol": (
+                            "sglang_precomputed_embeddings"
+                            if clean_igor_url or hidden_size == 6656
+                            else "flare_audio_embeds"
+                        ),
+                        "direct_audio_url": clean_igor_url or clean_flare_url or clean_backend_url,
+                        "builtin": False,
+                    }
+                )
+
+        if chimera is not None:
+            try:
+                chimera.sync_from_kernel(
+                    self,
+                    mode=chimera_mode,
+                    igor_audio_url=clean_igor_url if clean_igor_url is not None else None,
+                )
+                pipe_patch: dict[str, Any] = {}
+                if clean_igor_url is not None:
+                    pipe_patch["igor_audio_url"] = clean_igor_url
+                if clean_flare_url is not None:
+                    pipe_patch["flare_audio_url"] = clean_flare_url
+                if pipe_patch and hasattr(chimera, "update_pipeline"):
+                    chimera.update_pipeline(pipe_patch)
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "backbone_id": eff_id,
+            "label": eff_label,
+            "adapter": reconf["adapter"],
+            "backend_url": clean_backend_url,
+            "model_id": model_id,
+            "hidden_size": hidden_size,
+            "max_tokens": reconf["max_tokens"],
+            "reconfigure": reconf,
         }
 
     # ------------------------------------------------------------------

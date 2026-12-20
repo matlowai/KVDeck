@@ -1,0 +1,337 @@
+/**
+ * KVDeck Studio v2 — Closure-Isolated Portable Headless API Client
+ *
+ * Captures `window.__STUDIO_HUMAN_TOKEN__` into a private module closure on init
+ * and deletes it from `window` so third-party skins/scripts cannot inspect it.
+ */
+
+export const DEFAULT_MAX_TOKENS = 262144;
+export const MIN_THINKING_MAX_TOKENS = 65536;
+
+let _capturedHumanToken = "";
+
+export function captureHumanToken() {
+  if (typeof window !== "undefined" && typeof window.__STUDIO_HUMAN_TOKEN__ === "string") {
+    const raw = window.__STUDIO_HUMAN_TOKEN__;
+    if (raw) {
+      _capturedHumanToken = raw;
+    }
+    try {
+      delete window.__STUDIO_HUMAN_TOKEN__;
+    } catch {
+      window.__STUDIO_HUMAN_TOKEN__ = undefined;
+    }
+  }
+  return _capturedHumanToken;
+}
+
+// Immediately capture and scrub token from `window` at module load time
+captureHumanToken();
+
+export function getHumanToken() {
+  if (!_capturedHumanToken) {
+    captureHumanToken();
+  }
+  return _capturedHumanToken;
+}
+
+export function buildHeaders(hasJsonBody = false) {
+  const headers = {};
+  const token = getHumanToken();
+  if (token) {
+    headers["X-Studio-Human-Token"] = token;
+  }
+  if (hasJsonBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
+}
+
+async function requestJson(path, { method = "GET", body = undefined } = {}) {
+  const hasBody = body !== undefined;
+  const resp = await fetch(path, {
+    method,
+    headers: buildHeaders(hasBody),
+    body: hasBody ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  const text = await resp.text();
+  let parsed = {};
+  if (text.trim()) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { raw: text };
+    }
+  }
+  if (!resp.ok) {
+    const msg = parsed?.error || `HTTP ${resp.status} on ${method} ${path}`;
+    const err = new Error(msg);
+    err.status = resp.status;
+    err.payload = parsed;
+    throw err;
+  }
+  return parsed;
+}
+
+export const api = {
+  getCapabilities() {
+    return requestJson("/api/studio/capabilities");
+  },
+
+  getState() {
+    return requestJson("/api/studio/state");
+  },
+
+  getPipelineTopology() {
+    return requestJson("/api/studio/pipeline/topology");
+  },
+
+  selectBackend(payload) {
+    return requestJson("/api/studio/backend/select", { method: "POST", body: payload });
+  },
+
+  probeBackends(payload = {}) {
+    return requestJson("/api/studio/backend/probe", { method: "POST", body: payload });
+  },
+
+  selectChimeraPipeline(payload) {
+    return requestJson("/api/studio/chimera/pipeline/select", { method: "POST", body: payload });
+  },
+
+  updateSteerSpeechLora(payload) {
+    return requestJson("/api/studio/chimera/lora", { method: "POST", body: payload });
+  },
+
+  getEffectiveConfig({ sessionId = null, maxTokens = null, contextMode = null, promptTokens = 0 } = {}) {
+    const params = new URLSearchParams();
+    if (sessionId) params.set("session_id", String(sessionId));
+    if (maxTokens !== null && maxTokens !== undefined) params.set("max_tokens", String(maxTokens));
+    if (contextMode) params.set("context_mode", String(contextMode));
+    if (promptTokens > 0) params.set("prompt_tokens", String(promptTokens));
+    const q = params.toString();
+    return requestJson(`/api/studio/config/effective${q ? `?${q}` : ""}`);
+  },
+
+  replayEvents({ afterCursor = 0, sessionId = null, limit = 128 } = {}) {
+    const params = new URLSearchParams({
+      after_cursor: String(Math.max(0, Number(afterCursor) || 0)),
+      limit: String(Math.max(1, Math.min(512, Number(limit) || 128))),
+    });
+    if (sessionId) params.set("session_id", String(sessionId));
+    return requestJson(`/api/studio/events/replay?${params.toString()}`);
+  },
+
+  getCanonicalCoreLayers() {
+    return requestJson("/api/studio/core/layers?format=canonical");
+  },
+
+  editCoreLayer(payload) {
+    return requestJson("/api/studio/core/layers", { method: "PUT", body: payload });
+  },
+
+  saveCoreBundle(payload = {}) {
+    return requestJson("/api/studio/core/save", { method: "POST", body: payload });
+  },
+
+  listCorePresets() {
+    return requestJson("/api/studio/core/list_presets");
+  },
+
+  swapWorkspaceSoul(payload) {
+    return requestJson("/api/studio/workspace/soul", { method: "POST", body: payload });
+  },
+
+  runSleepConsolidate(payload = {}) {
+    return requestJson("/api/studio/memory/sleep_consolidate", { method: "POST", body: payload });
+  },
+
+  listFiles(prefix = "") {
+    const q = prefix ? `?prefix=${encodeURIComponent(prefix)}` : "";
+    return requestJson(`/api/studio/files${q}`);
+  },
+
+  mountFile(path, tier = "T1") {
+    return requestJson("/api/studio/kv/mount", { method: "POST", body: { path, tier } });
+  },
+
+  evictBrick(brickId) {
+    return requestJson("/api/studio/kv/evict", { method: "POST", body: { brick_id: brickId } });
+  },
+
+  pinBrick(brickId, pinned = true) {
+    return requestJson("/api/studio/kv/pin", { method: "POST", body: { brick_id: brickId, pinned } });
+  },
+
+  syncKv() {
+    return requestJson("/api/studio/kv/sync", { method: "POST", body: {} });
+  },
+
+  runMatchedCompare({
+    message,
+    mountFiles = [],
+    maxTokens = DEFAULT_MAX_TOKENS,
+    executionMode = "sequential",
+    counterbalance = false,
+  }) {
+    const effectiveMax = Math.max(MIN_THINKING_MAX_TOKENS, Number(maxTokens) || DEFAULT_MAX_TOKENS);
+    return requestJson("/api/studio/compare/run", {
+      method: "POST",
+      body: {
+        message,
+        mount_files: mountFiles.length ? mountFiles : undefined,
+        max_tokens: effectiveMax,
+        execution_mode: executionMode,
+        counterbalance: Boolean(counterbalance),
+      },
+    });
+  },
+
+  recordCompareVote(payload) {
+    return requestJson("/api/studio/compare/vote", { method: "POST", body: payload });
+  },
+
+  getCompareElo() {
+    return requestJson("/api/studio/compare/elo");
+  },
+
+  getChimeraStatus() {
+    return requestJson("/api/studio/chimera/status");
+  },
+
+  bargeInChimera(reason = "studio_v2_barge_in") {
+    return requestJson("/api/studio/chimera/barge_in", { method: "POST", body: { reason } });
+  },
+
+  testChimeraMouth(text = "KVDeck voice output and echo cancellation are online.") {
+    return requestJson("/api/studio/chimera/test_mouth", { method: "POST", body: { text } });
+  },
+
+  async streamChat(
+    {
+      message,
+      threadId = null,
+      sessionId = null,
+      contextMode = "kv_os",
+      maxTokens = DEFAULT_MAX_TOKENS,
+      enableTools = false,
+      allowNativeBricks = false,
+      model = null,
+      modelOverride = null,
+      soulPreset = null,
+      systemPromptOverride = null,
+      backendUrlOverride = null,
+      laneId = null,
+    },
+    handlers = {},
+  ) {
+    const effectiveMax = Math.max(MIN_THINKING_MAX_TOKENS, Number(maxTokens) || DEFAULT_MAX_TOKENS);
+    const body = {
+      message,
+      thread_id: threadId,
+      context_mode: contextMode,
+      max_tokens: effectiveMax,
+      enable_tools: Boolean(enableTools),
+      allow_native_bricks: Boolean(allowNativeBricks),
+    };
+    if (sessionId) body.session_id = sessionId;
+    if (model) body.model = model;
+    if (modelOverride) body.model_override = modelOverride;
+    if (soulPreset) body.soul_preset = soulPreset;
+    if (systemPromptOverride) body.system_prompt_override = systemPromptOverride;
+    if (backendUrlOverride) body.backend_url_override = backendUrlOverride;
+    if (laneId) body.lane_id = laneId;
+
+    const resp = await fetch("/api/studio/chat", {
+      method: "POST",
+      headers: buildHeaders(true),
+      body: JSON.stringify(body),
+      cache: "no-store",
+    });
+
+    if (!resp.ok || !resp.body) {
+      const txt = await resp.text().catch(() => "");
+      throw new Error(txt || `Chat request failed with HTTP ${resp.status}`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const dispatchBlock = (block) => {
+      const lines = block.split(/\r?\n/);
+      let eventName = "message";
+      const dataLines = [];
+      for (const ln of lines) {
+        if (!ln || ln.startsWith(":")) continue;
+        if (ln.startsWith("event:")) {
+          eventName = ln.slice(6).trim();
+        } else if (ln.startsWith("data:")) {
+          dataLines.push(ln.slice(5).trimStart());
+        }
+      }
+      if (!dataLines.length) return;
+      let payload = {};
+      try {
+        payload = JSON.parse(dataLines.join("\n"));
+      } catch {
+        payload = { raw: dataLines.join("\n") };
+      }
+      if (handlers.onEvent) handlers.onEvent(eventName, payload);
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx;
+      while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+        const block = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        dispatchBlock(block);
+      }
+    }
+    if (buffer.trim()) {
+      dispatchBlock(buffer);
+    }
+  },
+
+  subscribeEvents({ afterCursor = 0, sessionId = null, onEvent = () => {}, onStatus = () => {} } = {}) {
+    const params = new URLSearchParams();
+    const token = getHumanToken();
+    if (token) params.set("token", token);
+    if (afterCursor > 0) params.set("after_cursor", String(afterCursor));
+    if (sessionId) params.set("session_id", String(sessionId));
+    const url = `/api/studio/events${params.toString() ? `?${params.toString()}` : ""}`;
+    const es = new EventSource(url);
+
+    const handleRaw = (evName, rawEv) => {
+      let data = {};
+      try {
+        data = JSON.parse(rawEv.data || "{}");
+      } catch {
+        data = {};
+      }
+      onEvent(evName, data, rawEv.lastEventId || null);
+    };
+
+    es.onopen = () => onStatus("open");
+    es.onerror = () => onStatus("error");
+
+    const knownEvents = [
+      "connected",
+      "state_sync",
+      "soul_swapped",
+      "kv_mount",
+      "kv_evict",
+      "memory_diff",
+      "done",
+      "state.resync_required",
+    ];
+    for (const evName of knownEvents) {
+      es.addEventListener(evName, (ev) => handleRaw(evName, ev));
+    }
+    es.onmessage = (ev) => handleRaw("message", ev);
+    return es;
+  },
+};

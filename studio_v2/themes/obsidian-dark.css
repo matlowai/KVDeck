@@ -1,0 +1,50 @@
+/* KVDeck Studio v2 Theme: Obsidian Dark (Default Matte Obsidian) */
+:root,
+[data-theme="obsidian-dark"] {
+  color-scheme: dark;
+  --canvas: #0f0f11;
+  --rail: #17171a;
+  --surface: #1c1c21;
+  --surface-2: #24242b;
+  --hover-bg: rgba(255, 255, 255, 0.06);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-1: #ececf1;
+  --text-2: #9d9da8;
+  --text-3: #686873;
+  --pill-send-ink: #0f0f11;
+
+  --emerald: #10b981;
+  --emerald-hi: #34d399;
+  --emerald-bg: rgba(16, 185, 129, 0.12);
+  --emerald-bd: rgba(16, 185, 129, 0.34);
+  --sky: #38bdf8;
+  --sky-bg: rgba(56, 189, 248, 0.13);
+  --sky-bd: rgba(56, 189, 248, 0.36);
+  --blue: #60a5fa;
+  --indigo: #818cf8;
+  --amber: #f59e0b;
+  --amber-bg: rgba(245, 158, 11, 0.12);
+  --amber-bd: rgba(245, 158, 11, 0.34);
+  --red: #f87171;
+  --red-bg: rgba(248, 113, 113, 0.12);
+  --red-bd: rgba(248, 113, 113, 0.34);
+  --btn-primary-ink: #05130d;
+
+  /* v1 skin / visualizer compatibility aliases */
+  --bg: var(--canvas);
+  --bg-elev: var(--surface);
+  --bg-panel: var(--rail);
+  --text: var(--text-1);
+  --text-dim: var(--text-2);
+  --text-muted: var(--text-3);
+  --accent: var(--emerald-hi);
+  --accent-soft: var(--emerald-bg);
+  --t0: #93c5fd;
+  --t1: #34d399;
+  --t2: #fcd34d;
+  --t3: #cbd5e1;
+  --t4: #a5b4fc;
+  --danger: var(--red);
+  --warn: var(--amber);
+}

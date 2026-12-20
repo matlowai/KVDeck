@@ -1,0 +1,446 @@
+/**
+ * KVDeck Studio v2 — Door 1 Immersive Voice Stage Controller
+ *
+ * Manages Direct Neural Audio WS, 16 kHz / 20 ms mic capture, 3-mode Echo Guard,
+ * epoch-safe speaker playback, Test Voice Output, and the calm 3-slot Pipeline Pill.
+ */
+import {
+  DBFS_FLOOR,
+  DEFAULT_ECHO_TAIL_MS,
+  DEFAULT_MAX_TOKENS,
+  api,
+  connectDirectAudioWs,
+  createEpochSafeAudioReceiver,
+  createMicPcm16Streamer,
+  evaluateEchoGuard,
+  linearRmsToDbfs,
+} from "../api.js";
+import { renderVoicePipelinePill } from "./pipeline_topology.js";
+import {
+  TIER0_CHECK_SUBTITLE,
+  resolveVoiceOrbPresentation,
+  showToast,
+} from "./utils.js";
+
+export function createVoiceStageController({
+  state,
+  onAppendVoiceTurn,
+  onOpenPipelineSettings,
+  onDiagnosticsChanged,
+  onMicMeterChanged,
+}) {
+  const $ = (id) => document.getElementById(id);
+
+  function ensureAudioReceiver() {
+    if (state.audioReceiver) return state.audioReceiver;
+    state.audioReceiver = createEpochSafeAudioReceiver({
+      defaultSampleRate: 24000,
+      echoTailMs: DEFAULT_ECHO_TAIL_MS,
+      enableSpeakerOutput: true,
+      onPlayPcm() {
+        state.voiceOrbState = "speaking";
+        renderVoiceStage();
+      },
+      onStopPlayback() {
+        state.voiceOrbState = state.micMuted ? "muted" : "listening";
+        renderVoiceStage();
+      },
+    });
+    return state.audioReceiver;
+  }
+
+  function unlockSpeaker() {
+    return ensureAudioReceiver().unlockSpeaker();
+  }
+
+  function updateMicMeterUi(rms, dbfsInfo = null) {
+    const info = dbfsInfo || linearRmsToDbfs(rms, DBFS_FLOOR);
+    const now = Date.now();
+    state.micRms = rms;
+    state.micDbfs = info.dbfs;
+    state.micNormLevel = info.normalized;
+    if (info.normalized >= state.micPeakNorm) {
+      state.micPeakNorm = info.normalized;
+      state.micPeakHoldTs = now;
+    } else if (now - state.micPeakHoldTs > 420) {
+      state.micPeakNorm = Math.max(info.normalized, state.micPeakNorm - 0.035);
+    }
+    const speechNow = !state.micMuted && rms >= 0.015;
+    state.speechDetected = speechNow;
+
+    const orb = $("voice-orb");
+    if (orb) {
+      orb.style.setProperty("--orb-level", state.micMuted ? "0" : info.normalized.toFixed(3));
+      orb.classList.toggle("is-speech-detected", speechNow);
+    }
+    const roundedDb = Math.round(state.micDbfs);
+    if ($("mic-rms-fill")) $("mic-rms-fill").style.width = `${Math.round(state.micNormLevel * 100)}%`;
+    if ($("mic-peak-hold")) {
+      $("mic-peak-hold").style.left = `${Math.min(98, Math.round(state.micPeakNorm * 100))}%`;
+      $("mic-peak-hold").style.opacity = state.micPeakNorm > 0.02 ? "0.95" : "0";
+    }
+    if ($("mic-dbfs-label")) $("mic-dbfs-label").textContent = `${roundedDb} dB`;
+    const liveMeter = $("voice-live-meter");
+    if (liveMeter) {
+      liveMeter.classList.toggle("is-speech", speechNow);
+      liveMeter.textContent = state.micMuted
+        ? "Mic muted"
+        : speechNow
+          ? `Speech detected · ${roundedDb} dB`
+          : state.micActive
+            ? `Mic live · ${roundedDb} dB`
+            : `Mic ready · ${roundedDb} dB`;
+    }
+    onMicMeterChanged?.(state.micNormLevel, state.micDbfs);
+  }
+
+  function renderVoiceStage() {
+    const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
+    const receipt =
+      snap.latestProviderReceipt ||
+      state.voiceSessionReady?.provider_receipt ||
+      state.chimeraStatus?.provider_receipt ||
+      null;
+    const view = resolveVoiceOrbPresentation({
+      capabilities: state.capabilities,
+      chimeraStatus: state.chimeraStatus,
+      voiceSessionReady: state.voiceSessionReady,
+      providerReceipt: receipt,
+      topology: state.topology,
+      orbState: state.voiceOrbState,
+      micMuted: state.micMuted,
+      speakerActive: Boolean(snap.speakerActive),
+      echoMode: state.echoMode,
+      pttPressed: state.pttPressed,
+      voiceCaption: state.voiceCaption,
+    });
+
+    renderVoicePipelinePill($("voice-pipeline-pill"), state.topology, {
+      onOpenSlot: () => onOpenPipelineSettings?.(),
+    });
+
+    const orb = $("voice-orb");
+    if (orb) {
+      orb.className = `voice-orb state-${view.orbClass}${state.speechDetected && !state.micMuted ? " is-speech-detected" : ""}`;
+    }
+    if ($("voice-state-title")) $("voice-state-title").textContent = view.title;
+    if ($("voice-caption")) $("voice-caption").textContent = view.subtitle;
+    if ($("voice-honest-note")) $("voice-honest-note").textContent = view.honestNote;
+
+    $("btn-voice-mute")?.classList.toggle("is-muted", state.micMuted);
+    $("icon-mic-on")?.classList.toggle("is-hidden", state.micMuted);
+    $("icon-mic-off")?.classList.toggle("is-hidden", !state.micMuted);
+
+    const pttBtn = $("btn-voice-ptt");
+    const isPtt = state.echoMode === "push_to_talk";
+    if (pttBtn) {
+      pttBtn.classList.toggle("is-hidden", !isPtt);
+      pttBtn.classList.toggle("btn-ptt-active", isPtt && state.pttPressed);
+      pttBtn.textContent = state.pttPressed ? "Talking… (Release)" : "Hold Space to Talk";
+    }
+    $("btn-voice-send-turn")?.classList.toggle("is-hidden", !view.showSendTurn);
+    const testMouthBtn = $("btn-voice-test-mouth");
+    if (testMouthBtn) {
+      testMouthBtn.classList.toggle("is-hidden", !view.showTestMouth);
+      testMouthBtn.disabled = Boolean(state.testingMouth);
+      testMouthBtn.textContent = state.testingMouth ? "Testing Speaker…" : "Test Voice Output";
+    }
+    if ($("voice-pairing-meta")) $("voice-pairing-meta").textContent = view.pairing;
+    if ($("voice-guard-meta")) {
+      $("voice-guard-meta").textContent = `${state.echoMode} · ${state.micFramesSent} fr`;
+    }
+    onDiagnosticsChanged?.();
+  }
+
+  function sendManualVoiceTurn() {
+    unlockSpeaker();
+    if (state.audioWs && state.audioWs.readyState === 1) {
+      try {
+        state.voiceOrbState = "thinking";
+        state.voiceCaption = "Sending turn…";
+        state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
+        renderVoiceStage();
+      } catch {
+        showToast("Voice socket unavailable", true);
+      }
+    }
+  }
+
+  async function runTestMouthOutput() {
+    const rx = ensureAudioReceiver();
+    rx.unlockSpeaker();
+    state.testingMouth = true;
+    state.voiceCaption = "Testing live MOSS-TTS-Realtime speaker output…";
+    renderVoiceStage();
+
+    const text = "KVDeck voice output and echo cancellation are online.";
+    if (state.audioWs && state.audioWs.readyState === 1) {
+      try {
+        state.audioWs.send(JSON.stringify({ type: "test_mouth", text }));
+        return;
+      } catch {
+        // fall through to HTTP
+      }
+    }
+    try {
+      const res = await api.testChimeraMouth(text);
+      if (res?.ok && res.pcm16_b64) {
+        rx.playBase64Pcm16(res.pcm16_b64, res.sample_rate || 24000);
+        state.voiceCaption = res.spoken_text || text;
+      } else {
+        state.voiceCaption = res?.error || "Live MOSS-TTS-Realtime mouth endpoint is not connected.";
+        showToast(state.voiceCaption, true);
+      }
+    } catch (err) {
+      state.voiceCaption = err?.message || "Voice output test failed.";
+      showToast(state.voiceCaption, true);
+    } finally {
+      state.testingMouth = false;
+      renderVoiceStage();
+    }
+  }
+
+  async function triggerBargeIn(reason = "studio_v2_barge_in") {
+    const frame = ensureAudioReceiver().buildBargeIn(reason);
+    if (state.audioWs && state.audioWs.readyState === 1) state.audioWs.send(JSON.stringify(frame));
+    try {
+      await api.bargeInChimera(reason);
+    } catch {
+      // non-fatal
+    }
+    renderVoiceStage();
+  }
+
+  async function startVoiceSession() {
+    const rx = ensureAudioReceiver();
+    state.voiceModeActive = true;
+    state.micMuted = false;
+    state.voiceStatus = null;
+    state.testingMouth = false;
+    state.speechDetected = false;
+    const initView = resolveVoiceOrbPresentation({
+      capabilities: state.capabilities,
+      chimeraStatus: state.chimeraStatus,
+      voiceSessionReady: state.voiceSessionReady,
+      topology: state.topology,
+      echoMode: state.echoMode,
+    });
+    state.voiceOrbState = initView.isDirectAudioLive ? "listening" : "check";
+    state.voiceCaption = initView.isDirectAudioLive
+      ? "Speak naturally — Direct Neural Audio and AEC3 active."
+      : TIER0_CHECK_SUBTITLE;
+
+    $("chat-stage")?.classList.add("is-hidden");
+    $("voice-stage")?.classList.remove("is-hidden");
+    $("voice-stage")?.setAttribute("aria-hidden", "false");
+    $("mode-btn-chat")?.classList.remove("is-active");
+    $("mode-btn-voice")?.classList.add("is-active");
+    renderVoiceStage();
+
+    if (!state.audioWs || state.audioWs.readyState > 1) {
+      state.audioWsStatus = "connecting";
+      state.audioWs = connectDirectAudioWs({
+        onStatus(st) {
+          state.audioWsStatus = st;
+          if (st === "closed" || st === "error") {
+            rx.flushSpeakerOutput();
+            state.testingMouth = false;
+          }
+          renderVoiceStage();
+        },
+        onJson(msg) {
+          if (!msg || typeof msg !== "object") return;
+          rx.handleJson(msg);
+          const t = String(msg.type || "");
+          if (t === "session_ready") {
+            state.voiceSessionReady = msg;
+            if (!state.chimeraStatus) state.chimeraStatus = {};
+            if (msg.per_organ_modes) state.chimeraStatus.per_organ_modes = msg.per_organ_modes;
+            if (typeof msg.live_neural_verified === "boolean") state.chimeraStatus.live_neural_verified = msg.live_neural_verified;
+            if (msg.provider_receipt) state.chimeraStatus.provider_receipt = msg.provider_receipt;
+            const liveNow = Boolean(msg.direct_audio_brain_ready || msg.live_neural_verified);
+            state.voiceOrbState = state.micMuted ? "muted" : liveNow ? "listening" : "check";
+          } else if (t === "voice_status") {
+            state.voiceStatus = msg;
+            state.testingMouth = false;
+            if (msg.message) state.voiceCaption = String(msg.message);
+            if (msg.ready === false || msg.code === "DIRECT_AUDIO_BRAIN_OFFLINE") {
+              state.voiceOrbState = state.micMuted ? "muted" : "check";
+            }
+          } else if (t === "thinking") {
+            state.voiceOrbState = "thinking";
+            state.voiceCaption = "Thinking…";
+          } else if (t === "brain_reply") {
+            const spoken = String(msg.say || msg.text || "").trim();
+            if (spoken) state.voiceCaption = spoken;
+          } else if (t === "turn_complete") {
+            state.voiceOrbState = state.micMuted ? "muted" : "listening";
+            const spoken = String(msg.say || msg.text || "").trim();
+            if (spoken) state.voiceCaption = spoken;
+            onAppendVoiceTurn?.(msg);
+          } else if (t === "test_mouth_ack") {
+            state.testingMouth = false;
+            if (msg.text) state.voiceCaption = String(msg.text);
+          } else if (t === "error") {
+            state.testingMouth = false;
+            state.voiceOrbState = state.micMuted ? "muted" : "listening";
+            state.voiceCaption = String(msg.error || "Voice session error");
+            showToast(state.voiceCaption, true);
+          }
+          renderVoiceStage();
+        },
+        onBinary(buf) {
+          rx.handleBinary(buf);
+        },
+      });
+    }
+
+    if (!state.micStreamer) {
+      state.micStreamer = createMicPcm16Streamer({
+        targetSampleRate: 16000,
+        frameMs: 20,
+        onFrame(frameBytes, meta) {
+          if (state.micMuted) return;
+          const nowMs = Date.now();
+          const spk = ensureAudioReceiver().getSpeakerState(nowMs);
+          const guard = evaluateEchoGuard({
+            mode: state.echoMode,
+            micRms: meta.rms,
+            speakerActive: spk.speakerActive,
+            speakerRms: spk.speakerRms,
+            nowMs,
+            lastSpeakerActiveMs: spk.lastSpeakerActiveMs,
+            echoTailMs: DEFAULT_ECHO_TAIL_MS,
+            pttPressed: state.pttPressed,
+          });
+          if (guard.triggerBargeIn && nowMs - state.lastAutoBargeInMs > 350) {
+            state.lastAutoBargeInMs = nowMs;
+            triggerBargeIn(`studio_v2_${guard.reason}`).catch(() => {});
+          }
+          if (!guard.transmit) {
+            state.micFramesSuppressed += 1;
+            return;
+          }
+          state.micFramesSent += 1;
+          if (state.audioWs && state.audioWs.readyState === 1) {
+            try {
+              state.audioWs.send(frameBytes.buffer);
+            } catch {
+              // handled on ws close
+            }
+          }
+        },
+        onLevel: updateMicMeterUi,
+        onError() {},
+      });
+    }
+
+    try {
+      await state.micStreamer.start();
+      state.micActive = true;
+    } catch {
+      state.micActive = false;
+      state.voiceCaption = "Microphone unavailable or permission denied — grant mic access to stream live.";
+    }
+    renderVoiceStage();
+  }
+
+  function exitVoiceMode() {
+    state.voiceModeActive = false;
+    state.micActive = false;
+    state.micMuted = false;
+    state.pttPressed = false;
+    state.micStreamer?.stop();
+    state.audioReceiver?.flushSpeakerOutput();
+    if (state.audioWs) {
+      try {
+        state.audioWs.close();
+      } catch {
+        // ignore
+      }
+      state.audioWs = null;
+      state.audioWsStatus = "disconnected";
+    }
+    state.micPeakNorm = 0;
+    updateMicMeterUi(0, linearRmsToDbfs(0, DBFS_FLOOR));
+    $("voice-settings-popover")?.classList.add("is-hidden");
+    $("voice-stage")?.classList.add("is-hidden");
+    $("voice-stage")?.setAttribute("aria-hidden", "true");
+    $("chat-stage")?.classList.remove("is-hidden");
+    $("mode-btn-chat")?.classList.add("is-active");
+    $("mode-btn-voice")?.classList.remove("is-active");
+    onDiagnosticsChanged?.();
+  }
+
+  function setPttPressed(pressed) {
+    const next = Boolean(pressed);
+    if (state.pttPressed === next) return;
+    state.pttPressed = next;
+    if (next && state.voiceModeActive && state.echoMode === "push_to_talk") {
+      const spk = ensureAudioReceiver().getSpeakerState();
+      if (spk.speakerActive || spk.inEchoTail) triggerBargeIn("studio_v2_ptt_barge_in").catch(() => {});
+    } else if (!next && state.voiceModeActive && state.echoMode === "push_to_talk") {
+      if (state.audioWs && state.audioWs.readyState === 1) {
+        try {
+          state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    renderVoiceStage();
+  }
+
+  function wire() {
+    $("btn-voice-mute")?.addEventListener("click", () => {
+      state.micMuted = !state.micMuted;
+      if (state.micMuted) updateMicMeterUi(0, linearRmsToDbfs(0, DBFS_FLOOR));
+      renderVoiceStage();
+    });
+    $("btn-voice-settings")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const closed = $("voice-settings-popover")?.classList.toggle("is-hidden");
+      $("btn-voice-settings")?.setAttribute("aria-expanded", String(!closed));
+    });
+    $("btn-voice-end")?.addEventListener("click", () => exitVoiceMode());
+    $("audio-echo-mode")?.addEventListener("change", (evt) => {
+      state.echoMode = evt.target.value || "full_duplex_aec";
+      state.pttPressed = false;
+      renderVoiceStage();
+    });
+
+    const pttBtn = $("btn-voice-ptt");
+    pttBtn?.addEventListener("pointerdown", () => {
+      unlockSpeaker();
+      setPttPressed(true);
+    });
+    pttBtn?.addEventListener("pointerup", () => setPttPressed(false));
+    pttBtn?.addEventListener("pointerleave", () => setPttPressed(false));
+    pttBtn?.addEventListener("pointercancel", () => setPttPressed(false));
+    $("btn-voice-send-turn")?.addEventListener("click", () => sendManualVoiceTurn());
+    $("btn-voice-test-mouth")?.addEventListener("click", () => runTestMouthOutput().catch(() => {}));
+
+    window.addEventListener("keydown", (evt) => {
+      if (evt.code !== "Space" || evt.repeat) return;
+      if (!state.voiceModeActive || state.echoMode !== "push_to_talk") return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      evt.preventDefault();
+      setPttPressed(true);
+    });
+    window.addEventListener("keyup", (evt) => {
+      if (evt.code !== "Space" || !state.voiceModeActive || state.echoMode !== "push_to_talk") return;
+      setPttPressed(false);
+    });
+  }
+
+  return {
+    unlockSpeaker,
+    startVoiceSession,
+    exitVoiceMode,
+    renderVoiceStage,
+    runTestMouthOutput,
+    triggerBargeIn,
+    wire,
+  };
+}

@@ -1,0 +1,226 @@
+/* Door 1: Ultra-Calm Chat Canvas & Floating Pill Composer */
+@layer doors {
+  .chat-stage {
+    position: relative;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    height: 100%;
+    padding: 24px 24px 20px;
+    overflow: hidden;
+  }
+
+  .chat-stage.is-empty { justify-content: center; }
+
+  .ambient-glow {
+    position: absolute;
+    top: 46%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 760px;
+    height: 380px;
+    background: radial-gradient(
+      ellipse at center,
+      rgba(67, 97, 238, 0.22) 0%,
+      rgba(56, 189, 248, 0.08) 42%,
+      transparent 74%
+    );
+    filter: blur(28px);
+    pointer-events: none;
+    transition: opacity 0.35s ease;
+    z-index: 0;
+  }
+
+  .chat-stage.has-messages .ambient-glow { opacity: 0.2; top: 88%; }
+
+  .chat-hero {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    margin-bottom: 26px;
+  }
+
+  .chat-stage.has-messages .chat-hero { display: none; }
+  .hero-emblem { margin-bottom: 14px; filter: drop-shadow(0 0 18px rgba(96, 165, 250, 0.35)); }
+  .hero-title { margin: 0; font-size: 32px; font-weight: 500; letter-spacing: -0.025em; color: var(--text-1); }
+  .hero-subtitle { margin: 8px 0 0; font-size: 13.5px; color: var(--text-2); }
+
+  .chat-messages {
+    position: relative;
+    z-index: 1;
+    display: none;
+    width: 100%;
+    max-width: 760px;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 12px 6px 24px;
+    flex-direction: column;
+    gap: 22px;
+  }
+
+  .chat-stage.has-messages .chat-messages { display: flex; }
+  .msg-row { display: flex; flex-direction: column; gap: 6px; }
+  .msg-row.is-user { align-items: flex-end; }
+
+  .msg-user-bubble {
+    max-width: 78%;
+    padding: 11px 16px;
+    border-radius: 20px;
+    background: var(--surface-2);
+    color: var(--text-1);
+    font-size: 14.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .msg-assistant-block { display: flex; align-items: flex-start; gap: 12px; width: 100%; }
+  .msg-assistant-mark { width: 22px; height: 22px; margin-top: 2px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
+  .msg-assistant-content { flex: 1 1 auto; min-width: 0; }
+  .msg-body { font-size: 15px; line-height: 1.65; color: var(--text-1); white-space: pre-wrap; word-break: break-word; }
+
+  .msg-think { margin-bottom: 10px; font-size: 12.5px; color: var(--text-2); }
+  .msg-think summary { cursor: pointer; color: var(--text-3); font-size: 12px; user-select: none; }
+  .msg-think pre {
+    margin: 6px 0 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    white-space: pre-wrap;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+
+  .msg-meta-line { margin-top: 8px; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-3); }
+
+  .composer-dock {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    max-width: 720px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .chat-stage.has-messages .composer-dock { max-width: 760px; gap: 10px; }
+
+  .pill-composer {
+    width: 100%;
+    min-height: 56px;
+    padding: 8px 10px 8px 12px;
+    border-radius: 28px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .pill-composer:focus-within {
+    border-color: var(--emerald-bd);
+    box-shadow: 0 14px 44px rgba(0, 0, 0, 0.36);
+  }
+
+  .pill-textarea {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-height: 160px;
+    background: transparent;
+    border: none;
+    outline: none;
+    resize: none;
+    color: var(--text-1);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.45;
+    padding: 6px 0;
+  }
+
+  .pill-textarea::placeholder { color: var(--text-3); }
+  .pill-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+  .pill-icon-btn {
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+
+  .pill-icon-btn:hover { background: var(--hover-bg); color: var(--text-1); }
+  .pill-mic-btn:hover { color: var(--emerald-hi); }
+
+  .pill-send-btn {
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: 50%;
+    background: var(--text-1);
+    color: var(--pill-send-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+
+  .pill-send-btn:hover:not(:disabled) { opacity: 0.9; transform: translateY(-1px); }
+  .pill-send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .model-chip {
+    height: 32px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .model-chip:hover { background: var(--hover-bg); color: var(--text-1); }
+  .model-chip-sub { color: var(--text-3); font-size: 11.5px; }
+
+  .mode-toggle { display: inline-flex; align-items: center; gap: 4px; }
+
+  .mode-pill {
+    height: 30px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-2);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+
+  .mode-pill:hover { color: var(--text-1); }
+  .mode-pill.is-active { background: var(--surface-2); color: var(--text-1); }
+}

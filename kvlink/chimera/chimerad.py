@@ -436,6 +436,11 @@ class ChimeraDaemon:
             init_scales[self._steerspeech_verdict.affect] = self._steerspeech_verdict.requested_alpha
         self._steering_scales_8: dict[str, Any] = self.steerspeech_clamp.clamp_steering_scales_8(init_scales)
         self._mouth_mode: str = "moss_realtime"
+        self._ear_adapter_id: Optional[str] = None
+        self._ear_hidden_size_override: Optional[int] = None
+        self._audio_in_mode: str = "neural_link"
+        self._mouth_enabled: bool = True
+        self._reflex_enabled: bool = True
         self._active_ws_sessions: dict[str, DirectAudioSkydiveSession] = {}
         self.flare_client = FlareAudioEmbedsClient(
             base_url=self._flare_audio_url,
@@ -1025,11 +1030,13 @@ class ChimeraDaemon:
         with self._lock:
             ear_live = bool(
                 self.mode == "live"
+                and self._audio_in_mode != "off"
                 and (self.endpoints.ear_url or getattr(self.ear_bridge, "checkpoint_path", None))
             )
-            reflex_live = bool(self.mode == "live" and self.endpoints.reflex_url)
+            reflex_live = bool(self.mode == "live" and self._reflex_enabled and self.endpoints.reflex_url)
             igor_direct_live = bool(
                 self.mode == "live"
+                and self._audio_in_mode != "off"
                 and self.endpoints.igor_audio_url
                 and self.endpoints.ear_url
             )
@@ -1037,7 +1044,12 @@ class ChimeraDaemon:
                 (self._flare_audio_enabled and self._flare_audio_url) or igor_direct_live
             )
             brain_http_live = bool(self.mode == "live" and self.endpoints.brain_url)
-            mouth_live = bool(self.mode == "live" and self.endpoints.mouth_url)
+            mouth_live = bool(
+                self.mode == "live"
+                and self._mouth_enabled
+                and self._mouth_mode != "off"
+                and self.endpoints.mouth_url
+            )
             tools_live = self.kernel is not None
 
             ear_mode = "live_neural" if ear_live else "simulated"
@@ -1578,6 +1590,152 @@ class ChimeraDaemon:
                 "active_dial": self._steerspeech_verdict.to_dict(),
                 "onset_guard_enabled": self._onset_guard_enabled,
             }
+
+    def update_pipeline(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Hot-swap Audio IN (Ear), Audio OUT (Mouth), Reflex, and direct audio endpoints live."""
+        from kvlink.studio.pipeline_topology import (
+            DEFAULT_PLATOEAR_ADAPTERS,
+            forward_ear_sidecar_reload,
+            validate_lan_url,
+        )
+
+        data = dict(payload or {})
+        reload_receipt: Optional[dict[str, Any]] = None
+
+        with self._lock:
+            ear_url = self.endpoints.ear_url
+            mouth_url = self.endpoints.mouth_url
+            reflex_url = self.endpoints.reflex_url
+            igor_audio_url = self.endpoints.igor_audio_url
+
+            if "ear_url" in data:
+                raw = str(data.get("ear_url") or "").strip()
+                ear_url = validate_lan_url(raw, allow_empty=True, field_name="ear_url") or None
+            if "mouth_url" in data:
+                raw = str(data.get("mouth_url") or "").strip()
+                mouth_url = validate_lan_url(raw, allow_empty=True, field_name="mouth_url") or None
+            if "reflex_url" in data:
+                raw = str(data.get("reflex_url") or "").strip()
+                reflex_url = validate_lan_url(raw, allow_empty=True, field_name="reflex_url") or None
+            if "igor_audio_url" in data:
+                raw = str(data.get("igor_audio_url") or "").strip()
+                igor_audio_url = validate_lan_url(raw, allow_empty=True, field_name="igor_audio_url") or None
+            if "flare_audio_url" in data:
+                raw = str(data.get("flare_audio_url") or "").strip()
+                if raw:
+                    self._flare_audio_url = validate_lan_url(raw, field_name="flare_audio_url")
+                    self._flare_audio_enabled = True
+                else:
+                    self._flare_audio_enabled = False
+
+            if "audio_in_mode" in data and data.get("audio_in_mode") is not None:
+                aim = str(data["audio_in_mode"]).strip().lower()
+                if aim not in ("neural_link", "asr_pipeline", "off"):
+                    raise ValueError(f"Unsupported audio_in_mode {aim!r}")
+                self._audio_in_mode = aim
+
+            if "adapter_id" in data and data.get("adapter_id") is not None:
+                aid = str(data["adapter_id"]).strip()
+                self._ear_adapter_id = aid or None
+                matched = next((a for a in DEFAULT_PLATOEAR_ADAPTERS if a["adapter_id"] == aid), None)
+                if matched:
+                    if not data.get("ear_version"):
+                        data["ear_version"] = matched["ear_version"]
+                    if data.get("hidden_size") is None:
+                        self._ear_hidden_size_override = int(matched["hidden_size"])
+
+            if "hidden_size" in data and data.get("hidden_size") is not None:
+                hs = int(data["hidden_size"])
+                if hs <= 0:
+                    raise ValueError("hidden_size must be positive")
+                self._ear_hidden_size_override = hs
+
+            if "mouth_enabled" in data and data.get("mouth_enabled") is not None:
+                self._mouth_enabled = bool(data["mouth_enabled"])
+            elif "enabled" in data and data.get("enabled") is not None:
+                slot = str(data.get("slot") or "audio_out").strip().lower()
+                if slot == "reflex":
+                    self._reflex_enabled = bool(data["enabled"])
+                elif slot == "audio_in":
+                    self._audio_in_mode = "neural_link" if bool(data["enabled"]) else "off"
+                else:
+                    self._mouth_enabled = bool(data["enabled"])
+
+            if "reflex_enabled" in data and data.get("reflex_enabled") is not None:
+                self._reflex_enabled = bool(data["reflex_enabled"])
+
+            raw_mouth_mode = data.get("mouth_mode")
+            if raw_mouth_mode is not None and str(raw_mouth_mode).strip().lower() == "off":
+                self._mouth_enabled = False
+                data.pop("mouth_mode", None)
+            elif raw_mouth_mode is not None and str(raw_mouth_mode).strip():
+                if "mouth_enabled" not in data and "enabled" not in data:
+                    self._mouth_enabled = True
+
+            # Promote to live mode whenever any real sidecar URL is attached
+            has_any_live_ep = bool(ear_url or mouth_url or reflex_url or igor_audio_url or self.endpoints.brain_url)
+            if has_any_live_ep and self.mode != "live":
+                self.mode = "live"
+
+            self.endpoints = OrganEndpointConfig(
+                ear_url=ear_url,
+                reflex_url=reflex_url,
+                brain_url=self.endpoints.brain_url,
+                igor_audio_url=igor_audio_url,
+                memory_url=self.endpoints.memory_url,
+                mouth_url=mouth_url,
+                world_url=self.endpoints.world_url,
+                brain_model=self.endpoints.brain_model,
+                max_tokens=self.endpoints.max_tokens,
+                request_timeout_s=self.endpoints.request_timeout_s,
+            )
+            self.ear_bridge.ear_http_url = ear_url
+            self.duplex_reflex.reflex_http_url = reflex_url
+
+            organ_payload: dict[str, Any] = {}
+            for k in (
+                "ear_version",
+                "ear_bridge_version",
+                "ear_bridge_checkpoint",
+                "duplex_version",
+                "duplex_jepa_version",
+                "tick_ms",
+                "mouth_mode",
+                "mouth_engine",
+                "steering_scales",
+                "steerspeech_affect",
+                "steerspeech_alpha",
+                "onset_guard_enabled",
+                "detached_sad_gate",
+            ):
+                if k in data and data[k] is not None:
+                    organ_payload[k] = data[k]
+            if data.get("checkpoint_path") is not None:
+                organ_payload["ear_bridge_checkpoint"] = str(data["checkpoint_path"]).strip() or None
+                if "ear_version" not in organ_payload:
+                    organ_payload["ear_version"] = self.ear_bridge.active_version
+
+            organ_res = self.select_organ(organ_payload) if organ_payload else {}
+            self._descriptors = self._build_descriptors()
+            eff_ear_url = self.endpoints.ear_url
+            eff_ckpt = self.ear_bridge.checkpoint_path
+            eff_ver = self.ear_bridge.active_version
+            eff_aid = self._ear_adapter_id
+
+        if bool(data.get("reload_sidecar")) and eff_ear_url:
+            reload_receipt = forward_ear_sidecar_reload(
+                eff_ear_url,
+                checkpoint_path=eff_ckpt,
+                ear_version=eff_ver,
+                adapter_id=eff_aid,
+            )
+
+        return {
+            "ok": True,
+            "organ_update": organ_res,
+            "sidecar_reload": reload_receipt,
+            "chimera_status": self.get_status(),
+        }
 
     def get_steerspeech_lora(self) -> dict[str, Any]:
         """Return `SteerSpeech` 8-dial safe scaling state (`alpha=0.0` exact identity bypass, `angry <= 0.75`)."""

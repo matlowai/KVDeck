@@ -1,0 +1,165 @@
+/* Door 1 Voice Stage: Immersive Voice Orb, 3-Slot Pipeline Pill & AEC3 Meter */
+@layer doors {
+  .voice-stage {
+    position: relative;
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 28px 24px 32px;
+    overflow-y: auto;
+    gap: 14px;
+  }
+
+  .voice-ambient {
+    position: absolute;
+    top: 44%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 620px;
+    height: 620px;
+    background: radial-gradient(
+      circle at center,
+      rgba(52, 211, 153, 0.14) 0%,
+      rgba(96, 165, 250, 0.14) 36%,
+      transparent 70%
+    );
+    filter: blur(36px);
+    pointer-events: none;
+  }
+
+  .voice-top-bar {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 780px;
+  }
+
+  .voice-center {
+    position: relative;
+    z-index: 1;
+    margin: auto 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    max-width: 580px;
+    gap: 10px;
+  }
+
+  .voice-orb {
+    --orb-level: 0;
+    position: relative;
+    width: 176px;
+    height: 176px;
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .orb-halo {
+    position: absolute;
+    inset: -26px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(52, 211, 153, 0.28), rgba(96, 165, 250, 0.14) 55%, transparent 72%);
+    transform: scale(calc(1 + var(--orb-level) * 0.42));
+    transition: transform 70ms linear;
+  }
+
+  .orb-ring {
+    position: absolute;
+    inset: -6px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(96, 165, 250, 0.35);
+    transform: scale(calc(1 + var(--orb-level) * 0.18));
+    transition: transform 70ms linear, border-color 0.2s ease;
+  }
+
+  .orb-core {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: radial-gradient(circle at 32% 30%, #6ee7b7 0%, #3b82f6 52%, #312e81 100%);
+    box-shadow: inset 0 0 36px rgba(255, 255, 255, 0.25), 0 0 48px rgba(59, 130, 246, 0.35);
+    animation: orbBreathe 4.2s ease-in-out infinite;
+    transition: filter 0.25s ease, background 0.3s ease;
+  }
+
+  .voice-orb.state-check .orb-core {
+    background: radial-gradient(circle at 32% 30%, #67e8f9 0%, #3b82f6 52%, #1e293b 100%);
+    box-shadow: inset 0 0 32px rgba(255, 255, 255, 0.18), 0 0 42px rgba(56, 189, 248, 0.25);
+  }
+
+  .voice-orb.is-speech-detected .orb-ring { border-color: rgba(52, 211, 153, 0.85); box-shadow: 0 0 24px rgba(52, 211, 153, 0.45); }
+  .voice-orb.is-speech-detected .orb-halo { background: radial-gradient(circle, rgba(52, 211, 153, 0.44), rgba(56, 189, 248, 0.2) 56%, transparent 74%); }
+  .voice-orb.state-thinking .orb-core { background: radial-gradient(circle at 35% 30%, #a5b4fc 0%, #6366f1 55%, #1e1b4b 100%); }
+  .voice-orb.state-speaking .orb-core { background: radial-gradient(circle at 35% 30%, #fde68a 0%, #34d399 50%, #0ea5e9 100%); }
+  .voice-orb.state-muted .orb-core { background: radial-gradient(circle at 35% 30%, #52525b 0%, #27272a 65%, #18181b 100%); box-shadow: none; animation: none; }
+  .voice-orb.state-muted .orb-halo { opacity: 0.15; }
+
+  @keyframes orbBreathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.035); }
+  }
+
+  .voice-state-title { font-size: 22px; font-weight: 500; letter-spacing: -0.02em; }
+  .voice-caption { font-size: 14.5px; color: var(--text-2); min-height: 22px; line-height: 1.5; }
+
+  .voice-live-meter {
+    font-size: 11.5px;
+    color: var(--text-3);
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  }
+
+  .voice-live-meter.is-speech { color: var(--emerald-hi); border-color: var(--emerald-bd); background: var(--emerald-bg); }
+  .voice-honest-note { font-size: 12px; color: var(--text-3); }
+  .voice-action-pills { display: inline-flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+
+  .voice-dock-wrap { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; }
+  .voice-popover { left: 50%; transform: translateX(-50%); width: 300px; }
+
+  .voice-dock {
+    display: inline-flex;
+    align-items: center;
+    gap: 16px;
+    padding: 10px 18px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+
+  .voice-circle-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text-1);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+
+  .voice-circle-btn:hover { background: var(--hover-bg); }
+  .voice-circle-btn.is-muted { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+  .voice-end-btn { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
+  .voice-end-btn:hover { background: var(--red); color: var(--btn-primary-ink); }
+
+  .mic-meter-track { position: relative; width: 100%; height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+  .mic-meter-fill { width: 0%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--emerald), var(--emerald-hi) 78%, var(--amber) 95%); transition: width 55ms linear; }
+  .mic-peak-hold { position: absolute; top: 0; bottom: 0; left: 0%; width: 2px; background: var(--text-1); opacity: 0; transition: left 90ms linear, opacity 120ms ease; }
+}

@@ -1,0 +1,48 @@
+/* KVDeck Studio v2 Theme: High-Contrast Dark (WCAG AAA >= 7:1) */
+[data-theme="hc-dark"] {
+  color-scheme: dark;
+  --canvas: #000000;
+  --rail: #0a0e16;
+  --surface: #121926;
+  --surface-2: #1e293b;
+  --hover-bg: rgba(255, 255, 255, 0.14);
+  --border: #94a3b8;
+  --border-strong: #cbd5e1;
+  --text-1: #ffffff;
+  --text-2: #f1f5f9;
+  --text-3: #dbe5f1;
+  --pill-send-ink: #000000;
+
+  --emerald: #6ee7b7;
+  --emerald-hi: #a7f3d0;
+  --emerald-bg: #064e3b;
+  --emerald-bd: #6ee7b7;
+  --sky: #7dd3fc;
+  --sky-bg: #0c4a6e;
+  --sky-bd: #7dd3fc;
+  --blue: #7dd3fc;
+  --indigo: #d8b4fe;
+  --amber: #fde047;
+  --amber-bg: #422006;
+  --amber-bd: #fde047;
+  --red: #fca5a5;
+  --red-bg: #7f1d1d;
+  --red-bd: #fca5a5;
+  --btn-primary-ink: #000000;
+
+  --bg: var(--canvas);
+  --bg-elev: var(--surface);
+  --bg-panel: var(--rail);
+  --text: var(--text-1);
+  --text-dim: var(--text-2);
+  --text-muted: var(--text-3);
+  --accent: var(--sky);
+  --accent-soft: var(--sky-bg);
+  --t0: #d8b4fe;
+  --t1: #67e8f9;
+  --t2: #6ee7b7;
+  --t3: #fde047;
+  --t4: #c7d2fe;
+  --danger: var(--red);
+  --warn: var(--amber);
+}

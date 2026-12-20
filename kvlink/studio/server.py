@@ -913,6 +913,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/studio/pipeline/topology":
+            from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+            topo = build_pipeline_topology(
+                self.kernel,
+                self.server.chimera,
+                custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+            )
+            self.send_json(200, topo)
+            return
+
+        if path == "/api/studio/compare/elo":
+            self.send_json(200, self.kernel.arena_elo.snapshot())
+            return
+
         if path == "/api/studio/config/effective" or path == "/api/studio/v1/config/effective":
             if self._require_scoped_auth(qs, scope="config.effective") is None:
                 return
@@ -2752,6 +2769,112 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_COMPARE_REQUEST"})
             return
 
+        if path == "/api/studio/compare/vote":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                res = self.kernel.arena_elo.record_vote(body)
+                self.send_json(200, res)
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ARENA_VOTE"})
+            return
+
+        if path == "/api/studio/backend/select":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+                res = self.kernel.select_backend(
+                    body,
+                    chimera=self.server.chimera,
+                    chimera_mode=self.server.chimera_mode,
+                    actor=view.principal,
+                )
+                topo = build_pipeline_topology(
+                    self.kernel,
+                    self.server.chimera,
+                    custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                    boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                    active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                )
+                caps = self.kernel.get_capabilities(
+                    view=view,
+                    chimera=self.server.chimera,
+                    sidecar_orchestrator=self.server.sidecar_orchestrator,
+                )
+                self.send_json(200, {**res, "topology": topo, "capabilities": caps})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_BACKEND_SELECT"})
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            return
+
+        if path == "/api/studio/backend/probe":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology, probe_backend_endpoint
+
+                timeout_s = float(body.get("timeout_s") or 2.0)
+                if body.get("backend_url") or body.get("url"):
+                    raw_u = str(body.get("backend_url") or body.get("url"))
+                    single = probe_backend_endpoint(raw_u, timeout_s=timeout_s)
+                    self.send_json(200, single)
+                    return
+                urls = body.get("urls")
+                if not isinstance(urls, list) or not urls:
+                    topo = build_pipeline_topology(
+                        self.kernel,
+                        self.server.chimera,
+                        custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                        boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                        active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                    )
+                    urls = [
+                        b.get("backend_url")
+                        for b in topo["brain"]["available_backbones"]
+                        if b.get("backend_url")
+                    ]
+                results: dict[str, Any] = {}
+                for u in urls[:12]:
+                    su = str(u or "").strip()
+                    if su:
+                        results[su.rstrip("/")] = probe_backend_endpoint(su, timeout_s=timeout_s)
+                self.send_json(200, {"ok": True, "probes": results})
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_BACKEND_PROBE"})
+            return
+
+        if path == "/api/studio/chimera/pipeline/select":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            enable_tcp_nodelay(self.request)
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+                res = self.server.chimera.update_pipeline(body)
+                topo = build_pipeline_topology(
+                    self.kernel,
+                    self.server.chimera,
+                    custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                    boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                    active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                )
+                caps = self.kernel.get_capabilities(
+                    view=view,
+                    chimera=self.server.chimera,
+                    sidecar_orchestrator=self.server.sidecar_orchestrator,
+                )
+                self.send_json(200, {**res, "topology": topo, "capabilities": caps})
+            except (ValueError, TypeError, KeyError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_PIPELINE_SELECT"})
+            return
+
         if path == "/api/studio/core/switch":
             preset_id = str(body.get("preset_id") or body.get("preset") or "").strip()
             if not preset_id:
@@ -4071,6 +4194,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._send_sse("ab_done", {"ok": False, "error": str(e)})
 
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
+        raw_backend_override = body.get("backend_url_override")
+        if raw_backend_override is not None and str(raw_backend_override).strip():
+            from kvlink.studio.pipeline_topology import validate_lan_url
+
+            try:
+                validate_lan_url(str(raw_backend_override), field_name="backend_url_override")
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc), "code": "INVALID_BACKEND_OVERRIDE"})
+                return
+
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
@@ -4084,10 +4217,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 enable_tools=bool(body.get("enable_tools", True)),
                 max_tokens=int(body.get("max_tokens") or 262144),
                 view=view,
-                model=body.get("model"),
+                model=body.get("model_override") or body.get("model"),
                 context_mode=body.get("context_mode"),
                 session_id=body.get("session_id"),
                 allow_native_bricks=bool(body.get("allow_native_bricks", False)),
+                soul_preset=str(body["soul_preset"]).strip() if body.get("soul_preset") else None,
+                system_prompt_override=str(body["system_prompt_override"]) if body.get("system_prompt_override") else None,
+                backend_url_override=str(raw_backend_override).strip() if raw_backend_override else None,
+                lane_id=str(body["lane_id"]).strip() if body.get("lane_id") else None,
             ):
                 self._send_sse(ev_name, payload)
         except Exception as e:

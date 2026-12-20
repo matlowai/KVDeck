@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="obsidian-dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -7,12 +7,13 @@
   <!--__STUDIO_TOKEN__-->
   <link rel="stylesheet" href="/v2/styles.css" />
 </head>
-<body>
+<body data-dev-mode="off">
   <div id="app" class="app-layout">
     <!-- Slim Collapsible Left Sidebar -->
     <aside id="sidebar" class="sidebar" aria-label="Workspace Navigation">
       <div class="sidebar-head">
         <div class="sidebar-brand">
+          <img class="brand-crest" src="/assets/archmage_penguin_64.png" alt="Archmage Crest" />
           <span class="brand-name">KVDeck</span>
           <span class="brand-ver">v2</span>
         </div>
@@ -34,7 +35,7 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/></svg>
           <span>Live Compare</span>
         </button>
-        <button type="button" id="nav-inspector" class="nav-item" aria-expanded="false" aria-controls="config-drawer">
+        <button type="button" id="nav-inspector" class="nav-item dev-only" aria-expanded="false" aria-controls="config-drawer">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span>Inspector</span>
           <span id="cursor-badge" class="nav-meta mono">c0</span>
@@ -46,7 +47,6 @@
           <div class="section-label">Souls (01_soul)</div>
           <div id="sidebar-souls" class="sidebar-list"></div>
         </div>
-
         <div class="sidebar-section">
           <div class="section-label">Sessions</div>
           <div id="sidebar-sessions" class="sidebar-list"></div>
@@ -54,14 +54,14 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="footer-status" id="tier-pill" title="Verified operational tier from /api/studio/capabilities">
+        <button type="button" class="footer-status" id="tier-pill" title="Open Pipeline &amp; Backbone Settings">
           <span id="conn-dot" class="status-dot dot-idle" aria-hidden="true"></span>
           <div class="footer-status-text">
             <div id="tier-label" class="footer-tier">Detecting…</div>
             <div id="model-sub" class="footer-model">—</div>
           </div>
-        </div>
-        <button type="button" id="btn-sidebar-settings" class="icon-btn" title="Audio & Workspace Settings" aria-label="Settings">
+        </button>
+        <button type="button" id="btn-sidebar-settings" class="icon-btn" title="Settings (Ctrl+/)" aria-label="Settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
         </button>
       </div>
@@ -75,11 +75,9 @@
 
       <!-- DOOR 1: CALM CHAT & IMMERSIVE VOICE STAGE -->
       <section id="door-chat" class="door-view is-active" aria-label="Calm Chat">
-        <!-- Text Chat Stage -->
         <div id="chat-stage" class="chat-stage is-empty">
           <div class="ambient-glow" aria-hidden="true"></div>
 
-          <!-- Centered Empty Hero -->
           <div id="chat-hero" class="chat-hero">
             <div class="hero-emblem" aria-hidden="true">
               <svg width="38" height="38" viewBox="0 0 40 40" fill="none">
@@ -97,12 +95,9 @@
             <p id="hero-subtitle" class="hero-subtitle">Versioned context workspace</p>
           </div>
 
-          <!-- Active Conversation Stream -->
           <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
 
-          <!-- Floating Pill Composer + Mode Toggle -->
           <div class="composer-dock">
-            <!-- Quick Context Popover (triggered by +) -->
             <div id="plus-popover" class="floating-popover is-hidden" role="dialog" aria-label="Quick Context Actions">
               <div class="popover-section">
                 <div class="popover-label">Context Policy</div>
@@ -127,21 +122,18 @@
               </div>
             </div>
 
+            <!-- Live Backbone Switcher Popover (anchored to Composer Model Pill) -->
+            <div id="backbone-popover" class="floating-popover floating-popover-right is-hidden" role="dialog" aria-label="Switch LLM Backbone"></div>
+
             <form id="chat-form" class="pill-composer" autocomplete="off">
               <button type="button" id="btn-composer-plus" class="pill-icon-btn" title="Mount context or swap soul" aria-label="Add context" aria-expanded="false">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
 
-              <textarea
-                id="chat-input"
-                class="pill-textarea"
-                rows="1"
-                placeholder="Ask KVDeck"
-                aria-label="Ask KVDeck"
-              ></textarea>
+              <textarea id="chat-input" class="pill-textarea" rows="1" placeholder="Ask KVDeck" aria-label="Ask KVDeck"></textarea>
 
               <div class="pill-right">
-                <button type="button" id="btn-policy-chip" class="model-chip" title="Toggle KV-OS / Classic Flat policy">
+                <button type="button" id="btn-policy-chip" class="model-chip" title="Switch LLM Backbone or Context Policy" aria-expanded="false">
                   <span id="composer-model-label">KVDeck</span>
                   <span id="composer-policy-tag" class="model-chip-sub">KV-OS</span>
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
@@ -157,7 +149,6 @@
               </div>
             </form>
 
-            <!-- Minimal Mode Toggle Directly Below Pill -->
             <div class="mode-toggle" role="tablist" aria-label="Interaction Mode">
               <button type="button" id="mode-btn-chat" class="mode-pill is-active" role="tab" aria-selected="true">Chat</button>
               <button type="button" id="mode-btn-voice" class="mode-pill" role="tab" aria-selected="false">Voice</button>
@@ -168,6 +159,9 @@
         <!-- Immersive One-Click Voice Stage -->
         <div id="voice-stage" class="voice-stage is-hidden" aria-hidden="true">
           <div class="voice-ambient" aria-hidden="true"></div>
+
+          <!-- Calm 3-Slot Honest Pipeline Pill (In -> Brain -> Out) -->
+          <div id="voice-pipeline-pill" class="voice-top-bar"></div>
 
           <div class="voice-center">
             <div id="voice-orb" class="voice-orb state-check">
@@ -188,7 +182,6 @@
           </div>
 
           <div class="voice-dock-wrap">
-            <!-- Clean Audio Settings Popover (Gear) -->
             <div id="voice-settings-popover" class="floating-popover voice-popover is-hidden" role="dialog" aria-label="Audio Settings">
               <div class="popover-section">
                 <div class="popover-label">Echo Guard Mode</div>
@@ -214,17 +207,14 @@
               </div>
             </div>
 
-            <!-- 3-Button Voice Control Dock -->
             <div class="voice-dock" role="toolbar" aria-label="Voice Controls">
               <button type="button" id="btn-voice-mute" class="voice-circle-btn" title="Mute or unmute microphone" aria-label="Mute microphone">
                 <svg id="icon-mic-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
                 <svg id="icon-mic-off" class="is-hidden" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
               </button>
-
               <button type="button" id="btn-voice-settings" class="voice-circle-btn" title="Audio settings" aria-label="Audio settings" aria-expanded="false">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
               </button>
-
               <button type="button" id="btn-voice-end" class="voice-circle-btn voice-end-btn" title="End voice mode" aria-label="End voice mode">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
@@ -265,7 +255,6 @@
                 <button type="button" id="btn-mount-file" class="btn btn-primary btn-sm">Mount File</button>
               </div>
             </div>
-
             <div id="slot-ribbon-bar" class="slot-ribbon-bar" aria-label="Proportional memory slot ribbon"></div>
             <div id="slot-brick-list" class="slot-brick-list"></div>
           </article>
@@ -282,89 +271,114 @@
                 <button type="button" id="btn-core-export" class="btn btn-primary btn-sm">Export Bundle</button>
               </div>
             </div>
-
             <div class="layer-tabs" role="tablist" aria-label="Canonical kvcore layers">
               <button type="button" class="layer-tab is-active" data-layer="00_core" role="tab" aria-selected="true">00_core</button>
               <button type="button" class="layer-tab" data-layer="01_soul" role="tab" aria-selected="false">01_soul</button>
               <button type="button" class="layer-tab" data-layer="02_episodic" role="tab" aria-selected="false">02_episodic</button>
               <button type="button" class="layer-tab" data-layer="03_indexed" role="tab" aria-selected="false">03_indexed</button>
             </div>
-
             <div id="core-layer-panel" class="layer-panel"></div>
           </article>
         </div>
       </section>
 
-      <!-- DOOR 3: LIVE COMPARE -->
-      <section id="door-compare" class="door-view" aria-label="Live Compare">
+      <!-- DOOR 3: LLM-ARENA LIVE COMPARE -->
+      <section id="door-compare" class="door-view" aria-label="Live Compare Arena">
         <div class="page-shell">
           <header class="page-header">
             <div>
-              <h1 class="page-title">Live Compare</h1>
-              <p class="page-sub">Matched immutable workspace manifest comparing Classic Linear Flat vs. KVDeck KV-as-RAM.</p>
+              <h1 class="page-title">Live Compare Arena</h1>
+              <p class="page-sub">Parallel C2 streaming, Strict Single-GPU Matched receipts, independent follow-ups &amp; blind Elo voting.</p>
             </div>
             <div class="page-actions">
-              <span class="pill pill-emerald" title="Single-GPU fairness: sequential lane execution">sequential_no_contention</span>
+              <div class="arena-seg-toggle" role="group" aria-label="Dispatch mode">
+                <button type="button" class="arena-seg-btn is-active" data-arena-dispatch="parallel_c2">Parallel (C2 Live)</button>
+                <button type="button" class="arena-seg-btn" data-arena-dispatch="sequential">Strict Sequential</button>
+              </div>
+              <button type="button" id="btn-arena-blind" class="btn btn-secondary btn-sm">Blind: OFF</button>
+              <button type="button" id="btn-arena-sync-scroll" class="btn btn-ghost btn-sm is-active">Sync Scroll</button>
+              <button type="button" id="btn-arena-new-round" class="btn btn-ghost btn-sm">New Round</button>
               <button type="button" id="btn-compare-export" class="btn btn-secondary btn-sm" disabled>Export Receipt JSON</button>
             </div>
           </header>
 
           <article class="card">
-            <form id="compare-form" class="compare-controls">
-              <div class="compare-input-row">
-                <input
-                  id="compare-prompt"
-                  type="text"
-                  class="input"
-                  placeholder="Enter a matched evaluation prompt…"
-                  value="Summarize the active workspace files and key architectural invariants."
-                />
-                <label class="checkbox-label">
-                  <input id="compare-counterbalance" type="checkbox" />
-                  <span>Counterbalance</span>
-                </label>
-                <button type="submit" id="btn-compare-run" class="btn btn-primary">Run Matched Compare</button>
-              </div>
-              <div class="compare-files-row">
+            <div class="arena-toolbar">
+              <div class="compare-files-row" style="margin-top:0;">
                 <span class="field-kicker">Mount Files</span>
                 <div id="compare-file-chips" class="file-chip-list"></div>
               </div>
-            </form>
-
+              <label class="checkbox-label">
+                <input id="compare-counterbalance" type="checkbox" />
+                <span>Counterbalance (Strict Seq)</span>
+              </label>
+            </div>
             <div id="compare-proof-strip" class="proof-strip"></div>
           </article>
 
           <div class="compare-lanes">
-            <article class="card lane-card">
+            <article id="arena-card-a" class="card lane-card">
               <div class="lane-head">
                 <div>
                   <div class="lane-kicker">Lane A</div>
-                  <h3 class="lane-title">Classic Linear Flat</h3>
+                  <h3 id="arena-title-a" class="lane-title">Classic Linear Flat</h3>
                 </div>
-                <span class="pill pill-mono">legacy_native_bricks_disabled=true</span>
+                <span id="arena-badge-a" class="pill pill-mono">legacy_flat</span>
               </div>
+              <div id="arena-config-a" class="lane-config-grid"></div>
               <div id="lane-a-metrics" class="metric-grid"></div>
-              <div id="lane-a-output" class="lane-output">Run a matched comparison to inspect Lane A output and cache telemetry.</div>
+              <div id="lane-a-output" class="lane-stream"></div>
+              <form id="arena-solo-form-a" class="lane-solo-form">
+                <input id="arena-solo-input-a" class="input" placeholder="Send follow-up to Lane A only…" />
+                <button type="submit" class="btn btn-secondary btn-sm">Send A</button>
+              </form>
             </article>
 
-            <article class="card lane-card lane-card-kv">
+            <article id="arena-card-b" class="card lane-card lane-card-kv">
               <div class="lane-head">
                 <div>
                   <div class="lane-kicker lane-kicker-emerald">Lane B</div>
-                  <h3 class="lane-title">KVDeck KV-as-RAM</h3>
+                  <h3 id="arena-title-b" class="lane-title">KVDeck KV-as-RAM</h3>
                 </div>
-                <span class="pill pill-emerald">kv_os</span>
+                <span id="arena-badge-b" class="pill pill-emerald">kv_os</span>
               </div>
+              <div id="arena-config-b" class="lane-config-grid"></div>
               <div id="lane-b-metrics" class="metric-grid"></div>
-              <div id="lane-b-facts" class="lane-facts-bar"></div>
-              <div id="lane-b-output" class="lane-output">Run a matched comparison to inspect Lane B output, cache reuse, and RetconShear (B10) state.</div>
+              <div id="lane-b-output" class="lane-stream"></div>
+              <form id="arena-solo-form-b" class="lane-solo-form">
+                <input id="arena-solo-input-b" class="input" placeholder="Send follow-up to Lane B only…" />
+                <button type="submit" class="btn btn-secondary btn-sm">Send B</button>
+              </form>
             </article>
           </div>
+
+          <div class="arena-vote-bar" role="group" aria-label="Arena Voting Bar">
+            <button type="button" class="btn btn-secondary btn-sm" data-arena-vote="A" disabled>◀ A is Better</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-arena-vote="tie" disabled>Tie</button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-arena-vote="both_bad" disabled>Both Bad</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-arena-vote="B" disabled>B is Better ▶</button>
+            <button type="button" id="btn-arena-reveal" class="btn btn-primary btn-sm is-hidden">Reveal</button>
+          </div>
+
+          <form id="compare-form" class="arena-shared-bar">
+            <input id="compare-prompt" type="text" class="input" placeholder="Send shared prompt to BOTH Lane A and Lane B…" value="Summarize the active workspace files and key architectural invariants." />
+            <button type="submit" id="btn-compare-run" class="btn btn-primary">Send to Both</button>
+          </form>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Local Arena ELO Leaderboard (K=32)</h2>
+                <p class="card-sub mono">Persistent workspace ledger · .kvdeck_state/arena_elo.json</p>
+              </div>
+            </div>
+            <div id="arena-elo-board"></div>
+          </article>
         </div>
       </section>
     </main>
 
-    <!-- Right-Hand Inspector Drawer (All Raw Developer Config, Event Replay & Audio Receipts) -->
+    <!-- Right-Hand Inspector Drawer (Developer Mode) -->
     <aside id="config-drawer" class="drawer" aria-hidden="true" aria-label="Inspector Drawer">
       <div class="drawer-head">
         <div>
@@ -373,13 +387,11 @@
         </div>
         <button type="button" id="btn-drawer-close" class="btn btn-ghost btn-sm">Close</button>
       </div>
-
       <div class="drawer-tabs">
         <button type="button" class="drawer-tab is-active" data-dtab="config">Config</button>
         <button type="button" class="drawer-tab" data-dtab="events">Events</button>
         <button type="button" class="drawer-tab" data-dtab="audio">Audio &amp; Caps</button>
       </div>
-
       <div id="drawer-pane-config" class="drawer-pane is-active">
         <div class="drawer-toolbar">
           <span id="cfg-adapter-meta" class="muted-xs mono">adapter: —</span>
@@ -387,7 +399,6 @@
         </div>
         <div id="effective-config-table" class="drawer-list"></div>
       </div>
-
       <div id="drawer-pane-events" class="drawer-pane">
         <div class="drawer-toolbar">
           <span id="events-cursor-meta" class="muted-xs mono">cursor: 0</span>
@@ -395,7 +406,6 @@
         </div>
         <div id="events-log-list" class="drawer-list"></div>
       </div>
-
       <div id="drawer-pane-audio" class="drawer-pane">
         <div class="drawer-toolbar">
           <span id="audio-diag-meta" class="muted-xs mono">kvdeck.chimera.provider_receipt.v1</span>
@@ -404,6 +414,30 @@
         <div id="audio-diag-list" class="drawer-list"></div>
       </div>
     </aside>
+
+    <!-- Google Flow-Style 4-Tab Blurred Settings Modal -->
+    <div id="settings-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+      <div class="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+        <div class="settings-head">
+          <h2 id="settings-modal-title" class="settings-title">Settings</h2>
+          <button type="button" id="btn-settings-close" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+        <div class="settings-body">
+          <nav class="settings-rail" role="tablist" aria-label="Settings Categories">
+            <button type="button" class="settings-tab is-active" data-stab="general" role="tab" aria-selected="true">General</button>
+            <button type="button" class="settings-tab" data-stab="pipeline" role="tab" aria-selected="false">Agent &amp; Pipeline</button>
+            <button type="button" class="settings-tab" data-stab="memory" role="tab" aria-selected="false">Memory</button>
+            <button type="button" class="settings-tab" data-stab="avatar" role="tab" aria-selected="false">Avatar &amp; Voice</button>
+          </nav>
+          <div class="settings-content">
+            <div id="settings-pane-general" class="settings-pane is-active"></div>
+            <div id="settings-pane-pipeline" class="settings-pane"></div>
+            <div id="settings-pane-memory" class="settings-pane"></div>
+            <div id="settings-pane-avatar" class="settings-pane"></div>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <div id="toast-region" class="toast-region" aria-live="polite"></div>
   </div>
