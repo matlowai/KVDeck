@@ -16,6 +16,7 @@ import {
   validateIframeToolRegistration,
 } from "./skin_sdk_shim.js";
 import { escapeHtml, showToast } from "./utils.js";
+import { createWorkspaceFilesDrawer } from "./workspace_files.js";
 
 export {
   IFRAME_RESERVED_WEBMCP_NAMESPACES,
@@ -116,6 +117,13 @@ export function buildSpatialLensFrameState(isOpen, srcPath = SPATIAL_LENS_DEFAUL
   };
 }
 
+export function resolveSkinStylesheetHref(manifest) {
+  if (!manifest || manifest.styles === false) return null;
+  const baseUrl = String(manifest.base_url || `/skins/${manifest.id}`).replace(/\/$/, "");
+  const stylesFile = String(manifest.styles || "styles.css").replace(/^\//, "");
+  return stylesFile ? `${baseUrl}/${stylesFile}` : null;
+}
+
 export function createSkinHostController({
   state,
   onRefreshLight,
@@ -172,13 +180,20 @@ export function createSkinHostController({
       activeSkinCssLink.remove();
       activeSkinCssLink = null;
     }
-    if (manifest.styles) {
+    const stylesHref = resolveSkinStylesheetHref(manifest);
+    if (stylesHref) {
       const link = document.createElement("link");
       link.rel = "stylesheet";
-      link.href = `${baseUrl}/${String(manifest.styles).replace(/^\//, "")}`;
+      link.href = stylesHref;
       link.dataset.v2SkinCss = manifest.id;
+      const cssReady = new Promise((resolve) => {
+        const timer = setTimeout(resolve, 1200);
+        link.onload = () => { clearTimeout(timer); resolve(); };
+        link.onerror = () => { clearTimeout(timer); resolve(); };
+      });
       document.head.appendChild(link);
       activeSkinCssLink = link;
+      await cssReady;
     }
     hostEl.innerHTML = "";
     hostEl.dataset.skin = manifest.id;
@@ -223,8 +238,13 @@ export function createSkinHostController({
     if (primaryHost) primaryHost.classList.remove("is-hidden");
   }
 
+  const workspaceFilesDrawer = createWorkspaceFilesDrawer({
+    onOpenFile: (path) => emitLocal("open_file", { path }),
+  });
+
   function unmountWorkspace() {
     unmountCompanion();
+    workspaceFilesDrawer.sync(false);
     if (activePrimaryHandle) {
       activePrimaryHandle.unmount();
       activePrimaryHandle = null;
@@ -353,6 +373,7 @@ export function createSkinHostController({
             })
           : await mountModuleSkin(manifest, hostEl, activeTabId);
       api.activateSkin(manifest.id).catch(() => {});
+      await workspaceFilesDrawer.sync(manifest.id === "code_ide");
       return { ok: true, workspaceId: manifest.id, trustMode };
     } catch (err) {
       hostEl.innerHTML = `<div class="muted-xs" style="padding:24px;">Failed to mount ${escapeHtml(manifest.name || manifest.id)}: ${escapeHtml(err.message)}</div>`;
@@ -379,6 +400,7 @@ export function createSkinHostController({
     $("btn-workspace-chat-drawer")?.addEventListener("click", () => {
       onToggleChatDrawer?.();
     });
+    workspaceFilesDrawer.wire();
   }
 
   return {

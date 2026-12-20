@@ -515,11 +515,18 @@
               <div id="workspace-stage-tabs" class="workspace-stage-tabs" role="tablist" aria-label="Workspace tabs"></div>
             </div>
             <div class="workspace-topbar-right">
+              <button type="button" id="btn-workspace-files-toggle" class="btn btn-ghost btn-sm is-hidden" title="Toggle workspace files drawer">Files</button>
               <button type="button" id="btn-workspace-chat-drawer" class="btn btn-secondary btn-sm" aria-expanded="false">Chat Drawer</button>
               <button type="button" id="btn-workspace-close" class="btn btn-ghost btn-sm">Close</button>
             </div>
           </header>
           <div class="workspace-body-wrap">
+            <aside id="workspace-files-drawer" class="workspace-files-drawer is-hidden" aria-label="Workspace Files">
+              <div class="workspace-files-head">
+                <input id="workspace-files-filter" type="search" class="input input-sm" placeholder="Filter files…" aria-label="Filter workspace files" />
+              </div>
+              <div id="workspace-files-list" class="workspace-files-list"></div>
+            </aside>
             <div id="workspace-skin-host" class="v2-skin-host"></div>
             <div id="workspace-companion-host" class="v2-skin-host is-hidden"></div>
             <aside id="workspace-chat-drawer" class="workspace-chat-drawer is-hidden" aria-label="Workspace Chat Drawer">

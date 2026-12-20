@@ -234,6 +234,22 @@ def test_wave_c_no_token_leak_and_no_banned_nomenclature():
     assert "onThemeChanged(themeId)" in app_txt
 
 
+def test_wave_c_default_skin_stylesheet_for_omitted_manifest_styles():
+    out = _run_node_module(
+        """
+        import { resolveSkinStylesheetHref } from "./studio_v2/modules/skin_host.js";
+        console.log(JSON.stringify({
+          omitted: resolveSkinStylesheetHref({ id: "code_ide", base_url: "/skins/code_ide" }),
+          explicit: resolveSkinStylesheetHref({ id: "chronicler", base_url: "/skins/chronicler", styles: "styles.css" }),
+          disabled: resolveSkinStylesheetHref({ id: "plain", base_url: "/skins/plain", styles: false }),
+        }));
+        """
+    )
+    assert out["omitted"] == "/skins/code_ide/styles.css"
+    assert out["explicit"] == "/skins/chronicler/styles.css"
+    assert out["disabled"] is None
+
+
 def test_wave_c_validate_all_builtin_skins():
     skin_dirs = sorted(p for p in (REPO_ROOT / "studio" / "skins").iterdir() if p.is_dir())
     proc = subprocess.run(
