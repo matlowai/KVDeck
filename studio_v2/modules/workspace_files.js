@@ -26,7 +26,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
       .map((f) => {
         const p = String(f.path || f || "");
         const activeCls = p === activeFilePath ? " is-active" : "";
-        const dot = f.mounted ? `<span class="ws-file-dot" title="Mounted in KV"></span>` : "";
+        const dot = f.kv_tier || f.mounted ? `<span class="ws-file-dot" title="Mounted in KV (${escapeHtml(f.kv_tier || "T1")})"></span>` : "";
         return `<button type="button" class="ws-file-item${activeCls}" data-ws-open-file="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="ws-file-name">${escapeHtml(p)}</span>${dot}</button>`;
       })
       .join("");
@@ -40,7 +40,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
     drawer.classList.toggle("is-hidden", !showForIde);
     if (!showForIde) return;
     try {
-      const res = await api.getFiles();
+      const res = await api.listFiles();
       filesCache = Array.isArray(res?.files) ? res.files : [];
     } catch {
       filesCache = [];

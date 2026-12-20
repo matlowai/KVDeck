@@ -511,7 +511,13 @@
         <div class="v2-workspace-stage">
           <header class="workspace-topbar">
             <div class="workspace-topbar-left">
-              <span id="workspace-stage-title" class="workspace-stage-title">Workspace</span>
+              <select id="workspace-stage-switcher" class="select select-sm workspace-stage-switcher" aria-label="Switch workspace">
+                <option value="code_ide">Code IDE Workbench</option>
+                <option value="chronicler">Chronicler Manuscript</option>
+                <option value="graph_explorer">Knowledge Graph</option>
+                <option value="spatial_lens">Spatial Lens 3D Bus</option>
+              </select>
+              <span id="workspace-stage-title" class="workspace-stage-title is-hidden">Workspace</span>
               <div id="workspace-stage-tabs" class="workspace-stage-tabs" role="tablist" aria-label="Workspace tabs"></div>
             </div>
             <div class="workspace-topbar-right">

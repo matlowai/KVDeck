@@ -265,6 +265,16 @@ export function createSkinHostController({
   function renderWorkspaceTopbar() {
     const titleEl = $("workspace-stage-title");
     const tabsEl = $("workspace-stage-tabs");
+    const switcher = $("workspace-stage-switcher");
+    if (switcher && activeWorkspaceId) {
+      if (![...switcher.options].some((o) => o.value === activeWorkspaceId)) {
+        const opt = document.createElement("option");
+        opt.value = activeWorkspaceId;
+        opt.textContent = activeManifest?.name || activeWorkspaceId;
+        switcher.appendChild(opt);
+      }
+      switcher.value = activeWorkspaceId;
+    }
     if (titleEl) {
       titleEl.textContent =
         activeWorkspaceId === "spatial_lens"
@@ -389,6 +399,10 @@ export function createSkinHostController({
   }
 
   function wire() {
+    $("workspace-stage-switcher")?.addEventListener("change", (ev) => {
+      const nextId = ev.target.value;
+      if (nextId && nextId !== activeWorkspaceId) mountWorkspace(nextId).catch(() => {});
+    });
     $("workspace-stage-tabs")?.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-ws-tab]");
       if (btn) selectWorkspaceTab(btn.dataset.wsTab);
