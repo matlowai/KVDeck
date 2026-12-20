@@ -1081,6 +1081,8 @@ class DirectAudioSkydiveSession:
 
         # 4-channel state
         self._utterance_pcm = bytearray()
+        self._pre_roll_pcm: deque[bytes] = deque(maxlen=15)  # 300 ms @ 20 ms ticks
+        self._capturing_speech: bool = False
         self._turn_counter: int = 0
         self._epoch: int = 0
         self._is_speaking: bool = False
@@ -1358,7 +1360,6 @@ class DirectAudioSkydiveSession:
 
         decisions_out: list[dict[str, Any]] = []
         for tick_pcm in ticks:
-            self._utterance_pcm.extend(tick_pcm)
             sad_dec = self.ear_bridge.evaluate_sad_gate(
                 tick_pcm,
                 sample_rate=ATOMIC_WS_SAMPLE_RATE,
@@ -1377,6 +1378,37 @@ class DirectAudioSkydiveSession:
                     probs=duplex_probs_override,
                 )
             self._last_duplex_decision = decision
+
+            # Speech-gated 300 ms pre-roll capture: never dump 5-15 s of dead room hum
+            # into PlatoEar ahead of the user's actual utterance!
+            if duplex_probs_override is not None:
+                self._utterance_pcm.extend(tick_pcm)
+            elif not self._is_speaking:
+                active_speech = bool(
+                    sad_dec.speech_confirmed
+                    or (decision.rms >= 0.012 and decision.label not in ("IDLE",))
+                )
+                if active_speech:
+                    if not self._capturing_speech:
+                        self._capturing_speech = True
+                        self._utterance_pcm.clear()
+                        for pre_chunk in self._pre_roll_pcm:
+                            self._utterance_pcm.extend(pre_chunk)
+                        self._pre_roll_pcm.clear()
+                    self._utterance_pcm.extend(tick_pcm)
+                    # Hard 20 s safety cap (640,000 B @ 16 kHz mono PCM16)
+                    if len(self._utterance_pcm) > 640_000:
+                        del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                elif self._capturing_speech:
+                    # Include trailing pause ticks until commit_utterance() fires
+                    self._utterance_pcm.extend(tick_pcm)
+                    if len(self._utterance_pcm) > 640_000:
+                        del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                else:
+                    self._pre_roll_pcm.append(tick_pcm)
+            else:
+                self._capturing_speech = False
+                self._pre_roll_pcm.clear()
             # Engage 24 ms non-destructive mute gate on <BACKCHANNEL> / <IDLE>
             self.mouth.set_reflex_state(decision.label)
             dec_dict = decision.to_dict()
@@ -1436,6 +1468,8 @@ class DirectAudioSkydiveSession:
         await self.start()
         pcm_data = bytes(pcm16_override) if pcm16_override is not None else bytes(self._utterance_pcm)
         self._utterance_pcm.clear()
+        self._pre_roll_pcm.clear()
+        self._capturing_speech = False
         if not pcm_data:
             pcm_data = b"\x00\x02" * self.accumulator.tick_samples
 
