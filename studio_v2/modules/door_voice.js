@@ -30,6 +30,21 @@ import {
   showToast,
 } from "./utils.js";
 
+export function formatVoiceLiveMeterLabel({
+  micMuted = false,
+  micPermissionDenied = false,
+  micActive = false,
+  speechDetected = false,
+  micDbfs = DBFS_FLOOR,
+} = {}) {
+  if (micPermissionDenied) return "Mic unavailable · permission required";
+  if (micMuted) return "Mic muted";
+  const roundedDb = Math.round(Number.isFinite(Number(micDbfs)) ? Number(micDbfs) : DBFS_FLOOR);
+  if (speechDetected) return `Speech detected · ${roundedDb} dB`;
+  if (micActive) return `Mic live · ${roundedDb} dB`;
+  return `Mic standby · ${roundedDb} dB`;
+}
+
 export function createVoiceStageController({
   state,
   onAppendVoiceTurn,
@@ -94,14 +109,15 @@ export function createVoiceStageController({
     if ($("mic-dbfs-label")) $("mic-dbfs-label").textContent = `${roundedDb} dB`;
     const liveMeter = $("voice-live-meter");
     if (liveMeter) {
-      liveMeter.classList.toggle("is-speech", speechNow);
-      liveMeter.textContent = state.micMuted
-        ? "Mic muted"
-        : speechNow
-          ? `Speech detected · ${roundedDb} dB`
-          : state.micActive
-            ? `Mic live · ${roundedDb} dB`
-            : `Mic ready · ${roundedDb} dB`;
+      liveMeter.classList.toggle("is-speech", speechNow && !state.micPermissionDenied);
+      liveMeter.classList.toggle("is-warning", Boolean(state.micPermissionDenied));
+      liveMeter.textContent = formatVoiceLiveMeterLabel({
+        micMuted: state.micMuted,
+        micPermissionDenied: state.micPermissionDenied,
+        micActive: state.micActive,
+        speechDetected: speechNow,
+        micDbfs: state.micDbfs,
+      });
     }
     onMicMeterChanged?.(state.micNormLevel, state.micDbfs);
   }
@@ -216,6 +232,18 @@ export function createVoiceStageController({
     if ($("voice-state-title")) $("voice-state-title").textContent = view.title;
     if ($("voice-caption")) $("voice-caption").textContent = view.subtitle;
     if ($("voice-honest-note")) $("voice-honest-note").textContent = view.honestNote;
+    const liveMeter = $("voice-live-meter");
+    if (liveMeter) {
+      liveMeter.classList.toggle("is-speech", Boolean(state.speechDetected && !state.micMuted && !state.micPermissionDenied));
+      liveMeter.classList.toggle("is-warning", Boolean(state.micPermissionDenied));
+      liveMeter.textContent = formatVoiceLiveMeterLabel({
+        micMuted: state.micMuted,
+        micPermissionDenied: state.micPermissionDenied,
+        micActive: state.micActive,
+        speechDetected: state.speechDetected,
+        micDbfs: state.micDbfs,
+      });
+    }
 
     $("btn-voice-mute")?.classList.toggle("is-muted", state.micMuted);
     $("icon-mic-on")?.classList.toggle("is-hidden", state.micMuted);
@@ -634,9 +662,14 @@ export function createVoiceStageController({
     try {
       await state.micStreamer.start();
       state.micActive = true;
+      state.micPermissionDenied = false;
+      if (state.voiceCaption?.includes("permission denied")) {
+        state.voiceCaption = "";
+      }
       maybeSendOpeningGreeting();
     } catch {
       state.micActive = false;
+      state.micPermissionDenied = true;
       state.voiceCaption = "Microphone unavailable or permission denied — grant mic access to stream live.";
     }
     renderVoiceStage();
@@ -645,6 +678,7 @@ export function createVoiceStageController({
   function exitVoiceMode() {
     state.voiceModeActive = false;
     state.micActive = false;
+    state.micPermissionDenied = false;
     state.micMuted = false;
     state.pttPressed = false;
     state.voiceGreetingSent = false;

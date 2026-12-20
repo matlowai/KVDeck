@@ -2952,21 +2952,51 @@ function selectSubstringInExplorer(brickId, needle) {
   handlePreSelection(pre, b, start, end);
 }
 
-function handlePreSelection(preEl, brick, startChar, endChar) {
+function resolveBrickPageSpan(brick) {
+  if (!brick) return { page_start: 0, pages: 1 };
+  const pm = store.brickPageMap?.[brick.id];
+  if (pm && Number.isFinite(Number(pm.page_start)) && Number.isFinite(Number(pm.pages))) {
+    return { page_start: Number(pm.page_start), pages: Math.max(1, Number(pm.pages)) };
+  }
+  const spans = store.getActiveTokenSpans ? store.getActiveTokenSpans() : [];
+  let fallbackCursor = 0;
+  for (const sp of spans) {
+    const b = sp.brick;
+    const spMeta = sp.pageMeta;
+    const pages = spMeta ? Math.max(1, Number(spMeta.pages)) : Math.max(1, Math.ceil((b.tokens || 0) / 64));
+    const pStart = spMeta ? Number(spMeta.page_start) : fallbackCursor;
+    if (b.id === brick.id) {
+      return { page_start: pStart, pages };
+    }
+    fallbackCursor = pStart + pages;
+  }
+  return { page_start: 0, pages: Math.max(1, Math.ceil((brick.tokens || 0) / 64)) };
+}
+
+function handlePreSelection(preEl, brick, startChar, endChar, opts = {}) {
   const len = Math.max(1, (brick.content || '').length);
-  const pm = store.brickPageMap[brick.id];
-  const p0 = pm ? pm.page_start : 0;
-  const pages = pm ? pm.pages : Math.max(1, Math.ceil(brick.tokens / 64));
-  const frac0 = Math.max(0, Math.min(0.9999, startChar / len));
-  const frac1 = Math.max(frac0, Math.min(1.0, endChar / len));
-  const relStart = Math.floor(frac0 * pages);
-  const relEnd = Math.min(pages - 1, Math.max(relStart, Math.ceil(frac1 * pages) - 1));
+  const span = resolveBrickPageSpan(brick);
+  const p0 = span.page_start;
+  const pages = span.pages;
+  let pageStart;
+  let pageEnd;
+  if (Number.isInteger(opts.exactPage)) {
+    pageStart = opts.exactPage;
+    pageEnd = opts.exactPage;
+  } else {
+    const frac0 = Math.max(0, Math.min(0.9999, startChar / len));
+    const frac1 = Math.max(frac0, Math.min(1.0, endChar / len));
+    const relStart = Math.floor(frac0 * pages);
+    const relEnd = Math.min(pages - 1, Math.max(relStart, Math.ceil(frac1 * pages) - 1));
+    pageStart = p0 + relStart;
+    pageEnd = p0 + relEnd;
+  }
   updateExplorerSelectionHighlight({
     brickId: brick.id,
     startChar,
     endChar,
-    pageStart: p0 + relStart,
-    pageEnd: p0 + relEnd,
+    pageStart,
+    pageEnd,
     text: brick.content.slice(startChar, endChar),
   });
 }
@@ -3141,8 +3171,9 @@ function renderXrayModal() {
         const sel = window.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
+        const pageIdx = Number(tile.dataset.page);
         pre.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        handlePreSelection(pre, b, sChar, eChar);
+        handlePreSelection(pre, b, sChar, eChar, Number.isInteger(pageIdx) ? { exactPage: pageIdx } : {});
       });
     });
 
@@ -3259,20 +3290,39 @@ function renderVramModal() {
     return;
   }
 
-  const totalMib = Math.max(1, v.gpu?.total_mib || 97887);
-  const wPct = (v.weights_resident_mib / totalMib) * 100;
-  const rtPct = (v.runtime_graphs_mib / totalMib) * 100;
-  const kvTotalPct = (v.kv_arena_mib / totalMib) * 100;
+  const num = (val, fallback = 0) => (typeof val === 'number' && Number.isFinite(val) ? val : fallback);
+  const hasNum = (val) => typeof val === 'number' && Number.isFinite(val);
+  const gpu = v.gpu || {};
+  const hasGpuTelemetry = hasNum(gpu.total_mib) && gpu.total_mib > 0 && hasNum(gpu.used_mib);
+  const totalMib = Math.max(1, num(gpu.total_mib, 97887));
+  const usedMib = num(gpu.used_mib, 0);
+  const weightsMib = num(v.weights_resident_mib, 0);
+  const engramMib = num(v.engram_ram_mib, 0);
+  const rtMib = num(v.runtime_graphs_mib, 0);
+  const kvArenaMib = num(v.kv_arena_mib, 0);
+  const hasPageCounts = hasNum(v.total_kv_pages);
+  const totalKvPages = num(v.total_kv_pages, 0);
+  const cachedKvPages = num(v.cached_kv_pages, 0);
+  const freeKvPages = num(v.free_kv_pages, 0);
+  const snapCap = num(v.snapshot_capacity, 972);
+  const freeSnaps = num(v.free_snapshots, 0);
+  const activeReqs = num(v.active_requests, 0);
+  const freeReqSlots = num(v.free_request_slots, 0);
+  const hostCacheMib = num(v.host_cache_mib, 0);
+
+  const wPct = (weightsMib / totalMib) * 100;
+  const rtPct = (rtMib / totalMib) * 100;
+  const kvTotalPct = (kvArenaMib / totalMib) * 100;
 
   // Breakdown INSIDE the 71.3 GiB KV arena
-  const totalP = Math.max(1, v.total_kv_pages);
+  const totalP = Math.max(1, totalKvPages);
   const alloc = v.session_alloc || {};
-  const newPages = alloc.new_way_pages || 0;
-  const oldPages = alloc.old_way_pages || 0;
-  const oldSqPages = alloc.old_way_squirrel_pages || 0;
-  const cachedOtherPages = Math.max(0, (v.cached_kv_pages || 0) - newPages);
-  const inflightPages = v.active_inflight_pages || 0;
-  const freePages = v.free_kv_pages || 0;
+  const newPages = num(alloc.new_way_pages, 0);
+  const oldPages = num(alloc.old_way_pages, 0);
+  const oldSqPages = num(alloc.old_way_squirrel_pages, 0);
+  const cachedOtherPages = Math.max(0, cachedKvPages - newPages);
+  const inflightPages = num(v.active_inflight_pages, 0);
+  const freePages = freeKvPages;
 
   const kvArenaCachedPct = (cachedOtherPages / totalP) * kvTotalPct;
   const kvArenaInflightPct = (inflightPages / totalP) * kvTotalPct;
@@ -3280,8 +3330,8 @@ function renderVramModal() {
   const kvArenaOldPct = Math.max(oldPages > 0 ? 1.2 : 0, (oldPages / totalP) * kvTotalPct);
   const kvArenaFreePct = Math.max(2, kvTotalPct - kvArenaCachedPct - kvArenaInflightPct - kvArenaNewPct - kvArenaOldPct);
 
-  const usedSnaps = Math.max(0, (v.snapshot_capacity || 972) - (v.free_snapshots || 0));
-  const snapPct = Math.min(100, (usedSnaps / Math.max(1, v.snapshot_capacity || 972)) * 100);
+  const usedSnaps = Math.max(0, snapCap - freeSnaps);
+  const snapPct = Math.min(100, (usedSnaps / Math.max(1, snapCap)) * 100);
 
   // Build individual 64-tok page tiles for NEW WAY (real bricks from Helios!)
   const newBricks = alloc.new_way_bricks || [];
@@ -3321,40 +3371,40 @@ function renderVramModal() {
     <div class="vram-summary-grid">
       <div class="vram-kpi">
         <span>PHYSICAL GPU 0 (nvidia-smi)</span>
-        <b style="color:var(--cyan)">${(v.gpu.used_mib / 1024).toFixed(2)} / ${(totalMib / 1024).toFixed(2)} GiB</b>
-        <small>${escapeHtml(v.gpu.name)} · Util ${v.gpu.util_pct}%</small>
+        <b style="color:var(--cyan)">${hasGpuTelemetry ? `${(usedMib / 1024).toFixed(2)} / ${(totalMib / 1024).toFixed(2)} GiB` : 'Telemetry unavailable'}</b>
+        <small>${escapeHtml(gpu.name || 'No live GPU connected')}${hasNum(gpu.util_pct) ? ` · Util ${gpu.util_pct}%` : ''}</small>
       </div>
       <div class="vram-kpi">
         <span>RESIDENT MODEL WEIGHTS</span>
-        <b style="color:var(--amber)">${(v.weights_resident_mib / 1024).toFixed(2)} GiB VRAM</b>
-        <small>+ ${(v.engram_ram_mib / 1024).toFixed(2)} GiB Engram PLE in Host RAM</small>
+        <b style="color:var(--amber)">${(weightsMib / 1024).toFixed(2)} GiB VRAM</b>
+        <small>+ ${(engramMib / 1024).toFixed(2)} GiB Engram PLE in Host RAM</small>
       </div>
       <div class="vram-kpi">
         <span>FP8 KV PAGE ARENA (64t / pg)</span>
-        <b style="color:var(--emerald)">${(v.kv_arena_mib / 1024).toFixed(2)} GiB (${v.total_kv_pages.toLocaleString()} pg)</b>
-        <small>${v.free_kv_pages.toLocaleString()} free · ${v.cached_kv_pages.toLocaleString()} cached (${((v.cached_kv_pages * 64) / 1e6).toFixed(2)}M tok)</small>
+        <b style="color:var(--emerald)">${hasPageCounts ? `${(kvArenaMib / 1024).toFixed(2)} GiB (${totalKvPages.toLocaleString()} pg)` : 'Page counts unavailable'}</b>
+        <small>${hasPageCounts ? `${freeKvPages.toLocaleString()} free · ${cachedKvPages.toLocaleString()} cached (${((cachedKvPages * 64) / 1e6).toFixed(2)}M tok)` : 'Attach live Helios GPU backend for page arena gauges'}</small>
       </div>
       <div class="vram-kpi">
         <span>GDN STATE_ROWS SNAPSHOTS</span>
-        <b style="color:var(--violet)">${usedSnaps} / ${v.snapshot_capacity} used</b>
-        <small>${v.free_snapshots} free · ${v.active_requests}/${v.active_requests + v.free_request_slots} active req slots</small>
+        <b style="color:var(--violet)">${usedSnaps} / ${snapCap} used</b>
+        <small>${freeSnaps} free · ${activeReqs}/${activeReqs + freeReqSlots} active req slots</small>
       </div>
     </div>
 
     <div class="vram-card">
       <div class="vram-card-head">
         <span><b>FULL 95.6 GiB BLACKWELL GPU 0 MEMORY BLOCK MAP</b> (Exact Physical Proportions)</span>
-        <span>0.664 MiB per 64-token FP8 KV page · Host KV cache: ${v.host_cache_mib} MiB</span>
+        <span>0.664 MiB per 64-token FP8 KV page · Host KV cache: ${hostCacheMib} MiB</span>
       </div>
       <div class="vram-bar-96">
-        <div class="vram-seg weights" style="width:${wPct.toFixed(2)}%" title="Resident model weights from disk safetensors (layer-000..039 + draft/head): ${(v.weights_resident_mib/1024).toFixed(2)} GiB">
-          Weights ${(v.weights_resident_mib / 1024).toFixed(1)}G
+        <div class="vram-seg weights" style="width:${wPct.toFixed(2)}%" title="Resident model weights from disk safetensors (layer-000..039 + draft/head): ${(weightsMib/1024).toFixed(2)} GiB">
+          Weights ${(weightsMib / 1024).toFixed(1)}G
         </div>
-        <div class="vram-seg runtime" style="width:${rtPct.toFixed(2)}%" title="CUDA Runtime, Graphs & Scratchpads: ${(v.runtime_graphs_mib/1024).toFixed(2)} GiB">
-          RT ${(v.runtime_graphs_mib / 1024).toFixed(1)}G
+        <div class="vram-seg runtime" style="width:${rtPct.toFixed(2)}%" title="CUDA Runtime, Graphs & Scratchpads: ${(rtMib/1024).toFixed(2)} GiB">
+          RT ${(rtMib / 1024).toFixed(1)}G
         </div>
-        ${newPages > 0 ? `<div class="vram-seg kv-new" style="width:${kvArenaNewPct.toFixed(2)}%" title="KVDeck New-Way Active Bus: ${newPages} pages (${alloc.new_way_tokens} tok · ${(newPages * 0.664).toFixed(1)} MiB)">New</div>` : ''}
-        ${oldPages > 0 ? `<div class="vram-seg kv-old" style="width:${kvArenaOldPct.toFixed(2)}%" title="Old-Way Append-Only Chat: ${oldPages} pages (${alloc.old_way_tokens} tok, ${oldSqPages} stuck squirrel pages)">Old</div>` : ''}
+        ${newPages > 0 ? `<div class="vram-seg kv-new" style="width:${kvArenaNewPct.toFixed(2)}%" title="KVDeck New-Way Active Bus: ${newPages} pages (${num(alloc.new_way_tokens, 0)} tok · ${(newPages * 0.664).toFixed(1)} MiB)">New</div>` : ''}
+        ${oldPages > 0 ? `<div class="vram-seg kv-old" style="width:${kvArenaOldPct.toFixed(2)}%" title="Old-Way Append-Only Chat: ${oldPages} pages (${num(alloc.old_way_tokens, 0)} tok, ${oldSqPages} stuck squirrel pages)">Old</div>` : ''}
         ${kvArenaCachedPct > 0.5 ? `<div class="vram-seg kv-cached" style="width:${kvArenaCachedPct.toFixed(2)}%" title="Other Helios Cached Prefix Pages: ${cachedOtherPages.toLocaleString()} pages (${((cachedOtherPages * 696320)/(1024**3)).toFixed(2)} GiB)">Cached KV ${((cachedOtherPages * 696320) / (1024 ** 3)).toFixed(1)}G</div>` : ''}
         ${kvArenaInflightPct > 0.5 ? `<div class="vram-seg kv-inflight" style="width:${kvArenaInflightPct.toFixed(2)}%" title="Active In-Flight Request Pages: ${inflightPages.toLocaleString()} pages">Active</div>` : ''}
         <div class="vram-seg kv-free" style="width:${kvArenaFreePct.toFixed(2)}%" title="Free Pre-Allocated FP8 KV Arena Pages: ${freePages.toLocaleString()} pages (${((freePages * 696320)/(1024**3)).toFixed(2)} GiB)">
@@ -3362,8 +3412,8 @@ function renderVramModal() {
         </div>
       </div>
       <div class="vram-legend">
-        <span><i class="vram-dot" style="background:#c97a16"></i>Resident Weights (${(v.weights_resident_mib / 1024).toFixed(2)} GiB)</span>
-        <span><i class="vram-dot" style="background:#3e4c66"></i>CUDA Runtime (${(v.runtime_graphs_mib / 1024).toFixed(2)} GiB)</span>
+        <span><i class="vram-dot" style="background:#c97a16"></i>Resident Weights (${(weightsMib / 1024).toFixed(2)} GiB)</span>
+        <span><i class="vram-dot" style="background:#3e4c66"></i>CUDA Runtime (${(rtMib / 1024).toFixed(2)} GiB)</span>
         <span><i class="vram-dot" style="background:#10b981"></i>KVDeck New-Way (${newPages} pg · ${(newPages * 0.664).toFixed(1)} MiB)</span>
         <span><i class="vram-dot" style="background:#e11d48"></i>Old-Way Append-Only (${oldPages} pg · ${oldSqPages} stuck)</span>
         <span><i class="vram-dot" style="background:#3b82f6"></i>Other Cached KV (${cachedOtherPages.toLocaleString()} pg)</span>
@@ -3374,7 +3424,7 @@ function renderVramModal() {
         <div style="flex:1;height:8px;background:#070a10;border:1px solid var(--border);border-radius:99px;overflow:hidden">
           <div style="width:${snapPct.toFixed(1)}%;height:100%;background:linear-gradient(90deg,var(--violet),var(--cyan))"></div>
         </div>
-        <span>${usedSnaps} / ${v.snapshot_capacity} (${v.free_snapshots} free)</span>
+        <span>${usedSnaps} / ${snapCap} (${freeSnaps} free)</span>
       </div>
     </div>
 

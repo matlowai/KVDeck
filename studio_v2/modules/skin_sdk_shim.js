@@ -341,6 +341,26 @@ export function createSkinSdkShim({
     perf: {
       get: () => requestJson("/api/studio/perf"),
     },
+    sigkv: {
+      active: () => requestJson("/api/studio/sigkv/active"),
+      hotswap: (payload = {}) => requestJson("/api/studio/sigkv/hotswap", { method: "POST", body: payload }),
+    },
+    timeline: {
+      get: (threadId = null) =>
+        requestJson(`/api/studio/timeline${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`),
+      inspectFrame: (frameId) =>
+        requestJson(`/api/studio/turn_frame?frame_id=${encodeURIComponent(frameId)}`),
+      simulateLoad: ({ nAgents = 10, nTransient = 40, threadId = null } = {}) =>
+        requestJson("/api/studio/timeline/simulate_load", {
+          method: "POST",
+          body: { n_agents: nAgents, n_transient: nTransient, thread_id: threadId },
+        }),
+      importKvfr: ({ path = "", jsonl = "" } = {}) =>
+        requestJson("/api/studio/timeline/import_kvfr", {
+          method: "POST",
+          body: { path, jsonl },
+        }),
+    },
     swarm: {
       plan: (opts = {}) => requestJson("/api/studio/swarm/plan", { method: "POST", body: opts }),
       fanout: (opts = {}) => requestJson("/api/studio/swarm/fanout", { method: "POST", body: opts }),
