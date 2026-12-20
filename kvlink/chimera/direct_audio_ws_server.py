@@ -1515,6 +1515,7 @@ class DirectAudioSkydiveSession:
         *,
         pcm16_override: Optional[bytes] = None,
         wait_for_completion: bool = False,
+        from_ptt: bool = False,
     ) -> Optional[asyncio.Task[Any]]:
         """Launch a non-blocking `think` -> `speak` turn under PreTurnSnapshotHandle protection."""
         await self.start()
@@ -1533,7 +1534,7 @@ class DirectAudioSkydiveSession:
         self._turn_counter += 1
         turn_id = self._turn_counter
         task = asyncio.create_task(
-            self._run_think_and_speak_turn(turn_id=turn_id, pcm16_data=pcm_data),
+            self._run_think_and_speak_turn(turn_id=turn_id, pcm16_data=pcm_data, from_ptt=bool(from_ptt)),
             name=f"turn_{self.session_id}_{turn_id}",
         )
         self._active_turn_task = task
@@ -1544,7 +1545,7 @@ class DirectAudioSkydiveSession:
                 pass
         return task
 
-    async def _run_think_and_speak_turn(self, *, turn_id: int, pcm16_data: bytes) -> dict[str, Any]:
+    async def _run_think_and_speak_turn(self, *, turn_id: int, pcm16_data: bytes, from_ptt: bool = False) -> dict[str, Any]:
         """Stage BF16 span in `/dev/shm` (`try/finally` unlink!), capture GDN-30 snapshot, stream think/text & TTS."""
         self._in_flight_reply_text = ""
         self._in_flight_gen_tokens = []
@@ -1781,6 +1782,7 @@ class DirectAudioSkydiveSession:
                     "on_thinking_delta": _on_thinking_delta,
                     "on_text_delta": _on_text_delta,
                     "cancel_event": cancel_event,
+                    "from_ptt": bool(from_ptt),
                 }
                 if self._brain_turn_fn is not None:
                     brain_reply = await self._brain_turn_fn(turn_ctx)
@@ -2274,7 +2276,7 @@ class DirectAudioSkydiveSession:
             self._ptt_active = False
             committed = False
             if len(self._utterance_pcm) >= 3200:
-                await self.commit_utterance(wait_for_completion=bool(msg.get("wait", False)))
+                await self.commit_utterance(wait_for_completion=bool(msg.get("wait", False)), from_ptt=True)
                 committed = True
             else:
                 self._utterance_pcm.clear()

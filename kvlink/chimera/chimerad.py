@@ -347,8 +347,9 @@ def _format_direct_audio_system_prompt(
     b10_facts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     reasoning_clause: str = "",
+    allow_no_reply: bool = True,
 ) -> str:
-    """Build the concise Direct Neural Audio system prompt with active `.kvcore/` facts & `[NO_REPLY]` guard."""
+    """Build the concise Direct Neural Audio system prompt with active `.kvcore/` facts."""
     user_facts = [
         f
         for f in list(b10_facts)[:12]
@@ -369,14 +370,19 @@ def _format_direct_audio_system_prompt(
                 + "."
             )
     fact_clause = f" Active .kvcore/ facts: ({fact_lines})." if fact_lines else ""
+    no_reply_clause = (
+        " ONLY if there are ZERO recognizable spoken English words (pure room hum, clicks, or beeps), "
+        "reply with ONLY [NO_REPLY]; whenever the user speaks any words or questions, ALWAYS answer them."
+        if allow_no_reply
+        else " The user deliberately held Push-to-Talk to speak to you — ALWAYS answer their spoken words directly and naturally."
+    )
     return (
         f"{reasoning_clause}"
         "You are Chimera Brain running on KVDeck via Direct Neural Audio (PlatoEar). "
-        "Listen directly to the user's audio embeddings. "
+        "Listen directly to the user's continuous audio embeddings (framing/prosody tokens around the speech are normal and non-lexical; focus on the spoken words). "
         "Use active .kvcore/ facts ONLY when the user asks about them; "
-        "otherwise respond naturally and concisely in spoken English. "
-        "If the audio contains ONLY background room noise, static, clicks, notification beeps, "
-        "or unintelligible non-speech with no spoken request directed at you, reply with ONLY [NO_REPLY]."
+        "otherwise answer naturally and concisely in spoken English."
+        f"{no_reply_clause}"
         f"{fact_clause}{tomb_clause}"
     )
 
@@ -392,7 +398,8 @@ def build_flare_qwen4_direct_audio_request(
     recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT,
     placeholder_token_id: int = QWEN4_PLACEHOLDER_TOKEN_ID,
-    user_suffix: str = "",
+    user_suffix: Optional[str] = None,
+    allow_no_reply: bool = True,
     kvlink_brick_ids: Optional[Sequence[str]] = None,
     kvlink_tail_only: bool = False,
     stream: bool = True,
@@ -445,6 +452,7 @@ def build_flare_qwen4_direct_audio_request(
         b10_facts=b10_facts,
         recent_tombstones=recent_tombstones,
         reasoning_clause=reasoning_clause,
+        allow_no_reply=allow_no_reply,
     )
 
     flare_base = _normalize_flare_base_url(raw_url)
@@ -470,11 +478,7 @@ def build_flare_qwen4_direct_audio_request(
 
     suffix_ids: list[int] = []
     if user_suffix is None:
-        clean_user_suffix = (
-            "Answer the user's spoken message above directly and conversationally in 1-2 short sentences "
-            "(do NOT transcribe or repeat their words). "
-            "If it is only background noise or non-speech, output [NO_REPLY]."
-        )
+        clean_user_suffix = ""
     else:
         clean_user_suffix = str(user_suffix).strip()
     if clean_user_suffix:
@@ -539,6 +543,7 @@ def build_igor_direct_audio_request(
     b10_facts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT,
+    allow_no_reply: bool = True,
     stream: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Build a genuine SGLang Direct Neural Audio request (`precomputed_embeddings_b64` + `<|patch|>`).
@@ -593,6 +598,7 @@ def build_igor_direct_audio_request(
         b10_facts=b10_facts,
         recent_tombstones=recent_tombstones,
         reasoning_clause=reasoning_clause,
+        allow_no_reply=allow_no_reply,
     )
     top_k = 64 if is_muse else 20
 
@@ -645,6 +651,7 @@ def build_voice_greeting_llm_request(
     soul_description: str = "",
     soul_principles: Sequence[str] = (),
     voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT,
+    allow_no_reply: bool = True,
     stream: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Build a super-fast 1-sentence opening greeting LLM request (honors Qwen4 Thinking: Off & Igor strength 8)."""
@@ -1983,7 +1990,12 @@ class ChimeraDaemon:
                             b10_facts=b10,
                             recent_tombstones=recent_tombs,
                             voice_reasoning_effort=eff_reasoning,
+                            allow_no_reply=not bool(turn_ctx.get("from_ptt", False)),
                             placeholder_token_id=int(self.ear_bridge.spec.placeholder_token_id or QWEN4_PLACEHOLDER_TOKEN_ID),
+                            user_suffix=(
+                                "Answer the user's spoken message above directly and conversationally in 1-2 short sentences "
+                                "(do NOT transcribe or repeat their words)."
+                            ),
                             stream=True,
                         )
                         route_tag = "platoear_v5_to_flare_qwen4_direct_audio"
@@ -1999,6 +2011,7 @@ class ChimeraDaemon:
                             b10_facts=b10,
                             recent_tombstones=recent_tombs,
                             voice_reasoning_effort=eff_reasoning,
+                            allow_no_reply=not bool(turn_ctx.get("from_ptt", False)),
                             stream=True,
                         )
                         route_tag = "platoear_to_igor_sglang_precomputed"
