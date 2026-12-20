@@ -1,0 +1,421 @@
+/**
+ * KVDeck Studio v2 — SKIN_CONTRACT.md v1-Compatible SDK Shim & Sandbox Security Guards
+ *
+ * Routes all API calls through `api_client.js` (closure-isolated X-Studio-Human-Token).
+ * Third-party / iframe skins NEVER receive the human token, audit logs, or guardrail internals.
+ */
+import { buildHeaders, requestJson } from "./api_client.js";
+
+export const IFRAME_RESERVED_WEBMCP_NAMESPACES = new Set([
+  "ui",
+  "kv",
+  "studio",
+  "fs",
+  "kernel",
+  "guardrails",
+  "catalog",
+]);
+
+/**
+ * Resolve effective trust mode per SKIN_CONTRACT.md:
+ * workspace `.kvstudio/skins/*` (`/ext_skins/*`) are ALWAYS forced to `"iframe"`.
+ */
+export function resolveSkinTrustMode(manifest = {}) {
+  const baseUrl = String(manifest?.base_url || "");
+  if (
+    manifest?.source === "workspace" ||
+    baseUrl.startsWith("/ext_skins/") ||
+    String(manifest?.path || "").includes(".kvstudio/skins")
+  ) {
+    return "iframe";
+  }
+  const declared = String(manifest?.trust_mode || manifest?.runtime || manifest?.isolation || "module").toLowerCase();
+  return declared === "iframe" ? "iframe" : "module";
+}
+
+/**
+ * Strip host-only / sensitive fields before sharing read-only state across a sandboxed iframe MessageChannel.
+ */
+export function sanitizeStateForIframe(st) {
+  if (!st || typeof st !== "object") return null;
+  const adapter =
+    st.adapter && typeof st.adapter === "object"
+      ? {
+          live: Boolean(st.adapter.live),
+          adapter: String(st.adapter.adapter || ""),
+          model_id: st.adapter.model_id ?? null,
+        }
+      : { live: false, adapter: "", model_id: null };
+  return {
+    activeBricks: Array.isArray(st.activeBricks) ? st.activeBricks : [],
+    vaultBricks: Array.isArray(st.vaultBricks) ? st.vaultBricks : [],
+    lenses: Array.isArray(st.lenses) ? st.lenses : [],
+    activeLens: st.activeLens || null,
+    busRevision: st.busRevision ?? 1,
+    skinId: String(st.skinId || ""),
+    perfSummary: st.perfSummary || null,
+    adapter,
+  };
+}
+
+/**
+ * Strictly enforce SKIN_CONTRACT.md WebMCP namespace isolation for sandboxed iframe skins.
+ */
+export function validateIframeToolRegistration(manifest = {}, tool = {}) {
+  const name = String(tool?.name || "").trim();
+  if (!name || !name.includes(".")) {
+    return { ok: false, error: `Invalid WebMCP tool name '${name}' (must be namespaced)` };
+  }
+  const ns = name.split(".", 1)[0];
+  if (IFRAME_RESERVED_WEBMCP_NAMESPACES.has(ns)) {
+    return { ok: false, error: `Reserved namespace '${ns}.*' cannot be registered by iframe skins` };
+  }
+  const primary = String(manifest?.webmcp_namespace || "").trim();
+  const list = Array.isArray(manifest?.webmcp_namespaces)
+    ? manifest.webmcp_namespaces.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  const allowed = primary && !list.includes(primary) ? [primary, ...list] : list;
+  if (!allowed.length || !allowed.includes(ns)) {
+    return {
+      ok: false,
+      error: `Tool '${name}' outside declared webmcp_namespace (${allowed.join(", ") || "none"})`,
+    };
+  }
+  return { ok: true, name, namespace: ns };
+}
+
+async function streamPostSse(url, body, onEvent) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: buildHeaders(true),
+    body: JSON.stringify(body || {}),
+    cache: "no-store",
+  });
+  if (!resp.ok || !resp.body) {
+    const txt = await resp.text().catch(() => "");
+    throw new Error(txt || `SSE HTTP ${resp.status} on ${url}`);
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  const emitBlock = (block) => {
+    let evName = "message";
+    const data = [];
+    for (const ln of block.split(/\r?\n/)) {
+      if (ln.startsWith("event:")) evName = ln.slice(6).trim();
+      else if (ln.startsWith("data:")) data.push(ln.slice(5).trimStart());
+    }
+    if (!data.length) return;
+    let parsed = {};
+    try {
+      parsed = JSON.parse(data.join("\n"));
+    } catch {
+      parsed = { raw: data.join("\n") };
+    }
+    onEvent?.(evName, parsed);
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) !== -1) {
+      emitBlock(buf.slice(0, idx));
+      buf = buf.slice(idx + 2);
+    }
+  }
+  if (buf.trim()) emitBlock(buf);
+}
+
+export function createSkinSdkShim({
+  state,
+  onRefreshState = async () => state.studioState,
+  onToast = () => {},
+  onOpenTab = () => {},
+  onWebMCPToolsChanged = () => {},
+} = {}) {
+  const stateListeners = new Set();
+  const sseListeners = new Map();
+  const localListeners = new Map();
+  const webmcpHandlers = new Map();
+
+  function emitLocal(name, detail) {
+    if (name === "toast" && detail?.message) onToast(detail.message);
+    if (name === "open_tab" && detail?.tabId) onOpenTab(detail.tabId);
+    const set = localListeners.get(name);
+    if (!set) return;
+    for (const fn of set) {
+      try {
+        fn(detail);
+      } catch {
+        // isolate listener error
+      }
+    }
+  }
+
+  function notifyState(nextState = state.studioState) {
+    for (const fn of stateListeners) {
+      try {
+        fn(nextState);
+      } catch {
+        // isolate listener error
+      }
+    }
+  }
+
+  function dispatchSseEvent(type, payload) {
+    const set = sseListeners.get(type);
+    if (set) {
+      for (const fn of set) {
+        try {
+          fn(payload);
+        } catch {
+          // isolate listener error
+        }
+      }
+    }
+    if (type === "webmcp_dispatch") {
+      handleWebMCPDispatch(payload).catch(() => {});
+    }
+  }
+
+  async function handleWebMCPDispatch(payload) {
+    const { call_id, name, arguments: args } = payload || {};
+    const entry = webmcpHandlers.get(name);
+    if (!entry) {
+      await requestJson("/api/studio/webmcp/result", {
+        method: "POST",
+        body: { call_id, ok: false, error: `No client handler registered for '${name}'` },
+      }).catch(() => {});
+      return;
+    }
+    try {
+      const result = await entry.handler(args || {});
+      emitLocal("webmcp_executed", { call_id, name, arguments: args, result });
+      await requestJson("/api/studio/webmcp/result", {
+        method: "POST",
+        body: { call_id, ok: true, result },
+      });
+    } catch (err) {
+      await requestJson("/api/studio/webmcp/result", {
+        method: "POST",
+        body: { call_id, ok: false, error: String(err?.message || err) },
+      }).catch(() => {});
+    }
+  }
+
+  const sdk = {
+    getState: () => state.studioState,
+    async refreshState() {
+      const fresh = await onRefreshState();
+      notifyState(fresh || state.studioState);
+      return fresh || state.studioState;
+    },
+    subscribe(fn) {
+      stateListeners.add(fn);
+      if (state.studioState) fn(state.studioState);
+      return () => stateListeners.delete(fn);
+    },
+    onEvent(type, fn) {
+      if (!sseListeners.has(type)) sseListeners.set(type, new Set());
+      sseListeners.get(type).add(fn);
+      return () => sseListeners.get(type)?.delete(fn);
+    },
+    ui: {
+      openTab: (tabId) => emitLocal("open_tab", { tabId }),
+      emitLocal,
+      onLocal(name, fn) {
+        if (!localListeners.has(name)) localListeners.set(name, new Set());
+        localListeners.get(name).add(fn);
+        return () => localListeners.get(name)?.delete(fn);
+      },
+    },
+    files: {
+      list: (prefix = "") => requestJson(`/api/studio/files?prefix=${encodeURIComponent(prefix)}`),
+      read: (path) => requestJson(`/api/studio/file?path=${encodeURIComponent(path)}`),
+      write: (path, content, opts = {}) =>
+        requestJson("/api/studio/file", {
+          method: "PUT",
+          body: {
+            path,
+            content,
+            auto_mount_hot: opts.autoMountHot !== false,
+            expected_revision: opts.expectedRevision ?? null,
+            expected_hash: opts.expectedHash ?? null,
+            preserve_slot: opts.preserveSlot !== undefined ? opts.preserveSlot : null,
+          },
+        }),
+      commit: (edits, opts = {}) =>
+        requestJson("/api/studio/files/commit", {
+          method: "POST",
+          body: { edits, auto_mount_hot: Boolean(opts.autoMountHot) },
+        }),
+      split: ({ path, splitOffset, newPath = null, newTitle = null, expectedHash = null } = {}) =>
+        requestJson("/api/studio/files/split", {
+          method: "POST",
+          body: {
+            path,
+            split_offset: splitOffset,
+            new_path: newPath,
+            new_title: newTitle,
+            expected_hash: expectedHash,
+          },
+        }),
+    },
+    comments: {
+      list: (path = null, opts = {}) => {
+        const p = new URLSearchParams();
+        if (path) p.set("path", path);
+        if (opts.includeResolved === false) p.set("include_resolved", "0");
+        return requestJson(`/api/studio/comments${p.toString() ? `?${p}` : ""}`);
+      },
+      add: ({ path, text, startLine = null, endLine = null, quote = "", category = "author", author = null } = {}) =>
+        requestJson("/api/studio/comments", {
+          method: "POST",
+          body: { path, text, start_line: startLine, end_line: endLine, quote, category, author },
+        }),
+      resolve: (commentId, { resolved = true, delete: del = false, path = null } = {}) =>
+        requestJson("/api/studio/comments/resolve", {
+          method: "POST",
+          body: { comment_id: commentId, resolved: Boolean(resolved), delete: Boolean(del), path },
+        }),
+    },
+    kv: {
+      sync: () => requestJson("/api/studio/kv/sync", { method: "POST", body: {} }),
+      mountFile: (path, tier = "T1", insertIndex = null) =>
+        requestJson("/api/studio/kv/mount", { method: "POST", body: { path, tier, insert_index: insertIndex } }),
+      mountEntity: (entityId, tier = null) =>
+        requestJson("/api/studio/kv/mount", { method: "POST", body: { entity_id: entityId, tier } }),
+      promoteHot: (pathOrId, isPath = true) =>
+        requestJson("/api/studio/kv/mount", {
+          method: "POST",
+          body: isPath ? { path: pathOrId, tier: "T2" } : { entity_id: pathOrId, tier: "T2" },
+        }),
+      evict: (brickId) => requestJson("/api/studio/kv/evict", { method: "POST", body: { brick_id: brickId } }),
+      exciseRange: (brickId, startChar, endChar, expectedRevision = null) =>
+        requestJson("/api/studio/kv/excise", {
+          method: "POST",
+          body: { brick_id: brickId, start_char: startChar, end_char: endChar, expected_revision: expectedRevision },
+        }),
+      pin: (brickId, pinned = true) =>
+        requestJson("/api/studio/kv/pin", { method: "POST", body: { brick_id: brickId, pinned } }),
+      applyIds: (opts) => requestJson("/api/studio/kv/apply_ids", { method: "POST", body: opts || {} }),
+      mountSubdoc: (opts) => requestJson("/api/studio/kv/mount_subdoc", { method: "POST", body: opts || {} }),
+      pinnedLibraries: () => requestJson("/api/studio/kv/pinned_libraries"),
+    },
+    lenses: {
+      list: () => requestJson("/api/studio/lenses"),
+      save: (lens) => requestJson("/api/studio/lenses", { method: "POST", body: lens }),
+      activate: (lensId) => requestJson("/api/studio/lenses", { method: "POST", body: { activate: lensId } }),
+    },
+    graph: {
+      get: () => requestJson("/api/studio/graph"),
+      upsertEntity: (entity) => requestJson("/api/studio/graph", { method: "POST", body: { entity } }),
+      reorder: (parentId, orderedIds) =>
+        requestJson("/api/studio/graph/reorder", {
+          method: "POST",
+          body: { parent_id: parentId, ordered_ids: orderedIds },
+        }),
+    },
+    guardrails: {
+      get: () => requestJson("/api/studio/guardrails"),
+      update: (policy) => requestJson("/api/studio/guardrails", { method: "PUT", body: policy }),
+    },
+    catalog: {
+      coverage: () => requestJson("/api/studio/catalog/coverage"),
+      query: (opts = {}) => requestJson("/api/studio/catalog/query", { method: "POST", body: opts }),
+    },
+    mem: {
+      staged: () => requestJson("/api/studio/mem/staged"),
+      search: (opts = {}) => requestJson("/api/studio/mem/search", { method: "POST", body: opts }),
+      stage: (opts = {}) => requestJson("/api/studio/mem/stage", { method: "POST", body: opts }),
+      promote: (opts = {}) => requestJson("/api/studio/mem/promote", { method: "POST", body: opts }),
+      dismiss: (path) => requestJson("/api/studio/mem/stage", { method: "POST", body: { action: "dismiss", path } }),
+    },
+    chat: {
+      createThread: (opts = {}) => requestJson("/api/studio/threads", { method: "POST", body: opts }),
+    },
+    perf: {
+      get: () => requestJson("/api/studio/perf"),
+    },
+    swarm: {
+      plan: (opts = {}) => requestJson("/api/studio/swarm/plan", { method: "POST", body: opts }),
+      fanout: (opts = {}) => requestJson("/api/studio/swarm/fanout", { method: "POST", body: opts }),
+      promote: (opts = {}) => requestJson("/api/studio/swarm/promote", { method: "POST", body: opts }),
+    },
+    arena: {
+      state: () => requestJson("/api/studio/arena/state"),
+      reset: (opts = {}) => requestJson("/api/studio/arena/reset", { method: "POST", body: opts }),
+      indexSnapshot: (opts = {}) => requestJson("/api/studio/arena/index_snapshot", { method: "POST", body: opts }),
+      grade: (opts = {}) => requestJson("/api/studio/arena/grade", { method: "POST", body: opts }),
+      loadTrace: (rid) => requestJson(`/api/studio/arena/traces/${encodeURIComponent(rid)}`),
+      streamTurn: (opts, onEvent) => streamPostSse("/api/studio/arena/turn", opts, onEvent),
+      streamRace: (opts, onEvent) => streamPostSse("/api/studio/arena/race", opts, onEvent),
+    },
+    ab: {
+      status: () => requestJson("/api/studio/ab/status"),
+      diff: () => requestJson("/api/studio/ab/diff"),
+      exportMarkdown: () => requestJson("/api/studio/ab/export"),
+      configure: (opts = {}) => requestJson("/api/studio/ab/configure", { method: "POST", body: opts }),
+      cloneDirB: (opts = {}) => requestJson("/api/studio/ab/clone-dir-b", { method: "POST", body: opts }),
+      steer: (opts = {}) => requestJson("/api/studio/ab/steer", { method: "POST", body: opts }),
+      saveNote: (opts = {}) => requestJson("/api/studio/ab/note", { method: "POST", body: opts }),
+      run: (opts = {}) => requestJson("/api/studio/ab/run", { method: "POST", body: opts }),
+    },
+    kb: {
+      search: (q, topK = 6) =>
+        requestJson(`/api/studio/kb/search?q=${encodeURIComponent(q)}&top_k=${encodeURIComponent(topK)}`),
+      webmcpGuide: () => requestJson("/api/studio/kb/webmcp_guide"),
+      pinBrick: () => requestJson("/api/studio/kb/pin_brick", { method: "POST", body: {} }),
+    },
+    webmcp: {
+      registerTool(spec, skinId = "active") {
+        if (!spec || !spec.name || typeof spec.handler !== "function") return;
+        webmcpHandlers.set(spec.name, { spec, handler: spec.handler, skinId });
+        onWebMCPToolsChanged(sdk.webmcp.listTools());
+      },
+      clearSkinTools(skinId) {
+        let removed = false;
+        for (const [k, v] of webmcpHandlers.entries()) {
+          if (v.skinId === skinId) {
+            webmcpHandlers.delete(k);
+            removed = true;
+          }
+        }
+        if (removed) onWebMCPToolsChanged(sdk.webmcp.listTools());
+      },
+      async flushTools(skinId) {
+        const tools = [];
+        for (const v of webmcpHandlers.values()) {
+          if (v.skinId !== skinId) continue;
+          tools.push({
+            name: v.spec.name,
+            description: String(v.spec.description || ""),
+            inputSchema: v.spec.inputSchema || { type: "object", properties: {} },
+            risk: String(v.spec.risk || "read_ui"),
+          });
+        }
+        try {
+          return await requestJson("/api/studio/webmcp/tools", {
+            method: "POST",
+            body: { skin_id: skinId, tools },
+          });
+        } catch {
+          return { ok: false, registered: tools.length };
+        }
+      },
+      listTools() {
+        return [...webmcpHandlers.values()].map((v) => ({
+          name: v.spec.name,
+          description: v.spec.description || "",
+          inputSchema: v.spec.inputSchema || { type: "object", properties: {} },
+          risk: v.spec.risk || "read_ui",
+          skinId: v.skinId,
+          handler: v.handler,
+        }));
+      },
+    },
+  };
+
+  return { sdk, notifyState, dispatchSseEvent, emitLocal };
+}

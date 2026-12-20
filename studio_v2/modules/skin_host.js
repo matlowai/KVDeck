@@ -1,0 +1,397 @@
+/**
+ * KVDeck Studio v2 — SKIN_CONTRACT.md Lazy Workspace Host
+ *
+ * Mounts BOTH trusted `runtime: "module"` built-in skins (`chronicler`, `code_ide`)
+ * AND strict `sandbox="allow-scripts" referrerpolicy="no-referrer"` `runtime: "iframe"` skins
+ * (`chronicler_craft`, `graph_explorer`, workspace `.kvstudio/skins/*`) over MessageChannel JSON-RPC,
+ * plus the lazy 0%-idle-GPU Spatial Lens 3D iframe (`about:blank` on close).
+ */
+import { api } from "./api_client.js";
+import { buildIframeSandboxAttrs, mountSandboxedIframeSkin } from "./skin_iframe_bridge.js";
+import {
+  IFRAME_RESERVED_WEBMCP_NAMESPACES,
+  createSkinSdkShim,
+  resolveSkinTrustMode,
+  sanitizeStateForIframe,
+  validateIframeToolRegistration,
+} from "./skin_sdk_shim.js";
+import { escapeHtml, showToast } from "./utils.js";
+
+export {
+  IFRAME_RESERVED_WEBMCP_NAMESPACES,
+  buildIframeSandboxAttrs,
+  resolveSkinTrustMode,
+  sanitizeStateForIframe,
+  validateIframeToolRegistration,
+};
+
+export const SPATIAL_LENS_DEFAULT_PATH = "/tools/spatial_lens/index.html";
+
+const BUILTIN_FALLBACKS = {
+  code_ide: {
+    id: "code_ide",
+    name: "Code IDE Workbench",
+    base_url: "/skins/code_ide",
+    entry: "skin.js",
+    styles: "styles.css",
+    trust_mode: "module",
+    webmcp_namespaces: ["ui", "kv"],
+    slots: {
+      workbench_tabs: [
+        { id: "editor", label: "Editor" },
+        { id: "preview", label: "Preview" },
+        { id: "diff_tools", label: "Diff & T3" },
+        { id: "kv_inspector", label: "KV Inspector" },
+      ],
+    },
+  },
+  chronicler: {
+    id: "chronicler",
+    name: "Chronicler Manuscript",
+    base_url: "/skins/chronicler",
+    entry: "skin.js",
+    styles: "styles.css",
+    trust_mode: "module",
+    webmcp_namespace: "book",
+    slots: {
+      workbench_tabs: [
+        { id: "binder", label: "Prose" },
+        { id: "corkboard", label: "Cards" },
+        { id: "outliner", label: "Table" },
+        { id: "lore", label: "Lore & Shield" },
+      ],
+    },
+  },
+  chronicler_craft: {
+    id: "chronicler_craft",
+    name: "Chronicler Craft",
+    base_url: "/skins/chronicler_craft",
+    iframe_entry: "index.html",
+    trust_mode: "iframe",
+    runtime: "iframe",
+    webmcp_namespace: "craft",
+    slots: {
+      workbench_tabs: [
+        { id: "focus", label: "Linguistic Focus" },
+        { id: "radar", label: "Concordance & Radar" },
+        { id: "targets", label: "Targets & Pacer" },
+      ],
+    },
+  },
+  graph_explorer: {
+    id: "graph_explorer",
+    name: "Knowledge Graph",
+    base_url: "/skins/graph_explorer",
+    iframe_entry: "index.html",
+    trust_mode: "iframe",
+    runtime: "iframe",
+    webmcp_namespace: "graph",
+    slots: {
+      workbench_tabs: [
+        { id: "canvas", label: "Graph Canvas" },
+        { id: "matrix", label: "Edges & Hubs" },
+      ],
+    },
+  },
+};
+
+/**
+ * Pure helper: lazy 0%-idle-GPU iframe state for Spatial Lens 3D Bus.
+ * Strictly resets to `about:blank` when closed so GPU stays at 0% idle.
+ */
+export function buildSpatialLensFrameState(isOpen, srcPath = SPATIAL_LENS_DEFAULT_PATH) {
+  if (Boolean(isOpen)) {
+    return {
+      mounted: true,
+      src: String(srcPath || SPATIAL_LENS_DEFAULT_PATH),
+      idleGpuPct: null,
+      statusText: "3D Bus (spatial_lens) active",
+    };
+  }
+  return {
+    mounted: false,
+    src: "about:blank",
+    idleGpuPct: 0,
+    statusText: "Idle · 0% GPU (lazy iframe unloaded)",
+  };
+}
+
+export function createSkinHostController({
+  state,
+  onRefreshLight,
+  onCloseToChat,
+  onWebMCPToolsChanged,
+  onToggleChatDrawer,
+} = {}) {
+  const $ = (id) => document.getElementById(id);
+
+  let discoveredSkins = [];
+  let activeWorkspaceId = null;
+  let activeManifest = null;
+  let activeTabId = null;
+  let activePrimaryHandle = null;
+  let activeCompanionHandle = null;
+  let activeSkinCssLink = null;
+  let activeSpatialIframe = null;
+  let showingCraftCompanion = false;
+
+  const getCurrentTheme = () =>
+    state?.theme ||
+    (typeof document !== "undefined" ? document.documentElement.dataset.theme : "") ||
+    "obsidian-dark";
+
+  const { sdk, notifyState, dispatchSseEvent, emitLocal } = createSkinSdkShim({
+    state,
+    onRefreshState: async () => {
+      await onRefreshLight?.();
+      return state.studioState;
+    },
+    onToast: (msg) => showToast(msg),
+    onOpenTab: (tabId) => selectWorkspaceTab(tabId),
+    onWebMCPToolsChanged: (tools) => onWebMCPToolsChanged?.(tools),
+  });
+
+  async function refreshSkinsManifests() {
+    try {
+      const res = await api.listSkins();
+      discoveredSkins = Array.isArray(res?.skins) ? res.skins : [];
+    } catch {
+      discoveredSkins = [];
+    }
+    return discoveredSkins;
+  }
+
+  function findSkinManifest(skinId) {
+    return discoveredSkins.find((s) => s.id === skinId) || BUILTIN_FALLBACKS[skinId] || null;
+  }
+
+  async function mountModuleSkin(manifest, hostEl, initTabId) {
+    const baseUrl = String(manifest.base_url || `/skins/${manifest.id}`).replace(/\/$/, "");
+    const entry = String(manifest.entry || "skin.js").replace(/^\//, "");
+    if (activeSkinCssLink) {
+      activeSkinCssLink.remove();
+      activeSkinCssLink = null;
+    }
+    if (manifest.styles) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = `${baseUrl}/${String(manifest.styles).replace(/^\//, "")}`;
+      link.dataset.v2SkinCss = manifest.id;
+      document.head.appendChild(link);
+      activeSkinCssLink = link;
+    }
+    hostEl.innerHTML = "";
+    hostEl.dataset.skin = manifest.id;
+    const mod = await import(`${baseUrl}/${entry}`);
+    if (typeof mod.mount !== "function") {
+      throw new Error(`Skin '${manifest.id}' does not export mount(sdk, container, ctx)`);
+    }
+    const handle = await mod.mount(sdk, hostEl, { manifest, activeTabId: initTabId });
+    await sdk.webmcp.flushTools(manifest.id);
+    return {
+      skinId: manifest.id,
+      trustMode: "module",
+      unmount() {
+        try {
+          handle?.unmount?.();
+        } catch {
+          // ignore cleanup error
+        }
+        sdk.webmcp.clearSkinTools(manifest.id);
+        if (activeSkinCssLink) {
+          activeSkinCssLink.remove();
+          activeSkinCssLink = null;
+        }
+        hostEl.innerHTML = "";
+        delete hostEl.dataset.skin;
+      },
+    };
+  }
+
+  function unmountCompanion() {
+    if (activeCompanionHandle) {
+      activeCompanionHandle.unmount();
+      activeCompanionHandle = null;
+    }
+    showingCraftCompanion = false;
+    const compHost = $("workspace-companion-host");
+    const primaryHost = $("workspace-skin-host");
+    if (compHost) {
+      compHost.innerHTML = "";
+      compHost.classList.add("is-hidden");
+    }
+    if (primaryHost) primaryHost.classList.remove("is-hidden");
+  }
+
+  function unmountWorkspace() {
+    unmountCompanion();
+    if (activePrimaryHandle) {
+      activePrimaryHandle.unmount();
+      activePrimaryHandle = null;
+    }
+    if (activeSpatialIframe) {
+      const off = buildSpatialLensFrameState(false);
+      activeSpatialIframe.setAttribute("src", off.src);
+      activeSpatialIframe.remove();
+      activeSpatialIframe = null;
+    }
+    const hostEl = $("workspace-skin-host");
+    if (hostEl) hostEl.innerHTML = "";
+    activeWorkspaceId = null;
+    activeManifest = null;
+    activeTabId = null;
+  }
+
+  function renderWorkspaceTopbar() {
+    const titleEl = $("workspace-stage-title");
+    const tabsEl = $("workspace-stage-tabs");
+    if (titleEl) {
+      titleEl.textContent =
+        activeWorkspaceId === "spatial_lens"
+          ? "Spatial Lens 3D Bus"
+          : activeManifest?.name || activeWorkspaceId || "Workspace";
+    }
+    if (!tabsEl) return;
+    if (activeWorkspaceId === "spatial_lens") {
+      tabsEl.innerHTML = `<span class="pill pill-emerald mono">Live 3D · 0% GPU on close</span>`;
+      return;
+    }
+    const rawTabs = activeManifest?.slots?.workbench_tabs || activeManifest?.tabs || [];
+    const tabs = [...rawTabs];
+    if (activeWorkspaceId === "chronicler" && !tabs.some((t) => t.id === "craft_companion")) {
+      tabs.push({ id: "craft_companion", label: "Craft" });
+    }
+    tabsEl.innerHTML = tabs
+      .map((t) => {
+        const isAct = showingCraftCompanion ? t.id === "craft_companion" : t.id === activeTabId;
+        return `<button type="button" class="ws-tab${isAct ? " is-active" : ""}" data-ws-tab="${escapeHtml(t.id)}">${escapeHtml(t.label || t.id)}</button>`;
+      })
+      .join("");
+  }
+
+  async function selectWorkspaceTab(tabId) {
+    if (!activeWorkspaceId || activeWorkspaceId === "spatial_lens") return;
+    if (activeWorkspaceId === "chronicler" && tabId === "craft_companion") {
+      showingCraftCompanion = true;
+      $("workspace-skin-host")?.classList.add("is-hidden");
+      const compHost = $("workspace-companion-host");
+      if (compHost) {
+        compHost.classList.remove("is-hidden");
+        if (!activeCompanionHandle) {
+          const craftManifest = findSkinManifest("chronicler_craft");
+          if (craftManifest) {
+            activeCompanionHandle = mountSandboxedIframeSkin({
+              manifest: craftManifest,
+              hostEl: compHost,
+              initTabId: "focus",
+              sdk,
+              state,
+              emitLocal,
+              showToast,
+              getCurrentTheme,
+              onSwitchToIde: () => mountWorkspace("code_ide").catch(() => {}),
+            });
+          }
+        }
+      }
+      renderWorkspaceTopbar();
+      return;
+    }
+    if (showingCraftCompanion) unmountCompanion();
+    activeTabId = tabId;
+    emitLocal("tab_changed", { tabId });
+    renderWorkspaceTopbar();
+  }
+
+  async function mountWorkspace(workspaceId, { tabId = null } = {}) {
+    if (!discoveredSkins.length) await refreshSkinsManifests();
+    unmountWorkspace();
+    activeWorkspaceId = workspaceId;
+
+    const hostEl = $("workspace-skin-host");
+    if (!hostEl) return { ok: false, error: "workspace-skin-host missing" };
+
+    if (workspaceId === "spatial_lens") {
+      const frameState = buildSpatialLensFrameState(true, SPATIAL_LENS_DEFAULT_PATH);
+      const iframe = document.createElement("iframe");
+      iframe.id = "v2-spatial-lens-iframe";
+      iframe.className = "v2-skin-iframe";
+      iframe.setAttribute("referrerpolicy", "no-referrer");
+      iframe.setAttribute("title", "Spatial Lens 3D KV Bus");
+      iframe.src = frameState.src;
+      hostEl.innerHTML = "";
+      hostEl.appendChild(iframe);
+      activeSpatialIframe = iframe;
+      renderWorkspaceTopbar();
+      return { ok: true, workspaceId, trustMode: "iframe", frameState };
+    }
+
+    const manifest = findSkinManifest(workspaceId);
+    if (!manifest) {
+      hostEl.innerHTML = `<div class="muted-xs" style="padding:24px;">Workspace skin '${escapeHtml(workspaceId)}' not found.</div>`;
+      return { ok: false, error: `Unknown workspace: ${workspaceId}` };
+    }
+    activeManifest = manifest;
+    const tabs = manifest.slots?.workbench_tabs || manifest.tabs || [];
+    activeTabId = tabId || tabs[0]?.id || null;
+    const trustMode = resolveSkinTrustMode(manifest);
+    renderWorkspaceTopbar();
+
+    try {
+      activePrimaryHandle =
+        trustMode === "iframe"
+          ? mountSandboxedIframeSkin({
+              manifest,
+              hostEl,
+              initTabId: activeTabId,
+              sdk,
+              state,
+              emitLocal,
+              showToast,
+              getCurrentTheme,
+              onSwitchToIde: () => mountWorkspace("code_ide").catch(() => {}),
+            })
+          : await mountModuleSkin(manifest, hostEl, activeTabId);
+      api.activateSkin(manifest.id).catch(() => {});
+      return { ok: true, workspaceId: manifest.id, trustMode };
+    } catch (err) {
+      hostEl.innerHTML = `<div class="muted-xs" style="padding:24px;">Failed to mount ${escapeHtml(manifest.name || manifest.id)}: ${escapeHtml(err.message)}</div>`;
+      showToast(`Workspace mount failed: ${err.message}`, true);
+      return { ok: false, error: err.message };
+    }
+  }
+
+  function broadcastTheme(themeId) {
+    emitLocal("theme_changed", { theme: themeId });
+    activePrimaryHandle?.postTheme?.(themeId);
+    activeCompanionHandle?.postTheme?.(themeId);
+  }
+
+  function wire() {
+    $("workspace-stage-tabs")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-ws-tab]");
+      if (btn) selectWorkspaceTab(btn.dataset.wsTab);
+    });
+    $("btn-workspace-close")?.addEventListener("click", () => {
+      unmountWorkspace();
+      onCloseToChat?.();
+    });
+    $("btn-workspace-chat-drawer")?.addEventListener("click", () => {
+      onToggleChatDrawer?.();
+    });
+  }
+
+  return {
+    mountWorkspace,
+    unmountWorkspace,
+    selectWorkspaceTab,
+    broadcastTheme,
+    refreshSkinsManifests,
+    notifyState,
+    dispatchSseEvent,
+    getActiveWorkspaceId: () => activeWorkspaceId,
+    getDiscoveredSkins: () => [...discoveredSkins],
+    getRegisteredSkinTools: () => sdk.webmcp.listTools(),
+    wire,
+  };
+}

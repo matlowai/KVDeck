@@ -47,7 +47,7 @@ export function buildHeaders(hasJsonBody = false) {
   return headers;
 }
 
-async function requestJson(path, { method = "GET", body = undefined } = {}) {
+export async function requestJson(path, { method = "GET", body = undefined } = {}) {
   const hasBody = body !== undefined;
   const resp = await fetch(path, {
     method,
@@ -215,6 +215,57 @@ export const api = {
     return requestJson("/api/studio/chimera/test_mouth", { method: "POST", body: { text } });
   },
 
+  // Wave C — Skins, WebMCP, Companion KB & Seam Packs
+  listSkins() {
+    return requestJson("/api/studio/skins");
+  },
+
+  activateSkin(skinId) {
+    return requestJson("/api/studio/skin", { method: "POST", body: { skin_id: skinId } });
+  },
+
+  kbSearch(query, topK = 6) {
+    return requestJson(
+      `/api/studio/kb/search?q=${encodeURIComponent(String(query || ""))}&top_k=${encodeURIComponent(String(topK || 6))}`,
+    );
+  },
+
+  kbPinBrick() {
+    return requestJson("/api/studio/kb/pin_brick", { method: "POST", body: {} });
+  },
+
+  kbWebMCPGuide() {
+    return requestJson("/api/studio/kb/webmcp_guide");
+  },
+
+  getSkills() {
+    return requestJson("/api/studio/skills");
+  },
+
+  getToolsRegistry() {
+    return requestJson("/api/studio/tools/registry");
+  },
+
+  getMcpServers() {
+    return requestJson("/api/studio/mcp/servers");
+  },
+
+  getGuardrails() {
+    return requestJson("/api/studio/guardrails");
+  },
+
+  updateGuardrails(policy) {
+    return requestJson("/api/studio/guardrails", { method: "PUT", body: policy });
+  },
+
+  registerWebMCPTools(skinId, tools) {
+    return requestJson("/api/studio/webmcp/tools", { method: "POST", body: { skin_id: skinId, tools } });
+  },
+
+  sendWebMCPResult(payload) {
+    return requestJson("/api/studio/webmcp/result", { method: "POST", body: payload });
+  },
+
   async streamChat(
     {
       message,
@@ -332,7 +383,16 @@ export const api = {
       "soul_swapped",
       "kv_mount",
       "kv_evict",
+      "file_saved",
       "memory_diff",
+      "webmcp_dispatch",
+      "webmcp_tools_updated",
+      "audit_alert",
+      "approval_required",
+      "approval_resolved",
+      "sigkv_hotswap",
+      "swarm_lane_tick",
+      "loop_telemetry",
       "done",
       "state.resync_required",
     ];

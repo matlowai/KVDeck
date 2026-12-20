@@ -51,6 +51,7 @@ export function createSettingsModalController({
   onEchoModeChanged,
   onShowVoiceTranscriptChanged,
   onXrayPrefChanged,
+  onThemeChanged,
   onRefreshCore,
 }) {
   const $ = (id) => document.getElementById(id);
@@ -130,6 +131,7 @@ export function createSettingsModalController({
       btn.addEventListener("click", () => {
         const chosen = applyTheme(btn.dataset.pickTheme);
         state.theme = chosen;
+        onThemeChanged?.(chosen);
         renderGeneralTab();
         showToast(`Theme → ${chosen}`);
       });

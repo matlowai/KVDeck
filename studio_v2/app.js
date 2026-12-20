@@ -8,7 +8,9 @@ import { createVoiceStageController } from "./modules/door_voice.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
 import { renderBackbonePopover } from "./modules/pipeline_topology.js";
 import { createSettingsModalController } from "./modules/settings_modal.js";
+import { createSkinHostController } from "./modules/skin_host.js";
 import { initThemeAndPrefs } from "./modules/theme_manager.js";
+import { createWebMCPController } from "./modules/webmcp.js";
 import {
   TIER0_CHECK_SUBTITLE,
   escapeHtml,
@@ -103,6 +105,8 @@ let inspector = null;
 let memoryLab = null;
 let arenaCompare = null;
 let settingsModal = null;
+let skinHost = null;
+let webmcp = null;
 
 function renderChrome() {
   const caps = state.capabilities;
@@ -258,6 +262,22 @@ function renderChatMessages() {
     })
     .join("");
   host.scrollTop = host.scrollHeight;
+  renderWorkspaceChatFeed();
+}
+
+function renderWorkspaceChatFeed() {
+  const feed = $("workspace-chat-feed");
+  if (!feed) return;
+  feed.innerHTML = state.chatTurns.length
+    ? state.chatTurns
+        .slice(-24)
+        .map(
+          (t) =>
+            `<div class="kv-mini"><div class="kv-mini-label">${escapeHtml(t.role === "user" ? "You" : "KVDeck")}</div><div class="kv-mini-val" style="white-space:pre-wrap;">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div></div>`,
+        )
+        .join("")
+    : `<div class="muted-xs">Chat turns appear here while working inside Chronicler, Code IDE, Graph, or 3D Bus.</div>`;
+  feed.scrollTop = feed.scrollHeight;
 }
 
 function appendCompletedVoiceTurnToChat(msg) {
@@ -366,19 +386,39 @@ async function enterVoiceMode() {
 
 function switchDoor(door) {
   if (door !== "chat" && state.voiceModeActive) voiceStage?.exitVoiceMode();
+  if (door !== "workspace" && skinHost?.getActiveWorkspaceId()) {
+    skinHost.unmountWorkspace();
+  }
   state.activeDoor = door;
   $("plus-popover")?.classList.add("is-hidden");
   $("backbone-popover")?.classList.add("is-hidden");
+  $("sidebar-more-flyout")?.classList.add("is-hidden");
+  $("nav-more")?.setAttribute("aria-expanded", "false");
   document.querySelectorAll(".nav-item[data-door]").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.door === door);
   });
   document.querySelectorAll(".door-view").forEach((view) => {
     view.classList.toggle("is-active", view.id === `door-${door}`);
   });
+  const isCodeActive = door === "workspace" && skinHost?.getActiveWorkspaceId() === "code_ide";
+  $("btn-mode-chat")?.classList.toggle("is-active", !isCodeActive);
+  $("btn-mode-code")?.classList.toggle("is-active", isCodeActive);
   if (door === "compare") {
     arenaCompare?.refreshElo();
     arenaCompare?.renderAll();
+  } else if (door === "tools") {
+    webmcp?.refreshPacksAndStatus();
   }
+}
+
+async function openWorkspace(workspaceId, opts = {}) {
+  switchDoor("workspace");
+  const res = await skinHost?.mountWorkspace(workspaceId, opts);
+  const isCodeActive = workspaceId === "code_ide";
+  $("btn-mode-chat")?.classList.toggle("is-active", !isCodeActive);
+  $("btn-mode-code")?.classList.toggle("is-active", isCodeActive);
+  renderWorkspaceChatFeed();
+  return res;
 }
 
 function applyTopologyUpdate(topo, caps = null) {
@@ -438,6 +478,7 @@ async function refreshLightState() {
   inspector?.renderEffectiveConfig();
   inspector?.renderAudioDiagnostics();
   voiceStage?.renderVoiceStage();
+  skinHost?.notifyState(state.studioState);
 }
 
 async function refreshCoreAndEvents() {
@@ -491,6 +532,7 @@ function startSse() {
       if (evName === "soul_swapped" || evName === "memory_diff") {
         refreshCoreAndEvents().catch(() => {});
       }
+      skinHost?.dispatchSseEvent(evName, payload);
     },
   });
 }
@@ -549,6 +591,8 @@ async function bootstrap() {
     inspector?.renderEffectiveConfig();
     inspector?.renderEventsLog();
     inspector?.renderAudioDiagnostics();
+    skinHost?.notifyState(state.studioState);
+    webmcp?.mirrorToNativeWebMCP();
     startSse();
   } catch (err) {
     showToast(`Failed to connect KVDeck: ${err.message}`, true);
@@ -606,7 +650,37 @@ function wireEvents() {
       voiceStage?.syncXrayPreference(effectiveEnabled);
       inspector?.renderAudioDiagnostics();
     },
+    onThemeChanged(themeId) {
+      skinHost?.broadcastTheme(themeId);
+    },
     onRefreshCore: refreshCoreAndEvents,
+  });
+
+  skinHost = createSkinHostController({
+    state,
+    onRefreshLight: refreshLightState,
+    onCloseToChat: () => switchDoor("chat"),
+    onWebMCPToolsChanged: (tools) => webmcp?.setSkinTools(tools),
+    onToggleChatDrawer() {
+      const drawer = $("workspace-chat-drawer");
+      if (!drawer) return;
+      const hidden = drawer.classList.toggle("is-hidden");
+      $("btn-workspace-chat-drawer")?.setAttribute("aria-expanded", String(!hidden));
+      if (!hidden) renderWorkspaceChatFeed();
+    },
+  });
+
+  webmcp = createWebMCPController({
+    state,
+    onOpenWorkspace: (wsId) => openWorkspace(wsId),
+    onDescribeView: () => ({
+      door: state.activeDoor,
+      workspace: skinHost?.getActiveWorkspaceId() || null,
+      model: state.topology?.brain?.active?.model_id || state.capabilities?.deployment?.model_id || "KVDeck",
+      bricks: (state.studioState?.activeBricks || []).length,
+      chatTurns: state.chatTurns.length,
+    }),
+    onRefreshLight: refreshLightState,
   });
 
   voiceStage.wire();
@@ -614,6 +688,8 @@ function wireEvents() {
   memoryLab.wire();
   arenaCompare.wire();
   settingsModal.wire();
+  skinHost.wire();
+  webmcp.wire();
 
   $("btn-sidebar-collapse")?.addEventListener("click", () => {
     state.sidebarCollapsed = true;
@@ -635,6 +711,39 @@ function wireEvents() {
   });
   $("nav-memory")?.addEventListener("click", () => switchDoor("memory"));
   $("nav-compare")?.addEventListener("click", () => switchDoor("compare"));
+  $("btn-mode-chat")?.addEventListener("click", () => switchDoor("chat"));
+  $("btn-mode-code")?.addEventListener("click", () => openWorkspace("code_ide"));
+  $("btn-memory-open-graph")?.addEventListener("click", () => openWorkspace("graph_explorer"));
+  $("nav-more")?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const closed = $("sidebar-more-flyout")?.classList.toggle("is-hidden");
+    $("nav-more")?.setAttribute("aria-expanded", String(!closed));
+  });
+  $("sidebar-more-flyout")?.addEventListener("click", (ev) => {
+    const wsBtn = ev.target.closest("[data-open-workspace]");
+    if (wsBtn) {
+      openWorkspace(wsBtn.dataset.openWorkspace);
+      return;
+    }
+    const doorBtn = ev.target.closest("[data-open-door]");
+    if (doorBtn) {
+      switchDoor(doorBtn.dataset.openDoor);
+    }
+  });
+  $("btn-workspace-chat-close")?.addEventListener("click", () => {
+    $("workspace-chat-drawer")?.classList.add("is-hidden");
+    $("btn-workspace-chat-drawer")?.setAttribute("aria-expanded", "false");
+  });
+  $("workspace-chat-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const inp = $("workspace-chat-input");
+    const txt = String(inp?.value || "").trim();
+    if (!txt || state.chatStreaming) return;
+    inp.value = "";
+    const mainInp = $("chat-input");
+    if (mainInp) mainInp.value = txt;
+    await handleSendChat(new Event("submit"));
+  });
   $("tier-pill")?.addEventListener("click", () => settingsModal.open("pipeline"));
   $("btn-sidebar-settings")?.addEventListener("click", () => settingsModal.open("general"));
   $("sidebar-souls")?.addEventListener("click", (evt) => {
@@ -710,6 +819,10 @@ function wireEvents() {
     }
     if (!evt.target.closest("#voice-settings-popover") && !evt.target.closest("#btn-voice-settings")) {
       $("voice-settings-popover")?.classList.add("is-hidden");
+    }
+    if (!evt.target.closest("#sidebar-more-flyout") && !evt.target.closest("#nav-more")) {
+      $("sidebar-more-flyout")?.classList.add("is-hidden");
+      $("nav-more")?.setAttribute("aria-expanded", "false");
     }
   });
 }
