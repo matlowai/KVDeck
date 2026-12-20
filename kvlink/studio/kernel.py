@@ -9835,9 +9835,15 @@ class StudioKernel:
         title: Optional[str] = None,
         *,
         turn_index: Optional[int] = None,
+        turn_count: Optional[int] = None,
         harness_overrides: Optional[Mapping[str, Any]] = None,
     ) -> dict[str, Any]:
-        """Fork a shared-VRAM branch from historical `turn_index` (restoring Turn K bricks & W0!) with per-thread Harness Replay overrides."""
+        """Fork a shared-VRAM branch retaining `turn_count` (alias `turn_index`) completed turns (restoring Turn K bricks & W0!) with per-thread Harness Replay overrides."""
+        if turn_count is not None and turn_index is not None and int(turn_count) != int(turn_index):
+            raise ValueError(f"Conflicting turn_count ({turn_count}) and turn_index ({turn_index})")
+        req_turn_count = turn_count if turn_count is not None else turn_index
+        if req_turn_count is not None and int(req_turn_count) < 0:
+            raise ValueError(f"turn_count must be >= 0, got {req_turn_count}")
         parent_id = thread_id or self.active_thread_id
         if parent_id in self.threads:
             self._persist_thread_context(parent_id)
@@ -9846,7 +9852,7 @@ class StudioKernel:
             if not parent:
                 raise KeyError(f"Unknown thread: {parent_id}")
             parent_turns = list(parent.get("turns") or [])
-            eff_idx = len(parent_turns) if turn_index is None else max(0, min(len(parent_turns), int(turn_index)))
+            eff_idx = len(parent_turns) if req_turn_count is None else max(0, min(len(parent_turns), int(req_turn_count)))
             parent_title = str(parent["title"])
             parent_snap = copy.deepcopy(parent)
 
@@ -9886,7 +9892,7 @@ class StudioKernel:
         overrides = copy.deepcopy(dict(harness_overrides or {}))
         child = {
             "id": new_id,
-            "title": title or (f"Fork of {parent_title} @T{eff_idx}" if turn_index is not None else f"Fork of {parent_title}"),
+            "title": title or (f"Fork of {parent_title} @T{eff_idx}" if req_turn_count is not None else f"Fork of {parent_title}"),
             "project_id": parent_snap.get("project_id") or parent_snap.get("lens_id"),
             "lens_id": parent_snap.get("project_id") or parent_snap.get("lens_id"),
             "parent_id": parent_id,

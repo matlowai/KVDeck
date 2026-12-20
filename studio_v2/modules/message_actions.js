@@ -163,6 +163,64 @@ function downloadText(filename, mime, content) {
   URL.revokeObjectURL(url);
 }
 
+/**
+ * Resolve the server completed-turn count to retain when forking at chat row `idx`.
+ * Server `fork_thread` slices `parent_turns[:turn_count]`:
+ *   - Forking on an assistant row retains exchanges through that turn (inclusive).
+ *   - Forking on a user row retains exchanges strictly before that turn.
+ */
+export function resolveForkTurnCount(chatTurns = [], idx = 0, serverTurns = []) {
+  const rows = Array.isArray(chatTurns) ? chatTurns : [];
+  const stored = Array.isArray(serverTurns) ? serverTurns : [];
+  if (!rows.length || idx < 0 || idx >= rows.length) return 0;
+  const row = rows[idx];
+  const sid = String(row?.serverTurnId || row?.turnId || row?.turn_id || "").trim();
+  if (sid && stored.length) {
+    const sIdx = stored.findIndex((t) => String(t?.id || "") === sid);
+    if (sIdx >= 0) {
+      return row.role === "assistant" ? sIdx + 1 : sIdx;
+    }
+  }
+  if (Number.isInteger(row?.turnIndex) && row.turnIndex >= 0) {
+    const count = row.role === "assistant" ? row.turnIndex + 1 : row.turnIndex;
+    return stored.length ? Math.min(stored.length, count) : count;
+  }
+  const end = row?.role === "assistant" ? idx + 1 : idx;
+  let completed = 0;
+  for (let i = 0; i < end; i++) {
+    const t = rows[i];
+    if (t?.role === "assistant" && !t.streaming) completed += 1;
+  }
+  return stored.length ? Math.min(stored.length, completed) : completed;
+}
+
+/**
+ * Resolve the server-stored turn ID (`turn_...`) for chat row `idx`.
+ * Returns "" if no stored turn ID can be resolved.
+ */
+export function resolveStoredTurnId(chatTurns = [], idx = 0, serverTurns = []) {
+  const rows = Array.isArray(chatTurns) ? chatTurns : [];
+  const stored = Array.isArray(serverTurns) ? serverTurns : [];
+  if (!rows.length || idx < 0 || idx >= rows.length) return "";
+  const row = rows[idx];
+  const direct = String(row?.serverTurnId || row?.turnId || row?.turn_id || "").trim();
+  if (direct) return direct;
+  if (!stored.length) return "";
+  let exchIdx = -1;
+  if (Number.isInteger(row?.turnIndex) && row.turnIndex >= 0) {
+    exchIdx = row.turnIndex;
+  } else if (row?.role === "assistant") {
+    const count = resolveForkTurnCount(rows, idx, []);
+    exchIdx = count > 0 ? count - 1 : -1;
+  } else {
+    exchIdx = resolveForkTurnCount(rows, idx, []);
+  }
+  if (exchIdx >= 0 && exchIdx < stored.length && stored[exchIdx]?.id) {
+    return String(stored[exchIdx].id).trim();
+  }
+  return "";
+}
+
 /** Render calm hover-only action bar HTML for user or assistant turns. */
 export function renderMessageActionBarHtml(turn, idx) {
   if (turn.streaming) return "";
@@ -250,8 +308,20 @@ export function createMessageActionsController({
 
     if (act === "fork") {
       try {
-        await api.forkThread({ turn_index: idx, title: `Fork @ turn ${idx + 1}` });
-        showToast(`Forked thread branch from turn ${idx + 1}`);
+        const threads = state.studioState?.threads || [];
+        const activeId = state.studioState?.activeThreadId || null;
+        const activeThread = threads.find((t) => t.id === activeId) || null;
+        const turnCount = resolveForkTurnCount(state.chatTurns, idx, activeThread?.turns || []);
+        const res = await api.forkThread({
+          thread_id: activeThread?.id || undefined,
+          turn_count: turnCount,
+          turn_index: turnCount,
+          title: `Fork @ turn ${turnCount}`,
+        });
+        if (!res || res.ok === false) {
+          throw new Error(res?.error || "Server rejected fork request");
+        }
+        showToast(`Forked thread branch @ turn ${turnCount}`);
         await onRefreshLight?.();
       } catch (err) {
         showToast(`Fork failed: ${err.message}`, true);
@@ -266,8 +336,23 @@ export function createMessageActionsController({
 
     if (act === "page_out") {
       try {
-        await api.pageOutThread({ turn_index: idx, content: turn.content || "" });
-        showToast("Paged turn into episodic memory brick");
+        const threads = state.studioState?.threads || [];
+        const activeId = state.studioState?.activeThreadId || null;
+        const activeThread = threads.find((t) => t.id === activeId) || null;
+        const turnId = resolveStoredTurnId(state.chatTurns, idx, activeThread?.turns || []);
+        if (!turnId) {
+          showToast("Page out failed: turn has no stored server turn ID", true);
+          return;
+        }
+        const res = await api.pageOutThread({
+          thread_id: activeThread?.id || undefined,
+          turn_id: turnId,
+          save_episode: turn.role === "assistant",
+        });
+        if (!res || res.ok === false) {
+          throw new Error(res?.error || "Server rejected page out request");
+        }
+        showToast(`Paged turn ${res.turn_id || turnId} into episodic memory brick`);
         await onRefreshLight?.();
       } catch (err) {
         showToast(`Page out failed: ${err.message}`, true);

@@ -330,7 +330,10 @@ export function createSkinSdkShim({
       search: (opts = {}) => requestJson("/api/studio/mem/search", { method: "POST", body: opts }),
       stage: (opts = {}) => requestJson("/api/studio/mem/stage", { method: "POST", body: opts }),
       promote: (opts = {}) => requestJson("/api/studio/mem/promote", { method: "POST", body: opts }),
-      dismiss: (path) => requestJson("/api/studio/mem/stage", { method: "POST", body: { action: "dismiss", path } }),
+      dismiss: (path) => {
+        const rel = typeof path === "object" && path !== null ? path.path : path;
+        return requestJson(`/api/studio/mem/staged/${encodeURIComponent(String(rel ?? ""))}`, { method: "DELETE" });
+      },
     },
     chat: {
       createThread: (opts = {}) => requestJson("/api/studio/threads", { method: "POST", body: opts }),

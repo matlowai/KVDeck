@@ -3669,17 +3669,20 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/threads/fork":
             try:
+                raw_turn_index = body.get("turn_index")
+                raw_turn_count = body.get("turn_count")
                 child = self.kernel.fork_thread(
                     body.get("thread_id"),
                     title=body.get("title"),
-                    turn_index=int(body["turn_index"]) if body.get("turn_index") is not None else None,
+                    turn_index=int(raw_turn_index) if raw_turn_index is not None else None,
+                    turn_count=int(raw_turn_count) if raw_turn_count is not None else None,
                     harness_overrides=body.get("harness_overrides") if isinstance(body.get("harness_overrides"), dict) else None,
                 )
                 self.send_json(200, {"ok": True, "thread": child})
             except KeyError as e:
-                self.send_json(404, {"error": str(e)})
+                self.send_json(404, {"ok": False, "error": str(e)})
             except ValueError as e:
-                self.send_json(400, {"error": str(e)})
+                self.send_json(400, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/threads/pin":
@@ -3821,12 +3824,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/threads/page_out":
+            turn_id = str(body.get("turn_id") or "").strip()
+            if not turn_id:
+                self.send_json(400, {"ok": False, "error": "turn_id is required"})
+                return
             res = self.kernel.page_out_turn(
                 thread_id=str(body.get("thread_id") or self.kernel.active_thread_id),
-                turn_id=str(body.get("turn_id") or ""),
+                turn_id=turn_id,
                 save_episode=bool(body.get("save_episode", False)),
             )
-            self.send_json(200, res)
+            self.send_json(200 if res.get("ok") else 404, res)
             return
 
         if path == "/api/studio/swarm/plan":

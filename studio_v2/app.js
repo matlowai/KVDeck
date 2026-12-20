@@ -478,6 +478,20 @@ async function streamAssistantReply(msg, assistantTurn) {
           } else if (evName === "done") {
             assistantTurn.streaming = false;
             assistantTurn.receipt = payload?.turn?.receipt || payload?.receipt || null;
+            const serverTurnId = payload?.turn?.id || payload?.turn_id || null;
+            if (serverTurnId) {
+              assistantTurn.serverTurnId = String(serverTurnId);
+              if (payload?.turn?.turn_index !== undefined && payload?.turn?.turn_index !== null) {
+                assistantTurn.turnIndex = Number(payload.turn.turn_index);
+              }
+              const aIdx = state.chatTurns.indexOf(assistantTurn);
+              if (aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user" && !state.chatTurns[aIdx - 1].serverTurnId) {
+                state.chatTurns[aIdx - 1].serverTurnId = String(serverTurnId);
+                if (assistantTurn.turnIndex !== undefined) {
+                  state.chatTurns[aIdx - 1].turnIndex = assistantTurn.turnIndex;
+                }
+              }
+            }
             if (!assistantTurn.content && payload?.turn?.content) {
               assistantTurn.content = String(payload.turn.content);
             }
