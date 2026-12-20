@@ -1150,6 +1150,50 @@ DEFAULT_EAR_BRIDGE_SPECS: dict[str, EarBridgeSpec] = {
         architecture="TemporalAudioToQwen4ProjectorV5DynamicZoom",
         notes="PlatoEar v5 dynamic-zoom variable-shape [L+10, 2048] cartridge with 20 ms cadence.",
     ),
+    "v6": EarBridgeSpec(
+        version="v6",
+        checkpoint_name="platoear_v6_omni_moss_bridge.safetensors",
+        hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
+        frame_hz=12.5,
+        output_frame_hz=6.25,
+        tick_ms=20.0,
+        placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
+        includes_boundary_tokens=True,
+        num_prosody_tokens=0,
+        num_turn_jelar_tokens=0,
+        dynamic_zoom=True,
+        min_frame_hz=3.6,
+        max_frame_hz=12.5,
+        depth_indices=(8, 16, 24, 31),
+        dsp_subframes=8,
+        size_mb=76.25,
+        display_name="PlatoEar v6 Omni (MOSS-0.6B Universal Bridge)",
+        architecture="TemporalAudioProjectorV6Omni",
+        notes="PlatoEar v6 universal omni bridge cartridge.",
+    ),
+    "v6.1": EarBridgeSpec(
+        version="v6.1",
+        checkpoint_name="platoear_v61_omni_moss_to_qwen4_bridge.safetensors",
+        hidden_size=FLARE_AUDIO_HIDDEN_SIZE,
+        frame_hz=12.5,
+        output_frame_hz=6.25,
+        tick_ms=20.0,
+        placeholder_token_id=FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
+        target_embed_rms=DEFAULT_TARGET_EMBED_RMS,
+        includes_boundary_tokens=True,
+        num_prosody_tokens=0,
+        num_turn_jelar_tokens=0,
+        dynamic_zoom=True,
+        min_frame_hz=3.6,
+        max_frame_hz=12.5,
+        depth_indices=(8, 16, 24, 31),
+        dsp_subframes=8,
+        size_mb=76.25,
+        display_name="PlatoEar v6.1 Omni (MOSS-0.6B Dual-Backbone Bridge)",
+        architecture="TemporalAudioProjectorV61Omni",
+        notes="PlatoEar v6.1 Omni bridge supporting Muse-Glimmer (6656-d) and Qwen4 (2048-d).",
+    ),
 }
 
 
@@ -1223,6 +1267,8 @@ class PlatoEarCartridgeRegistry:
     def get(self, version: str) -> EarBridgeSpec:
         with self._lock:
             ver = str(version or DEFAULT_EAR_BRIDGE_VERSION).strip()
+            if ver.lower() == "v61":
+                ver = "v6.1"
             if ver not in self._specs:
                 raise ValueError(
                     f"Unknown PlatoEar cartridge version={ver!r}; registered={sorted(self._specs.keys())}"

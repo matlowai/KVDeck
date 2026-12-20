@@ -48,13 +48,13 @@ export function renderVoicePipelinePill(containerEl, topology, { onOpenSlot = ()
   const brainShort = String(brain.model_id || "Backbone").split("/").pop();
   const thinkingBadge = String(brain.thinking_badge || topology.thinking_badge || "").trim();
   const brainChipLabel =
-    thinkingBadge && brain.direct_audio_protocol === "flare_audio_embeds"
+    thinkingBadge && (brain.direct_audio_protocol === "flare_audio_embeds" || brain.direct_audio_protocol === "sglang_precomputed_embeddings")
       ? `${brainShort} · ${thinkingBadge}`
       : brainShort;
   const brainTooltip =
     brain.direct_audio_protocol === "flare_audio_embeds"
       ? `flare-h7-chimera-audio · ${brain.model_id || ""} (${brain.direct_audio_url || brain.backend_url || ""}) · ${thinkingBadge || "Thinking: On"}`
-      : `Switch LLM Backbone (${brain.backend_url || brain.adapter || ""})`;
+      : `Switch LLM Backbone (${brain.direct_audio_url || brain.backend_url || brain.adapter || ""}) · ${thinkingBadge || "Thinking: On"}`;
 
   const warnHtml = warnings.length
     ? warnings
@@ -187,17 +187,19 @@ export function renderBackbonePopover(
       if (!preset) return;
       btn.disabled = true;
       try {
-        const res = await api.selectBackend({
+        const res = await api.swapBackbone({
           backbone_id: preset.id,
           adapter: preset.adapter,
           backend_url: preset.backend_url,
           model_id: preset.model_id,
+          direct_audio_protocol: preset.direct_audio_protocol,
           igor_audio_url: preset.direct_audio_protocol === "sglang_precomputed_embeddings" ? preset.direct_audio_url : undefined,
           qwen4_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
           flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
         });
         popoverEl.classList.add("is-hidden");
-        showToast(`Switched backbone → ${res.model_id}`);
+        const earNote = res?.auto_synced_ear?.adapter_id ? ` · Ear → ${res.auto_synced_ear.adapter_id}` : "";
+        showToast(`Switched backbone → ${res.model_id}${earNote}`);
         onBackboneSelected(res);
       } catch (err) {
         showToast(`Backbone swap failed: ${err.message}`, true);
@@ -235,7 +237,16 @@ export function renderPipelineManager(
   const mouths = Array.isArray(audioOut.available_mouths) ? audioOut.available_mouths : [];
 
   containerEl.innerHTML = `
-    ${warnings.map((w) => `<div class="compat-banner"><strong>${escapeHtml(w.code)}:</strong> ${escapeHtml(w.message)}</div>`).join("")}
+    ${warnings
+      .map(
+        (w) =>
+          `<div class="compat-banner"><span><strong>${escapeHtml(w.code)}:</strong> ${escapeHtml(w.message)}</span>${
+            w.recommended_backbone_id
+              ? ` <button type="button" class="btn btn-secondary btn-xs" data-pm-fix-backbone="${escapeHtml(w.recommended_backbone_id)}">Sync Brain → ${escapeHtml(w.recommended_backbone_label || w.recommended_backbone_id)}</button>`
+              : ""
+          }</div>`,
+      )
+      .join("")}
 
     <div class="subcard">
       <div class="subcard-title">
@@ -292,9 +303,12 @@ export function renderPipelineManager(
             .join("")}
         </select>
         <input id="pm-ear-url" class="input input-sm" value="${escapeHtml(audioIn.endpoint_url || "")}" placeholder="Ear sidecar URL (e.g. http://127.0.0.1:18825)" />
-        <input id="pm-ear-ckpt" class="input input-sm" value="${escapeHtml(audioIn.checkpoint || "")}" placeholder="Optional checkpoint path" />
+        <input id="pm-ear-ckpt" class="input input-sm" value="${escapeHtml(audioIn.checkpoint_path || audioIn.checkpoint || "")}" placeholder="Optional checkpoint path" />
         <div class="popover-row" style="justify-content:space-between;">
-          <label class="checkbox-label"><input id="pm-ear-reload" type="checkbox" /> <span>Reload sidecar</span></label>
+          <div class="popover-row">
+            <label class="checkbox-label"><input id="pm-ear-reload" type="checkbox" checked /> <span>Reload sidecar</span></label>
+            <label class="checkbox-label"><input id="pm-ear-sync-brain" type="checkbox" checked /> <span>Sync Brain</span></label>
+          </div>
           <button type="submit" class="btn btn-secondary btn-sm">Apply Ear</button>
         </div>
       </form>
@@ -360,16 +374,32 @@ export function renderPipelineManager(
       const preset = backbones.find((b) => b.id === btn.dataset.pmBackbone);
       if (!preset) return;
       try {
-        const res = await api.selectBackend({
+        const res = await api.swapBackbone({
           backbone_id: preset.id,
           adapter: preset.adapter,
           backend_url: preset.backend_url,
           model_id: preset.model_id,
+          direct_audio_protocol: preset.direct_audio_protocol,
           igor_audio_url: preset.direct_audio_protocol === "sglang_precomputed_embeddings" ? preset.direct_audio_url : undefined,
           qwen4_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
           flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
         });
-        showToast(`Backbone → ${res.model_id}`);
+        const earNote = res?.auto_synced_ear?.adapter_id ? ` · Ear → ${res.auto_synced_ear.adapter_id}` : "";
+        showToast(`Backbone → ${res.model_id}${earNote}`);
+        onTopologyChanged(res.topology, res.capabilities);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  containerEl.querySelectorAll("[data-pm-fix-backbone]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const bid = btn.dataset.pmFixBackbone;
+      if (!bid) return;
+      try {
+        const res = await api.swapBackbone({ backbone_id: bid, auto_sync_ear: false });
+        showToast(`Synced Brain → ${res.model_id}`);
         onTopologyChanged(res.topology, res.capabilities);
       } catch (err) {
         showToast(err.message, true);
@@ -380,7 +410,7 @@ export function renderPipelineManager(
   containerEl.querySelector("#pm-custom-backbone-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     try {
-      const res = await api.selectBackend({
+      const res = await api.swapBackbone({
         adapter: containerEl.querySelector("#pm-custom-adapter").value,
         backend_url: containerEl.querySelector("#pm-custom-url").value.trim(),
         model_id: containerEl.querySelector("#pm-custom-model").value.trim(),
@@ -395,13 +425,15 @@ export function renderPipelineManager(
   containerEl.querySelector("#pm-ear-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     try {
-      const res = await api.selectChimeraPipeline({
+      const res = await api.swapEar({
         adapter_id: containerEl.querySelector("#pm-ear-adapter").value,
         ear_url: containerEl.querySelector("#pm-ear-url").value.trim(),
         checkpoint_path: containerEl.querySelector("#pm-ear-ckpt").value.trim() || null,
         reload_sidecar: containerEl.querySelector("#pm-ear-reload").checked,
+        auto_sync_brain: containerEl.querySelector("#pm-ear-sync-brain")?.checked ?? true,
       });
-      showToast("Updated Audio IN (Ear) pipeline");
+      const brainNote = res?.auto_swapped_brain?.model_id ? ` · Brain → ${res.auto_swapped_brain.model_id}` : "";
+      showToast(`Updated Audio IN (Ear) pipeline${brainNote}`);
       onTopologyChanged(res.topology, res.capabilities);
     } catch (err) {
       showToast(err.message, true);

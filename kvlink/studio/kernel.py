@@ -384,28 +384,39 @@ class StudioKernel:
         self._comments_lock = threading.RLock()
         self._docs_kb: Optional[CompanionKBIndex] = None
         self._mcp_bridge: Optional[StudioMCPBridge] = None
-        from kvlink.studio.pipeline_topology import ArenaEloLedger, infer_hidden_size_for_model
+        from kvlink.studio.pipeline_topology import (
+            ArenaEloLedger,
+            _format_active_backbone_label,
+            _infer_backbone_family,
+            _protocol_for_family,
+            infer_hidden_size_for_model,
+        )
 
         self.arena_elo = ArenaEloLedger(self.workspace_root)
         self._custom_backbones: list[dict[str, Any]] = []
+        self._backbone_audio_url_overrides: dict[str, str] = {}
+        self.adapter_manifest_dirs: list[Path] = []
         self._active_backbone_id: Optional[str] = None
         boot_model = str(getattr(self.adapter, "default_model", "") or "Qwen4-35B-A3B")
         boot_url = str(getattr(self.adapter, "base_url", "") or "").strip().rstrip("/")
+        boot_adapter_name = str(getattr(self.adapter, "name", "openai") or "openai")
         boot_dim = infer_hidden_size_for_model(boot_model)
+        boot_fam = _infer_backbone_family(boot_model, "", boot_dim)
         self._active_backbone_hidden_size: Optional[int] = boot_dim
         self._boot_backbone: dict[str, Any] = {
             "id": "boot_active",
-            "label": f"{boot_model} ({boot_url or getattr(self.adapter, 'name', 'adapter')})",
-            "adapter": str(getattr(self.adapter, "name", "openai") or "openai"),
+            "label": _format_active_backbone_label(boot_model, boot_url, boot_adapter_name, hidden_size=boot_dim),
+            "adapter": boot_adapter_name,
             "backend_url": boot_url,
             "model_id": boot_model,
             "context_window": int(getattr(self.adapter, "n_ctx", 0) or 262_144),
             "hidden_size": boot_dim,
+            "target_backbone_family": boot_fam,
             "kv_native_supported": bool(
                 callable(getattr(self.adapter, "capability", None))
                 and getattr(self.adapter.capability(), "native_kv_bricks", False)
             ),
-            "direct_audio_protocol": "sglang_precomputed_embeddings" if boot_dim == 6656 else "flare_audio_embeds",
+            "direct_audio_protocol": _protocol_for_family(boot_fam, boot_dim),
             "direct_audio_url": boot_url,
             "builtin": False,
         }
@@ -13777,6 +13788,26 @@ class StudioKernel:
             "health": health,
         }
 
+    def register_backbone_audio_url_overrides(
+        self,
+        *,
+        igor_audio_url: Optional[str] = None,
+        qwen4_audio_url: Optional[str] = None,
+    ) -> dict[str, str]:
+        """Register CLI endpoint overrides in the backbone catalog without hijacking the active Brain's protocol."""
+        from kvlink.studio.pipeline_topology import validate_lan_url
+
+        with self._lock:
+            if igor_audio_url is not None and str(igor_audio_url).strip():
+                clean_igor = validate_lan_url(str(igor_audio_url), field_name="igor_audio_url")
+                self._backbone_audio_url_overrides["sglang_precomputed_embeddings"] = clean_igor
+                self._backbone_audio_url_overrides["muse_glimmer"] = clean_igor
+            if qwen4_audio_url is not None and str(qwen4_audio_url).strip():
+                clean_qwen4 = validate_lan_url(str(qwen4_audio_url), field_name="qwen4_audio_url")
+                self._backbone_audio_url_overrides["flare_audio_embeds"] = clean_qwen4
+                self._backbone_audio_url_overrides["qwen4"] = clean_qwen4
+            return dict(self._backbone_audio_url_overrides)
+
     def select_backend(
         self,
         payload: Mapping[str, Any],
@@ -13785,10 +13816,15 @@ class StudioKernel:
         chimera_mode: str = "auto",
         actor: str = "human",
     ) -> dict[str, Any]:
-        """Hot-swap the active LLM backbone live (loopback/LAN guarded, standing 256k/64k ceiling)."""
+        """Hot-swap the active LLM backbone live + coordinate Ear auto-reload (loopback/LAN guarded, standing 256k/64k ceiling)."""
         from kvlink.studio.pipeline_topology import (
             DEFAULT_BACKBONE_PRESETS,
+            _format_active_backbone_label,
+            _infer_backbone_family,
+            _protocol_for_family,
+            build_available_platoear_adapters,
             infer_hidden_size_for_model,
+            select_best_platoear_adapter,
             validate_lan_url,
         )
 
@@ -13797,9 +13833,16 @@ class StudioKernel:
         data = dict(payload or {})
         backbone_id = str(data.get("backbone_id") or data.get("id") or "").strip()
 
-        all_known = list(DEFAULT_BACKBONE_PRESETS) + list(self._custom_backbones)
+        all_known: list[dict[str, Any]] = []
+        for p in DEFAULT_BACKBONE_PRESETS:
+            item = dict(p)
+            ov = self._backbone_audio_url_overrides.get(str(item.get("direct_audio_protocol") or ""))
+            if ov:
+                item["direct_audio_url"] = ov
+            all_known.append(item)
+        all_known.extend(dict(c) for c in self._custom_backbones)
         if self._boot_backbone:
-            all_known.append(self._boot_backbone)
+            all_known.append(dict(self._boot_backbone))
         preset = next((p for p in all_known if p.get("id") == backbone_id), None) if backbone_id else None
 
         adapter_type = str(
@@ -13822,9 +13865,25 @@ class StudioKernel:
             or (preset.get("model_id") if preset else "")
             or "Qwen4-35B-A3B"
         ).strip()
+        hidden_size = infer_hidden_size_for_model(
+            model_id,
+            backbone_id,
+            explicit=data.get("hidden_size") or (preset.get("hidden_size") if preset else None),
+        )
+        brain_family = _infer_backbone_family(model_id, backbone_id, hidden_size)
+        direct_audio_protocol = str(
+            data.get("direct_audio_protocol")
+            or (preset.get("direct_audio_protocol") if preset else "")
+            or _protocol_for_family(brain_family, hidden_size)
+        ).strip()
+
         raw_igor_url = data.get("igor_audio_url")
-        if raw_igor_url is None and preset and preset.get("direct_audio_protocol") == "sglang_precomputed_embeddings":
-            raw_igor_url = preset.get("direct_audio_url")
+        if raw_igor_url is None and direct_audio_protocol == "sglang_precomputed_embeddings":
+            raw_igor_url = (
+                (preset.get("direct_audio_url") if preset else None)
+                or self._backbone_audio_url_overrides.get("sglang_precomputed_embeddings")
+                or clean_backend_url
+            )
         clean_igor_url = (
             validate_lan_url(str(raw_igor_url), allow_empty=True, field_name="igor_audio_url")
             if raw_igor_url is not None
@@ -13832,12 +13891,21 @@ class StudioKernel:
         )
 
         raw_flare_url = data.get("qwen4_audio_url") if data.get("qwen4_audio_url") is not None else data.get("flare_audio_url")
-        if raw_flare_url is None and preset and preset.get("direct_audio_protocol") == "flare_audio_embeds":
-            raw_flare_url = preset.get("direct_audio_url")
+        if raw_flare_url is None and direct_audio_protocol == "flare_audio_embeds":
+            raw_flare_url = (
+                (preset.get("direct_audio_url") if preset else None)
+                or self._backbone_audio_url_overrides.get("flare_audio_embeds")
+                or clean_backend_url
+            )
         clean_flare_url = (
             validate_lan_url(str(raw_flare_url), allow_empty=True, field_name="flare_audio_url")
             if raw_flare_url is not None
             else None
+        )
+        active_direct_audio_url = (
+            (clean_igor_url or clean_backend_url)
+            if direct_audio_protocol == "sglang_precomputed_embeddings"
+            else (clean_flare_url or clean_backend_url)
         )
 
         # Enforce standing 256k default / >= 64k floor (never silent cap)
@@ -13855,16 +13923,11 @@ class StudioKernel:
             actor=actor,
         )
 
-        hidden_size = infer_hidden_size_for_model(
-            model_id,
-            backbone_id,
-            explicit=data.get("hidden_size") or (preset.get("hidden_size") if preset else None),
-        )
         eff_id = backbone_id or f"custom_{hashlib.sha256(f'{adapter_type}:{clean_backend_url}:{model_id}'.encode()).hexdigest()[:8]}"
         eff_label = str(
             data.get("label")
             or (preset.get("label") if preset else "")
-            or f"{model_id} ({clean_backend_url})"
+            or _format_active_backbone_label(model_id, clean_backend_url, adapter_type, hidden_size=hidden_size)
         )
 
         with self._lock:
@@ -13880,40 +13943,67 @@ class StudioKernel:
                         "model_id": model_id,
                         "context_window": int(data.get("context_window") or 262_144),
                         "hidden_size": hidden_size,
+                        "target_backbone_family": brain_family,
                         "kv_native_supported": adapter_type in ("helios", "llama_cpp"),
-                        "direct_audio_protocol": (
-                            "sglang_precomputed_embeddings"
-                            if clean_igor_url or hidden_size == 6656
-                            else "flare_audio_embeds"
-                        ),
-                        "direct_audio_url": clean_igor_url or clean_flare_url or clean_backend_url,
+                        "direct_audio_protocol": direct_audio_protocol,
+                        "direct_audio_url": active_direct_audio_url,
                         "builtin": False,
                     }
                 )
 
+        auto_synced_ear: Optional[dict[str, Any]] = None
         if chimera is not None:
             try:
                 chimera.sync_from_kernel(
                     self,
                     mode=chimera_mode,
-                    igor_audio_url=clean_igor_url if clean_igor_url is not None else None,
-                    qwen4_audio_url=clean_flare_url if clean_flare_url is not None else None,
+                    igor_audio_url=clean_igor_url if direct_audio_protocol == "sglang_precomputed_embeddings" else "",
+                    qwen4_audio_url=clean_flare_url if direct_audio_protocol == "flare_audio_embeds" else "",
+                    direct_audio_protocol=direct_audio_protocol,
                 )
-                pipe_patch: dict[str, Any] = {}
-                if clean_igor_url is not None:
-                    pipe_patch["igor_audio_url"] = clean_igor_url
-                    if clean_flare_url is None and hidden_size == 6656:
-                        pipe_patch["qwen4_audio_url"] = ""
-                        pipe_patch["flare_audio_url"] = ""
-                if clean_flare_url is not None:
-                    pipe_patch["qwen4_audio_url"] = clean_flare_url
-                    pipe_patch["flare_audio_url"] = clean_flare_url
-                    if clean_igor_url is None and hidden_size == 2048:
-                        pipe_patch["igor_audio_url"] = ""
-                if pipe_patch and hasattr(chimera, "update_pipeline"):
-                    chimera.update_pipeline(pipe_patch)
             except Exception:
                 pass
+
+            auto_sync_ear = data.get("auto_sync_ear", True) is not False
+            adapter_override = str(data.get("adapter_override") or "").strip() or None
+            if auto_sync_ear:
+                try:
+                    avail_adapters = build_available_platoear_adapters(self, chimera)
+                    chosen_ear = select_best_platoear_adapter(
+                        avail_adapters,
+                        target_hidden_size=hidden_size,
+                        target_backbone_family=brain_family,
+                        adapter_override=adapter_override,
+                    )
+                    if chosen_ear is not None and hasattr(chimera, "update_pipeline"):
+                        ear_url_live = str(getattr(getattr(chimera, "endpoints", None), "ear_url", "") or "").strip()
+                        should_reload = bool(ear_url_live) and (data.get("reload_ear_sidecar", True) is not False)
+                        ear_res = chimera.update_pipeline(
+                            {
+                                "adapter_id": chosen_ear["adapter_id"],
+                                "ear_version": chosen_ear["ear_version"],
+                                "hidden_size": int(chosen_ear["target_hidden_size"]),
+                                "checkpoint_path": chosen_ear.get("checkpoint_path"),
+                                "enforce_unit_rms": bool(chosen_ear["enforce_unit_rms"]),
+                                "reload_sidecar": should_reload,
+                            }
+                        )
+                        sidecar_rcpt = ear_res.get("sidecar_reload") if isinstance(ear_res, Mapping) else None
+                        auto_synced_ear = {
+                            "adapter_id": chosen_ear["adapter_id"],
+                            "ear_version": chosen_ear["ear_version"],
+                            "target_hidden_size": int(chosen_ear["target_hidden_size"]),
+                            "target_backbone_family": chosen_ear["target_backbone_family"],
+                            "direct_audio_protocol": chosen_ear["direct_audio_protocol"],
+                            "enforce_unit_rms": bool(chosen_ear["enforce_unit_rms"]),
+                            "checkpoint": chosen_ear.get("checkpoint"),
+                            "checkpoint_path": chosen_ear.get("checkpoint_path"),
+                            "adapter_override_used": bool(adapter_override),
+                            "reloaded": bool(isinstance(sidecar_rcpt, Mapping) and sidecar_rcpt.get("ok")),
+                            "sidecar_reload": sidecar_rcpt,
+                        }
+                except Exception:
+                    auto_synced_ear = None
 
         return {
             "ok": True,
@@ -13923,8 +14013,98 @@ class StudioKernel:
             "backend_url": clean_backend_url,
             "model_id": model_id,
             "hidden_size": hidden_size,
+            "target_backbone_family": brain_family,
+            "direct_audio_protocol": direct_audio_protocol,
+            "direct_audio_url": active_direct_audio_url,
             "max_tokens": reconf["max_tokens"],
             "reconfigure": reconf,
+            "auto_synced_ear": auto_synced_ear,
+        }
+
+    def swap_ear(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        chimera: Any,
+        chimera_mode: str = "auto",
+        actor: str = "human",
+        default_auto_sync_brain: bool = True,
+        default_reload_sidecar: bool = True,
+    ) -> dict[str, Any]:
+        """Swap Audio IN (PlatoEar) adapter with optional coordinated Brain sync & structured `mismatch_fix`."""
+        from kvlink.studio.pipeline_topology import (
+            build_pipeline_topology,
+            find_matching_backbone_for_adapter,
+        )
+
+        if actor != "human":
+            raise PermissionError("Pipeline ear swap requires human principal")
+        data = dict(payload or {})
+        auto_sync_brain = bool(data.get("auto_sync_brain", default_auto_sync_brain))
+
+        is_ear_change = any(
+            k in data and data.get(k) is not None
+            for k in ("adapter_id", "ear_version", "ear_bridge_version", "checkpoint_path", "hidden_size")
+        )
+        if "reload_sidecar" not in data and default_reload_sidecar and is_ear_change:
+            has_ear_ep = bool(
+                str(data.get("ear_url") or getattr(getattr(chimera, "endpoints", None), "ear_url", "") or "").strip()
+            )
+            if has_ear_ep:
+                data["reload_sidecar"] = True
+
+        pipe_res = chimera.update_pipeline(data)
+
+        auto_swapped_brain: Optional[dict[str, Any]] = None
+        mismatch_fix: Optional[dict[str, Any]] = None
+
+        if is_ear_change:
+            topo_now = build_pipeline_topology(
+                self,
+                chimera,
+                custom_backbones=getattr(self, "_custom_backbones", None),
+                boot_backbone=getattr(self, "_boot_backbone", None),
+                active_backbone_id=getattr(self, "_active_backbone_id", None),
+            )
+            ear_info = topo_now["audio_in"]
+            brain_info = topo_now["brain"]["active"]
+            ear_dim = int(ear_info.get("target_hidden_size") or ear_info.get("hidden_size") or 0)
+            brain_dim = int(brain_info.get("hidden_size") or 0)
+            if ear_dim > 0 and brain_dim > 0 and ear_dim != brain_dim:
+                rec_bb = find_matching_backbone_for_adapter(
+                    topo_now["brain"]["available_backbones"],
+                    ear_info,
+                )
+                if auto_sync_brain and rec_bb is not None:
+                    auto_swapped_brain = self.select_backend(
+                        {
+                            "backbone_id": rec_bb["id"],
+                            "adapter": rec_bb.get("adapter"),
+                            "backend_url": rec_bb.get("backend_url"),
+                            "model_id": rec_bb.get("model_id"),
+                            "auto_sync_ear": False,
+                        },
+                        chimera=chimera,
+                        chimera_mode=chimera_mode,
+                        actor=actor,
+                    )
+                else:
+                    mismatch_fix = {
+                        "available": rec_bb is not None,
+                        "ear_adapter_id": ear_info.get("adapter_id"),
+                        "ear_hidden_size": ear_dim,
+                        "brain_hidden_size": brain_dim,
+                        "recommended_backbone_id": rec_bb.get("id") if rec_bb else None,
+                        "recommended_label": rec_bb.get("label") if rec_bb else None,
+                        "recommended_hidden_size": rec_bb.get("hidden_size") if rec_bb else None,
+                        "action_endpoint": "/api/studio/pipeline/swap_backbone",
+                        "payload": {"backbone_id": rec_bb["id"], "auto_sync_ear": False} if rec_bb else None,
+                    }
+
+        return {
+            **pipe_res,
+            "auto_swapped_brain": auto_swapped_brain,
+            "mismatch_fix": mismatch_fix,
         }
 
     # ------------------------------------------------------------------

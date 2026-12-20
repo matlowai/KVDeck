@@ -181,6 +181,14 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.lcars_watchdog = LCARSWatchdog()
         self.sidecar_orchestrator = SidecarOrchestrator()
         self.state_snapshots = SwipeStateSnapshotStore()
+        if hasattr(kernel, "register_backbone_audio_url_overrides"):
+            try:
+                kernel.register_backbone_audio_url_overrides(
+                    igor_audio_url=chimera_igor_audio_url,
+                    qwen4_audio_url=chimera_qwen4_audio_url,
+                )
+            except ValueError:
+                pass
         self.chimera = ChimeraDaemon.from_kernel(
             kernel,
             mode=chimera_mode,
@@ -2782,7 +2790,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_ARENA_VOTE"})
             return
 
-        if path == "/api/studio/backend/select":
+        if path == "/api/studio/backend/select" or path == "/api/studio/pipeline/swap_backbone":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
@@ -2810,6 +2818,41 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {**res, "topology": topo, "capabilities": caps})
             except ValueError as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_BACKEND_SELECT"})
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            return
+
+        if path == "/api/studio/pipeline/swap_ear":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            enable_tcp_nodelay(self.request)
+            try:
+                from kvlink.studio.pipeline_topology import build_pipeline_topology
+
+                res = self.kernel.swap_ear(
+                    body,
+                    chimera=self.server.chimera,
+                    chimera_mode=self.server.chimera_mode,
+                    actor=view.principal,
+                    default_auto_sync_brain=True,
+                    default_reload_sidecar=True,
+                )
+                topo = build_pipeline_topology(
+                    self.kernel,
+                    self.server.chimera,
+                    custom_backbones=getattr(self.kernel, "_custom_backbones", None),
+                    boot_backbone=getattr(self.kernel, "_boot_backbone", None),
+                    active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
+                )
+                caps = self.kernel.get_capabilities(
+                    view=view,
+                    chimera=self.server.chimera,
+                    sidecar_orchestrator=self.server.sidecar_orchestrator,
+                )
+                self.send_json(200, {**res, "topology": topo, "capabilities": caps})
+            except (ValueError, TypeError, KeyError, FileNotFoundError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_PIPELINE_SWAP_EAR"})
             except PermissionError as e:
                 self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
             return
@@ -2859,7 +2902,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             try:
                 from kvlink.studio.pipeline_topology import build_pipeline_topology
 
-                res = self.server.chimera.update_pipeline(body)
+                res = self.kernel.swap_ear(
+                    body,
+                    chimera=self.server.chimera,
+                    chimera_mode=self.server.chimera_mode,
+                    actor=view.principal,
+                    default_auto_sync_brain=False,
+                    default_reload_sidecar=False,
+                )
                 topo = build_pipeline_topology(
                     self.kernel,
                     self.server.chimera,

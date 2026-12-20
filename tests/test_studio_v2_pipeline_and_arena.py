@@ -424,9 +424,13 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                 try:
                     st, topo = _http_json(port, "GET", "/api/studio/pipeline/topology")
                     self.assertEqual(st, 200)
-                    self.assertEqual(topo["brain"]["active"]["label"], "Igor · Muse-Glimmer-1.5-30B-NVFP4")
+                    self.assertEqual(
+                        topo["brain"]["active"]["label"],
+                        "Muse-Glimmer-1.5-30B-NVFP4 (Igor · box0:18820 · 6656-d)",
+                    )
                     self.assertNotIn("qwen4-thinking", topo["brain"]["active"]["label"].lower())
                     self.assertEqual(topo["brain"]["active"]["hidden_size"], 6656)
+                    self.assertTrue(topo["brain"]["active"]["thinking_off_supported"])
                     self.assertEqual(topo["audio_in"]["ear_version"], "v5")
                     self.assertEqual(topo["audio_in"]["hidden_size"], 6656)
                     self.assertEqual(topo["audio_in"]["badge_label"], "Neural Link · PlatoEar v5")
@@ -481,6 +485,314 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
             clear_ear_health_cache()
+
+    def test_dual_cli_flags_no_hijack_and_coordinated_brain_ear_hotswap(self) -> None:
+        from kvlink.chimera.chimerad import _is_flare_qwen4_direct_audio_route
+        from kvlink.studio.pipeline_topology import clear_ear_health_cache
+
+        clear_ear_health_cache()
+        mock_srv, mock_port, recorded = _start_local_mock_sidecar()
+        mock_url = f"http://127.0.0.1:{mock_port}"
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td) / "ws"
+                ws.mkdir()
+                guardrails = GuardrailsEngine(workspace_root=ws, audit_path=Path(td) / "audit.jsonl")
+                # Boot with Muse-Glimmer (Igor 6656-d) active AND BOTH CLI audio URL flags supplied!
+                adapter = OpenAIFallbackAdapter(
+                    base_url=mock_url,
+                    default_model="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+                )
+                kernel = StudioKernel(
+                    workspace_root=ws,
+                    adapter=adapter,
+                    guardrails=guardrails,
+                    state_dir=Path(td) / "state",
+                    studio_ui_dir=REPO_ROOT / "studio",
+                    auto_persist=False,
+                )
+                igor_cli_url = f"{mock_url}/generate"
+                qwen4_cli_url = "http://127.0.0.1:18096"
+                srv = StudioHTTPServer(
+                    ("127.0.0.1", 0),
+                    kernel,
+                    chimera_mode="live",
+                    chimera_ear_url=f"{mock_url}/v1/ear/project",
+                    chimera_igor_audio_url=igor_cli_url,
+                    chimera_qwen4_audio_url=qwen4_cli_url,
+                )
+                port = srv.server_address[1]
+                token = guardrails.human_token
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    # 1. Active Brain (Muse-Glimmer 6656-d) MUST NOT be hijacked by --chimera-qwen4-audio-url!
+                    st, topo = _http_json(port, "GET", "/api/studio/pipeline/topology")
+                    self.assertEqual(st, 200)
+                    active_brain = topo["brain"]["active"]
+                    self.assertEqual(active_brain["hidden_size"], 6656)
+                    self.assertEqual(active_brain["direct_audio_protocol"], "sglang_precomputed_embeddings")
+                    self.assertEqual(active_brain["direct_audio_url"], igor_cli_url)
+                    self.assertTrue(active_brain["thinking_off_supported"])
+                    self.assertIsNone(srv.chimera.endpoints.qwen4_audio_url)
+                    self.assertFalse(srv.chimera._flare_audio_enabled)
+                    self.assertEqual(srv.chimera.endpoints.igor_audio_url, igor_cli_url)
+                    self.assertFalse(
+                        _is_flare_qwen4_direct_audio_route(
+                            qwen4_audio_url=qwen4_cli_url,
+                            flare_audio_url=qwen4_cli_url,
+                            flare_audio_enabled=True,
+                            igor_audio_url=igor_cli_url,
+                            brain_model="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+                            audio_hidden_size=6656,
+                        )
+                    )
+
+                    # Catalog override applied strictly to Qwen4 preset entry
+                    qwen4_preset = next(
+                        (b for b in topo["brain"]["available_backbones"] if b["id"] == "qwen4_flare_kvos"),
+                        None,
+                    )
+                    self.assertIsNotNone(qwen4_preset)
+                    self.assertEqual(qwen4_preset["direct_audio_url"], qwen4_cli_url)
+
+                    # Both v6.1 Omni adapters are exposed with complete self-describing metadata
+                    adapters = {a["adapter_id"]: a for a in topo["audio_in"]["available_adapters"]}
+                    self.assertIn("platoear_v61_omni_moss_to_igor", adapters)
+                    self.assertIn("platoear_v61_omni_moss_to_qwen4", adapters)
+                    igor_ad = adapters["platoear_v61_omni_moss_to_igor"]
+                    qwen_ad = adapters["platoear_v61_omni_moss_to_qwen4"]
+                    self.assertEqual(igor_ad["target_hidden_size"], 6656)
+                    self.assertEqual(igor_ad["target_backbone_family"], "muse_glimmer")
+                    self.assertEqual(igor_ad["direct_audio_protocol"], "sglang_precomputed_embeddings")
+                    self.assertTrue(igor_ad["enforce_unit_rms"])
+                    self.assertTrue(str(igor_ad["checkpoint_path"]).endswith("platoear_v61_omni_moss_to_igor_bridge.safetensors"))
+                    self.assertEqual(qwen_ad["target_hidden_size"], 2048)
+                    self.assertEqual(qwen_ad["target_backbone_family"], "qwen4")
+                    self.assertEqual(qwen_ad["direct_audio_protocol"], "flare_audio_embeds")
+                    self.assertFalse(qwen_ad["enforce_unit_rms"])
+                    self.assertTrue(str(qwen_ad["checkpoint_path"]).endswith("platoear_v61_omni_moss_to_qwen4_bridge.safetensors"))
+
+                    # 2. Swap Brain to Qwen4 (2048-d) via POST /api/studio/pipeline/swap_backbone
+                    #    -> auto-updates Chimera route AND auto-reloads Ear sidecar with v6.1 2048-d adapter!
+                    recorded.clear()
+                    st_sw, sw_q4 = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/pipeline/swap_backbone",
+                        body={
+                            "backbone_id": "qwen4_flare_kvos",
+                            "backend_url": qwen4_cli_url,
+                        },
+                        token=token,
+                    )
+                    self.assertEqual(st_sw, 200)
+                    self.assertEqual(sw_q4["hidden_size"], 2048)
+                    self.assertEqual(sw_q4["direct_audio_protocol"], "flare_audio_embeds")
+                    self.assertEqual(sw_q4["direct_audio_url"], qwen4_cli_url)
+                    self.assertEqual(srv.chimera.endpoints.qwen4_audio_url, qwen4_cli_url)
+                    self.assertIsNone(srv.chimera.endpoints.igor_audio_url)
+                    self.assertEqual(sw_q4["auto_synced_ear"]["adapter_id"], "platoear_v61_omni_moss_to_qwen4")
+                    self.assertEqual(sw_q4["auto_synced_ear"]["target_hidden_size"], 2048)
+                    self.assertFalse(sw_q4["auto_synced_ear"]["enforce_unit_rms"])
+                    self.assertTrue(sw_q4["auto_synced_ear"]["reloaded"])
+                    ear_reloads = [r for r in recorded if r["path"] == "/v1/ear/reload"]
+                    self.assertEqual(len(ear_reloads), 1)
+                    self.assertEqual(ear_reloads[0]["body"]["adapter_id"], "platoear_v61_omni_moss_to_qwen4")
+                    self.assertEqual(ear_reloads[0]["body"]["target_hidden_size"], 2048)
+                    self.assertFalse(ear_reloads[0]["body"]["enforce_unit_rms"])
+                    self.assertNotIn(
+                        "HIDDEN_SIZE_MISMATCH",
+                        [w["code"] for w in sw_q4["topology"]["compatibility_warnings"]],
+                    )
+
+                    # 3. Swap Brain back to Igor (6656-d) -> auto-reloads v6.1 6656-d adapter!
+                    recorded.clear()
+                    st_ig, sw_ig = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/pipeline/swap_backbone",
+                        body={
+                            "backbone_id": "igor_muse_glimmer_30b",
+                            "backend_url": mock_url,
+                        },
+                        token=token,
+                    )
+                    self.assertEqual(st_ig, 200)
+                    self.assertEqual(sw_ig["direct_audio_protocol"], "sglang_precomputed_embeddings")
+                    self.assertEqual(sw_ig["auto_synced_ear"]["adapter_id"], "platoear_v61_omni_moss_to_igor")
+                    self.assertEqual(sw_ig["auto_synced_ear"]["target_hidden_size"], 6656)
+                    self.assertTrue(sw_ig["auto_synced_ear"]["enforce_unit_rms"])
+                    self.assertTrue(sw_ig["auto_synced_ear"]["reloaded"])
+
+                    # 4. Manual `adapter_override` on swap_backbone honors explicit user choice (v5 instead of v6.1)
+                    recorded.clear()
+                    st_ov, sw_ov = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/pipeline/swap_backbone",
+                        body={
+                            "backbone_id": "igor_muse_glimmer_30b",
+                            "backend_url": mock_url,
+                            "adapter_override": "platoear_v5_moss_to_igor",
+                        },
+                        token=token,
+                    )
+                    self.assertEqual(st_ov, 200)
+                    self.assertEqual(sw_ov["auto_synced_ear"]["adapter_id"], "platoear_v5_moss_to_igor")
+                    self.assertTrue(sw_ov["auto_synced_ear"]["adapter_override_used"])
+
+                    # 5. Swap Ear via POST /api/studio/pipeline/swap_ear:
+                    #    a) auto_sync_brain=False returns structured mismatch_fix
+                    st_m, ear_m = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/pipeline/swap_ear",
+                        body={
+                            "adapter_id": "platoear_v61_omni_moss_to_qwen4",
+                            "auto_sync_brain": False,
+                        },
+                        token=token,
+                    )
+                    self.assertEqual(st_m, 200)
+                    self.assertIsNone(ear_m["auto_swapped_brain"])
+                    self.assertTrue(ear_m["mismatch_fix"]["available"])
+                    self.assertEqual(ear_m["mismatch_fix"]["recommended_backbone_id"], "qwen4_flare_kvos")
+                    self.assertEqual(ear_m["mismatch_fix"]["action_endpoint"], "/api/studio/pipeline/swap_backbone")
+
+                    #    b) default auto_sync_brain=True automatically swaps Brain to match 2048-d Ear!
+                    st_e2b, ear_sync = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/pipeline/swap_ear",
+                        body={"adapter_id": "platoear_v61_omni_moss_to_qwen4"},
+                        token=token,
+                    )
+                    self.assertEqual(st_e2b, 200)
+                    self.assertIsNotNone(ear_sync["auto_swapped_brain"])
+                    self.assertEqual(ear_sync["auto_swapped_brain"]["backbone_id"], "qwen4_flare_kvos")
+                    self.assertEqual(ear_sync["topology"]["brain"]["active"]["hidden_size"], 2048)
+                    self.assertIsNone(ear_sync["mismatch_fix"])
+                    self.assertNotIn(
+                        "HIDDEN_SIZE_MISMATCH",
+                        [w["code"] for w in ear_sync["topology"]["compatibility_warnings"]],
+                    )
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+            clear_ear_health_cache()
+
+    def test_self_describing_safetensors_and_json_metadata_loader_and_boot_dedup(self) -> None:
+        import struct
+        from kvlink.studio.pipeline_topology import (
+            build_pipeline_topology,
+            discover_platoear_adapters,
+            read_platoear_adapter_metadata,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            ckpt_dir = Path(td) / "checkpoints"
+            ckpt_dir.mkdir()
+
+            # 1. Pure-stdlib safetensors file with embedded `__metadata__` + tensor shape (ZERO torch import!)
+            st_igor = ckpt_dir / "platoear_v61_omni_moss_to_igor_custom_bridge.safetensors"
+            hdr_igor = json.dumps(
+                {
+                    "__metadata__": {
+                        "adapter_id": "platoear_v61_omni_moss_to_igor_custom",
+                        "ear_version": "v6.1",
+                        "target_hidden_size": "6656",
+                        "target_backbone_family": "muse_glimmer",
+                        "direct_audio_protocol": "sglang_precomputed_embeddings",
+                        "enforce_unit_rms": "true",
+                    },
+                    "out_proj.weight": {"dtype": "BF16", "shape": [6656, 1024], "data_offsets": [0, 0]},
+                }
+            ).encode("utf-8")
+            st_igor.write_bytes(struct.pack("<Q", len(hdr_igor)) + hdr_igor)
+
+            # 2. Companion `.json` sidecar enriching a minimal safetensors file
+            st_qwen = ckpt_dir / "platoear_v6_moss_to_qwen4_bridge.safetensors"
+            hdr_qwen = json.dumps(
+                {"out_proj.weight": {"dtype": "BF16", "shape": [2048, 1024], "data_offsets": [0, 0]}}
+            ).encode("utf-8")
+            st_qwen.write_bytes(struct.pack("<Q", len(hdr_qwen)) + hdr_qwen)
+            st_qwen.with_suffix(".json").write_text(
+                json.dumps(
+                    {
+                        "adapter_id": "platoear_v6_moss_to_qwen4_local",
+                        "ear_version": "v6",
+                        "target_backbone_family": "qwen4",
+                        "direct_audio_protocol": "flare_audio_embeds",
+                        "enforce_unit_rms": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            m_igor = read_platoear_adapter_metadata(st_igor)
+            self.assertEqual(m_igor["adapter_id"], "platoear_v61_omni_moss_to_igor_custom")
+            self.assertEqual(m_igor["target_hidden_size"], 6656)
+            self.assertEqual(m_igor["target_backbone_family"], "muse_glimmer")
+            self.assertEqual(m_igor["direct_audio_protocol"], "sglang_precomputed_embeddings")
+            self.assertTrue(m_igor["enforce_unit_rms"])
+            self.assertEqual(m_igor["checkpoint_path"], str(st_igor.resolve()))
+
+            m_qwen = read_platoear_adapter_metadata(st_qwen)
+            self.assertEqual(m_qwen["adapter_id"], "platoear_v6_moss_to_qwen4_local")
+            self.assertEqual(m_qwen["target_hidden_size"], 2048)
+            self.assertEqual(m_qwen["target_backbone_family"], "qwen4")
+            self.assertEqual(m_qwen["direct_audio_protocol"], "flare_audio_embeds")
+            self.assertFalse(m_qwen["enforce_unit_rms"])
+
+            discovered = discover_platoear_adapters([ckpt_dir])
+            self.assertEqual(len(discovered), 2)
+
+            # 3. `boot_active` deduplication: `http://10.77.0.1:18820` running Muse-Glimmer
+            #    MUST deduplicate against builtin `igor_muse_glimmer_30b` (`box0:18820`), with crisp labels!
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            guardrails = GuardrailsEngine(workspace_root=ws, audit_path=Path(td) / "audit.jsonl")
+            boot_adapter = _StubBackendAdapter(
+                model_id="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+                base_url="http://10.77.0.1:18820",
+            )
+            kernel = StudioKernel(
+                workspace_root=ws,
+                adapter=boot_adapter,
+                guardrails=guardrails,
+                state_dir=Path(td) / "state",
+                studio_ui_dir=REPO_ROOT / "studio",
+                auto_persist=False,
+            )
+            kernel.adapter_manifest_dirs.append(ckpt_dir)
+            topo = build_pipeline_topology(
+                kernel,
+                None,
+                custom_backbones=kernel._custom_backbones,
+                boot_backbone=kernel._boot_backbone,
+                active_backbone_id=kernel._active_backbone_id,
+            )
+            backbones = topo["brain"]["available_backbones"]
+            # Exactly 2 deduplicated entries (ZERO duplicate Igor/boot_active rows!)
+            self.assertEqual(len(backbones), 2)
+            ids = [b["id"] for b in backbones]
+            self.assertEqual(ids, ["igor_muse_glimmer_30b", "qwen4_flare_kvos"])
+            self.assertEqual(topo["brain"]["active"]["id"], "igor_muse_glimmer_30b")
+            self.assertEqual(
+                backbones[0]["label"],
+                "Muse-Glimmer-1.5-30B-NVFP4 (Igor · box0:18820 · 6656-d)",
+            )
+            self.assertEqual(
+                backbones[1]["label"],
+                "WARMIND-Qwen4-35B-A3B-DUO (Flare · 127.0.0.1:18096 · 2048-d)",
+            )
+            # Local discovered manifests also surfaced in topology `available_adapters`
+            avail_ids = {a["adapter_id"] for a in topo["audio_in"]["available_adapters"]}
+            self.assertIn("platoear_v61_omni_moss_to_igor_custom", avail_ids)
+            self.assertIn("platoear_v6_moss_to_qwen4_local", avail_ids)
 
 
 class TestArenaParallelOverridesAndElo(unittest.TestCase):

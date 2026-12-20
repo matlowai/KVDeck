@@ -91,6 +91,14 @@ export const api = {
     return requestJson("/api/studio/backend/select", { method: "POST", body: payload });
   },
 
+  swapBackbone(payload) {
+    return requestJson("/api/studio/pipeline/swap_backbone", { method: "POST", body: payload });
+  },
+
+  swapEar(payload) {
+    return requestJson("/api/studio/pipeline/swap_ear", { method: "POST", body: payload });
+  },
+
   probeBackends(payload = {}) {
     return requestJson("/api/studio/backend/probe", { method: "POST", body: payload });
   },

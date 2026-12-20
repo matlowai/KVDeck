@@ -325,8 +325,12 @@ class StreamingThoughtAnswerParser:
     Handles arbitrary chunk splits right across delimiter boundaries.
     """
 
-    def __init__(self) -> None:
-        self._state: str = "init"  # "init" | "think" | "between" | "answer"
+    def __init__(self, *, initial_state: str = "init") -> None:
+        state = str(initial_state or "init").strip().lower()
+        if state not in ("init", "think", "between", "answer"):
+            raise ValueError(f"Unsupported initial_state={initial_state!r}")
+        self._state: str = state  # "init" | "think" | "between" | "answer"
+        self._direct_answer_mode: bool = state == "answer"
         self._buf: str = ""
         self._has_emitted_think: bool = False
         self._has_emitted_answer: bool = False
@@ -448,7 +452,12 @@ class StreamingThoughtAnswerParser:
                         hit_len = len(marker)
                         hit_kind = "think"
 
-                for marker in _ANSWER_STRIP_MARKERS:
+                strip_markers = (
+                    tuple(m for m in _ANSWER_STRIP_MARKERS if m.startswith("<"))
+                    if self._direct_answer_mode
+                    else _ANSWER_STRIP_MARKERS
+                )
+                for marker in strip_markers:
                     idx = low.find(marker)
                     if idx != -1 and (hit_pos == -1 or idx < hit_pos):
                         hit_pos = idx
@@ -481,7 +490,7 @@ class StreamingThoughtAnswerParser:
                     "<|start|>assistant to=self<|message|>",
                     "<|start|>to=self<|message|>",
                     "<|start|>thought<|message|>",
-                ) + _ANSWER_STRIP_MARKERS
+                ) + strip_markers
                 hold = _longest_marker_prefix_tail(self._buf, answer_watch)
                 emit_len = len(self._buf) - hold
                 if emit_len > 0:

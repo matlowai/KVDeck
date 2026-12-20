@@ -225,11 +225,10 @@ export function createSettingsModalController({
     const aecBadge = formatAecStatusBadge(aecSnap, { greetingMode });
 
     const brainActive = state.topology?.brain?.active || {};
-    const thinkingOffNative =
-      brainActive.thinking_off_supported !== false && Number(brainActive.hidden_size || 2048) !== 6656;
+    const thinkingOffNative = brainActive.thinking_off_supported !== false;
     const effortSubLabel = thinkingOffNative
-      ? "Qwen4 Native (Off = 0 think tokens)"
-      : "Igor / Muse-Glimmer (min = Low · 8)";
+      ? "Native Thinking: Off (0 think tokens)"
+      : "Thinking: On";
 
     host.innerHTML = `
       <div class="setting-row">
@@ -265,7 +264,7 @@ export function createSettingsModalController({
         </div>
         <div class="form-row" style="align-items:center;">
           <select id="set-voice-reasoning-effort" class="select select-sm" aria-label="Voice Reasoning Effort">
-            <option value="off"${effort === "off" ? " selected" : ""}>Off (Instant Voice · Native Qwen4; Igor min=Low 8)</option>
+            <option value="off"${effort === "off" ? " selected" : ""}>Off (Instant Voice · 0 think tokens)</option>
             <option value="low"${effort === "low" ? " selected" : ""}>Low · Fast Voice (Reasoning strength: 8)</option>
             <option value="medium"${effort === "medium" ? " selected" : ""}>Medium · Balanced (Reasoning strength: 32)</option>
             <option value="high"${effort === "high" ? " selected" : ""}>High · Deep (Reasoning strength: 256)</option>
@@ -369,11 +368,9 @@ export function createSettingsModalController({
         const res = await api.selectChimeraPipeline({ voice_reasoning_effort: val });
         if (res?.topology) onTopologyChanged(res.topology, res.capabilities || state.capabilities);
         const toastMsg =
-          val === "off" && !thinkingOffNative
-            ? "Voice thinking: Off requested (Igor min=Low 8)"
-            : val === "off"
-              ? "Voice thinking → Off (Instant Voice)"
-              : `Voice reasoning effort → ${val}`;
+          val === "off"
+            ? "Voice thinking → Off (Instant Voice)"
+            : `Voice reasoning effort → ${val}`;
         showToast(toastMsg);
         renderAvatarTab();
       } catch (err) {

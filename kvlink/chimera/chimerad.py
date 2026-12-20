@@ -195,8 +195,23 @@ def _is_flare_qwen4_direct_audio_route(
     igor_audio_url: Optional[str] = None,
     brain_model: str = "",
     audio_hidden_size: Optional[int] = None,
+    direct_audio_protocol: Optional[str] = None,
 ) -> bool:
-    """Determine whether Direct Neural Audio should use compiled `flare-h7-chimera-audio` (Qwen4 2048-d) vs SGLang Igor (6656-d)."""
+    """Determine whether Direct Neural Audio should use compiled `flare-h7-chimera-audio` (Qwen4 2048-d) vs SGLang Igor (6656-d).
+
+    Invariant: the ACTIVE Brain's own metadata (`direct_audio_protocol`, `brain_model`, `hidden_size`)
+    ALWAYS wins over passive catalog CLI endpoint URLs so passing both `--chimera-igor-audio-url`
+    and `--chimera-qwen4-audio-url` NEVER hijacks Muse-Glimmer (6656-d) onto Qwen4 (2048-d)!
+    """
+    proto = str(direct_audio_protocol or "").strip().lower()
+    if proto == "sglang_precomputed_embeddings":
+        return False
+    if proto == "flare_audio_embeds":
+        return True
+    if _is_muse_glimmer_brain(brain_model):
+        return False
+    if audio_hidden_size is not None and int(audio_hidden_size) == 6656:
+        return False
     if str(qwen4_audio_url or "").strip():
         return True
     if flare_audio_enabled and str(flare_audio_url or "").strip():
@@ -570,9 +585,8 @@ def build_igor_direct_audio_request(
         )
 
     effort = normalize_voice_reasoning_effort(voice_reasoning_effort)
-    # Muse-Glimmer / Igor minimum reasoning strength is 8 (Low); clamp "off" cleanly to 8 on Igor
-    eff_igor_effort = "low" if effort == "off" else effort
-    reasoning_strength = VOICE_REASONING_EFFORT_STRENGTH[eff_igor_effort]
+    thinking_enabled = effort != "off"
+    reasoning_strength = VOICE_REASONING_EFFORT_STRENGTH[effort]
 
     digest = str(precomputed_payload.get("hash_feature_digest") or "").strip()
     precomp_b64 = str(precomputed_payload["precomputed_embeddings_b64"]).strip()
@@ -593,7 +607,11 @@ def build_igor_direct_audio_request(
     else:
         eff_max = req_max
 
-    reasoning_clause = f"Reasoning strength: {reasoning_strength}.\n" if is_muse else ""
+    reasoning_clause = (
+        f"Reasoning strength: {reasoning_strength}.\n"
+        if (is_muse and thinking_enabled)
+        else ""
+    )
     sys_prompt = _format_direct_audio_system_prompt(
         b10_facts=b10_facts,
         recent_tombstones=recent_tombstones,
@@ -618,7 +636,13 @@ def build_igor_direct_audio_request(
         }
 
     target_url = raw_url if raw_url.endswith("/generate") else f"{raw_url}/generate"
-    assistant_suffix = "<|start|>assistant" if is_muse else "<|start|>assistant to=user<|message|>"
+    # True Thinking: Off on Muse-Glimmer / Igor (Table 217A `conv_qa_direct`):
+    # prefill `<|start|>assistant to=user<|message|>` directly to skip `to=self` completely!
+    assistant_suffix = (
+        "<|start|>assistant"
+        if (is_muse and thinking_enabled)
+        else "<|start|>assistant to=user<|message|>"
+    )
     prompt_text = (
         f"<|begin_of_text|><|start|>system<|message|>{sys_prompt}<|eot|>"
         f"<|start|>user<|message|><|patch|><|eot|>"
@@ -675,7 +699,12 @@ def build_voice_greeting_llm_request(
     if principles:
         persona_bits.append("Core principles: " + "; ".join(principles) + ".")
     persona_str = " ".join(persona_bits)
-    reasoning_clause = f"Reasoning strength: {VOICE_REASONING_EFFORT_STRENGTH['low']}.\n" if is_muse else ""
+    thinking_enabled = effort != "off"
+    reasoning_clause = (
+        f"Reasoning strength: {VOICE_REASONING_EFFORT_STRENGTH['low']}.\n"
+        if (is_muse and thinking_enabled)
+        else ""
+    )
     sys_prompt = (
         f"{reasoning_clause}{persona_str} "
         "Respond with a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
@@ -683,7 +712,11 @@ def build_voice_greeting_llm_request(
     user_prompt = "Give Dylan a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
 
     if raw_url.endswith("/generate"):
-        assistant_suffix = "<|start|>assistant" if is_muse else "<|start|>assistant to=user<|message|>"
+        assistant_suffix = (
+            "<|start|>assistant"
+            if (is_muse and thinking_enabled)
+            else "<|start|>assistant to=user<|message|>"
+        )
         prompt_text = (
             f"<|begin_of_text|><|start|>system<|message|>{sys_prompt}<|eot|>"
             f"<|start|>user<|message|>{user_prompt}<|eot|>"
@@ -867,6 +900,7 @@ def _http_post_sse_or_json(
     timeout_s: float = 120.0,
     on_delta: Optional[Any] = None,
     cancel_event: Optional[threading.Event] = None,
+    direct_answer_mode: bool = False,
 ) -> dict[str, Any]:
     """POST to SGLang `/generate` or OpenAI `/v1/chat/completions` with live SSE streaming + JSON fallback.
 
@@ -874,6 +908,7 @@ def _http_post_sse_or_json(
       - SGLang `/generate` SSE (`data: {"text": ...}` cumulative OR incremental chunks + `data: [DONE]`)
       - OpenAI `/v1/chat/completions` SSE (`choices[0].delta.content` / `reasoning_content`)
       - Non-streaming `application/json` fallback (e.g. mock test endpoints or non-streaming backends)
+      - `direct_answer_mode=True` when Thinking: Off prefilled `to=user<|message|>` or `<think>\\n\\n</think>\\n`
     """
     raw = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -885,7 +920,7 @@ def _http_post_sse_or_json(
         },
         method="POST",
     )
-    parser = StreamingThoughtAnswerParser()
+    parser = StreamingThoughtAnswerParser(initial_state="answer" if direct_answer_mode else "init")
     raw_text_acc = ""
     raw_reasoning_acc = ""
     token_ids: list[int] = []
@@ -1138,6 +1173,10 @@ class ChimeraDaemon:
         self._mouth_mode: str = "moss_realtime"
         self._ear_adapter_id: Optional[str] = None
         self._ear_hidden_size_override: Optional[int] = None
+        self._ear_enforce_unit_rms: Optional[bool] = None
+        self._catalog_igor_audio_url: Optional[str] = self.endpoints.igor_audio_url
+        self._catalog_qwen4_audio_url: Optional[str] = self.endpoints.qwen4_audio_url
+        self._active_direct_audio_protocol: Optional[str] = None
         self._audio_in_mode: str = "neural_link"
         self._mouth_enabled: bool = True
         self._reflex_enabled: bool = True
@@ -1208,21 +1247,25 @@ class ChimeraDaemon:
         config: SpeculativeTurnConfig | None = None,
         session_id: str = "kvdeck-chimera-session",
     ) -> "ChimeraDaemon":
-        """Build a `ChimeraDaemon` bound to a `StudioKernel`, auto-wiring a live HTTP Brain when available."""
+        """Build a `ChimeraDaemon` bound to a `StudioKernel`, auto-wiring a live HTTP Brain when available.
+
+        CLI audio endpoint flags (`igor_audio_url`, `qwen4_audio_url`) are stored in the catalog
+        and activated strictly according to the active Brain's own protocol/hidden_size (never hijacking).
+        """
         daemon = cls(
             mode="loopback_echo" if mode != "live" else "live",
             endpoints=OrganEndpointConfig(
                 ear_url=ear_url,
                 reflex_url=reflex_url,
-                igor_audio_url=igor_audio_url,
-                qwen4_audio_url=qwen4_audio_url,
+                igor_audio_url=None,
+                qwen4_audio_url=None,
                 mouth_url=mouth_url,
             ),
             kernel=kernel,
             config=config,
             session_id=session_id,
             flare_audio_url=qwen4_audio_url or DEFAULT_FLARE_AUDIO_URL,
-            flare_audio_enabled=bool(qwen4_audio_url),
+            flare_audio_enabled=False,
         )
         daemon.sync_from_kernel(
             kernel,
@@ -1245,48 +1288,40 @@ class ChimeraDaemon:
         reflex_url: Optional[str] = None,
         igor_audio_url: Optional[str] = None,
         qwen4_audio_url: Optional[str] = None,
+        direct_audio_protocol: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Auto-wire or refresh the live Brain & Direct Neural Audio organs from `StudioKernel.adapter`."""
+        """Auto-wire or refresh the live Brain & Direct Neural Audio organs from `StudioKernel.adapter`.
+
+        Active Brain's own metadata (`model_id`, `hidden_size`, `direct_audio_protocol`) ALWAYS wins:
+        passing both `igor_audio_url` and `qwen4_audio_url` registers both in the catalog while routing
+        live voice strictly to the endpoint matching the active Brain!
+        """
         if mode not in ("auto", "loopback_echo", "live"):
             raise ValueError(f"Unsupported chimerad sync mode={mode!r}; expected 'auto', 'loopback_echo', or 'live'")
         self.kernel = kernel
         eff_ear = ear_url if ear_url is not None else self.endpoints.ear_url
         eff_mouth = mouth_url if mouth_url is not None else self.endpoints.mouth_url
         eff_reflex = reflex_url if reflex_url is not None else self.endpoints.reflex_url
-        eff_igor_audio = igor_audio_url if igor_audio_url is not None else self.endpoints.igor_audio_url
-        eff_qwen4_audio = qwen4_audio_url if qwen4_audio_url is not None else self.endpoints.qwen4_audio_url
         eff_max = max(
             HARD_MIN_BRAIN_MAX_TOKENS,
             int(getattr(kernel, "default_max_tokens", DEFAULT_BRAIN_MAX_TOKENS) or DEFAULT_BRAIN_MAX_TOKENS),
         )
 
-        if mode == "loopback_echo":
-            with self._lock:
-                self.mode = "loopback_echo"
-                self.endpoints = OrganEndpointConfig(
-                    ear_url=eff_ear,
-                    reflex_url=eff_reflex,
-                    brain_url=None,
-                    igor_audio_url=eff_igor_audio,
-                    qwen4_audio_url=eff_qwen4_audio,
-                    mouth_url=eff_mouth,
-                    max_tokens=eff_max,
-                )
-                if eff_qwen4_audio:
-                    self._flare_audio_url = str(eff_qwen4_audio).strip().rstrip("/")
-                    self._flare_audio_enabled = True
-                self.ear_bridge.ear_http_url = eff_ear
-                self.duplex_reflex.reflex_http_url = eff_reflex
-                self._descriptors = self._build_descriptors()
-            return {"mode": self.mode, "brain_url": None}
+        # Preserve catalog endpoint URLs without letting one backbone hijack another
+        raw_igor_in = str(igor_audio_url).strip().rstrip("/") if igor_audio_url is not None else None
+        raw_qwen4_in = str(qwen4_audio_url).strip().rstrip("/") if qwen4_audio_url is not None else None
+        if raw_igor_in:
+            self._catalog_igor_audio_url = raw_igor_in
+        if raw_qwen4_in:
+            self._catalog_qwen4_audio_url = raw_qwen4_in
 
         adapter = getattr(kernel, "adapter", None)
         base_url = str(getattr(adapter, "base_url", "") or "").strip().rstrip("/")
         brain_url: Optional[str] = None
-        brain_model = self.endpoints.brain_model
+        brain_model = str(getattr(adapter, "default_model", "") or self.endpoints.brain_model or "Qwen4-35B-A3B")
         live = False
 
-        if base_url and _is_allowed_local_endpoint(base_url):
+        if mode != "loopback_echo" and base_url and _is_allowed_local_endpoint(base_url):
             health_fn = getattr(adapter, "health", None)
             if callable(health_fn):
                 try:
@@ -1305,6 +1340,62 @@ class ChimeraDaemon:
                     else f"{base_url}/v1/chat/completions"
                 )
 
+        # Resolve ACTIVE Brain's protocol strictly from active Brain metadata
+        active_dim_hint = getattr(kernel, "_active_backbone_hidden_size", None)
+        is_muse = _is_muse_glimmer_brain(brain_model) or (active_dim_hint is not None and int(active_dim_hint) == 6656)
+        explicit_proto = str(direct_audio_protocol or "").strip().lower()
+        cand_igor = raw_igor_in if raw_igor_in is not None else (self._catalog_igor_audio_url or self.endpoints.igor_audio_url)
+        cand_qwen4 = raw_qwen4_in if raw_qwen4_in is not None else (self._catalog_qwen4_audio_url or self.endpoints.qwen4_audio_url)
+
+        if explicit_proto == "sglang_precomputed_embeddings" or (not explicit_proto and is_muse):
+            active_proto = "sglang_precomputed_embeddings"
+            eff_igor_audio: Optional[str] = cand_igor or None
+            eff_qwen4_audio: Optional[str] = None
+        elif explicit_proto == "flare_audio_embeds":
+            active_proto = "flare_audio_embeds"
+            eff_igor_audio = None
+            eff_qwen4_audio = cand_qwen4 or None
+        elif cand_qwen4:
+            active_proto = "flare_audio_embeds"
+            eff_igor_audio = None
+            eff_qwen4_audio = cand_qwen4
+        elif cand_igor:
+            active_proto = "sglang_precomputed_embeddings"
+            eff_igor_audio = cand_igor
+            eff_qwen4_audio = None
+        else:
+            active_proto = "sglang_precomputed_embeddings" if is_muse else "flare_audio_embeds"
+            eff_igor_audio = None
+            eff_qwen4_audio = None
+
+        if mode == "loopback_echo":
+            with self._lock:
+                self.mode = "loopback_echo"
+                self._active_direct_audio_protocol = active_proto
+                self.endpoints = OrganEndpointConfig(
+                    ear_url=eff_ear,
+                    reflex_url=eff_reflex,
+                    brain_url=None,
+                    igor_audio_url=eff_igor_audio,
+                    qwen4_audio_url=eff_qwen4_audio,
+                    mouth_url=eff_mouth,
+                    brain_model=brain_model,
+                    max_tokens=eff_max,
+                )
+                if eff_qwen4_audio:
+                    self._flare_audio_url = str(eff_qwen4_audio).strip().rstrip("/")
+                    self._flare_audio_enabled = True
+                else:
+                    self._flare_audio_enabled = False
+                self.ear_bridge.ear_http_url = eff_ear
+                self.duplex_reflex.reflex_http_url = eff_reflex
+                self._descriptors = self._build_descriptors()
+            return {
+                "mode": self.mode,
+                "brain_url": None,
+                "direct_audio_protocol": active_proto,
+            }
+
         has_live_sidecar = bool(eff_ear or eff_mouth or eff_reflex or eff_igor_audio or eff_qwen4_audio)
         target_mode = (
             "live"
@@ -1313,6 +1404,7 @@ class ChimeraDaemon:
         )
         with self._lock:
             self.mode = target_mode
+            self._active_direct_audio_protocol = active_proto
             self.endpoints = OrganEndpointConfig(
                 ear_url=eff_ear,
                 reflex_url=eff_reflex,
@@ -1327,6 +1419,8 @@ class ChimeraDaemon:
             if eff_qwen4_audio:
                 self._flare_audio_url = str(eff_qwen4_audio).strip().rstrip("/")
                 self._flare_audio_enabled = True
+            else:
+                self._flare_audio_enabled = False
             self.ear_bridge.ear_http_url = eff_ear
             self.duplex_reflex.reflex_http_url = eff_reflex
             self._descriptors = self._build_descriptors()
@@ -1336,6 +1430,7 @@ class ChimeraDaemon:
             "brain_url": self.endpoints.brain_url,
             "igor_audio_url": self.endpoints.igor_audio_url,
             "qwen4_audio_url": self.endpoints.qwen4_audio_url,
+            "direct_audio_protocol": active_proto,
             "brain_model": self.endpoints.brain_model,
         }
 
@@ -1959,12 +2054,15 @@ class ChimeraDaemon:
                         eff_reasoning = self._voice_reasoning_effort
                         eff_packet_mode = getattr(self, "_voice_packet_mode", "clean_speech")
                         cur_model = str(self.endpoints.brain_model or brain_model_cfg)
+                        cur_proto = self._active_direct_audio_protocol
                         cur_qwen4_url = str(
                             self.endpoints.qwen4_audio_url
                             or (self._flare_audio_url if self._flare_audio_enabled else "")
-                            or qwen4_url_cfg
                         ).strip()
-                        cur_igor_url = str(self.endpoints.igor_audio_url or igor_url_cfg).strip()
+                        cur_igor_url = str(self.endpoints.igor_audio_url or "").strip()
+                        if not cur_qwen4_url and not cur_igor_url:
+                            cur_qwen4_url = qwen4_url_cfg
+                            cur_igor_url = igor_url_cfg
 
                     # Strip the 8 unaligned v5 prosody/JELAR prefix tokens ([1:9], keeping <start> + content + <end>)
                     # when in `clean_speech` mode (empirically eliminates "mess of symbols" in <think>!).
@@ -1993,10 +2091,11 @@ class ChimeraDaemon:
                         igor_audio_url=cur_igor_url,
                         brain_model=cur_model,
                         audio_hidden_size=audio_dim if audio_dim > 0 else None,
+                        direct_audio_protocol=cur_proto,
                     )
                     avail_ctx = self._estimate_available_ctx(audio_tokens=int(precomp.get("num_tokens") or 0))
                     if use_flare_qwen4:
-                        flare_target = cur_qwen4_url or cur_igor_url or self._flare_audio_url
+                        flare_target = cur_qwen4_url or self._catalog_qwen4_audio_url or self._flare_audio_url
                         flare_model = (
                             "WARMIND-Qwen4-35B-A3B-DUO"
                             if _is_muse_glimmer_brain(cur_model)
@@ -2024,9 +2123,10 @@ class ChimeraDaemon:
                         brain_pid = f"flare-qwen4-direct-audio:{flare_model}"
                         logged_model = flare_model
                     else:
+                        igor_target = cur_igor_url or self._catalog_igor_audio_url or ""
                         target_url, req_body = build_igor_direct_audio_request(
                             precomp,
-                            igor_audio_url=cur_igor_url or cur_qwen4_url,
+                            igor_audio_url=igor_target,
                             brain_model=cur_model,
                             max_tokens=int(turn_ctx["max_tokens"]),
                             available_ctx=avail_ctx,
@@ -2061,6 +2161,7 @@ class ChimeraDaemon:
                                 timeout_s=req_timeout,
                                 on_delta=_thread_on_delta,
                                 cancel_event=cancel_ev,
+                                direct_answer_mode=(eff_reasoning == "off"),
                             )
                         finally:
                             loop.call_soon_threadsafe(delta_queue.put_nowait, None)
@@ -2222,6 +2323,7 @@ class ChimeraDaemon:
                         target_url,
                         req_body,
                         timeout_s=g_timeout,
+                        direct_answer_mode=(g_effort == "off"),
                     )
                     raw_combined = str(stream_res.get("raw_content") or "")
                     token_ids = list(stream_res.get("token_ids") or ())
@@ -2491,13 +2593,14 @@ class ChimeraDaemon:
     def update_pipeline(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Hot-swap Audio IN (Ear), Audio OUT (Mouth), Reflex, and direct audio endpoints live."""
         from kvlink.studio.pipeline_topology import (
-            DEFAULT_PLATOEAR_ADAPTERS,
+            build_available_platoear_adapters,
             forward_ear_sidecar_reload,
             validate_lan_url,
         )
 
         data = dict(payload or {})
         reload_receipt: Optional[dict[str, Any]] = None
+        selected_adapter_meta: Optional[dict[str, Any]] = None
 
         with self._lock:
             ear_url = self.endpoints.ear_url
@@ -2518,10 +2621,13 @@ class ChimeraDaemon:
             if "igor_audio_url" in data:
                 raw = str(data.get("igor_audio_url") or "").strip()
                 igor_audio_url = validate_lan_url(raw, allow_empty=True, field_name="igor_audio_url") or None
+                if igor_audio_url:
+                    self._catalog_igor_audio_url = igor_audio_url
             if "qwen4_audio_url" in data:
                 raw = str(data.get("qwen4_audio_url") or "").strip()
                 qwen4_audio_url = validate_lan_url(raw, allow_empty=True, field_name="qwen4_audio_url") or None
                 if qwen4_audio_url:
+                    self._catalog_qwen4_audio_url = qwen4_audio_url
                     self._flare_audio_url = qwen4_audio_url
                     self._flare_audio_enabled = True
                 else:
@@ -2530,12 +2636,17 @@ class ChimeraDaemon:
                 raw = str(data.get("flare_audio_url") or "").strip()
                 if raw:
                     self._flare_audio_url = validate_lan_url(raw, field_name="flare_audio_url")
+                    self._catalog_qwen4_audio_url = self._flare_audio_url
                     self._flare_audio_enabled = True
                     qwen4_audio_url = self._flare_audio_url
                 else:
                     self._flare_audio_enabled = False
                     if "qwen4_audio_url" not in data:
                         qwen4_audio_url = None
+            if "direct_audio_protocol" in data and data.get("direct_audio_protocol") is not None:
+                proto = str(data["direct_audio_protocol"]).strip().lower()
+                if proto in ("sglang_precomputed_embeddings", "flare_audio_embeds"):
+                    self._active_direct_audio_protocol = proto
 
             if "audio_in_mode" in data and data.get("audio_in_mode") is not None:
                 aim = str(data["audio_in_mode"]).strip().lower()
@@ -2546,18 +2657,35 @@ class ChimeraDaemon:
             if "adapter_id" in data and data.get("adapter_id") is not None:
                 aid = str(data["adapter_id"]).strip()
                 self._ear_adapter_id = aid or None
-                matched = next((a for a in DEFAULT_PLATOEAR_ADAPTERS if a["adapter_id"] == aid), None)
+                all_adapters = build_available_platoear_adapters(self.kernel, self)
+                matched = next(
+                    (
+                        a
+                        for a in all_adapters
+                        if a["adapter_id"] == aid
+                        or (a.get("checkpoint") and str(a["checkpoint"]) == aid)
+                    ),
+                    None,
+                )
                 if matched:
+                    selected_adapter_meta = dict(matched)
+                    self._ear_adapter_id = str(matched["adapter_id"])
                     if not data.get("ear_version"):
                         data["ear_version"] = matched["ear_version"]
                     if data.get("hidden_size") is None:
-                        self._ear_hidden_size_override = int(matched["hidden_size"])
+                        self._ear_hidden_size_override = int(matched["target_hidden_size"])
+                    if data.get("checkpoint_path") is None and matched.get("checkpoint_path"):
+                        data["checkpoint_path"] = matched["checkpoint_path"]
+                    if data.get("enforce_unit_rms") is None:
+                        self._ear_enforce_unit_rms = bool(matched["enforce_unit_rms"])
 
             if "hidden_size" in data and data.get("hidden_size") is not None:
                 hs = int(data["hidden_size"])
                 if hs <= 0:
                     raise ValueError("hidden_size must be positive")
                 self._ear_hidden_size_override = hs
+            if "enforce_unit_rms" in data and data.get("enforce_unit_rms") is not None:
+                self._ear_enforce_unit_rms = bool(data["enforce_unit_rms"])
 
             if "mouth_enabled" in data and data.get("mouth_enabled") is not None:
                 self._mouth_enabled = bool(data["mouth_enabled"])
@@ -2653,6 +2781,28 @@ class ChimeraDaemon:
             eff_ckpt = self.ear_bridge.checkpoint_path
             eff_ver = self.ear_bridge.active_version
             eff_aid = self._ear_adapter_id
+            eff_dim = self._ear_hidden_size_override or (
+                int(selected_adapter_meta["target_hidden_size"]) if selected_adapter_meta else None
+            )
+            eff_fam = (
+                str(selected_adapter_meta["target_backbone_family"])
+                if selected_adapter_meta
+                else ("muse_glimmer" if eff_dim == 6656 else ("qwen4" if eff_dim == 2048 else None))
+            )
+            eff_proto = (
+                str(selected_adapter_meta["direct_audio_protocol"])
+                if selected_adapter_meta
+                else (
+                    "sglang_precomputed_embeddings"
+                    if eff_dim == 6656
+                    else ("flare_audio_embeds" if eff_dim == 2048 else None)
+                )
+            )
+            eff_rms = (
+                self._ear_enforce_unit_rms
+                if self._ear_enforce_unit_rms is not None
+                else (bool(selected_adapter_meta["enforce_unit_rms"]) if selected_adapter_meta else None)
+            )
 
         if bool(data.get("reload_sidecar")) and eff_ear_url:
             reload_receipt = forward_ear_sidecar_reload(
@@ -2660,11 +2810,16 @@ class ChimeraDaemon:
                 checkpoint_path=eff_ckpt,
                 ear_version=eff_ver,
                 adapter_id=eff_aid,
+                target_hidden_size=eff_dim,
+                target_backbone_family=eff_fam,
+                direct_audio_protocol=eff_proto,
+                enforce_unit_rms=eff_rms,
             )
 
         return {
             "ok": True,
             "organ_update": organ_res,
+            "selected_adapter": selected_adapter_meta,
             "sidecar_reload": reload_receipt,
             "chimera_status": self.get_status(),
         }

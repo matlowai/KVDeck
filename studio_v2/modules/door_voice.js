@@ -234,11 +234,11 @@ export function createVoiceStageController({
     const thinkingHint = $("audio-thinking-hint");
     if (thinkingHint) {
       const brainActive = state.topology?.brain?.active || {};
-      const offNative = brainActive.thinking_off_supported !== false && Number(brainActive.hidden_size || 2048) !== 6656;
+      const offNative = brainActive.thinking_off_supported !== false;
       if (effortVal === "off") {
-        thinkingHint.textContent = offNative ? "Thinking: Off · 0 think tok" : "Igor min=Low (8)";
+        thinkingHint.textContent = offNative ? "Thinking: Off · 0 think tok" : "Thinking: On";
       } else {
-        thinkingHint.textContent = offNative ? `Thinking: On (${effortVal})` : `Igor · ${effortVal}`;
+        thinkingHint.textContent = `Thinking: On (${effortVal})`;
       }
     }
     const aecBadgeText = formatAecStatusBadge(snap, {
@@ -701,14 +701,12 @@ export function createVoiceStageController({
             state.voiceReasoningEffort = res.topology.voice_reasoning_effort;
           }
         }
-        const offNative =
-          state.topology?.brain?.active?.thinking_off_supported !== false &&
-          Number(state.topology?.brain?.active?.hidden_size || 2048) !== 6656;
+        const offNative = state.topology?.brain?.active?.thinking_off_supported !== false;
         const msg =
           val === "off"
             ? offNative
               ? "Thinking: Off (Instant Voice)"
-              : "Thinking: Off requested (Igor min=Low 8)"
+              : "Thinking: Off requested"
             : `Voice thinking → ${val}`;
         showToast(msg);
       } catch (err) {

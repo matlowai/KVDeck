@@ -1728,18 +1728,54 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
                 tokenize_fn=_fake_tokenize,
             )
 
-        # 4. On Igor (Muse-Glimmer), voice_reasoning_effort="off" clamps cleanly to min=Low (8)
+        # 4. On Igor (Muse-Glimmer), true Thinking: Off prefills `<|start|>assistant to=user<|message|>`
+        #    (skipping `to=self` completely -> 0 thinking tokens!), while Thinking: On ("low") ends with
+        #    `<|start|>assistant` and `Reasoning strength: 8.`!
         igor_precomp = {
             "precomputed_embeddings_b64": base64.b64encode(b"\x00\x00" * (2 * 6656)).decode("ascii"),
             "num_tokens": 2,
             "hidden_size": 6656,
         }
-        _, igor_body = build_igor_direct_audio_request(
+        _, igor_off_body = build_igor_direct_audio_request(
             igor_precomp,
             igor_audio_url="http://127.0.0.1:18820/generate",
             voice_reasoning_effort="off",
         )
-        self.assertIn("Reasoning strength: 8.", igor_body["text"])
+        self.assertTrue(
+            igor_off_body["text"].endswith("<|start|>assistant to=user<|message|>"),
+            f"Igor Thinking: Off prompt must end with to=user prefill, got: {igor_off_body['text'][-80:]!r}",
+        )
+        self.assertNotIn("Reasoning strength:", igor_off_body["text"])
+
+        _, igor_on_body = build_igor_direct_audio_request(
+            igor_precomp,
+            igor_audio_url="http://127.0.0.1:18820/generate",
+            voice_reasoning_effort="low",
+        )
+        self.assertTrue(igor_on_body["text"].endswith("<|start|>assistant"))
+        self.assertIn("Reasoning strength: 8.", igor_on_body["text"])
+
+        # 5. Stream parser in direct_answer_mode (`Thinking: Off`) emits chunks immediately without waiting for `to=user`
+        from kvlink.chimera.spoken_normalizer import StreamingThoughtAnswerParser
+
+        direct_parser = StreamingThoughtAnswerParser(initial_state="answer")
+        emitted_think: list[str] = []
+        emitted_ans: list[str] = []
+        # Intentionally start with "T", "o" (prefix of "to=self<|message|>") to prove zero stall!
+        for chunk in ("T", "o", "day is crystal clear, Dylan.", "<|eot|>"):
+            td, ad = direct_parser.feed(chunk)
+            if td:
+                emitted_think.append(td)
+            if ad:
+                emitted_ans.append(ad)
+        td_end, ad_end = direct_parser.finish()
+        if td_end:
+            emitted_think.append(td_end)
+        if ad_end:
+            emitted_ans.append(ad_end)
+        self.assertEqual(emitted_think, [])
+        self.assertEqual("".join(emitted_ans), "Today is crystal clear, Dylan.")
+        self.assertGreaterEqual(len(emitted_ans), 3)
 
     def test_flare_qwen4_direct_audio_ws_streaming_thinking_off_on_and_no_reply(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
