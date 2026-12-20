@@ -52,6 +52,7 @@ export function createCommandPaletteController({
       { id: "door:chat", label: "Calm Chat", category: "Doors", keywords: "chat new", action: () => onSwitchDoor?.("chat") },
       { id: "door:memory", label: "Memory Lab (KV-as-RAM & .kvcore/)", category: "Doors", keywords: "memory kvcore bricks", action: () => onSwitchDoor?.("memory") },
       { id: "door:compare", label: "Live Compare Arena", category: "Doors", keywords: "compare arena elo", action: () => onSwitchDoor?.("compare") },
+      { id: "door:mission-control", label: "Mission Control (Plugin Seam & HITL Inbox)", category: "Doors", keywords: "mission control arcs hitl triage lab-ops beads", action: () => onSwitchDoor?.("mission-control") },
       { id: "door:tools", label: "Tools, WebMCP & Companion KB", category: "Doors", keywords: "tools webmcp kb packs", action: () => onSwitchDoor?.("tools") },
       { id: "door:guardrails", label: "Guardrails & Security Audit", category: "Doors", keywords: "guardrails audit security ro rw", action: () => onSwitchDoor?.("guardrails") },
       { id: "ws:chronicler", label: "Chronicler Manuscript (Prose + Craft)", category: "Workspaces", keywords: "novel book chronicler craft", action: () => onOpenWorkspace?.("chronicler") },

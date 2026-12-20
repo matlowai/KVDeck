@@ -14,6 +14,7 @@ import { createGuardrailsController } from "./modules/guardrails_panel.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
 import { createKvCoreWizardController } from "./modules/kvcore_wizard.js";
 import { createLayoutModesController } from "./modules/layout_modes.js";
+import { createMissionControlController } from "./modules/mission_control.js";
 import { createOverviewHudController } from "./modules/overview_hud.js";
 import { createRightSplitStageController } from "./modules/right_split_stage.js";
 import { createThreadMenuController } from "./modules/thread_menu.js";
@@ -70,6 +71,7 @@ const state = {
   chatWidth: "default",
   chatSteps: "default",
   overview: null,
+  missionControl: null,
   cloudProviders: null,
   devMode: false,
   neuralLinkXray: false,
@@ -138,6 +140,7 @@ let settingsModal = null;
 let skinHost = null;
 let webmcp = null;
 let guardrailsCtrl = null;
+let missionControlCtrl = null;
 let slashComposer = null;
 let tutorialsCtrl = null;
 let cmdPalette = null;
@@ -640,6 +643,8 @@ function switchDoor(door) {
     webmcp?.refreshPacksAndStatus();
   } else if (door === "guardrails") {
     guardrailsCtrl?.refresh();
+  } else if (door === "mission-control") {
+    missionControlCtrl?.refresh();
   }
 }
 
@@ -856,6 +861,14 @@ async function bootstrap() {
       overviewHud?.renderPreComposerBar();
     })
     .catch(() => {});
+
+  api.getMissionControlSnapshot()
+    .then((mcSnap) => {
+      if (!mcSnap) return;
+      state.missionControl = mcSnap;
+      missionControlCtrl?.updateSidebarBadge(mcSnap);
+    })
+    .catch(() => {});
 }
 
 function wireEvents() {
@@ -1059,6 +1072,11 @@ function wireEvents() {
     getWebMCPTools: () => webmcp?.getAllToolDescriptors?.() || [],
   });
 
+  missionControlCtrl = createMissionControlController({
+    state,
+    onRefreshLight: refreshLightState,
+  });
+
   tutorialsCtrl = createTutorialEngineController({
     onSwitchDoor: switchDoor,
     onOpenWorkspace: (wsId) => openWorkspace(wsId),
@@ -1140,6 +1158,7 @@ function wireEvents() {
   skinHost.wire();
   webmcp.wire();
   guardrailsCtrl.wire();
+  missionControlCtrl.wire();
   slashComposer.wire();
   tutorialsCtrl.wire();
   cmdPalette.wire();
@@ -1181,6 +1200,7 @@ function wireEvents() {
   });
   $("nav-memory")?.addEventListener("click", () => switchDoor("memory"));
   $("nav-compare")?.addEventListener("click", () => switchDoor("compare"));
+  $("nav-mission-control")?.addEventListener("click", () => switchDoor("mission-control"));
   $("btn-mode-chat")?.addEventListener("click", () => switchDoor("chat"));
   $("btn-mode-code")?.addEventListener("click", () => openWorkspace("code_ide"));
   $("btn-memory-open-graph")?.addEventListener("click", () => openWorkspace("graph_explorer"));

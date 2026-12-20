@@ -46,6 +46,10 @@ from kvlink.studio.memory_core import (
     diff_cores as _diff_memory_core_objects,
     load_checkpoint as _load_memory_core_checkpoint,
 )
+from kvlink.studio.mission_control_plugin import (
+    MissionControlPluginRegistry,
+    build_default_mission_control_registry,
+)
 from kvlink.studio.portable_api import (
     CANONICAL_KVCORE_LAYERS,
     export_canonical_kvcore_layers,
@@ -261,6 +265,9 @@ class StudioHTTPServer(ThreadingHTTPServer):
         chimera_qwen4_audio_url: Optional[str] = None,
         require_auth: Optional[bool] = None,
         cloud_manager: Optional[Any] = None,
+        mission_control_registry: Optional[MissionControlPluginRegistry] = None,
+        mission_control_source: Optional[str] = None,
+        mission_control_etm_seed: Optional[str | Path] = None,
     ) -> None:
         self.kernel = kernel
         self.chimera_mode = chimera_mode
@@ -278,6 +285,20 @@ class StudioHTTPServer(ThreadingHTTPServer):
             from kvlink.studio.cloud_providers import CloudProviderManager
 
             self.cloud_manager = CloudProviderManager()
+        if mission_control_registry is not None:
+            self.mission_control = mission_control_registry
+        else:
+            eff_mc_source = mission_control_source or os.environ.get("KVDECK_MISSION_CONTROL_SOURCE") or None
+            eff_etm_seed: Optional[str | Path] = (
+                mission_control_etm_seed
+                or os.environ.get("KVDECK_MISSION_CONTROL_ETM_SEED")
+                or (Path(kernel.state_dir) / "mission_control" / "etm_hitl_seeds.jsonl")
+            )
+            self.mission_control = build_default_mission_control_registry(
+                kernel.workspace_root,
+                source_spec=eff_mc_source,
+                etm_seed_path=eff_etm_seed,
+            )
         if hasattr(kernel, "register_backbone_audio_url_overrides"):
             try:
                 kernel.register_backbone_audio_url_overrides(
@@ -1837,6 +1858,34 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.wfile.write(raw)
                 return
             self.send_json(200, {"ok": True, "filename": f"{sid}_lab_notes.md", "markdown": md})
+            return
+
+        if path == "/api/mission_control/snapshot":
+            view = self._require_scoped_auth(qs, scope="mission_control.snapshot")
+            if view is None:
+                return
+            req_provider = (qs.get("provider") or [None])[0]
+            try:
+                snap = self.server.mission_control.snapshot(provider_id=req_provider)
+                self.send_json(200, snap)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "UNKNOWN_MISSION_CONTROL_PROVIDER"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_MISSION_CONTROL_REQUEST"})
+            return
+
+        if path == "/api/mission_control/l0_brick":
+            view = self._require_scoped_auth(qs, scope="mission_control.l0_brick")
+            if view is None:
+                return
+            req_provider = (qs.get("provider") or [None])[0]
+            try:
+                brick = self.server.mission_control.export_l0_brick_payload(provider_id=req_provider)
+                self.send_json(200, brick)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "UNKNOWN_MISSION_CONTROL_PROVIDER"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_MISSION_CONTROL_REQUEST"})
             return
 
         if path.startswith("/api/studio/arena/traces/"):
@@ -4362,6 +4411,56 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/mission_control/inbox/resolve":
+            if view.principal != "human":
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "Human principal required for mission_control.inbox.resolve",
+                        "code": "HUMAN_PRINCIPAL_REQUIRED",
+                    },
+                )
+                return
+            raw_did = (
+                body.get("decision_id_or_node_id")
+                or body.get("decision_id")
+                or body.get("node_id")
+                or body.get("id")
+                or ""
+            )
+            raw_choice = body.get("choice") or ""
+            raw_rationale = body.get("rationale") or ""
+            raw_provider = body.get("provider_id") or body.get("provider") or None
+            try:
+                res = self.server.mission_control.resolve_inbox(
+                    str(raw_did),
+                    str(raw_choice),
+                    str(raw_rationale),
+                    provider_id=str(raw_provider) if raw_provider is not None and str(raw_provider).strip() else None,
+                    actor=view.principal,
+                )
+                self.kernel.guardrails.record_audit(
+                    event="mission_control_inbox_resolve",
+                    actor=view.principal,
+                    target=str(res.get("decision_id") or raw_did),
+                    decision=str(res.get("choice") or raw_choice),
+                    reason=str(res.get("rationale") or ""),
+                    meta={
+                        "provider_id": res.get("provider_id"),
+                        "cutoff_t0": res.get("cutoff_t0"),
+                        "etm_seed_written": bool((res.get("etm_seed") or {}).get("written")),
+                    },
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e), "code": "UNKNOWN_MISSION_CONTROL_PROVIDER"})
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "MISSION_CONTROL_READ_ONLY"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_MISSION_CONTROL_RESOLVE"})
+            return
+
         if path == "/api/studio/chat":
             self._handle_streaming_chat(body, view=view)
             return
@@ -4705,6 +4804,8 @@ def create_server(
     chimera_reflex_url: Optional[str] = None,
     chimera_igor_audio_url: Optional[str] = None,
     chimera_qwen4_audio_url: Optional[str] = None,
+    mission_control_source: Optional[str] = None,
+    mission_control_etm_seed: Optional[str | Path] = None,
 ) -> StudioHTTPServer:
     from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
@@ -4766,6 +4867,8 @@ def create_server(
         chimera_reflex_url=chimera_reflex_url or os.environ.get("KVDECK_CHIMERA_REFLEX_URL") or None,
         chimera_igor_audio_url=chimera_igor_audio_url or os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL") or None,
         chimera_qwen4_audio_url=chimera_qwen4_audio_url or os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL") or None,
+        mission_control_source=mission_control_source or os.environ.get("KVDECK_MISSION_CONTROL_SOURCE") or None,
+        mission_control_etm_seed=mission_control_etm_seed or os.environ.get("KVDECK_MISSION_CONTROL_ETM_SEED") or None,
     )
 
 
@@ -4827,6 +4930,16 @@ def main() -> None:
         default=os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL"),
         help="Optional live compiled flare-h7-chimera-audio Qwen4 Direct Neural Audio endpoint (env: KVDECK_CHIMERA_QWEN4_AUDIO_URL)",
     )
+    ap.add_argument(
+        "--mission-control-source",
+        default=os.environ.get("KVDECK_MISSION_CONTROL_SOURCE"),
+        help="Optional Mission Control plugin source (`lab_ops`, `lab_ops:/path`, `json:/path`, or plugin ID; env: KVDECK_MISSION_CONTROL_SOURCE)",
+    )
+    ap.add_argument(
+        "--mission-control-etm-seed",
+        default=os.environ.get("KVDECK_MISSION_CONTROL_ETM_SEED"),
+        help="Optional 0600 JSONL path for epistemic-time-machine HITL preference seeds (env: KVDECK_MISSION_CONTROL_ETM_SEED)",
+    )
     args = ap.parse_args()
 
     if args.mute_tutorial_audio:
@@ -4862,6 +4975,8 @@ def main() -> None:
         chimera_reflex_url=args.chimera_reflex_url,
         chimera_igor_audio_url=args.chimera_igor_audio_url,
         chimera_qwen4_audio_url=args.chimera_qwen4_audio_url,
+        mission_control_source=args.mission_control_source,
+        mission_control_etm_seed=args.mission_control_etm_seed,
     )
     h = srv.kernel.adapter.health()
     print(

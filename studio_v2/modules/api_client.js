@@ -262,6 +262,27 @@ export const api = {
     return requestJson("/api/studio/guardrails", { method: "PUT", body: policy });
   },
 
+  // Mission Control Plugin Seam (`kvdeck.mission_control.v1`)
+  getMissionControlSnapshot(providerId = null) {
+    const q = providerId ? `?provider=${encodeURIComponent(String(providerId))}` : "";
+    return requestJson(`/api/mission_control/snapshot${q}`);
+  },
+
+  resolveMissionControlInbox({ decisionId, choice, rationale = "", providerId = null } = {}) {
+    const body = {
+      decision_id_or_node_id: String(decisionId || ""),
+      choice: String(choice || ""),
+      rationale: String(rationale || ""),
+    };
+    if (providerId) body.provider_id = String(providerId);
+    return requestJson("/api/mission_control/inbox/resolve", { method: "POST", body });
+  },
+
+  getMissionControlL0Brick(providerId = null) {
+    const q = providerId ? `?provider=${encodeURIComponent(String(providerId))}` : "";
+    return requestJson(`/api/mission_control/l0_brick${q}`);
+  },
+
   registerWebMCPTools(skinId, tools) {
     return requestJson("/api/studio/webmcp/tools", { method: "POST", body: { skin_id: skinId, tools } });
   },
@@ -386,6 +407,13 @@ export const api = {
 
   readFile(path) {
     return requestJson(`/api/studio/file?path=${encodeURIComponent(String(path || ""))}`);
+  },
+
+  writeFile(path, content, { autoMountHot = true } = {}) {
+    return requestJson("/api/studio/file", {
+      method: "PUT",
+      body: { path: String(path || ""), content: String(content || ""), auto_mount_hot: Boolean(autoMountHot) },
+    });
   },
 
   renameThread(threadId, title) {

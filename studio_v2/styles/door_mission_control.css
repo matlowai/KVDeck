@@ -1,0 +1,231 @@
+/* Mission Control Door (`kvdeck.mission_control.v1` Plugin Seam) */
+@layer doors {
+  .mc-root {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .mc-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+
+  .mc-topbar-left,
+  .mc-topbar-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  /* Pinned Goal Ancestry Arc Progress Bars — never scroll off */
+  .mc-arcs-pinned {
+    position: sticky;
+    top: 0;
+    z-index: 8;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  }
+
+  .mc-arcs-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .mc-arc-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .mc-arc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .mc-arc-titles {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .mc-arc-ancestry {
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  .mc-arc-title {
+    font-size: 13.5px;
+    color: var(--text-1);
+  }
+
+  .mc-arc-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mc-progress-track {
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .mc-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--emerald), var(--sky));
+    transition: width 0.2s ease;
+  }
+
+  .mc-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 14px;
+  }
+
+  .mc-inbox-item,
+  .mc-ready-row,
+  .mc-done-row,
+  .mc-resolved-row {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .mc-item-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .mc-item-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-1);
+  }
+
+  .mc-item-body {
+    font-size: 12.5px;
+    color: var(--text-2);
+    line-height: 1.45;
+  }
+
+  .mc-inbox-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .mc-rationale-input {
+    flex: 1 1 200px;
+  }
+
+  .mc-inbox-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mc-triage-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px;
+  }
+
+  .mc-bucket-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .mc-triage-item {
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mc-triage-item-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+
+  .mc-axes-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .mc-axis-chip {
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-2);
+  }
+
+  .mc-done-details,
+  .mc-resolved-details {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .mc-done-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-1);
+  }
+
+  .mc-done-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  .mc-l0-code {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    max-height: 240px;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: var(--text-2);
+  }
+}
