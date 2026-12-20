@@ -1362,6 +1362,16 @@ class DirectAudioSkydiveSession:
 
         decisions_out: list[dict[str, Any]] = []
         for tick_pcm in ticks:
+            # Explicit Push-to-Talk: capture every 20 ms frame cleanly in RAM without
+            # burning per-tick HTTP reflex calls or letting auto-VAD cut/clear the hold!
+            if self._ptt_active:
+                self._capturing_speech = True
+                self._capture_silence_ticks = 0
+                self._utterance_pcm.extend(tick_pcm)
+                if len(self._utterance_pcm) > 640_000:
+                    del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                continue
+
             sad_dec = self.ear_bridge.evaluate_sad_gate(
                 tick_pcm,
                 sample_rate=ATOMIC_WS_SAMPLE_RATE,

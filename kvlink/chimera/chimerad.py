@@ -469,7 +469,14 @@ def build_flare_qwen4_direct_audio_request(
     audio_start_idx = len(prefix_ids)
 
     suffix_ids: list[int] = []
-    clean_user_suffix = str(user_suffix or "").strip()
+    if user_suffix is None:
+        clean_user_suffix = (
+            "Answer the user's spoken message above directly and conversationally in 1-2 short sentences "
+            "(do NOT transcribe or repeat their words). "
+            "If it is only background noise or non-speech, output [NO_REPLY]."
+        )
+    else:
+        clean_user_suffix = str(user_suffix).strip()
     if clean_user_suffix:
         suffix_ids.append(QWEN4_NEWLINE_TOKEN_ID)
         suffix_ids.extend(
