@@ -293,8 +293,15 @@ def test_wave_e1_live_server_endpoints_and_v2_anchors(tmp_path: Path):
         token = guardrails.human_token
         hdrs = {"X-Studio-Human-Token": token}
 
+        def _get_text(req_or_url):
+            with urllib.request.urlopen(req_or_url, timeout=5) as resp:
+                return resp.read().decode("utf-8")
+
+        def _get_json(req_or_url):
+            return json.loads(_get_text(req_or_url))
+
         # 1. Verify Wave E.1 HTML anchors in /v2/
-        html = urllib.request.urlopen(f"{base}/v2/", timeout=5).read().decode("utf-8")
+        html = _get_text(f"{base}/v2/")
         for anchor in (
             'id="btn-layout-knowledge"',
             'id="btn-layout-engineering"',
@@ -309,23 +316,12 @@ def test_wave_e1_live_server_endpoints_and_v2_anchors(tmp_path: Path):
             assert anchor in html, f"Missing Wave E.1 anchor {anchor} in /v2/"
 
         # 2. GET /api/studio/git/summary
-        git_sum = json.loads(
-            urllib.request.urlopen(urllib.request.Request(f"{base}/api/studio/git/summary", headers=hdrs), timeout=5)
-            .read()
-            .decode("utf-8")
-        )
+        git_sum = _get_json(urllib.request.Request(f"{base}/api/studio/git/summary", headers=hdrs))
         assert git_sum["ok"] is True and git_sum["is_git_repo"] is True
         assert git_sum["files_changed"] >= 1
 
         # 3. GET /api/studio/git/diff (valid + traversal rejected with HTTP 400)
-        diff_ok = json.loads(
-            urllib.request.urlopen(
-                urllib.request.Request(f"{base}/api/studio/git/diff?path=app.py", headers=hdrs),
-                timeout=5,
-            )
-            .read()
-            .decode("utf-8")
-        )
+        diff_ok = _get_json(urllib.request.Request(f"{base}/api/studio/git/diff?path=app.py", headers=hdrs))
         assert diff_ok["ok"] is True and "wave_e1" in diff_ok["diff"]
 
         bad_q = urllib.parse.quote("../etc/passwd")
@@ -335,29 +331,20 @@ def test_wave_e1_live_server_endpoints_and_v2_anchors(tmp_path: Path):
                 timeout=5,
             )
         assert exc_info.value.code == 400
+        exc_info.value.close()
 
         # 4. GET /api/studio/overview
-        ov = json.loads(
-            urllib.request.urlopen(urllib.request.Request(f"{base}/api/studio/overview", headers=hdrs), timeout=5)
-            .read()
-            .decode("utf-8")
-        )
+        ov = _get_json(urllib.request.Request(f"{base}/api/studio/overview", headers=hdrs))
         assert ov["ok"] is True
         assert ov["workspace"]["file_count"] >= 2
         assert "plugins" in ov and "subagents" in ov and "background_tasks" in ov
 
         # 5. GET /api/studio/projects/customizations
-        cust = json.loads(
-            urllib.request.urlopen(
-                urllib.request.Request(f"{base}/api/studio/projects/customizations", headers=hdrs),
-                timeout=5,
-            )
-            .read()
-            .decode("utf-8")
-        )
+        cust = _get_json(urllib.request.Request(f"{base}/api/studio/projects/customizations", headers=hdrs))
         assert cust["ok"] is True
         assert cust["budget"]["rules_tokens"] > 0
         assert any(r["name"] == "AGENTS.md" for r in cust["rules"])
     finally:
         srv.shutdown()
         srv.server_close()
+        t.join(timeout=5)

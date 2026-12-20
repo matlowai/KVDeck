@@ -170,6 +170,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         chimera_igor_audio_url: Optional[str] = None,
         chimera_qwen4_audio_url: Optional[str] = None,
         require_auth: Optional[bool] = None,
+        cloud_manager: Optional[Any] = None,
     ) -> None:
         self.kernel = kernel
         self.chimera_mode = chimera_mode
@@ -181,6 +182,12 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.lcars_watchdog = LCARSWatchdog()
         self.sidecar_orchestrator = SidecarOrchestrator()
         self.state_snapshots = SwipeStateSnapshotStore()
+        if cloud_manager is not None:
+            self.cloud_manager = cloud_manager
+        else:
+            from kvlink.studio.cloud_providers import CloudProviderManager
+
+            self.cloud_manager = CloudProviderManager()
         if hasattr(kernel, "register_backbone_audio_url_overrides"):
             try:
                 kernel.register_backbone_audio_url_overrides(
@@ -1599,6 +1606,88 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     active_bricks=getattr(self.kernel, "active_bricks", None),
                 ),
             )
+            return
+
+        if path == "/api/studio/cloud/providers":
+            view = self._require_scoped_auth(qs, scope="studio.cloud")
+            if view is None:
+                return
+            self.send_json(200, self.server.cloud_manager.get_public_state())
+            return
+
+        if path == "/api/studio/cloud/openrouter/models":
+            view = self._require_scoped_auth(qs, scope="studio.cloud")
+            if view is None:
+                return
+            free_only = str((qs.get("free_only") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+            sort = str((qs.get("sort") or ["newest"])[0]).strip().lower()
+            query = str((qs.get("q") or [""])[0])
+            refresh = str((qs.get("refresh") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+            try:
+                res = self.server.cloud_manager.get_openrouter_models(
+                    free_only=free_only,
+                    sort=sort,
+                    query=query,
+                    refresh=refresh,
+                )
+                self.send_json(200, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "CLOUD_MODELS_DISABLED"})
+            except RuntimeError as e:
+                self.send_json(502, {"ok": False, "error": str(e), "code": "OPENROUTER_CATALOG_ERROR"})
+            return
+
+        if path == "/api/studio/auth/openrouter/callback":
+            import html as _html
+
+            code_val = str((qs.get("code") or [""])[0]).strip()
+            state_val = str((qs.get("state") or [""])[0]).strip()
+            try:
+                res = self.server.cloud_manager.complete_openrouter_pkce(code=code_val, state=state_val)
+                payload_js = json.dumps(
+                    {
+                        "type": "kvdeck_openrouter_connected",
+                        "ok": True,
+                        "masked_key": res.get("masked_key", ""),
+                        "storage_backend": res.get("storage_backend", ""),
+                    }
+                )
+                page = (
+                    "<!doctype html><html><head><meta charset='utf-8'><title>OpenRouter Connected</title></head>"
+                    "<body style='font-family:system-ui,sans-serif;background:#0f0f11;color:#ececf1;padding:28px;'>"
+                    "<h2>OpenRouter Connected</h2>"
+                    f"<p>Stored securely ({_html.escape(str(res.get('storage_backend', '')))}): "
+                    f"<code>{_html.escape(str(res.get('masked_key', '')))}</code></p>"
+                    "<script>"
+                    f"const msg = {payload_js};"
+                    "try { if (window.opener && !window.opener.closed) { window.opener.postMessage(msg, window.location.origin); window.close(); } "
+                    "else { window.location.replace('/v2/?openrouter_connected=1'); } } "
+                    "catch (e) { window.location.replace('/v2/?openrouter_connected=1'); }"
+                    "</script></body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(page)
+            except (PermissionError, ValueError, RuntimeError) as e:
+                from kvlink.studio.cloud_providers import redact_secrets
+
+                err_txt = _html.escape(redact_secrets(str(e)))
+                status_code = 403 if isinstance(e, PermissionError) else 400
+                page = (
+                    "<!doctype html><html><head><meta charset='utf-8'><title>OpenRouter Auth Failed</title></head>"
+                    "<body style='font-family:system-ui,sans-serif;background:#0f0f11;color:#ececf1;padding:28px;'>"
+                    f"<h2>OpenRouter Connection Failed</h2><p>{err_txt}</p>"
+                    "<p><a href='/v2/' style='color:#34d399;'>Return to KVDeck Studio</a></p></body></html>"
+                ).encode("utf-8")
+                self.send_response(status_code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(page)
             return
 
         if path == "/api/studio/mcp/servers":
@@ -4147,6 +4236,28 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/cloud/providers":
+            try:
+                res = self.server.cloud_manager.update_config(body)
+                self.send_json(200, res)
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/auth/openrouter/start":
+            host_hdr = str(self.headers.get("Host") or "").strip()
+            if not host_hdr:
+                host_hdr = f"127.0.0.1:{self.server.server_address[1]}"
+            origin = f"http://{host_hdr}"
+            try:
+                res = self.server.cloud_manager.start_openrouter_pkce(origin)
+                self.send_json(200, res)
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e), "code": "CLOUD_MODELS_DISABLED"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/chat":
             self._handle_streaming_chat(body, view=view)
             return
@@ -4195,6 +4306,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             try:
                 res = self.kernel.delete_snapshot(sid)
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        if path.startswith("/api/studio/cloud/providers/"):
+            pid = urllib.parse.unquote(path[len("/api/studio/cloud/providers/") :]).strip("/")
+            if not pid:
+                self.send_json(400, {"ok": False, "error": "Cloud provider ID is required"})
+                return
+            try:
+                res = self.server.cloud_manager.disconnect_provider(pid)
                 self.send_json(200, res)
             except KeyError as e:
                 self.send_json(404, {"ok": False, "error": str(e)})
@@ -4298,6 +4421,65 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._send_sse("ab_done", {"ok": False, "error": str(e)})
 
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
+        raw_cloud_provider = str(body.get("cloud_provider") or "").strip().lower()
+        raw_model_arg = str(body.get("model_override") or body.get("model") or "").strip()
+        if not raw_cloud_provider and ":" in raw_model_arg:
+            prefix, rest = raw_model_arg.split(":", 1)
+            if prefix.lower() in ("openrouter", "openai_compat", "anthropic"):
+                raw_cloud_provider = prefix.lower()
+                raw_model_arg = rest.strip()
+
+        if raw_cloud_provider:
+            if not self.server.cloud_manager.enable_cloud_models:
+                self.send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "Cloud models are disabled (enable_cloud_models=False)",
+                        "code": "CLOUD_MODELS_DISABLED",
+                    },
+                )
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                msgs: list[dict[str, Any]] = []
+                if body.get("system_prompt_override"):
+                    msgs.append({"role": "system", "content": str(body["system_prompt_override"])})
+                msgs.append({"role": "user", "content": str(body.get("message") or "")})
+                res = self.server.cloud_manager.execute_cloud_chat(
+                    provider=raw_cloud_provider,
+                    model=raw_model_arg or None,
+                    messages=msgs,
+                    max_tokens=int(body.get("max_tokens") or 262144),
+                    provider_max_tokens=int(body["provider_max_tokens"]) if body.get("provider_max_tokens") else None,
+                )
+                if res.get("think"):
+                    self._send_sse("think", {"delta": res["think"]})
+                if res.get("content"):
+                    self._send_sse("content", {"delta": res["content"]})
+                self._send_sse(
+                    "done",
+                    {
+                        "ok": True,
+                        "turn": {
+                            "content": res.get("content", ""),
+                            "think": res.get("think", ""),
+                            "receipt": res.get("receipt", {}),
+                        },
+                        "receipt": res.get("receipt", {}),
+                    },
+                )
+            except Exception as e:
+                from kvlink.studio.cloud_providers import redact_secrets
+
+                self._send_sse("error", {"error": redact_secrets(str(e))})
+                self._send_sse("done", {"ok": False})
+            return
+
         raw_backend_override = body.get("backend_url_override")
         if raw_backend_override is not None and str(raw_backend_override).strip():
             from kvlink.studio.pipeline_topology import validate_lan_url

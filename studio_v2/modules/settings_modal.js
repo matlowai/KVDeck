@@ -63,6 +63,13 @@ export function createSettingsModalController({
   onToggleEarcons = () => {},
   onDescribeView = () => {},
   onDisplayFiltersChanged = () => {},
+  getGeneralAdditionsHtml = () => "",
+  onBindGeneralAdditions = () => {},
+  onRenderAppearanceTab = () => {},
+  onRenderModelsCloudTab = () => {},
+  onRenderProjectsTab = () => {},
+  onRenderShortcutsTab = () => {},
+  onRenderNotificationsTab = () => {},
 }) {
   const $ = (id) => document.getElementById(id);
   let activeTab = "general";
@@ -172,8 +179,10 @@ export function createSettingsModalController({
         </div>
       </div>
 
+      ${getGeneralAdditionsHtml()}
       ${getTutorialsHubHtml()}
     `;
+    onBindGeneralAdditions(host);
 
     host.querySelectorAll("[data-pick-theme]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -543,7 +552,12 @@ export function createSettingsModalController({
       p.classList.toggle("is-active", p.id === `settings-pane-${activeTab}`);
     });
     if (activeTab === "general") renderGeneralTab();
+    else if (activeTab === "appearance") onRenderAppearanceTab($("settings-pane-appearance"));
+    else if (activeTab === "models_cloud") onRenderModelsCloudTab($("settings-pane-models_cloud"));
     else if (activeTab === "pipeline") renderPipelineTab();
+    else if (activeTab === "projects") onRenderProjectsTab($("settings-pane-projects"));
+    else if (activeTab === "shortcuts") onRenderShortcutsTab($("settings-pane-shortcuts"));
+    else if (activeTab === "notifications") onRenderNotificationsTab($("settings-pane-notifications"));
     else if (activeTab === "memory") renderMemoryTab();
     else if (activeTab === "avatar") renderAvatarTab();
   }

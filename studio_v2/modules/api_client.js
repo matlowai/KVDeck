@@ -412,6 +412,40 @@ export const api = {
     });
   },
 
+  // Wave E.2 — Opt-In Cloud Providers, OpenRouter OAuth PKCE & Live Model Browser
+  getCloudProviders() {
+    return requestJson("/api/studio/cloud/providers");
+  },
+
+  updateCloudProviders(payload) {
+    return requestJson("/api/studio/cloud/providers", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  disconnectCloudProvider(providerId) {
+    return requestJson(`/api/studio/cloud/providers/${encodeURIComponent(String(providerId || ""))}`, {
+      method: "DELETE",
+    });
+  },
+
+  startOpenRouterPkce() {
+    return requestJson("/api/studio/auth/openrouter/start", {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  getOpenRouterModels({ freeOnly = false, sort = "newest", query = "", refresh = false } = {}) {
+    const params = new URLSearchParams();
+    params.set("free_only", freeOnly ? "1" : "0");
+    params.set("sort", String(sort || "newest"));
+    if (query) params.set("q", String(query));
+    if (refresh) params.set("refresh", "1");
+    return requestJson(`/api/studio/cloud/openrouter/models?${params.toString()}`);
+  },
+
   async streamChat(
     {
       message,
@@ -429,6 +463,7 @@ export const api = {
       laneId = null,
       ephemeral = false,
       codingAgent = false,
+      cloudProvider = null,
     },
     handlers = {},
   ) {
@@ -443,6 +478,7 @@ export const api = {
     };
     if (ephemeral) body.ephemeral = true;
     if (codingAgent) body.coding_agent = true;
+    if (cloudProvider) body.cloud_provider = cloudProvider;
     if (sessionId) body.session_id = sessionId;
     if (model) body.model = model;
     if (modelOverride) body.model_override = modelOverride;

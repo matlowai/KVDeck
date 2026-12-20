@@ -3,8 +3,10 @@
  */
 import { DBFS_FLOOR, DEFAULT_MAX_TOKENS, api } from "./api.js";
 import { createA11yAndWatchdogController } from "./modules/a11y_voice.js";
+import { createAppearanceAndPrefsController } from "./modules/appearance_and_prefs.js";
 import { createArenaCompareController } from "./modules/arena_compare.js";
 import { createChallengeDrawerController } from "./modules/challenge_drawer.js";
+import { createCloudProvidersUiController } from "./modules/cloud_providers_ui.js";
 import { createCommandPaletteController } from "./modules/command_palette.js";
 import { createMemoryLabController } from "./modules/door_memory.js";
 import { createVoiceStageController } from "./modules/door_voice.js";
@@ -68,6 +70,7 @@ const state = {
   chatWidth: "default",
   chatSteps: "default",
   overview: null,
+  cloudProviders: null,
   devMode: false,
   neuralLinkXray: false,
   lastEarXray: null,
@@ -147,6 +150,8 @@ let layoutModes = null;
 let overviewHud = null;
 let rightSplit = null;
 let threadMenu = null;
+let cloudProvidersUi = null;
+let appearancePrefs = null;
 
 function renderChrome() {
   const caps = state.capabilities;
@@ -494,6 +499,9 @@ async function streamAssistantReply(msg, assistantTurn) {
             }
             renderChatMessages();
             a11yCtrl?.speakAssistantTurn(assistantTurn.content, { thinkTokens: assistantTurn.think.length });
+            if (appearancePrefs?.getNotifyPrefs()?.completionSound) {
+              a11yCtrl?.playEarcon("stream_done");
+            }
           } else if (evName === "error") {
             assistantTurn.streaming = false;
             assistantTurn.content += `\n[Error: ${payload.error || "Unknown stream error"}]`;
@@ -900,6 +908,41 @@ function wireEvents() {
     onToggleEarcons: (en) => a11yCtrl?.setEarconsEnabled(en),
     onDescribeView: () => a11yCtrl?.describeCurrentView(),
     onDisplayFiltersChanged: () => renderChatMessages(),
+    getGeneralAdditionsHtml: () => appearancePrefs?.renderGeneralAdditionsHtml() || "",
+    onBindGeneralAdditions: (host) => appearancePrefs?.bindGeneralAdditions(host),
+    onRenderAppearanceTab: (host) => appearancePrefs?.renderAppearanceTab(host),
+    onRenderModelsCloudTab: (host) => {
+      cloudProvidersUi?.renderInto(host);
+      cloudProvidersUi?.refreshCloudState().then(() => cloudProvidersUi?.renderInto(host)).catch(() => {});
+    },
+    onRenderProjectsTab: (host) => appearancePrefs?.renderProjectsTab(host),
+    onRenderShortcutsTab: (host) => appearancePrefs?.renderShortcutsTab(host),
+    onRenderNotificationsTab: (host) => appearancePrefs?.renderNotificationsTab(host),
+  });
+
+  cloudProvidersUi = createCloudProvidersUiController({
+    state,
+    onCloudStateChanged: () => renderChrome(),
+  });
+
+  appearancePrefs = createAppearanceAndPrefsController({
+    state,
+    onThemeChanged: (t) => skinHost?.broadcastTheme(t),
+    onLayoutPrefsChanged: ({ chatWidth, chatSteps }) => {
+      if (chatWidth) layoutModes?.setChatWidth(chatWidth);
+      if (chatSteps) layoutModes?.setChatSteps(chatSteps);
+    },
+    onPlayPreviewSound: () => a11yCtrl?.playEarcon("stream_done"),
+    onShortcutAction: (act) => {
+      if (act === "file_search" || act === "cmd_palette_alt") cmdPalette?.open();
+      else if (act === "prev_chat" || act === "next_chat") {
+        const threads = state.studioState?.threads || [];
+        if (threads.length < 2) return;
+        const idx = threads.findIndex((t) => t.id === state.studioState?.activeThreadId);
+        const nextIdx = act === "prev_chat" ? (idx - 1 + threads.length) % threads.length : (idx + 1) % threads.length;
+        api.selectThread(threads[nextIdx].id).then(() => refreshLightState()).catch(() => {});
+      }
+    },
   });
 
   challengeDrawer = createChallengeDrawerController({ state });
@@ -1087,6 +1130,8 @@ function wireEvents() {
   overviewHud.wire();
   layoutModes.wire();
   threadMenu.wire();
+  cloudProvidersUi.wire();
+  appearancePrefs.wire();
 
   $("btn-sidebar-collapse")?.addEventListener("click", () => {
     state.sidebarCollapsed = true;
@@ -1157,7 +1202,13 @@ function wireEvents() {
   });
   $("chat-input")?.addEventListener("keydown", (e) => {
     if (slashComposer?.handleKeyDown(e)) return;
-    if (e.key === "Enter" && !e.shiftKey) {
+    const sendKey = appearancePrefs?.getWorkflowPrefs()?.sendKey || "enter";
+    if (sendKey === "ctrl_enter") {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        $("chat-form")?.requestSubmit();
+      }
+    } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       $("chat-form")?.requestSubmit();
     }
