@@ -688,11 +688,19 @@ def build_pipeline_topology(
     voice_reasoning_effort = str(
         getattr(chimera, "_voice_reasoning_effort", "low") or "low"
     ).strip().lower()
+    greeting_mode = str(
+        getattr(chimera, "_greeting_mode", "static") or "static"
+    ).strip().lower()
+    greeting_text = str(
+        getattr(chimera, "_greeting_text", "Yo! Ready when you are.") or "Yo! Ready when you are."
+    ).strip()
 
     return {
         "ok": True,
         "schema": SCHEMA_PIPELINE_TOPOLOGY,
         "voice_reasoning_effort": voice_reasoning_effort,
+        "greeting_mode": greeting_mode,
+        "greeting_text": greeting_text,
         "audio_in": {
             "link_type": ear_link_type,
             "badge_label": ear_badge,

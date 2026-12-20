@@ -437,17 +437,25 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                     self.assertEqual(topo["audio_in"]["checkpoint"], "platoear_v5_moss_to_igor_bridge.safetensors")
                     self.assertEqual(topo["compatibility_warnings"], [])
                     self.assertEqual(topo["voice_reasoning_effort"], "low")
+                    self.assertEqual(topo["greeting_mode"], "static")
+                    self.assertTrue(bool(topo["greeting_text"]))
 
-                    # Update voice_reasoning_effort cleanly & reject invalid value
+                    # Update voice_reasoning_effort + greeting_mode/greeting_text cleanly & reject invalid values
                     st_up, res_up = _http_json(
                         port,
                         "POST",
                         "/api/studio/chimera/pipeline/select",
-                        body={"voice_reasoning_effort": "medium"},
+                        body={
+                            "voice_reasoning_effort": "medium",
+                            "greeting_mode": "llm_dynamic",
+                            "greeting_text": "Yo Dylan, locked and ready.",
+                        },
                         token=token,
                     )
                     self.assertEqual(st_up, 200)
                     self.assertEqual(res_up["topology"]["voice_reasoning_effort"], "medium")
+                    self.assertEqual(res_up["topology"]["greeting_mode"], "llm_dynamic")
+                    self.assertEqual(res_up["topology"]["greeting_text"], "Yo Dylan, locked and ready.")
 
                     st_bad, _ = _http_json(
                         port,
@@ -457,6 +465,15 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                         token=token,
                     )
                     self.assertEqual(st_bad, 400)
+
+                    st_bad_g, _ = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/chimera/pipeline/select",
+                        body={"greeting_mode": "invalid_greeting_mode"},
+                        token=token,
+                    )
+                    self.assertEqual(st_bad_g, 400)
                 finally:
                     srv.shutdown()
                     srv.server_close()
@@ -724,6 +741,245 @@ class TestStudioV2ModularAssetsThemesAndNode(unittest.TestCase):
         proc = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 0, f"Wave A Node check failed:\n{proc.stderr}")
         self.assertIn("WAVE_A_NODE_OK", proc.stdout)
+
+    def test_wave_a6_adaptive_aec_dsp_delay_erle_rejection_and_double_talk(self) -> None:
+        aec_path = STUDIO_V2_DIR / "modules" / "adaptive_aec.js"
+        self.assertTrue(aec_path.is_file(), "Missing studio_v2/modules/adaptive_aec.js")
+        aec_lines = aec_path.read_text(encoding="utf-8").splitlines()
+        self.assertLessEqual(
+            len(aec_lines),
+            380,
+            f"adaptive_aec.js must be <= 380 LOC, got {len(aec_lines)}",
+        )
+
+        node = shutil.which("node")
+        self.assertIsNotNone(node)
+        aec_uri = aec_path.resolve().as_uri()
+        dsp_uri = (STUDIO_V2_DIR / "modules" / "audio_dsp.js").resolve().as_uri()
+        theme_uri = (STUDIO_V2_DIR / "modules" / "theme_manager.js").resolve().as_uri()
+
+        dsp_script = f"""
+        import {{
+          createAdaptiveAec,
+          formatAecStatusBadge,
+          resampleTo16kFloat32,
+        }} from {json.dumps(aec_uri)};
+        import {{ createEpochSafeAudioReceiver }} from {json.dumps(dsp_uri)};
+        import {{
+          DEFAULT_VOICE_GREETING_MODE,
+          DEFAULT_VOICE_GREETING_TEXT,
+          getVoiceGreetingMode,
+          getVoiceGreetingText,
+          setVoiceGreetingMode,
+          setVoiceGreetingText,
+        }} from {json.dumps(theme_uri)};
+
+        // Deterministic Mulberry32 PRNG
+        function makeRng(seed) {{
+          let a = seed >>> 0;
+          return () => {{
+            a = (a + 0x6D2B79F5) >>> 0;
+            let t = Math.imul(a ^ (a >>> 15), 1 | a);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+          }};
+        }}
+
+        // Non-stationary speech-like formant voice waveform
+        function synthVoice(nSamples, sr, seed) {{
+          const rng = makeRng(seed);
+          const out = new Float32Array(nSamples);
+          let y1 = 0, y2 = 0;
+          for (let i = 0; i < nSamples; i += 1) {{
+            const t = i / sr;
+            const syl = 0.55 + 0.45 * Math.sin(2 * Math.PI * 3.7 * t + 0.5 * Math.sin(2 * Math.PI * 1.3 * t));
+            const f0 = 130 + 55 * Math.sin(2 * Math.PI * 2.1 * t);
+            const x = 0.55 * (rng() * 2 - 1) + 0.45 * (0.35 * Math.sin(2 * Math.PI * f0 * t) + 0.25 * Math.sin(2 * Math.PI * 2 * f0 * t));
+            const y = 0.25 * x + 1.35 * y1 - 0.65 * y2;
+            y2 = y1; y1 = y;
+            out[i] = Math.max(-0.9, Math.min(0.9, syl * y * 0.42));
+          }}
+          return out;
+        }}
+
+        const summary = {{ delays: {{}}, rejections: {{}}, doubleTalk: null }};
+
+        // 1. Delay estimation accuracy & ERLE across 45 ms (monitor) and 210 ms (box0-speakers tunnel)
+        for (const targetDelayMs of [45, 210]) {{
+          const rx = createEpochSafeAudioReceiver({{ defaultSampleRate: 24000, enableSpeakerOutput: false }});
+          rx.handleJson({{ type: "session_ready", session_id: "aec_s1", epoch: 1 }});
+          rx.handleJson({{ type: "speak_chunk", session_id: "aec_s1", epoch: 1, sample_rate: 24000, is_calibration_greeting: true }});
+
+          const durS = 2.0;
+          const far24 = synthVoice(Math.round(durS * 24000), 24000, 1000 + targetDelayMs);
+          // Convert far24 to Int16LE binary WS payload and feed through rx.handleBinary()!
+          const pcm16 = new Int16Array(far24.length);
+          for (let i = 0; i < far24.length; i += 1) {{
+            pcm16[i] = Math.max(-32768, Math.min(32767, Math.round(far24[i] * 32767)));
+          }}
+          rx.handleBinary(pcm16.buffer);
+
+          const far16 = resampleTo16kFloat32(far24, 24000, 16000);
+          const dSamp = Math.round((targetDelayMs / 1000) * 16000);
+          const mic16 = new Float32Array(far16.length);
+          for (let i = 0; i < far16.length; i += 1) {{
+            mic16[i] = (i >= dSamp ? 0.6 * far16[i - dSamp] : 0) + (i >= dSamp + 10 ? 0.12 * far16[i - dSamp - 10] : 0);
+          }}
+
+          let falseDt = 0;
+          for (let off = 0; off + 320 <= mic16.length; off += 320) {{
+            const out = rx.processMicFrame(mic16.subarray(off, off + 320));
+            if (out.doubleTalk) falseDt += 1;
+          }}
+          const snap = rx.getSnapshot();
+          if (!snap.locked) throw new Error(`Delay ${{targetDelayMs}}ms failed to lock: ` + JSON.stringify(snap));
+          if (Math.abs(snap.delayMs - targetDelayMs) > 2.0) {{
+            throw new Error(`Delay ${{targetDelayMs}}ms accuracy > 2ms: got ${{snap.delayMs}}`);
+          }}
+          if (snap.nccPeak < 0.35 || snap.psr < 3.0 || snap.erleDb < 12.0) {{
+            throw new Error(`Delay ${{targetDelayMs}}ms failed DSP thresholds: ` + JSON.stringify(snap));
+          }}
+          if (!snap.calibratedByGreeting) {{
+            throw new Error(`Delay ${{targetDelayMs}}ms did not mark calibratedByGreeting`);
+          }}
+          if (falseDt !== 0) {{
+            throw new Error(`Pure echo triggered ${{falseDt}} false double-talk frames at ${{targetDelayMs}}ms`);
+          }}
+          const badge = formatAecStatusBadge(snap);
+          if (!badge.includes("AEC Locked") || !badge.includes("dB ERLE")) {{
+            throw new Error("Bad locked AEC badge: " + badge);
+          }}
+          summary.delays[targetDelayMs] = {{
+            delayMs: snap.delayMs,
+            nccPeak: snap.nccPeak,
+            psr: snap.psr,
+            erleDb: snap.erleDb,
+          }};
+        }}
+
+        // 2. False-lock rejection: uncorrelated voice, white noise, sine click, and periodic hum
+        for (const kind of ["uncorrelated_voice", "white_noise", "sine_click", "periodic_hum"]) {{
+          const aec = createAdaptiveAec();
+          const durS = 1.6;
+          const far24 = kind === "periodic_hum"
+            ? (() => {{
+                const b = new Float32Array(Math.round(durS * 24000));
+                for (let i = 0; i < b.length; i += 1) b[i] = 0.4 * Math.sin(2 * Math.PI * 200 * i / 24000);
+                return b;
+              }})()
+            : synthVoice(Math.round(durS * 24000), 24000, 4242);
+          const far16 = resampleTo16kFloat32(far24, 24000, 16000);
+          const n16 = far16.length;
+          let mic16;
+          if (kind === "uncorrelated_voice") {{
+            mic16 = synthVoice(n16, 16000, 9999);
+          }} else if (kind === "white_noise") {{
+            const rng = makeRng(777);
+            mic16 = new Float32Array(n16);
+            for (let i = 0; i < n16; i += 1) mic16[i] = 0.45 * (rng() * 2 - 1);
+          }} else if (kind === "sine_click") {{
+            mic16 = new Float32Array(n16);
+            for (let i = 0; i < n16; i += 1) {{
+              mic16[i] = 0.5 * Math.sin(2 * Math.PI * 440 * i / 16000) + (i % 1600 === 0 ? 0.85 : 0);
+            }}
+          }} else {{
+            mic16 = new Float32Array(n16);
+            for (let i = 0; i < n16; i += 1) mic16[i] = i >= 800 ? 0.6 * far16[i - 800] : 0;
+          }}
+          aec.pushFarEnd(far24, 24000);
+          for (let off = 0; off + 320 <= n16; off += 320) {{
+            aec.processMicFrame(mic16.subarray(off, off + 320));
+          }}
+          const tel = aec.getTelemetry();
+          const wNorm = aec.getWeights().reduce((acc, v) => acc + v * v, 0);
+          if (tel.locked || wNorm !== 0) {{
+            throw new Error(`False lock or filter poisoning on ${{kind}}: ` + JSON.stringify({{ tel, wNorm }}));
+          }}
+          summary.rejections[kind] = {{ locked: tel.locked, nccPeak: tel.nccPeak, psr: tel.psr, wNorm }};
+        }}
+
+        // 3. Double-talk barge-in pass-through: uncorrelated near-end speech on top of 0.6 * x[n - 180ms]
+        {{
+          const aec = createAdaptiveAec();
+          const durS = 2.0;
+          const far24 = synthVoice(Math.round(durS * 24000), 24000, 555);
+          const far16 = resampleTo16kFloat32(far24, 24000, 16000);
+          const near16 = synthVoice(far16.length, 16000, 888);
+          const dSamp = Math.round(0.180 * 16000);
+          const dtStart = Math.round(1.2 * 16000);
+          const mic16 = new Float32Array(far16.length);
+          for (let i = 0; i < far16.length; i += 1) {{
+            mic16[i] = (i >= dSamp ? 0.6 * far16[i - dSamp] : 0) + (i >= dtStart ? 0.85 * near16[i] : 0);
+          }}
+          aec.pushFarEnd(far24, 24000);
+          let weightsBefore = null;
+          let dtFrames = 0;
+          let frozenFrames = 0;
+          let num = 0, denS = 0, denE = 0;
+          for (let off = 0; off + 320 <= far16.length; off += 320) {{
+            if (off === dtStart) weightsBefore = aec.getWeights();
+            const out = aec.processMicFrame(mic16.subarray(off, off + 320));
+            if (off >= dtStart) {{
+              if (out.doubleTalk) dtFrames += 1;
+              if (out.weightsFrozen) frozenFrames += 1;
+              for (let j = 0; j < 320; j += 1) {{
+                const s = 0.85 * near16[off + j];
+                const e = out.residual[j];
+                num += s * e; denS += s * s; denE += e * e;
+              }}
+            }}
+          }}
+          const weightsAfter = aec.getWeights();
+          let maxWeightDiff = 0;
+          for (let i = 0; i < weightsBefore.length; i += 1) {{
+            maxWeightDiff = Math.max(maxWeightDiff, Math.abs(weightsAfter[i] - weightsBefore[i]));
+          }}
+          const nearCorr = num / Math.sqrt(denS * denE + 1e-12);
+          if (dtFrames < 10 || frozenFrames < 10 || maxWeightDiff > 1e-6 || nearCorr < 0.90) {{
+            throw new Error("Double-talk freeze/pass-through failed: " + JSON.stringify({{ dtFrames, frozenFrames, maxWeightDiff, nearCorr }}));
+          }}
+          summary.doubleTalk = {{ dtFrames, frozenFrames, maxWeightDiff, nearCorr: Number(nearCorr.toFixed(4)) }};
+        }}
+
+        // 4. Clean untouched pass-through when speaker is silent (unlocked OR after speaker ends)
+        {{
+          const aecPass = createAdaptiveAec();
+          const userSpeech = synthVoice(320, 16000, 31337);
+          const outQuiet = aecPass.processMicFrame(userSpeech);
+          if (outQuiet.farEndActive || outQuiet.locked || outQuiet.doubleTalk) {{
+            throw new Error("Quiet pass-through flags wrong: " + JSON.stringify(outQuiet));
+          }}
+          for (let i = 0; i < 320; i += 1) {{
+            if (outQuiet.residual[i] !== userSpeech[i]) {{
+              throw new Error(`Quiet pass-through modified sample ${{i}}: ${{outQuiet.residual[i]}} !== ${{userSpeech[i]}}`);
+            }}
+          }}
+        }}
+
+        // 5. Greeting localStorage prefs + calibrating badge
+        const store = new Map();
+        globalThis.localStorage = {{
+          getItem: (k) => (store.has(k) ? store.get(k) : null),
+          setItem: (k, v) => store.set(k, String(v)),
+        }};
+        if (getVoiceGreetingMode() !== DEFAULT_VOICE_GREETING_MODE || getVoiceGreetingText() !== DEFAULT_VOICE_GREETING_TEXT) {{
+          throw new Error("Greeting defaults mismatch");
+        }}
+        setVoiceGreetingMode("llm_dynamic");
+        setVoiceGreetingText("Hey Dylan!");
+        if (getVoiceGreetingMode() !== "llm_dynamic" || getVoiceGreetingText() !== "Hey Dylan!") {{
+          throw new Error("Greeting localStorage persistence failed");
+        }}
+        if (formatAecStatusBadge({{ locked: false, calibrating: true }}) !== "Calibrating on greeting…") {{
+          throw new Error("Calibrating badge text mismatch");
+        }}
+        delete globalThis.localStorage;
+
+        console.log("WAVE_A6_AEC_DSP_OK " + JSON.stringify(summary));
+        """
+        proc = subprocess.run([node, "--input-type=module", "-e", dsp_script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, f"Wave A.6 AEC DSP Node test failed:\n{proc.stderr}")
+        self.assertIn("WAVE_A6_AEC_DSP_OK", proc.stdout)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 /**
  * KVDeck Studio v2 — Right-Hand Developer Inspector Drawer (Config | Events | Audio & Caps)
  */
-import { DEFAULT_ECHO_TAIL_MS, DEFAULT_MAX_TOKENS, api } from "../api.js";
+import { DEFAULT_ECHO_TAIL_MS, DEFAULT_MAX_TOKENS, api, formatAecStatusBadge } from "../api.js";
 import {
   escapeHtml,
   fmtNum,
@@ -67,12 +67,17 @@ export function createInspectorDrawerController({ state, onTriggerBargeIn, onChr
     const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
     const receipt = snap.latestProviderReceipt || state.chimeraStatus?.provider_receipt || null;
     const pairing = resolvePlatoEarPairing(caps, state.chimeraStatus, receipt, topo);
+    const aecBadge = formatAecStatusBadge(snap, { greetingMode: state.voiceGreetingMode });
+    const aecMeta = snap.locked
+      ? ` · NCC ${(snap.nccPeak ?? 0).toFixed(2)} · PSR ${(snap.psr ?? 0).toFixed(1)}${snap.doubleTalk ? " · DT" : ""}`
+      : "";
     const cards = [
       ["Operational Tier", `${formatTierDisplay(caps).label} (${caps?.operational_tier || "tier_0_http"})`],
       ["Audio IN (Ear)", `${topo?.audio_in?.badge_label || pairing} (${topo?.audio_in?.hidden_size || 2048}d)`],
       ["LLM Backbone", `${topo?.brain?.active?.model_id || "—"} (${topo?.brain?.active?.hidden_size || 2048}d)`],
       ["Audio OUT (Mouth)", topo?.audio_out?.badge_label || "Off"],
       ["Reflex", topo?.reflex?.badge_label || "CPU Fallback"],
+      ["Adaptive AEC", `${aecBadge}${aecMeta}`],
       ["Echo Guard", `${state.echoMode} (tail ${DEFAULT_ECHO_TAIL_MS} ms · suppressed ${state.micFramesSuppressed} fr)`],
       ["WS Audio Epoch", `${state.audioWsStatus} · ep=${snap.activeEpoch ?? 0} · tx=${state.micFramesSent} · rx=${snap.playedChunks ?? 0}`],
     ];

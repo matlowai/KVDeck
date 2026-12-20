@@ -30,7 +30,7 @@ import re
 import struct
 import threading
 import time
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -72,10 +72,14 @@ from kvlink.chimera.streaming_tts import (
 )
 from kvlink.chimera.direct_audio_ws_server import (
     ATOMIC_WS_FRAME_MS,
+    DEFAULT_VOICE_GREETING_MODE,
+    DEFAULT_VOICE_GREETING_TEXT,
     DirectAudioSkydiveSession,
     DualMouthAdapter,
     RetconRollbackManager,
+    VALID_VOICE_GREETING_MODES,
     normalize_mouth_mode,
+    normalize_voice_greeting_mode,
 )
 from kvlink.chimera.flare_audio_bridge import (
     DEFAULT_DETACHED_SAD_GATE_ENABLED,
@@ -275,6 +279,84 @@ def build_igor_direct_audio_request(
         "image_data": [platoear_data_url],
         "sampling_params": sampling_params,
         "return_logprob": False,
+        "stream": bool(stream),
+    }
+
+
+def build_voice_greeting_llm_request(
+    *,
+    target_base_url: str,
+    brain_model: str = "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+    max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS,
+    available_ctx: Optional[int] = None,
+    soul_name: str = "KVDeck Assistant",
+    soul_description: str = "",
+    soul_principles: Sequence[str] = (),
+    stream: bool = True,
+) -> tuple[str, dict[str, Any]]:
+    """Build a super-fast `Reasoning strength: 8.` (`low`) 1-sentence opening greeting LLM request."""
+    raw_url = str(target_base_url or "").strip().rstrip("/")
+    if not raw_url or not _is_allowed_local_endpoint(raw_url):
+        raise ValueError(f"target_base_url must target loopback or private LAN, got {target_base_url!r}")
+    is_muse = any(tok in str(brain_model or "").lower() for tok in ("muse-glimmer", "muse_glimmer", "glimmer", "igor"))
+    req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
+    if available_ctx is not None and int(available_ctx) > 0:
+        eff_max = min(req_max, int(available_ctx))
+    elif is_muse:
+        eff_max = min(req_max, 120_000)
+    else:
+        eff_max = req_max
+
+    principles = [str(p).strip() for p in soul_principles if str(p or "").strip()][:3]
+    persona_bits = [f"You are {str(soul_name or 'KVDeck Assistant').strip()}."]
+    if str(soul_description or "").strip():
+        persona_bits.append(str(soul_description).strip())
+    if principles:
+        persona_bits.append("Core principles: " + "; ".join(principles) + ".")
+    persona_str = " ".join(persona_bits)
+    reasoning_clause = f"Reasoning strength: {VOICE_REASONING_EFFORT_STRENGTH['low']}.\n"
+    sys_prompt = (
+        f"{reasoning_clause}{persona_str} "
+        "Respond with a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
+    )
+    user_prompt = "Give Dylan a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
+
+    if raw_url.endswith("/generate"):
+        assistant_suffix = "<|start|>assistant" if is_muse else "<|start|>assistant to=user<|message|>"
+        prompt_text = (
+            f"<|begin_of_text|><|start|>system<|message|>{sys_prompt}<|eot|>"
+            f"<|start|>user<|message|>{user_prompt}<|eot|>"
+            f"{assistant_suffix}"
+        )
+        sampling_params: dict[str, Any] = {
+            "max_new_tokens": eff_max,
+            "temperature": 0.9,
+            "top_p": 0.95,
+            "top_k": 64 if is_muse else 20,
+        }
+        if is_muse:
+            sampling_params["skip_special_tokens"] = False
+        return raw_url, {
+            "text": prompt_text,
+            "sampling_params": sampling_params,
+            "return_logprob": False,
+            "stream": bool(stream),
+        }
+
+    chat_url = (
+        raw_url
+        if raw_url.endswith("/v1/chat/completions") or raw_url.endswith("/chat/completions")
+        else (f"{raw_url}/chat/completions" if raw_url.endswith("/v1") else f"{raw_url}/v1/chat/completions")
+    )
+    return chat_url, {
+        "model": str(brain_model),
+        "max_tokens": eff_max,
+        "messages": [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.9,
+        "top_p": 0.95,
         "stream": bool(stream),
     }
 
@@ -690,6 +772,8 @@ class ChimeraDaemon:
         self._mouth_enabled: bool = True
         self._reflex_enabled: bool = True
         self._voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT
+        self._greeting_mode: str = DEFAULT_VOICE_GREETING_MODE
+        self._greeting_text: str = DEFAULT_VOICE_GREETING_TEXT
         self._active_ws_sessions: dict[str, DirectAudioSkydiveSession] = {}
         self.flare_client = FlareAudioEmbedsClient(
             base_url=self._flare_audio_url,
@@ -1635,6 +1719,72 @@ class ChimeraDaemon:
                 eff_tool_fn = _kernel_tool_runner
                 eff_tool_mode = "live"
 
+            eff_greeting_llm_fn = None
+            greeting_target_url = (
+                str(self.endpoints.igor_audio_url or "").strip()
+                or str(self.endpoints.brain_url or "").strip()
+                or (str(getattr(getattr(self.kernel, "adapter", None), "base_url", "") or "").strip() if self.kernel is not None else "")
+            )
+            if greeting_target_url and _is_allowed_local_endpoint(greeting_target_url):
+                g_brain_model = str(self.endpoints.brain_model)
+                g_timeout = min(30.0, float(self.endpoints.request_timeout_s))
+
+                async def _llm_dynamic_greeting(ctx: dict[str, Any]) -> dict[str, Any]:
+                    soul_id = "default"
+                    soul_name = "Igor"
+                    soul_desc = ""
+                    soul_principles: list[str] = []
+                    if self.kernel is not None:
+                        core = getattr(self.kernel, "active_memory_core", None)
+                        soul = getattr(core, "soul", None) if core is not None else None
+                        if soul is not None:
+                            soul_id = str(getattr(soul, "soul_id", soul_id) or soul_id)
+                            soul_name = str(getattr(soul, "name", soul_name) or soul_name)
+                            soul_desc = str(getattr(soul, "description", "") or "")
+                            soul_principles = list(getattr(soul, "principles", ()) or ())
+                    avail_ctx = self._estimate_available_ctx(audio_tokens=0)
+                    target_url, req_body = build_voice_greeting_llm_request(
+                        target_base_url=greeting_target_url,
+                        brain_model=g_brain_model,
+                        max_tokens=int(ctx.get("max_tokens") or self.endpoints.max_tokens),
+                        available_ctx=avail_ctx,
+                        soul_name=soul_name,
+                        soul_description=soul_desc,
+                        soul_principles=soul_principles,
+                        stream=True,
+                    )
+                    stream_res = await asyncio.to_thread(
+                        _http_post_sse_or_json,
+                        target_url,
+                        req_body,
+                        timeout_s=g_timeout,
+                    )
+                    raw_combined = str(stream_res.get("raw_content") or "")
+                    token_ids = list(stream_res.get("token_ids") or ())
+                    think_txt, say_txt = split_think_and_say(raw_combined)
+                    self._record_direct_audio_audit(
+                        {
+                            "session_id": ctx.get("session_id"),
+                            "turn_id": 0,
+                            "route": "voice_greeting_llm_dynamic",
+                            "target_url": target_url,
+                            "model": g_brain_model,
+                            "soul_id": soul_id,
+                            "reasoning_strength": VOICE_REASONING_EFFORT_STRENGTH["low"],
+                            "raw_content": raw_combined,
+                            "token_ids": token_ids,
+                            "raw_response": stream_res.get("raw_response") or {},
+                        }
+                    )
+                    return {
+                        "text": say_txt.strip() or str(ctx.get("fallback_text") or DEFAULT_VOICE_GREETING_TEXT),
+                        "think": think_txt.strip(),
+                        "soul_id": soul_id,
+                        "reasoning_strength": VOICE_REASONING_EFFORT_STRENGTH["low"],
+                    }
+
+                eff_greeting_llm_fn = _llm_dynamic_greeting
+
             return DirectAudioSkydiveSession(
                 session_id=session_id,
                 ear_bridge=ear,
@@ -1646,6 +1796,9 @@ class ChimeraDaemon:
                 brick_guard=self.brick_guard,
                 detached_sad_gate=self.ear_bridge.detached_sad_gate,
                 brain_turn_fn=eff_brain_fn,
+                greeting_llm_fn=eff_greeting_llm_fn,
+                default_greeting_mode=self._greeting_mode,
+                default_greeting_text=self._greeting_text,
                 tool_runner_fn=eff_tool_fn,
                 provider_descriptors=descriptors,
                 execution_mode=execution_mode_override,
@@ -1835,6 +1988,17 @@ class ChimeraDaemon:
                 for ws_sess in self._active_ws_sessions.values():
                     ws_sess.ear_bridge.detached_sad_gate = bool(self.ear_bridge.detached_sad_gate)
 
+            if "greeting_mode" in data and data["greeting_mode"] is not None:
+                self._greeting_mode = normalize_voice_greeting_mode(str(data["greeting_mode"]))
+                for ws_sess in self._active_ws_sessions.values():
+                    ws_sess.default_greeting_mode = self._greeting_mode
+
+            if "greeting_text" in data and data["greeting_text"] is not None:
+                g_txt = str(data["greeting_text"]).strip()[:240]
+                self._greeting_text = g_txt or DEFAULT_VOICE_GREETING_TEXT
+                for ws_sess in self._active_ws_sessions.values():
+                    ws_sess.default_greeting_text = self._greeting_text
+
             self._direct_audio_config["duplex_version"] = self.duplex_reflex.version
 
             self.flare_client = FlareAudioEmbedsClient(
@@ -1935,6 +2099,17 @@ class ChimeraDaemon:
 
             if "voice_reasoning_effort" in data and data.get("voice_reasoning_effort") is not None:
                 self._voice_reasoning_effort = normalize_voice_reasoning_effort(str(data["voice_reasoning_effort"]))
+
+            if "greeting_mode" in data and data.get("greeting_mode") is not None:
+                self._greeting_mode = normalize_voice_greeting_mode(str(data["greeting_mode"]))
+                for ws_sess in self._active_ws_sessions.values():
+                    ws_sess.default_greeting_mode = self._greeting_mode
+
+            if "greeting_text" in data and data.get("greeting_text") is not None:
+                g_txt = str(data["greeting_text"]).strip()[:240]
+                self._greeting_text = g_txt or DEFAULT_VOICE_GREETING_TEXT
+                for ws_sess in self._active_ws_sessions.values():
+                    ws_sess.default_greeting_text = self._greeting_text
 
             raw_mouth_mode = data.get("mouth_mode")
             if raw_mouth_mode is not None and str(raw_mouth_mode).strip().lower() == "off":
@@ -2221,6 +2396,8 @@ class ChimeraDaemon:
                 "ok": True,
                 "mode": self.mode,
                 "voice_reasoning_effort": self._voice_reasoning_effort,
+                "greeting_mode": self._greeting_mode,
+                "greeting_text": self._greeting_text,
                 "streaming_config": self.streaming_config.to_dict(),
                 "voice_pack": dict(self._voice_pack),
                 "direct_audio_config": dict(self._direct_audio_config),
@@ -2291,6 +2468,13 @@ class ChimeraDaemon:
 
             if "voice_reasoning_effort" in data and data["voice_reasoning_effort"] is not None:
                 self._voice_reasoning_effort = normalize_voice_reasoning_effort(str(data["voice_reasoning_effort"]))
+
+            if "greeting_mode" in data and data["greeting_mode"] is not None:
+                self._greeting_mode = normalize_voice_greeting_mode(str(data["greeting_mode"]))
+
+            if "greeting_text" in data and data["greeting_text"] is not None:
+                g_txt = str(data["greeting_text"]).strip()[:240]
+                self._greeting_text = g_txt or DEFAULT_VOICE_GREETING_TEXT
 
             if "aec_erle_db" in data:
                 raw_erle = data["aec_erle_db"]
@@ -2609,6 +2793,8 @@ class ChimeraDaemon:
             "ok": True,
             "mode": self.mode,
             "voice_reasoning_effort": self._voice_reasoning_effort,
+            "greeting_mode": self._greeting_mode,
+            "greeting_text": self._greeting_text,
             "execution_mode": mode_info["execution_mode"],
             "live_neural_verified": mode_info["live_neural_verified"],
             "per_organ_modes": mode_info["per_organ_modes"],
@@ -2797,6 +2983,8 @@ class ChimeraDaemon:
             "ok": True,
             "mode": self.mode,
             "voice_reasoning_effort": self._voice_reasoning_effort,
+            "greeting_mode": self._greeting_mode,
+            "greeting_text": self._greeting_text,
             "execution_mode": mode_info["execution_mode"],
             "live_neural_verified": mode_info["live_neural_verified"],
             "provider_receipt": {
@@ -3001,6 +3189,11 @@ __all__ = [
     "analyze_pcm16_bytes",
     "build_igor_direct_audio_request",
     "normalize_voice_reasoning_effort",
+    "VALID_VOICE_GREETING_MODES",
+    "DEFAULT_VOICE_GREETING_MODE",
+    "DEFAULT_VOICE_GREETING_TEXT",
+    "normalize_voice_greeting_mode",
+    "build_voice_greeting_llm_request",
     "synthesize_loopback_wav_24khz",
     "ChimeraDaemon",
     "create_chimera_http_server",

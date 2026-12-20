@@ -7,9 +7,12 @@
  *   3. Memory           (.kvcore/ 00_core / 01_soul / 02_episodic controls, SHY Sleep, link to Memory Lab)
  *   4. Avatar & Voice   (Echo Guard, Live dBFS meter, Test Voice Output, SteerSpeech 8-dial sliders)
  */
+import { formatAecStatusBadge } from "./adaptive_aec.js";
 import { api } from "./api_client.js";
 import { renderPipelineManager } from "./pipeline_topology.js";
 import {
+  DEFAULT_VOICE_GREETING_MODE,
+  DEFAULT_VOICE_GREETING_TEXT,
   STUDIO_THEMES,
   applyDevMode,
   applyTheme,
@@ -17,8 +20,12 @@ import {
   getDevMode,
   getSavedTheme,
   getShowVoiceTranscript,
+  getVoiceGreetingMode,
+  getVoiceGreetingText,
   setClearPromptOnSubmit,
   setShowVoiceTranscript,
+  setVoiceGreetingMode,
+  setVoiceGreetingText,
 } from "./theme_manager.js";
 import { escapeHtml, fmtCtx, fmtNum, shortHash, showToast } from "./utils.js";
 
@@ -208,6 +215,14 @@ export function createSettingsModalController({
         state.chimeraStatus?.voice_reasoning_effort ||
         "low",
     ).toLowerCase();
+    const greetingMode = String(
+      state.voiceGreetingMode || getVoiceGreetingMode() || DEFAULT_VOICE_GREETING_MODE,
+    ).toLowerCase();
+    const greetingText = String(
+      state.voiceGreetingText || getVoiceGreetingText() || DEFAULT_VOICE_GREETING_TEXT,
+    );
+    const aecSnap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
+    const aecBadge = formatAecStatusBadge(aecSnap, { greetingMode });
 
     host.innerHTML = `
       <div class="setting-row">
@@ -216,6 +231,24 @@ export function createSettingsModalController({
           <div class="setting-row-desc">Streams live answer text and collapsible reasoning beneath the Voice Orb as Igor generates.</div>
         </div>
         <input id="set-show-voice-transcript" type="checkbox"${showTranscript ? " checked" : ""} aria-label="Show live text and thinking during voice" />
+      </div>
+
+      <div class="subcard">
+        <div class="subcard-title">
+          <span>Opening Greeting (Auto-Calibrates AEC)</span>
+          <span class="pill pill-mono">${escapeHtml(greetingMode)}</span>
+        </div>
+        <div class="form-row" style="align-items:center;">
+          <select id="set-voice-greeting-mode" class="select select-sm" aria-label="Opening Greeting Mode">
+            <option value="static"${greetingMode === "static" ? " selected" : ""}>Custom Greeting (Static · Instant AEC Lock)</option>
+            <option value="llm_dynamic"${greetingMode === "llm_dynamic" ? " selected" : ""}>LLM Dynamic (Active Soul)</option>
+            <option value="off"${greetingMode === "off" ? " selected" : ""}>Off (Silent)</option>
+          </select>
+        </div>
+        <div id="set-voice-greeting-text-row" class="form-row${greetingMode === "static" ? "" : " is-hidden"}" style="margin-top:8px;align-items:center;">
+          <input id="set-voice-greeting-text" type="text" class="input" maxlength="240" value="${escapeHtml(greetingText)}" placeholder="Yo! Ready when you are." aria-label="Custom Opening Greeting Text" />
+          <button type="button" id="set-voice-greeting-save" class="btn btn-secondary btn-sm">Save</button>
+        </div>
       </div>
 
       <div class="subcard">
@@ -231,10 +264,13 @@ export function createSettingsModalController({
       </div>
 
       <div class="subcard">
-        <div class="subcard-title"><span>Desktop-Speaker Echo Guard &amp; Mic Check</span></div>
+        <div class="subcard-title">
+          <span>Desktop-Speaker Adaptive AEC &amp; Mic Check</span>
+          <span id="set-aec-badge" class="pill pill-mono">${escapeHtml(aecBadge)}</span>
+        </div>
         <div class="form-row" style="align-items:center;">
           <select id="set-echo-mode" class="select select-sm" aria-label="Echo Guard Mode">
-            <option value="full_duplex_aec"${state.echoMode === "full_duplex_aec" ? " selected" : ""}>Full-Duplex AEC3 (180 ms tail)</option>
+            <option value="full_duplex_aec"${state.echoMode === "full_duplex_aec" ? " selected" : ""}>Full-Duplex Adaptive AEC (5–420 ms NLMS)</option>
             <option value="half_duplex_mute"${state.echoMode === "half_duplex_mute" ? " selected" : ""}>Half-Duplex Auto-Mute</option>
             <option value="push_to_talk"${state.echoMode === "push_to_talk" ? " selected" : ""}>Push-to-Talk (Space)</option>
           </select>
@@ -280,6 +316,41 @@ export function createSettingsModalController({
       state.showVoiceTranscript = enabled;
       onShowVoiceTranscriptChanged?.(enabled);
     });
+    host.querySelector("#set-voice-greeting-mode")?.addEventListener("change", async (ev) => {
+      const val = setVoiceGreetingMode(ev.target.value);
+      state.voiceGreetingMode = val;
+      host.querySelector("#set-voice-greeting-text-row")?.classList.toggle("is-hidden", val !== "static");
+      try {
+        const res = await api.selectChimeraPipeline({
+          greeting_mode: val,
+          greeting_text: state.voiceGreetingText || DEFAULT_VOICE_GREETING_TEXT,
+        });
+        if (res?.topology) onTopologyChanged(res.topology, res.capabilities || state.capabilities);
+      } catch {
+        // local preference already saved
+      }
+      renderAvatarTab();
+      showToast(`Opening greeting → ${val}`);
+    });
+    const saveGreetingText = async () => {
+      const inp = host.querySelector("#set-voice-greeting-text");
+      if (!inp) return;
+      const clean = setVoiceGreetingText(inp.value);
+      state.voiceGreetingText = clean;
+      inp.value = clean;
+      try {
+        const res = await api.selectChimeraPipeline({
+          greeting_mode: state.voiceGreetingMode || DEFAULT_VOICE_GREETING_MODE,
+          greeting_text: clean,
+        });
+        if (res?.topology) onTopologyChanged(res.topology, res.capabilities || state.capabilities);
+      } catch {
+        // local preference already saved
+      }
+      showToast("Saved opening greeting text");
+    };
+    host.querySelector("#set-voice-greeting-save")?.addEventListener("click", saveGreetingText);
+    host.querySelector("#set-voice-greeting-text")?.addEventListener("change", saveGreetingText);
     host.querySelector("#set-voice-reasoning-effort")?.addEventListener("change", async (ev) => {
       const val = ev.target.value || "low";
       state.voiceReasoningEffort = val;
@@ -374,6 +445,12 @@ export function createSettingsModalController({
     if (fill) fill.style.width = `${Math.round(normLevel * 100)}%`;
   }
 
+  function updateAecBadge(badgeText) {
+    if (!isOpen || activeTab !== "avatar") return;
+    const badge = $("set-aec-badge");
+    if (badge && badgeText) badge.textContent = badgeText;
+  }
+
   function wire() {
     document.querySelectorAll(".settings-tab").forEach((btn) => {
       btn.addEventListener("click", () => selectTab(btn.dataset.stab));
@@ -393,5 +470,5 @@ export function createSettingsModalController({
     });
   }
 
-  return { open, close, selectTab, updateMicMeter, isOpen: () => isOpen, wire };
+  return { open, close, selectTab, updateMicMeter, updateAecBadge, isOpen: () => isOpen, wire };
 }

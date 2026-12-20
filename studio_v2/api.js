@@ -21,7 +21,19 @@ export {
   createEpochSafeAudioReceiver,
   createMicPcm16Streamer,
   evaluateEchoGuard,
+  float32ToPcm16Bytes,
   linearRmsToDbfs,
   resampleFloat32ToPcm16,
   softLimitSample,
 } from "./modules/audio_dsp.js";
+
+export {
+  AEC_MAX_DELAY_MS,
+  AEC_MIN_DELAY_MS,
+  AEC_MIN_NCC,
+  AEC_MIN_PSR,
+  AEC_SAMPLE_RATE,
+  createAdaptiveAec,
+  formatAecStatusBadge,
+  resampleTo16kFloat32,
+} from "./modules/adaptive_aec.js";

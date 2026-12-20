@@ -13,10 +13,16 @@ import {
   createEpochSafeAudioReceiver,
   createMicPcm16Streamer,
   evaluateEchoGuard,
+  float32ToPcm16Bytes,
+  formatAecStatusBadge,
   linearRmsToDbfs,
 } from "../api.js";
 import { renderVoicePipelinePill } from "./pipeline_topology.js";
-import { setShowVoiceTranscript } from "./theme_manager.js";
+import {
+  DEFAULT_VOICE_GREETING_MODE,
+  DEFAULT_VOICE_GREETING_TEXT,
+  setShowVoiceTranscript,
+} from "./theme_manager.js";
 import {
   TIER0_CHECK_SUBTITLE,
   resolveVoiceOrbPresentation,
@@ -29,9 +35,12 @@ export function createVoiceStageController({
   onOpenPipelineSettings,
   onDiagnosticsChanged,
   onMicMeterChanged,
+  onAecStatusChanged,
   onShowVoiceTranscriptChanged,
 }) {
   const $ = (id) => document.getElementById(id);
+  let lastAecUiSyncMs = 0;
+  let lastAecBadgeText = "";
 
   function ensureAudioReceiver() {
     if (state.audioReceiver) return state.audioReceiver;
@@ -195,11 +204,41 @@ export function createVoiceStageController({
       testMouthBtn.textContent = state.testingMouth ? "Testing Speaker…" : "Test Voice Output";
     }
     if ($("voice-pairing-meta")) $("voice-pairing-meta").textContent = view.pairing;
+    const aecBadgeText = formatAecStatusBadge(snap, {
+      greetingMode: state.voiceGreetingMode || DEFAULT_VOICE_GREETING_MODE,
+    });
+    if ($("voice-aec-badge")) $("voice-aec-badge").textContent = aecBadgeText;
+    if (aecBadgeText !== lastAecBadgeText) {
+      lastAecBadgeText = aecBadgeText;
+      onAecStatusChanged?.(aecBadgeText, snap);
+    }
     if ($("voice-guard-meta")) {
       $("voice-guard-meta").textContent = `${state.echoMode} · ${state.micFramesSent} fr`;
     }
     renderVoiceLiveFeed();
     onDiagnosticsChanged?.();
+  }
+
+  function maybeSendOpeningGreeting() {
+    if (!state.voiceModeActive || state.voiceGreetingSent || !state.micActive) return false;
+    if (!state.audioWs || state.audioWs.readyState !== 1) return false;
+    const ready = state.voiceSessionReady;
+    const mouthReady = Boolean(ready?.mouth_ready || state.topology?.audio_out?.live);
+    if (!ready || !mouthReady) return false;
+    const mode = state.voiceGreetingMode || DEFAULT_VOICE_GREETING_MODE;
+    if (mode === "off") return false;
+    state.voiceGreetingSent = true;
+    const text = String(state.voiceGreetingText || DEFAULT_VOICE_GREETING_TEXT).trim() || DEFAULT_VOICE_GREETING_TEXT;
+    ensureAudioReceiver().getAec()?.setCalibrationGreetingActive(true);
+    try {
+      state.audioWs.send(JSON.stringify({ type: "voice_greeting", mode, text }));
+      renderVoiceStage();
+      return true;
+    } catch {
+      state.voiceGreetingSent = false;
+      ensureAudioReceiver().getAec()?.setCalibrationGreetingActive(false);
+      return false;
+    }
   }
 
   function sendManualVoiceTurn() {
@@ -268,6 +307,7 @@ export function createVoiceStageController({
     state.voiceStatus = null;
     state.testingMouth = false;
     state.speechDetected = false;
+    state.voiceGreetingSent = false;
     const initView = resolveVoiceOrbPresentation({
       capabilities: state.capabilities,
       chimeraStatus: state.chimeraStatus,
@@ -323,6 +363,11 @@ export function createVoiceStageController({
             if (msg.provider_receipt) state.chimeraStatus.provider_receipt = msg.provider_receipt;
             const liveNow = Boolean(msg.direct_audio_brain_ready || msg.live_neural_verified);
             state.voiceOrbState = state.micMuted ? "muted" : liveNow ? "listening" : "check";
+            maybeSendOpeningGreeting();
+          } else if (t === "voice_greeting_ack") {
+            if (!msg.skipped && msg.text) state.voiceCaption = String(msg.text);
+            state.voiceLiveStreaming = false;
+            state.voiceOrbState = state.micMuted ? "muted" : "listening";
           } else if (t === "voice_status") {
             state.voiceStatus = msg;
             state.testingMouth = false;
@@ -345,6 +390,7 @@ export function createVoiceStageController({
           } else if (t === "brain_thinking_delta") {
             state.voiceOrbState = "thinking";
             state.voiceLiveStreaming = true;
+            if (!state.voiceLiveThinkingUserToggled) state.voiceLiveThinkingOpen = true;
             if (typeof msg.full_thinking === "string") {
               state.voiceLiveThinking = msg.full_thinking;
             } else if (msg.delta) {
@@ -358,36 +404,31 @@ export function createVoiceStageController({
             } else if (msg.delta) {
               state.voiceLiveText = `${state.voiceLiveText || ""}${msg.delta}`;
             }
-            if (!state.voiceLiveThinkingUserToggled && state.voiceLiveThinking) {
-              state.voiceLiveThinkingOpen = false;
-            }
             const preview = String(state.voiceLiveText || "").trim();
             if (preview) state.voiceCaption = preview;
           } else if (t === "brain_reply") {
             const think = String(msg.think || "").trim();
             const spoken = String(msg.say || msg.text || "").trim();
             if (think && !state.voiceLiveThinking) state.voiceLiveThinking = think;
+            if (think && !state.voiceLiveThinkingUserToggled) state.voiceLiveThinkingOpen = true;
             if (spoken) {
               state.voiceLiveText = spoken;
               state.voiceCaption = spoken;
-              if (!state.voiceLiveThinkingUserToggled && state.voiceLiveThinking) {
-                state.voiceLiveThinkingOpen = false;
-              }
             }
           } else if (t === "turn_complete") {
             state.voiceLiveStreaming = false;
             state.voiceOrbState = state.micMuted ? "muted" : "listening";
             const think = String(msg.think || "").trim();
             const spoken = String(msg.say || msg.text || "").trim();
-            if (think) state.voiceLiveThinking = think;
+            if (think) {
+              state.voiceLiveThinking = think;
+              if (!state.voiceLiveThinkingUserToggled) state.voiceLiveThinkingOpen = true;
+            }
             if (spoken) {
               state.voiceLiveText = spoken;
               state.voiceCaption = spoken;
             } else if (!state.voiceLiveText) {
               state.voiceCaption = "Listening — speak naturally.";
-            }
-            if (!state.voiceLiveThinkingUserToggled && state.voiceLiveThinking) {
-              state.voiceLiveThinkingOpen = false;
             }
             onAppendVoiceTurn?.(msg);
           } else if (t === "barge_in_flush") {
@@ -418,29 +459,63 @@ export function createVoiceStageController({
         onFrame(frameBytes, meta) {
           if (state.micMuted) return;
           const nowMs = Date.now();
-          const spk = ensureAudioReceiver().getSpeakerState(nowMs);
-          const guard = evaluateEchoGuard({
-            mode: state.echoMode,
-            micRms: meta.rms,
-            speakerActive: spk.speakerActive,
-            speakerRms: spk.speakerRms,
-            nowMs,
-            lastSpeakerActiveMs: spk.lastSpeakerActiveMs,
-            echoTailMs: DEFAULT_ECHO_TAIL_MS,
-            pttPressed: state.pttPressed,
-          });
-          if (guard.triggerBargeIn && nowMs - state.lastAutoBargeInMs > 350) {
-            state.lastAutoBargeInMs = nowMs;
-            triggerBargeIn(`studio_v2_${guard.reason}`).catch(() => {});
+          const rxInst = ensureAudioReceiver();
+          const spk = rxInst.getSpeakerState(nowMs);
+          const aecOut = meta.pcmFloat32 ? rxInst.processMicFrame(meta.pcmFloat32) : null;
+          let txBytes = frameBytes;
+
+          if (state.echoMode === "full_duplex_aec") {
+            // True full-duplex adaptive reference NLMS AEC: always send echo-cancelled residual e[n]
+            if (aecOut?.residual?.length) {
+              txBytes = float32ToPcm16Bytes(aecOut.residual);
+            }
+            const speakerGuardActive = Boolean(spk.speakerActive || spk.inEchoTail || aecOut?.farEndActive);
+            // ONLY trigger client-side barge-in on true uncorrelated near-end double-talk!
+            if (
+              speakerGuardActive &&
+              aecOut?.doubleTalk === true &&
+              nowMs - state.lastAutoBargeInMs > 350
+            ) {
+              state.lastAutoBargeInMs = nowMs;
+              triggerBargeIn("studio_v2_adaptive_aec_double_talk").catch(() => {});
+            }
+            if (nowMs - lastAecUiSyncMs >= 200) {
+              lastAecUiSyncMs = nowMs;
+              const snap = rxInst.getSnapshot();
+              const badge = formatAecStatusBadge(snap, {
+                greetingMode: state.voiceGreetingMode || DEFAULT_VOICE_GREETING_MODE,
+              });
+              if ($("voice-aec-badge")) $("voice-aec-badge").textContent = badge;
+              if (badge !== lastAecBadgeText) {
+                lastAecBadgeText = badge;
+                onAecStatusChanged?.(badge, snap);
+              }
+            }
+          } else {
+            const guard = evaluateEchoGuard({
+              mode: state.echoMode,
+              micRms: meta.rms,
+              speakerActive: spk.speakerActive,
+              speakerRms: spk.speakerRms,
+              nowMs,
+              lastSpeakerActiveMs: spk.lastSpeakerActiveMs,
+              echoTailMs: DEFAULT_ECHO_TAIL_MS,
+              pttPressed: state.pttPressed,
+            });
+            if (guard.triggerBargeIn && nowMs - state.lastAutoBargeInMs > 350) {
+              state.lastAutoBargeInMs = nowMs;
+              triggerBargeIn(`studio_v2_${guard.reason}`).catch(() => {});
+            }
+            if (!guard.transmit) {
+              state.micFramesSuppressed += 1;
+              return;
+            }
           }
-          if (!guard.transmit) {
-            state.micFramesSuppressed += 1;
-            return;
-          }
+
           state.micFramesSent += 1;
           if (state.audioWs && state.audioWs.readyState === 1) {
             try {
-              state.audioWs.send(frameBytes.buffer);
+              state.audioWs.send(txBytes.buffer);
             } catch {
               // handled on ws close
             }
@@ -454,6 +529,7 @@ export function createVoiceStageController({
     try {
       await state.micStreamer.start();
       state.micActive = true;
+      maybeSendOpeningGreeting();
     } catch {
       state.micActive = false;
       state.voiceCaption = "Microphone unavailable or permission denied — grant mic access to stream live.";
@@ -466,7 +542,9 @@ export function createVoiceStageController({
     state.micActive = false;
     state.micMuted = false;
     state.pttPressed = false;
+    state.voiceGreetingSent = false;
     state.micStreamer?.stop();
+    state.audioReceiver?.getAec()?.setCalibrationGreetingActive(false);
     state.audioReceiver?.flushSpeakerOutput();
     if (state.audioWs) {
       try {

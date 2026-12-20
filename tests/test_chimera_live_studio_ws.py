@@ -1353,6 +1353,181 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
             sse_srv.shutdown()
             sse_srv.server_close()
 
+    def test_ws_voice_greeting_static_llm_dynamic_and_off(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from kvlink.studio.adapters import OpenAIFallbackAdapter
+        from kvlink.studio.guardrails import GuardrailsEngine
+        from kvlink.studio.kernel import StudioKernel
+        from kvlink.studio.server import StudioHTTPServer
+
+        mouth_calls: list[dict[str, Any]] = []
+        llm_calls: list[dict[str, Any]] = []
+        mouth_pcm_bytes = struct.pack("<h", 1500) * 960  # 40 ms @ 24 kHz
+        mouth_pcm_b64 = base64.b64encode(mouth_pcm_bytes).decode("ascii")
+
+        class _GreetingMockHandler(BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args: Any) -> None:
+                pass
+
+            def _reply_json(self, code: int, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+                if self.path == "/v1/mouth/speak":
+                    mouth_calls.append(body)
+                    self._reply_json(200, {"ok": True, "pcm16_b64": mouth_pcm_b64, "sample_rate": 24_000})
+                elif self.path == "/generate":
+                    llm_calls.append(body)
+                    self._reply_json(
+                        200,
+                        {
+                            "text": (
+                                " to=self<|message|>Short warm greeting in character.<|eom|>"
+                                "<|start|>assistant to=user<|message|>Hey Dylan, voice link is live.<|eot|>"
+                            ),
+                            "output_ids": [701, 702, 703, 704],
+                        },
+                    )
+                else:
+                    self._reply_json(404, {"ok": False})
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), _GreetingMockHandler)
+        mock_port = mock_srv.server_address[1]
+        threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws_root = Path(td) / "ws"
+                ws_root.mkdir()
+                guardrails = GuardrailsEngine(ws_root, audit_path=Path(td) / "audit.jsonl")
+                kernel = StudioKernel(
+                    workspace_root=ws_root,
+                    adapter=OpenAIFallbackAdapter(
+                        base_url=f"http://127.0.0.1:{mock_port}",
+                        default_model="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+                    ),
+                    guardrails=guardrails,
+                    studio_ui_dir=REPO_ROOT / "studio",
+                    state_dir=Path(td) / "state",
+                )
+                srv = StudioHTTPServer(
+                    ("127.0.0.1", 0),
+                    kernel,
+                    chimera_mode="live",
+                    chimera_ear_url=f"http://127.0.0.1:{mock_port}/v1/ear/project",
+                    chimera_mouth_url=f"http://127.0.0.1:{mock_port}/v1/mouth/speak",
+                    chimera_igor_audio_url=f"http://127.0.0.1:{mock_port}/generate",
+                )
+                port = srv.server_address[1]
+                token = guardrails.human_token
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    async def _run_greeting_modes() -> None:
+                        import websockets
+
+                        async with websockets.connect(
+                            f"ws://127.0.0.1:{port}/ws/studio/chimera/direct_audio?token={token}"
+                        ) as ws:
+                            ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                            self.assertEqual(ready["type"], "session_ready")
+                            self.assertEqual(ready["greeting_mode"], "static")
+
+                            # 1. Static greeting: instant mouth synth, ZERO LLM calls, tagged is_calibration_greeting=True
+                            await ws.send(json.dumps({"type": "voice_greeting", "mode": "static", "text": "Yo Dylan!"}))
+                            st_deltas: list[dict[str, Any]] = []
+                            st_speak: list[dict[str, Any]] = []
+                            st_bins: list[bytes] = []
+                            st_ack = None
+                            for _ in range(20):
+                                m = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(m, bytes):
+                                    st_bins.append(m)
+                                    continue
+                                ev = json.loads(m)
+                                if ev.get("type") == "brain_text_delta":
+                                    st_deltas.append(ev)
+                                elif ev.get("type") == "speak_chunk":
+                                    st_speak.append(ev)
+                                elif ev.get("type") == "voice_greeting_ack":
+                                    st_ack = ev
+                                    break
+                            self.assertIsNotNone(st_ack)
+                            self.assertTrue(st_ack["ok"])
+                            self.assertEqual(st_ack["mode"], "static")
+                            self.assertTrue(st_ack["is_calibration_greeting"])
+                            self.assertEqual(st_ack["text"], "Yo Dylan!")
+                            self.assertGreaterEqual(len(st_bins), 1)
+                            self.assertTrue(all(d.get("is_calibration_greeting") for d in st_deltas))
+                            self.assertTrue(all(s.get("is_calibration_greeting") for s in st_speak))
+                            self.assertEqual(len(llm_calls), 0)
+                            self.assertEqual(len(mouth_calls), 1)
+                            self.assertEqual(mouth_calls[0]["text"], "Yo Dylan!")
+
+                            # 2. LLM Dynamic greeting: Reasoning strength: 8 + 01_soul persona -> stripped spoken text -> mouth
+                            await ws.send(json.dumps({"type": "voice_greeting", "mode": "llm_dynamic"}))
+                            dyn_deltas: list[dict[str, Any]] = []
+                            dyn_bins: list[bytes] = []
+                            dyn_ack = None
+                            for _ in range(25):
+                                m = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(m, bytes):
+                                    dyn_bins.append(m)
+                                    continue
+                                ev = json.loads(m)
+                                if ev.get("type") == "brain_text_delta":
+                                    dyn_deltas.append(ev)
+                                elif ev.get("type") == "voice_greeting_ack":
+                                    dyn_ack = ev
+                                    break
+                            self.assertIsNotNone(dyn_ack)
+                            self.assertTrue(dyn_ack["ok"])
+                            self.assertEqual(dyn_ack["mode"], "llm_dynamic")
+                            self.assertTrue(dyn_ack["is_calibration_greeting"])
+                            self.assertEqual(dyn_ack["reasoning_strength"], 8)
+                            self.assertEqual(dyn_ack["text"], "Hey Dylan, voice link is live.")
+                            self.assertNotIn("Short warm greeting", dyn_ack["text"])
+                            self.assertGreaterEqual(len(dyn_bins), 1)
+                            self.assertTrue(all(d.get("is_calibration_greeting") for d in dyn_deltas))
+                            self.assertEqual(len(llm_calls), 1)
+                            self.assertIn("Reasoning strength: 8.", llm_calls[0]["text"])
+                            self.assertGreaterEqual(llm_calls[0]["sampling_params"]["max_new_tokens"], 65536)
+                            self.assertEqual(len(mouth_calls), 2)
+                            self.assertEqual(mouth_calls[1]["text"], "Hey Dylan, voice link is live.")
+
+                            # 3. Off mode: silent start, ZERO extra mouth/LLM calls
+                            await ws.send(json.dumps({"type": "voice_greeting", "mode": "off"}))
+                            off_ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                            self.assertEqual(off_ack["type"], "voice_greeting_ack")
+                            self.assertTrue(off_ack["ok"])
+                            self.assertEqual(off_ack["mode"], "off")
+                            self.assertTrue(off_ack["skipped"])
+                            self.assertEqual(off_ack["chunks_emitted"], 0)
+                            self.assertEqual(len(llm_calls), 1)
+                            self.assertEqual(len(mouth_calls), 2)
+
+                    asyncio.run(_run_greeting_modes())
+
+                    # Local audit preserved raw thinking + token IDs for llm_dynamic greeting
+                    audit_jsonl = Path(td) / "state" / "chimera_direct_audio_audit.jsonl"
+                    self.assertTrue(audit_jsonl.is_file())
+                    audit_txt = audit_jsonl.read_text(encoding="utf-8")
+                    self.assertIn("voice_greeting_llm_dynamic", audit_txt)
+                    self.assertIn("Short warm greeting in character.", audit_txt)
+                    self.assertIn("704", audit_txt)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

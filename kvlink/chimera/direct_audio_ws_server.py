@@ -100,6 +100,9 @@ ATOMIC_WS_FRAME_BYTES = ATOMIC_WS_FRAME_SAMPLES * 2  # 640 bytes PCM16 LE mono
 
 QWEN4_GDN_RECURRENT_LAYERS = 30
 VALID_DUAL_MOUTH_MODES: tuple[str, ...] = ("moss_realtime", "h3_32x32")
+VALID_VOICE_GREETING_MODES: tuple[str, ...] = ("static", "llm_dynamic", "off")
+DEFAULT_VOICE_GREETING_MODE: str = "static"
+DEFAULT_VOICE_GREETING_TEXT: str = "Yo! Ready when you are."
 _MOUTH_MODE_ALIASES: dict[str, str] = {
     "moss_realtime": "moss_realtime",
     "moss_tts_realtime": "moss_realtime",
@@ -109,6 +112,16 @@ _MOUTH_MODE_ALIASES: dict[str, str] = {
 }
 
 _RFC6455_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def normalize_voice_greeting_mode(raw: str | None) -> str:
+    """Validate and normalize opening voice greeting mode (`static|llm_dynamic|off`)."""
+    key = str(raw or DEFAULT_VOICE_GREETING_MODE).strip().lower()
+    if key not in VALID_VOICE_GREETING_MODES:
+        raise ValueError(
+            f"Unsupported greeting_mode={raw!r}; expected one of {VALID_VOICE_GREETING_MODES}"
+        )
+    return key
 
 
 def normalize_mouth_mode(raw: str | None) -> str:
@@ -955,6 +968,9 @@ class DirectAudioSkydiveSession:
         send_json_fn: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
         send_bytes_fn: Optional[Callable[[bytes], Awaitable[None]]] = None,
         brain_turn_fn: Optional[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = None,
+        greeting_llm_fn: Optional[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = None,
+        default_greeting_mode: str = DEFAULT_VOICE_GREETING_MODE,
+        default_greeting_text: str = DEFAULT_VOICE_GREETING_TEXT,
         tool_runner_fn: Optional[Callable[[AsyncToolRequest], Awaitable[dict[str, Any]]]] = None,
         provider_descriptors: Optional[Mapping[str, Any]] = None,
         execution_mode: Optional[str] = None,
@@ -1008,6 +1024,9 @@ class DirectAudioSkydiveSession:
         self._send_json_fn = send_json_fn
         self._send_bytes_fn = send_bytes_fn
         self._brain_turn_fn = brain_turn_fn
+        self._greeting_llm_fn = greeting_llm_fn
+        self.default_greeting_mode = normalize_voice_greeting_mode(default_greeting_mode)
+        self.default_greeting_text = str(default_greeting_text or DEFAULT_VOICE_GREETING_TEXT).strip()[:240] or DEFAULT_VOICE_GREETING_TEXT
         self._tool_runner_fn = tool_runner_fn
 
         # Codex Astra P0.8: explicit per-organ execution modes & fail-closed live_neural verification
@@ -1197,6 +1216,8 @@ class DirectAudioSkydiveSession:
                 and self.per_organ_modes.get("brain") == "live_neural"
             ),
             "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
+            "greeting_mode": self.default_greeting_mode,
+            "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
             "provider_descriptors": dict(self.provider_descriptors),
             "provider_receipt": self.build_provider_receipt(),
@@ -2108,6 +2129,164 @@ class DirectAudioSkydiveSession:
             )
             return {"type": "commit_ack", "turn_id": self._turn_counter}
 
+        if mtype == "voice_greeting":
+            try:
+                g_mode = normalize_voice_greeting_mode(
+                    msg.get("mode") if msg.get("mode") is not None else self.default_greeting_mode
+                )
+            except ValueError as exc:
+                err_ev = {"type": "error", "session_id": self.session_id, "error": str(exc)}
+                await self._emit_json(err_ev)
+                return err_ev
+
+            if g_mode == "off":
+                ack_off = {
+                    "type": "voice_greeting_ack",
+                    "ok": True,
+                    "mode": "off",
+                    "skipped": True,
+                    "is_calibration_greeting": True,
+                    "session_id": self.session_id,
+                    "epoch": self._epoch,
+                    "chunks_emitted": 0,
+                    "text": "",
+                }
+                await self._emit_json(ack_off)
+                return ack_off
+
+            allow_sim = bool(msg.get("allow_simulated", False))
+            if self.mouth.execution_mode != "live_neural" and not allow_sim:
+                offline = {
+                    "type": "voice_status",
+                    "ready": False,
+                    "code": "MOUTH_OFFLINE",
+                    "session_id": self.session_id,
+                    "message": "Live MOSS-TTS-Realtime mouth endpoint is not connected.",
+                }
+                await self._emit_json(offline)
+                return offline
+
+            fallback_text = (
+                str(msg.get("text") if msg.get("text") is not None else self.default_greeting_text).strip()[:240]
+                or DEFAULT_VOICE_GREETING_TEXT
+            )
+            self._epoch += 1
+            greet_epoch = self._epoch
+            spoken = fallback_text
+            think_text = ""
+            soul_id: Optional[str] = None
+            reasoning_strength: Optional[int] = None
+            llm_fallback = False
+            llm_error: Optional[str] = None
+
+            if g_mode == "llm_dynamic":
+                if self._greeting_llm_fn is not None:
+                    try:
+                        llm_res = await self._greeting_llm_fn(
+                            {
+                                "session_id": self.session_id,
+                                "epoch": greet_epoch,
+                                "fallback_text": fallback_text,
+                                "max_tokens": self.max_tokens,
+                            }
+                        )
+                        raw_say = str((llm_res or {}).get("text") or (llm_res or {}).get("say") or "").strip()
+                        raw_think = str((llm_res or {}).get("think") or "").strip()
+                        if raw_say:
+                            p_think, p_say = split_think_and_say(raw_say)
+                            spoken = (p_say or raw_say).strip()[:240] or fallback_text
+                            think_text = raw_think or p_think
+                        else:
+                            llm_fallback = True
+                        soul_id = (llm_res or {}).get("soul_id")
+                        reasoning_strength = int((llm_res or {}).get("reasoning_strength") or 8)
+                    except Exception as exc:
+                        llm_fallback = True
+                        llm_error = str(exc)
+                        reasoning_strength = 8
+                else:
+                    llm_fallback = True
+                    reasoning_strength = 8
+
+            if think_text:
+                await self._emit_json(
+                    {
+                        "type": "brain_thinking_delta",
+                        "session_id": self.session_id,
+                        "turn_id": 0,
+                        "epoch": greet_epoch,
+                        "delta": think_text,
+                        "full_thinking": think_text,
+                        "is_calibration_greeting": True,
+                    }
+                )
+            await self._emit_json(
+                {
+                    "type": "brain_text_delta",
+                    "session_id": self.session_id,
+                    "turn_id": 0,
+                    "epoch": greet_epoch,
+                    "delta": spoken,
+                    "full_text": spoken,
+                    "is_calibration_greeting": True,
+                }
+            )
+            chunks_emitted = 0
+            self._is_speaking = True
+            try:
+                async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
+                    spoken,
+                    chunk_delay_s=self.chunk_delay_s,
+                ):
+                    if greet_epoch != self._epoch:
+                        break
+                    chunks_emitted += 1
+                    await self._emit_json(
+                        {
+                            "type": "speak_chunk",
+                            "session_id": self.session_id,
+                            "turn_id": 0,
+                            "epoch": greet_epoch,
+                            "bytes": len(pcm_chunk),
+                            "is_calibration_greeting": True,
+                            **meta,
+                        }
+                    )
+                    await self._emit_audio_bytes(pcm_chunk)
+            except Exception as exc:
+                err_ev = {
+                    "type": "error",
+                    "session_id": self.session_id,
+                    "epoch": greet_epoch,
+                    "error": f"Voice greeting failed: {exc}",
+                }
+                await self._emit_json(err_ev)
+                return err_ev
+            finally:
+                self._is_speaking = False
+
+            ack = {
+                "type": "voice_greeting_ack",
+                "ok": True,
+                "mode": g_mode,
+                "skipped": False,
+                "is_calibration_greeting": True,
+                "session_id": self.session_id,
+                "epoch": greet_epoch,
+                "chunks_emitted": chunks_emitted,
+                "mouth_mode": self.mouth.mode,
+                "mouth_execution_mode": self.mouth.execution_mode,
+                "sample_rate": 24_000,
+                "text": spoken,
+                "think": think_text,
+                "soul_id": soul_id,
+                "reasoning_strength": reasoning_strength,
+                "llm_fallback": llm_fallback,
+                "llm_error": llm_error,
+            }
+            await self._emit_json(ack)
+            return ack
+
         if mtype == "test_mouth":
             allow_sim = bool(msg.get("allow_simulated", False))
             if self.mouth.execution_mode != "live_neural" and not allow_sim:
@@ -2247,6 +2426,8 @@ class DirectAudioSkydiveSession:
                 and self.per_organ_modes.get("brain") == "live_neural"
             ),
             "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
+            "greeting_mode": self.default_greeting_mode,
+            "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
             "provider_descriptors": dict(self.provider_descriptors),
             "provider_receipt": self.build_provider_receipt(),
@@ -2661,7 +2842,11 @@ __all__ = [
     "ATOMIC_WS_FRAME_BYTES",
     "QWEN4_GDN_RECURRENT_LAYERS",
     "VALID_DUAL_MOUTH_MODES",
+    "VALID_VOICE_GREETING_MODES",
+    "DEFAULT_VOICE_GREETING_MODE",
+    "DEFAULT_VOICE_GREETING_TEXT",
     "normalize_mouth_mode",
+    "normalize_voice_greeting_mode",
     "extract_tick_ms_from_config",
     "FrameTickAccumulator",
     "PreTurnSnapshotHandle",

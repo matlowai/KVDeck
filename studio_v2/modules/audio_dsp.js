@@ -1,6 +1,7 @@
 /**
  * KVDeck Studio v2 — Audio DSP, Echo Guard, Epoch-Safe WS Receiver & Mic PCM16 Streamer
  */
+import { createAdaptiveAec } from "./adaptive_aec.js";
 import { getHumanToken } from "./api_client.js";
 
 export const SOFT_LIMIT_CEILING = 0.89;
@@ -118,9 +119,11 @@ export function createEpochSafeAudioReceiver({
   defaultSampleRate = 24000,
   echoTailMs = DEFAULT_ECHO_TAIL_MS,
   enableSpeakerOutput = false,
+  adaptiveAec = undefined,
   onPlayPcm = () => {},
   onStopPlayback = () => {},
 } = {}) {
+  const aec = adaptiveAec === false ? null : adaptiveAec || createAdaptiveAec();
   let activeSessionId = null;
   let activeEpoch = 0;
   let minAcceptedEpoch = 0;
@@ -180,6 +183,7 @@ export function createEpochSafeAudioReceiver({
     speakerRms = computeRms(samples);
     speakerEndMs = Math.max(nowMs, speakerEndMs) + chunkMs;
     lastSpeakerActiveMs = speakerEndMs;
+    aec?.pushFarEnd(samples, sampleRate);
 
     if (!enableSpeakerOutput) return;
     try {
@@ -225,6 +229,7 @@ export function createEpochSafeAudioReceiver({
     }
     speakerEndMs = 0;
     speakerRms = 0;
+    aec?.flushFarEnd();
   }
 
   function disposeSpeakerOutput() {
@@ -333,17 +338,30 @@ export function createEpochSafeAudioReceiver({
           activeEpoch = Math.max(activeEpoch, evEpoch);
           interrupted = false;
         }
+        if (msg.is_calibration_greeting === true) {
+          aec?.setCalibrationGreetingActive(true);
+        }
         pendingMeta = {
           sessionId: msg.session_id ? String(msg.session_id) : activeSessionId,
           epoch: evEpoch,
           sampleRate: Number(msg.sample_rate) > 0 ? Math.trunc(msg.sample_rate) : defaultSampleRate,
+          isCalibrationGreeting: Boolean(msg.is_calibration_greeting),
         };
+      } else if (t === "brain_text_delta" || t === "brain_reply") {
+        if (msg.is_calibration_greeting === true) {
+          aec?.setCalibrationGreetingActive(true);
+        }
+      } else if (t === "voice_greeting_ack") {
+        aec?.setCalibrationGreetingActive(false);
+      } else if (t === "thinking" && !msg.is_calibration_greeting) {
+        aec?.setCalibrationGreetingActive(false);
       } else if (t === "barge_in_flush" || msg.yield_decision === "<BARGE_IN_FLUSH>") {
         const evEpoch = typeof msg.epoch === "number" ? Math.trunc(msg.epoch) : activeEpoch + 1;
         activeEpoch = Math.max(activeEpoch + 1, evEpoch);
         minAcceptedEpoch = Math.max(minAcceptedEpoch, activeEpoch + 1);
         interrupted = true;
         pendingMeta = null;
+        aec?.setCalibrationGreetingActive(false);
         flushSpeakerOutput();
         onStopPlayback({ epoch: activeEpoch, sessionId: activeSessionId });
       }
@@ -395,8 +413,42 @@ export function createEpochSafeAudioReceiver({
     unlockSpeaker,
     playBase64Pcm16,
     getSpeakerState,
+    getAec: () => aec,
+    processMicFrame(pcmFloat32) {
+      if (!aec) {
+        return {
+          residual: pcmFloat32 ? Float32Array.from(pcmFloat32) : new Float32Array(0),
+          doubleTalk: false,
+          farEndActive: false,
+          locked: false,
+          delayMs: 0,
+          nccPeak: 0,
+          psr: 0,
+          erleDb: 0,
+          calibratedByGreeting: false,
+          corrYX: 0,
+          corrEX: 0,
+          weightsFrozen: false,
+        };
+      }
+      return aec.processMicFrame(pcmFloat32);
+    },
 
     getSnapshot() {
+      const aecTelemetry = aec
+        ? aec.getTelemetry()
+        : {
+            locked: false,
+            delayMs: 0,
+            delaySamples: 0,
+            nccPeak: 0,
+            psr: 0,
+            erleDb: 0,
+            doubleTalk: false,
+            calibratedByGreeting: false,
+            calibrating: false,
+            farEndActive: false,
+          };
       return {
         activeSessionId,
         activeEpoch,
@@ -407,6 +459,8 @@ export function createEpochSafeAudioReceiver({
         speakerUnlocked,
         latestProviderReceipt,
         ...getSpeakerState(),
+        ...aecTelemetry,
+        aec: aecTelemetry,
       };
     },
   };
@@ -435,14 +489,27 @@ export function connectDirectAudioWs({ onJson = () => {}, onBinary = () => {}, o
   return ws;
 }
 
+export function float32ToPcm16Bytes(float32) {
+  if (!float32 || !float32.length) return new Uint8Array(0);
+  const bytes = new Uint8Array(float32.length * 2);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < float32.length; i += 1) {
+    const limited = softLimitSample(float32[i], SOFT_LIMIT_CEILING);
+    const int16 = limited < 0 ? Math.round(limited * 32768) : Math.round(limited * 32767);
+    view.setInt16(i * 2, Math.max(-32768, Math.min(32767, int16)), true);
+  }
+  return bytes;
+}
+
 export function resampleFloat32ToPcm16(float32, inputSampleRate = 48000, targetSampleRate = 16000) {
   if (!float32 || !float32.length) {
-    return { bytes: new Uint8Array(0), rms: 0, ...linearRmsToDbfs(0) };
+    return { bytes: new Uint8Array(0), pcmFloat32: new Float32Array(0), rms: 0, ...linearRmsToDbfs(0) };
   }
   const inRate = Math.max(1, Number(inputSampleRate) || targetSampleRate);
   const outRate = Math.max(1, Number(targetSampleRate) || 16000);
   const ratio = inRate / outRate;
   const outLen = Math.max(1, Math.floor(float32.length / ratio));
+  const pcmFloat32 = new Float32Array(outLen);
   const bytes = new Uint8Array(outLen * 2);
   const view = new DataView(bytes.buffer);
   let sumSq = 0;
@@ -453,13 +520,14 @@ export function resampleFloat32ToPcm16(float32, inputSampleRate = 48000, targetS
     const idx1 = Math.min(float32.length - 1, idx0 + 1);
     const frac = srcIdx - idx0;
     const sample = float32[idx0] * (1 - frac) + float32[idx1] * frac;
+    pcmFloat32[i] = sample;
     const limited = softLimitSample(sample, SOFT_LIMIT_CEILING);
     sumSq += limited * limited;
     const int16 = limited < 0 ? Math.round(limited * 32768) : Math.round(limited * 32767);
     view.setInt16(i * 2, Math.max(-32768, Math.min(32767, int16)), true);
   }
   const rms = Math.min(1, Math.sqrt(sumSq / outLen));
-  return { bytes, rms, ...linearRmsToDbfs(rms) };
+  return { bytes, pcmFloat32, rms, ...linearRmsToDbfs(rms) };
 }
 
 export function createMicPcm16Streamer({
@@ -473,8 +541,8 @@ export function createMicPcm16Streamer({
   const frameBytes = frameSamples * 2;
   let running = false;
   let frameSeq = 0;
-  let pendingChunks = [];
-  let pendingLen = 0;
+  let pendingFloats = [];
+  let pendingSamples = 0;
   let mediaStream = null;
   let audioCtx = null;
   let sourceNode = null;
@@ -483,23 +551,25 @@ export function createMicPcm16Streamer({
   let muteGain = null;
 
   function flushFrames(rms, dbfsInfo) {
-    while (pendingLen >= frameBytes) {
-      const merged = new Uint8Array(pendingLen);
+    while (pendingSamples >= frameSamples) {
+      const merged = new Float32Array(pendingSamples);
       let off = 0;
-      for (const c of pendingChunks) {
+      for (const c of pendingFloats) {
         merged.set(c, off);
         off += c.length;
       }
-      const frame = merged.slice(0, frameBytes);
-      const rem = merged.slice(frameBytes);
-      pendingChunks = rem.length ? [rem] : [];
-      pendingLen = rem.length;
+      const frameFloat = merged.slice(0, frameSamples);
+      const rem = merged.slice(frameSamples);
+      pendingFloats = rem.length ? [rem] : [];
+      pendingSamples = rem.length;
+      const frame = float32ToPcm16Bytes(frameFloat);
       frameSeq += 1;
       onFrame(frame, {
         frameSeq,
         sampleRate: targetSampleRate,
         frameMs,
         byteLength: frame.byteLength,
+        pcmFloat32: frameFloat,
         rms,
         dbfs: dbfsInfo.dbfs,
         normalizedLevel: dbfsInfo.normalized,
@@ -508,16 +578,16 @@ export function createMicPcm16Streamer({
   }
 
   function pushFloat32Samples(float32, inputSampleRate = 48000) {
-    const { bytes, rms, dbfs, normalized, floorDb } = resampleFloat32ToPcm16(
+    const { pcmFloat32, rms, dbfs, normalized, floorDb } = resampleFloat32ToPcm16(
       float32,
       inputSampleRate,
       targetSampleRate,
     );
     const dbfsInfo = { dbfs, normalized, floorDb };
     onLevel(rms, dbfsInfo);
-    if (!bytes.length) return 0;
-    pendingChunks.push(bytes);
-    pendingLen += bytes.length;
+    if (!pcmFloat32.length) return 0;
+    pendingFloats.push(pcmFloat32);
+    pendingSamples += pcmFloat32.length;
     const before = frameSeq;
     flushFrames(rms, dbfsInfo);
     return frameSeq - before;
@@ -572,8 +642,8 @@ export function createMicPcm16Streamer({
 
   function stop() {
     running = false;
-    pendingChunks = [];
-    pendingLen = 0;
+    pendingFloats = [];
+    pendingSamples = 0;
     try {
       if (procNode) {
         procNode.onaudioprocess = null;
@@ -621,7 +691,7 @@ export function createMicPcm16Streamer({
       frameBytes,
       targetSampleRate,
       frameMs,
-      pendingBytes: pendingLen,
+      pendingBytes: pendingSamples * 2,
     }),
   };
 }

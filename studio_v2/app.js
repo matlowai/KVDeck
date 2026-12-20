@@ -43,6 +43,9 @@ const state = {
   clearPromptOnSubmit: true,
   showVoiceTranscript: true,
   voiceReasoningEffort: "low",
+  voiceGreetingMode: "static",
+  voiceGreetingText: "Yo! Ready when you are.",
+  voiceGreetingSent: false,
   capabilities: null,
   topology: null,
   probeMap: {},
@@ -496,6 +499,8 @@ async function bootstrap() {
   state.devMode = prefs.devMode;
   state.clearPromptOnSubmit = prefs.clearPrompt;
   state.showVoiceTranscript = prefs.showVoiceTranscript;
+  state.voiceGreetingMode = prefs.voiceGreetingMode;
+  state.voiceGreetingText = prefs.voiceGreetingText;
 
   try {
     const [caps, st, eff, core, presetsRes, filesRes, replay, chimera, topo] = await Promise.all([
@@ -554,6 +559,10 @@ function wireEvents() {
     onOpenPipelineSettings: () => settingsModal?.open("pipeline"),
     onDiagnosticsChanged: () => inspector?.renderAudioDiagnostics(),
     onMicMeterChanged: (norm, dbfs) => settingsModal?.updateMicMeter(norm, dbfs),
+    onAecStatusChanged: (badge) => {
+      settingsModal?.updateAecBadge(badge);
+      inspector?.renderAudioDiagnostics();
+    },
     onShowVoiceTranscriptChanged(enabled) {
       const cb = $("set-show-voice-transcript");
       if (cb) cb.checked = Boolean(enabled);

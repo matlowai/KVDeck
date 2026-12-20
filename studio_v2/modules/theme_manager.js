@@ -6,6 +6,11 @@ export const THEME_STORAGE_KEY = "kvdeck_v2_theme";
 export const DEV_MODE_STORAGE_KEY = "kvdeck_v2_dev_mode";
 export const CLEAR_PROMPT_STORAGE_KEY = "kvdeck_v2_clear_prompt";
 export const SHOW_VOICE_TRANSCRIPT_STORAGE_KEY = "kvdeck_v2_show_voice_transcript";
+export const VOICE_GREETING_MODE_STORAGE_KEY = "kvdeck_v2_voice_greeting_mode";
+export const VOICE_GREETING_TEXT_STORAGE_KEY = "kvdeck_v2_voice_greeting_text";
+export const DEFAULT_VOICE_GREETING_MODE = "static";
+export const DEFAULT_VOICE_GREETING_TEXT = "Yo! Ready when you are.";
+export const VALID_VOICE_GREETING_MODES = new Set(["static", "llm_dynamic", "off"]);
 
 export const STUDIO_THEMES = [
   {
@@ -163,10 +168,58 @@ export function setShowVoiceTranscript(enabled) {
   return on;
 }
 
+export function getVoiceGreetingMode() {
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(VOICE_GREETING_MODE_STORAGE_KEY) : null;
+    if (raw && VALID_VOICE_GREETING_MODES.has(raw)) return raw;
+  } catch {
+    // ignore
+  }
+  return DEFAULT_VOICE_GREETING_MODE;
+}
+
+export function setVoiceGreetingMode(mode) {
+  const safe = VALID_VOICE_GREETING_MODES.has(mode) ? mode : DEFAULT_VOICE_GREETING_MODE;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(VOICE_GREETING_MODE_STORAGE_KEY, safe);
+    }
+  } catch {
+    // ignore
+  }
+  return safe;
+}
+
+export function getVoiceGreetingText() {
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(VOICE_GREETING_TEXT_STORAGE_KEY) : null;
+    if (raw && raw.trim()) return raw.trim().slice(0, 240);
+  } catch {
+    // ignore
+  }
+  return DEFAULT_VOICE_GREETING_TEXT;
+}
+
+export function setVoiceGreetingText(text) {
+  const clean = String(text || "").trim().slice(0, 240) || DEFAULT_VOICE_GREETING_TEXT;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(VOICE_GREETING_TEXT_STORAGE_KEY, clean);
+    }
+  } catch {
+    // ignore
+  }
+  return clean;
+}
+
 export function initThemeAndPrefs() {
   const theme = applyTheme(getSavedTheme());
   const devMode = applyDevMode(getDevMode());
   const clearPrompt = getClearPromptOnSubmit();
   const showVoiceTranscript = getShowVoiceTranscript();
-  return { theme, devMode, clearPrompt, showVoiceTranscript };
+  const voiceGreetingMode = getVoiceGreetingMode();
+  const voiceGreetingText = getVoiceGreetingText();
+  return { theme, devMode, clearPrompt, showVoiceTranscript, voiceGreetingMode, voiceGreetingText };
 }
