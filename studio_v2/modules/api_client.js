@@ -363,6 +363,55 @@ export const api = {
     return requestJson("/api/studio/timeline");
   },
 
+  // Wave E.1 — Coding Workspace Read-Only Git, Overview, Customizations & Thread Actions
+  getGitSummary() {
+    return requestJson("/api/studio/git/summary");
+  },
+
+  getGitDiff(path) {
+    return requestJson(`/api/studio/git/diff?path=${encodeURIComponent(String(path || ""))}`);
+  },
+
+  getOverview() {
+    return requestJson("/api/studio/overview");
+  },
+
+  getProjectCustomizations() {
+    return requestJson("/api/studio/projects/customizations");
+  },
+
+  readFile(path) {
+    return requestJson(`/api/studio/file?path=${encodeURIComponent(String(path || ""))}`);
+  },
+
+  renameThread(threadId, title) {
+    return requestJson("/api/studio/threads/rename", {
+      method: "POST",
+      body: { thread_id: threadId, title },
+    });
+  },
+
+  pinThread(threadId, pinned = true) {
+    return requestJson("/api/studio/threads/pin", {
+      method: "POST",
+      body: { thread_id: threadId, pinned: Boolean(pinned) },
+    });
+  },
+
+  deleteThread(threadId) {
+    return requestJson("/api/studio/threads/delete", {
+      method: "POST",
+      body: { thread_id: threadId },
+    });
+  },
+
+  selectThread(threadId) {
+    return requestJson("/api/studio/threads/select", {
+      method: "POST",
+      body: { thread_id: threadId },
+    });
+  },
+
   async streamChat(
     {
       message,

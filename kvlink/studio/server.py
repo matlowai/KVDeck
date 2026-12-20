@@ -1549,6 +1549,58 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, **self.kernel.tool_registry.list_skills_and_rules()})
             return
 
+        if path == "/api/studio/git/summary":
+            view = self._require_scoped_auth(qs, scope="studio.git")
+            if view is None:
+                return
+            from kvlink.studio.coding_workspace_api import get_git_summary
+
+            self.send_json(200, get_git_summary(self.kernel.workspace_root))
+            return
+
+        if path == "/api/studio/git/diff":
+            view = self._require_scoped_auth(qs, scope="studio.git")
+            if view is None:
+                return
+            from kvlink.studio.coding_workspace_api import get_git_file_diff
+
+            rel = (qs.get("path") or [""])[0]
+            try:
+                self.send_json(200, get_git_file_diff(self.kernel.workspace_root, rel))
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_GIT_DIFF_PATH"})
+            return
+
+        if path == "/api/studio/overview":
+            view = self._require_scoped_auth(qs, scope="studio.overview")
+            if view is None:
+                return
+            from kvlink.studio.coding_workspace_api import build_overview_snapshot
+
+            self.send_json(
+                200,
+                build_overview_snapshot(self.kernel, server=self.server, view=view),
+            )
+            return
+
+        if path == "/api/studio/projects/customizations":
+            view = self._require_scoped_auth(qs, scope="studio.projects")
+            if view is None:
+                return
+            from kvlink.studio.coding_workspace_api import scan_project_customizations
+
+            ctx_win = int(getattr(self.kernel, "context_window", 262144) or 262144)
+            self.send_json(
+                200,
+                scan_project_customizations(
+                    self.kernel.workspace_root,
+                    tool_registry=getattr(self.kernel, "tool_registry", None),
+                    context_window=ctx_win,
+                    active_bricks=getattr(self.kernel, "active_bricks", None),
+                ),
+            )
+            return
+
         if path == "/api/studio/mcp/servers":
             view = self._resolve_caller_view(qs)
             if view.principal != "human":

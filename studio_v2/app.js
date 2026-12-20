@@ -11,6 +11,10 @@ import { createVoiceStageController } from "./modules/door_voice.js";
 import { createGuardrailsController } from "./modules/guardrails_panel.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
 import { createKvCoreWizardController } from "./modules/kvcore_wizard.js";
+import { createLayoutModesController } from "./modules/layout_modes.js";
+import { createOverviewHudController } from "./modules/overview_hud.js";
+import { createRightSplitStageController } from "./modules/right_split_stage.js";
+import { createThreadMenuController } from "./modules/thread_menu.js";
 import {
   applyDisplayRenderFilters,
   createMessageActionsController,
@@ -60,6 +64,10 @@ const state = {
   enableToolsMode: false,
   displayFilters: getDisplayFilters(),
   theme: "obsidian-dark",
+  layoutMode: "knowledge",
+  chatWidth: "default",
+  chatSteps: "default",
+  overview: null,
   devMode: false,
   neuralLinkXray: false,
   lastEarXray: null,
@@ -135,6 +143,10 @@ let messageActions = null;
 let challengeDrawer = null;
 let sigkvCtrl = null;
 let kvCoreWizard = null;
+let layoutModes = null;
+let overviewHud = null;
+let rightSplit = null;
+let threadMenu = null;
 
 function renderChrome() {
   const caps = state.capabilities;
@@ -692,6 +704,8 @@ async function refreshLightState() {
   voiceStage?.renderVoiceStage();
   skinHost?.notifyState(state.studioState);
   kvCoreWizard?.updateContextWrapBanner();
+  layoutModes?.renderProjectRail();
+  overviewHud?.refresh().catch(() => {});
 }
 
 async function refreshCoreAndEvents() {
@@ -761,7 +775,7 @@ async function bootstrap() {
   state.voiceGreetingText = prefs.voiceGreetingText;
 
   try {
-    const [caps, st, eff, core, presetsRes, filesRes, replay, chimera, topo] = await Promise.all([
+    const [caps, st, eff, core, presetsRes, filesRes, replay, chimera, topo, overviewSnap] = await Promise.all([
       api.getCapabilities(),
       api.getState(),
       api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
@@ -771,6 +785,7 @@ async function bootstrap() {
       api.replayEvents({ afterCursor: 0, limit: 128 }).catch(() => ({ events: [], latest_cursor: 0 })),
       api.getChimeraStatus().catch(() => null),
       api.getPipelineTopology().catch(() => null),
+      api.getOverview().catch(() => null),
     ]);
     state.capabilities = caps;
     state.studioState = st;
@@ -782,6 +797,7 @@ async function bootstrap() {
     state.latestCursor = Number(replay?.latest_cursor || 0);
     state.chimeraStatus = chimera;
     state.topology = topo;
+    state.overview = overviewSnap;
     if (topo?.voice_reasoning_effort) {
       state.voiceReasoningEffort = topo.voice_reasoning_effort;
     } else if (chimera?.voice_reasoning_effort) {
@@ -794,6 +810,8 @@ async function bootstrap() {
 
     renderChrome();
     renderSidebarLists();
+    layoutModes?.renderProjectRail();
+    overviewHud?.renderPreComposerBar();
     renderBackboneMenu();
     renderChatMessages();
     voiceStage?.renderVoiceStage();
@@ -901,6 +919,76 @@ function wireEvents() {
     onRefreshLight: refreshLightState,
   });
 
+  rightSplit = createRightSplitStageController({
+    state,
+    onMountFile: async (path) => {
+      if (!path) return;
+      try {
+        await api.mountFile(path, "T1");
+        showToast(`Mounted ${path} into T1`);
+        await refreshLightState();
+      } catch (err) {
+        showToast(`Mount failed: ${err.message}`, true);
+      }
+    },
+  });
+
+  overviewHud = createOverviewHudController({
+    state,
+    onOpenReview: () => rightSplit?.openReviewTab(),
+    onOpenFiles: () => {
+      const first = state.files?.[0];
+      const p = typeof first === "string" ? first : first?.path;
+      if (p) rightSplit?.openFileTab(p);
+      else openWorkspace("code_ide");
+    },
+    onOpenTerminal: () => rightSplit?.openTerminalTab(),
+    onOpenPlugins: () => switchDoor("tools"),
+    onOverviewUpdated: () => layoutModes?.renderProjectRail(),
+  });
+
+  layoutModes = createLayoutModesController({
+    state,
+    onLayoutChanged: () => overviewHud?.renderPreComposerBar(),
+    onSelectThread: async (threadId) => {
+      try {
+        await api.selectThread(threadId);
+        switchDoor("chat");
+        await refreshLightState();
+      } catch (err) {
+        showToast(`Thread select failed: ${err.message}`, true);
+      }
+    },
+    onNewChatInProject: (projName) => {
+      if (state.voiceModeActive) voiceStage.exitVoiceMode();
+      state.chatTurns = [];
+      switchDoor("chat");
+      renderChatMessages();
+      $("chat-input")?.focus();
+      showToast(`New chat in ${projName}`);
+    },
+    onOpenPlugins: () => switchDoor("tools"),
+    onRunShySleep: async () => {
+      try {
+        const res = await api.runSleepConsolidate({});
+        showToast(`SHY Sleep complete (decayed=${res.decayed_bricks ?? 0})`);
+        await refreshCoreAndEvents();
+      } catch (err) {
+        showToast(`SHY Sleep failed: ${err.message}`, true);
+      }
+    },
+  });
+
+  threadMenu = createThreadMenuController({
+    state,
+    isThreadPinned: (tid) => layoutModes?.isThreadPinned(tid) || false,
+    onToggleLocalPin: (tid, val) => layoutModes?.toggleLocalPin(tid, val),
+    onArchiveLocal: (tid, val) => layoutModes?.toggleLocalArchive(tid, val),
+    onOpenSplit: () => rightSplit?.togglePane(true),
+    onRefreshLight: refreshLightState,
+    onRefreshCore: refreshCoreAndEvents,
+  });
+
   guardrailsCtrl = createGuardrailsController({
     state,
     getWebMCPTools: () => webmcp?.getStatus()?.allTools?.map((n) => ({ name: n })) || [],
@@ -995,6 +1083,10 @@ function wireEvents() {
   sigkvCtrl.wire();
   kvCoreWizard.wire();
   messageActions.wire();
+  rightSplit.wire();
+  overviewHud.wire();
+  layoutModes.wire();
+  threadMenu.wire();
 
   $("btn-sidebar-collapse")?.addEventListener("click", () => {
     state.sidebarCollapsed = true;
