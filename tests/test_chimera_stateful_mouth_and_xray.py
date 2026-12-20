@@ -49,6 +49,7 @@ from kvlink.chimera.flare_audio_bridge import (
 from kvlink.chimera.streaming_tts import (
     IncrementalSpeechDeltaBuffer,
     StatefulMouthStreamClient,
+    _decode_mouth_response_pcm16,
     derive_mouth_stream_url,
 )
 from kvlink.studio.pipeline_topology import build_pipeline_topology
@@ -312,6 +313,77 @@ class TestStatefulMouthStreamClient(unittest.TestCase):
             handle2 = client.open_turn()
             self.assertEqual(handle2.mode, "fallback_speak")
             self.assertEqual(len(st.mouth_stream_calls), prev_stream_probes)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_decode_mouth_response_wav_with_extra_riff_chunks_before_data(self) -> None:
+        pcm_expected = _pcm16_tone(128, amp=4321)
+        # Build valid RIFF/WAVE with JUNK (odd size to test 2-byte alignment!), LIST/INFO, and fact chunks before data,
+        # plus a trailing LIST chunk after data.
+        fmt_payload = struct.pack("<HHIIHH", 1, 1, 24_000, 48_000, 2, 16)
+        fmt_chunk = b"fmt " + struct.pack("<I", len(fmt_payload)) + fmt_payload
+        junk_payload = b"ODD_JUNK_DATA"  # 13 bytes (odd -> requires 1-byte pad!)
+        junk_chunk = b"JUNK" + struct.pack("<I", len(junk_payload)) + junk_payload + b"\x00"
+        info_payload = b"INFO" + b"ISFT" + struct.pack("<I", 8) + b"KVDeck!\x00"
+        list_chunk = b"LIST" + struct.pack("<I", len(info_payload)) + info_payload
+        fact_payload = struct.pack("<I", 128)
+        fact_chunk = b"fact" + struct.pack("<I", len(fact_payload)) + fact_payload
+        data_chunk = b"data" + struct.pack("<I", len(pcm_expected)) + pcm_expected
+        trailing_list = b"LIST" + struct.pack("<I", len(info_payload)) + info_payload
+        body = b"WAVE" + fmt_chunk + junk_chunk + list_chunk + fact_chunk + data_chunk + trailing_list
+        wav_bytes = b"RIFF" + struct.pack("<I", len(body)) + body
+
+        # Hardcoded 44-byte slice would have been completely wrong here!
+        self.assertNotEqual(wav_bytes[44:], pcm_expected)
+
+        chunks = _decode_mouth_response_pcm16({"audio_wav_b64": base64.b64encode(wav_bytes).decode("ascii")})
+        self.assertEqual(chunks, [pcm_expected])
+
+        # Non-RIFF bytes in audio_wav_b64 MUST be rejected unless raw PCM is explicitly signaled
+        with self.assertRaises(ValueError):
+            _decode_mouth_response_pcm16({"audio_wav_b64": base64.b64encode(pcm_expected).decode("ascii")})
+
+        # Explicitly signaled headerless raw PCM succeeds cleanly
+        raw_chunks = _decode_mouth_response_pcm16(
+            {"audio_wav_b64": base64.b64encode(pcm_expected).decode("ascii"), "raw_pcm": True}
+        )
+        self.assertEqual(raw_chunks, [pcm_expected])
+
+    def test_stream_supported_cooldown_recovers_after_transient_404(self) -> None:
+        fake_now = [1000.0]
+        st = _MockSidecarState(support_mouth_stream=False)
+        srv, port = _start_mock_sidecar(st)
+        try:
+            client = StatefulMouthStreamClient(
+                mouth_url=f"http://127.0.0.1:{port}/v1/mouth/speak",
+                retry_cooldown_s=60.0,
+                clock_fn=lambda: fake_now[0],
+            )
+            # 1. Transient 404 -> fallback_speak + cooldown armed
+            h1 = client.open_turn()
+            self.assertEqual(h1.mode, "fallback_speak")
+            self.assertFalse(client.stream_supported)
+            self.assertEqual(client.stream_probe_retry_after, 1060.0)
+            probes_after_1 = len(st.mouth_stream_calls)
+            self.assertEqual(probes_after_1, 1)
+
+            # 2. Sidecar recovers, but cooldown has NOT expired yet -> stays on fallback without probing
+            st.support_mouth_stream = True
+            fake_now[0] = 1030.0
+            h2 = client.open_turn()
+            self.assertEqual(h2.mode, "fallback_speak")
+            self.assertEqual(len(st.mouth_stream_calls), probes_after_1)
+
+            # 3. Once cooldown expires -> automatically re-probes and recovers to stateful_stream!
+            fake_now[0] = 1060.0
+            h3 = client.open_turn()
+            self.assertEqual(h3.mode, "stateful_stream")
+            self.assertTrue(client.stream_supported)
+            self.assertIsNone(client.stream_probe_retry_after)
+            self.assertEqual(len(st.mouth_stream_calls), probes_after_1 + 1)
+            self.assertIsNotNone(h3.stream_id)
+            h3.finish()
         finally:
             srv.shutdown()
             srv.server_close()

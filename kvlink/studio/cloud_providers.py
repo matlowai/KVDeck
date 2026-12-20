@@ -109,19 +109,51 @@ def _atomic_write_0600(target: Path, data: bytes) -> None:
     tmp = target.parent / f".{target.name}.{secrets.token_hex(6)}.tmp"
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.write(fd, data)
+        mv = memoryview(data)
+        total = 0
+        while total < len(mv):
+            written = os.write(fd, mv[total:])
+            if written <= 0:
+                raise OSError("Short write while persisting credential file")
+            total += written
         os.fsync(fd)
-    finally:
+    except Exception:
         os.close(fd)
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    if os.name == "posix":
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            try:
+                os.unlink(str(tmp))
+            except OSError:
+                pass
+            raise
+    else:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
     try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(str(tmp), str(target))
-    try:
+        os.replace(str(tmp), str(target))
+    except Exception:
+        try:
+            os.unlink(str(tmp))
+        except OSError:
+            pass
+        raise
+    if os.name == "posix":
         os.chmod(target, 0o600)
-    except OSError:
-        pass
+    else:
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
 
 
 def _ctr_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
@@ -740,7 +772,15 @@ class CloudProviderManager:
             raise PermissionError("Cloud models are disabled (enable_cloud_models=False)")
         parsed = urllib.parse.urlparse(str(origin or "").strip())
         host = (parsed.hostname or "").lower()
-        if parsed.scheme not in ("http", "https") or host not in LOOPBACK_HOSTS:
+        if (
+            parsed.scheme not in ("http", "https")
+            or host not in LOOPBACK_HOSTS
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
             raise ValueError("OpenRouter OAuth PKCE callback origin must be localhost or 127.0.0.1")
 
         clean_origin = f"{parsed.scheme}://{parsed.netloc}"

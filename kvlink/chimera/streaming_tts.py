@@ -21,15 +21,18 @@ import asyncio
 import base64
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+import io
 import json
 import re
 import socket
+import struct
 import threading
 import time
 from typing import Any, Optional
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 
 from kvlink.chimera.abi import CancellationToken
 from kvlink.chimera.prosody_dsp import (
@@ -524,6 +527,45 @@ class IncrementalSpeechDeltaBuffer:
         return []
 
 
+_RAW_PCM_FORMATS = frozenset({"pcm", "pcm16", "raw_pcm", "raw_pcm16", "s16le", "linear16"})
+
+
+def _extract_wav_pcm16(raw_wav: bytes, *, allow_raw_pcm: bool = False) -> bytes:
+    """Extract PCM16 payload from a RIFF/WAVE container (handling LIST/INFO/JUNK/fact chunks).
+
+    Falls back to returning raw headerless bytes ONLY when ``allow_raw_pcm=True`` is explicitly set.
+    """
+    if not raw_wav:
+        return b""
+    if len(raw_wav) >= 12 and raw_wav[:4] == b"RIFF" and raw_wav[8:12] == b"WAVE":
+        try:
+            with wave.open(io.BytesIO(raw_wav), "rb") as wf:
+                return wf.readframes(wf.getnframes())
+        except wave.Error:
+            pass
+        # Fallback RIFF subchunk parser for non-standard/extensible/streaming RIFF WAV headers
+        offset = 12
+        total_len = len(raw_wav)
+        while offset + 8 <= total_len:
+            chunk_id = raw_wav[offset : offset + 4]
+            chunk_size = struct.unpack_from("<I", raw_wav, offset + 4)[0]
+            data_start = offset + 8
+            if chunk_id == b"data":
+                if chunk_size == 0xFFFFFFFF or data_start + chunk_size > total_len:
+                    return raw_wav[data_start:]
+                return raw_wav[data_start : data_start + chunk_size]
+            # RIFF chunks are padded to even (2-byte word) boundaries
+            step = chunk_size + (chunk_size & 1)
+            if data_start + step > total_len:
+                break
+            offset = data_start + step
+        raise ValueError("Invalid WAV payload: missing RIFF 'data' chunk")
+
+    if allow_raw_pcm:
+        return raw_wav
+    raise ValueError("Invalid WAV payload: missing RIFF/WAVE header (pass pcm16_b64 or explicit raw_pcm signal for headerless PCM)")
+
+
 def _decode_mouth_response_pcm16(resp: Mapping[str, Any]) -> list[bytes]:
     if not isinstance(resp, Mapping):
         return []
@@ -532,7 +574,13 @@ def _decode_mouth_response_pcm16(resp: Mapping[str, Any]) -> list[bytes]:
         return [raw] if raw else []
     if resp.get("audio_wav_b64"):
         raw_wav = base64.b64decode(str(resp["audio_wav_b64"]))
-        pcm = raw_wav[44:] if len(raw_wav) > 44 else raw_wav
+        fmt = str(resp.get("audio_format") or resp.get("format") or "").strip().lower()
+        allow_raw_pcm = bool(
+            resp.get("raw_pcm")
+            or resp.get("headerless_pcm")
+            or fmt in _RAW_PCM_FORMATS
+        )
+        pcm = _extract_wav_pcm16(raw_wav, allow_raw_pcm=allow_raw_pcm)
         return [pcm] if pcm else []
     return []
 
@@ -725,13 +773,18 @@ class StatefulMouthStreamClient:
         timeout_s: float = 30.0,
         post_json_fn: Optional[Callable[[str, Mapping[str, Any], float], tuple[int, dict[str, Any]]]] = None,
         prefer_stream: bool = True,
+        retry_cooldown_s: float = 60.0,
+        clock_fn: Optional[Callable[[], float]] = None,
     ) -> None:
         self.speak_url = str(mouth_url).strip()
         self.stream_url = str(stream_url).strip() if stream_url else derive_mouth_stream_url(self.speak_url)
         self.timeout_s = float(timeout_s)
         self._post_fn = post_json_fn or _default_post_json
         self._prefer_stream = bool(prefer_stream)
+        self.retry_cooldown_s = max(0.0, float(retry_cooldown_s))
+        self._clock_fn = clock_fn or time.monotonic
         self._stream_supported: Optional[bool] = None if prefer_stream else False
+        self._stream_probe_retry_after: Optional[float] = None
         self._lock = threading.Lock()
 
     @property
@@ -739,9 +792,15 @@ class StatefulMouthStreamClient:
         with self._lock:
             return self._stream_supported
 
+    @property
+    def stream_probe_retry_after(self) -> Optional[float]:
+        with self._lock:
+            return self._stream_probe_retry_after
+
     def reset_capability_cache(self) -> None:
         with self._lock:
             self._stream_supported = None if self._prefer_stream else False
+            self._stream_probe_retry_after = None
 
     def _post(self, url: str, payload: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         return self._post_fn(url, payload, self.timeout_s)
@@ -760,8 +819,17 @@ class StatefulMouthStreamClient:
         max_frames: Optional[int] = None,
     ) -> StatefulMouthTurnHandle:
         scales = {str(k): float(v) for k, v in (steering_scales or {}).items()}
+        now = float(self._clock_fn())
         with self._lock:
-            try_stream = self._stream_supported is not False
+            if not self._prefer_stream:
+                try_stream = False
+            elif self._stream_supported is False:
+                try_stream = (
+                    self._stream_probe_retry_after is not None
+                    and now >= self._stream_probe_retry_after
+                )
+            else:
+                try_stream = True
 
         if try_stream:
             open_body: dict[str, Any] = {
@@ -784,12 +852,15 @@ class StatefulMouthStreamClient:
                 status, resp = 404, {"ok": False, "error": "mouth_stream_unsupported"}
 
             if status in (404, 405, 501):
-                # Older sidecar does not advertise `/v1/mouth/stream` -> seamless `/v1/mouth/speak` fallback
+                # Sidecar does not currently advertise `/v1/mouth/stream` -> seamless `/v1/mouth/speak`
+                # fallback with cooldown re-probe so transient restarts recover automatically.
                 with self._lock:
                     self._stream_supported = False
+                    self._stream_probe_retry_after = float(self._clock_fn()) + self.retry_cooldown_s
             elif 200 <= status < 300 and resp.get("ok") and resp.get("stream_id"):
                 with self._lock:
                     self._stream_supported = True
+                    self._stream_probe_retry_after = None
                 return StatefulMouthTurnHandle(
                     client=self,
                     mode="stateful_stream",

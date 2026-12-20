@@ -22,6 +22,7 @@ import signal
 import threading
 import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
@@ -150,6 +151,95 @@ def _reject_subpath_traversal(payload: dict[str, Any]) -> None:
         raw = str(val).strip()
         if "\x00" in raw or ".." in raw or "/" in raw or "\\" in raw or raw.startswith("."):
             raise ValueError(f"Path traversal rejected in '{key}': {raw!r}")
+
+
+def _resolve_loopback_oauth_origin(host_header: Optional[str], bound_port: int) -> str:
+    """Strictly validate HTTP Host header against allowed loopback origins for bound_port.
+
+    Accepts only exact canonical loopback host:port matches (`127.0.0.1:<port>`,
+    `localhost:<port>`, `[::1]:<port>`). Any external, spoofed, malformed, or wrong-port
+    Host header safely falls back to `http://127.0.0.1:<bound_port>`.
+    """
+    port = int(bound_port)
+    fallback = f"http://127.0.0.1:{port}"
+    raw = str(host_header or "").strip()
+    if not raw or any(ch in raw for ch in ("/", "\\", "@", "?", "#", " ", "\r", "\n", "\t")):
+        return fallback
+    low = raw.lower()
+    allowed_exact = {
+        f"127.0.0.1:{port}": f"http://127.0.0.1:{port}",
+        f"localhost:{port}": f"http://localhost:{port}",
+        f"[::1]:{port}": f"http://[::1]:{port}",
+    }
+    if port == 80:
+        allowed_exact["127.0.0.1"] = "http://127.0.0.1:80"
+        allowed_exact["localhost"] = "http://localhost:80"
+        allowed_exact["[::1]"] = "http://[::1]:80"
+    return allowed_exact.get(low, fallback)
+
+
+def _build_cloud_chat_messages(
+    kernel: Any,
+    body: dict[str, Any],
+    *,
+    thread_id: str,
+    view: Optional[CallerView] = None,
+) -> list[dict[str, Any]]:
+    """Assemble multi-turn conversation messages for cloud chat mirroring local linear chat history."""
+    cur_msg = str(body.get("message") or "")
+    sys_override = str(body["system_prompt_override"]).strip() if body.get("system_prompt_override") else None
+    soul_preset = str(body["soul_preset"]).strip() if body.get("soul_preset") else None
+
+    raw_history = body.get("history") if isinstance(body.get("history"), list) else None
+    if raw_history is None and isinstance(body.get("messages"), list):
+        raw_history = body.get("messages")
+
+    if raw_history:
+        msgs: list[dict[str, Any]] = []
+        if sys_override:
+            msgs.append({"role": "system", "content": sys_override})
+        for entry in raw_history:
+            if not isinstance(entry, dict):
+                continue
+            if "role" in entry and "content" in entry:
+                role = str(entry.get("role") or "").strip().lower()
+                content = str(entry.get("content") or "")
+                if role in ("system", "user", "assistant") and content:
+                    if role == "system" and sys_override and content.strip() == sys_override:
+                        continue
+                    msgs.append({"role": role, "content": content})
+            elif "user" in entry or "assistant" in entry:
+                u_txt = str(entry.get("user") or "")
+                a_txt = str(entry.get("assistant") or "")
+                if u_txt:
+                    msgs.append({"role": "user", "content": u_txt})
+                if a_txt:
+                    msgs.append({"role": "assistant", "content": a_txt})
+        if cur_msg:
+            if not (msgs and msgs[-1].get("role") == "user" and msgs[-1].get("content") == cur_msg):
+                msgs.append({"role": "user", "content": cur_msg})
+        elif not msgs:
+            msgs.append({"role": "user", "content": ""})
+        return msgs
+
+    composed = kernel.compose_chat_context(
+        cur_msg,
+        thread_id=thread_id,
+        enable_tools=False,
+        view=view,
+        context_mode="legacy",
+        soul_preset=soul_preset,
+        system_prompt_override=sys_override,
+    )
+    msgs = list(composed.get("messages") or [])
+    if (
+        len(msgs) >= 2
+        and msgs[-1].get("role") == "user"
+        and msgs[-2].get("role") == "user"
+        and msgs[-1].get("content") == msgs[-2].get("content")
+    ):
+        msgs.pop()
+    return msgs
 
 
 class StudioHTTPServer(ThreadingHTTPServer):
@@ -4245,10 +4335,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/auth/openrouter/start":
-            host_hdr = str(self.headers.get("Host") or "").strip()
-            if not host_hdr:
-                host_hdr = f"127.0.0.1:{self.server.server_address[1]}"
-            origin = f"http://{host_hdr}"
+            bound_port = int(self.server.server_address[1])
+            origin = _resolve_loopback_oauth_origin(self.headers.get("Host"), bound_port)
             try:
                 res = self.server.cloud_manager.start_openrouter_pkce(origin)
                 self.send_json(200, res)
@@ -4446,10 +4534,40 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             try:
-                msgs: list[dict[str, Any]] = []
-                if body.get("system_prompt_override"):
-                    msgs.append({"role": "system", "content": str(body["system_prompt_override"])})
-                msgs.append({"role": "user", "content": str(body.get("message") or "")})
+                session_id = str(body["session_id"]).strip() if body.get("session_id") else None
+                scope = self.kernel.get_session(session_id, create=True) if session_id is not None else None
+                tid = (
+                    str(body.get("thread_id") or "").strip()
+                    or (scope.active_thread_id if scope and scope.active_thread_id else self.kernel.active_thread_id)
+                )
+                ephemeral = bool(body.get("ephemeral", False))
+                if not ephemeral:
+                    with self.kernel._lock:
+                        if tid not in self.kernel.threads:
+                            self.kernel.threads[tid] = {
+                                "id": tid,
+                                "title": "Session",
+                                "parent_id": None,
+                                "fork_turn_index": None,
+                                "base_checkpoint_id": None,
+                                "horizon_rank": None,
+                                "horizon_immutable": False,
+                                "strip_summaries": False,
+                                "mode": "legacy",
+                                "turns": [],
+                                "created_at": round(time.time(), 3),
+                            }
+                    if session_id is None:
+                        self.kernel.active_thread_id = tid
+                    elif scope is not None:
+                        scope.active_thread_id = tid
+
+                msgs = _build_cloud_chat_messages(
+                    self.kernel,
+                    body,
+                    thread_id=tid,
+                    view=view,
+                )
                 res = self.server.cloud_manager.execute_cloud_chat(
                     provider=raw_cloud_provider,
                     model=raw_model_arg or None,
@@ -4457,20 +4575,42 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     max_tokens=int(body.get("max_tokens") or 262144),
                     provider_max_tokens=int(body["provider_max_tokens"]) if body.get("provider_max_tokens") else None,
                 )
-                if res.get("think"):
-                    self._send_sse("think", {"delta": res["think"]})
-                if res.get("content"):
-                    self._send_sse("content", {"delta": res["content"]})
+                reply_content = str(res.get("content") or "")
+                reply_think = str(res.get("think") or "")
+                receipt = dict(res.get("receipt") or {})
+                turn_id = f"turn_{uuid.uuid4().hex[:8]}"
+                turn_payload: dict[str, Any] = {
+                    "id": turn_id,
+                    "thread_id": tid,
+                    "user": str(body.get("message") or ""),
+                    "assistant": reply_content,
+                    "content": reply_content,
+                    "think": reply_think,
+                    "has_thinking": bool(reply_think),
+                    "paged_out": False,
+                    "kind": "chat",
+                    "context_mode": f"cloud:{raw_cloud_provider}",
+                    "receipt": receipt,
+                    "ts": round(time.time(), 3),
+                }
+                if not ephemeral:
+                    with self.kernel._lock:
+                        thr = self.kernel.threads[tid]
+                        turn_payload["turn_index"] = len(thr.get("turns") or [])
+                        thr["turns"].append(dict(turn_payload))
+                        thr["updated_at"] = turn_payload["ts"]
+                    self.kernel._persist_thread_context(tid)
+
+                if reply_think:
+                    self._send_sse("think", {"delta": reply_think})
+                if reply_content:
+                    self._send_sse("content", {"delta": reply_content})
                 self._send_sse(
                     "done",
                     {
                         "ok": True,
-                        "turn": {
-                            "content": res.get("content", ""),
-                            "think": res.get("think", ""),
-                            "receipt": res.get("receipt", {}),
-                        },
-                        "receipt": res.get("receipt", {}),
+                        "turn": turn_payload,
+                        "receipt": receipt,
                     },
                 )
             except Exception as e:

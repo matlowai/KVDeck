@@ -24,6 +24,7 @@ import pytest
 from kvlink.studio.cloud_providers import (
     CloudProviderManager,
     TieredSecretStore,
+    _atomic_write_0600,
     build_anthropic_messages_payload,
     build_openai_compat_payload,
     compute_pkce_s256_challenge,
@@ -36,7 +37,11 @@ from kvlink.studio.cloud_providers import (
 )
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
-from kvlink.studio.server import StudioHTTPServer
+from kvlink.studio.server import (
+    StudioHTTPServer,
+    _build_cloud_chat_messages,
+    _resolve_loopback_oauth_origin,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STUDIO_V2_DIR = REPO_ROOT / "studio_v2"
@@ -559,3 +564,239 @@ def test_wave_e2_frontend_appearance_shortcuts_cloud_ui_helpers():
     assert out["ctxLabel"] == "1M"
     assert out["catHasFree"] is True
     assert out["catHasDate"] is True
+
+
+def test_regression_oauth_start_rejects_spoofed_host_header(tmp_path: Path):
+    # Unit validation of canonical loopback Host allowlist
+    assert _resolve_loopback_oauth_origin("127.0.0.1:8770", 8770) == "http://127.0.0.1:8770"
+    assert _resolve_loopback_oauth_origin("localhost:8770", 8770) == "http://localhost:8770"
+    assert _resolve_loopback_oauth_origin("LOCALHOST:8770", 8770) == "http://localhost:8770"
+    assert _resolve_loopback_oauth_origin("[::1]:8770", 8770) == "http://[::1]:8770"
+    # Spoofed, external, wrong-port, missing-port, userinfo, or path-injected hosts MUST fall back to bound loopback
+    for bad_host in (
+        "",
+        None,
+        "evil.example.com",
+        "evil.example.com:8770",
+        "127.0.0.1:9999",
+        "localhost",
+        "user@127.0.0.1:8770",
+        "127.0.0.1:8770/evil",
+        "127.0.0.1:8770?next=https://evil.example",
+    ):
+        assert _resolve_loopback_oauth_origin(bad_host, 8770) == "http://127.0.0.1:8770", f"Failed for {bad_host!r}"
+
+    # End-to-end HTTP test even when extra_allowed_hosts permits an external Host header
+    ws = tmp_path / "ws_oauth_host"
+    ws.mkdir(parents=True, exist_ok=True)
+    guardrails = GuardrailsEngine(
+        workspace_root=ws,
+        audit_path=tmp_path / "audit.jsonl",
+        extra_allowed_hosts=("evil.example.com",),
+    )
+    kernel = StudioKernel(
+        workspace_root=ws,
+        guardrails=guardrails,
+        state_dir=tmp_path / "state",
+        studio_ui_dir=REPO_ROOT / "studio",
+        auto_persist=False,
+    )
+    cloud_mgr = CloudProviderManager(config_dir=tmp_path / "cloud_cfg", store_mode="file")
+    cloud_mgr.update_config({"enable_cloud_models": True})
+    srv = StudioHTTPServer(("127.0.0.1", 0), kernel, chimera_mode="loopback_echo", cloud_manager=cloud_mgr)
+    srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_t.start()
+    try:
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        req = urllib.request.Request(
+            f"{base}/api/studio/auth/openrouter/start",
+            data=b"{}",
+            method="POST",
+            headers={
+                "Host": f"evil.example.com:{port}",
+                "X-Studio-Human-Token": guardrails.human_token,
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        assert data["ok"] is True
+        assert data["callback_url"].startswith(f"http://127.0.0.1:{port}/api/studio/auth/openrouter/callback?")
+        assert "evil.example.com" not in data["callback_url"]
+        assert "evil.example.com" not in data["auth_url"]
+
+        # Valid localhost:<bound_port> Host header is preserved
+        req_local = urllib.request.Request(
+            f"{base}/api/studio/auth/openrouter/start",
+            data=b"{}",
+            method="POST",
+            headers={
+                "Host": f"localhost:{port}",
+                "X-Studio-Human-Token": guardrails.human_token,
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req_local, timeout=5) as resp:
+            data_local = json.loads(resp.read().decode("utf-8"))
+        assert data_local["callback_url"].startswith(f"http://localhost:{port}/api/studio/auth/openrouter/callback?")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        srv_t.join(timeout=5)
+
+
+def test_regression_cloud_chat_preserves_multiturn_history(tmp_path: Path):
+    received_payloads: list[dict] = []
+
+    class _MockChatUpstream(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            received_payloads.append(raw)
+            turn_n = len(received_payloads)
+            body = json.dumps(
+                {
+                    "choices": [{"message": {"content": f"Cloud reply #{turn_n}"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 12 * turn_n, "completion_tokens": 4},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockChatUpstream)
+    mock_port = mock_srv.server_address[1]
+    mock_t = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+    mock_t.start()
+
+    ws = tmp_path / "ws_cloud_hist"
+    ws.mkdir(parents=True, exist_ok=True)
+    guardrails = GuardrailsEngine(workspace_root=ws, audit_path=tmp_path / "audit.jsonl")
+    kernel = StudioKernel(
+        workspace_root=ws,
+        guardrails=guardrails,
+        state_dir=tmp_path / "state",
+        studio_ui_dir=REPO_ROOT / "studio",
+        auto_persist=False,
+    )
+    cloud_mgr = CloudProviderManager(
+        config_dir=tmp_path / "cloud_cfg",
+        store_mode="file",
+        openrouter_chat_url=f"http://127.0.0.1:{mock_port}/api/v1/chat/completions",
+    )
+    cloud_mgr.update_config(
+        {
+            "enable_cloud_models": True,
+            "provider": "openrouter",
+            "base_url": f"http://127.0.0.1:{mock_port}/api/v1/chat/completions",
+            "default_model": "prime-intellect/intellect-4:free",
+            "api_key": "sk-or-v1-testmultiturnkey999",
+        }
+    )
+    srv = StudioHTTPServer(("127.0.0.1", 0), kernel, chimera_mode="loopback_echo", cloud_manager=cloud_mgr)
+    srv_t = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_t.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        hdrs = {"X-Studio-Human-Token": guardrails.human_token, "Content-Type": "application/json"}
+
+        def _post_chat(payload: dict) -> str:
+            req = urllib.request.Request(
+                f"{base}/api/studio/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers=hdrs,
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.read().decode("utf-8")
+
+        # Turn 1
+        sse1 = _post_chat(
+            {
+                "thread_id": "cloud_mt_thread",
+                "cloud_provider": "openrouter",
+                "system_prompt_override": "Be concise.",
+                "message": "My codename is Orion.",
+            }
+        )
+        assert "Cloud reply #1" in sse1
+        assert received_payloads[0]["messages"] == [
+            {"role": "system", "content": "Be concise."},
+            {"role": "user", "content": "My codename is Orion."},
+        ]
+
+        # Turn 2 on the same thread MUST include Turn 1 user+assistant history
+        sse2 = _post_chat(
+            {
+                "thread_id": "cloud_mt_thread",
+                "cloud_provider": "openrouter",
+                "system_prompt_override": "Be concise.",
+                "message": "What is my codename?",
+            }
+        )
+        assert "Cloud reply #2" in sse2
+        assert received_payloads[1]["messages"] == [
+            {"role": "system", "content": "Be concise."},
+            {"role": "user", "content": "My codename is Orion."},
+            {"role": "assistant", "content": "Cloud reply #1"},
+            {"role": "user", "content": "What is my codename?"},
+        ]
+
+        # Explicit history array avoids duplicating trailing user message & system prompt
+        deduped = _build_cloud_chat_messages(
+            kernel,
+            {
+                "system_prompt_override": "Stay exact.",
+                "history": [
+                    {"role": "system", "content": "Stay exact."},
+                    {"role": "user", "content": "Step 1"},
+                    {"role": "assistant", "content": "Done 1"},
+                    {"role": "user", "content": "Step 2"},
+                ],
+                "message": "Step 2",
+            },
+            thread_id="cloud_mt_thread",
+        )
+        assert deduped == [
+            {"role": "system", "content": "Stay exact."},
+            {"role": "user", "content": "Step 1"},
+            {"role": "assistant", "content": "Done 1"},
+            {"role": "user", "content": "Step 2"},
+        ]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        srv_t.join(timeout=5)
+        mock_srv.shutdown()
+        mock_srv.server_close()
+        mock_t.join(timeout=5)
+
+
+def test_regression_atomic_write_0600_fails_closed_on_chmod_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    if os.name != "posix":
+        pytest.skip("POSIX-only 0600 chmod enforcement test")
+
+    cfg_dir = tmp_path / "strict_0600"
+    target = cfg_dir / "cloud_credentials.json"
+    real_chmod = os.chmod
+
+    def _failing_chmod(path, mode, *args, **kwargs):
+        if mode == 0o600:
+            raise PermissionError("simulated chmod 0600 failure")
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", _failing_chmod)
+
+    with pytest.raises(PermissionError, match="simulated chmod 0600 failure"):
+        _atomic_write_0600(target, b'{"secret":"must-not-land-world-readable"}')
+
+    # Target MUST NOT exist and temp file MUST be unlinked cleanly
+    assert not target.exists()
+    leftover = [p for p in cfg_dir.iterdir()] if cfg_dir.exists() else []
+    assert leftover == [], f"Expected zero leftover temp files on chmod failure, found {leftover}"
