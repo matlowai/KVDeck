@@ -446,12 +446,19 @@ export function createEpochSafeAudioReceiver({
     return Math.min(1, Math.sqrt(sumSq / float32.length));
   }
 
-  function ensureSpeakerChain(sampleRate) {
+  function ensureSpeakerChain(_sampleRate) {
     if (speakerCtx) return speakerCtx;
     if (typeof window === "undefined") return null;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    speakerCtx = new AC({ sampleRate });
+    // Use the OS/browser native sample rate (typically 48 kHz) rather than forcing 24 kHz:
+    // Web Audio `createBuffer(1, n, 24000)` resamples cleanly, whereas forced 24 kHz +
+    // hidden MediaStreamDestination `<audio>` silently outputs 0 dB on Firefox/PipeWire!
+    try {
+      speakerCtx = new AC();
+    } catch {
+      speakerCtx = new AC({ sampleRate: _sampleRate || defaultSampleRate });
+    }
     if (typeof speakerCtx.createDynamicsCompressor === "function") {
       speakerCompressor = speakerCtx.createDynamicsCompressor();
       speakerCompressor.threshold.value = -14;
@@ -461,31 +468,13 @@ export function createEpochSafeAudioReceiver({
       speakerCompressor.release.value = 0.15;
     }
     const outputSource = speakerCompressor || null;
-    // Route playback through MediaStreamDestination -> hidden <audio> so WebRTC AEC3 gets the exact TTS reference
-    if (
-      typeof speakerCtx.createMediaStreamDestination === "function" &&
-      typeof document !== "undefined" &&
-      typeof document.createElement === "function"
-    ) {
-      try {
-        speakerMediaDest = speakerCtx.createMediaStreamDestination();
-        if (outputSource) outputSource.connect(speakerMediaDest);
-        speakerAudioEl = document.createElement("audio");
-        speakerAudioEl.autoplay = true;
-        speakerAudioEl.playsInline = true;
-        speakerAudioEl.muted = false;
-        speakerAudioEl.style.display = "none";
-        speakerAudioEl.srcObject = speakerMediaDest.stream;
-        if (document.body) document.body.appendChild(speakerAudioEl);
-        speakerAudioEl.play?.().catch(() => {});
-        aec3ReferenceRouted = true;
-      } catch {
-        aec3ReferenceRouted = false;
-        if (outputSource) outputSource.connect(speakerCtx.destination);
-      }
-    } else if (outputSource) {
+    // Always connect directly to `speakerCtx.destination` for guaranteed audible playback
+    // across Firefox/Chromium/Linux (PipeWire/WebRTC `echoCancellation: true` + our 180 ms
+    // Echo Guard handle desktop-speaker echo cancellation cleanly).
+    if (outputSource) {
       outputSource.connect(speakerCtx.destination);
     }
+    aec3ReferenceRouted = false;
     return speakerCtx;
   }
 

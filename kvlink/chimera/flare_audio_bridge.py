@@ -2282,7 +2282,55 @@ class DuplexJepaReflexHook:
         p_bc = norm.get("backchannel", 0.0)
         p_barge = norm.get("barge_in", 0.0)
 
-        if self.supports_idle and p_idle >= self.tau_idle and p_idle >= max(p_yield, p_bc, p_barge):
+        # When a live stateful reflex HTTP sidecar (Detached SAD + Duplex-JEPA v5) returns
+        # explicit gated booleans, respect them directly so raw background `YIELD_SPEAK`
+        # probabilities on silence NEVER fire 50 Hz re-trigger storms.
+        http_trigger_override = (
+            bool(http_resp["should_trigger_brain"])
+            if (http_resp is not None and "should_trigger_brain" in http_resp)
+            else None
+        )
+        http_cancel_override = (
+            bool(http_resp["should_cancel_mouth"])
+            if (http_resp is not None and "should_cancel_mouth" in http_resp)
+            else None
+        )
+
+        if http_cancel_override is True and is_chimera_speaking:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="BARGE_IN",
+                probs=norm,
+                action="barge_in_flush",
+                should_cancel_mouth=True,
+                should_commit_retconshear=True,
+                should_trigger_brain=False,
+                rms=rms,
+            )
+        elif http_trigger_override is True and not is_chimera_speaking:
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label="YIELD_SPEAK",
+                probs=norm,
+                action="yield_speak",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=True,
+                rms=rms,
+            )
+        elif http_trigger_override is False and not is_chimera_speaking:
+            label = "IDLE" if (self.supports_idle and p_idle >= self.tau_idle) else "WAIT"
+            dec = DuplexJepaReflexDecision(
+                version=self.version,
+                label=label,
+                probs=norm,
+                action="idle_hold" if label == "IDLE" else "wait_listen",
+                should_cancel_mouth=False,
+                should_commit_retconshear=False,
+                should_trigger_brain=False,
+                rms=rms,
+            )
+        elif self.supports_idle and p_idle >= self.tau_idle and p_idle >= max(p_yield, p_bc, p_barge):
             dec = DuplexJepaReflexDecision(
                 version=self.version,
                 label="IDLE",
@@ -2293,7 +2341,7 @@ class DuplexJepaReflexHook:
                 should_trigger_brain=False,
                 rms=rms,
             )
-        elif is_chimera_speaking and p_barge >= self.tau_barge and p_barge >= p_bc:
+        elif is_chimera_speaking and (http_cancel_override is not False) and p_barge >= self.tau_barge and p_barge >= p_bc:
             dec = DuplexJepaReflexDecision(
                 version=self.version,
                 label="BARGE_IN",

@@ -1386,7 +1386,14 @@ class DirectAudioSkydiveSession:
                     barge_probs=decision.probs,
                 )
             elif decision.should_trigger_brain and not self._is_speaking:
-                await self.commit_utterance()
+                turn_in_flight = (
+                    self._active_turn_task is not None and not self._active_turn_task.done()
+                )
+                # Guard against reflex re-trigger storms cancelling an in-flight turn or
+                # firing on empty/tiny trailing-silence frames (< 160 ms = 5,120 B @ 16 kHz).
+                min_bytes = 5120 if duplex_probs_override is None else 0
+                if not turn_in_flight and len(self._utterance_pcm) >= min_bytes:
+                    await self.commit_utterance()
 
         return decisions_out
 
