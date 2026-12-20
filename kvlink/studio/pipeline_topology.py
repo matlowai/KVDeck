@@ -724,6 +724,7 @@ def build_pipeline_topology(
         "ok": True,
         "schema": SCHEMA_PIPELINE_TOPOLOGY,
         "voice_reasoning_effort": voice_reasoning_effort,
+        "voice_packet_mode": str(getattr(chimera, "_voice_packet_mode", "full_packet") or "full_packet"),
         "thinking_enabled": thinking_enabled,
         "thinking_badge": thinking_badge,
         "greeting_mode": greeting_mode,

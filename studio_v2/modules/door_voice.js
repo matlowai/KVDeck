@@ -203,6 +203,11 @@ export function createVoiceStageController({
     if ($("audio-echo-mode") && $("audio-echo-mode").value !== state.echoMode) {
       $("audio-echo-mode").value = state.echoMode;
     }
+    const pktSel = $("audio-packet-mode");
+    const curPkt = state.topology?.voice_packet_mode || state.voicePacketMode || "clean_speech";
+    if (pktSel && pktSel.value !== curPkt) {
+      pktSel.value = curPkt;
+    }
     $("btn-voice-send-turn")?.classList.toggle("is-hidden", !view.showSendTurn);
     const testMouthBtn = $("btn-voice-test-mouth");
     if (testMouthBtn) {
@@ -708,6 +713,23 @@ export function createVoiceStageController({
         showToast(msg);
       } catch (err) {
         showToast(`Failed to update thinking mode: ${err.message}`, true);
+      }
+      renderVoiceStage();
+    });
+
+    $("audio-packet-mode")?.addEventListener("change", async (evt) => {
+      const val = String(evt.target.value || "clean_speech").toLowerCase();
+      state.voicePacketMode = val;
+      try {
+        const res = await api.selectChimeraPipeline({ voice_packet_mode: val });
+        if (res?.topology) state.topology = res.topology;
+        showToast(
+          val === "clean_speech"
+            ? "Clean Speech ON (stripping 8 unaligned v5 prefix tokens)"
+            : "Full Packet ON (+ 8 prosody/JELAR tokens)",
+        );
+      } catch (err) {
+        showToast(`Failed to switch audio packet mode: ${err.message}`, true);
       }
       renderVoiceStage();
     });

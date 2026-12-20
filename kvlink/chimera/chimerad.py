@@ -1142,6 +1142,7 @@ class ChimeraDaemon:
         self._mouth_enabled: bool = True
         self._reflex_enabled: bool = True
         self._voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT
+        self._voice_packet_mode: str = "full_packet"  # full_packet (default) | clean_speech (strip 8 unaligned v5 prefix toks)
         self._greeting_mode: str = DEFAULT_VOICE_GREETING_MODE
         self._greeting_text: str = DEFAULT_VOICE_GREETING_TEXT
         self._active_ws_sessions: dict[str, DirectAudioSkydiveSession] = {}
@@ -1956,6 +1957,7 @@ class ChimeraDaemon:
                     with self._lock:
                         recent_tombs = list(self._b10_tombstones[-8:])
                         eff_reasoning = self._voice_reasoning_effort
+                        eff_packet_mode = getattr(self, "_voice_packet_mode", "clean_speech")
                         cur_model = str(self.endpoints.brain_model or brain_model_cfg)
                         cur_qwen4_url = str(
                             self.endpoints.qwen4_audio_url
@@ -1963,6 +1965,26 @@ class ChimeraDaemon:
                             or qwen4_url_cfg
                         ).strip()
                         cur_igor_url = str(self.endpoints.igor_audio_url or igor_url_cfg).strip()
+
+                    # Strip the 8 unaligned v5 prosody/JELAR prefix tokens ([1:9], keeping <start> + content + <end>)
+                    # when in `clean_speech` mode (empirically eliminates "mess of symbols" in <think>!).
+                    if eff_packet_mode == "clean_speech" and int(precomp.get("num_tokens") or 0) > 10 and audio_dim > 0:
+                        try:
+                            raw_b64 = str(precomp.get("precomputed_embeddings_b64") or precomp.get("data_b64") or "")
+                            raw_emb = base64.b64decode(raw_b64.encode("ascii"), validate=True)
+                            stride = audio_dim * 2
+                            n_orig = int(precomp.get("num_tokens") or 0)
+                            if len(raw_emb) == n_orig * stride and n_orig > 10:
+                                sliced = raw_emb[:stride] + raw_emb[9 * stride :]
+                                new_b64 = base64.b64encode(sliced).decode("ascii")
+                                precomp = dict(precomp)
+                                precomp["precomputed_embeddings_b64"] = new_b64
+                                precomp["data_b64"] = new_b64
+                                precomp["num_tokens"] = n_orig - 8
+                                precomp["hash_feature_digest"] = hashlib.sha256(sliced).hexdigest()
+                                precomp["prosody_prefix_stripped"] = True
+                        except Exception:
+                            pass
 
                     use_flare_qwen4 = _is_flare_qwen4_direct_audio_route(
                         qwen4_audio_url=cur_qwen4_url,
@@ -2553,6 +2575,12 @@ class ChimeraDaemon:
 
             if "voice_reasoning_effort" in data and data.get("voice_reasoning_effort") is not None:
                 self._voice_reasoning_effort = normalize_voice_reasoning_effort(str(data["voice_reasoning_effort"]))
+
+            if "voice_packet_mode" in data and data.get("voice_packet_mode") is not None:
+                pm = str(data["voice_packet_mode"]).strip().lower()
+                if pm not in ("clean_speech", "full_packet"):
+                    raise ValueError(f"Unsupported voice_packet_mode={pm!r}; expected 'clean_speech' or 'full_packet'")
+                self._voice_packet_mode = pm
 
             if "greeting_mode" in data and data.get("greeting_mode") is not None:
                 self._greeting_mode = normalize_voice_greeting_mode(str(data["greeting_mode"]))

@@ -214,6 +214,16 @@
               </div>
               <div class="popover-section">
                 <div class="popover-label-row">
+                  <span class="popover-label">Audio Packet</span>
+                  <span class="mono muted-xs">v5 filter</span>
+                </div>
+                <select id="audio-packet-mode" class="select select-sm" aria-label="PlatoEar audio packet mode">
+                  <option value="clean_speech" selected>Clean Speech (Strip 8 Prefix Symbols)</option>
+                  <option value="full_packet">Full Packet (+ 8 Prosody/JELAR Tokens)</option>
+                </select>
+              </div>
+              <div class="popover-section">
+                <div class="popover-label-row">
                   <span class="popover-label">Mic Level (dBFS)</span>
                   <span id="mic-dbfs-label" class="mono muted-xs">-54 dB</span>
                 </div>
