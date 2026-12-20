@@ -75,7 +75,7 @@ const state = {
   micNormLevel: 0,
   micPeakNorm: 0,
   micPeakHoldTs: 0,
-  echoMode: "full_duplex_aec",
+  echoMode: "push_to_talk",
   pttPressed: false,
   lastAutoBargeInMs: 0,
   voiceCaption: "",

@@ -1581,6 +1581,33 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
             finally:
                 await sess2.close()
 
+            # 3. Verify explicit Push-to-Talk (`ptt_start` -> raw frames -> `ptt_end`) bypasses auto-VAD
+            captured_lens: list[int] = []
+
+            async def _ptt_brain(ctx: dict[str, Any]) -> dict[str, Any]:
+                captured_lens.append(int(ctx["num_tokens"]))
+                return {"ok": True, "brain_mode": "live", "content": "<say>Heard PTT cleanly.</say>", "token_ids": [1, 2]}
+
+            sess3 = DirectAudioSkydiveSession(session_id="ptt_mode_test", brain_turn_fn=_ptt_brain)
+            # Even if box0 reflex says in_speech=False & should_trigger_brain=True mid-hold, PTT MUST NOT drop or cut early!
+            sess3.reflex_hook.evaluate_frame = lambda *_a, **_kw: DuplexJepaReflexDecision(  # type: ignore[method-assign]
+                "v5", "IDLE", {"idle": 0.99}, "idle_hold", False, False, True, 0.001, in_speech=False, sad_confirmed_speech=False, sad_speech_prob=0.01
+            )
+            await sess3.start()
+            try:
+                ack_start = await sess3.handle_control_message({"type": "ptt_start"})
+                self.assertTrue(ack_start["active"])
+                for _ in range(8):  # 160 ms > 3200 B threshold
+                    await sess3.ingest_pcm_frame(_make_20ms_frame())
+                self.assertEqual(len(sess3._utterance_pcm), 8 * len(_make_20ms_frame()))
+                self.assertEqual(len(captured_lens), 0, "Auto-VAD MUST NOT commit before ptt_end!")
+                ack_end = await sess3.handle_control_message({"type": "ptt_end", "wait": True})
+                self.assertFalse(ack_end["active"])
+                self.assertTrue(ack_end["committed"])
+                self.assertEqual(len(captured_lens), 1)
+            finally:
+                await sess3.close()
+
         asyncio.run(_run())
 
     def test_build_flare_qwen4_direct_audio_request_contract_and_thinking_off(self) -> None:

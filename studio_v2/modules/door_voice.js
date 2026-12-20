@@ -194,7 +194,14 @@ export function createVoiceStageController({
     if (pttBtn) {
       pttBtn.classList.toggle("is-hidden", !isPtt);
       pttBtn.classList.toggle("btn-ptt-active", isPtt && state.pttPressed);
-      pttBtn.textContent = state.pttPressed ? "Talking… (Release)" : "Hold Space to Talk";
+      pttBtn.textContent = state.pttPressed ? "Recording… (Release to Send)" : "Hold Space or Press to Talk";
+    }
+    const pttToggle = $("btn-voice-ptt-toggle");
+    if (pttToggle) {
+      pttToggle.textContent = isPtt ? "Switch to Auto Mic" : "Switch to Push-to-Talk";
+    }
+    if ($("audio-echo-mode") && $("audio-echo-mode").value !== state.echoMode) {
+      $("audio-echo-mode").value = state.echoMode;
     }
     $("btn-voice-send-turn")?.classList.toggle("is-hidden", !view.showSendTurn);
     const testMouthBtn = $("btn-voice-test-mouth");
@@ -441,6 +448,12 @@ export function createVoiceStageController({
               state.voiceLiveText = spoken;
               state.voiceCaption = spoken;
             }
+          } else if (t === "ptt_ack") {
+            if (msg.active === false && msg.committed === false) {
+              state.voiceLiveStreaming = false;
+              state.voiceOrbState = state.micMuted ? "muted" : "listening";
+              state.voiceCaption = "Hold Space or Orb to speak.";
+            }
           } else if (t === "voice_turn_silent") {
             state.voiceLiveStreaming = false;
             state.voiceOrbState = state.micMuted ? "muted" : "listening";
@@ -599,21 +612,45 @@ export function createVoiceStageController({
     onDiagnosticsChanged?.();
   }
 
+  let pttReleaseTimer = null;
+
   function setPttPressed(pressed) {
     const next = Boolean(pressed);
     if (state.pttPressed === next) return;
+    if (pttReleaseTimer) {
+      clearTimeout(pttReleaseTimer);
+      pttReleaseTimer = null;
+    }
     state.pttPressed = next;
     if (next && state.voiceModeActive && state.echoMode === "push_to_talk") {
+      unlockSpeaker();
+      state.speechDetected = true;
+      state.voiceOrbState = "listening";
+      state.voiceCaption = "Recording… release Space or button to send.";
       const spk = ensureAudioReceiver().getSpeakerState();
       if (spk.speakerActive || spk.inEchoTail) triggerBargeIn("studio_v2_ptt_barge_in").catch(() => {});
-    } else if (!next && state.voiceModeActive && state.echoMode === "push_to_talk") {
       if (state.audioWs && state.audioWs.readyState === 1) {
         try {
-          state.audioWs.send(JSON.stringify({ type: "commit_utterance" }));
+          state.audioWs.send(JSON.stringify({ type: "ptt_start" }));
         } catch {
           // ignore
         }
       }
+    } else if (!next && state.voiceModeActive && state.echoMode === "push_to_talk") {
+      state.speechDetected = false;
+      state.voiceOrbState = "thinking";
+      state.voiceCaption = "Sending turn…";
+      // Wait 80 ms so the final browser audio chunk flushes over WS before committing!
+      pttReleaseTimer = setTimeout(() => {
+        pttReleaseTimer = null;
+        if (state.audioWs && state.audioWs.readyState === 1) {
+          try {
+            state.audioWs.send(JSON.stringify({ type: "ptt_end" }));
+          } catch {
+            // ignore
+          }
+        }
+      }, 80);
     }
     renderVoiceStage();
   }
@@ -676,13 +713,38 @@ export function createVoiceStageController({
     });
 
     const pttBtn = $("btn-voice-ptt");
-    pttBtn?.addEventListener("pointerdown", () => {
+    pttBtn?.addEventListener("pointerdown", (evt) => {
+      evt.preventDefault();
+      try { pttBtn.setPointerCapture?.(evt.pointerId); } catch {}
       unlockSpeaker();
       setPttPressed(true);
     });
     pttBtn?.addEventListener("pointerup", () => setPttPressed(false));
-    pttBtn?.addEventListener("pointerleave", () => setPttPressed(false));
     pttBtn?.addEventListener("pointercancel", () => setPttPressed(false));
+
+    const voiceOrb = $("voice-orb");
+    voiceOrb?.addEventListener("pointerdown", (evt) => {
+      if (!state.voiceModeActive || state.echoMode !== "push_to_talk") return;
+      evt.preventDefault();
+      try { voiceOrb.setPointerCapture?.(evt.pointerId); } catch {}
+      unlockSpeaker();
+      setPttPressed(true);
+    });
+    voiceOrb?.addEventListener("pointerup", () => {
+      if (state.echoMode === "push_to_talk") setPttPressed(false);
+    });
+    voiceOrb?.addEventListener("pointercancel", () => {
+      if (state.echoMode === "push_to_talk") setPttPressed(false);
+    });
+
+    $("btn-voice-ptt-toggle")?.addEventListener("click", () => {
+      const nextMode = state.echoMode === "push_to_talk" ? "full_duplex_aec" : "push_to_talk";
+      state.echoMode = nextMode;
+      state.pttPressed = false;
+      if ($("audio-echo-mode")) $("audio-echo-mode").value = nextMode;
+      showToast(nextMode === "push_to_talk" ? "Push-to-Talk ON (Hold Space or Orb)" : "Hands-Free Auto Mic ON");
+      renderVoiceStage();
+    });
     $("btn-voice-send-turn")?.addEventListener("click", () => sendManualVoiceTurn());
     $("btn-voice-test-mouth")?.addEventListener("click", () => runTestMouthOutput().catch(() => {}));
 

@@ -1084,6 +1084,7 @@ class DirectAudioSkydiveSession:
         self._pre_roll_pcm: deque[bytes] = deque(maxlen=15)  # 300 ms @ 20 ms ticks
         self._capturing_speech: bool = False
         self._capture_silence_ticks: int = 0
+        self._ptt_active: bool = False
         self._turn_counter: int = 0
         self._epoch: int = 0
         self._is_speaking: bool = False
@@ -1382,10 +1383,15 @@ class DirectAudioSkydiveSession:
 
             # Speech-gated 300 ms pre-roll capture: never dump 5-15 s of dead room hum
             # into PlatoEar ahead of the user's actual utterance!
-            # When live box0 Detached SAD + Duplex-JEPA v5 reports `in_speech` /
-            # `sad_confirmed_speech`, trust it directly and ALWAYS reset `_capturing_speech`
-            # if a brief noise/click does NOT turn into a committed utterance.
-            if duplex_probs_override is not None:
+            # In explicit Push-to-Talk (`self._ptt_active`), capture EVERY frame strictly
+            # from press -> release and NEVER let auto-VAD clear or cut off the hold!
+            if self._ptt_active:
+                self._capturing_speech = True
+                self._capture_silence_ticks = 0
+                self._utterance_pcm.extend(tick_pcm)
+                if len(self._utterance_pcm) > 640_000:
+                    del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+            elif duplex_probs_override is not None:
                 self._utterance_pcm.extend(tick_pcm)
             elif not self._is_speaking:
                 if decision.in_speech is not None:
@@ -1473,12 +1479,12 @@ class DirectAudioSkydiveSession:
                 }
             )
 
-            if decision.should_cancel_mouth:
+            if decision.should_cancel_mouth and not self._ptt_active:
                 await self.handle_barge_in(
                     reason=f"duplex_jepa_{self.reflex_hook.version}_barge_in",
                     barge_probs=decision.probs,
                 )
-            elif decision.should_trigger_brain and not self._is_speaking:
+            elif decision.should_trigger_brain and not self._is_speaking and not self._ptt_active:
                 turn_in_flight = (
                     self._active_turn_task is not None and not self._active_turn_task.done()
                 )
@@ -2242,7 +2248,39 @@ class DirectAudioSkydiveSession:
             await self._emit_json(resp)
             return resp
 
+        if mtype == "ptt_start":
+            if self._is_speaking or (self._active_turn_task is not None and not self._active_turn_task.done()):
+                await self.handle_barge_in(reason="ptt_start_barge_in")
+            self._ptt_active = True
+            self._capturing_speech = True
+            self._capture_silence_ticks = 0
+            self._utterance_pcm.clear()
+            self._pre_roll_pcm.clear()
+            ack = {"type": "ptt_ack", "session_id": self.session_id, "active": True, "committed": False}
+            await self._emit_json(ack)
+            return ack
+
+        if mtype == "ptt_end":
+            self._ptt_active = False
+            committed = False
+            if len(self._utterance_pcm) >= 3200:
+                await self.commit_utterance(wait_for_completion=bool(msg.get("wait", False)))
+                committed = True
+            else:
+                self._utterance_pcm.clear()
+                self._capturing_speech = False
+            ack = {
+                "type": "ptt_ack",
+                "session_id": self.session_id,
+                "active": False,
+                "committed": committed,
+                "turn_id": self._turn_counter if committed else None,
+            }
+            await self._emit_json(ack)
+            return ack
+
         if mtype == "commit_utterance":
+            self._ptt_active = False
             pcm_b64 = msg.get("pcm16_b64")
             pcm_override = base64.b64decode(str(pcm_b64)) if pcm_b64 else None
             await self.commit_utterance(

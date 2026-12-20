@@ -175,8 +175,9 @@
             <div id="voice-live-meter" class="voice-live-meter mono">Mic ready · -54 dB</div>
             <div id="voice-honest-note" class="voice-honest-note"></div>
             <div class="voice-action-pills">
-              <button type="button" id="btn-voice-ptt" class="btn btn-secondary btn-sm is-hidden">Hold Space to Talk</button>
-              <button type="button" id="btn-voice-send-turn" class="btn btn-primary btn-sm is-hidden">Send Turn</button>
+              <button type="button" id="btn-voice-ptt" class="btn btn-primary btn-sm is-hidden">Hold Space or Press to Talk</button>
+              <button type="button" id="btn-voice-ptt-toggle" class="btn btn-secondary btn-sm" title="Switch between Push-to-Talk and hands-free Auto Mic">Mode: Push-to-Talk</button>
+              <button type="button" id="btn-voice-send-turn" class="btn btn-secondary btn-sm is-hidden">Send Turn</button>
             </div>
 
             <div id="voice-live-feed" class="voice-live-feed is-hidden" aria-live="polite" aria-label="Live Voice Stream">
@@ -193,9 +194,9 @@
               <div class="popover-section">
                 <div class="popover-label">Echo Guard Mode</div>
                 <select id="audio-echo-mode" class="select select-sm" aria-label="Echo Guard mode">
-                  <option value="full_duplex_aec" selected>Full-Duplex AEC3</option>
+                  <option value="push_to_talk" selected>Push-to-Talk (Hold Space)</option>
+                  <option value="full_duplex_aec">Full-Duplex AEC3 (Auto Mic)</option>
                   <option value="half_duplex_mute">Half-Duplex Auto-Mute</option>
-                  <option value="push_to_talk">Push-to-Talk (Space)</option>
                 </select>
               </div>
               <div class="popover-section">
