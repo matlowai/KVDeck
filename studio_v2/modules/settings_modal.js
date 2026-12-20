@@ -9,6 +9,7 @@
  */
 import { formatAecStatusBadge } from "./adaptive_aec.js";
 import { api } from "./api_client.js";
+import { getDisplayFilters, saveDisplayFilters } from "./message_actions.js";
 import { renderPipelineManager } from "./pipeline_topology.js";
 import {
   DEFAULT_VOICE_GREETING_MODE,
@@ -61,6 +62,7 @@ export function createSettingsModalController({
   onToggleSrPassthrough = () => {},
   onToggleEarcons = () => {},
   onDescribeView = () => {},
+  onDisplayFiltersChanged = () => {},
 }) {
   const $ = (id) => document.getElementById(id);
   let activeTab = "general";
@@ -155,6 +157,21 @@ export function createSettingsModalController({
         </div>
       </div>
 
+      <div class="subcard" style="margin-top:12px;">
+        <div class="subcard-title">
+          <span>Display-Only Post-Render Filters</span>
+          <span class="pill pill-emerald">Zero KV prompt mutation</span>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-row-title">Collapse <code>&lt;meta&gt;</code> / <code>&lt;note&gt;</code> tags on display</div></div>
+          <input id="set-df-meta" type="checkbox"${getDisplayFilters().collapseMetaTags ? " checked" : ""} />
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-row-title">Highlight quoted dialogue in calm prose</div></div>
+          <input id="set-df-quotes" type="checkbox"${getDisplayFilters().styleDialogueQuotes ? " checked" : ""} />
+        </div>
+      </div>
+
       ${getTutorialsHubHtml()}
     `;
 
@@ -194,6 +211,17 @@ export function createSettingsModalController({
     host.querySelector("#set-earcons-enabled")?.addEventListener("change", (ev) => {
       onToggleEarcons(ev.target.checked);
     });
+    const updateDf = () => {
+      const next = saveDisplayFilters({
+        ...getDisplayFilters(),
+        collapseMetaTags: Boolean(host.querySelector("#set-df-meta")?.checked),
+        styleDialogueQuotes: Boolean(host.querySelector("#set-df-quotes")?.checked),
+      });
+      state.displayFilters = next;
+      onDisplayFiltersChanged(next);
+    };
+    host.querySelector("#set-df-meta")?.addEventListener("change", updateDf);
+    host.querySelector("#set-df-quotes")?.addEventListener("change", updateDf);
     host.querySelector("#btn-set-describe-view")?.addEventListener("click", () => {
       close();
       onDescribeView();

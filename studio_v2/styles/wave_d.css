@@ -1,0 +1,122 @@
+/* KVDeck Studio v2 — Wave D Styles: Hover Message Actions, Challenge Drawer, SIGKV, 75% Wrap Banner & Memory Tabs */
+@layer components {
+  /* Hover-Only Calm Per-Message Action Bar */
+  .msg-row {
+    position: relative;
+  }
+  .msg-hover-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease;
+  }
+  .msg-row:hover .msg-hover-bar,
+  .msg-row:focus-within .msg-hover-bar {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .msg-act-btn {
+    padding: 3px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .msg-act-btn:hover {
+    color: var(--text-1);
+    background: var(--surface-2);
+    border-color: var(--border-strong);
+  }
+  .msg-act-accent {
+    color: var(--amber);
+    border-color: var(--amber-bd);
+    background: var(--amber-bg);
+  }
+  .msg-swipe-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 4px;
+  }
+  .msg-export-select {
+    padding: 2px 6px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .msg-dialogue {
+    color: var(--emerald-hi);
+  }
+
+  /* Inline SIGKV Mid-Thought Streaming Ring */
+  .pill-composer.is-sigkv-streaming {
+    border-color: var(--amber-bd);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.16);
+  }
+
+  /* Calm 75% Context Wrap & Reflect Hairline Banner */
+  .context-wrap-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 12px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+    border: 1px solid var(--amber-bd);
+    background: var(--amber-bg);
+    color: var(--text-1);
+    font-size: 12px;
+  }
+  .context-wrap-banner.is-hidden {
+    display: none;
+  }
+
+  /* Slot Ribbon Mid-Bus Blast Radius Flash Pills */
+  .ribbon-blast-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 8px;
+  }
+
+  /* Memory Lab Lazy Viz Sub-Tabs */
+  .memory-viz-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .memory-viz-pane {
+    display: none;
+  }
+  .memory-viz-pane.is-active {
+    display: block;
+  }
+
+  /* Challenge Drawer & 60s .kvcore/ Wizard Modal */
+  .wizard-modal {
+    width: min(560px, 92vw);
+    max-height: 86vh;
+    overflow-y: auto;
+    border-radius: 18px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+}

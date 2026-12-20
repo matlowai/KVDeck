@@ -1,0 +1,330 @@
+/**
+ * KVDeck Studio v2 — Per-Message Hover Power Actions, Swipes, Display-Only Render Filters & 1-Click Export
+ *
+ * Clean-room KVDeck design:
+ *  - Swipe-anchored state snapshots with preserved `fieldLocks` per `(messageId, swipeIndex)`
+ *  - Display-ONLY post-render formatting (STRICTLY zero prompt/KV buffer mutation!)
+ *  - 1-Click Export: Markdown, JSONL, Self-Contained HTML, and `.kvcore/` bundle
+ */
+import { api } from "./api_client.js";
+import { downloadJson, escapeHtml, showToast } from "./utils.js";
+
+const DISPLAY_FILTERS_KEY = "kvdeck_v2_display_filters";
+
+export const DEFAULT_DISPLAY_FILTERS = {
+  autoFoldThink: true,
+  collapseMetaTags: false,
+  styleDialogueQuotes: false,
+  trimExtraBlankLines: true,
+};
+
+export function getDisplayFilters() {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(DISPLAY_FILTERS_KEY) : null;
+    if (raw) return { ...DEFAULT_DISPLAY_FILTERS, ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_DISPLAY_FILTERS };
+}
+
+export function saveDisplayFilters(next) {
+  const merged = { ...DEFAULT_DISPLAY_FILTERS, ...(next || {}) };
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(DISPLAY_FILTERS_KEY, JSON.stringify(merged));
+    }
+  } catch {
+    // ignore
+  }
+  return merged;
+}
+
+/**
+ * Display-ONLY post-render transform. Never mutates `turn.content` or any KV prompt payload!
+ */
+export function applyDisplayRenderFilters(rawText = "", filters = DEFAULT_DISPLAY_FILTERS) {
+  let out = String(rawText || "");
+  if (filters?.collapseMetaTags) {
+    out = out.replace(/<(meta|note|ooc)>[\s\S]*?<\/\1>/gi, "[collapsed note]");
+  }
+  if (filters?.trimExtraBlankLines) {
+    out = out.replace(/\n{3,}/g, "\n\n");
+  }
+  let html = escapeHtml(out);
+  if (filters?.styleDialogueQuotes) {
+    html = html.replace(/&quot;([^&]{2,260})&quot;/g, '<span class="msg-dialogue">&quot;$1&quot;</span>');
+  }
+  return html;
+}
+
+/** Ensure an assistant turn has swipe-anchored array + fieldLocks metadata. */
+export function ensureTurnSwipes(turn) {
+  if (!turn.id) turn.id = `m_${Math.random().toString(36).slice(2, 10)}`;
+  if (!Array.isArray(turn.swipes) || !turn.swipes.length) {
+    turn.swipes = [
+      {
+        content: String(turn.content || ""),
+        think: String(turn.think || ""),
+        receipt: turn.receipt || null,
+        fieldLocks: { ...(turn.fieldLocks || {}) },
+      },
+    ];
+    turn.activeSwipe = 0;
+  }
+  return turn;
+}
+
+/** Pure helper: step active swipe index and sync displayed content + preserved fieldLocks. */
+export function stepTurnSwipe(turn, delta) {
+  ensureTurnSwipes(turn);
+  const count = turn.swipes.length;
+  if (count <= 1) return { changed: false, activeSwipe: 0, count };
+  const prev = Number(turn.activeSwipe || 0);
+  // Save current edit/fieldLocks back to current swipe slot before switching
+  turn.swipes[prev] = {
+    ...turn.swipes[prev],
+    content: turn.content,
+    think: turn.think,
+    receipt: turn.receipt,
+    fieldLocks: { ...(turn.fieldLocks || turn.swipes[prev].fieldLocks || {}) },
+  };
+  const next = (prev + delta + count) % count;
+  turn.activeSwipe = next;
+  const target = turn.swipes[next];
+  turn.content = target.content;
+  turn.think = target.think;
+  turn.receipt = target.receipt;
+  turn.fieldLocks = { ...(target.fieldLocks || {}) };
+  return { changed: true, prev, activeSwipe: next, count, swipe: target };
+}
+
+/** Build 1-click export payload for Markdown, JSONL, Self-Contained HTML, or `.kvcore/`. */
+export function buildChatExportBundle(turns = [], format = "markdown", { canonicalCore = null, title = "KVDeck Chat" } = {}) {
+  const safeTurns = Array.isArray(turns) ? turns : [];
+  if (format === "jsonl") {
+    const content = safeTurns
+      .map((t, i) =>
+        JSON.stringify({
+          index: i,
+          id: t.id || `m_${i}`,
+          role: t.role,
+          content: t.content || "",
+          activeSwipe: t.activeSwipe ?? 0,
+          swipeCount: Array.isArray(t.swipes) ? t.swipes.length : 1,
+          receipt: t.receipt || null,
+        }),
+      )
+      .join("\n");
+    return { filename: "kvdeck_chat.jsonl", mime: "application/x-ndjson", content };
+  }
+  if (format === "html") {
+    const body = safeTurns
+      .map(
+        (t) =>
+          `<section class="turn ${escapeHtml(t.role)}"><h3>${escapeHtml(t.role)}</h3><pre>${escapeHtml(t.content || "")}</pre></section>`,
+      )
+      .join("\n");
+    const content = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>${escapeHtml(title)}</title><style>body{background:#0f0f11;color:#ececf1;font-family:system-ui,sans-serif;max-width:780px;margin:2rem auto;padding:0 1rem}pre{white-space:pre-wrap;font-family:inherit}.turn{padding:12px 16px;border-radius:12px;margin:12px 0;background:#1c1c21}.turn.user{background:#24242b}</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`;
+    return { filename: "kvdeck_chat.html", mime: "text/html", content };
+  }
+  if (format === "kvcore") {
+    return {
+      filename: "kvdeck_chat_kvcore.json",
+      mime: "application/json",
+      content: JSON.stringify(
+        {
+          schema: "kvdeck.kvcore.4layer.v1",
+          exported_at_utc: new Date().toISOString(),
+          canonical_core: canonicalCore || null,
+          turns: safeTurns.map((t) => ({ id: t.id, role: t.role, content: t.content, activeSwipe: t.activeSwipe ?? 0 })),
+        },
+        null,
+        2,
+      ),
+    };
+  }
+  const md = safeTurns
+    .map((t) => `## ${t.role === "user" ? "User" : "Assistant"}\n\n${t.content || ""}\n`)
+    .join("\n---\n\n");
+  return { filename: "kvdeck_chat.md", mime: "text/markdown", content: `# ${title}\n\n${md}` };
+}
+
+function downloadText(filename, mime, content) {
+  if (typeof document === "undefined" || typeof Blob === "undefined") return;
+  const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Render calm hover-only action bar HTML for user or assistant turns. */
+export function renderMessageActionBarHtml(turn, idx) {
+  if (turn.streaming) return "";
+  if (turn.role === "user") {
+    return `
+      <div class="msg-hover-bar" role="toolbar" aria-label="Message actions">
+        <button type="button" class="msg-act-btn" data-msg-act="edit_rewind" data-msg-idx="${idx}" title="Edit prompt and rewind">Edit &amp; Rewind</button>
+        <button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}" title="Fork thread from here">Fork</button>
+        <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}" title="Page out into episodic memory">Page Out</button>
+      </div>
+    `;
+  }
+  ensureTurnSwipes(turn);
+  const total = turn.swipes.length;
+  const cur = Number(turn.activeSwipe || 0) + 1;
+  const swipePager =
+    total > 1
+      ? `<span class="msg-swipe-pager"><button type="button" class="msg-act-btn" data-msg-act="swipe_prev" data-msg-idx="${idx}" aria-label="Previous swipe">◀</button><span class="mono muted-xs">${cur}/${total}</span><button type="button" class="msg-act-btn" data-msg-act="swipe_next" data-msg-idx="${idx}" aria-label="Next swipe">▶</button></span>`
+      : "";
+  return `
+    <div class="msg-hover-bar" role="toolbar" aria-label="Assistant message actions">
+      ${swipePager}
+      <button type="button" class="msg-act-btn" data-msg-act="regenerate" data-msg-idx="${idx}">Regenerate</button>
+      <button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}">Fork</button>
+      <button type="button" class="msg-act-btn" data-msg-act="inspect" data-msg-idx="${idx}">Inspect</button>
+      <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}">Episode</button>
+      <button type="button" class="msg-act-btn msg-act-accent" data-msg-act="challenge" data-msg-idx="${idx}">Challenge</button>
+      <button type="button" class="msg-act-btn" data-msg-act="scout" data-msg-idx="${idx}">Scout / SR</button>
+      <button type="button" class="msg-act-btn" data-msg-act="lock_fields" data-msg-idx="${idx}" title="Lock snapshot fields for this swipe">Lock</button>
+      <select class="msg-export-select" data-msg-export="${idx}" aria-label="Export chat">
+        <option value="">Export ▾</option>
+        <option value="markdown">Markdown (.md)</option>
+        <option value="jsonl">JSONL (.jsonl)</option>
+        <option value="html">Self-Contained HTML</option>
+        <option value="kvcore">.kvcore/ Bundle</option>
+      </select>
+    </div>
+  `;
+}
+
+export function createMessageActionsController({
+  state,
+  onRenderChat,
+  onRegenerateTurn,
+  onOpenInspector,
+  onOpenChallenge,
+  onSpeakTurn,
+  onRefreshLight,
+} = {}) {
+  const $ = (id) => document.getElementById(id);
+
+  async function handleAction(act, idx) {
+    const turn = state.chatTurns[idx];
+    if (!turn) return;
+
+    if (act === "edit_rewind") {
+      const inp = $("chat-input");
+      if (inp) {
+        inp.value = turn.content || "";
+        inp.focus();
+      }
+      state.chatTurns = state.chatTurns.slice(0, idx);
+      api.rewindThread({ turn_index: idx }).catch(() => {});
+      onRenderChat?.();
+      showToast("Rewound conversation to edit prompt");
+      return;
+    }
+
+    if (act === "swipe_prev" || act === "swipe_next") {
+      const res = stepTurnSwipe(turn, act === "swipe_prev" ? -1 : 1);
+      if (res.changed) {
+        await api
+          .rollbackSnapshot({ message_id: turn.id, swipe_index: res.activeSwipe })
+          .catch(() => {});
+        onRenderChat?.();
+        showToast(`Swipe ${res.activeSwipe + 1}/${res.count} (snapshot restored)`);
+      }
+      return;
+    }
+
+    if (act === "regenerate") {
+      await onRegenerateTurn?.(idx);
+      return;
+    }
+
+    if (act === "fork") {
+      try {
+        await api.forkThread({ turn_index: idx, title: `Fork @ turn ${idx + 1}` });
+        showToast(`Forked thread branch from turn ${idx + 1}`);
+        await onRefreshLight?.();
+      } catch (err) {
+        showToast(`Fork failed: ${err.message}`, true);
+      }
+      return;
+    }
+
+    if (act === "inspect") {
+      onOpenInspector?.("config");
+      return;
+    }
+
+    if (act === "page_out") {
+      try {
+        await api.pageOutThread({ turn_index: idx, content: turn.content || "" });
+        showToast("Paged turn into episodic memory brick");
+        await onRefreshLight?.();
+      } catch (err) {
+        showToast(`Page out failed: ${err.message}`, true);
+      }
+      return;
+    }
+
+    if (act === "challenge") {
+      onOpenChallenge?.(turn, idx);
+      return;
+    }
+
+    if (act === "scout") {
+      onSpeakTurn?.(turn.content || "", { thinkTokens: (turn.think || "").length });
+      try {
+        const res = await api.runScout({ query: (turn.content || "").slice(0, 320) });
+        showToast(`Scout pass complete (${res.hits?.length ?? res.status ?? "ready"})`);
+      } catch {
+        showToast("SR pass announced");
+      }
+      return;
+    }
+
+    if (act === "lock_fields") {
+      ensureTurnSwipes(turn);
+      turn.fieldLocks = { ...(turn.fieldLocks || {}), content: true };
+      turn.swipes[turn.activeSwipe].fieldLocks = { ...turn.fieldLocks };
+      await api
+        .lockSnapshot({
+          message_id: turn.id,
+          swipe_index: turn.activeSwipe,
+          field_locks: turn.fieldLocks,
+        })
+        .catch(() => {});
+      showToast(`Locked snapshot fields for swipe ${turn.activeSwipe + 1}`);
+    }
+  }
+
+  function wire() {
+    $("chat-messages")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-msg-act]");
+      if (btn) handleAction(btn.dataset.msgAct, Number(btn.dataset.msgIdx));
+    });
+    $("chat-messages")?.addEventListener("change", (ev) => {
+      const sel = ev.target.closest("[data-msg-export]");
+      if (!sel || !sel.value) return;
+      const fmt = sel.value;
+      sel.value = "";
+      const bundle = buildChatExportBundle(state.chatTurns, fmt, {
+        canonicalCore: state.canonicalCore,
+        title: "KVDeck Session",
+      });
+      if (fmt === "kvcore") downloadJson(bundle.filename, JSON.parse(bundle.content));
+      else downloadText(bundle.filename, bundle.mime, bundle.content);
+      showToast(`Exported ${bundle.filename}`);
+    });
+  }
+
+  return { wire, handleAction };
+}

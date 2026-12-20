@@ -11,7 +11,13 @@ import {
   showToast,
 } from "./utils.js";
 
-export function createInspectorDrawerController({ state, onTriggerBargeIn, onChromeUpdate }) {
+export function createInspectorDrawerController({
+  state,
+  onTriggerBargeIn,
+  onChromeUpdate,
+  onRenderSigkv,
+  onRenderSensors,
+}) {
   const $ = (id) => document.getElementById(id);
 
   function renderEffectiveConfig() {
@@ -109,10 +115,14 @@ export function createInspectorDrawerController({ state, onTriggerBargeIn, onChr
     $("drawer-pane-config")?.classList.toggle("is-active", state.drawerTab === "config");
     $("drawer-pane-events")?.classList.toggle("is-active", state.drawerTab === "events");
     $("drawer-pane-audio")?.classList.toggle("is-active", state.drawerTab === "audio");
+    $("drawer-pane-sigkv")?.classList.toggle("is-active", state.drawerTab === "sigkv");
+    $("drawer-pane-sensors")?.classList.toggle("is-active", state.drawerTab === "sensors");
     if (state.drawerOpen) {
       renderEffectiveConfig();
       renderEventsLog();
       renderAudioDiagnostics();
+      if (state.drawerTab === "sigkv") onRenderSigkv?.();
+      if (state.drawerTab === "sensors") onRenderSensors?.();
     }
   }
 

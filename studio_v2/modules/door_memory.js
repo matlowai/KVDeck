@@ -2,10 +2,17 @@
  * KVDeck Studio v2 — Door 2: KV-as-RAM Memory Lab (Slot Ribbon + 4-Layer .kvcore/)
  */
 import { DEFAULT_MAX_TOKENS, api } from "./api_client.js";
+import {
+  createLazyMemoryVizBridge,
+  evaluateWorldInfoActivations,
+  renderWorldInfoInspectorHtml,
+} from "./memory_viz_bridge.js";
 import { downloadJson, escapeHtml, fmtNum, shortHash, showToast } from "./utils.js";
 
 export function createMemoryLabController({ state, onRefreshLight, onRefreshCore }) {
   const $ = (id) => document.getElementById(id);
+  const vizBridge = createLazyMemoryVizBridge({ state });
+  let activeVizTab = "ruler";
 
   function renderSlotRibbon() {
     const st = state.studioState || {};
@@ -27,7 +34,11 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
       }
     }
     if ($("ribbon-stats")) {
-      $("ribbon-stats").textContent = `${slots.length} mounted · ${fmtNum(ribbon.total_tokens || 0)} tok · ${fmtNum(ribbon.total_pages || 0)} pages (${pageToks} tok/page)`;
+      const frontMs = ribbon.front_ms ?? 0;
+      const backMs = ribbon.back_ms ?? 0;
+      $("ribbon-stats").innerHTML =
+        `${slots.length} mounted · ${fmtNum(ribbon.total_tokens || 0)} tok · ${fmtNum(ribbon.total_pages || 0)} pages (${pageToks} tok/page)` +
+        `<span class="ribbon-blast-pills"><span class="pill pill-emerald mono">FRONT ${escapeHtml(String(frontMs))}ms</span><span class="pill pill-emerald mono">BACK ${escapeHtml(String(backMs))}ms</span></span>`;
     }
 
     const bar = $("slot-ribbon-bar");
@@ -241,34 +252,24 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
     const lexTerms = l3.lexicon?.terms || [];
     const procItems = l3.procedural?.items || [];
     const mounted = l3.world_mounts?.mounted_bricks || [];
+    const lastUserTurn = [...(state.chatTurns || [])].reverse().find((t) => t.role === "user");
+    const wiEntries = evaluateWorldInfoActivations(l3, {
+      lastPrompt: lastUserTurn?.content || "",
+      mountedBricks: state.studioState?.activeBricks || [],
+    });
     host.innerHTML = `
       <div class="layer-grid">
         <div class="subcard">
           <h3 class="subcard-title">
-            <span>Indexed Lexicon Terms</span>
-            <span class="pill pill-mono">${lexTerms.length} terms</span>
+            <span>World-Info <code>03_indexed</code> Activation Inspector</span>
+            <span class="pill pill-emerald">${wiEntries.filter((e) => e.status !== "Dormant").length} active · 0 offset-0 splice</span>
           </h3>
-          <form id="form-lex-upsert" class="form-row">
+          <div class="item-list">${renderWorldInfoInspectorHtml(wiEntries)}</div>
+          <form id="form-lex-upsert" class="form-row" style="margin-top:8px;">
             <input id="lex-term-input" class="input" placeholder="term (e.g. PlatoEar)" required />
             <input id="lex-pron-input" class="input" placeholder="pronunciation" required />
             <button type="submit" class="btn btn-primary btn-sm">Add Term</button>
           </form>
-          <div class="item-list">
-            ${
-              lexTerms.length
-                ? lexTerms
-                    .map(
-                      (t) => `
-              <div class="fact-row">
-                <div><span class="fact-key">${escapeHtml(t.term)}</span> · <span class="mono">${escapeHtml(t.pronunciation)}</span></div>
-                <span class="muted-xs">${escapeHtml(t.notes || "")}</span>
-              </div>
-            `,
-                    )
-                    .join("")
-                : `<div class="muted-xs">No lexicon entries indexed yet.</div>`
-            }
-          </div>
         </div>
         <div class="subcard">
           <h3 class="subcard-title">World Mounts, Reflexes &amp; Procedural</h3>
@@ -278,6 +279,20 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
         </div>
       </div>
     `;
+  }
+
+  function selectVizTab(tab) {
+    activeVizTab = tab || "ruler";
+    document.querySelectorAll("[data-mviz-tab]").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.mvizTab === activeVizTab);
+    });
+    document.querySelectorAll(".memory-viz-pane").forEach((p) => {
+      p.classList.toggle("is-active", p.id === `mviz-pane-${activeVizTab}`);
+    });
+    if (activeVizTab === "ruler") vizBridge.renderPhysicalRuler();
+    else if (activeVizTab === "w0") vizBridge.renderW0Card();
+    else if (activeVizTab === "timeline") vizBridge.renderTimelineDaw();
+    else if (activeVizTab === "swarm") vizBridge.renderSwarmGantt();
   }
 
   function wire() {
@@ -438,7 +453,16 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
         }
       }
     });
+    document.querySelectorAll("[data-mviz-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => selectVizTab(btn.dataset.mvizTab));
+    });
   }
 
-  return { renderSlotRibbon, renderCoreInspector, wire };
+  return {
+    renderSlotRibbon,
+    renderCoreInspector,
+    selectVizTab,
+    renderSensorsAndOscilloscope: vizBridge.renderSensorsAndOscilloscope,
+    wire,
+  };
 }

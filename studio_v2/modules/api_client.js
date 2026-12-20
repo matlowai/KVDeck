@@ -298,6 +298,71 @@ export const api = {
     return requestJson("/api/studio/lenses", { method: "POST", body: { activate: lensId } });
   },
 
+  // Wave D — SIGKV, Challenge, Swipes/Snapshots, Scout, Wizard, Sensors & VRAM Map
+  getSigkvActive() {
+    return requestJson("/api/studio/sigkv/active");
+  },
+
+  sigkvHotswap(payload) {
+    return requestJson("/api/studio/sigkv/hotswap", { method: "POST", body: payload });
+  },
+
+  runReflectionChallenge(payload) {
+    return requestJson("/api/studio/reflection/challenge", { method: "POST", body: payload });
+  },
+
+  getHealthLint() {
+    return requestJson("/api/studio/kv/health_lint");
+  },
+
+  getReflectionDrift() {
+    return requestJson("/api/studio/reflection/drift");
+  },
+
+  checkLifecycleReset() {
+    return requestJson("/api/studio/lifecycle/check_reset");
+  },
+
+  forkThread(payload = {}) {
+    return requestJson("/api/studio/threads/fork", { method: "POST", body: payload });
+  },
+
+  rewindThread(payload = {}) {
+    return requestJson("/api/studio/threads/rewind", { method: "POST", body: payload });
+  },
+
+  pageOutThread(payload = {}) {
+    return requestJson("/api/studio/threads/page_out", { method: "POST", body: payload });
+  },
+
+  commitSnapshot(payload) {
+    return requestJson("/api/studio/snapshots/commit", { method: "POST", body: payload });
+  },
+
+  rollbackSnapshot(payload) {
+    return requestJson("/api/studio/snapshots/rollback", { method: "POST", body: payload });
+  },
+
+  lockSnapshot(payload) {
+    return requestJson("/api/studio/snapshots/lock", { method: "POST", body: payload });
+  },
+
+  runScout(payload = {}) {
+    return requestJson("/api/studio/scout/run", { method: "POST", body: payload });
+  },
+
+  compileKvCoreWizard(payload) {
+    return requestJson("/api/studio/wizard/compile_kvcore", { method: "POST", body: payload });
+  },
+
+  getVramMap() {
+    return requestJson("/api/studio/kv/vram_map");
+  },
+
+  getTimeline() {
+    return requestJson("/api/studio/timeline");
+  },
+
   async streamChat(
     {
       message,

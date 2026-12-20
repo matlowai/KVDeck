@@ -4,13 +4,23 @@
 import { DBFS_FLOOR, DEFAULT_MAX_TOKENS, api } from "./api.js";
 import { createA11yAndWatchdogController } from "./modules/a11y_voice.js";
 import { createArenaCompareController } from "./modules/arena_compare.js";
+import { createChallengeDrawerController } from "./modules/challenge_drawer.js";
 import { createCommandPaletteController } from "./modules/command_palette.js";
 import { createMemoryLabController } from "./modules/door_memory.js";
 import { createVoiceStageController } from "./modules/door_voice.js";
 import { createGuardrailsController } from "./modules/guardrails_panel.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
+import { createKvCoreWizardController } from "./modules/kvcore_wizard.js";
+import {
+  applyDisplayRenderFilters,
+  createMessageActionsController,
+  ensureTurnSwipes,
+  getDisplayFilters,
+  renderMessageActionBarHtml,
+} from "./modules/message_actions.js";
 import { renderBackbonePopover } from "./modules/pipeline_topology.js";
 import { createSettingsModalController } from "./modules/settings_modal.js";
+import { createSigkvController } from "./modules/sigkv_steer.js";
 import { createSkinHostController } from "./modules/skin_host.js";
 import { createSlashComposerController, parseSlashInvocation } from "./modules/slash_commands.js";
 import { applyTheme, initThemeAndPrefs } from "./modules/theme_manager.js";
@@ -48,6 +58,7 @@ const state = {
   ephemeralMode: false,
   codingAgentMode: false,
   enableToolsMode: false,
+  displayFilters: getDisplayFilters(),
   theme: "obsidian-dark",
   devMode: false,
   neuralLinkXray: false,
@@ -120,6 +131,10 @@ let slashComposer = null;
 let tutorialsCtrl = null;
 let cmdPalette = null;
 let a11yCtrl = null;
+let messageActions = null;
+let challengeDrawer = null;
+let sigkvCtrl = null;
+let kvCoreWizard = null;
 
 function renderChrome() {
   const caps = state.capabilities;
@@ -260,9 +275,10 @@ function renderChatMessages() {
     return;
   }
   host.innerHTML = state.chatTurns
-    .map((t) => {
+    .map((t, idx) => {
+      const actionBar = renderMessageActionBarHtml(t, idx);
       if (t.role === "user") {
-        return `<div class="msg-row is-user"><div class="msg-user-bubble">${escapeHtml(t.content)}</div></div>`;
+        return `<div class="msg-row is-user"><div class="msg-user-bubble">${escapeHtml(t.content)}</div>${actionBar}</div>`;
       }
       const thinkBlock = t.think
         ? `<details class="msg-think"><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
@@ -279,8 +295,13 @@ function renderChatMessages() {
         if (effMax) parts.push(`${fmtNum(effMax)} max`);
         metaLine = `<div class="msg-meta-line dev-only">${escapeHtml(parts.join(" · "))}</div>`;
       } else if (t.streaming) {
-        metaLine = `<div class="msg-meta-line">Generating…</div>`;
+        metaLine = `<div class="msg-meta-line">Generating… (type in composer to steer mid-thought via SIGKV)</div>`;
       }
+      const renderedBody = t.content
+        ? applyDisplayRenderFilters(t.content, state.displayFilters)
+        : t.streaming
+          ? "…"
+          : "";
       return `
         <div class="msg-row is-assistant">
           <div class="msg-assistant-block">
@@ -289,8 +310,9 @@ function renderChatMessages() {
             </div>
             <div class="msg-assistant-content">
               ${thinkBlock}
-              <div class="msg-body">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div>
+              <div class="msg-body">${renderedBody}</div>
               ${metaLine}
+              ${actionBar}
             </div>
           </div>
         </div>
@@ -408,37 +430,10 @@ function toggleEphemeralMode() {
   showToast(msg);
 }
 
-async function handleSendChat(evt) {
-  evt.preventDefault();
-  if (state.chatStreaming) return;
-  const input = $("chat-input");
-  const msg = String(input?.value || "").trim();
-  if (!msg) return;
-
-  const slashInv = parseSlashInvocation(msg);
-  if (slashInv) {
-    if (input) {
-      input.value = "";
-      input.style.height = "auto";
-    }
-    slashComposer?.hide();
-    syncComposerButtons();
-    await handleSlashDispatch(slashInv);
-    return;
-  }
-
-  if (state.clearPromptOnSubmit) {
-    input.value = "";
-    input.style.height = "auto";
-    syncComposerButtons();
-  }
-
+async function streamAssistantReply(msg, assistantTurn) {
   const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
-  state.chatTurns.push({ role: "user", content: msg });
-  const assistantTurn = { role: "assistant", content: "", think: "", streaming: true, receipt: null };
-  state.chatTurns.push(assistantTurn);
   state.chatStreaming = true;
-  if ($("btn-chat-send")) $("btn-chat-send").disabled = true;
+  sigkvCtrl?.syncComposerStreamingMode(true);
   renderChatMessages();
 
   try {
@@ -466,6 +461,21 @@ async function handleSendChat(evt) {
             if (!assistantTurn.content && payload?.turn?.content) {
               assistantTurn.content = String(payload.turn.content);
             }
+            ensureTurnSwipes(assistantTurn);
+            assistantTurn.swipes[assistantTurn.activeSwipe] = {
+              content: assistantTurn.content,
+              think: assistantTurn.think,
+              receipt: assistantTurn.receipt,
+              fieldLocks: { ...(assistantTurn.fieldLocks || {}) },
+            };
+            api
+              .commitSnapshot({
+                message_id: assistantTurn.id,
+                swipe_index: assistantTurn.activeSwipe,
+                state: { content_len: assistantTurn.content.length },
+                field_locks: assistantTurn.fieldLocks || {},
+              })
+              .catch(() => {});
             if (assistantTurn.receipt?.config_receipt) {
               state.effectiveConfig = assistantTurn.receipt.config_receipt;
               inspector?.renderEffectiveConfig();
@@ -487,10 +497,84 @@ async function handleSendChat(evt) {
   } finally {
     assistantTurn.streaming = false;
     state.chatStreaming = false;
-    if ($("btn-chat-send")) $("btn-chat-send").disabled = false;
+    sigkvCtrl?.syncComposerStreamingMode(false);
     renderChatMessages();
     refreshLightState().catch(() => {});
   }
+}
+
+async function regenerateAssistantTurn(idx) {
+  if (state.chatStreaming) return;
+  const turn = state.chatTurns[idx];
+  if (!turn || turn.role !== "assistant") return;
+  const prevUser = state.chatTurns
+    .slice(0, idx)
+    .reverse()
+    .find((t) => t.role === "user");
+  const prompt = prevUser?.content || "Continue.";
+  ensureTurnSwipes(turn);
+  turn.swipes[turn.activeSwipe] = {
+    content: turn.content,
+    think: turn.think,
+    receipt: turn.receipt,
+    fieldLocks: { ...(turn.fieldLocks || {}) },
+  };
+  const nextSwipeIdx = turn.swipes.length;
+  turn.swipes.push({ content: "", think: "", receipt: null, fieldLocks: { ...(turn.fieldLocks || {}) } });
+  turn.activeSwipe = nextSwipeIdx;
+  turn.content = "";
+  turn.think = "";
+  turn.receipt = null;
+  turn.streaming = true;
+  await streamAssistantReply(prompt, turn);
+}
+
+async function handleSendChat(evt) {
+  evt.preventDefault();
+  const input = $("chat-input");
+  const msg = String(input?.value || "").trim();
+  if (!msg) return;
+
+  // Inline SIGKV mid-<think> steering while streaming without aborting!
+  if (state.chatStreaming) {
+    if (input) {
+      input.value = "";
+      input.style.height = "auto";
+    }
+    syncComposerButtons();
+    await sigkvCtrl?.sendNudge(msg);
+    return;
+  }
+
+  const slashInv = parseSlashInvocation(msg);
+  if (slashInv) {
+    if (input) {
+      input.value = "";
+      input.style.height = "auto";
+    }
+    slashComposer?.hide();
+    syncComposerButtons();
+    await handleSlashDispatch(slashInv);
+    return;
+  }
+
+  if (state.clearPromptOnSubmit) {
+    input.value = "";
+    input.style.height = "auto";
+    syncComposerButtons();
+  }
+
+  state.chatTurns.push({ id: `u_${Date.now()}`, role: "user", content: msg });
+  const assistantTurn = ensureTurnSwipes({
+    id: `a_${Date.now()}`,
+    role: "assistant",
+    content: "",
+    think: "",
+    streaming: true,
+    receipt: null,
+  });
+  state.chatTurns.push(assistantTurn);
+  await streamAssistantReply(msg, assistantTurn);
 }
 
 async function swapSoulByPreset(presetId) {
@@ -607,6 +691,7 @@ async function refreshLightState() {
   inspector?.renderAudioDiagnostics();
   voiceStage?.renderVoiceStage();
   skinHost?.notifyState(state.studioState);
+  kvCoreWizard?.updateContextWrapBanner();
 }
 
 async function refreshCoreAndEvents() {
@@ -747,6 +832,8 @@ function wireEvents() {
     state,
     onTriggerBargeIn: (reason) => voiceStage?.triggerBargeIn(reason),
     onChromeUpdate: renderChrome,
+    onRenderSigkv: () => sigkvCtrl?.refreshActive(),
+    onRenderSensors: () => memoryLab?.renderSensorsAndOscilloscope(),
   });
   memoryLab = createMemoryLabController({
     state,
@@ -794,6 +881,24 @@ function wireEvents() {
     onToggleSrPassthrough: (en) => a11yCtrl?.toggleSrPassthrough(en),
     onToggleEarcons: (en) => a11yCtrl?.setEarconsEnabled(en),
     onDescribeView: () => a11yCtrl?.describeCurrentView(),
+    onDisplayFiltersChanged: () => renderChatMessages(),
+  });
+
+  challengeDrawer = createChallengeDrawerController({ state });
+  sigkvCtrl = createSigkvController({ state });
+  kvCoreWizard = createKvCoreWizardController({
+    state,
+    onRefreshCore: refreshCoreAndEvents,
+    onRefreshLight: refreshLightState,
+  });
+  messageActions = createMessageActionsController({
+    state,
+    onRenderChat: renderChatMessages,
+    onRegenerateTurn: regenerateAssistantTurn,
+    onOpenInspector: (tab) => inspector?.toggle(true, tab),
+    onOpenChallenge: (turn) => challengeDrawer?.openForTurn(turn, "crosscheck"),
+    onSpeakTurn: (txt, opts) => a11yCtrl?.speakAssistantTurn(txt, opts),
+    onRefreshLight: refreshLightState,
   });
 
   guardrailsCtrl = createGuardrailsController({
@@ -886,6 +991,10 @@ function wireEvents() {
   tutorialsCtrl.wire();
   cmdPalette.wire();
   a11yCtrl.wire();
+  challengeDrawer.wire();
+  sigkvCtrl.wire();
+  kvCoreWizard.wire();
+  messageActions.wire();
 
   $("btn-sidebar-collapse")?.addEventListener("click", () => {
     state.sidebarCollapsed = true;
