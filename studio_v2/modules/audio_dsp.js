@@ -626,8 +626,12 @@ export function createMicPcm16Streamer({
       throw err;
     }
     try {
+      // Raw un-gated studio microphone capture: Firefox's browser-level WebRTC
+      // noiseSuppression/echoCancellation/autoGainControl aggressively zero-mutes
+      // the first 1.0-1.5s of speech (-45 dBFS / 0.0 digital holes) right after playback.
+      // Our own adaptive_aec.js + Push-to-Talk + box0 RMS norm handle echo & gain cleanly.
       mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
       const AC = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AC();
