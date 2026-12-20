@@ -501,8 +501,26 @@ class TestStudioV2StaticAndSecurity(unittest.TestCase):
           }},
           orbState: "listening",
         }});
-        if (liveIgorView.title !== "Listening" || !liveIgorView.isDirectAudioLive || !liveIgorView.showSendTurn || !liveIgorView.showTestMouth) {{
-          throw new Error("Live Igor Direct Neural Audio view mismatch: " + JSON.stringify(liveIgorView));
+        if (liveIgorView.title !== "Listening" || !liveIgorView.isDirectAudioLive || liveIgorView.showSendTurn || !liveIgorView.showTestMouth) {{
+          throw new Error("Live Igor Direct Neural Audio view mismatch (auto-duplex hides Send Turn): " + JSON.stringify(liveIgorView));
+        }}
+        const liveIgorPttView = resolveVoiceOrbPresentation({{
+          capabilities: {{
+            operational_tier: "tier_0_http",
+            deployment: {{ model_id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4" }},
+            features: {{ "audio.direct": {{ state: "enabled", verified: true }} }},
+          }},
+          voiceSessionReady: {{
+            direct_audio_brain_ready: true,
+            mouth_ready: true,
+            live_neural_verified: true,
+            per_organ_modes: {{ ear: "live_neural", brain: "live_neural", mouth: "live_neural" }},
+          }},
+          orbState: "listening",
+          echoMode: "push_to_talk",
+        }});
+        if (!liveIgorPttView.showSendTurn) {{
+          throw new Error("Live Igor PTT view must show Send Turn: " + JSON.stringify(liveIgorPttView));
         }}
         const thinkingView = resolveVoiceOrbPresentation({{
           capabilities: {{ features: {{ "audio.direct": {{ verified: true }} }} }},

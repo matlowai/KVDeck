@@ -1087,6 +1087,272 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
             sidecar_srv.shutdown()
             sidecar_srv.server_close()
 
+    def test_sse_streaming_igor_muse_glimmer_thinking_and_sentence_chunked_tts_and_audit(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from kvlink.chimera.chimerad import (
+            MUSE_GLIMMER_AUDIO_HIDDEN_SIZE,
+            build_igor_direct_audio_request,
+        )
+        from kvlink.chimera.spoken_normalizer import (
+            SentenceStreamChunker,
+            StreamingThoughtAnswerParser,
+            split_think_and_say,
+        )
+        from kvlink.studio.adapters import OpenAIFallbackAdapter
+        from kvlink.studio.guardrails import GuardrailsEngine
+        from kvlink.studio.kernel import StudioKernel
+        from kvlink.studio.server import StudioHTTPServer
+
+        # 1. Verify Muse-Glimmer Reasoning strength & clean sys_prompt (no starter B10 fact spam)
+        n_tok = 4
+        h_dim = MUSE_GLIMMER_AUDIO_HIDDEN_SIZE
+        bf16_raw = struct.pack("<H", 0x3F80) * (n_tok * h_dim)
+        precomp_b64 = base64.b64encode(bf16_raw).decode("ascii")
+        precomp_payload = {
+            "num_tokens": n_tok,
+            "hidden_size": h_dim,
+            "hash_feature_digest": "ef" * 32,
+            "precomputed_embeddings_b64": precomp_b64,
+        }
+        _, body_low = build_igor_direct_audio_request(
+            precomp_payload,
+            igor_audio_url="http://127.0.0.1:18820/generate",
+            brain_model="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+            b10_facts=[
+                {"key": "policy_file", "value": "ci/pr_812_policy.yaml", "source": "kvcore_starter"},
+                {"key": "active_promo", "value": "FLASH50", "source": "kvcore_starter"},
+            ],
+        )
+        self.assertTrue(body_low["stream"])
+        self.assertIn("Reasoning strength: 8.", body_low["text"])
+        self.assertIn("Use active .kvcore/ facts ONLY when the user asks about them", body_low["text"])
+        self.assertNotIn("ci/pr_812_policy.yaml", body_low["text"])
+        self.assertNotIn("FLASH50", body_low["text"])
+        self.assertTrue(body_low["text"].endswith("<|start|>assistant"))
+
+        _, body_high = build_igor_direct_audio_request(
+            precomp_payload,
+            igor_audio_url="http://127.0.0.1:18820/generate",
+            voice_reasoning_effort="high",
+        )
+        self.assertIn("Reasoning strength: 256.", body_high["text"])
+
+        # 2. Verify StreamingThoughtAnswerParser & split_think_and_say on BOTH <think> and Muse-Glimmer to=self/to=user
+        for sample, exp_think, exp_ans in (
+            (
+                " to=self<|message|>Checking user greeting.<|eom|><|start|>assistant to=user<|message|>Hello Dylan, ready to roll.<|eot|>",
+                "Checking user greeting.",
+                "Hello Dylan, ready to roll.",
+            ),
+            (
+                "<think>Quick check.</think>All systems nominal!",
+                "Quick check.",
+                "All systems nominal!",
+            ),
+            (
+                "<|start|>thought<|message|>Verify state.<|eot|><|start|>assistant to=user<|message|>State verified.<|eot|>",
+                "Verify state.",
+                "State verified.",
+            ),
+        ):
+            t_s, a_s = split_think_and_say(sample)
+            self.assertEqual(t_s, exp_think)
+            self.assertEqual(a_s, exp_ans)
+            p = StreamingThoughtAnswerParser()
+            acc_t, acc_a = "", ""
+            for i in range(0, len(sample), 5):  # Split right across delimiter boundaries!
+                dt, da = p.feed(sample[i : i + 5])
+                acc_t += dt
+                acc_a += da
+            dt, da = p.finish()
+            acc_t += dt
+            acc_a += da
+            self.assertEqual(acc_t.strip(), exp_think)
+            self.assertEqual(acc_a.strip(), exp_ans)
+
+        # 3. Verify SentenceStreamChunker flushes >= 24 chars on sentence boundaries + tail
+        sc = SentenceStreamChunker(min_chars=24)
+        self.assertEqual(sc.push("Hi. "), [])  # < 24 chars held until combined sentence >= 24
+        flushed = sc.push("This first complete sentence is ready now. Second sentence tail")
+        self.assertEqual(flushed, ["Hi. This first complete sentence is ready now."])
+        self.assertEqual(sc.flush(), ["Second sentence tail"])
+
+        # 4. End-to-end SSE streaming /generate -> live brain_thinking_delta + brain_text_delta + sentence-chunked MOSS-TTS + audit!
+        mouth_calls: list[dict[str, Any]] = []
+        igor_mode = {"fail_500": False}
+        mouth_pcm_bytes = struct.pack("<h", 1600) * 960
+        mouth_pcm_b64 = base64.b64encode(mouth_pcm_bytes).decode("ascii")
+
+        # Cumulative SGLang `/generate` SSE snapshots splitting Muse-Glimmer delimiters across chunks
+        sse_fragments = [
+            " to=se",
+            "lf<|message|>Dylan just said hello ",
+            "over direct neural audio.<|eo",
+            "m|><|start|>assistant to=us",
+            "er<|message|>Hey Dylan, I can hear you loud and clear. ",
+            "Streaming text and voice are both live right now!<|eot|>",
+        ]
+
+        class _StreamingSidecarHandler(BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args: Any) -> None:
+                pass
+
+            def _reply_json(self, code: int, obj: dict[str, Any]) -> None:
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+                if self.path == "/v1/ear/project":
+                    self._reply_json(
+                        200,
+                        {
+                            "ok": True,
+                            "precomputed_embeddings_b64": precomp_b64,
+                            "num_tokens": n_tok,
+                            "hidden_size": h_dim,
+                            "hash_feature_digest": "ef" * 32,
+                        },
+                    )
+                elif self.path == "/v1/mouth/speak":
+                    mouth_calls.append(body)
+                    self._reply_json(200, {"ok": True, "pcm16_b64": mouth_pcm_b64, "sample_rate": 24_000})
+                elif self.path == "/generate":
+                    if igor_mode["fail_500"]:
+                        self._reply_json(500, {"error": "simulated backend hiccup"})
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    cum = ""
+                    ids: list[int] = []
+                    for idx, frag in enumerate(sse_fragments, start=1):
+                        cum += frag
+                        ids.append(500 + idx)
+                        frame = json.dumps({"text": cum, "output_ids": list(ids)})
+                        self.wfile.write(f"data: {frame}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                else:
+                    self._reply_json(404, {"ok": False})
+
+        sse_srv = ThreadingHTTPServer(("127.0.0.1", 0), _StreamingSidecarHandler)
+        sse_port = sse_srv.server_address[1]
+        threading.Thread(target=sse_srv.serve_forever, daemon=True).start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws_root = Path(td) / "ws"
+                ws_root.mkdir()
+                guardrails = GuardrailsEngine(ws_root, audit_path=Path(td) / "audit.jsonl")
+                kernel = StudioKernel(
+                    workspace_root=ws_root,
+                    adapter=OpenAIFallbackAdapter(
+                        base_url=f"http://127.0.0.1:{sse_port}",
+                        default_model="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+                    ),
+                    guardrails=guardrails,
+                    studio_ui_dir=REPO_ROOT / "studio",
+                    state_dir=Path(td) / "state",
+                )
+                srv = StudioHTTPServer(
+                    ("127.0.0.1", 0),
+                    kernel,
+                    chimera_mode="live",
+                    chimera_ear_url=f"http://127.0.0.1:{sse_port}/v1/ear/project",
+                    chimera_mouth_url=f"http://127.0.0.1:{sse_port}/v1/mouth/speak",
+                    chimera_igor_audio_url=f"http://127.0.0.1:{sse_port}/generate",
+                )
+                port = srv.server_address[1]
+                token = guardrails.human_token
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    async def _ws_stream_check() -> None:
+                        import websockets
+
+                        async with websockets.connect(
+                            f"ws://127.0.0.1:{port}/ws/studio/chimera/direct_audio?token={token}"
+                        ) as ws:
+                            ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                            self.assertEqual(ready["type"], "session_ready")
+
+                            await ws.send(json.dumps({"type": "commit_utterance"}))
+                            think_deltas: list[str] = []
+                            text_deltas: list[str] = []
+                            bin_chunks: list[bytes] = []
+                            done_ev: Optional[dict[str, Any]] = None
+                            for _ in range(60):
+                                msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(msg, bytes):
+                                    bin_chunks.append(msg)
+                                    continue
+                                ev = json.loads(msg)
+                                et = ev.get("type")
+                                if et == "brain_thinking_delta":
+                                    think_deltas.append(str(ev.get("delta") or ""))
+                                elif et == "brain_text_delta":
+                                    text_deltas.append(str(ev.get("delta") or ""))
+                                elif et == "turn_complete":
+                                    done_ev = ev
+                                    break
+
+                            self.assertGreaterEqual(len(think_deltas), 1)
+                            self.assertGreaterEqual(len(text_deltas), 1)
+                            full_think = "".join(think_deltas).strip()
+                            full_text = "".join(text_deltas).strip()
+                            self.assertIn("Dylan just said hello over direct neural audio.", full_think)
+                            self.assertEqual(
+                                full_text,
+                                "Hey Dylan, I can hear you loud and clear. Streaming text and voice are both live right now!",
+                            )
+                            self.assertNotIn("to=self", full_text)
+                            self.assertNotIn("Dylan just said hello", full_text)
+                            self.assertGreaterEqual(len(bin_chunks), 2)
+                            self.assertIsNotNone(done_ev)
+                            self.assertGreaterEqual(done_ev["sentences_streamed"], 2)
+
+                            # Error resilience: HTTP 500 must cleanly emit `error` (never leave client stuck on Thinking!)
+                            igor_mode["fail_500"] = True
+                            await ws.send(json.dumps({"type": "commit_utterance"}))
+                            got_err = None
+                            for _ in range(20):
+                                msg = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(msg, bytes):
+                                    continue
+                                ev = json.loads(msg)
+                                if ev.get("type") == "error":
+                                    got_err = ev
+                                    break
+                            self.assertIsNotNone(got_err)
+
+                    asyncio.run(_ws_stream_check())
+
+                    # Sentence-chunked streaming TTS called /v1/mouth/speak once per sentence, NEVER with thinking text!
+                    self.assertGreaterEqual(len(mouth_calls), 2)
+                    spoken_joined = " ".join(c.get("text", "") for c in mouth_calls)
+                    self.assertIn("loud and clear", spoken_joined)
+                    self.assertIn("live right now", spoken_joined)
+                    self.assertNotIn("Dylan just said hello", spoken_joined)
+
+                    # Durable local audit JSONL preserved the FULL raw Muse-Glimmer response + token IDs!
+                    audit_jsonl = Path(td) / "state" / "chimera_direct_audio_audit.jsonl"
+                    self.assertTrue(audit_jsonl.is_file())
+                    audit_txt = audit_jsonl.read_text(encoding="utf-8")
+                    self.assertIn("to=self<|message|>Dylan just said hello over direct neural audio.<|eom|>", audit_txt)
+                    self.assertIn("506", audit_txt)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+        finally:
+            sse_srv.shutdown()
+            sse_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

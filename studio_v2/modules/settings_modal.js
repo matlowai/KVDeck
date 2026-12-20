@@ -16,7 +16,9 @@ import {
   getClearPromptOnSubmit,
   getDevMode,
   getSavedTheme,
+  getShowVoiceTranscript,
   setClearPromptOnSubmit,
+  setShowVoiceTranscript,
 } from "./theme_manager.js";
 import { escapeHtml, fmtCtx, fmtNum, shortHash, showToast } from "./utils.js";
 
@@ -38,6 +40,7 @@ export function createSettingsModalController({
   onOpenDoor,
   onRunTestMouth,
   onEchoModeChanged,
+  onShowVoiceTranscriptChanged,
   onRefreshCore,
 }) {
   const $ = (id) => document.getElementById(id);
@@ -197,8 +200,36 @@ export function createSettingsModalController({
     const axes = steering.axes?.length ? steering.axes : STEERSPEECH_AXES;
     const scales = steering.effective_scales || axes.map(() => 0);
     const voicePack = state.chimeraStatus?.voice_pack?.active_persona || "hero";
+    const showTranscript =
+      state.showVoiceTranscript !== undefined ? Boolean(state.showVoiceTranscript) : getShowVoiceTranscript();
+    const effort = String(
+      state.voiceReasoningEffort ||
+        state.topology?.voice_reasoning_effort ||
+        state.chimeraStatus?.voice_reasoning_effort ||
+        "low",
+    ).toLowerCase();
 
     host.innerHTML = `
+      <div class="setting-row">
+        <div>
+          <div class="setting-row-title">Show live text &amp; thinking during voice</div>
+          <div class="setting-row-desc">Streams live answer text and collapsible reasoning beneath the Voice Orb as Igor generates.</div>
+        </div>
+        <input id="set-show-voice-transcript" type="checkbox"${showTranscript ? " checked" : ""} aria-label="Show live text and thinking during voice" />
+      </div>
+
+      <div class="subcard">
+        <div class="subcard-title"><span>Voice Reasoning Effort (Muse-Glimmer)</span></div>
+        <div class="form-row" style="align-items:center;">
+          <select id="set-voice-reasoning-effort" class="select select-sm" aria-label="Voice Reasoning Effort">
+            <option value="low"${effort === "low" ? " selected" : ""}>Low · Fast Voice (Reasoning strength: 8)</option>
+            <option value="medium"${effort === "medium" ? " selected" : ""}>Medium · Balanced (Reasoning strength: 32)</option>
+            <option value="high"${effort === "high" ? " selected" : ""}>High · Deep (Reasoning strength: 256)</option>
+            <option value="xhigh"${effort === "xhigh" ? " selected" : ""}>Max · xHigh (Reasoning strength: 512)</option>
+          </select>
+        </div>
+      </div>
+
       <div class="subcard">
         <div class="subcard-title"><span>Desktop-Speaker Echo Guard &amp; Mic Check</span></div>
         <div class="form-row" style="align-items:center;">
@@ -244,6 +275,22 @@ export function createSettingsModalController({
       </form>
     `;
 
+    host.querySelector("#set-show-voice-transcript")?.addEventListener("change", (ev) => {
+      const enabled = setShowVoiceTranscript(ev.target.checked);
+      state.showVoiceTranscript = enabled;
+      onShowVoiceTranscriptChanged?.(enabled);
+    });
+    host.querySelector("#set-voice-reasoning-effort")?.addEventListener("change", async (ev) => {
+      const val = ev.target.value || "low";
+      state.voiceReasoningEffort = val;
+      try {
+        const res = await api.selectChimeraPipeline({ voice_reasoning_effort: val });
+        if (res?.topology) onTopologyChanged(res.topology, res.capabilities || state.capabilities);
+        showToast(`Voice reasoning effort → ${val}`);
+      } catch (err) {
+        showToast(`Failed to update voice reasoning effort: ${err.message}`, true);
+      }
+    });
     host.querySelector("#set-echo-mode")?.addEventListener("change", (ev) => {
       onEchoModeChanged(ev.target.value);
     });

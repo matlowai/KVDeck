@@ -179,6 +179,14 @@
               <button type="button" id="btn-voice-send-turn" class="btn btn-primary btn-sm is-hidden">Send Turn</button>
               <button type="button" id="btn-voice-test-mouth" class="btn btn-secondary btn-sm is-hidden">Test Voice Output</button>
             </div>
+
+            <div id="voice-live-feed" class="voice-live-feed is-hidden" aria-live="polite" aria-label="Live Voice Stream">
+              <details id="voice-think-disclosure" class="voice-think-disclosure is-hidden">
+                <summary id="voice-think-summary" class="voice-think-summary">Thinking</summary>
+                <div id="voice-think-body" class="voice-think-body mono"></div>
+              </details>
+              <div id="voice-live-reply" class="voice-live-reply"></div>
+            </div>
           </div>
 
           <div class="voice-dock-wrap">
@@ -211,6 +219,9 @@
               <button type="button" id="btn-voice-mute" class="voice-circle-btn" title="Mute or unmute microphone" aria-label="Mute microphone">
                 <svg id="icon-mic-on" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
                 <svg id="icon-mic-off" class="is-hidden" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6"/><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+              </button>
+              <button type="button" id="btn-voice-transcript-toggle" class="voice-circle-btn is-active" title="Show live text &amp; thinking during voice" aria-label="Toggle live text and thinking" aria-pressed="true">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><line x1="7" y1="10" x2="17" y2="10"/><line x1="7" y1="14" x2="13" y2="14"/></svg>
               </button>
               <button type="button" id="btn-voice-settings" class="voice-circle-btn" title="Audio settings" aria-label="Audio settings" aria-expanded="false">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>

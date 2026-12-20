@@ -155,9 +155,79 @@
   }
 
   .voice-circle-btn:hover { background: var(--hover-bg); }
+  .voice-circle-btn.is-active { background: var(--emerald-bg); border-color: var(--emerald-bd); color: var(--emerald-hi); }
   .voice-circle-btn.is-muted { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
   .voice-end-btn { background: var(--red-bg); border-color: var(--red-bd); color: var(--red); }
   .voice-end-btn:hover { background: var(--red); color: var(--btn-primary-ink); }
+
+  .voice-live-feed {
+    width: 100%;
+    max-width: 560px;
+    max-height: 220px;
+    overflow-y: auto;
+    margin-top: 8px;
+    padding: 12px 16px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    scroll-behavior: smooth;
+  }
+
+  .voice-think-disclosure {
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .voice-think-summary {
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    letter-spacing: 0.01em;
+    color: var(--text-3);
+    transition: color 0.14s ease;
+  }
+
+  .voice-think-summary::-webkit-details-marker { display: none; }
+  .voice-think-summary::before {
+    content: "▸";
+    display: inline-block;
+    font-size: 10px;
+    transition: transform 0.15s ease;
+  }
+  .voice-think-disclosure[open] > .voice-think-summary::before {
+    transform: rotate(90deg);
+  }
+  .voice-think-summary:hover { color: var(--text-2); }
+
+  .voice-think-body {
+    margin-top: 6px;
+    padding-left: 10px;
+    border-left: 1.5px solid color-mix(in srgb, var(--border-strong) 80%, transparent);
+    font-size: 11.5px;
+    font-style: italic;
+    line-height: 1.5;
+    color: var(--text-3);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 110px;
+    overflow-y: auto;
+  }
+
+  .voice-live-reply {
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--text-1);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
 
   .mic-meter-track { position: relative; width: 100%; height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
   .mic-meter-fill { width: 0%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--emerald), var(--emerald-hi) 78%, var(--amber) 95%); transition: width 55ms linear; }

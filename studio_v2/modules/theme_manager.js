@@ -5,6 +5,7 @@
 export const THEME_STORAGE_KEY = "kvdeck_v2_theme";
 export const DEV_MODE_STORAGE_KEY = "kvdeck_v2_dev_mode";
 export const CLEAR_PROMPT_STORAGE_KEY = "kvdeck_v2_clear_prompt";
+export const SHOW_VOICE_TRANSCRIPT_STORAGE_KEY = "kvdeck_v2_show_voice_transcript";
 
 export const STUDIO_THEMES = [
   {
@@ -139,9 +140,33 @@ export function setClearPromptOnSubmit(enabled) {
   return on;
 }
 
+export function getShowVoiceTranscript() {
+  try {
+    const raw =
+      typeof localStorage !== "undefined" ? localStorage.getItem(SHOW_VOICE_TRANSCRIPT_STORAGE_KEY) : null;
+    if (raw === "false") return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function setShowVoiceTranscript(enabled) {
+  const on = Boolean(enabled);
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(SHOW_VOICE_TRANSCRIPT_STORAGE_KEY, on ? "true" : "false");
+    }
+  } catch {
+    // ignore
+  }
+  return on;
+}
+
 export function initThemeAndPrefs() {
   const theme = applyTheme(getSavedTheme());
   const devMode = applyDevMode(getDevMode());
   const clearPrompt = getClearPromptOnSubmit();
-  return { theme, devMode, clearPrompt };
+  const showVoiceTranscript = getShowVoiceTranscript();
+  return { theme, devMode, clearPrompt, showVoiceTranscript };
 }

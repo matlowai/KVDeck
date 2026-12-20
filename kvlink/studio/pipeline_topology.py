@@ -29,6 +29,128 @@ SCHEMA_ARENA_ELO = "kvdeck.arena.elo.v1"
 DEFAULT_ELO_RATING = 1500.0
 DEFAULT_ELO_K = 32.0
 
+_EAR_HEALTH_CACHE_LOCK = threading.Lock()
+_EAR_HEALTH_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_EAR_HEALTH_CACHE_TTL_S = 5.0
+_EAR_HEALTH_TIMEOUT_S = 0.8
+
+
+def clear_ear_health_cache() -> None:
+    """Clear the cached ear sidecar `/health` probe map."""
+    with _EAR_HEALTH_CACHE_LOCK:
+        _EAR_HEALTH_CACHE.clear()
+
+
+def _is_muse_glimmer_model(model_id: str) -> bool:
+    low = str(model_id or "").strip().lower()
+    return any(tok in low for tok in ("muse-glimmer", "muse_glimmer", "glimmer", "igor"))
+
+
+def _format_active_backbone_label(model_id: str, backend_url: str, adapter_name: str) -> str:
+    if _is_muse_glimmer_model(model_id):
+        return "Igor · Muse-Glimmer-1.5-30B-NVFP4"
+    return f"{model_id} ({backend_url or adapter_name})"
+
+
+def _probe_ear_sidecar_health(ear_url: str) -> dict[str, Any]:
+    """Fast cached `GET <base>/health` probe on a LAN-validated PlatoEar sidecar (fail-open)."""
+    raw = str(ear_url or "").strip()
+    if not raw:
+        return {}
+    try:
+        clean = validate_lan_url(raw, field_name="ear_url")
+    except ValueError:
+        return {}
+    parsed = urllib.parse.urlsplit(clean)
+    if not parsed.scheme or not parsed.netloc:
+        return {}
+    health_url = f"{parsed.scheme}://{parsed.netloc}/health"
+    now = time.monotonic()
+    with _EAR_HEALTH_CACHE_LOCK:
+        cached = _EAR_HEALTH_CACHE.get(health_url)
+        if cached is not None and (now - cached[0]) < _EAR_HEALTH_CACHE_TTL_S:
+            return dict(cached[1])
+
+    result: dict[str, Any] = {}
+    req = urllib.request.Request(health_url, method="GET", headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=_EAR_HEALTH_TIMEOUT_S) as resp:
+            if int(resp.status) < 400:
+                body = resp.read(32768).decode("utf-8", errors="replace").strip()
+                if body.startswith("{"):
+                    parsed_json = json.loads(body)
+                    if isinstance(parsed_json, dict):
+                        result = parsed_json
+    except urllib.error.HTTPError as exc:
+        try:
+            exc.read()
+        except Exception:
+            pass
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        result = {}
+    except Exception:
+        result = {}
+
+    with _EAR_HEALTH_CACHE_LOCK:
+        _EAR_HEALTH_CACHE[health_url] = (time.monotonic(), dict(result))
+    return result
+
+
+def _extract_ear_health_metadata(health: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract live PlatoEar version, hidden_size, and checkpoint name from sidecar `/health`."""
+    if not isinstance(health, Mapping) or not health:
+        return {}
+    ckpt = str(
+        health.get("platoear_checkpoint")
+        or health.get("ear_checkpoint")
+        or health.get("checkpoint")
+        or health.get("checkpoint_path")
+        or ""
+    ).strip()
+    stage = str(
+        health.get("platoear_checkpoint_stage")
+        or health.get("ear_version")
+        or health.get("platoear_version")
+        or ""
+    ).strip()
+    combined = f"{ckpt} {stage}".lower()
+
+    ear_ver: Optional[str] = None
+    for candidate in (stage, ckpt):
+        if not candidate:
+            continue
+        m = re.search(r"(?:platoear[_-]|^|\b)(v[3-9][a-z0-9]*)(?:[_.-]|\b|$)", candidate, re.IGNORECASE)
+        if m:
+            ear_ver = m.group(1).lower()
+            break
+
+    hidden_size: Optional[int] = None
+    for dim_key in ("hidden_size", "out_dim", "llm_hidden_size", "target_hidden_size"):
+        if health.get(dim_key) is not None:
+            try:
+                v = int(health[dim_key])
+                if v > 0:
+                    hidden_size = v
+                    break
+            except (TypeError, ValueError):
+                pass
+    if hidden_size is None and combined.strip():
+        if any(tok in combined for tok in ("igor", "muse", "glimmer", "6656")):
+            hidden_size = 6656
+        elif any(tok in combined for tok in ("qwen4", "qwen-4", "2048")):
+            hidden_size = 2048
+
+    ckpt_name = Path(ckpt).name if ckpt else (stage or None)
+    return {
+        "ear_version": ear_ver,
+        "hidden_size": hidden_size,
+        "checkpoint": ckpt_name,
+    }
+
 DEFAULT_BACKBONE_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "igor_muse_glimmer_30b",
@@ -312,15 +434,32 @@ def build_pipeline_topology(
 
     # Ensure boot backend is always present if it doesn't match a builtin URL+model
     if isinstance(boot_backbone, Mapping) and boot_backbone.get("backend_url"):
-        b_pair = (str(boot_backbone.get("backend_url")).rstrip("/"), str(boot_backbone.get("model_id") or ""))
+        boot_entry = dict(boot_backbone)
+        boot_url_clean = str(boot_entry.get("backend_url") or "").rstrip("/")
+        # If the live health endpoint discovered a real model (e.g. Muse-Glimmer/Igor on :18820)
+        # replacing an initial default placeholder (e.g. qwen4-thinking), refresh the boot entry honestly.
+        if boot_url_clean == backend_url and model_id and str(boot_entry.get("model_id") or "") != model_id:
+            boot_entry["model_id"] = model_id
+            boot_entry["hidden_size"] = infer_hidden_size_for_model(model_id)
+            boot_entry["label"] = _format_active_backbone_label(model_id, backend_url, adapter_name)
+            boot_entry["direct_audio_protocol"] = (
+                "sglang_precomputed_embeddings" if boot_entry["hidden_size"] == 6656 else "flare_audio_embeds"
+            )
+        b_pair = (boot_url_clean, str(boot_entry.get("model_id") or ""))
         if b_pair not in seen_urls:
-            available_backbones.insert(0, dict(boot_backbone))
-            seen_ids.add(str(boot_backbone.get("id") or "boot_active"))
+            available_backbones.insert(0, boot_entry)
+            seen_ids.add(str(boot_entry.get("id") or "boot_active"))
 
     # Match active backbone entry
     matched_preset = None
+    matched_exact_model = False
     if active_backbone_id:
         matched_preset = next((b for b in available_backbones if b.get("id") == active_backbone_id), None)
+        if matched_preset is not None:
+            matched_exact_model = (
+                not matched_preset.get("model_id")
+                or str(matched_preset.get("model_id")) == model_id
+            )
     if matched_preset is None:
         matched_preset = next(
             (
@@ -331,27 +470,41 @@ def build_pipeline_topology(
             ),
             None,
         )
+        matched_exact_model = matched_preset is not None
     if matched_preset is None and backend_url:
         matched_preset = next(
             (b for b in available_backbones if str(b.get("backend_url") or "").rstrip("/") == backend_url),
             None,
         )
 
-    explicit_brain_dim = (
-        int(matched_preset["hidden_size"])
-        if matched_preset and matched_preset.get("hidden_size")
-        else getattr(kernel, "_active_backbone_hidden_size", None)
-    )
-    brain_hidden_size = infer_hidden_size_for_model(model_id, "", explicit=explicit_brain_dim)
+    is_muse_live = _is_muse_glimmer_model(model_id)
+    if is_muse_live:
+        brain_hidden_size = 6656
+    else:
+        explicit_brain_dim = (
+            int(matched_preset["hidden_size"])
+            if matched_preset and matched_exact_model and matched_preset.get("hidden_size")
+            else getattr(kernel, "_active_backbone_hidden_size", None)
+        )
+        brain_hidden_size = infer_hidden_size_for_model(model_id, "", explicit=explicit_brain_dim)
+
     active_id = str(
         (matched_preset or {}).get("id")
         or active_backbone_id
         or "boot_active"
     )
-    active_label = str(
-        (matched_preset or {}).get("label")
-        or f"{model_id} ({backend_url or adapter_name})"
-    )
+    if is_muse_live:
+        preset_label = str((matched_preset or {}).get("label") or "")
+        active_label = (
+            preset_label
+            if (matched_exact_model and _is_muse_glimmer_model(preset_label))
+            else "Igor · Muse-Glimmer-1.5-30B-NVFP4"
+        )
+    else:
+        active_label = str(
+            ((matched_preset or {}).get("label") if matched_exact_model else None)
+            or _format_active_backbone_label(model_id, backend_url, adapter_name)
+        )
     # Guarantee active entry exists in available_backbones
     if active_id not in {b.get("id") for b in available_backbones}:
         available_backbones.insert(
@@ -385,6 +538,25 @@ def build_pipeline_topology(
         brain_hidden_size,
     )
     ear_checkpoint = getattr(getattr(chimera, "ear_bridge", None), "checkpoint_path", None)
+    ear_explicit_override = bool(str(getattr(chimera, "_ear_adapter_id", "") or "").strip())
+    if ear_attached:
+        ear_health_meta = _extract_ear_health_metadata(_probe_ear_sidecar_health(ear_url))
+        if ear_health_meta:
+            if not ear_explicit_override:
+                if ear_health_meta.get("checkpoint"):
+                    ear_checkpoint = str(ear_health_meta["checkpoint"])
+                if ear_health_meta.get("ear_version"):
+                    ear_ver = str(ear_health_meta["ear_version"])
+                if ear_health_meta.get("hidden_size"):
+                    ear_hidden_size = int(ear_health_meta["hidden_size"])
+                if ear_hidden_size == 6656:
+                    ear_adapter_id = f"platoear_{ear_ver}_moss_to_igor"
+                    ear_pairing = f"PlatoEar {ear_ver} (MOSS-0.6B → Muse-Glimmer-1.5-30B)"
+                else:
+                    ear_adapter_id = f"platoear_{ear_ver}_moss_to_qwen4"
+                    ear_pairing = f"PlatoEar {ear_ver} (MOSS-0.6B → Qwen4-35B)"
+            elif ear_health_meta.get("checkpoint") and not ear_checkpoint:
+                ear_checkpoint = str(ear_health_meta["checkpoint"])
     if audio_in_mode == "off":
         ear_link_type = "off"
         ear_badge = "Off"
@@ -513,9 +685,14 @@ def build_pipeline_topology(
             }
         )
 
+    voice_reasoning_effort = str(
+        getattr(chimera, "_voice_reasoning_effort", "low") or "low"
+    ).strip().lower()
+
     return {
         "ok": True,
         "schema": SCHEMA_PIPELINE_TOPOLOGY,
+        "voice_reasoning_effort": voice_reasoning_effort,
         "audio_in": {
             "link_type": ear_link_type,
             "badge_label": ear_badge,

@@ -196,6 +196,6 @@ export function resolveVoiceOrbPresentation({
       ? `${pairing} · Tier 2 Live Direct Neural Audio`
       : `${pairing} · Live Direct Neural Audio`,
     showTestMouth: isMouthLive,
-    showSendTurn: !micMuted && !speakerActive && effOrb !== "thinking",
+    showSendTurn: echoMode === "push_to_talk" && !micMuted && !speakerActive && effOrb !== "thinking",
   };
 }

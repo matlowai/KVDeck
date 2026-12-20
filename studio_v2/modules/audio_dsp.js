@@ -35,7 +35,9 @@ export function evaluateEchoGuard({
   doubleTalkRatio = 1.8,
 } = {}) {
   const effMode =
-    mode === "half_duplex_mute" || mode === "push_to_talk" ? mode : "full_duplex_aec";
+    mode === "half_duplex_mute" || mode === "half_duplex_duck" || mode === "push_to_talk"
+      ? mode
+      : "full_duplex_aec";
   const mRms = Math.max(0, Number(micRms) || 0);
   const sRms = Math.max(0, Number(speakerRms) || 0);
   const tailMs = Math.max(0, Number(echoTailMs) || DEFAULT_ECHO_TAIL_MS);
@@ -60,7 +62,7 @@ export function evaluateEchoGuard({
     };
   }
 
-  if (effMode === "half_duplex_mute") {
+  if (effMode === "half_duplex_mute" || effMode === "half_duplex_duck") {
     return {
       mode: effMode,
       transmit: !speakerGuardActive,

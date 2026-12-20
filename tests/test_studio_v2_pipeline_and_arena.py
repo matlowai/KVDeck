@@ -361,6 +361,110 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                 mock_srv.shutdown()
                 mock_srv.server_close()
 
+    def test_live_igor_topology_label_and_ear_health_probe_and_reasoning_effort(self) -> None:
+        from kvlink.studio.pipeline_topology import clear_ear_health_cache
+
+        clear_ear_health_cache()
+
+        class _IgorHealthMockHandler(BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path in ("/v1/models", "/models"):
+                    body = json.dumps({"data": [{"id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4"}]}).encode("utf-8")
+                elif self.path == "/health":
+                    body = json.dumps(
+                        {
+                            "ok": True,
+                            "platoear_checkpoint": "/weights/platoear_v5_moss_to_igor_bridge.safetensors",
+                            "platoear_checkpoint_stage": "v5",
+                        }
+                    ).encode("utf-8")
+                else:
+                    body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), _IgorHealthMockHandler)
+        mock_port = mock_srv.server_address[1]
+        threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws = Path(td) / "ws"
+                ws.mkdir()
+                guardrails = GuardrailsEngine(workspace_root=ws, audit_path=Path(td) / "audit.jsonl")
+                # Boot with placeholder default_model="qwen4-thinking", while live /v1/models returns Muse-Glimmer!
+                adapter = OpenAIFallbackAdapter(
+                    base_url=f"http://127.0.0.1:{mock_port}",
+                    default_model="qwen4-thinking",
+                )
+                kernel = StudioKernel(
+                    workspace_root=ws,
+                    adapter=adapter,
+                    guardrails=guardrails,
+                    state_dir=Path(td) / "state",
+                    studio_ui_dir=REPO_ROOT / "studio",
+                    auto_persist=False,
+                )
+                srv = StudioHTTPServer(
+                    ("127.0.0.1", 0),
+                    kernel,
+                    chimera_mode="live",
+                    chimera_ear_url=f"http://127.0.0.1:{mock_port}/v1/ear/project",
+                    chimera_igor_audio_url=f"http://127.0.0.1:{mock_port}/generate",
+                )
+                port = srv.server_address[1]
+                token = guardrails.human_token
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    st, topo = _http_json(port, "GET", "/api/studio/pipeline/topology")
+                    self.assertEqual(st, 200)
+                    self.assertEqual(topo["brain"]["active"]["label"], "Igor · Muse-Glimmer-1.5-30B-NVFP4")
+                    self.assertNotIn("qwen4-thinking", topo["brain"]["active"]["label"].lower())
+                    self.assertEqual(topo["brain"]["active"]["hidden_size"], 6656)
+                    self.assertEqual(topo["audio_in"]["ear_version"], "v5")
+                    self.assertEqual(topo["audio_in"]["hidden_size"], 6656)
+                    self.assertEqual(topo["audio_in"]["badge_label"], "Neural Link · PlatoEar v5")
+                    self.assertEqual(
+                        topo["audio_in"]["pairing_label"],
+                        "PlatoEar v5 (MOSS-0.6B → Muse-Glimmer-1.5-30B)",
+                    )
+                    self.assertEqual(topo["audio_in"]["checkpoint"], "platoear_v5_moss_to_igor_bridge.safetensors")
+                    self.assertEqual(topo["compatibility_warnings"], [])
+                    self.assertEqual(topo["voice_reasoning_effort"], "low")
+
+                    # Update voice_reasoning_effort cleanly & reject invalid value
+                    st_up, res_up = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/chimera/pipeline/select",
+                        body={"voice_reasoning_effort": "medium"},
+                        token=token,
+                    )
+                    self.assertEqual(st_up, 200)
+                    self.assertEqual(res_up["topology"]["voice_reasoning_effort"], "medium")
+
+                    st_bad, _ = _http_json(
+                        port,
+                        "POST",
+                        "/api/studio/chimera/pipeline/select",
+                        body={"voice_reasoning_effort": "ludicrous"},
+                        token=token,
+                    )
+                    self.assertEqual(st_bad, 400)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+            clear_ear_health_cache()
+
 
 class TestArenaParallelOverridesAndElo(unittest.TestCase):
     def test_parallel_c2_chat_overrides_non_mutating_and_persistent_elo(self) -> None:
@@ -530,11 +634,17 @@ class TestStudioV2ModularAssetsThemesAndNode(unittest.TestCase):
             proc = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=10)
             self.assertEqual(proc.returncode, 0, f"node --check failed on {js.name}:\n{proc.stderr}")
 
-        # Runtime Node.js verification: closure token isolation, Elo math, Blind masking, link badges, 8 themes
+        # Verify zero stray "Send Turn" buttons on the text chat stage
+        html_src = (STUDIO_V2_DIR / "index.html").read_text(encoding="utf-8")
+        chat_stage_block = html_src.split('id="voice-stage"', 1)[0]
+        self.assertNotIn("Send Turn", chat_stage_block)
+
+        # Runtime Node.js verification: closure token isolation, Elo math, Blind masking, link badges, 8 themes, Wave A.5 voice prefs
         api_uri = (STUDIO_V2_DIR / "modules" / "api_client.js").resolve().as_uri()
         elo_uri = (STUDIO_V2_DIR / "modules" / "arena_elo.js").resolve().as_uri()
         pipe_uri = (STUDIO_V2_DIR / "modules" / "pipeline_topology.js").resolve().as_uri()
         theme_uri = (STUDIO_V2_DIR / "modules" / "theme_manager.js").resolve().as_uri()
+        utils_uri = (STUDIO_V2_DIR / "modules" / "utils.js").resolve().as_uri()
         script = f"""
         globalThis.window = {{ __STUDIO_HUMAN_TOKEN__: "secret-test-token-123" }};
         const apiMod = await import({json.dumps(api_uri)});
@@ -585,6 +695,29 @@ class TestStudioV2ModularAssetsThemesAndNode(unittest.TestCase):
         const themeMod = await import({json.dumps(theme_uri)});
         if (themeMod.STUDIO_THEMES.length !== 8 || !themeMod.VALID_THEME_IDS.has("archmage-dark") || !themeMod.VALID_THEME_IDS.has("hc-light")) {{
           throw new Error("Expected 8 WCAG themes");
+        }}
+        if (themeMod.getShowVoiceTranscript() !== true) {{
+          throw new Error("showVoiceTranscript must default to true");
+        }}
+
+        const utilsMod = await import({json.dumps(utils_uri)});
+        const liveBase = {{
+          voiceSessionReady: {{
+            direct_audio_brain_ready: true,
+            mouth_ready: true,
+            live_neural_verified: true,
+            per_organ_modes: {{ ear: "live_neural", brain: "live_neural", mouth: "live_neural" }},
+          }},
+          orbState: "listening",
+        }};
+        if (utilsMod.resolveVoiceOrbPresentation({{ ...liveBase, echoMode: "full_duplex_aec" }}).showSendTurn !== false) {{
+          throw new Error("showSendTurn must be false in full_duplex_aec");
+        }}
+        if (utilsMod.resolveVoiceOrbPresentation({{ ...liveBase, echoMode: "half_duplex_mute" }}).showSendTurn !== false) {{
+          throw new Error("showSendTurn must be false in half_duplex_mute");
+        }}
+        if (utilsMod.resolveVoiceOrbPresentation({{ ...liveBase, echoMode: "push_to_talk" }}).showSendTurn !== true) {{
+          throw new Error("showSendTurn must be true in push_to_talk");
         }}
         console.log("WAVE_A_NODE_OK");
         """

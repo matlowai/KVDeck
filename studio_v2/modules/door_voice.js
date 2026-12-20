@@ -16,6 +16,7 @@ import {
   linearRmsToDbfs,
 } from "../api.js";
 import { renderVoicePipelinePill } from "./pipeline_topology.js";
+import { setShowVoiceTranscript } from "./theme_manager.js";
 import {
   TIER0_CHECK_SUBTITLE,
   resolveVoiceOrbPresentation,
@@ -28,6 +29,7 @@ export function createVoiceStageController({
   onOpenPipelineSettings,
   onDiagnosticsChanged,
   onMicMeterChanged,
+  onShowVoiceTranscriptChanged,
 }) {
   const $ = (id) => document.getElementById(id);
 
@@ -94,6 +96,53 @@ export function createVoiceStageController({
     onMicMeterChanged?.(state.micNormLevel, state.micDbfs);
   }
 
+  function renderVoiceLiveFeed() {
+    const enabled = state.showVoiceTranscript !== false;
+    const toggleBtn = $("btn-voice-transcript-toggle");
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("is-active", enabled);
+      toggleBtn.setAttribute("aria-pressed", String(enabled));
+    }
+
+    const feed = $("voice-live-feed");
+    if (!feed) return;
+    const thinkTxt = String(state.voiceLiveThinking || "").trim();
+    const replyTxt = String(state.voiceLiveText || "").trim();
+    const hasContent = Boolean(thinkTxt || replyTxt);
+
+    feed.classList.toggle("is-hidden", !enabled || !hasContent);
+    if (!enabled || !hasContent) return;
+
+    const thinkDetails = $("voice-think-disclosure");
+    const thinkSummary = $("voice-think-summary");
+    const thinkBody = $("voice-think-body");
+    const replyEl = $("voice-live-reply");
+
+    if (thinkDetails) {
+      thinkDetails.classList.toggle("is-hidden", !thinkTxt);
+      if (thinkTxt) {
+        const wantOpen = Boolean(state.voiceLiveThinkingOpen);
+        if (thinkDetails.open !== wantOpen) {
+          thinkDetails.dataset.programmaticToggle = "1";
+          thinkDetails.open = wantOpen;
+          delete thinkDetails.dataset.programmaticToggle;
+        }
+      }
+    }
+    if (thinkSummary && thinkTxt) {
+      thinkSummary.textContent =
+        state.voiceLiveStreaming && !replyTxt ? "Thinking…" : "Thought process";
+    }
+    if (thinkBody && thinkTxt && thinkBody.textContent !== thinkTxt) {
+      thinkBody.textContent = thinkTxt;
+      thinkBody.scrollTop = thinkBody.scrollHeight;
+    }
+    if (replyEl && replyEl.textContent !== replyTxt) {
+      replyEl.textContent = replyTxt;
+    }
+    feed.scrollTop = feed.scrollHeight;
+  }
+
   function renderVoiceStage() {
     const snap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
     const receipt =
@@ -149,6 +198,7 @@ export function createVoiceStageController({
     if ($("voice-guard-meta")) {
       $("voice-guard-meta").textContent = `${state.echoMode} · ${state.micFramesSent} fr`;
     }
+    renderVoiceLiveFeed();
     onDiagnosticsChanged?.();
   }
 
@@ -237,6 +287,19 @@ export function createVoiceStageController({
     $("mode-btn-voice")?.classList.add("is-active");
     renderVoiceStage();
 
+    if (!state.topology) {
+      api
+        .getPipelineTopology()
+        .then((topo) => {
+          if (topo) {
+            state.topology = topo;
+            if (topo.voice_reasoning_effort) state.voiceReasoningEffort = topo.voice_reasoning_effort;
+            renderVoiceStage();
+          }
+        })
+        .catch(() => {});
+    }
+
     if (!state.audioWs || state.audioWs.readyState > 1) {
       state.audioWsStatus = "connecting";
       state.audioWs = connectDirectAudioWs({
@@ -263,26 +326,79 @@ export function createVoiceStageController({
           } else if (t === "voice_status") {
             state.voiceStatus = msg;
             state.testingMouth = false;
+            state.voiceLiveStreaming = false;
             if (msg.message) state.voiceCaption = String(msg.message);
             if (msg.ready === false || msg.code === "DIRECT_AUDIO_BRAIN_OFFLINE") {
               state.voiceOrbState = state.micMuted ? "muted" : "check";
+            } else {
+              state.voiceOrbState = state.micMuted ? "muted" : "listening";
             }
           } else if (t === "thinking") {
             state.voiceOrbState = "thinking";
             state.voiceCaption = "Thinking…";
+            state.voiceLiveTurnId = msg.turn_id ?? null;
+            state.voiceLiveThinking = "";
+            state.voiceLiveText = "";
+            state.voiceLiveStreaming = true;
+            state.voiceLiveThinkingOpen = true;
+            state.voiceLiveThinkingUserToggled = false;
+          } else if (t === "brain_thinking_delta") {
+            state.voiceOrbState = "thinking";
+            state.voiceLiveStreaming = true;
+            if (typeof msg.full_thinking === "string") {
+              state.voiceLiveThinking = msg.full_thinking;
+            } else if (msg.delta) {
+              state.voiceLiveThinking = `${state.voiceLiveThinking || ""}${msg.delta}`;
+            }
+            if (!state.voiceLiveText) state.voiceCaption = "Thinking…";
+          } else if (t === "brain_text_delta") {
+            state.voiceLiveStreaming = true;
+            if (typeof msg.full_text === "string") {
+              state.voiceLiveText = msg.full_text;
+            } else if (msg.delta) {
+              state.voiceLiveText = `${state.voiceLiveText || ""}${msg.delta}`;
+            }
+            if (!state.voiceLiveThinkingUserToggled && state.voiceLiveThinking) {
+              state.voiceLiveThinkingOpen = false;
+            }
+            const preview = String(state.voiceLiveText || "").trim();
+            if (preview) state.voiceCaption = preview;
           } else if (t === "brain_reply") {
+            const think = String(msg.think || "").trim();
             const spoken = String(msg.say || msg.text || "").trim();
-            if (spoken) state.voiceCaption = spoken;
+            if (think && !state.voiceLiveThinking) state.voiceLiveThinking = think;
+            if (spoken) {
+              state.voiceLiveText = spoken;
+              state.voiceCaption = spoken;
+              if (!state.voiceLiveThinkingUserToggled && state.voiceLiveThinking) {
+                state.voiceLiveThinkingOpen = false;
+              }
+            }
           } else if (t === "turn_complete") {
+            state.voiceLiveStreaming = false;
             state.voiceOrbState = state.micMuted ? "muted" : "listening";
+            const think = String(msg.think || "").trim();
             const spoken = String(msg.say || msg.text || "").trim();
-            if (spoken) state.voiceCaption = spoken;
+            if (think) state.voiceLiveThinking = think;
+            if (spoken) {
+              state.voiceLiveText = spoken;
+              state.voiceCaption = spoken;
+            } else if (!state.voiceLiveText) {
+              state.voiceCaption = "Listening — speak naturally.";
+            }
+            if (!state.voiceLiveThinkingUserToggled && state.voiceLiveThinking) {
+              state.voiceLiveThinkingOpen = false;
+            }
             onAppendVoiceTurn?.(msg);
+          } else if (t === "barge_in_flush") {
+            state.voiceLiveStreaming = false;
+            state.voiceOrbState = state.micMuted ? "muted" : "listening";
           } else if (t === "test_mouth_ack") {
             state.testingMouth = false;
             if (msg.text) state.voiceCaption = String(msg.text);
           } else if (t === "error") {
             state.testingMouth = false;
+            state.voiceLiveStreaming = false;
             state.voiceOrbState = state.micMuted ? "muted" : "listening";
             state.voiceCaption = String(msg.error || "Voice session error");
             showToast(state.voiceCaption, true);
@@ -396,6 +512,19 @@ export function createVoiceStageController({
       state.micMuted = !state.micMuted;
       if (state.micMuted) updateMicMeterUi(0, linearRmsToDbfs(0, DBFS_FLOOR));
       renderVoiceStage();
+    });
+    $("btn-voice-transcript-toggle")?.addEventListener("click", () => {
+      const next = setShowVoiceTranscript(!(state.showVoiceTranscript !== false));
+      state.showVoiceTranscript = next;
+      renderVoiceLiveFeed();
+      onShowVoiceTranscriptChanged?.(next);
+      showToast(`Live voice text & thinking ${next ? "ON" : "OFF"}`);
+    });
+    $("voice-think-disclosure")?.addEventListener("toggle", (evt) => {
+      const el = evt.currentTarget;
+      if (el?.dataset?.programmaticToggle === "1") return;
+      state.voiceLiveThinkingUserToggled = true;
+      state.voiceLiveThinkingOpen = Boolean(el?.open);
     });
     $("btn-voice-settings")?.addEventListener("click", (e) => {
       e.stopPropagation();

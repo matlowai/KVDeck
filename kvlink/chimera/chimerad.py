@@ -61,6 +61,7 @@ from kvlink.chimera.speculative_controller import (
     reduce_chimera_events,
 )
 from kvlink.chimera.spoken_normalizer import (
+    StreamingThoughtAnswerParser,
     normalize_for_speech,
     normalize_say_stream_chunks,
     split_think_and_say,
@@ -131,6 +132,23 @@ def _is_allowed_local_endpoint(url: str, *, allow_ws: bool = False) -> bool:
 VALID_MOUTH_ENGINES: tuple[str, ...] = ("moss_tts_realtime", "minimax_h3_cinema")
 VALID_TRANSPORT_MODES: tuple[str, ...] = ("direct_audio_ws", "http_loopback")
 MUSE_GLIMMER_AUDIO_HIDDEN_SIZE: int = 6656
+VOICE_REASONING_EFFORT_STRENGTH: dict[str, int] = {
+    "low": 8,
+    "medium": 32,
+    "high": 256,
+    "xhigh": 512,
+}
+DEFAULT_VOICE_REASONING_EFFORT: str = "low"
+
+
+def normalize_voice_reasoning_effort(raw: Optional[str]) -> str:
+    """Validate and normalize Muse-Glimmer voice reasoning effort (`low|medium|high|xhigh`)."""
+    val = str(raw or DEFAULT_VOICE_REASONING_EFFORT).strip().lower()
+    if val not in VOICE_REASONING_EFFORT_STRENGTH:
+        raise ValueError(
+            f"Unsupported voice_reasoning_effort={raw!r}; expected one of {tuple(VOICE_REASONING_EFFORT_STRENGTH)}"
+        )
+    return val
 
 
 def build_igor_direct_audio_request(
@@ -142,12 +160,16 @@ def build_igor_direct_audio_request(
     available_ctx: Optional[int] = None,
     b10_facts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
+    voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT,
+    stream: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Build a genuine SGLang Direct Neural Audio request (`precomputed_embeddings_b64` + `<|patch|>`).
 
     Strict invariants:
       - Direct Neural Audio only (zero ASR/transcript text injection).
       - `max_tokens` obeys standing ceiling `min(max(65536, max_tokens), available_ctx)` with zero `thinking_token_budget`.
+      - Muse-Glimmer native `Reasoning strength: {8|32|256|512}.` + `<|start|>assistant` suffix so
+        `to=self<|message|>...<|eom|>` thinking and `to=user<|message|>...<|eot|>` speech split cleanly.
       - Outbound URL is restricted to loopback or private LAN.
     """
     raw_url = str(igor_audio_url or "").strip().rstrip("/")
@@ -164,6 +186,9 @@ def build_igor_direct_audio_request(
             f"precomputed_payload must specify positive num_tokens and hidden_size, got ({num_tokens}, {hidden_size})"
         )
 
+    effort = normalize_voice_reasoning_effort(voice_reasoning_effort)
+    reasoning_strength = VOICE_REASONING_EFFORT_STRENGTH[effort]
+
     digest = str(precomputed_payload.get("hash_feature_digest") or "").strip()
     precomp_b64 = str(precomputed_payload["precomputed_embeddings_b64"]).strip()
     url_parts = [f"num_tokens={num_tokens}", f"hidden_size={hidden_size}"]
@@ -173,16 +198,23 @@ def build_igor_direct_audio_request(
     # and decoded directly by `MuseGlimmerDirectAudioOverlayMixin` on Igor :18820.
     platoear_data_url = f"data:application/x-platoear-bf16;{';'.join(url_parts)};base64,{precomp_b64}"
 
+    is_muse = any(tok in str(brain_model or "").lower() for tok in ("muse-glimmer", "muse_glimmer", "glimmer", "igor"))
     req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
     if available_ctx is not None and int(available_ctx) > 0:
         eff_max = min(req_max, int(available_ctx))
-    elif "muse-glimmer" in str(brain_model or "").lower():
+    elif is_muse:
         # Clamp cleanly inside Igor's 124k live KV pool while preserving >= 65,536 floor
         eff_max = min(req_max, 120_000)
     else:
         eff_max = req_max
 
-    fact_lines = "; ".join(f"{f['key']}={f['value']}" for f in list(b10_facts)[:12] if f.get("key"))
+    # Filter out seeded placeholder starter facts so casual greetings stay natural
+    user_facts = [
+        f
+        for f in list(b10_facts)[:12]
+        if f.get("key") and str(f.get("source") or "") not in ("kvcore_starter", "standing_order")
+    ]
+    fact_lines = "; ".join(f"{f['key']}={f['value']}" for f in user_facts)
     tomb_clause = ""
     if recent_tombstones:
         tomb_parts = [
@@ -196,13 +228,17 @@ def build_igor_direct_audio_request(
                 + "; ".join(tomb_parts)
                 + "."
             )
-    fact_clause = f" Active .kvcore/ B10 facts: ({fact_lines})." if fact_lines else ""
+    fact_clause = f" Active .kvcore/ facts: ({fact_lines})." if fact_lines else ""
+    reasoning_clause = f"Reasoning strength: {reasoning_strength}.\n" if is_muse else ""
     sys_prompt = (
-        "You are Chimera Brain running on KVDeck via Direct Neural Audio (PlatoEar)."
-        f"{fact_clause}{tomb_clause} "
-        "Listen directly to the user's audio embeddings and reply concisely in natural spoken English."
+        f"{reasoning_clause}"
+        "You are Chimera Brain running on KVDeck via Direct Neural Audio (PlatoEar). "
+        "Listen directly to the user's audio embeddings. "
+        "Use active .kvcore/ facts ONLY when the user asks about them; "
+        "otherwise respond naturally and concisely in spoken English."
+        f"{fact_clause}{tomb_clause}"
     )
-    top_k = 64 if "muse-glimmer" in str(brain_model or "").lower() else 20
+    top_k = 64 if is_muse else 20
 
     if raw_url.endswith("/v1/chat/completions") or raw_url.endswith("/chat/completions"):
         return raw_url, {
@@ -216,26 +252,30 @@ def build_igor_direct_audio_request(
             "temperature": 1.0,
             "top_p": 0.95,
             "top_k": top_k,
-            "stream": False,
+            "stream": bool(stream),
         }
 
     target_url = raw_url if raw_url.endswith("/generate") else f"{raw_url}/generate"
+    assistant_suffix = "<|start|>assistant" if is_muse else "<|start|>assistant to=user<|message|>"
     prompt_text = (
         f"<|begin_of_text|><|start|>system<|message|>{sys_prompt}<|eot|>"
         f"<|start|>user<|message|><|patch|><|eot|>"
-        f"<|start|>assistant to=user<|message|>"
+        f"{assistant_suffix}"
     )
+    sampling_params: dict[str, Any] = {
+        "max_new_tokens": eff_max,
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": top_k,
+    }
+    if is_muse:
+        sampling_params["skip_special_tokens"] = False
     return target_url, {
         "text": prompt_text,
         "image_data": [platoear_data_url],
-        "sampling_params": {
-            "max_new_tokens": eff_max,
-            "temperature": 1.0,
-            "top_p": 0.95,
-            "top_k": top_k,
-        },
+        "sampling_params": sampling_params,
         "return_logprob": False,
-        "stream": False,
+        "stream": bool(stream),
     }
 
 
@@ -350,10 +390,218 @@ def _http_post_json(url: str, payload: Mapping[str, Any], *, timeout_s: float = 
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    try:
+        resp_cm = urllib.request.urlopen(req, timeout=timeout_s)
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read(4096).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        raise RuntimeError(f"HTTP Error {exc.code}: {exc.reason} ({err_body[:200]})") from None
+
+    with resp_cm as resp:
         data = resp.read().decode("utf-8", errors="replace")
     parsed = json.loads(data) if data.strip() else {}
     return parsed if isinstance(parsed, dict) else {"result": parsed}
+
+
+def _http_post_sse_or_json(
+    url: str,
+    payload: Mapping[str, Any],
+    *,
+    timeout_s: float = 120.0,
+    on_delta: Optional[Any] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict[str, Any]:
+    """POST to SGLang `/generate` or OpenAI `/v1/chat/completions` with live SSE streaming + JSON fallback.
+
+    Supports:
+      - SGLang `/generate` SSE (`data: {"text": ...}` cumulative OR incremental chunks + `data: [DONE]`)
+      - OpenAI `/v1/chat/completions` SSE (`choices[0].delta.content` / `reasoning_content`)
+      - Non-streaming `application/json` fallback (e.g. mock test endpoints or non-streaming backends)
+    """
+    raw = json.dumps(dict(payload), ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=raw,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json",
+        },
+        method="POST",
+    )
+    parser = StreamingThoughtAnswerParser()
+    raw_text_acc = ""
+    raw_reasoning_acc = ""
+    token_ids: list[int] = []
+    sse_chunks: list[dict[str, Any]] = []
+    streamed_sse = False
+
+    def _emit(t_delta: str, a_delta: str) -> None:
+        if on_delta is not None and (t_delta or a_delta):
+            on_delta(t_delta, a_delta)
+
+    def _merge_ids(raw_ids: Any) -> None:
+        if not isinstance(raw_ids, list):
+            return
+        ints = [int(t) for t in raw_ids if isinstance(t, int)]
+        if not ints:
+            return
+        if len(ints) >= len(token_ids) and ints[: len(token_ids)] == token_ids:
+            token_ids[:] = ints
+        else:
+            token_ids.extend(ints)
+
+    try:
+        resp_cm = urllib.request.urlopen(req, timeout=timeout_s)
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read(4096).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
+        raise RuntimeError(f"HTTP Error {exc.code}: {exc.reason} ({err_body[:200]})") from None
+
+    with resp_cm as resp:
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        first_line = resp.readline()
+        first_decoded = first_line.decode("utf-8", errors="replace") if first_line else ""
+        is_sse = ("text/event-stream" in ctype) or first_decoded.lstrip().startswith(("data:", "event:", ":"))
+
+        if not is_sse:
+            rest = resp.read().decode("utf-8", errors="replace")
+            full_body = first_decoded + rest
+            parsed = json.loads(full_body) if full_body.strip() else {}
+            if not isinstance(parsed, dict):
+                parsed = {"result": parsed}
+            raw_content = ""
+            reasoning_content = ""
+            if isinstance(parsed.get("choices"), list) and parsed["choices"]:
+                c0 = parsed["choices"][0]
+                if isinstance(c0, Mapping):
+                    msg = c0.get("message") or {}
+                    raw_content = str(msg.get("content") or c0.get("text") or "")
+                    reasoning_content = str(
+                        msg.get("reasoning_content") or msg.get("reasoning") or ""
+                    ).strip()
+                    _merge_ids(c0.get("token_ids") or parsed.get("output_ids") or parsed.get("token_ids"))
+            else:
+                raw_content = str(parsed.get("text") or parsed.get("content") or "")
+                meta_info = parsed.get("meta_info") if isinstance(parsed.get("meta_info"), Mapping) else {}
+                _merge_ids(
+                    parsed.get("output_ids")
+                    or meta_info.get("output_ids")
+                    or parsed.get("token_ids")
+                )
+            if reasoning_content:
+                _emit(reasoning_content, "")
+            t_d, a_d = parser.feed(raw_content)
+            _emit(t_d, a_d)
+            t_f, a_f = parser.finish()
+            _emit(t_f, a_f)
+            raw_combined = (
+                f"<think>{reasoning_content}</think>\n{raw_content}"
+                if reasoning_content and "<think>" not in raw_content.lower()
+                else raw_content
+            )
+            return {
+                "raw_content": raw_combined,
+                "token_ids": token_ids,
+                "raw_response": parsed,
+                "streamed": False,
+            }
+
+        streamed_sse = True
+        pending_line: Optional[str] = first_decoded
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            if pending_line is not None:
+                line = pending_line
+                pending_line = None
+            else:
+                raw_line = resp.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace")
+
+            stripped = line.strip()
+            if not stripped or stripped.startswith(":") or stripped.startswith("event:"):
+                continue
+            if not stripped.startswith("data:"):
+                continue
+            data_str = stripped[5:].strip()
+            if data_str == "[DONE]":
+                break
+            if not data_str:
+                continue
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            sse_chunks.append(chunk)
+
+            if isinstance(chunk.get("choices"), list) and chunk["choices"]:
+                c0 = chunk["choices"][0]
+                if isinstance(c0, Mapping):
+                    delta_obj = c0.get("delta") if isinstance(c0.get("delta"), Mapping) else (c0.get("message") or {})
+                    r_delta = str(delta_obj.get("reasoning_content") or delta_obj.get("reasoning") or "")
+                    c_delta = str(delta_obj.get("content") or c0.get("text") or "")
+                    _merge_ids(c0.get("token_ids") or chunk.get("output_ids") or chunk.get("token_ids"))
+                    if r_delta:
+                        raw_reasoning_acc += r_delta
+                        _emit(r_delta, "")
+                    if c_delta:
+                        raw_text_acc += c_delta
+                        t_d, a_d = parser.feed(c_delta)
+                        _emit(t_d, a_d)
+            else:
+                cur_text = str(chunk.get("text") if chunk.get("text") is not None else chunk.get("content") or "")
+                meta_info = chunk.get("meta_info") if isinstance(chunk.get("meta_info"), Mapping) else {}
+                _merge_ids(
+                    chunk.get("output_ids")
+                    or meta_info.get("output_ids")
+                    or chunk.get("token_ids")
+                )
+                if cur_text:
+                    # Handle BOTH cumulative SGLang `/generate` text chunks AND incremental delta chunks
+                    if raw_text_acc and cur_text.startswith(raw_text_acc):
+                        inc = cur_text[len(raw_text_acc) :]
+                        raw_text_acc = cur_text
+                    else:
+                        inc = cur_text
+                        raw_text_acc += cur_text
+                    if inc:
+                        t_d, a_d = parser.feed(inc)
+                        _emit(t_d, a_d)
+
+    t_f, a_f = parser.finish()
+    _emit(t_f, a_f)
+    raw_combined = (
+        f"<think>{raw_reasoning_acc}</think>\n{raw_text_acc}"
+        if raw_reasoning_acc and "<think>" not in raw_text_acc.lower()
+        else raw_text_acc
+    )
+    return {
+        "raw_content": raw_combined,
+        "token_ids": token_ids,
+        "raw_response": sse_chunks[-1] if sse_chunks else {},
+        "sse_chunk_count": len(sse_chunks),
+        "streamed": streamed_sse,
+    }
 
 
 class ChimeraDaemon:
@@ -441,6 +689,7 @@ class ChimeraDaemon:
         self._audio_in_mode: str = "neural_link"
         self._mouth_enabled: bool = True
         self._reflex_enabled: bool = True
+        self._voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT
         self._active_ws_sessions: dict[str, DirectAudioSkydiveSession] = {}
         self.flare_client = FlareAudioEmbedsClient(
             base_url=self._flare_audio_url,
@@ -1235,6 +1484,7 @@ class ChimeraDaemon:
                     b10 = self._collect_b10_facts()
                     with self._lock:
                         recent_tombs = list(self._b10_tombstones[-8:])
+                        eff_reasoning = self._voice_reasoning_effort
                     avail_ctx = self._estimate_available_ctx(audio_tokens=int(turn_ctx.get("num_tokens") or 0))
                     target_url, req_body = build_igor_direct_audio_request(
                         precomp,
@@ -1244,43 +1494,55 @@ class ChimeraDaemon:
                         available_ctx=avail_ctx,
                         b10_facts=b10,
                         recent_tombstones=recent_tombs,
+                        voice_reasoning_effort=eff_reasoning,
+                        stream=True,
                     )
-                    resp = await asyncio.to_thread(
-                        _http_post_json,
-                        target_url,
-                        req_body,
-                        timeout_s=req_timeout,
-                    )
-                    raw_content = ""
-                    reasoning_content = ""
-                    token_ids: list[int] = []
-                    if isinstance(resp.get("choices"), list) and resp["choices"]:
-                        c0 = resp["choices"][0]
-                        if isinstance(c0, Mapping):
-                            msg = c0.get("message") or {}
-                            raw_content = str(msg.get("content") or c0.get("text") or "")
-                            reasoning_content = str(
-                                msg.get("reasoning_content") or msg.get("reasoning") or ""
-                            ).strip()
-                            raw_ids = c0.get("token_ids") or resp.get("output_ids") or resp.get("token_ids") or ()
-                            token_ids = [int(t) for t in raw_ids if isinstance(t, int)]
-                    else:
-                        raw_content = str(resp.get("text") or resp.get("content") or "")
-                        meta_info = resp.get("meta_info") if isinstance(resp.get("meta_info"), Mapping) else {}
-                        raw_ids = (
-                            resp.get("output_ids")
-                            or meta_info.get("output_ids")
-                            or resp.get("token_ids")
-                            or ()
-                        )
-                        token_ids = [int(t) for t in raw_ids if isinstance(t, int)]
 
-                    raw_combined = (
-                        f"<think>{reasoning_content}</think>\n{raw_content}"
-                        if reasoning_content and "<think>" not in raw_content.lower()
-                        else raw_content
-                    )
-                    # Preserve full raw model output & token IDs durably locally before stripping <think> for speech
+                    on_thinking_delta = turn_ctx.get("on_thinking_delta")
+                    on_text_delta = turn_ctx.get("on_text_delta")
+                    cancel_ev = turn_ctx.get("cancel_event")
+                    if not isinstance(cancel_ev, threading.Event):
+                        cancel_ev = threading.Event()
+
+                    loop = asyncio.get_running_loop()
+                    delta_queue: asyncio.Queue[Optional[tuple[str, str]]] = asyncio.Queue()
+
+                    def _thread_on_delta(t_delta: str, a_delta: str) -> None:
+                        if not cancel_ev.is_set():
+                            loop.call_soon_threadsafe(delta_queue.put_nowait, (t_delta, a_delta))
+
+                    def _run_http_stream() -> dict[str, Any]:
+                        try:
+                            return _http_post_sse_or_json(
+                                target_url,
+                                req_body,
+                                timeout_s=req_timeout,
+                                on_delta=_thread_on_delta,
+                                cancel_event=cancel_ev,
+                            )
+                        finally:
+                            loop.call_soon_threadsafe(delta_queue.put_nowait, None)
+
+                    http_fut = asyncio.create_task(asyncio.to_thread(_run_http_stream))
+                    try:
+                        while True:
+                            item = await delta_queue.get()
+                            if item is None:
+                                break
+                            t_d, a_d = item
+                            if t_d and callable(on_thinking_delta):
+                                await on_thinking_delta(t_d)
+                            if a_d and callable(on_text_delta):
+                                await on_text_delta(a_d)
+                        stream_res = await http_fut
+                    except asyncio.CancelledError:
+                        cancel_ev.set()
+                        http_fut.cancel()
+                        raise
+
+                    raw_combined = str(stream_res.get("raw_content") or "")
+                    token_ids = list(stream_res.get("token_ids") or ())
+                    # Preserve full raw model output & token IDs durably locally before stripping <think>/to=self for speech
                     self._record_direct_audio_audit(
                         {
                             "session_id": turn_ctx.get("session_id"),
@@ -1288,12 +1550,14 @@ class ChimeraDaemon:
                             "route": "platoear_to_igor_sglang_precomputed",
                             "target_url": target_url,
                             "model": brain_model,
+                            "voice_reasoning_effort": eff_reasoning,
+                            "streamed": bool(stream_res.get("streamed", False)),
                             "audio_num_tokens": int(precomp.get("num_tokens") or 0),
                             "audio_hidden_size": int(precomp.get("hidden_size") or 0),
                             "audio_hash_feature_digest": precomp.get("hash_feature_digest"),
                             "raw_content": raw_combined,
                             "token_ids": token_ids,
-                            "raw_response": resp,
+                            "raw_response": stream_res.get("raw_response") or {},
                         }
                     )
                     return {
@@ -1301,6 +1565,8 @@ class ChimeraDaemon:
                         "scripted_fallback": False,
                         "brain_mode": "live_neural",
                         "provider_id": brain_pid,
+                        "voice_reasoning_effort": eff_reasoning,
+                        "streamed": bool(stream_res.get("streamed", False)),
                         "max_tokens": int(
                             req_body.get("max_tokens")
                             or (req_body.get("sampling_params") or {}).get("max_new_tokens")
@@ -1563,6 +1829,9 @@ class ChimeraDaemon:
             if "detached_sad_gate" in data and data["detached_sad_gate"] is not None:
                 self.ear_bridge.detached_sad_gate = bool(data["detached_sad_gate"])
                 self._direct_audio_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
+
+            if "voice_reasoning_effort" in data and data["voice_reasoning_effort"] is not None:
+                self._voice_reasoning_effort = normalize_voice_reasoning_effort(str(data["voice_reasoning_effort"]))
                 for ws_sess in self._active_ws_sessions.values():
                     ws_sess.ear_bridge.detached_sad_gate = bool(self.ear_bridge.detached_sad_gate)
 
@@ -1663,6 +1932,9 @@ class ChimeraDaemon:
 
             if "reflex_enabled" in data and data.get("reflex_enabled") is not None:
                 self._reflex_enabled = bool(data["reflex_enabled"])
+
+            if "voice_reasoning_effort" in data and data.get("voice_reasoning_effort") is not None:
+                self._voice_reasoning_effort = normalize_voice_reasoning_effort(str(data["voice_reasoning_effort"]))
 
             raw_mouth_mode = data.get("mouth_mode")
             if raw_mouth_mode is not None and str(raw_mouth_mode).strip().lower() == "off":
@@ -1948,6 +2220,7 @@ class ChimeraDaemon:
             return {
                 "ok": True,
                 "mode": self.mode,
+                "voice_reasoning_effort": self._voice_reasoning_effort,
                 "streaming_config": self.streaming_config.to_dict(),
                 "voice_pack": dict(self._voice_pack),
                 "direct_audio_config": dict(self._direct_audio_config),
@@ -2015,6 +2288,9 @@ class ChimeraDaemon:
             if "detached_sad_gate" in data and data["detached_sad_gate"] is not None:
                 self.ear_bridge.detached_sad_gate = bool(data["detached_sad_gate"])
                 self._direct_audio_config["detached_sad_gate"] = bool(self.ear_bridge.detached_sad_gate)
+
+            if "voice_reasoning_effort" in data and data["voice_reasoning_effort"] is not None:
+                self._voice_reasoning_effort = normalize_voice_reasoning_effort(str(data["voice_reasoning_effort"]))
 
             if "aec_erle_db" in data:
                 raw_erle = data["aec_erle_db"]
@@ -2332,6 +2608,7 @@ class ChimeraDaemon:
         return {
             "ok": True,
             "mode": self.mode,
+            "voice_reasoning_effort": self._voice_reasoning_effort,
             "execution_mode": mode_info["execution_mode"],
             "live_neural_verified": mode_info["live_neural_verified"],
             "per_organ_modes": mode_info["per_organ_modes"],
@@ -2519,6 +2796,7 @@ class ChimeraDaemon:
         return {
             "ok": True,
             "mode": self.mode,
+            "voice_reasoning_effort": self._voice_reasoning_effort,
             "execution_mode": mode_info["execution_mode"],
             "live_neural_verified": mode_info["live_neural_verified"],
             "provider_receipt": {
@@ -2716,10 +2994,13 @@ def main() -> None:
 
 __all__ = [
     "DEFAULT_MOUTH_SAMPLE_RATE",
+    "DEFAULT_VOICE_REASONING_EFFORT",
     "MUSE_GLIMMER_AUDIO_HIDDEN_SIZE",
+    "VOICE_REASONING_EFFORT_STRENGTH",
     "OrganEndpointConfig",
     "analyze_pcm16_bytes",
     "build_igor_direct_audio_request",
+    "normalize_voice_reasoning_effort",
     "synthesize_loopback_wav_24khz",
     "ChimeraDaemon",
     "create_chimera_http_server",

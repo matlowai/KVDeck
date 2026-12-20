@@ -41,6 +41,8 @@ const state = {
   theme: "obsidian-dark",
   devMode: false,
   clearPromptOnSubmit: true,
+  showVoiceTranscript: true,
+  voiceReasoningEffort: "low",
   capabilities: null,
   topology: null,
   probeMap: {},
@@ -77,6 +79,12 @@ const state = {
   voiceOrbState: "check",
   voiceSessionReady: null,
   voiceStatus: null,
+  voiceLiveTurnId: null,
+  voiceLiveThinking: "",
+  voiceLiveText: "",
+  voiceLiveThinkingOpen: true,
+  voiceLiveThinkingUserToggled: false,
+  voiceLiveStreaming: false,
   lastDuplexState: null,
   testingMouth: false,
   speechDetected: false,
@@ -369,7 +377,10 @@ function switchDoor(door) {
 }
 
 function applyTopologyUpdate(topo, caps = null) {
-  if (topo) state.topology = topo;
+  if (topo) {
+    state.topology = topo;
+    if (topo.voice_reasoning_effort) state.voiceReasoningEffort = topo.voice_reasoning_effort;
+  }
   if (caps) state.capabilities = caps;
   renderChrome();
   voiceStage?.renderVoiceStage();
@@ -411,14 +422,17 @@ async function refreshLightState() {
   state.capabilities = caps;
   state.studioState = st;
   if (eff) state.effectiveConfig = eff;
-  if (topo) state.topology = topo;
+  if (topo) {
+    state.topology = topo;
+    if (topo.voice_reasoning_effort) state.voiceReasoningEffort = topo.voice_reasoning_effort;
+  }
   renderChrome();
   renderSidebarLists();
   renderBackboneMenu();
   memoryLab?.renderSlotRibbon();
   inspector?.renderEffectiveConfig();
   inspector?.renderAudioDiagnostics();
-  if (state.voiceModeActive) voiceStage?.renderVoiceStage();
+  voiceStage?.renderVoiceStage();
 }
 
 async function refreshCoreAndEvents() {
@@ -481,6 +495,7 @@ async function bootstrap() {
   state.theme = prefs.theme;
   state.devMode = prefs.devMode;
   state.clearPromptOnSubmit = prefs.clearPrompt;
+  state.showVoiceTranscript = prefs.showVoiceTranscript;
 
   try {
     const [caps, st, eff, core, presetsRes, filesRes, replay, chimera, topo] = await Promise.all([
@@ -504,6 +519,11 @@ async function bootstrap() {
     state.latestCursor = Number(replay?.latest_cursor || 0);
     state.chimeraStatus = chimera;
     state.topology = topo;
+    if (topo?.voice_reasoning_effort) {
+      state.voiceReasoningEffort = topo.voice_reasoning_effort;
+    } else if (chimera?.voice_reasoning_effort) {
+      state.voiceReasoningEffort = chimera.voice_reasoning_effort;
+    }
     if (state.files.length) {
       const firstPath = typeof state.files[0] === "string" ? state.files[0] : state.files[0].path;
       if (firstPath) state.compareSelectedFiles.add(firstPath);
@@ -513,6 +533,7 @@ async function bootstrap() {
     renderSidebarLists();
     renderBackboneMenu();
     renderChatMessages();
+    voiceStage?.renderVoiceStage();
     memoryLab?.renderSlotRibbon();
     memoryLab?.renderCoreInspector();
     arenaCompare?.renderAll();
@@ -533,6 +554,10 @@ function wireEvents() {
     onOpenPipelineSettings: () => settingsModal?.open("pipeline"),
     onDiagnosticsChanged: () => inspector?.renderAudioDiagnostics(),
     onMicMeterChanged: (norm, dbfs) => settingsModal?.updateMicMeter(norm, dbfs),
+    onShowVoiceTranscriptChanged(enabled) {
+      const cb = $("set-show-voice-transcript");
+      if (cb) cb.checked = Boolean(enabled);
+    },
   });
   inspector = createInspectorDrawerController({
     state,
@@ -560,6 +585,9 @@ function wireEvents() {
     onEchoModeChanged(mode) {
       state.echoMode = mode || "full_duplex_aec";
       if ($("audio-echo-mode")) $("audio-echo-mode").value = state.echoMode;
+      voiceStage?.renderVoiceStage();
+    },
+    onShowVoiceTranscriptChanged() {
       voiceStage?.renderVoiceStage();
     },
     onRefreshCore: refreshCoreAndEvents,
