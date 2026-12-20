@@ -1083,6 +1083,7 @@ class DirectAudioSkydiveSession:
         self._utterance_pcm = bytearray()
         self._pre_roll_pcm: deque[bytes] = deque(maxlen=15)  # 300 ms @ 20 ms ticks
         self._capturing_speech: bool = False
+        self._capture_silence_ticks: int = 0
         self._turn_counter: int = 0
         self._epoch: int = 0
         self._is_speaking: bool = False
@@ -1381,33 +1382,68 @@ class DirectAudioSkydiveSession:
 
             # Speech-gated 300 ms pre-roll capture: never dump 5-15 s of dead room hum
             # into PlatoEar ahead of the user's actual utterance!
+            # When live box0 Detached SAD + Duplex-JEPA v5 reports `in_speech` /
+            # `sad_confirmed_speech`, trust it directly and ALWAYS reset `_capturing_speech`
+            # if a brief noise/click does NOT turn into a committed utterance.
             if duplex_probs_override is not None:
                 self._utterance_pcm.extend(tick_pcm)
             elif not self._is_speaking:
-                active_speech = bool(
-                    sad_dec.speech_confirmed
-                    or (decision.rms >= 0.012 and decision.label not in ("IDLE",))
-                )
-                if active_speech:
-                    if not self._capturing_speech:
-                        self._capturing_speech = True
+                if decision.in_speech is not None:
+                    live_active = bool(decision.in_speech or decision.sad_confirmed_speech)
+                    if live_active:
+                        self._capture_silence_ticks = 0
+                        if not self._capturing_speech:
+                            self._capturing_speech = True
+                            self._utterance_pcm.clear()
+                            for pre_chunk in self._pre_roll_pcm:
+                                self._utterance_pcm.extend(pre_chunk)
+                            self._pre_roll_pcm.clear()
+                        self._utterance_pcm.extend(tick_pcm)
+                        if len(self._utterance_pcm) > 640_000:
+                            del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                    elif decision.should_trigger_brain:
+                        # Final endpointing tick right as box0 resets `in_speech` -> keep buffer for commit!
+                        if self._capturing_speech:
+                            self._utterance_pcm.extend(tick_pcm)
+                    else:
+                        # `box0` says not in speech and did NOT commit -> drop stale short noise!
+                        self._capturing_speech = False
+                        self._capture_silence_ticks = 0
                         self._utterance_pcm.clear()
-                        for pre_chunk in self._pre_roll_pcm:
-                            self._utterance_pcm.extend(pre_chunk)
-                        self._pre_roll_pcm.clear()
-                    self._utterance_pcm.extend(tick_pcm)
-                    # Hard 20 s safety cap (640,000 B @ 16 kHz mono PCM16)
-                    if len(self._utterance_pcm) > 640_000:
-                        del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
-                elif self._capturing_speech:
-                    # Include trailing pause ticks until commit_utterance() fires
-                    self._utterance_pcm.extend(tick_pcm)
-                    if len(self._utterance_pcm) > 640_000:
-                        del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                        self._pre_roll_pcm.append(tick_pcm)
                 else:
-                    self._pre_roll_pcm.append(tick_pcm)
+                    active_speech = bool(
+                        sad_dec.speech_confirmed
+                        or (decision.rms >= 0.012 and decision.label not in ("IDLE",))
+                    )
+                    if active_speech:
+                        self._capture_silence_ticks = 0
+                        if not self._capturing_speech:
+                            self._capturing_speech = True
+                            self._utterance_pcm.clear()
+                            for pre_chunk in self._pre_roll_pcm:
+                                self._utterance_pcm.extend(pre_chunk)
+                            self._pre_roll_pcm.clear()
+                        self._utterance_pcm.extend(tick_pcm)
+                        if len(self._utterance_pcm) > 640_000:
+                            del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                    elif self._capturing_speech:
+                        self._capture_silence_ticks += 1
+                        if self._capture_silence_ticks > 75 and not decision.should_trigger_brain:
+                            # > 1.5 s continuous silence without commit -> drop stale noise burst
+                            self._capturing_speech = False
+                            self._capture_silence_ticks = 0
+                            self._utterance_pcm.clear()
+                            self._pre_roll_pcm.append(tick_pcm)
+                        else:
+                            self._utterance_pcm.extend(tick_pcm)
+                            if len(self._utterance_pcm) > 640_000:
+                                del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                    else:
+                        self._pre_roll_pcm.append(tick_pcm)
             else:
                 self._capturing_speech = False
+                self._capture_silence_ticks = 0
                 self._pre_roll_pcm.clear()
             # Engage 24 ms non-destructive mute gate on <BACKCHANNEL> / <IDLE>
             self.mouth.set_reflex_state(decision.label)
@@ -1470,6 +1506,7 @@ class DirectAudioSkydiveSession:
         self._utterance_pcm.clear()
         self._pre_roll_pcm.clear()
         self._capturing_speech = False
+        self._capture_silence_ticks = 0
         if not pcm_data:
             pcm_data = b"\x00\x02" * self.accumulator.tick_samples
 
@@ -1582,10 +1619,14 @@ class DirectAudioSkydiveSession:
                 self._is_speaking = False
             return emitted
 
+        def _is_no_reply(txt: str) -> bool:
+            s = str(txt or "").strip().strip("`\"'.").strip()
+            return s.upper() in ("[NO_REPLY]", "NO_REPLY", "<NO_REPLY>")
+
         def _enqueue_sentence(sent: str) -> None:
             nonlocal tts_task, sentences_queued
             clean = str(sent or "").strip()
-            if not clean or turn_epoch != self._epoch or cancel_event.is_set():
+            if not clean or _is_no_reply(clean) or turn_epoch != self._epoch or cancel_event.is_set():
                 return
             if tts_task is None:
                 tts_task = asyncio.create_task(
@@ -1646,6 +1687,24 @@ class DirectAudioSkydiveSession:
             self._is_speaking = False
 
         try:
+            # 0. Save single rolling owner-only last-utterance WAV for Ritual #6 ears inspection
+            if self.live_neural_verified and len(pcm16_data) >= 3200 and os.environ.get("KVLINK_SAVE_LAST_VOICE_WAV", "1") != "0":
+                try:
+                    import wave as _wave
+                    wav_dir = Path(os.path.expanduser("~/.local/state/kvlink"))
+                    wav_dir.mkdir(parents=True, exist_ok=True)
+                    wav_path = wav_dir / "last_voice_turn_raw.wav"
+                    tmp_path = wav_dir / "last_voice_turn_raw.wav.tmp"
+                    with _wave.open(str(tmp_path), "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(ATOMIC_WS_SAMPLE_RATE)
+                        wf.writeframes(pcm16_data)
+                    os.chmod(tmp_path, 0o600)
+                    os.replace(tmp_path, wav_path)
+                except Exception:
+                    pass
+
             # 1. Project audio via active shape-agnostic PlatoEar cartridge
             bf16_bytes, num_tokens, hidden_size = await asyncio.to_thread(
                 self.ear_bridge.project_pcm16_to_bf16,
@@ -1758,7 +1817,7 @@ class DirectAudioSkydiveSession:
                         safe_on_barge_in=bool(tc.get("safe_on_barge_in", True)),
                     )
 
-            # 5. Reconcile `<think>` / `to=self` & `<say>` / `to=user` and emit final caption + flush streaming TTS
+            # 5. Reconcile `<think>` / `to=self` & `<say>` / `to=user` and handle `[NO_REPLY]` silent KV-drop
             raw_content = str(brain_reply.get("content") or "")
             parsed_think, parsed_say = split_think_and_say(raw_content)
             think_text = full_thinking.strip() or parsed_think
@@ -1766,6 +1825,35 @@ class DirectAudioSkydiveSession:
             gen_tokens = [int(t) for t in (brain_reply.get("token_ids") or ())]
             self._in_flight_reply_text = say_text
             self._in_flight_gen_tokens = list(gen_tokens)
+
+            if _is_no_reply(say_text):
+                await _cancel_tts()
+                rb_info = self.rollback_manager.restore_pre_turn_snapshot(
+                    snap_handle.snapshot_id,
+                    reason="no_reply_ambient_noise",
+                    reply_text="",
+                    gen_token_ids=(),
+                    cut_time_s=0.0,
+                    total_audio_s=0.0,
+                    barge_probs=None,
+                    duplex_version=self.reflex_hook.version,
+                )
+                self._active_snapshot = None
+                silent_ev = {
+                    "type": "voice_turn_silent",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "epoch": turn_epoch,
+                    "silent": True,
+                    "reason": "no_reply_ambient_noise",
+                    "think": think_text,
+                    "say": "",
+                    "text": "",
+                    "kv_rollback": rb_info,
+                }
+                await self._emit_json(silent_ev)
+                return silent_ev
+
             self.rollback_manager.advance_in_flight_generation(generated_tokens=max(1, len(gen_tokens)))
 
             if not did_stream_thinking and think_text:

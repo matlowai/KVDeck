@@ -514,12 +514,37 @@ export function resampleFloat32ToPcm16(float32, inputSampleRate = 48000, targetS
   const view = new DataView(bytes.buffer);
   let sumSq = 0;
 
+  // Anti-aliased Hann-windowed sinc FIR when downsampling (prevents 8-24 kHz sibilant/fan foldback!)
+  const useAntiAlias = ratio > 1.05 && float32.length >= 8;
+  const fc = useAntiAlias ? 0.45 / ratio : 0.5;
+  const halfTaps = useAntiAlias ? Math.min(16, Math.max(4, Math.ceil(2.5 * ratio))) : 0;
+
   for (let i = 0; i < outLen; i += 1) {
     const srcIdx = i * ratio;
-    const idx0 = Math.min(float32.length - 1, Math.floor(srcIdx));
-    const idx1 = Math.min(float32.length - 1, idx0 + 1);
-    const frac = srcIdx - idx0;
-    const sample = float32[idx0] * (1 - frac) + float32[idx1] * frac;
+    let sample = 0;
+    if (useAntiAlias) {
+      const center = Math.round(srcIdx);
+      const lo = Math.max(0, center - halfTaps);
+      const hi = Math.min(float32.length - 1, center + halfTaps);
+      let acc = 0;
+      let wSum = 0;
+      const winSpan = halfTaps + 1;
+      for (let k = lo; k <= hi; k += 1) {
+        const dx = k - srcIdx;
+        const win = 0.5 * (1 + Math.cos((Math.PI * Math.max(-winSpan, Math.min(winSpan, dx))) / winSpan));
+        const arg = 2 * Math.PI * fc * dx;
+        const sinc = Math.abs(arg) < 1e-6 ? 2 * fc : Math.sin(arg) / (Math.PI * dx);
+        const w = sinc * win;
+        acc += float32[k] * w;
+        wSum += w;
+      }
+      sample = wSum > 1e-9 ? acc / wSum : float32[Math.min(float32.length - 1, Math.floor(srcIdx))];
+    } else {
+      const idx0 = Math.min(float32.length - 1, Math.floor(srcIdx));
+      const idx1 = Math.min(float32.length - 1, idx0 + 1);
+      const frac = srcIdx - idx0;
+      sample = float32[idx0] * (1 - frac) + float32[idx1] * frac;
+    }
     pcmFloat32[i] = sample;
     const limited = softLimitSample(sample, SOFT_LIMIT_CEILING);
     sumSq += limited * limited;
@@ -608,14 +633,9 @@ export function createMicPcm16Streamer({
       audioCtx = new AC();
       if (audioCtx.state === "suspended") await audioCtx.resume();
       sourceNode = audioCtx.createMediaStreamSource(mediaStream);
-      if (typeof audioCtx.createDynamicsCompressor === "function") {
-        compressorNode = audioCtx.createDynamicsCompressor();
-        compressorNode.threshold.value = -18;
-        compressorNode.knee.value = 14;
-        compressorNode.ratio.value = 6;
-        compressorNode.attack.value = 0.003;
-        compressorNode.release.value = 0.12;
-      }
+      // Keep mic signal natural (no heavy -18 dB / 6:1 compressor pumping room hum into MOSS-Audio;
+      // softLimitSample protects peaks cleanly at -1 dBFS while box0 normalizes active-speech RMS).
+      compressorNode = null;
       procNode = audioCtx.createScriptProcessor(2048, 1, 1);
       muteGain = audioCtx.createGain();
       muteGain.gain.value = 0;

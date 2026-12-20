@@ -239,7 +239,9 @@ def build_igor_direct_audio_request(
         "You are Chimera Brain running on KVDeck via Direct Neural Audio (PlatoEar). "
         "Listen directly to the user's audio embeddings. "
         "Use active .kvcore/ facts ONLY when the user asks about them; "
-        "otherwise respond naturally and concisely in spoken English."
+        "otherwise respond naturally and concisely in spoken English. "
+        "If the audio contains ONLY background room noise, static, clicks, notification beeps, "
+        "or unintelligible non-speech with no spoken request directed at you, reply with ONLY [NO_REPLY]."
         f"{fact_clause}{tomb_clause}"
     )
     top_k = 64 if is_muse else 20

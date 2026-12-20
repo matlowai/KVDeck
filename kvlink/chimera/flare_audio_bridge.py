@@ -1955,9 +1955,12 @@ class DuplexJepaReflexDecision:
     should_commit_retconshear: bool
     should_trigger_brain: bool
     rms: float
+    in_speech: Optional[bool] = None
+    sad_confirmed_speech: Optional[bool] = None
+    sad_speech_prob: Optional[float] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "version": self.version,
             "label": self.label,
             "probs": dict(self.probs),
@@ -1967,6 +1970,13 @@ class DuplexJepaReflexDecision:
             "should_trigger_brain": self.should_trigger_brain,
             "rms": round(float(self.rms), 6),
         }
+        if self.in_speech is not None:
+            out["in_speech"] = bool(self.in_speech)
+        if self.sad_confirmed_speech is not None:
+            out["sad_confirmed_speech"] = bool(self.sad_confirmed_speech)
+        if self.sad_speech_prob is not None:
+            out["sad_speech_prob"] = round(float(self.sad_speech_prob), 5)
+        return out
 
 
 class RetconShearB10Ledger:
@@ -2295,6 +2305,21 @@ class DuplexJepaReflexHook:
             if (http_resp is not None and "should_cancel_mouth" in http_resp)
             else None
         )
+        http_in_speech = (
+            bool(http_resp["in_speech"])
+            if (http_resp is not None and "in_speech" in http_resp)
+            else None
+        )
+        http_sad_confirmed = (
+            bool(http_resp["sad_confirmed_speech"])
+            if (http_resp is not None and "sad_confirmed_speech" in http_resp)
+            else None
+        )
+        http_sad_prob = (
+            float(http_resp["sad_speech_prob"])
+            if (http_resp is not None and "sad_speech_prob" in http_resp and http_resp["sad_speech_prob"] is not None)
+            else None
+        )
 
         if http_cancel_override is True and is_chimera_speaking:
             dec = DuplexJepaReflexDecision(
@@ -2306,6 +2331,9 @@ class DuplexJepaReflexHook:
                 should_commit_retconshear=True,
                 should_trigger_brain=False,
                 rms=rms,
+                in_speech=http_in_speech,
+                sad_confirmed_speech=http_sad_confirmed,
+                sad_speech_prob=http_sad_prob,
             )
         elif http_trigger_override is True and not is_chimera_speaking:
             dec = DuplexJepaReflexDecision(
@@ -2317,6 +2345,9 @@ class DuplexJepaReflexHook:
                 should_commit_retconshear=False,
                 should_trigger_brain=True,
                 rms=rms,
+                in_speech=http_in_speech,
+                sad_confirmed_speech=http_sad_confirmed,
+                sad_speech_prob=http_sad_prob,
             )
         elif http_trigger_override is False and not is_chimera_speaking:
             label = "IDLE" if (self.supports_idle and p_idle >= self.tau_idle) else "WAIT"
@@ -2329,6 +2360,9 @@ class DuplexJepaReflexHook:
                 should_commit_retconshear=False,
                 should_trigger_brain=False,
                 rms=rms,
+                in_speech=http_in_speech,
+                sad_confirmed_speech=http_sad_confirmed,
+                sad_speech_prob=http_sad_prob,
             )
         elif self.supports_idle and p_idle >= self.tau_idle and p_idle >= max(p_yield, p_bc, p_barge):
             dec = DuplexJepaReflexDecision(

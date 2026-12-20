@@ -421,6 +421,13 @@ export function createVoiceStageController({
               state.voiceLiveText = spoken;
               state.voiceCaption = spoken;
             }
+          } else if (t === "voice_turn_silent") {
+            state.voiceLiveStreaming = false;
+            state.voiceOrbState = state.micMuted ? "muted" : "listening";
+            const think = String(msg.think || "").trim();
+            if (think) state.voiceLiveThinking = think;
+            state.voiceLiveText = "";
+            state.voiceCaption = "Ignored ambient noise · Listening";
           } else if (t === "turn_complete") {
             state.voiceLiveStreaming = false;
             state.voiceOrbState = state.micMuted ? "muted" : "listening";

@@ -1528,6 +1528,61 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
             mock_srv.shutdown()
             mock_srv.server_close()
 
+    def test_speech_gated_capture_resets_stale_noise_and_no_reply_rolls_back_silently(self) -> None:
+        async def _run() -> None:
+            # 1. Verify [NO_REPLY] skips TTS completely, restores pre-turn snapshot, and emits voice_turn_silent
+            async def _no_reply_brain(_ctx: dict[str, Any]) -> dict[str, Any]:
+                return {
+                    "ok": True,
+                    "brain_mode": "live",
+                    "provider_id": "test-igor",
+                    "content": " to=self<|message|>Just room fan hum and a click.<|eom|><|start|>assistant to=user<|message|>[NO_REPLY]",
+                    "token_ids": [1, 2, 3],
+                }
+
+            sess = DirectAudioSkydiveSession(session_id="silent_noise_test", brain_turn_fn=_no_reply_brain)
+            await sess.start()
+            try:
+                res = await sess.commit_utterance(pcm16_override=_make_pcm16_tone(0.30), wait_for_completion=True)
+                self.assertIsNotNone(res)
+                silent_evs = [e for e in sess.emitted_json_events if e.get("type") == "voice_turn_silent"]
+                self.assertEqual(len(silent_evs), 1)
+                self.assertTrue(silent_evs[0]["silent"])
+                self.assertEqual(silent_evs[0]["say"], "")
+                self.assertIn("room fan hum", silent_evs[0]["think"])
+                self.assertEqual(len(sess.emitted_audio_chunks), 0)
+                self.assertEqual(len([e for e in sess.emitted_json_events if e.get("type") == "turn_complete"]), 0)
+            finally:
+                await sess.close()
+
+            # 2. Verify live reflex `in_speech=False` resets `_capturing_speech` & clears stale noise
+            from kvlink.chimera.flare_audio_bridge import DuplexJepaReflexDecision
+
+            seq = iter([
+                DuplexJepaReflexDecision("v5", "WAIT", {"wait": 0.9}, "wait_listen", False, False, False, 0.03, in_speech=True, sad_confirmed_speech=True, sad_speech_prob=0.8),
+                DuplexJepaReflexDecision("v5", "IDLE", {"idle": 0.9}, "idle_hold", False, False, False, 0.002, in_speech=False, sad_confirmed_speech=False, sad_speech_prob=0.05),
+                DuplexJepaReflexDecision("v5", "WAIT", {"wait": 0.9}, "wait_listen", False, False, False, 0.04, in_speech=True, sad_confirmed_speech=True, sad_speech_prob=0.9),
+            ])
+            sess2 = DirectAudioSkydiveSession(session_id="capture_reset_test")
+            sess2.reflex_hook.evaluate_frame = lambda *_a, **_kw: next(seq)  # type: ignore[method-assign]
+            await sess2.start()
+            try:
+                await sess2.ingest_pcm_frame(_make_20ms_frame())
+                self.assertTrue(sess2._capturing_speech)
+                self.assertGreater(len(sess2._utterance_pcm), 0)
+                # False-start click ends without commit -> buffer MUST reset cleanly!
+                await sess2.ingest_pcm_frame(_make_20ms_frame())
+                self.assertFalse(sess2._capturing_speech)
+                self.assertEqual(len(sess2._utterance_pcm), 0)
+                # Real utterance starts fresh with only the 1 pre-roll chunk + current tick
+                await sess2.ingest_pcm_frame(_make_20ms_frame())
+                self.assertTrue(sess2._capturing_speech)
+                self.assertEqual(len(sess2._utterance_pcm), 2 * len(_make_20ms_frame()))
+            finally:
+                await sess2.close()
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()
