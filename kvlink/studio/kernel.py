@@ -13831,7 +13831,7 @@ class StudioKernel:
             else None
         )
 
-        raw_flare_url = data.get("flare_audio_url")
+        raw_flare_url = data.get("qwen4_audio_url") if data.get("qwen4_audio_url") is not None else data.get("flare_audio_url")
         if raw_flare_url is None and preset and preset.get("direct_audio_protocol") == "flare_audio_embeds":
             raw_flare_url = preset.get("direct_audio_url")
         clean_flare_url = (
@@ -13897,12 +13897,19 @@ class StudioKernel:
                     self,
                     mode=chimera_mode,
                     igor_audio_url=clean_igor_url if clean_igor_url is not None else None,
+                    qwen4_audio_url=clean_flare_url if clean_flare_url is not None else None,
                 )
                 pipe_patch: dict[str, Any] = {}
                 if clean_igor_url is not None:
                     pipe_patch["igor_audio_url"] = clean_igor_url
+                    if clean_flare_url is None and hidden_size == 6656:
+                        pipe_patch["qwen4_audio_url"] = ""
+                        pipe_patch["flare_audio_url"] = ""
                 if clean_flare_url is not None:
+                    pipe_patch["qwen4_audio_url"] = clean_flare_url
                     pipe_patch["flare_audio_url"] = clean_flare_url
+                    if clean_igor_url is None and hidden_size == 2048:
+                        pipe_patch["igor_audio_url"] = ""
                 if pipe_patch and hasattr(chimera, "update_pipeline"):
                     chimera.update_pipeline(pipe_patch)
             except Exception:

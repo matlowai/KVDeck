@@ -167,10 +167,10 @@ DEFAULT_BACKBONE_PRESETS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "qwen4_flare_kvos",
-        "label": "Qwen4-35B-A3B · Flare Native KV-OS (127.0.0.1:18091)",
+        "label": "WARMIND-Qwen4-35B-A3B-DUO · Flare Native KV-OS (127.0.0.1:18091)",
         "adapter": "helios",
         "backend_url": "http://127.0.0.1:18091",
-        "model_id": "Qwen4-35B-A3B",
+        "model_id": "WARMIND-Qwen4-35B-A3B-DUO",
         "context_window": 262_144,
         "hidden_size": 2048,
         "kv_native_supported": True,
@@ -195,7 +195,7 @@ DEFAULT_PLATOEAR_ADAPTERS: tuple[dict[str, Any], ...] = (
         "adapter_id": "platoear_v5_moss_to_qwen4",
         "ear_version": "v5",
         "model_id": "OpenMOSS-Team/MOSS-Audio-Tokenizer",
-        "pairing_label": "PlatoEar v5 (MOSS-0.6B → Qwen4-35B)",
+        "pairing_label": "PlatoEar v5 (MOSS-0.6B → Qwen4-35B · 76.25 MB)",
         "hidden_size": 2048,
         "target_backbone_family": "qwen4",
         "checkpoint": None,
@@ -332,7 +332,11 @@ def _normalize_adapter_id_from_state(
         )
     return (
         f"platoear_{ear_ver}_moss_to_qwen4",
-        f"PlatoEar {ear_ver} (MOSS-0.6B → Qwen4-35B)",
+        (
+            "PlatoEar v5 (MOSS-0.6B → Qwen4-35B · 76.25 MB)"
+            if ear_ver == "v5"
+            else f"PlatoEar {ear_ver} (MOSS-0.6B → Qwen4-35B)"
+        ),
         int(explicit_dim or 2048),
         ear_ver,
     )
@@ -404,10 +408,11 @@ def build_pipeline_topology(
     mouth_url = str(getattr(endpoints, "mouth_url", "") or "")
     reflex_url = str(getattr(endpoints, "reflex_url", "") or "")
     igor_audio_url = str(getattr(endpoints, "igor_audio_url", "") or "")
+    qwen4_audio_url = str(getattr(endpoints, "qwen4_audio_url", "") or "")
     flare_audio_url = str(getattr(chimera, "_flare_audio_url", "") or "") if chimera is not None else ""
     flare_audio_enabled = bool(getattr(chimera, "_flare_audio_enabled", False)) if chimera is not None else False
 
-    direct_audio_url = igor_audio_url or (flare_audio_url if flare_audio_enabled else "")
+    direct_audio_url = qwen4_audio_url or (flare_audio_url if flare_audio_enabled else "") or igor_audio_url
     direct_audio_ready = bool(per_organ.get("brain") == "live_neural" and direct_audio_url)
 
     # Assemble available backbones list (boot + builtin presets + custom)
@@ -554,7 +559,11 @@ def build_pipeline_topology(
                     ear_pairing = f"PlatoEar {ear_ver} (MOSS-0.6B → Muse-Glimmer-1.5-30B)"
                 else:
                     ear_adapter_id = f"platoear_{ear_ver}_moss_to_qwen4"
-                    ear_pairing = f"PlatoEar {ear_ver} (MOSS-0.6B → Qwen4-35B)"
+                    ear_pairing = (
+                        "PlatoEar v5 (MOSS-0.6B → Qwen4-35B · 76.25 MB)"
+                        if ear_ver == "v5"
+                        else f"PlatoEar {ear_ver} (MOSS-0.6B → Qwen4-35B)"
+                    )
             elif ear_health_meta.get("checkpoint") and not ear_checkpoint:
                 ear_checkpoint = str(ear_health_meta["checkpoint"])
     if audio_in_mode == "off":
@@ -688,6 +697,22 @@ def build_pipeline_topology(
     voice_reasoning_effort = str(
         getattr(chimera, "_voice_reasoning_effort", "low") or "low"
     ).strip().lower()
+    thinking_off_native = bool(not is_muse_live)
+    thinking_enabled = bool(voice_reasoning_effort != "off" or not thinking_off_native)
+    thinking_badge = (
+        "Thinking: Off"
+        if (voice_reasoning_effort == "off" and thinking_off_native)
+        else (
+            "Thinking: On (Igor min=Low 8)"
+            if (voice_reasoning_effort == "off" and not thinking_off_native)
+            else "Thinking: On"
+        )
+    )
+    direct_audio_protocol = (
+        "flare_audio_embeds"
+        if (qwen4_audio_url or (flare_audio_enabled and flare_audio_url) or brain_hidden_size == 2048)
+        else "sglang_precomputed_embeddings"
+    )
     greeting_mode = str(
         getattr(chimera, "_greeting_mode", "static") or "static"
     ).strip().lower()
@@ -699,6 +724,8 @@ def build_pipeline_topology(
         "ok": True,
         "schema": SCHEMA_PIPELINE_TOPOLOGY,
         "voice_reasoning_effort": voice_reasoning_effort,
+        "thinking_enabled": thinking_enabled,
+        "thinking_badge": thinking_badge,
         "greeting_mode": greeting_mode,
         "greeting_text": greeting_text,
         "audio_in": {
@@ -725,8 +752,12 @@ def build_pipeline_topology(
                 "max_tokens": eff_max_tokens,
                 "hidden_size": brain_hidden_size,
                 "kv_native_live": kv_native_live,
+                "direct_audio_protocol": direct_audio_protocol,
                 "direct_audio_url": direct_audio_url,
                 "direct_audio_ready": direct_audio_ready,
+                "thinking_off_supported": thinking_off_native,
+                "thinking_enabled": thinking_enabled,
+                "thinking_badge": thinking_badge,
                 "status": "live" if brain_live else "offline",
             },
             "available_backbones": available_backbones,

@@ -209,6 +209,26 @@ export function createVoiceStageController({
       setTestMouthBtn.textContent = state.testingMouth ? "Testing Speaker…" : "Test Voice Output";
     }
     if ($("voice-pairing-meta")) $("voice-pairing-meta").textContent = view.pairing;
+    const effortVal = String(
+      state.voiceReasoningEffort ||
+        state.topology?.voice_reasoning_effort ||
+        state.chimeraStatus?.voice_reasoning_effort ||
+        "low",
+    ).toLowerCase();
+    const thinkingSel = $("audio-thinking-mode");
+    if (thinkingSel && thinkingSel.value !== effortVal) {
+      thinkingSel.value = effortVal;
+    }
+    const thinkingHint = $("audio-thinking-hint");
+    if (thinkingHint) {
+      const brainActive = state.topology?.brain?.active || {};
+      const offNative = brainActive.thinking_off_supported !== false && Number(brainActive.hidden_size || 2048) !== 6656;
+      if (effortVal === "off") {
+        thinkingHint.textContent = offNative ? "Thinking: Off · 0 think tok" : "Igor min=Low (8)";
+      } else {
+        thinkingHint.textContent = offNative ? `Thinking: On (${effortVal})` : `Igor · ${effortVal}`;
+      }
+    }
     const aecBadgeText = formatAecStatusBadge(snap, {
       greetingMode: state.voiceGreetingMode || DEFAULT_VOICE_GREETING_MODE,
     });
@@ -626,6 +646,32 @@ export function createVoiceStageController({
     $("audio-echo-mode")?.addEventListener("change", (evt) => {
       state.echoMode = evt.target.value || "full_duplex_aec";
       state.pttPressed = false;
+      renderVoiceStage();
+    });
+    $("audio-thinking-mode")?.addEventListener("change", async (evt) => {
+      const val = String(evt.target.value || "low").toLowerCase();
+      state.voiceReasoningEffort = val;
+      try {
+        const res = await api.selectChimeraPipeline({ voice_reasoning_effort: val });
+        if (res?.topology) {
+          state.topology = res.topology;
+          if (res.topology.voice_reasoning_effort) {
+            state.voiceReasoningEffort = res.topology.voice_reasoning_effort;
+          }
+        }
+        const offNative =
+          state.topology?.brain?.active?.thinking_off_supported !== false &&
+          Number(state.topology?.brain?.active?.hidden_size || 2048) !== 6656;
+        const msg =
+          val === "off"
+            ? offNative
+              ? "Thinking: Off (Instant Voice)"
+              : "Thinking: Off requested (Igor min=Low 8)"
+            : `Voice thinking → ${val}`;
+        showToast(msg);
+      } catch (err) {
+        showToast(`Failed to update thinking mode: ${err.message}`, true);
+      }
       renderVoiceStage();
     });
 

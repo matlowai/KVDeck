@@ -224,11 +224,18 @@ export function createSettingsModalController({
     const aecSnap = state.audioReceiver ? state.audioReceiver.getSnapshot() : {};
     const aecBadge = formatAecStatusBadge(aecSnap, { greetingMode });
 
+    const brainActive = state.topology?.brain?.active || {};
+    const thinkingOffNative =
+      brainActive.thinking_off_supported !== false && Number(brainActive.hidden_size || 2048) !== 6656;
+    const effortSubLabel = thinkingOffNative
+      ? "Qwen4 Native (Off = 0 think tokens)"
+      : "Igor / Muse-Glimmer (min = Low · 8)";
+
     host.innerHTML = `
       <div class="setting-row">
         <div>
           <div class="setting-row-title">Show live text &amp; thinking during voice</div>
-          <div class="setting-row-desc">Streams live answer text and collapsible reasoning beneath the Voice Orb as Igor generates.</div>
+          <div class="setting-row-desc">Streams live answer text and collapsible reasoning beneath the Voice Orb as the Brain generates.</div>
         </div>
         <input id="set-show-voice-transcript" type="checkbox"${showTranscript ? " checked" : ""} aria-label="Show live text and thinking during voice" />
       </div>
@@ -252,9 +259,13 @@ export function createSettingsModalController({
       </div>
 
       <div class="subcard">
-        <div class="subcard-title"><span>Voice Reasoning Effort (Muse-Glimmer)</span></div>
+        <div class="subcard-title">
+          <span>Voice Thinking &amp; Reasoning Effort</span>
+          <span class="pill pill-mono">${escapeHtml(effortSubLabel)}</span>
+        </div>
         <div class="form-row" style="align-items:center;">
           <select id="set-voice-reasoning-effort" class="select select-sm" aria-label="Voice Reasoning Effort">
+            <option value="off"${effort === "off" ? " selected" : ""}>Off (Instant Voice · Native Qwen4; Igor min=Low 8)</option>
             <option value="low"${effort === "low" ? " selected" : ""}>Low · Fast Voice (Reasoning strength: 8)</option>
             <option value="medium"${effort === "medium" ? " selected" : ""}>Medium · Balanced (Reasoning strength: 32)</option>
             <option value="high"${effort === "high" ? " selected" : ""}>High · Deep (Reasoning strength: 256)</option>
@@ -357,7 +368,14 @@ export function createSettingsModalController({
       try {
         const res = await api.selectChimeraPipeline({ voice_reasoning_effort: val });
         if (res?.topology) onTopologyChanged(res.topology, res.capabilities || state.capabilities);
-        showToast(`Voice reasoning effort → ${val}`);
+        const toastMsg =
+          val === "off" && !thinkingOffNative
+            ? "Voice thinking: Off requested (Igor min=Low 8)"
+            : val === "off"
+              ? "Voice thinking → Off (Instant Voice)"
+              : `Voice reasoning effort → ${val}`;
+        showToast(toastMsg);
+        renderAvatarTab();
       } catch (err) {
         showToast(`Failed to update voice reasoning effort: ${err.message}`, true);
       }

@@ -46,6 +46,15 @@ export function renderVoicePipelinePill(containerEl, topology, { onOpenSlot = ()
   const outBadge = classifyLinkBadge(audioOut.link_type);
   const brainDot = brain.status === "live" ? "link-neural" : "link-off";
   const brainShort = String(brain.model_id || "Backbone").split("/").pop();
+  const thinkingBadge = String(brain.thinking_badge || topology.thinking_badge || "").trim();
+  const brainChipLabel =
+    thinkingBadge && brain.direct_audio_protocol === "flare_audio_embeds"
+      ? `${brainShort} · ${thinkingBadge}`
+      : brainShort;
+  const brainTooltip =
+    brain.direct_audio_protocol === "flare_audio_embeds"
+      ? `flare-h7-chimera-audio · ${brain.model_id || ""} (${brain.direct_audio_url || brain.backend_url || ""}) · ${thinkingBadge || "Thinking: On"}`
+      : `Switch LLM Backbone (${brain.backend_url || brain.adapter || ""})`;
 
   const warnHtml = warnings.length
     ? warnings
@@ -61,10 +70,10 @@ export function renderVoicePipelinePill(containerEl, topology, { onOpenSlot = ()
         <span>${escapeHtml(audioIn.badge_label || inBadge.shortType)}</span>
       </button>
       <span class="pipe-arrow" aria-hidden="true">→</span>
-      <button type="button" class="pipe-chip" data-pipe-slot="brain" title="Switch LLM Backbone (${escapeHtml(brain.backend_url || brain.adapter || "")})">
+      <button type="button" class="pipe-chip" data-pipe-slot="brain" title="${escapeHtml(brainTooltip)}">
         <span class="link-dot ${brainDot}"></span>
         <span class="pipe-chip-slot">Brain</span>
-        <span>${escapeHtml(brainShort)}</span>
+        <span>${escapeHtml(brainChipLabel)}</span>
       </button>
       <span class="pipe-arrow" aria-hidden="true">→</span>
       <button type="button" class="pipe-chip" data-pipe-slot="audio_out" title="${escapeHtml(audioOut.model_id || audioOut.badge_label || "Audio OUT")}">
@@ -184,6 +193,7 @@ export function renderBackbonePopover(
           backend_url: preset.backend_url,
           model_id: preset.model_id,
           igor_audio_url: preset.direct_audio_protocol === "sglang_precomputed_embeddings" ? preset.direct_audio_url : undefined,
+          qwen4_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
           flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
         });
         popoverEl.classList.add("is-hidden");
@@ -355,6 +365,9 @@ export function renderPipelineManager(
           adapter: preset.adapter,
           backend_url: preset.backend_url,
           model_id: preset.model_id,
+          igor_audio_url: preset.direct_audio_protocol === "sglang_precomputed_embeddings" ? preset.direct_audio_url : undefined,
+          qwen4_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
+          flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
         });
         showToast(`Backbone → ${res.model_id}`);
         onTopologyChanged(res.topology, res.capabilities);

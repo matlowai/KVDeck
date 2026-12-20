@@ -200,6 +200,19 @@
               </div>
               <div class="popover-section">
                 <div class="popover-label-row">
+                  <span class="popover-label">Thinking</span>
+                  <span id="audio-thinking-hint" class="mono muted-xs">Native Qwen4</span>
+                </div>
+                <select id="audio-thinking-mode" class="select select-sm" aria-label="Voice thinking mode">
+                  <option value="off">Off (Instant Voice)</option>
+                  <option value="low" selected>Low (Fast Voice)</option>
+                  <option value="medium">Medium (Balanced)</option>
+                  <option value="high">High (Deep)</option>
+                  <option value="xhigh">Max (xHigh)</option>
+                </select>
+              </div>
+              <div class="popover-section">
+                <div class="popover-label-row">
                   <span class="popover-label">Mic Level (dBFS)</span>
                   <span id="mic-dbfs-label" class="mono muted-xs">-54 dB</span>
                 </div>
@@ -209,7 +222,7 @@
                 </div>
               </div>
               <div class="popover-section">
-                <div id="voice-pairing-meta" class="muted-xs mono">PlatoEar v5 (MOSS-0.6B → Qwen4-35B)</div>
+                <div id="voice-pairing-meta" class="muted-xs mono">PlatoEar v5 (MOSS-0.6B → Qwen4-35B · 76.25 MB)</div>
                 <div id="voice-aec-badge" class="muted-xs mono">AEC Standby · 5–420 ms</div>
                 <div id="voice-guard-meta" class="muted-xs">Adaptive AEC Ready · 16 kHz / 20 ms</div>
               </div>

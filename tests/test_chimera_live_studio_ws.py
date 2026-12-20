@@ -1583,6 +1583,427 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_build_flare_qwen4_direct_audio_request_contract_and_thinking_off(self) -> None:
+        from kvlink.chimera.chimerad import (
+            QWEN4_AUDIO_HIDDEN_SIZE,
+            QWEN4_IM_END_TOKEN_ID,
+            QWEN4_IM_START_TOKEN_ID,
+            QWEN4_NEWLINE_TOKEN_ID,
+            QWEN4_PLACEHOLDER_TOKEN_ID,
+            QWEN4_ROLE_ASSISTANT_TOKEN_ID,
+            QWEN4_THINK_OFF_PREFILL_IDS,
+            build_flare_qwen4_direct_audio_request,
+            build_igor_direct_audio_request,
+        )
+
+        # Build exact native ~0.015 RMS 2048-d BF16 payload (0x3C75 ~= +0.01495 in BF16!)
+        num_tokens = 12
+        bf16_u16 = 0x3C75
+        raw_bf16 = struct.pack("<H", bf16_u16) * (num_tokens * QWEN4_AUDIO_HIDDEN_SIZE)
+        b64_bf16 = base64.b64encode(raw_bf16).decode("ascii")
+        precomp = {
+            "precomputed_embeddings_b64": b64_bf16,
+            "num_tokens": num_tokens,
+            "hidden_size": QWEN4_AUDIO_HIDDEN_SIZE,
+            "hash_feature_digest": "a" * 64,
+        }
+
+        seen_texts: list[str] = []
+
+        def _fake_tokenize(text: str) -> list[int]:
+            seen_texts.append(text)
+            return [1001, 1002, 1003]
+
+        # 1. Thinking: Off -> prefills <think>\n\n</think>\n right after <|im_start|>assistant\n
+        url_off, body_off = build_flare_qwen4_direct_audio_request(
+            precomp,
+            flare_audio_url="http://127.0.0.1:18091",
+            brain_model="WARMIND-Qwen4-35B-A3B-DUO",
+            voice_reasoning_effort="off",
+            b10_facts=[{"key": "owner", "value": "Dylan", "source": "voice_turn"}],
+            stream=True,
+            tokenize_fn=_fake_tokenize,
+        )
+        self.assertEqual(url_off, "http://127.0.0.1:18091/v1/chat/completions")
+        self.assertEqual(body_off["model"], "WARMIND-Qwen4-35B-A3B-DUO")
+        self.assertEqual(body_off["max_tokens"], 262_144)
+        self.assertNotIn("thinking_token_budget", body_off)
+        self.assertNotIn("messages", body_off)
+        self.assertEqual(body_off["temperature"], 1.0)
+        self.assertEqual(body_off["top_p"], 0.95)
+        self.assertEqual(body_off["top_k"], 20)
+        self.assertTrue(body_off["return_token_ids"])
+        self.assertTrue(body_off["stream"])
+
+        spans = body_off["audio_embeds_spans"]
+        self.assertEqual(len(spans), 1)
+        span0 = spans[0]
+        self.assertEqual(span0["num_tokens"], num_tokens)
+        self.assertEqual(span0["hidden_size"], 2048)
+        self.assertEqual(span0["dtype"], "bf16")
+        self.assertEqual(span0["placeholder_token_id"], QWEN4_PLACEHOLDER_TOKEN_ID)
+        # Bit-exact preservation of native ~0.015 RMS BF16 bytes (ZERO unit-RMS distortion!)
+        self.assertEqual(span0["data_b64"], b64_bf16)
+
+        ids_off = body_off["prompt_token_ids"]
+        start_idx = span0["start_idx"]
+        self.assertEqual(
+            ids_off[start_idx : start_idx + num_tokens],
+            [QWEN4_PLACEHOLDER_TOKEN_ID] * num_tokens,
+        )
+        self.assertEqual(
+            tuple(ids_off[-9:]),
+            (
+                QWEN4_IM_END_TOKEN_ID,
+                QWEN4_NEWLINE_TOKEN_ID,
+                QWEN4_IM_START_TOKEN_ID,
+                QWEN4_ROLE_ASSISTANT_TOKEN_ID,
+                QWEN4_NEWLINE_TOKEN_ID,
+                *QWEN4_THINK_OFF_PREFILL_IDS,
+            ),
+        )
+        self.assertIn("[NO_REPLY]", seen_texts[0])
+        self.assertIn("Reasoning effort is set to off.", seen_texts[0])
+        self.assertIn("owner=Dylan", seen_texts[0])
+
+        # 2. Thinking: On ("low") -> stops at <|im_start|>assistant\n (no </think> prefill)
+        _, body_on = build_flare_qwen4_direct_audio_request(
+            precomp,
+            flare_audio_url="http://127.0.0.1:18091/v1",
+            brain_model="WARMIND-Qwen4-35B-A3B-DUO",
+            voice_reasoning_effort="low",
+            stream=True,
+            tokenize_fn=_fake_tokenize,
+        )
+        ids_on = body_on["prompt_token_ids"]
+        self.assertEqual(
+            tuple(ids_on[-5:]),
+            (
+                QWEN4_IM_END_TOKEN_ID,
+                QWEN4_NEWLINE_TOKEN_ID,
+                QWEN4_IM_START_TOKEN_ID,
+                QWEN4_ROLE_ASSISTANT_TOKEN_ID,
+                QWEN4_NEWLINE_TOKEN_ID,
+            ),
+        )
+        self.assertNotIn(248_069, ids_on)
+        self.assertIn("Reasoning effort is set to low.", seen_texts[1])
+
+        # 3. Fail-closed on non-2048 hidden_size (e.g. 6656 Igor dim sent to Qwen4 Flare)
+        with self.assertRaises(ValueError):
+            build_flare_qwen4_direct_audio_request(
+                {
+                    "precomputed_embeddings_b64": base64.b64encode(b"\x00\x00" * (2 * 6656)).decode("ascii"),
+                    "num_tokens": 2,
+                    "hidden_size": 6656,
+                },
+                flare_audio_url="http://127.0.0.1:18091",
+                tokenize_fn=_fake_tokenize,
+            )
+
+        # 4. On Igor (Muse-Glimmer), voice_reasoning_effort="off" clamps cleanly to min=Low (8)
+        igor_precomp = {
+            "precomputed_embeddings_b64": base64.b64encode(b"\x00\x00" * (2 * 6656)).decode("ascii"),
+            "num_tokens": 2,
+            "hidden_size": 6656,
+        }
+        _, igor_body = build_igor_direct_audio_request(
+            igor_precomp,
+            igor_audio_url="http://127.0.0.1:18820/generate",
+            voice_reasoning_effort="off",
+        )
+        self.assertIn("Reasoning strength: 8.", igor_body["text"])
+
+    def test_flare_qwen4_direct_audio_ws_streaming_thinking_off_on_and_no_reply(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import urllib.request
+
+        from kvlink.chimera.chimerad import (
+            QWEN4_AUDIO_HIDDEN_SIZE,
+            QWEN4_PLACEHOLDER_TOKEN_ID,
+            QWEN4_THINK_OFF_PREFILL_IDS,
+        )
+        from kvlink.studio.adapters import OpenAIFallbackAdapter
+        from kvlink.studio.guardrails import GuardrailsEngine
+        from kvlink.studio.kernel import StudioKernel
+        from kvlink.studio.server import StudioHTTPServer
+
+        num_audio_tokens = 14
+        raw_qwen4_bf16 = struct.pack("<H", 0x3C75) * (num_audio_tokens * QWEN4_AUDIO_HIDDEN_SIZE)
+        b64_qwen4_bf16 = base64.b64encode(raw_qwen4_bf16).decode("ascii")
+        flare_requests: list[dict[str, Any]] = []
+        mouth_calls: list[dict[str, Any]] = []
+        tokenize_calls: list[dict[str, Any]] = []
+        turn_script_idx = [0]
+
+        class _Qwen4FlareAndSidecarHandler(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def _reply_json(self, code: int, obj: dict[str, Any]) -> None:
+                data = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:
+                if self.path == "/health":
+                    self._reply_json(
+                        200,
+                        {
+                            "ok": True,
+                            "platoear_checkpoint": "/home/dylan-matlow/kvdeck_chimera_live/checkpoints/platoear_v5_prefixcured_r2_moss_to_qwen4_bridge.safetensors",
+                            "platoear_checkpoint_stage": "platoear_v5_prefixcured_r2_moss_to_qwen4_bridge",
+                            "platoear_ready": True,
+                            "hidden_size": 2048,
+                            "enforce_unit_rms": False,
+                        },
+                    )
+                elif self.path == "/v1/models":
+                    self._reply_json(200, {"data": [{"id": "WARMIND-Qwen4-35B-A3B-DUO"}]})
+                else:
+                    self._reply_json(404, {"ok": False})
+
+            def do_POST(self) -> None:
+                cl = int(self.headers.get("Content-Length", "0") or 0)
+                body = json.loads(self.rfile.read(cl).decode("utf-8") or "{}")
+                if self.path == "/v1/ear/project":
+                    self._reply_json(
+                        200,
+                        {
+                            "ok": True,
+                            "num_tokens": num_audio_tokens,
+                            "hidden_size": QWEN4_AUDIO_HIDDEN_SIZE,
+                            "enforce_unit_rms": False,
+                            "embed_rms_mean": 0.015,
+                            "precomputed_embeddings_b64": b64_qwen4_bf16,
+                            "hash_feature_digest": "b" * 64,
+                        },
+                    )
+                elif self.path == "/v1/mouth/speak":
+                    mouth_calls.append(body)
+                    self._reply_json(
+                        200,
+                        {
+                            "ok": True,
+                            "sample_rate": 24000,
+                            "pcm16_b64": base64.b64encode(_make_pcm16_tone(0.10)).decode("ascii"),
+                        },
+                    )
+                elif self.path == "/tokenize":
+                    tokenize_calls.append(body)
+                    self._reply_json(
+                        200,
+                        {"count": 4, "max_model_len": 262144, "tokens": [501, 502, 503, 504]},
+                    )
+                elif self.path == "/v1/chat/completions":
+                    flare_requests.append(body)
+                    idx = turn_script_idx[0]
+                    turn_script_idx[0] += 1
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    if idx == 0:
+                        # Turn 1: Thinking OFF -> immediate visible words, 0 think tokens!
+                        events = [
+                            {"choices": [{"delta": {"content": "Hello Dylan, "}, "token_ids": [9001, 9002]}]},
+                            {"choices": [{"delta": {"content": "Qwen4 direct neural audio is live."}, "token_ids": [9003, 9004]}]},
+                        ]
+                    elif idx == 1:
+                        # Turn 2: Thinking ON -> streams reasoning_content + visible spoken text!
+                        events = [
+                            {"choices": [{"delta": {"reasoning_content": "User asked for status. "}, "token_ids": [9101]}]},
+                            {"choices": [{"delta": {"content": "All systems are nominal."}, "token_ids": [9102, 9103]}]},
+                        ]
+                    else:
+                        # Turn 3: Ambient noise -> <think> + [NO_REPLY] silent rollback!
+                        events = [
+                            {"choices": [{"delta": {"content": "<think>Just a keyboard click.</think>"}, "token_ids": [9201]}]},
+                            {"choices": [{"delta": {"content": "[NO_REPLY]"}, "token_ids": [9202]}]},
+                        ]
+                    for ev in events:
+                        self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                else:
+                    self._reply_json(404, {"ok": False})
+
+        mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), _Qwen4FlareAndSidecarHandler)
+        mock_port = mock_srv.server_address[1]
+        threading.Thread(target=mock_srv.serve_forever, daemon=True).start()
+
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                ws_root = Path(td) / "ws"
+                ws_root.mkdir()
+                guardrails = GuardrailsEngine(ws_root, audit_path=Path(td) / "audit.jsonl")
+                kernel = StudioKernel(
+                    workspace_root=ws_root,
+                    adapter=OpenAIFallbackAdapter(
+                        base_url=f"http://127.0.0.1:{mock_port}",
+                        default_model="WARMIND-Qwen4-35B-A3B-DUO",
+                    ),
+                    guardrails=guardrails,
+                    studio_ui_dir=REPO_ROOT / "studio",
+                    state_dir=Path(td) / "state",
+                )
+                srv = StudioHTTPServer(
+                    ("127.0.0.1", 0),
+                    kernel,
+                    chimera_mode="live",
+                    chimera_ear_url=f"http://127.0.0.1:{mock_port}/v1/ear/project",
+                    chimera_mouth_url=f"http://127.0.0.1:{mock_port}/v1/mouth/speak",
+                    chimera_qwen4_audio_url=f"http://127.0.0.1:{mock_port}",
+                )
+                port = srv.server_address[1]
+                token = guardrails.human_token
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    # 1. Verify honest topology + toggle Thinking: Off via /api/studio/chimera/pipeline/select
+                    req_sel = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/studio/chimera/pipeline/select",
+                        data=json.dumps({"voice_reasoning_effort": "off"}).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {token}",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_sel, timeout=5.0) as resp:
+                        sel_res = json.loads(resp.read().decode("utf-8"))
+                    topo = sel_res["topology"]
+                    self.assertEqual(topo["voice_reasoning_effort"], "off")
+                    self.assertFalse(topo["thinking_enabled"])
+                    self.assertEqual(topo["thinking_badge"], "Thinking: Off")
+                    self.assertEqual(topo["audio_in"]["badge_label"], "Neural Link · PlatoEar v5")
+                    self.assertEqual(
+                        topo["audio_in"]["pairing_label"],
+                        "PlatoEar v5 (MOSS-0.6B → Qwen4-35B · 76.25 MB)",
+                    )
+                    self.assertEqual(topo["audio_in"]["hidden_size"], 2048)
+                    self.assertEqual(topo["brain"]["active"]["model_id"], "WARMIND-Qwen4-35B-A3B-DUO")
+                    self.assertEqual(topo["brain"]["active"]["direct_audio_protocol"], "flare_audio_embeds")
+                    self.assertEqual(topo["brain"]["active"]["thinking_badge"], "Thinking: Off")
+                    self.assertEqual(topo["compatibility_warnings"], [])
+
+                    async def _run_three_turns() -> None:
+                        import websockets
+
+                        async with websockets.connect(
+                            f"ws://127.0.0.1:{port}/ws/studio/chimera/direct_audio?token={token}"
+                        ) as ws:
+                            ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                            self.assertEqual(ready["type"], "session_ready")
+                            self.assertTrue(ready["live_neural_verified"])
+
+                            # Turn 1 (Thinking: Off): 0 think deltas, immediate text + TTS audio!
+                            await ws.send(_make_20ms_frame())
+                            await ws.send(json.dumps({"type": "commit_utterance"}))
+                            t1_think, t1_text, t1_bins, t1_done = [], [], [], None
+                            for _ in range(30):
+                                m = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(m, bytes):
+                                    t1_bins.append(m)
+                                    continue
+                                ev = json.loads(m)
+                                if ev.get("type") == "brain_thinking_delta":
+                                    t1_think.append(ev)
+                                elif ev.get("type") == "brain_text_delta":
+                                    t1_text.append(ev)
+                                elif ev.get("type") == "turn_complete":
+                                    t1_done = ev
+                                    break
+                            self.assertIsNotNone(t1_done)
+                            self.assertEqual(len(t1_think), 0)
+                            self.assertGreaterEqual(len(t1_text), 1)
+                            self.assertGreaterEqual(len(t1_bins), 1)
+                            self.assertEqual(t1_done["think"], "")
+                            self.assertEqual(t1_done["say"], "Hello Dylan, Qwen4 direct neural audio is live.")
+
+                            # Flip Thinking: On ("low") live mid-session!
+                            srv.chimera.update_pipeline({"voice_reasoning_effort": "low"})
+
+                            # Turn 2 (Thinking: On): streams thinking + spoken answer + TTS!
+                            await ws.send(_make_20ms_frame())
+                            await ws.send(json.dumps({"type": "commit_utterance"}))
+                            t2_think, t2_text, t2_bins, t2_done = [], [], [], None
+                            for _ in range(30):
+                                m = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(m, bytes):
+                                    t2_bins.append(m)
+                                    continue
+                                ev = json.loads(m)
+                                if ev.get("type") == "brain_thinking_delta":
+                                    t2_think.append(ev)
+                                elif ev.get("type") == "brain_text_delta":
+                                    t2_text.append(ev)
+                                elif ev.get("type") == "turn_complete":
+                                    t2_done = ev
+                                    break
+                            self.assertIsNotNone(t2_done)
+                            self.assertGreaterEqual(len(t2_think), 1)
+                            self.assertIn("User asked for status.", t2_done["think"])
+                            self.assertEqual(t2_done["say"], "All systems are nominal.")
+                            self.assertGreaterEqual(len(t2_bins), 1)
+
+                            mouth_before_t3 = len(mouth_calls)
+                            # Turn 3 ([NO_REPLY] ambient noise): silent rollback, 0 mouth calls!
+                            await ws.send(_make_20ms_frame())
+                            await ws.send(json.dumps({"type": "commit_utterance"}))
+                            t3_silent = None
+                            for _ in range(20):
+                                m = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                                if isinstance(m, bytes):
+                                    self.fail("Ambient [NO_REPLY] turn must not emit TTS audio!")
+                                ev = json.loads(m)
+                                if ev.get("type") == "voice_turn_silent":
+                                    t3_silent = ev
+                                    break
+                            self.assertIsNotNone(t3_silent)
+                            self.assertTrue(t3_silent["silent"])
+                            self.assertEqual(t3_silent["say"], "")
+                            self.assertIn("keyboard click", t3_silent["think"])
+                            self.assertEqual(len(mouth_calls), mouth_before_t3)
+
+                    asyncio.run(_run_three_turns())
+
+                    # Verify wire contracts sent to Flare across all 3 turns
+                    self.assertEqual(len(flare_requests), 3)
+                    self.assertGreaterEqual(len(tokenize_calls), 1)
+                    req0 = flare_requests[0]
+                    self.assertEqual(req0["max_tokens"], 262_144)
+                    self.assertNotIn("thinking_token_budget", req0)
+                    self.assertEqual(req0["temperature"], 1.0)
+                    self.assertEqual(req0["top_p"], 0.95)
+                    self.assertEqual(req0["top_k"], 20)
+                    self.assertEqual(req0["audio_embeds_spans"][0]["hidden_size"], 2048)
+                    self.assertEqual(req0["audio_embeds_spans"][0]["placeholder_token_id"], QWEN4_PLACEHOLDER_TOKEN_ID)
+                    self.assertEqual(req0["audio_embeds_spans"][0]["data_b64"], b64_qwen4_bf16)
+                    self.assertEqual(tuple(req0["prompt_token_ids"][-4:]), QWEN4_THINK_OFF_PREFILL_IDS)
+                    self.assertNotEqual(tuple(flare_requests[1]["prompt_token_ids"][-4:]), QWEN4_THINK_OFF_PREFILL_IDS)
+
+                    # Verify durable owner-only audit capture BEFORE TTS
+                    audit_jsonl = Path(td) / "state" / "chimera_direct_audio_audit.jsonl"
+                    self.assertTrue(audit_jsonl.is_file())
+                    records = [json.loads(ln) for ln in audit_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                    self.assertEqual(len(records), 3)
+                    self.assertTrue(all(r["route"] == "platoear_v5_to_flare_qwen4_direct_audio" for r in records))
+                    self.assertFalse(records[0]["thinking_enabled"])
+                    self.assertTrue(records[1]["thinking_enabled"])
+                    self.assertIn("9004", json.dumps(records[0]["token_ids"]))
+                    self.assertIn("User asked for status.", records[1]["raw_content"])
+                    self.assertIn("[NO_REPLY]", records[2]["raw_content"])
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

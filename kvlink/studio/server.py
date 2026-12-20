@@ -168,6 +168,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
         chimera_mouth_url: Optional[str] = None,
         chimera_reflex_url: Optional[str] = None,
         chimera_igor_audio_url: Optional[str] = None,
+        chimera_qwen4_audio_url: Optional[str] = None,
         require_auth: Optional[bool] = None,
     ) -> None:
         self.kernel = kernel
@@ -187,6 +188,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
             mouth_url=chimera_mouth_url,
             reflex_url=chimera_reflex_url,
             igor_audio_url=chimera_igor_audio_url,
+            qwen4_audio_url=chimera_qwen4_audio_url,
         )
         self.chimera_boot_reap = self.chimera.reap_stale_shm()
         self.last_saved_core_dir: Optional[str] = None
@@ -4262,6 +4264,7 @@ def create_server(
     chimera_mouth_url: Optional[str] = None,
     chimera_reflex_url: Optional[str] = None,
     chimera_igor_audio_url: Optional[str] = None,
+    chimera_qwen4_audio_url: Optional[str] = None,
 ) -> StudioHTTPServer:
     from kvlink.studio.adapters import enforce_thinking_max_tokens
     from kvlink.studio.guardrails import GuardrailsEngine
@@ -4322,6 +4325,7 @@ def create_server(
         chimera_mouth_url=chimera_mouth_url or os.environ.get("KVDECK_CHIMERA_MOUTH_URL") or None,
         chimera_reflex_url=chimera_reflex_url or os.environ.get("KVDECK_CHIMERA_REFLEX_URL") or None,
         chimera_igor_audio_url=chimera_igor_audio_url or os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL") or None,
+        chimera_qwen4_audio_url=chimera_qwen4_audio_url or os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL") or None,
     )
 
 
@@ -4378,6 +4382,11 @@ def main() -> None:
         default=os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL"),
         help="Optional live SGLang Igor Direct Neural Audio endpoint (env: KVDECK_CHIMERA_IGOR_AUDIO_URL)",
     )
+    ap.add_argument(
+        "--chimera-qwen4-audio-url",
+        default=os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL"),
+        help="Optional live compiled flare-h7-chimera-audio Qwen4 Direct Neural Audio endpoint (env: KVDECK_CHIMERA_QWEN4_AUDIO_URL)",
+    )
     args = ap.parse_args()
 
     if args.mute_tutorial_audio:
@@ -4412,6 +4421,7 @@ def main() -> None:
         chimera_mouth_url=args.chimera_mouth_url,
         chimera_reflex_url=args.chimera_reflex_url,
         chimera_igor_audio_url=args.chimera_igor_audio_url,
+        chimera_qwen4_audio_url=args.chimera_qwen4_audio_url,
     )
     h = srv.kernel.adapter.health()
     print(

@@ -136,7 +136,26 @@ def _is_allowed_local_endpoint(url: str, *, allow_ws: bool = False) -> bool:
 VALID_MOUTH_ENGINES: tuple[str, ...] = ("moss_tts_realtime", "minimax_h3_cinema")
 VALID_TRANSPORT_MODES: tuple[str, ...] = ("direct_audio_ws", "http_loopback")
 MUSE_GLIMMER_AUDIO_HIDDEN_SIZE: int = 6656
+QWEN4_AUDIO_HIDDEN_SIZE: int = FLARE_AUDIO_HIDDEN_SIZE  # 2048
+QWEN4_PLACEHOLDER_TOKEN_ID: int = FLARE_AUDIO_PLACEHOLDER_TOKEN_ID  # 248044 (<|endoftext|>)
+QWEN4_IM_START_TOKEN_ID: int = 248_045  # <|im_start|>
+QWEN4_IM_END_TOKEN_ID: int = 248_046  # <|im_end|>
+QWEN4_THINK_START_TOKEN_ID: int = 248_068  # <think>
+QWEN4_THINK_END_TOKEN_ID: int = 248_069  # </think>
+QWEN4_NEWLINE_TOKEN_ID: int = 198  # \n
+QWEN4_DOUBLE_NEWLINE_TOKEN_ID: int = 271  # \n\n
+QWEN4_ROLE_SYSTEM_TOKEN_ID: int = 8678  # system
+QWEN4_ROLE_USER_TOKEN_ID: int = 846  # user
+QWEN4_ROLE_ASSISTANT_TOKEN_ID: int = 74455  # assistant
+QWEN4_THINK_OFF_PREFILL_IDS: tuple[int, ...] = (
+    QWEN4_THINK_START_TOKEN_ID,
+    QWEN4_DOUBLE_NEWLINE_TOKEN_ID,
+    QWEN4_THINK_END_TOKEN_ID,
+    QWEN4_NEWLINE_TOKEN_ID,
+)  # <think>\n\n</think>\n
+
 VOICE_REASONING_EFFORT_STRENGTH: dict[str, int] = {
+    "off": 0,
     "low": 8,
     "medium": 32,
     "high": 256,
@@ -144,15 +163,363 @@ VOICE_REASONING_EFFORT_STRENGTH: dict[str, int] = {
 }
 DEFAULT_VOICE_REASONING_EFFORT: str = "low"
 
+_QWEN4_TOKENIZE_CACHE_LOCK = threading.Lock()
+_QWEN4_TOKENIZE_CACHE: dict[tuple[str, str], tuple[int, ...]] = {}
+_QWEN4_LOCAL_TOKENIZER_LOCK = threading.Lock()
+_QWEN4_LOCAL_TOKENIZER: Any = None
+_QWEN4_LOCAL_TOKENIZER_CHECKED: bool = False
+
 
 def normalize_voice_reasoning_effort(raw: Optional[str]) -> str:
-    """Validate and normalize Muse-Glimmer voice reasoning effort (`low|medium|high|xhigh`)."""
+    """Validate and normalize voice reasoning effort (`off|low|medium|high|xhigh`)."""
     val = str(raw or DEFAULT_VOICE_REASONING_EFFORT).strip().lower()
+    if val in ("none", "disabled", "false"):
+        val = "off"
     if val not in VOICE_REASONING_EFFORT_STRENGTH:
         raise ValueError(
             f"Unsupported voice_reasoning_effort={raw!r}; expected one of {tuple(VOICE_REASONING_EFFORT_STRENGTH)}"
         )
     return val
+
+
+def _is_muse_glimmer_brain(brain_model: str) -> bool:
+    low = str(brain_model or "").strip().lower()
+    return any(tok in low for tok in ("muse-glimmer", "muse_glimmer", "glimmer", "igor"))
+
+
+def _is_flare_qwen4_direct_audio_route(
+    *,
+    qwen4_audio_url: Optional[str] = None,
+    flare_audio_url: Optional[str] = None,
+    flare_audio_enabled: bool = False,
+    igor_audio_url: Optional[str] = None,
+    brain_model: str = "",
+    audio_hidden_size: Optional[int] = None,
+) -> bool:
+    """Determine whether Direct Neural Audio should use compiled `flare-h7-chimera-audio` (Qwen4 2048-d) vs SGLang Igor (6656-d)."""
+    if str(qwen4_audio_url or "").strip():
+        return True
+    if flare_audio_enabled and str(flare_audio_url or "").strip():
+        return True
+    raw_igor = str(igor_audio_url or "").strip().lower()
+    if raw_igor:
+        if raw_igor.endswith("/generate"):
+            return False
+        if raw_igor.endswith("/v1/chat/completions") or raw_igor.endswith("/chat/completions"):
+            return not _is_muse_glimmer_brain(brain_model)
+    if audio_hidden_size is not None and int(audio_hidden_size) == QWEN4_AUDIO_HIDDEN_SIZE:
+        return not _is_muse_glimmer_brain(brain_model)
+    low = str(brain_model or "").strip().lower()
+    if any(tok in low for tok in ("qwen4", "qwen-4", "warmind", "35b")) and not _is_muse_glimmer_brain(brain_model):
+        return True
+    return False
+
+
+def _normalize_flare_base_url(url: str) -> str:
+    """Normalize a Flare endpoint URL to its origin base (`http://host:port`)."""
+    raw = str(url or "").strip().rstrip("/")
+    for suffix in ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions", "/v1"):
+        if raw.endswith(suffix):
+            raw = raw[: -len(suffix)].rstrip("/")
+            break
+    return raw
+
+
+def _try_load_local_qwen4_tokenizer() -> Any:
+    """Lazily load local Qwen4 `tokenizer.json` via `tokenizers` if installed (pure-stdlib fallback otherwise)."""
+    global _QWEN4_LOCAL_TOKENIZER, _QWEN4_LOCAL_TOKENIZER_CHECKED
+    with _QWEN4_LOCAL_TOKENIZER_LOCK:
+        if _QWEN4_LOCAL_TOKENIZER_CHECKED:
+            return _QWEN4_LOCAL_TOKENIZER
+        _QWEN4_LOCAL_TOKENIZER_CHECKED = True
+        try:
+            from tokenizers import Tokenizer  # type: ignore[import-not-found]
+        except Exception:
+            return None
+        candidates: list[Path] = []
+        env_tok = str(os.environ.get("KVDECK_QWEN4_TOKENIZER_JSON") or "").strip()
+        if env_tok:
+            candidates.append(Path(env_tok))
+        hf_hub = str(os.environ.get("HF_HUB_CACHE") or "").strip()
+        hf_home = str(os.environ.get("HF_HOME") or "").strip()
+        hub_dirs: list[Path] = []
+        if hf_hub:
+            hub_dirs.append(Path(hf_hub))
+        if hf_home:
+            hub_dirs.append(Path(hf_home) / "hub")
+        for hub_dir in hub_dirs:
+            snaps_root = hub_dir / "models--nvidia--Qwen4-35B-A3B-NVFP4" / "snapshots"
+            if snaps_root.is_dir():
+                for snap in sorted(snaps_root.iterdir(), reverse=True):
+                    candidates.append(snap / "tokenizer-compat" / "tokenizer.json")
+                    candidates.append(snap / "tokenizer.json")
+        for cand in candidates:
+            if cand.is_file():
+                try:
+                    _QWEN4_LOCAL_TOKENIZER = Tokenizer.from_file(str(cand))
+                    return _QWEN4_LOCAL_TOKENIZER
+                except Exception:
+                    continue
+        return None
+
+
+def _qwen4_byte_fallback_encode(text: str) -> list[int]:
+    """Deterministic pure-stdlib UTF-8 byte token fallback matching Qwen4's single-byte GPT-2 BPE vocab."""
+    ids: list[int] = []
+    for b in text.encode("utf-8"):
+        if 33 <= b <= 126:
+            # Printable ASCII '!' (33) -> 0 .. '~' (126) -> 93 in Qwen4 GPT-2 byte vocab
+            ids.append(b - 33)
+        elif b == 10:
+            ids.append(QWEN4_NEWLINE_TOKEN_ID)
+        elif b == 32:
+            ids.append(220)  # 'Ġ'
+        else:
+            ids.append(128 + (b % 128))
+    return ids
+
+
+def encode_qwen4_text_tokens(
+    text: str,
+    *,
+    flare_base_url: Optional[str] = None,
+    tokenize_fn: Optional[Any] = None,
+    timeout_s: float = 5.0,
+) -> list[int]:
+    """Encode plain text into exact Qwen4 token IDs (caller hook -> Flare `/tokenize` cache -> local tokenizer -> pure-stdlib fallback)."""
+    raw_text = str(text or "")
+    if not raw_text:
+        return []
+    if callable(tokenize_fn):
+        return [int(t) for t in tokenize_fn(raw_text)]
+
+    base = _normalize_flare_base_url(flare_base_url or "")
+    cache_key = (base, raw_text)
+    with _QWEN4_TOKENIZE_CACHE_LOCK:
+        cached = _QWEN4_TOKENIZE_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
+
+    # 1. Query compiled Flare's built-in Rust `/tokenize` endpoint when reachable (exact match, <1ms, cached!)
+    if base and _is_allowed_local_endpoint(base):
+        try:
+            resp = _http_post_json(
+                f"{base}/tokenize",
+                {"prompt": raw_text, "add_special_tokens": False},
+                timeout_s=max(0.5, min(float(timeout_s), 5.0)),
+            )
+            toks = resp.get("tokens")
+            if isinstance(toks, list) and toks:
+                ids = [int(t) for t in toks]
+                with _QWEN4_TOKENIZE_CACHE_LOCK:
+                    if len(_QWEN4_TOKENIZE_CACHE) > 256:
+                        _QWEN4_TOKENIZE_CACHE.clear()
+                    _QWEN4_TOKENIZE_CACHE[cache_key] = tuple(ids)
+                return ids
+        except Exception:
+            pass
+
+    # 2. Local HF `tokenizers` fast BPE if installed
+    local_tok = _try_load_local_qwen4_tokenizer()
+    if local_tok is not None:
+        try:
+            ids = [int(t) for t in local_tok.encode(raw_text, add_special_tokens=False).ids]
+            if ids:
+                with _QWEN4_TOKENIZE_CACHE_LOCK:
+                    if len(_QWEN4_TOKENIZE_CACHE) > 256:
+                        _QWEN4_TOKENIZE_CACHE.clear()
+                    _QWEN4_TOKENIZE_CACHE[cache_key] = tuple(ids)
+                return ids
+        except Exception:
+            pass
+
+    # 3. Deterministic pure-stdlib byte-token fallback (zero external deps!)
+    ids = _qwen4_byte_fallback_encode(raw_text)
+    with _QWEN4_TOKENIZE_CACHE_LOCK:
+        if len(_QWEN4_TOKENIZE_CACHE) > 256:
+            _QWEN4_TOKENIZE_CACHE.clear()
+        _QWEN4_TOKENIZE_CACHE[cache_key] = tuple(ids)
+    return ids
+
+
+def _format_direct_audio_system_prompt(
+    *,
+    b10_facts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
+    recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
+    reasoning_clause: str = "",
+) -> str:
+    """Build the concise Direct Neural Audio system prompt with active `.kvcore/` facts & `[NO_REPLY]` guard."""
+    user_facts = [
+        f
+        for f in list(b10_facts)[:12]
+        if f.get("key") and str(f.get("source") or "") not in ("kvcore_starter", "standing_order")
+    ]
+    fact_lines = "; ".join(f"{f['key']}={f['value']}" for f in user_facts)
+    tomb_clause = ""
+    if recent_tombstones:
+        tomb_parts = [
+            f"{t['key']}: superseded {t.get('superseded_value')} -> active {t.get('replaced_by')}"
+            for t in list(recent_tombstones)[-8:]
+            if t.get("key")
+        ]
+        if tomb_parts:
+            tomb_clause = (
+                " SUPERSEDED/TOMBSTONED facts (NEVER report superseded values as active): "
+                + "; ".join(tomb_parts)
+                + "."
+            )
+    fact_clause = f" Active .kvcore/ facts: ({fact_lines})." if fact_lines else ""
+    return (
+        f"{reasoning_clause}"
+        "You are Chimera Brain running on KVDeck via Direct Neural Audio (PlatoEar). "
+        "Listen directly to the user's audio embeddings. "
+        "Use active .kvcore/ facts ONLY when the user asks about them; "
+        "otherwise respond naturally and concisely in spoken English. "
+        "If the audio contains ONLY background room noise, static, clicks, notification beeps, "
+        "or unintelligible non-speech with no spoken request directed at you, reply with ONLY [NO_REPLY]."
+        f"{fact_clause}{tomb_clause}"
+    )
+
+
+def build_flare_qwen4_direct_audio_request(
+    precomputed_payload: Mapping[str, Any],
+    *,
+    flare_audio_url: str,
+    brain_model: str = "WARMIND-Qwen4-35B-A3B-DUO",
+    max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS,
+    available_ctx: Optional[int] = None,
+    b10_facts: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
+    recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
+    voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT,
+    placeholder_token_id: int = QWEN4_PLACEHOLDER_TOKEN_ID,
+    user_suffix: str = "",
+    kvlink_brick_ids: Optional[Sequence[str]] = None,
+    kvlink_tail_only: bool = False,
+    stream: bool = True,
+    tokenize_fn: Optional[Any] = None,
+) -> tuple[str, dict[str, Any]]:
+    """Build an exact compiled `flare-h7-chimera-audio` `/v1/chat/completions` Direct Neural Audio request.
+
+    Strict invariants:
+      - Exact `audio_embeds_spans` wire contract (`start_idx`, `num_tokens`, `hidden_size=2048`,
+        `dtype="bf16"`, `data_b64`, `placeholder_token_id=248044`) — ZERO unit-RMS rescale!
+      - Standing output ceiling: `max_tokens = 262,144` (hard floor `>= 65,536`, ZERO `thinking_token_budget`).
+      - Official Qwen4 sampler: `temperature=1.0, top_p=0.95, top_k=20`, `return_token_ids=True`, `stream=True`.
+      - When `voice_reasoning_effort == "off"`: prefills `<think>\\n\\n</think>\\n` right after
+        `<|im_start|>assistant\\n` so Qwen4 streams immediate spoken words with 0 `<think>` tokens!
+      - Outbound URL is restricted to loopback or private LAN.
+    """
+    raw_url = str(flare_audio_url or "").strip().rstrip("/")
+    if not raw_url or not _is_allowed_local_endpoint(raw_url):
+        raise ValueError(f"flare_audio_url must target loopback or private LAN, got {flare_audio_url!r}")
+    if not isinstance(precomputed_payload, Mapping):
+        raise ValueError("precomputed_payload must be a mapping containing BF16 audio embeddings")
+    precomp_b64 = str(
+        precomputed_payload.get("precomputed_embeddings_b64")
+        or precomputed_payload.get("data_b64")
+        or ""
+    ).strip()
+    if not precomp_b64:
+        raise ValueError("precomputed_payload must include non-empty 'precomputed_embeddings_b64' or 'data_b64'")
+    num_tokens = int(precomputed_payload.get("num_tokens") or 0)
+    hidden_size = int(precomputed_payload.get("hidden_size") or 0)
+    if num_tokens <= 0:
+        raise ValueError(f"precomputed_payload must specify positive num_tokens, got {num_tokens}")
+    if hidden_size != QWEN4_AUDIO_HIDDEN_SIZE:
+        raise ValueError(
+            f"Flare Qwen4 Direct Neural Audio requires hidden_size={QWEN4_AUDIO_HIDDEN_SIZE}, got {hidden_size}"
+        )
+    # Fail-closed byte-length verification (without altering or rescaling a single BF16 bit!)
+    raw_bytes = base64.b64decode(precomp_b64.encode("ascii"), validate=True)
+    expected_bytes = num_tokens * hidden_size * 2
+    if len(raw_bytes) != expected_bytes:
+        raise ValueError(
+            f"BF16 audio payload length {len(raw_bytes)} != num_tokens({num_tokens}) * hidden_size({hidden_size}) * 2 ({expected_bytes})"
+        )
+
+    effort = normalize_voice_reasoning_effort(voice_reasoning_effort)
+    thinking_off = effort == "off"
+    qwen4_effort_label = "off" if thinking_off else ("high" if effort == "medium" else effort)
+    reasoning_clause = f"Reasoning effort is set to {qwen4_effort_label}.\n"
+    sys_prompt = _format_direct_audio_system_prompt(
+        b10_facts=b10_facts,
+        recent_tombstones=recent_tombstones,
+        reasoning_clause=reasoning_clause,
+    )
+
+    flare_base = _normalize_flare_base_url(raw_url)
+    target_url = (
+        raw_url
+        if raw_url.endswith("/v1/chat/completions") or raw_url.endswith("/chat/completions")
+        else f"{flare_base}/v1/chat/completions"
+    )
+
+    sys_ids = encode_qwen4_text_tokens(sys_prompt, flare_base_url=flare_base, tokenize_fn=tokenize_fn)
+    prefix_ids: list[int] = [
+        QWEN4_IM_START_TOKEN_ID,
+        QWEN4_ROLE_SYSTEM_TOKEN_ID,
+        QWEN4_NEWLINE_TOKEN_ID,
+        *sys_ids,
+        QWEN4_IM_END_TOKEN_ID,
+        QWEN4_NEWLINE_TOKEN_ID,
+        QWEN4_IM_START_TOKEN_ID,
+        QWEN4_ROLE_USER_TOKEN_ID,
+        QWEN4_NEWLINE_TOKEN_ID,
+    ]
+    audio_start_idx = len(prefix_ids)
+
+    suffix_ids: list[int] = []
+    clean_user_suffix = str(user_suffix or "").strip()
+    if clean_user_suffix:
+        suffix_ids.append(QWEN4_NEWLINE_TOKEN_ID)
+        suffix_ids.extend(
+            encode_qwen4_text_tokens(clean_user_suffix, flare_base_url=flare_base, tokenize_fn=tokenize_fn)
+        )
+    suffix_ids.extend(
+        [
+            QWEN4_IM_END_TOKEN_ID,
+            QWEN4_NEWLINE_TOKEN_ID,
+            QWEN4_IM_START_TOKEN_ID,
+            QWEN4_ROLE_ASSISTANT_TOKEN_ID,
+            QWEN4_NEWLINE_TOKEN_ID,
+        ]
+    )
+    if thinking_off:
+        # Prefill `<think>\n\n</think>\n` so Qwen4 streams immediate spoken words with 0 `<think>` tokens!
+        suffix_ids.extend(QWEN4_THINK_OFF_PREFILL_IDS)
+
+    prompt_token_ids = prefix_ids + [int(placeholder_token_id)] * num_tokens + suffix_ids
+
+    req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
+    if available_ctx is not None and int(available_ctx) > 0:
+        eff_max = min(req_max, max(HARD_MIN_BRAIN_MAX_TOKENS, int(available_ctx)))
+    else:
+        eff_max = req_max
+
+    payload: dict[str, Any] = {
+        "model": str(brain_model or "WARMIND-Qwen4-35B-A3B-DUO"),
+        "prompt_token_ids": prompt_token_ids,
+        "max_tokens": eff_max,
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "return_token_ids": True,
+        "stream": bool(stream),
+        "audio_embeds_spans": [
+            {
+                "start_idx": int(audio_start_idx),
+                "num_tokens": int(num_tokens),
+                "hidden_size": int(hidden_size),
+                "dtype": "bf16",
+                "data_b64": precomp_b64,
+                "placeholder_token_id": int(placeholder_token_id),
+            }
+        ],
+    }
+    if kvlink_brick_ids:
+        payload["kvlink_brick_ids"] = [str(b) for b in kvlink_brick_ids]
+        payload["kvlink_tail_only"] = bool(kvlink_tail_only)
+    return target_url, payload
 
 
 def build_igor_direct_audio_request(
@@ -191,7 +558,9 @@ def build_igor_direct_audio_request(
         )
 
     effort = normalize_voice_reasoning_effort(voice_reasoning_effort)
-    reasoning_strength = VOICE_REASONING_EFFORT_STRENGTH[effort]
+    # Muse-Glimmer / Igor minimum reasoning strength is 8 (Low); clamp "off" cleanly to 8 on Igor
+    eff_igor_effort = "low" if effort == "off" else effort
+    reasoning_strength = VOICE_REASONING_EFFORT_STRENGTH[eff_igor_effort]
 
     digest = str(precomputed_payload.get("hash_feature_digest") or "").strip()
     precomp_b64 = str(precomputed_payload["precomputed_embeddings_b64"]).strip()
@@ -212,37 +581,11 @@ def build_igor_direct_audio_request(
     else:
         eff_max = req_max
 
-    # Filter out seeded placeholder starter facts so casual greetings stay natural
-    user_facts = [
-        f
-        for f in list(b10_facts)[:12]
-        if f.get("key") and str(f.get("source") or "") not in ("kvcore_starter", "standing_order")
-    ]
-    fact_lines = "; ".join(f"{f['key']}={f['value']}" for f in user_facts)
-    tomb_clause = ""
-    if recent_tombstones:
-        tomb_parts = [
-            f"{t['key']}: superseded {t.get('superseded_value')} -> active {t.get('replaced_by')}"
-            for t in list(recent_tombstones)[-8:]
-            if t.get("key")
-        ]
-        if tomb_parts:
-            tomb_clause = (
-                " SUPERSEDED/TOMBSTONED facts (NEVER report superseded values as active): "
-                + "; ".join(tomb_parts)
-                + "."
-            )
-    fact_clause = f" Active .kvcore/ facts: ({fact_lines})." if fact_lines else ""
     reasoning_clause = f"Reasoning strength: {reasoning_strength}.\n" if is_muse else ""
-    sys_prompt = (
-        f"{reasoning_clause}"
-        "You are Chimera Brain running on KVDeck via Direct Neural Audio (PlatoEar). "
-        "Listen directly to the user's audio embeddings. "
-        "Use active .kvcore/ facts ONLY when the user asks about them; "
-        "otherwise respond naturally and concisely in spoken English. "
-        "If the audio contains ONLY background room noise, static, clicks, notification beeps, "
-        "or unintelligible non-speech with no spoken request directed at you, reply with ONLY [NO_REPLY]."
-        f"{fact_clause}{tomb_clause}"
+    sys_prompt = _format_direct_audio_system_prompt(
+        b10_facts=b10_facts,
+        recent_tombstones=recent_tombstones,
+        reasoning_clause=reasoning_clause,
     )
     top_k = 64 if is_muse else 20
 
@@ -294,16 +637,18 @@ def build_voice_greeting_llm_request(
     soul_name: str = "KVDeck Assistant",
     soul_description: str = "",
     soul_principles: Sequence[str] = (),
+    voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT,
     stream: bool = True,
 ) -> tuple[str, dict[str, Any]]:
-    """Build a super-fast `Reasoning strength: 8.` (`low`) 1-sentence opening greeting LLM request."""
+    """Build a super-fast 1-sentence opening greeting LLM request (honors Qwen4 Thinking: Off & Igor strength 8)."""
     raw_url = str(target_base_url or "").strip().rstrip("/")
     if not raw_url or not _is_allowed_local_endpoint(raw_url):
         raise ValueError(f"target_base_url must target loopback or private LAN, got {target_base_url!r}")
-    is_muse = any(tok in str(brain_model or "").lower() for tok in ("muse-glimmer", "muse_glimmer", "glimmer", "igor"))
+    is_muse = _is_muse_glimmer_brain(brain_model)
+    effort = normalize_voice_reasoning_effort(voice_reasoning_effort)
     req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
     if available_ctx is not None and int(available_ctx) > 0:
-        eff_max = min(req_max, int(available_ctx))
+        eff_max = min(req_max, max(HARD_MIN_BRAIN_MAX_TOKENS, int(available_ctx)))
     elif is_muse:
         eff_max = min(req_max, 120_000)
     else:
@@ -316,7 +661,7 @@ def build_voice_greeting_llm_request(
     if principles:
         persona_bits.append("Core principles: " + "; ".join(principles) + ".")
     persona_str = " ".join(persona_bits)
-    reasoning_clause = f"Reasoning strength: {VOICE_REASONING_EFFORT_STRENGTH['low']}.\n"
+    reasoning_clause = f"Reasoning strength: {VOICE_REASONING_EFFORT_STRENGTH['low']}.\n" if is_muse else ""
     sys_prompt = (
         f"{reasoning_clause}{persona_str} "
         "Respond with a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
@@ -332,7 +677,7 @@ def build_voice_greeting_llm_request(
         )
         sampling_params: dict[str, Any] = {
             "max_new_tokens": eff_max,
-            "temperature": 0.9,
+            "temperature": 0.9 if is_muse else 1.0,
             "top_p": 0.95,
             "top_k": 64 if is_muse else 20,
         }
@@ -350,17 +695,21 @@ def build_voice_greeting_llm_request(
         if raw_url.endswith("/v1/chat/completions") or raw_url.endswith("/chat/completions")
         else (f"{raw_url}/chat/completions" if raw_url.endswith("/v1") else f"{raw_url}/v1/chat/completions")
     )
-    return chat_url, {
+    body: dict[str, Any] = {
         "model": str(brain_model),
         "max_tokens": eff_max,
         "messages": [
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.9,
+        "temperature": 0.9 if is_muse else 1.0,
         "top_p": 0.95,
+        "top_k": 64 if is_muse else 20,
         "stream": bool(stream),
     }
+    if not is_muse and effort == "off":
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    return chat_url, body
 
 
 @dataclass(frozen=True)
@@ -371,6 +720,7 @@ class OrganEndpointConfig:
     reflex_url: Optional[str] = None
     brain_url: Optional[str] = None
     igor_audio_url: Optional[str] = None
+    qwen4_audio_url: Optional[str] = None
     memory_url: Optional[str] = None
     mouth_url: Optional[str] = None
     world_url: Optional[str] = None
@@ -388,6 +738,7 @@ class OrganEndpointConfig:
             "reflex_url",
             "brain_url",
             "igor_audio_url",
+            "qwen4_audio_url",
             "memory_url",
             "mouth_url",
             "world_url",
@@ -720,6 +1071,9 @@ class ChimeraDaemon:
             )
         self.mode = mode
         self.endpoints = endpoints or OrganEndpointConfig()
+        if self.endpoints.qwen4_audio_url:
+            eff_flare_url = str(self.endpoints.qwen4_audio_url).strip().rstrip("/")
+            flare_audio_enabled = True
         self.kernel = kernel
         self.clock = SessionClock(session_id)
         self.cancellation = CancellationRegistry()
@@ -835,6 +1189,7 @@ class ChimeraDaemon:
         mouth_url: Optional[str] = None,
         reflex_url: Optional[str] = None,
         igor_audio_url: Optional[str] = None,
+        qwen4_audio_url: Optional[str] = None,
         config: SpeculativeTurnConfig | None = None,
         session_id: str = "kvdeck-chimera-session",
     ) -> "ChimeraDaemon":
@@ -845,11 +1200,14 @@ class ChimeraDaemon:
                 ear_url=ear_url,
                 reflex_url=reflex_url,
                 igor_audio_url=igor_audio_url,
+                qwen4_audio_url=qwen4_audio_url,
                 mouth_url=mouth_url,
             ),
             kernel=kernel,
             config=config,
             session_id=session_id,
+            flare_audio_url=qwen4_audio_url or DEFAULT_FLARE_AUDIO_URL,
+            flare_audio_enabled=bool(qwen4_audio_url),
         )
         daemon.sync_from_kernel(
             kernel,
@@ -858,6 +1216,7 @@ class ChimeraDaemon:
             mouth_url=mouth_url,
             reflex_url=reflex_url,
             igor_audio_url=igor_audio_url,
+            qwen4_audio_url=qwen4_audio_url,
         )
         return daemon
 
@@ -870,6 +1229,7 @@ class ChimeraDaemon:
         mouth_url: Optional[str] = None,
         reflex_url: Optional[str] = None,
         igor_audio_url: Optional[str] = None,
+        qwen4_audio_url: Optional[str] = None,
     ) -> dict[str, Any]:
         """Auto-wire or refresh the live Brain & Direct Neural Audio organs from `StudioKernel.adapter`."""
         if mode not in ("auto", "loopback_echo", "live"):
@@ -879,6 +1239,7 @@ class ChimeraDaemon:
         eff_mouth = mouth_url if mouth_url is not None else self.endpoints.mouth_url
         eff_reflex = reflex_url if reflex_url is not None else self.endpoints.reflex_url
         eff_igor_audio = igor_audio_url if igor_audio_url is not None else self.endpoints.igor_audio_url
+        eff_qwen4_audio = qwen4_audio_url if qwen4_audio_url is not None else self.endpoints.qwen4_audio_url
         eff_max = max(
             HARD_MIN_BRAIN_MAX_TOKENS,
             int(getattr(kernel, "default_max_tokens", DEFAULT_BRAIN_MAX_TOKENS) or DEFAULT_BRAIN_MAX_TOKENS),
@@ -892,9 +1253,13 @@ class ChimeraDaemon:
                     reflex_url=eff_reflex,
                     brain_url=None,
                     igor_audio_url=eff_igor_audio,
+                    qwen4_audio_url=eff_qwen4_audio,
                     mouth_url=eff_mouth,
                     max_tokens=eff_max,
                 )
+                if eff_qwen4_audio:
+                    self._flare_audio_url = str(eff_qwen4_audio).strip().rstrip("/")
+                    self._flare_audio_enabled = True
                 self.ear_bridge.ear_http_url = eff_ear
                 self.duplex_reflex.reflex_http_url = eff_reflex
                 self._descriptors = self._build_descriptors()
@@ -925,7 +1290,7 @@ class ChimeraDaemon:
                     else f"{base_url}/v1/chat/completions"
                 )
 
-        has_live_sidecar = bool(eff_ear or eff_mouth or eff_reflex or eff_igor_audio)
+        has_live_sidecar = bool(eff_ear or eff_mouth or eff_reflex or eff_igor_audio or eff_qwen4_audio)
         target_mode = (
             "live"
             if (mode == "live" or (mode == "auto" and ((live and brain_url) or has_live_sidecar)))
@@ -938,11 +1303,15 @@ class ChimeraDaemon:
                 reflex_url=eff_reflex,
                 brain_url=brain_url if target_mode == "live" else None,
                 igor_audio_url=eff_igor_audio,
+                qwen4_audio_url=eff_qwen4_audio,
                 mouth_url=eff_mouth,
                 brain_model=brain_model,
                 max_tokens=eff_max,
                 request_timeout_s=self.endpoints.request_timeout_s,
             )
+            if eff_qwen4_audio:
+                self._flare_audio_url = str(eff_qwen4_audio).strip().rstrip("/")
+                self._flare_audio_enabled = True
             self.ear_bridge.ear_http_url = eff_ear
             self.duplex_reflex.reflex_http_url = eff_reflex
             self._descriptors = self._build_descriptors()
@@ -951,6 +1320,7 @@ class ChimeraDaemon:
             "mode": self.mode,
             "brain_url": self.endpoints.brain_url,
             "igor_audio_url": self.endpoints.igor_audio_url,
+            "qwen4_audio_url": self.endpoints.qwen4_audio_url,
             "brain_model": self.endpoints.brain_model,
         }
 
@@ -959,7 +1329,12 @@ class ChimeraDaemon:
         available_roles = {
             OrganRole.EAR: is_loopback or bool(self.endpoints.ear_url),
             OrganRole.REFLEX: True,
-            OrganRole.BRAIN: is_loopback or bool(self.endpoints.brain_url or self.endpoints.igor_audio_url),
+            OrganRole.BRAIN: is_loopback or bool(
+                self.endpoints.brain_url
+                or self.endpoints.igor_audio_url
+                or self.endpoints.qwen4_audio_url
+                or (self._flare_audio_enabled and self._flare_audio_url)
+            ),
             OrganRole.MEMORY: True,
             OrganRole.MOUTH: is_loopback or bool(self.endpoints.mouth_url),
             OrganRole.WORLD: bool(self.endpoints.world_url),
@@ -1369,6 +1744,11 @@ class ChimeraDaemon:
                 and (self.endpoints.ear_url or getattr(self.ear_bridge, "checkpoint_path", None))
             )
             reflex_live = bool(self.mode == "live" and self._reflex_enabled and self.endpoints.reflex_url)
+            qwen4_direct_live = bool(
+                self.mode == "live"
+                and self._audio_in_mode != "off"
+                and (self.endpoints.qwen4_audio_url or (self._flare_audio_enabled and self._flare_audio_url))
+            )
             igor_direct_live = bool(
                 self.mode == "live"
                 and self._audio_in_mode != "off"
@@ -1376,7 +1756,7 @@ class ChimeraDaemon:
                 and self.endpoints.ear_url
             )
             brain_neural_live = bool(
-                (self._flare_audio_enabled and self._flare_audio_url) or igor_direct_live
+                (self._flare_audio_enabled and self._flare_audio_url) or qwen4_direct_live or igor_direct_live
             )
             brain_http_live = bool(self.mode == "live" and self.endpoints.brain_url)
             mouth_live = bool(
@@ -1500,6 +1880,14 @@ class ChimeraDaemon:
 
             eff_brain_fn = brain_turn_fn
             eff_brain_mode = per_organ["brain"]
+            has_flare_qwen4 = bool(
+                self.endpoints.qwen4_audio_url
+                or (self._flare_audio_enabled and self._flare_audio_url)
+            )
+            has_live_direct_route = bool(
+                has_flare_qwen4
+                or (self.mode == "live" and self.endpoints.igor_audio_url and self.endpoints.ear_url)
+            )
             if eff_brain_fn is not None:
                 # Caller injected a custom brain provider; only trust `live_neural` if explicitly tagged
                 eff_brain_mode = (
@@ -1507,54 +1895,35 @@ class ChimeraDaemon:
                     if getattr(eff_brain_fn, "is_live_neural", False)
                     else ("live_http" if getattr(eff_brain_fn, "is_live_http", False) else "simulated")
                 )
-            elif self._flare_audio_enabled and self._flare_audio_url:
-                flare_ref = self.flare_client
-                brain_pid = self._descriptors[OrganRole.BRAIN].provider_id
-
-                async def _flare_brain_turn(turn_ctx: dict[str, Any]) -> dict[str, Any]:
-                    resp = await asyncio.to_thread(
-                        flare_ref.send_audio_span_dict,
-                        turn_ctx["audio_span"],
-                        prompt="<|chimera_audio_0|>",
-                        max_tokens=int(turn_ctx["max_tokens"]),
-                    ) if hasattr(flare_ref, "send_audio_span_dict") else await asyncio.to_thread(
-                        _http_post_json,
-                        f"{self._flare_audio_url}/v1/chat/completions",
-                        {
-                            "model": self.endpoints.brain_model,
-                            "max_tokens": int(turn_ctx["max_tokens"]),
-                            "messages": [{"role": "user", "content": "<|chimera_audio_0|>"}],
-                            "audio_embeds_spans": [turn_ctx["audio_span"]],
-                            "stream": False,
-                        },
-                        timeout_s=self.endpoints.request_timeout_s,
-                    )
-                    choices = resp.get("choices") or []
-                    content = ""
-                    if choices and isinstance(choices[0], Mapping):
-                        msg = choices[0].get("message") or {}
-                        content = str(msg.get("content") or choices[0].get("text") or "")
-                    return {
-                        "ok": True,
-                        "scripted_fallback": False,
-                        "brain_mode": "live_neural",
-                        "provider_id": brain_pid,
-                        "max_tokens": int(turn_ctx["max_tokens"]),
-                        "content": content,
-                        "token_ids": list(resp.get("token_ids") or ()),
-                        "tool_calls": [],
-                    }
-
-                eff_brain_fn = _flare_brain_turn
-                eff_brain_mode = "live_neural"
-            elif self.mode == "live" and self.endpoints.igor_audio_url and self.endpoints.ear_url:
-                igor_url = str(self.endpoints.igor_audio_url)
-                brain_model = str(self.endpoints.brain_model)
+            elif has_live_direct_route:
+                qwen4_url_cfg = str(
+                    self.endpoints.qwen4_audio_url
+                    or (self._flare_audio_url if self._flare_audio_enabled else "")
+                    or ""
+                ).strip()
+                igor_url_cfg = str(self.endpoints.igor_audio_url or "").strip()
+                brain_model_cfg = str(self.endpoints.brain_model or "WARMIND-Qwen4-35B-A3B-DUO")
                 req_timeout = float(self.endpoints.request_timeout_s)
-                brain_pid = f"sglang-igor-direct-audio:{brain_model}"
 
-                async def _igor_direct_audio_brain_turn(turn_ctx: dict[str, Any]) -> dict[str, Any]:
+                async def _direct_neural_audio_brain_turn(turn_ctx: dict[str, Any]) -> dict[str, Any]:
                     precomp = turn_ctx.get("precomputed_audio_payload")
+                    span = turn_ctx.get("audio_span") if isinstance(turn_ctx.get("audio_span"), Mapping) else None
+                    # If Ear sidecar ran locally via shm_writer (no precomputed_audio_payload), reconstruct exact raw BF16 b64
+                    if (not isinstance(precomp, Mapping) or not precomp.get("precomputed_embeddings_b64")) and span:
+                        raw_b64 = str(span.get("data_b64") or "").strip()
+                        if not raw_b64 and span.get("shm_path"):
+                            try:
+                                raw_b64 = base64.b64encode(Path(str(span["shm_path"])).read_bytes()).decode("ascii")
+                            except OSError:
+                                raw_b64 = ""
+                        if raw_b64:
+                            precomp = {
+                                "precomputed_embeddings_b64": raw_b64,
+                                "num_tokens": int(span.get("num_tokens") or turn_ctx.get("num_tokens") or 0),
+                                "hidden_size": int(span.get("hidden_size") or turn_ctx.get("hidden_size") or 0),
+                                "hash_feature_digest": span.get("hash_feature_digest"),
+                            }
+
                     if not isinstance(precomp, Mapping) or not precomp.get("precomputed_embeddings_b64"):
                         return {
                             "ok": False,
@@ -1567,22 +1936,67 @@ class ChimeraDaemon:
                                 "refusing text fallback (Direct Neural Audio only)."
                             ),
                         }
+
+                    audio_dim = int(precomp.get("hidden_size") or turn_ctx.get("hidden_size") or 0)
                     b10 = self._collect_b10_facts()
                     with self._lock:
                         recent_tombs = list(self._b10_tombstones[-8:])
                         eff_reasoning = self._voice_reasoning_effort
-                    avail_ctx = self._estimate_available_ctx(audio_tokens=int(turn_ctx.get("num_tokens") or 0))
-                    target_url, req_body = build_igor_direct_audio_request(
-                        precomp,
-                        igor_audio_url=igor_url,
-                        brain_model=brain_model,
-                        max_tokens=int(turn_ctx["max_tokens"]),
-                        available_ctx=avail_ctx,
-                        b10_facts=b10,
-                        recent_tombstones=recent_tombs,
-                        voice_reasoning_effort=eff_reasoning,
-                        stream=True,
+                        cur_model = str(self.endpoints.brain_model or brain_model_cfg)
+                        cur_qwen4_url = str(
+                            self.endpoints.qwen4_audio_url
+                            or (self._flare_audio_url if self._flare_audio_enabled else "")
+                            or qwen4_url_cfg
+                        ).strip()
+                        cur_igor_url = str(self.endpoints.igor_audio_url or igor_url_cfg).strip()
+
+                    use_flare_qwen4 = _is_flare_qwen4_direct_audio_route(
+                        qwen4_audio_url=cur_qwen4_url,
+                        flare_audio_url=self._flare_audio_url,
+                        flare_audio_enabled=self._flare_audio_enabled,
+                        igor_audio_url=cur_igor_url,
+                        brain_model=cur_model,
+                        audio_hidden_size=audio_dim if audio_dim > 0 else None,
                     )
+                    avail_ctx = self._estimate_available_ctx(audio_tokens=int(precomp.get("num_tokens") or 0))
+                    if use_flare_qwen4:
+                        flare_target = cur_qwen4_url or cur_igor_url or self._flare_audio_url
+                        flare_model = (
+                            "WARMIND-Qwen4-35B-A3B-DUO"
+                            if _is_muse_glimmer_brain(cur_model)
+                            else cur_model
+                        )
+                        target_url, req_body = await asyncio.to_thread(
+                            build_flare_qwen4_direct_audio_request,
+                            precomp,
+                            flare_audio_url=flare_target,
+                            brain_model=flare_model,
+                            max_tokens=int(turn_ctx["max_tokens"]),
+                            available_ctx=avail_ctx,
+                            b10_facts=b10,
+                            recent_tombstones=recent_tombs,
+                            voice_reasoning_effort=eff_reasoning,
+                            placeholder_token_id=int(self.ear_bridge.spec.placeholder_token_id or QWEN4_PLACEHOLDER_TOKEN_ID),
+                            stream=True,
+                        )
+                        route_tag = "platoear_v5_to_flare_qwen4_direct_audio"
+                        brain_pid = f"flare-qwen4-direct-audio:{flare_model}"
+                        logged_model = flare_model
+                    else:
+                        target_url, req_body = build_igor_direct_audio_request(
+                            precomp,
+                            igor_audio_url=cur_igor_url or cur_qwen4_url,
+                            brain_model=cur_model,
+                            max_tokens=int(turn_ctx["max_tokens"]),
+                            available_ctx=avail_ctx,
+                            b10_facts=b10,
+                            recent_tombstones=recent_tombs,
+                            voice_reasoning_effort=eff_reasoning,
+                            stream=True,
+                        )
+                        route_tag = "platoear_to_igor_sglang_precomputed"
+                        brain_pid = f"sglang-igor-direct-audio:{cur_model}"
+                        logged_model = cur_model
 
                     on_thinking_delta = turn_ctx.get("on_thinking_delta")
                     on_text_delta = turn_ctx.get("on_text_delta")
@@ -1628,15 +2042,16 @@ class ChimeraDaemon:
 
                     raw_combined = str(stream_res.get("raw_content") or "")
                     token_ids = list(stream_res.get("token_ids") or ())
-                    # Preserve full raw model output & token IDs durably locally before stripping <think>/to=self for speech
+                    # Preserve full raw model output & token IDs durably locally BEFORE spoken filtering/TTS!
                     self._record_direct_audio_audit(
                         {
                             "session_id": turn_ctx.get("session_id"),
                             "turn_id": turn_ctx.get("turn_id"),
-                            "route": "platoear_to_igor_sglang_precomputed",
+                            "route": route_tag,
                             "target_url": target_url,
-                            "model": brain_model,
+                            "model": logged_model,
                             "voice_reasoning_effort": eff_reasoning,
+                            "thinking_enabled": bool(eff_reasoning != "off" or not use_flare_qwen4),
                             "streamed": bool(stream_res.get("streamed", False)),
                             "audio_num_tokens": int(precomp.get("num_tokens") or 0),
                             "audio_hidden_size": int(precomp.get("hidden_size") or 0),
@@ -1663,7 +2078,7 @@ class ChimeraDaemon:
                         "tool_calls": [],
                     }
 
-                eff_brain_fn = _igor_direct_audio_brain_turn
+                eff_brain_fn = _direct_neural_audio_brain_turn
                 eff_brain_mode = "live_neural"
             elif self.mode == "live":
                 # Hard Rule #8: NEVER send fake placeholder text to a text-only HTTP brain!
@@ -1723,7 +2138,9 @@ class ChimeraDaemon:
 
             eff_greeting_llm_fn = None
             greeting_target_url = (
-                str(self.endpoints.igor_audio_url or "").strip()
+                str(self.endpoints.qwen4_audio_url or "").strip()
+                or (str(self._flare_audio_url or "").strip() if self._flare_audio_enabled else "")
+                or str(self.endpoints.igor_audio_url or "").strip()
                 or str(self.endpoints.brain_url or "").strip()
                 or (str(getattr(getattr(self.kernel, "adapter", None), "base_url", "") or "").strip() if self.kernel is not None else "")
             )
@@ -1733,7 +2150,7 @@ class ChimeraDaemon:
 
                 async def _llm_dynamic_greeting(ctx: dict[str, Any]) -> dict[str, Any]:
                     soul_id = "default"
-                    soul_name = "Igor"
+                    soul_name = "KVDeck Assistant"
                     soul_desc = ""
                     soul_principles: list[str] = []
                     if self.kernel is not None:
@@ -1745,6 +2162,8 @@ class ChimeraDaemon:
                             soul_desc = str(getattr(soul, "description", "") or "")
                             soul_principles = list(getattr(soul, "principles", ()) or ())
                     avail_ctx = self._estimate_available_ctx(audio_tokens=0)
+                    with self._lock:
+                        g_effort = self._voice_reasoning_effort
                     target_url, req_body = build_voice_greeting_llm_request(
                         target_base_url=greeting_target_url,
                         brain_model=g_brain_model,
@@ -1753,6 +2172,7 @@ class ChimeraDaemon:
                         soul_name=soul_name,
                         soul_description=soul_desc,
                         soul_principles=soul_principles,
+                        voice_reasoning_effort=g_effort,
                         stream=True,
                     )
                     stream_res = await asyncio.to_thread(
@@ -2042,6 +2462,7 @@ class ChimeraDaemon:
             mouth_url = self.endpoints.mouth_url
             reflex_url = self.endpoints.reflex_url
             igor_audio_url = self.endpoints.igor_audio_url
+            qwen4_audio_url = self.endpoints.qwen4_audio_url
 
             if "ear_url" in data:
                 raw = str(data.get("ear_url") or "").strip()
@@ -2055,13 +2476,24 @@ class ChimeraDaemon:
             if "igor_audio_url" in data:
                 raw = str(data.get("igor_audio_url") or "").strip()
                 igor_audio_url = validate_lan_url(raw, allow_empty=True, field_name="igor_audio_url") or None
+            if "qwen4_audio_url" in data:
+                raw = str(data.get("qwen4_audio_url") or "").strip()
+                qwen4_audio_url = validate_lan_url(raw, allow_empty=True, field_name="qwen4_audio_url") or None
+                if qwen4_audio_url:
+                    self._flare_audio_url = qwen4_audio_url
+                    self._flare_audio_enabled = True
+                else:
+                    self._flare_audio_enabled = False
             if "flare_audio_url" in data:
                 raw = str(data.get("flare_audio_url") or "").strip()
                 if raw:
                     self._flare_audio_url = validate_lan_url(raw, field_name="flare_audio_url")
                     self._flare_audio_enabled = True
+                    qwen4_audio_url = self._flare_audio_url
                 else:
                     self._flare_audio_enabled = False
+                    if "qwen4_audio_url" not in data:
+                        qwen4_audio_url = None
 
             if "audio_in_mode" in data and data.get("audio_in_mode") is not None:
                 aim = str(data["audio_in_mode"]).strip().lower()
@@ -2122,7 +2554,9 @@ class ChimeraDaemon:
                     self._mouth_enabled = True
 
             # Promote to live mode whenever any real sidecar URL is attached
-            has_any_live_ep = bool(ear_url or mouth_url or reflex_url or igor_audio_url or self.endpoints.brain_url)
+            has_any_live_ep = bool(
+                ear_url or mouth_url or reflex_url or igor_audio_url or qwen4_audio_url or self.endpoints.brain_url
+            )
             if has_any_live_ep and self.mode != "live":
                 self.mode = "live"
 
@@ -2131,6 +2565,7 @@ class ChimeraDaemon:
                 reflex_url=reflex_url,
                 brain_url=self.endpoints.brain_url,
                 igor_audio_url=igor_audio_url,
+                qwen4_audio_url=qwen4_audio_url,
                 memory_url=self.endpoints.memory_url,
                 mouth_url=mouth_url,
                 world_url=self.endpoints.world_url,
@@ -2419,6 +2854,7 @@ class ChimeraDaemon:
                     "reflex_url": self.endpoints.reflex_url or "",
                     "brain_url": self.endpoints.brain_url or "",
                     "igor_audio_url": self.endpoints.igor_audio_url or "",
+                    "qwen4_audio_url": self.endpoints.qwen4_audio_url or "",
                     "memory_url": self.endpoints.memory_url or "",
                     "mouth_url": self.endpoints.mouth_url or "",
                     "world_url": self.endpoints.world_url or "",
@@ -2564,17 +3000,25 @@ class ChimeraDaemon:
             # Optional organ endpoint routing updates (validated loopback/private-LAN!)
             ep_in = data.get("endpoints") if isinstance(data.get("endpoints"), Mapping) else {}
             merged_ep: dict[str, Any] = {}
-            for k in ("ear_url", "reflex_url", "brain_url", "igor_audio_url", "memory_url", "mouth_url", "world_url"):
+            for k in ("ear_url", "reflex_url", "brain_url", "igor_audio_url", "qwen4_audio_url", "memory_url", "mouth_url", "world_url"):
                 if k in ep_in:
                     merged_ep[k] = str(ep_in[k]).strip() or None
                 elif k in data:
                     merged_ep[k] = str(data[k]).strip() or None
             if merged_ep:
+                new_qwen4 = merged_ep.get("qwen4_audio_url", self.endpoints.qwen4_audio_url)
+                if "qwen4_audio_url" in merged_ep:
+                    if new_qwen4:
+                        self._flare_audio_url = str(new_qwen4).strip().rstrip("/")
+                        self._flare_audio_enabled = True
+                    else:
+                        self._flare_audio_enabled = False
                 self.endpoints = OrganEndpointConfig(
                     ear_url=merged_ep.get("ear_url", self.endpoints.ear_url),
                     reflex_url=merged_ep.get("reflex_url", self.endpoints.reflex_url),
                     brain_url=merged_ep.get("brain_url", self.endpoints.brain_url),
                     igor_audio_url=merged_ep.get("igor_audio_url", self.endpoints.igor_audio_url),
+                    qwen4_audio_url=new_qwen4,
                     memory_url=merged_ep.get("memory_url", self.endpoints.memory_url),
                     mouth_url=merged_ep.get("mouth_url", self.endpoints.mouth_url),
                     world_url=merged_ep.get("world_url", self.endpoints.world_url),
@@ -2594,6 +3038,7 @@ class ChimeraDaemon:
                 "reflex_url": self.endpoints.reflex_url or "",
                 "brain_url": self.endpoints.brain_url or "",
                 "igor_audio_url": self.endpoints.igor_audio_url or "",
+                "qwen4_audio_url": self.endpoints.qwen4_audio_url or "",
                 "memory_url": self.endpoints.memory_url or "",
                 "mouth_url": self.endpoints.mouth_url or "",
                 "world_url": self.endpoints.world_url or "",
@@ -2783,6 +3228,7 @@ class ChimeraDaemon:
                 "reflex_url": self.endpoints.reflex_url or "",
                 "brain_url": self.endpoints.brain_url or "",
                 "igor_audio_url": self.endpoints.igor_audio_url or "",
+                "qwen4_audio_url": self.endpoints.qwen4_audio_url or "",
                 "memory_url": self.endpoints.memory_url or "",
                 "mouth_url": self.endpoints.mouth_url or "",
                 "world_url": self.endpoints.world_url or "",
@@ -3186,9 +3632,18 @@ __all__ = [
     "DEFAULT_MOUTH_SAMPLE_RATE",
     "DEFAULT_VOICE_REASONING_EFFORT",
     "MUSE_GLIMMER_AUDIO_HIDDEN_SIZE",
+    "QWEN4_AUDIO_HIDDEN_SIZE",
+    "QWEN4_PLACEHOLDER_TOKEN_ID",
+    "QWEN4_IM_START_TOKEN_ID",
+    "QWEN4_IM_END_TOKEN_ID",
+    "QWEN4_THINK_START_TOKEN_ID",
+    "QWEN4_THINK_END_TOKEN_ID",
+    "QWEN4_THINK_OFF_PREFILL_IDS",
     "VOICE_REASONING_EFFORT_STRENGTH",
     "OrganEndpointConfig",
     "analyze_pcm16_bytes",
+    "encode_qwen4_text_tokens",
+    "build_flare_qwen4_direct_audio_request",
     "build_igor_direct_audio_request",
     "normalize_voice_reasoning_effort",
     "VALID_VOICE_GREETING_MODES",

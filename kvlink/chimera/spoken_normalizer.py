@@ -287,6 +287,7 @@ _ANSWER_STRIP_MARKERS: Tuple[str, ...] = (
     "<|eot|>",
     "<|eom|>",
     "<|end|>",
+    "</think>",
     "<|start|>assistant to=user<|message|>",
     "<|start|>to=user<|message|>",
     "<|start|>assistant<|message|>",
