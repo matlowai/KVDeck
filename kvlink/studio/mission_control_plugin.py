@@ -37,11 +37,11 @@ ENTRY_POINT_GROUP = "kvdeck.mission_control.v1"
 VALID_INBOX_CHOICES: frozenset[str] = frozenset({"accept", "reject", "defer"})
 TRIAGE_AXES: tuple[str, ...] = (
     "impact",
-    "evidence",
-    "novelty",
-    "feasibility",
-    "alignment",
-    "leverage",
+    "complete",
+    "close_to_done",
+    "multiplier",
+    "proof",
+    "fit_now",
     "urgency",
 )
 TRIAGE_BUCKETS: tuple[str, ...] = ("A", "B", "C", "D")
@@ -264,10 +264,64 @@ def _clamp_axis_score(val: Any) -> float:
         return 0.0
 
 
+def _extract_evidence_sha256(raw_item: Mapping[str, Any]) -> str:
+    direct = str(raw_item.get("evidence_sha256") or raw_item.get("sha256") or "").strip()
+    if direct:
+        return direct
+    receipts = raw_item.get("evidence_receipts")
+    if isinstance(receipts, list):
+        for rec in receipts:
+            if isinstance(rec, Mapping):
+                sha = str(rec.get("sha256") or rec.get("evidence_sha256") or "").strip()
+                if sha:
+                    return sha
+    return ""
+
+
+def _extract_slot_and_gpu(raw_item: Mapping[str, Any]) -> tuple[str, str, int]:
+    req = raw_item.get("resource_req") if isinstance(raw_item.get("resource_req"), Mapping) else {}
+    gpu_class = str(req.get("gpu_class") or "").strip()
+    min_vram = float(req.get("min_vram_gb") or 0.0) if isinstance(req.get("min_vram_gb"), (int, float)) else 0.0
+    slot_class = str(raw_item.get("slot_class") or raw_item.get("resource_class") or "").strip()
+    if not slot_class:
+        if gpu_class and gpu_class.lower() not in ("cpu", "none"):
+            slot_class = gpu_class
+        elif min_vram > 0:
+            slot_class = "gpu"
+        else:
+            slot_class = "cpu-only"
+    gpu_need = str(raw_item.get("gpu_need") or "").strip()
+    if not gpu_need:
+        if min_vram > 0:
+            gpu_need = f"{int(min_vram) if min_vram.is_integer() else round(min_vram, 1)}GB {gpu_class or 'gpu'}".strip()
+        elif gpu_class and gpu_class.lower() not in ("cpu", "none"):
+            gpu_need = gpu_class
+        else:
+            gpu_need = "none"
+    est_raw = raw_item.get("est_minutes")
+    if est_raw is None:
+        est_raw = req.get("duration_min")
+    try:
+        est_minutes = int(round(float(est_raw or 0)))
+    except (TypeError, ValueError):
+        est_minutes = 0
+    return slot_class, gpu_need, max(0, est_minutes)
+
+
 def _normalize_triage_board(raw_triage: Any) -> dict[str, Any]:
     """Normalize triage board into `{axes, buckets: {A, B, C, D}}`."""
     buckets: dict[str, list[dict[str, Any]]] = {b: [] for b in TRIAGE_BUCKETS}
     axes = list(TRIAGE_AXES)
+
+    if isinstance(raw_triage, Mapping):
+        if isinstance(raw_triage.get("axes"), list) and raw_triage["axes"]:
+            axes = [str(a).strip().lower() for a in raw_triage["axes"] if str(a).strip()][:10] or list(
+                TRIAGE_AXES
+            )
+        elif isinstance(raw_triage.get("weights"), Mapping) and raw_triage["weights"]:
+            axes = [str(a).strip().lower() for a in raw_triage["weights"].keys() if str(a).strip()][:10] or list(
+                TRIAGE_AXES
+            )
 
     def _norm_item(raw_item: Any, default_bucket: str = "B") -> Optional[dict[str, Any]]:
         if not isinstance(raw_item, Mapping):
@@ -275,35 +329,39 @@ def _normalize_triage_board(raw_triage: Any) -> dict[str, Any]:
         b = str(raw_item.get("bucket") or raw_item.get("triage_bucket") or default_bucket).strip().upper()
         if b not in buckets:
             b = "B"
-        raw_scores = raw_item.get("scores") or raw_item.get("axes") or {}
+        raw_scores = raw_item.get("scores") or raw_item.get("priority_axes") or raw_item.get("axes") or {}
         scores: dict[str, float] = {}
         if isinstance(raw_scores, Mapping):
             for ax in axes:
                 if ax in raw_scores:
                     scores[ax] = _clamp_axis_score(raw_scores[ax])
+            if not scores:
+                for k, v in raw_scores.items():
+                    scores[str(k).strip().lower()] = _clamp_axis_score(v)
         vals = [v for v in scores.values() if v > 0]
-        comp = raw_item.get("score_10", raw_item.get("composite_score"))
+        comp = raw_item.get("score_10")
+        if comp is None:
+            comp = raw_item.get("triage_score", raw_item.get("composite_score"))
         if comp is None:
             comp_val = round(sum(vals) / len(vals), 2) if vals else 0.0
         else:
             comp_val = _clamp_axis_score(comp)
+        slot_class, _, _ = _extract_slot_and_gpu(raw_item)
         return {
             "id": str(raw_item.get("id") or raw_item.get("node_id") or "").strip(),
             "title": strip_think_traces(raw_item.get("title") or raw_item.get("name") or "Untitled"),
             "bucket": b,
-            "arc_id": str(raw_item.get("arc_id") or "").strip(),
+            "arc_id": str(raw_item.get("arc_id") or raw_item.get("parent_id") or "").strip(),
             "score_10": comp_val,
             "scores": scores,
-            "rationale": strip_think_traces(raw_item.get("rationale") or raw_item.get("summary") or ""),
-            "slot_class": str(raw_item.get("slot_class") or "").strip(),
-            "evidence_sha256": str(raw_item.get("evidence_sha256") or "").strip(),
+            "rationale": strip_think_traces(
+                raw_item.get("rationale") or raw_item.get("summary") or raw_item.get("notes") or ""
+            ),
+            "slot_class": slot_class,
+            "evidence_sha256": _extract_evidence_sha256(raw_item),
         }
 
     if isinstance(raw_triage, Mapping):
-        if isinstance(raw_triage.get("axes"), list) and raw_triage["axes"]:
-            axes = [str(a).strip().lower() for a in raw_triage["axes"] if str(a).strip()][:10] or list(
-                TRIAGE_AXES
-            )
         src_buckets = raw_triage.get("buckets") if isinstance(raw_triage.get("buckets"), Mapping) else raw_triage
         for b in TRIAGE_BUCKETS:
             items = src_buckets.get(b) if isinstance(src_buckets, Mapping) else None
@@ -329,8 +387,9 @@ def _normalize_triage_board(raw_triage: Any) -> dict[str, Any]:
 def _normalize_arc(raw_arc: Any, idx: int) -> Optional[dict[str, Any]]:
     if not isinstance(raw_arc, Mapping):
         return None
-    done = int(raw_arc.get("done_nodes") or raw_arc.get("completed") or 0)
-    total = int(raw_arc.get("total_nodes") or raw_arc.get("total") or 0)
+    counts = raw_arc.get("counts") if isinstance(raw_arc.get("counts"), Mapping) else {}
+    done = int(raw_arc.get("done_nodes") or raw_arc.get("completed") or counts.get("done") or 0)
+    total = int(raw_arc.get("total_nodes") or raw_arc.get("total") or counts.get("total") or 0)
     raw_pct = raw_arc.get("progress_pct")
     if raw_pct is None and raw_arc.get("progress") is not None:
         p = float(raw_arc["progress"])
@@ -346,9 +405,17 @@ def _normalize_arc(raw_arc: Any, idx: int) -> Optional[dict[str, Any]]:
     if isinstance(ancestry_raw, str):
         ancestry = [seg.strip() for seg in ancestry_raw.split(">") if seg.strip()]
     elif isinstance(ancestry_raw, list):
-        ancestry = [strip_think_traces(seg) for seg in ancestry_raw if str(seg).strip()]
+        ancestry = [
+            strip_think_traces(seg.get("title") or seg.get("id") or "")
+            if isinstance(seg, Mapping)
+            else strip_think_traces(seg)
+            for seg in ancestry_raw
+            if str(seg).strip()
+        ]
     else:
         ancestry = []
+    if not ancestry and raw_arc.get("notes"):
+        ancestry = [seg.strip() for seg in strip_think_traces(raw_arc["notes"]).split("|") if seg.strip()][:3]
     return {
         "id": str(raw_arc.get("id") or f"arc-{idx + 1}").strip(),
         "title": strip_think_traces(raw_arc.get("title") or raw_arc.get("name") or f"Arc {idx + 1}"),
@@ -362,25 +429,38 @@ def _normalize_arc(raw_arc: Any, idx: int) -> Optional[dict[str, Any]]:
     }
 
 
-def _normalize_ready_item(raw_item: Any, idx: int) -> Optional[dict[str, Any]]:
+def _normalize_ready_item(
+    raw_item: Any,
+    idx: int,
+    bucket_by_id: Optional[Mapping[str, str]] = None,
+) -> Optional[dict[str, Any]]:
     if not isinstance(raw_item, Mapping):
         return None
+    item_id = str(raw_item.get("id") or raw_item.get("node_id") or f"ready-{idx + 1}").strip()
     deps = raw_item.get("depends_on")
+    if deps is None:
+        deps = raw_item.get("blocked_by")
     labels = raw_item.get("labels")
+    slot_class, gpu_need, est_minutes = _extract_slot_and_gpu(raw_item)
+    raw_score = raw_item.get("score_10")
+    if raw_score is None:
+        raw_score = raw_item.get("triage_score", 0)
+    inferred_bucket = (bucket_by_id or {}).get(item_id, "")
+    bucket = str(raw_item.get("triage_bucket") or raw_item.get("bucket") or inferred_bucket or "B").strip().upper()
     return {
-        "id": str(raw_item.get("id") or raw_item.get("node_id") or f"ready-{idx + 1}").strip(),
+        "id": item_id,
         "title": strip_think_traces(raw_item.get("title") or raw_item.get("name") or "Untitled Task"),
-        "arc_id": str(raw_item.get("arc_id") or "").strip(),
-        "slot_class": str(raw_item.get("slot_class") or raw_item.get("resource_class") or "cpu-only").strip(),
-        "gpu_need": str(raw_item.get("gpu_need") or "none").strip(),
-        "priority": str(raw_item.get("priority") or "P1").strip(),
-        "triage_bucket": str(raw_item.get("triage_bucket") or raw_item.get("bucket") or "A").strip().upper(),
-        "score_10": _clamp_axis_score(raw_item.get("score_10", 0)),
-        "est_minutes": int(raw_item.get("est_minutes") or 0),
+        "arc_id": str(raw_item.get("arc_id") or raw_item.get("parent_id") or "").strip(),
+        "slot_class": slot_class,
+        "gpu_need": gpu_need,
+        "priority": str(raw_item.get("priority") or ("P0" if bucket == "A" else "P1")).strip(),
+        "triage_bucket": bucket,
+        "score_10": _clamp_axis_score(raw_score),
+        "est_minutes": est_minutes,
         "depends_on": [str(d) for d in deps] if isinstance(deps, list) else [],
         "labels": [strip_think_traces(lb) for lb in labels] if isinstance(labels, list) else [],
-        "summary": strip_think_traces(raw_item.get("summary") or ""),
-        "evidence_sha256": str(raw_item.get("evidence_sha256") or "").strip(),
+        "summary": strip_think_traces(raw_item.get("summary") or raw_item.get("notes") or ""),
+        "evidence_sha256": _extract_evidence_sha256(raw_item),
     }
 
 
@@ -407,13 +487,15 @@ def _normalize_waiting_item(
         "decision_id": did,
         "node_id": nid,
         "title": strip_think_traces(raw_item.get("title") or raw_item.get("question") or did),
-        "prompt": strip_think_traces(raw_item.get("prompt") or raw_item.get("summary") or ""),
-        "arc_id": str(raw_item.get("arc_id") or "").strip(),
+        "prompt": strip_think_traces(raw_item.get("prompt") or raw_item.get("summary") or raw_item.get("notes") or ""),
+        "arc_id": str(raw_item.get("arc_id") or raw_item.get("parent_id") or "").strip(),
         "recommended_choice": str(raw_item.get("recommended_choice") or "").strip().lower(),
         "created_utc": str(raw_item.get("created_utc") or "").strip(),
-        "cutoff_t0": str(raw_item.get("cutoff_t0") or raw_item.get("created_utc") or "").strip(),
-        "evidence_sha256": str(raw_item.get("evidence_sha256") or "").strip(),
-        "context_summary": strip_think_traces(raw_item.get("context_summary") or ""),
+        "cutoff_t0": str(
+            raw_item.get("cutoff_t0") or raw_item.get("etm_cutoff_t0") or raw_item.get("created_utc") or ""
+        ).strip(),
+        "evidence_sha256": _extract_evidence_sha256(raw_item),
+        "context_summary": strip_think_traces(raw_item.get("context_summary") or raw_item.get("notes") or ""),
         "resolved": resolved,
         "resolution": resolution,
     }
@@ -425,12 +507,14 @@ def _normalize_done_item(raw_item: Any, idx: int) -> Optional[dict[str, Any]]:
     return {
         "id": str(raw_item.get("id") or raw_item.get("node_id") or f"done-{idx + 1}").strip(),
         "title": strip_think_traces(raw_item.get("title") or raw_item.get("name") or "Completed Item"),
-        "arc_id": str(raw_item.get("arc_id") or "").strip(),
-        "finished_utc": str(raw_item.get("finished_utc") or raw_item.get("completed_utc") or "").strip(),
+        "arc_id": str(raw_item.get("arc_id") or raw_item.get("parent_id") or "").strip(),
+        "finished_utc": str(
+            raw_item.get("finished_utc") or raw_item.get("completed_utc") or raw_item.get("updated_utc") or ""
+        ).strip(),
         "outcome": str(raw_item.get("outcome") or raw_item.get("status") or "passed").strip().lower(),
-        "evidence_sha256": str(raw_item.get("evidence_sha256") or raw_item.get("sha256") or "").strip(),
+        "evidence_sha256": _extract_evidence_sha256(raw_item),
         "evidence_path": strip_think_traces(raw_item.get("evidence_path") or ""),
-        "summary": strip_think_traces(raw_item.get("summary") or ""),
+        "summary": strip_think_traces(raw_item.get("summary") or raw_item.get("notes") or ""),
     }
 
 
@@ -548,13 +632,18 @@ def normalize_mission_control_snapshot(
         if norm is not None:
             arcs.append(norm)
 
+    triage_board = _normalize_triage_board(src.get("triage_board"))
+    bucket_by_id: dict[str, str] = {}
+    for b_key, b_items in triage_board["buckets"].items():
+        for b_item in b_items:
+            if b_item.get("id"):
+                bucket_by_id[str(b_item["id"])] = b_key
+
     ready_frontier: list[dict[str, Any]] = []
     for idx, entry in enumerate(src.get("ready_frontier") or []):
-        norm = _normalize_ready_item(entry, idx)
+        norm = _normalize_ready_item(entry, idx, bucket_by_id=bucket_by_id)
         if norm is not None:
             ready_frontier.append(norm)
-
-    triage_board = _normalize_triage_board(src.get("triage_board"))
 
     waiting_human: list[dict[str, Any]] = []
     for idx, entry in enumerate(src.get("waiting_human") or []):
@@ -744,7 +833,7 @@ class LabOpsFileProvider(BaseMissionControlProvider):
                 source=str(self.snapshot_path),
                 note=(
                     "Waiting for .lab_ops/mission_control_v1.json. "
-                    "Run `lab-ops mission-control export` or configure --mission-control-source."
+                    "Run `lab-ops export-studio` or configure --mission-control-source."
                 ),
             )
             return normalize_mission_control_snapshot(
