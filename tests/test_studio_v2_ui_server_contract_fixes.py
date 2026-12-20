@@ -309,15 +309,23 @@ def test_bug2_episode_page_out_stored_turn_id_and_ok_guard(tmp_path: Path):
               { id: "turn_ex2", user: "Prompt 2", assistant: "Answer 2" },
               { id: "turn_ex3", user: "Prompt 3", assistant: "Answer 3" },
             ];
-            // Row 3 has no direct serverTurnId -> falls back to activeThread.turns[1].id ("turn_ex2")
-            // Row 5 has direct serverTurnId ("turn_ex3")
+            // Hydrated stored rows carry serverTurnId; unstored rows without serverTurnId
+            // are explicitly blocked from mutating stored turns (ASTRA-022 safety invariant).
+            // Pure helper resolveStoredTurnId still resolves positional fallback when tested directly.
             const chatTurns = [
+              { id: "u_1", role: "user", content: "Prompt 1", serverTurnId: "turn_ex1" },
+              { id: "a_1", role: "assistant", content: "Answer 1", serverTurnId: "turn_ex1" },
+              { id: "u_2", role: "user", content: "Prompt 2", serverTurnId: "turn_ex2" },
+              { id: "a_2", role: "assistant", content: "Answer 2", serverTurnId: "turn_ex2" },
+              { id: "u_3", role: "user", content: "Prompt 3", serverTurnId: "turn_ex3" },
+              { id: "a_3", role: "assistant", content: "Answer 3", serverTurnId: "turn_ex3" },
+              { id: "a_unstored", role: "assistant", content: "Unstored draft" },
+            ];
+            const positionalFixture = [
               { id: "u_1", role: "user", content: "Prompt 1" },
               { id: "a_1", role: "assistant", content: "Answer 1" },
               { id: "u_2", role: "user", content: "Prompt 2" },
               { id: "a_2", role: "assistant", content: "Answer 2" },
-              { id: "u_3", role: "user", content: "Prompt 3", serverTurnId: "turn_ex3" },
-              { id: "a_3", role: "assistant", content: "Answer 3", serverTurnId: "turn_ex3" },
             ];
 
             const state = {
@@ -338,6 +346,11 @@ def test_bug2_episode_page_out_stored_turn_id_and_ok_guard(tmp_path: Path):
             const afterLiveRefreshed = refreshed;
             const liveToast = toasts[toasts.length - 1];
 
+            // Unstored row (idx 6, no serverTurnId) MUST be blocked without mutating server
+            await ctrl.handleAction("page_out", 6);
+            const afterUnstoredRefreshed = refreshed;
+            const unstoredToast = toasts[toasts.length - 1];
+
             // Now test HTTP 200 {"ok": false} fixture on Exchange 3 (row idx 5 -> turn_ex3)
             simulate200False = true;
             await ctrl.handleAction("page_out", 5);
@@ -345,10 +358,12 @@ def test_bug2_episode_page_out_stored_turn_id_and_ok_guard(tmp_path: Path):
             const falseToast = toasts[toasts.length - 1];
 
             console.log(JSON.stringify({
-              resolvedRow3: resolveStoredTurnId(chatTurns, 3, serverTurns),
+              resolvedRow3: resolveStoredTurnId(positionalFixture, 3, serverTurns),
               resolvedRow5: resolveStoredTurnId(chatTurns, 5, []),
               afterLiveRefreshed,
               liveToast,
+              afterUnstoredRefreshed,
+              unstoredToast,
               after200FalseRefreshed,
               falseToast,
             }));
@@ -361,6 +376,8 @@ def test_bug2_episode_page_out_stored_turn_id_and_ok_guard(tmp_path: Path):
         assert out["afterLiveRefreshed"] == 1
         assert "turn_ex2" in out["liveToast"]["text"]
         assert "is-error" not in out["liveToast"]["cls"]
+        assert out["afterUnstoredRefreshed"] == 1
+        assert "is-error" in out["unstoredToast"]["cls"]
 
         # Verify HTTP 200 {"ok": false} did NOT refresh or claim success
         assert out["after200FalseRefreshed"] == 1

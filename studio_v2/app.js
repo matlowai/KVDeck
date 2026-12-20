@@ -28,6 +28,7 @@ import {
 import { renderBackbonePopover } from "./modules/pipeline_topology.js";
 import { createSettingsModalController } from "./modules/settings_modal.js";
 import { createSigkvController } from "./modules/sigkv_steer.js";
+import { reconcileHistory } from "./modules/thread_history.js";
 import { createSkinHostController } from "./modules/skin_host.js";
 import { createSlashComposerController, parseSlashInvocation } from "./modules/slash_commands.js";
 import { applyTheme, initThemeAndPrefs } from "./modules/theme_manager.js";
@@ -293,7 +294,9 @@ function renderSidebarLists() {
   }
 
   const sessHost = $("sidebar-sessions");
-  const threads = state.studioState?.threads || [];
+  const threads = (state.studioState?.threads || []).filter(
+    (t) => !t.archived && !layoutModes?.isThreadArchived?.(t.id),
+  );
   const activeTid = state.studioState?.activeThreadId || null;
   if (sessHost) {
     if (threads.length) {
@@ -343,6 +346,7 @@ function renderChatMessages() {
   stage.classList.toggle("has-messages", hasMsgs);
   if (!hasMsgs) {
     host.innerHTML = "";
+    renderWorkspaceChatFeed();
     return;
   }
   host.innerHTML = state.chatTurns
@@ -495,6 +499,11 @@ async function handleSlashDispatch({ cmd, arg }) {
 
 function toggleEphemeralMode() {
   state.ephemeralMode = !state.ephemeralMode;
+  if (!state.ephemeralMode && state.privateDraft) {
+    state.privateDraft = false;
+    state.chatThreadId = undefined;
+    if (reconcileHistory(state)) renderChatMessages();
+  }
   renderChrome();
   const msg = state.ephemeralMode
     ? "Incognito ON (turns will not be persisted to thread history or episodic memory)"
@@ -506,6 +515,8 @@ function toggleEphemeralMode() {
 async function streamAssistantReply(msg, assistantTurn) {
   const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
   const reqIncognito = Boolean(state.ephemeralMode);
+  const streamThreadId = state.studioState?.activeThreadId || assistantTurn.threadId || null;
+  const isMultiSwipe = Array.isArray(assistantTurn.swipes) && assistantTurn.swipes.length > 1;
   state.chatStreaming = true;
   sigkvCtrl?.syncComposerStreamingMode(true);
   renderChatMessages();
@@ -543,19 +554,24 @@ async function streamAssistantReply(msg, assistantTurn) {
             if (isEphemeralDone || !isPersisted) {
               assistantTurn.localOnly = true;
               const aIdx = state.chatTurns.indexOf(assistantTurn);
-              if (aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user") {
+              if (!isMultiSwipe && aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user") {
                 state.chatTurns[aIdx - 1].localOnly = true;
               }
+            } else {
+              assistantTurn.localOnly = false;
             }
             const serverTurnId = isPersisted ? payload?.turn?.id || payload?.turn_id || null : null;
+            const resolvedThreadId = payload?.turn?.thread_id || streamThreadId || null;
             if (serverTurnId) {
               assistantTurn.serverTurnId = String(serverTurnId);
+              if (resolvedThreadId) assistantTurn.threadId = String(resolvedThreadId);
               if (payload?.turn?.turn_index !== undefined && payload?.turn?.turn_index !== null) {
                 assistantTurn.turnIndex = Number(payload.turn.turn_index);
               }
               const aIdx = state.chatTurns.indexOf(assistantTurn);
-              if (aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user" && !state.chatTurns[aIdx - 1].serverTurnId) {
+              if (!isMultiSwipe && aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user" && !state.chatTurns[aIdx - 1].serverTurnId) {
                 state.chatTurns[aIdx - 1].serverTurnId = String(serverTurnId);
+                if (resolvedThreadId) state.chatTurns[aIdx - 1].threadId = String(resolvedThreadId);
                 if (assistantTurn.turnIndex !== undefined) {
                   state.chatTurns[aIdx - 1].turnIndex = assistantTurn.turnIndex;
                 }
@@ -572,6 +588,8 @@ async function streamAssistantReply(msg, assistantTurn) {
               fieldLocks: { ...(assistantTurn.fieldLocks || {}) },
               serverTurnId: assistantTurn.serverTurnId ?? null,
               turnIndex: assistantTurn.turnIndex ?? null,
+              threadId: assistantTurn.threadId ?? null,
+              localOnly: Boolean(assistantTurn.localOnly),
             };
             if (!isEphemeralDone && isPersisted) {
               api
@@ -602,7 +620,22 @@ async function streamAssistantReply(msg, assistantTurn) {
     );
   } catch (err) {
     assistantTurn.streaming = false;
+    assistantTurn.localOnly = true;
     assistantTurn.content = `[Request error: ${err.message}]`;
+    ensureTurnSwipes(assistantTurn);
+    assistantTurn.swipes[assistantTurn.activeSwipe] = {
+      ...(assistantTurn.swipes[assistantTurn.activeSwipe] || {}),
+      content: assistantTurn.content,
+      think: assistantTurn.think,
+      receipt: null,
+      serverTurnId: null,
+      turnIndex: null,
+      localOnly: true,
+    };
+    const aIdx = state.chatTurns.indexOf(assistantTurn);
+    if (!isMultiSwipe && aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user" && !state.chatTurns[aIdx - 1].serverTurnId) {
+      state.chatTurns[aIdx - 1].localOnly = true;
+    }
     showToast(err.message, true);
   } finally {
     assistantTurn.streaming = false;
@@ -652,6 +685,7 @@ async function regenerateAssistantTurn(idx) {
 
 async function handleSendChat(evt) {
   evt.preventDefault();
+  if (state.changingThread) return;
   const input = $("chat-input");
   const msg = String(input?.value || "").trim();
   if (!msg) return;
@@ -715,7 +749,15 @@ async function enterVoiceMode() {
   await voiceStage?.startVoiceSession();
 }
 
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = Boolean(collapsed);
+  $("sidebar")?.classList.toggle("is-collapsed", state.sidebarCollapsed);
+  $("btn-sidebar-expand")?.classList.toggle("is-hidden", !state.sidebarCollapsed);
+}
+
 function switchDoor(door) {
+  if (window.innerWidth <= 768) setSidebarCollapsed(true);
+  if (door !== state.activeDoor) skinHost?.timeline.close();
   if (door !== "chat" && state.voiceModeActive) voiceStage?.exitVoiceMode();
   if (door !== "workspace" && skinHost?.getActiveWorkspaceId()) {
     skinHost.unmountWorkspace();
@@ -734,6 +776,8 @@ function switchDoor(door) {
   const isCodeActive = door === "workspace" && skinHost?.getActiveWorkspaceId() === "code_ide";
   $("btn-mode-chat")?.classList.toggle("is-active", !isCodeActive);
   $("btn-mode-code")?.classList.toggle("is-active", isCodeActive);
+  if (door === "memory") memoryLab?.resumeViz();
+  if (door === "chat") rightSplit?.resumeTimeline();
   if (door === "compare") {
     arenaCompare?.refreshElo();
     arenaCompare?.renderAll();
@@ -792,15 +836,55 @@ function renderBackboneMenu() {
   });
 }
 
+async function changeThread(threadId = null, projectId = null) {
+  if (state.chatStreaming || state.changingThread) {
+    showToast("Wait for the current turn or thread change to finish", true);
+    return;
+  }
+  if (state.voiceModeActive) voiceStage.exitVoiceMode();
+  if (!threadId && state.ephemeralMode) {
+    // A new incognito conversation must not create a persistent thread.
+    state.privateDraft = true;
+    state.chatTurns = [];
+    switchDoor("chat");
+    renderChatMessages();
+    $("chat-input")?.focus();
+    return;
+  }
+  state.changingThread = true;
+  try {
+    const res = threadId ? await api.selectThread(threadId) : await api.createThread(projectId);
+    const target = threadId || res?.thread?.id;
+    if (!target || res?.ok !== true) throw new Error("Thread change was not confirmed");
+    if (state.privateDraft) {
+      state.privateDraft = false;
+      state.chatThreadId = undefined;
+    }
+    await refreshLightState();
+    if (state.studioState?.activeThreadId !== target) throw new Error("Active thread changed. Check the selected chat.");
+    switchDoor("chat");
+    $("chat-input")?.focus();
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    state.changingThread = false;
+  }
+}
+
+let latestRead = 0, appliedRead = 0;
 async function refreshLightState() {
+  const request = ++latestRead;
   const [caps, st, eff, topo] = await Promise.all([
     api.getCapabilities(),
     api.getState(),
     api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
     api.getPipelineTopology().catch(() => null),
   ]);
+  if (request < appliedRead) return;
+  appliedRead = request;
   state.capabilities = caps;
   state.studioState = st;
+  if (reconcileHistory(state)) renderChatMessages();
   if (eff) state.effectiveConfig = eff;
   if (topo) {
     state.topology = topo;
@@ -911,6 +995,7 @@ async function bootstrap() {
     ]);
     state.capabilities = caps;
     state.studioState = st;
+    reconcileHistory(state);
     state.effectiveConfig = eff;
     state.canonicalCore = core;
     state.presets = presetsRes?.presets || [];
@@ -1005,6 +1090,7 @@ function wireEvents() {
     onRenderSensors: () => memoryLab?.renderSensorsAndOscilloscope(),
   });
   memoryLab = createMemoryLabController({
+    timeline: () => skinHost?.timeline,
     state,
     onRefreshLight: refreshLightState,
     onRefreshCore: refreshCoreAndEvents,
@@ -1085,7 +1171,7 @@ function wireEvents() {
         if (threads.length < 2) return;
         const idx = threads.findIndex((t) => t.id === state.studioState?.activeThreadId);
         const nextIdx = act === "prev_chat" ? (idx - 1 + threads.length) % threads.length : (idx + 1) % threads.length;
-        api.selectThread(threads[nextIdx].id).then(() => refreshLightState()).catch(() => {});
+        changeThread(threads[nextIdx].id);
       }
     },
   });
@@ -1101,13 +1187,14 @@ function wireEvents() {
     state,
     onRenderChat: renderChatMessages,
     onRegenerateTurn: regenerateAssistantTurn,
-    onOpenInspector: (tab) => inspector?.toggle(true, tab),
+    onInspectTurn: (id) => rightSplit?.openTimeline(id),
     onOpenChallenge: (turn) => challengeDrawer?.openForTurn(turn, "crosscheck"),
     onSpeakTurn: (txt, opts) => a11yCtrl?.speakAssistantTurn(txt, opts),
     onRefreshLight: refreshLightState,
   });
 
   rightSplit = createRightSplitStageController({
+    timeline: () => skinHost?.timeline,
     state,
     onMountFile: async (path) => {
       if (!path) return;
@@ -1138,22 +1225,10 @@ function wireEvents() {
   layoutModes = createLayoutModesController({
     state,
     onLayoutChanged: () => overviewHud?.renderPreComposerBar(),
-    onSelectThread: async (threadId) => {
-      try {
-        await api.selectThread(threadId);
-        switchDoor("chat");
-        await refreshLightState();
-      } catch (err) {
-        showToast(`Thread select failed: ${err.message}`, true);
-      }
-    },
-    onNewChatInProject: (projName) => {
-      if (state.voiceModeActive) voiceStage.exitVoiceMode();
-      state.chatTurns = [];
-      switchDoor("chat");
-      renderChatMessages();
-      $("chat-input")?.focus();
-      showToast(`New chat in ${projName}`);
+    onSelectThread: (id) => changeThread(id),
+    onNewChatInProject: (name) => {
+      const project = state.studioState?.threads?.find(t => (t.project || t.project_id || t.folder || t.lens_id) === name);
+      changeThread(null, project?.project_id || project?.lens_id || null);
     },
     onOpenPlugins: () => switchDoor("tools"),
     onRunShySleep: async () => {
@@ -1171,7 +1246,16 @@ function wireEvents() {
     state,
     isThreadPinned: (tid) => layoutModes?.isThreadPinned(tid) || false,
     onToggleLocalPin: (tid, val) => layoutModes?.toggleLocalPin(tid, val),
-    onArchiveLocal: (tid, val) => layoutModes?.toggleLocalArchive(tid, val),
+    onArchiveLocal: (tid, val) => {
+      layoutModes?.toggleLocalArchive(tid, val);
+      renderChrome();
+      if (val && tid && tid === state.studioState?.activeThreadId) {
+        const next = (state.studioState?.threads || []).find(
+          (t) => t.id && t.id !== tid && !t.archived && !layoutModes?.isThreadArchived?.(t.id),
+        );
+        if (next) changeThread(next.id);
+      }
+    },
     onOpenSplit: () => rightSplit?.togglePane(true),
     onRefreshLight: refreshLightState,
     onRefreshCore: refreshCoreAndEvents,
@@ -1237,6 +1321,13 @@ function wireEvents() {
     state,
     onRefreshLight: refreshLightState,
     onCloseToChat: () => switchDoor("chat"),
+    onReplay: (prompt) => {
+      switchDoor("chat");
+      rightSplit?.togglePane(false);
+      $("chat-input").value = prompt;
+      syncComposerButtons();
+      $("chat-input").focus();
+    },
     onWebMCPToolsChanged: (tools) => webmcp?.setSkinTools(tools),
     onToggleChatDrawer() {
       const drawer = $("workspace-chat-drawer");
@@ -1284,29 +1375,28 @@ function wireEvents() {
   cloudProvidersUi.wire();
   appearancePrefs.wire();
 
-  const setSidebarCollapsed = (collapsed) => {
-    state.sidebarCollapsed = Boolean(collapsed);
-    $("sidebar")?.classList.toggle("is-collapsed", state.sidebarCollapsed);
-    $("btn-sidebar-expand")?.classList.toggle("is-hidden", !state.sidebarCollapsed);
-  };
+  let restoreSidebar = false;
   let wasMobileViewport = typeof window !== "undefined" && window.innerWidth <= 768;
   if (wasMobileViewport) setSidebarCollapsed(true);
   if (typeof window !== "undefined") {
     window.addEventListener("resize", () => {
       const isMobile = window.innerWidth <= 768;
-      if (isMobile && !wasMobileViewport) setSidebarCollapsed(true);
+      if (isMobile && !wasMobileViewport) {
+        restoreSidebar = !state.sidebarCollapsed;
+        setSidebarCollapsed(true);
+        $("workspace-files-drawer")?.classList.add("is-hidden");
+      }
+      if (!isMobile && wasMobileViewport && restoreSidebar) setSidebarCollapsed(false);
       wasMobileViewport = isMobile;
     });
   }
   $("btn-sidebar-collapse")?.addEventListener("click", () => setSidebarCollapsed(true));
   $("btn-sidebar-expand")?.addEventListener("click", () => setSidebarCollapsed(false));
 
-  $("nav-new-chat")?.addEventListener("click", () => {
-    if (state.voiceModeActive) voiceStage.exitVoiceMode();
-    state.chatTurns = [];
-    switchDoor("chat");
-    renderChatMessages();
-    $("chat-input")?.focus();
+  $("nav-new-chat")?.addEventListener("click", () => changeThread());
+  $("sidebar-sessions")?.addEventListener("click", ev => {
+    const btn = ev.target.closest("[data-thread-id]");
+    if (btn) changeThread(btn.dataset.threadId);
   });
   $("nav-memory")?.addEventListener("click", () => switchDoor("memory"));
   $("nav-compare")?.addEventListener("click", () => switchDoor("compare"));

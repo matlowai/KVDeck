@@ -1,0 +1,172 @@
+/* The shared DAW normally gets its layout from the v1 shell. Keep its
+   coordinates, inspector and colors local to the Studio v2 hosts. */
+.timeline-surface {
+  display:flex; flex-direction:column; flex:1 1 auto; min-width:0; min-height:0;
+  container: timeline / inline-size;
+  font: 12px/1.45 var(--font-sans); color:var(--text-1);
+  background:var(--canvas); overflow:hidden;
+}
+#memory-timeline-host.timeline-surface {
+  height: clamp(520px, 76dvh, 940px); border:1px solid var(--border); border-radius:12px;
+}
+#right-split-body.timeline-surface { overflow:hidden }
+body.timeline-focus-mode .timeline-surface:is(#memory-timeline-host,#ide-timeline-daw-host,#right-split-body) {
+  position:fixed; inset:0; width:auto; height:100dvh; max-width:none; z-index:100;
+  border:0; border-radius:0; padding:clamp(6px,1.2vw,22px);
+}
+.timeline-surface .hidden, .timeline-surface [hidden],
+.timeline-surface #daw-btn-simload, .timeline-surface #dh-fork-and-run,
+.timeline-surface #daw-ctr-hw-group, .timeline-error .daw-root {display:none!important}
+.timeline-surface :is(button, input, select) { font:inherit; color:inherit; min-width:0 }
+.timeline-surface :is(input:not([type=range]),select) {
+  border-radius:6px; background:var(--canvas); border:1px solid var(--border-strong); padding:5px 8px
+}
+.timeline-surface button {
+  color:var(--text-2); border:1px solid transparent; border-radius:6px;
+  background:transparent; cursor:pointer; padding:4px 7px; white-space:nowrap;
+}
+.timeline-surface button:hover {background:var(--hover-bg); color:var(--text-1)}
+.timeline-surface button:is(.active,[aria-pressed=true],[aria-selected=true]) {
+  background:var(--emerald-bg); border-color:var(--emerald-bd); color:var(--emerald-hi)
+}
+.timeline-surface .muted-label {color:var(--text-2)}
+.timeline-surface .badge, .timeline-surface .daw-ctr-pill {
+  color:var(--text-2); font:11px var(--font-mono); padding:3px 6px; border-radius:5px; background:var(--surface-2)
+}
+.timeline-surface :is(.badge-warn,.is-warn) {color:var(--amber)}
+.timeline-surface :is(.badge-emerald,.daw-live-badge) {color:var(--emerald-hi)}
+.timeline-transport, .daw-toolbar, .daw-counter-strip, .daw-inspector-hdr, .daw-pool-hdr,
+.daw-scout-row, .daw-scout-actions, .daw-lp-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:8px 12px;
+  border-bottom:1px solid var(--border); background:var(--surface)
+}
+.timeline-transport {background:var(--rail); color:var(--text-2); font:11px var(--font-mono)}
+.timeline-transport input {flex:1 1 100px; accent-color:var(--emerald-hi); cursor:ew-resize}
+.timeline-transport [data-live]:disabled { display:none }
+.timeline-transport [role=status]:empty {display:none}
+.timeline-transport [role=status] {color:var(--amber)}
+.timeline-error .timeline-transport > :is(.timeline-position,input,[data-live]) {display:none}
+.daw-root {flex:1; display:flex; flex-direction:column; min-height:0; overflow:auto; overscroll-behavior:contain}
+.daw-toolbar {justify-content:space-between}
+.daw-toolbar-group,.daw-filter-chips,.daw-toolbar-filter-group,.daw-ctr-status-group,
+.daw-toolbar-actions,.daw-inspector-tabs,.daw-inspector-meta,.daw-mode-seg {
+  display:flex; gap:3px; align-items:center; flex-wrap:wrap; min-width:0
+}
+.daw-toolbar-filter-group {flex:1; gap:6px}
+.daw-toolbar-sep {display:none}
+.daw-spotlight-input {width:124px; flex:1 1 110px}
+.daw-counter-strip {background:var(--canvas); min-height:34px; padding-block:6px; font-size:11px}
+.daw-ctr-status-group {gap:6px}
+.daw-workspace {display:flex; flex:1; flex-direction:column; min-height:384px; min-width:0}
+.daw-main-col {display:flex; flex-direction:column; min-width:0; min-height:0; flex:1.55}
+.daw-canvas-scroll {overflow:auto; flex:1; min-height:0; min-width:0; overscroll-behavior:contain}
+.daw-canvas-inner {position:relative; width:100%; min-height:100%}
+.daw-grid {--rail-w:164px; min-width:610px; font:11px/1.4 var(--font-mono)}
+.daw-ruler,.daw-lane {display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr); min-height:36px}
+.daw-ruler,.wf-hdr-row {position:sticky; top:0; z-index:6; background:var(--surface); color:var(--text-2)}
+.daw-ruler-corner,.daw-lane-hdr,.wf-col-name {
+  position:sticky; left:0; z-index:4; display:flex; align-items:center; gap:6px;
+  overflow:hidden; min-width:0; padding:6px 10px; background:var(--surface);
+  border-right:1px solid var(--border-strong)
+}
+.daw-ruler-corner,.daw-pool-hdr {color:var(--text-2); letter-spacing:.04em; font-size:10px}
+.daw-ruler-ticks,.daw-lane-track,.wf-col-bar {position:relative; min-width:0}
+.daw-tick {position:absolute; top:50%; transform:translate(-50%,-50%); white-space:nowrap; font-size:10px}
+.daw-tick:first-child {transform:translate(4px,-50%)}
+.daw-tick:last-child {transform:translate(calc(-100% - 4px),-50%)}
+.daw-lanes-stack,.wf-lanes-stack {position:relative}
+.daw-lane,.wf-row {border-top:1px solid var(--border)}
+.daw-lane-sub {min-height:32px; color:var(--text-2)}
+.daw-lane-sub .daw-lane-hdr {padding-left:28px; background:var(--rail)}
+.daw-lane-hdr :is(button,.daw-lane-name),.wf-col-name button {overflow:hidden;text-overflow:ellipsis; padding:2px}
+.daw-lane-hdr :is(.daw-exp-btn,.daw-solo-btn),.wf-col-name .daw-exp-btn {flex:none; padding:2px 4px}
+.daw-lane-count {margin-left:auto; color:var(--text-2)}
+.daw-lane-track,.wf-col-bar {
+  background:repeating-linear-gradient(90deg, var(--border) 0 1px,transparent 1px calc(100% / 6));
+  min-height:31px
+}
+.daw-lane-empty {position:absolute; top:6px; left:10px; color:var(--text-3)}
+.timeline-surface .daw-clip {
+  --phase:var(--blue);
+  position:absolute; top:5px; bottom:5px; min-width:2px; height:auto; display:flex; align-items:center;
+  color:var(--phase); background:color-mix(in srgb,var(--phase) 19%,var(--canvas));
+  border:1px solid color-mix(in srgb,var(--phase) 54%,transparent); border-radius:4px;
+  padding:0; overflow:hidden; cursor:pointer; white-space:nowrap; text-align:left; font:11px var(--font-mono)
+}
+.daw-clip .daw-clip-lbl {padding-inline:5px; overflow:hidden; text-overflow:ellipsis}
+.timeline-surface .daw-clip-kv_bus {--phase:var(--sky)}
+.timeline-surface .daw-clip-think {--phase:var(--indigo)}
+.timeline-surface .daw-clip-output {--phase:var(--emerald-hi)}
+.timeline-surface :is(.daw-clip-tools,.daw-clip-hit,.daw-status-warn) {--phase:var(--amber)}
+.timeline-surface :is(.daw-clip-excised,.daw-status-error) {--phase:var(--red); text-decoration:line-through}
+.timeline-surface .daw-clip:is(:hover,:focus-visible,.selected,.is-spotlight) {
+  z-index:3; outline:1px solid var(--text-1); outline-offset:1px; color:var(--text-1);
+  background:color-mix(in srgb,var(--phase) 35%,var(--canvas))
+}
+.daw-clip.is-dim {opacity:.28}
+.daw-clip-live {border-style:dashed!important}
+.daw-playhead-line {position:absolute; inset-block:0; width:1px; background:var(--emerald-hi); z-index:2; pointer-events:none}
+.daw-causal-arc-svg,.daw-curtain-overlay {position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2}
+.daw-curtain-overlay {left:var(--rail-w); width:auto}
+.daw-curtain {position:absolute; inset-block:0; border-left:1px dashed var(--amber)}
+.daw-curtain-flag,.daw-causal-caret {position:absolute; top:0; z-index:3; color:var(--amber)}
+.daw-stale-slice {position:absolute; inset-block:0; pointer-events:none; background:repeating-linear-gradient(135deg,var(--amber-bg) 0 2px,transparent 2px 5px)}
+.daw-clip svg {position:absolute; bottom:0; left:0; width:100%; height:5px; pointer-events:none}
+.daw-pool-hdr {position:sticky; left:0; width:fit-content; gap:6px; background:var(--rail)}
+.wf-grid {--rail-w:228px; min-width:720px}
+.wf-row {display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr) 78px 64px; min-height:36px}
+.wf-col-dur,.wf-col-tok {align-self:center; text-align:right; padding-right:9px; color:var(--text-2)}
+.wf-indent {padding-left:24px; background:var(--rail)}
+.wf-lanes-stack .daw-curtain-overlay {right:142px}
+.wf-row.selected {background:var(--emerald-bg)}
+.wf-sig-tag {color:var(--emerald-hi); margin-right:6px}
+.daw-inspector {display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; border-top:1px solid var(--border-strong)}
+.daw-inspector-hdr {justify-content:space-between; padding:5px 10px}
+.daw-inspector-tabs {flex-wrap:nowrap; overflow:auto; max-width:100%}
+.daw-inspector-tabs button {flex:none}
+.daw-inspector-body {padding:14px; overflow:auto; min-height:0; flex:1; overflow-wrap:anywhere}
+.daw-inspector-body :is(h3,h4,p) {margin:4px 0 8px}
+.daw-inspector-body pre,.daw-sg-text {font:11px/1.55 var(--font-mono); white-space:pre-wrap; overflow-wrap:anywhere}
+.daw-inspector-body table {width:100%; border-collapse:collapse}
+.daw-inspector-body :is(th,td) {padding:5px 8px; text-align:left; border-bottom:1px solid var(--border)}
+.daw-inspector-body th {color:var(--text-2)}
+.daw-harness-grid {display:grid; gap:8px; grid-template-columns:repeat(2,minmax(0,1fr)); margin-block:8px}
+.daw-harness-grid label {display:grid; gap:4px; color:var(--text-2)}
+.daw-lens-patch-bar {max-height:40%; overflow:auto; padding:8px; background:var(--surface)}
+@container timeline (min-width:1160px) {
+  .daw-workspace {flex-direction:row}
+  .daw-inspector {border-left:1px solid var(--border-strong); border-top:none}
+}
+@container timeline (max-width:720px) {
+  .daw-toolbar,.daw-counter-strip {padding:5px 7px; gap:4px}
+  .daw-toolbar-filter-group {flex-basis:100%; order:3}
+  .daw-toolbar-actions {margin-left:auto}
+  .daw-root {font-size:11px}
+  .daw-toolbar button {padding:4px 5px}
+  .daw-grid {--rail-w:132px; min-width:560px}
+  .wf-grid {--rail-w:195px; min-width:665px}
+  .daw-inspector {flex:1.15}
+}
+.workspace-stage-tabs {overflow-x:auto; min-width:0}
+.workspace-stage-tabs .ws-tab {flex:none}
+@media(max-width:768px) {
+  .workspace-topbar {flex-wrap:wrap; height:auto; gap:6px; padding:10px 8px}
+  .workspace-topbar .workspace-stage-tabs {flex-wrap:nowrap; padding-block:4px}
+  .workspace-topbar .workspace-topbar-left {gap:10px}
+  .chat-workspace-split.is-split-open .split-head {padding-left:52px}
+  .canvas:has(#door-chat.is-active .is-split-open) .floating-rail-btn {top:4px; left:8px}
+  .workspace-topbar-left {flex:1 1 100%; flex-wrap:wrap; gap:6px}
+  .workspace-stage-switcher {margin-left:46px; max-width:calc(100% - 46px)}
+  .workspace-files-drawer {position:absolute; inset:0 auto 0 0; max-width:80vw; z-index:8}
+  .timeline-transport {gap:4px; padding-inline:7px}
+  .timeline-transport input {flex-basis:68px}
+  .daw-inspector-meta {max-width:100%}
+  .daw-root .daw-inspector-tabs {flex-wrap:wrap}
+  .daw-root .daw-inspector-tabs button {padding:4px}
+  .daw-root .daw-inspector {min-height:170px}
+  .workspace-stage-tabs {width:100%}
+  .workspace-topbar-right {margin-left:auto}
+  .chat-workspace-split.is-split-open .chat-stage,.chat-workspace-split.is-split-open .right-split-resizer {display:none}
+  .chat-workspace-split.is-split-open .right-split-pane {width:100%!important; min-width:0; max-width:100%}
+  .msg-row .msg-hover-bar {opacity:1;pointer-events:auto}
+}

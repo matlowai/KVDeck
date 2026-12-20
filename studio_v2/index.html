@@ -268,6 +268,9 @@
           <header class="split-head">
             <div id="right-split-tabs" class="split-tabs" role="tablist"></div>
             <div class="split-actions">
+              <button type="button" id="btn-split-timeline" class="btn btn-ghost btn-xs split-act-btn" title="Open timeline" aria-label="Open timeline">
+                <svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M2 4h10M6 10h12M2 16h7M14 2v16"/></svg>
+              </button>
               <button type="button" id="btn-split-new-review" class="btn btn-ghost btn-xs split-act-btn" title="Open Git Review Tab" aria-label="Open Git Review Tab">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
               </button>
@@ -457,8 +460,8 @@
           <article class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Deep KV Telemetry Visualizers (Lazy-Loaded)</h2>
-                <p class="card-sub">4-Zone Page Ruler, W0 Working Memory, Timeline DAW &amp; Swarm Gantt — parsed only on tab click.</p>
+                <h2 class="card-title">Memory activity</h2>
+                <p class="card-sub">Inspect page placement, working memory and recorded execution.</p>
               </div>
             </div>
             <div class="memory-viz-tabs" role="tablist" aria-label="Memory Lab Visualizers">
@@ -469,7 +472,7 @@
             </div>
             <div id="mviz-pane-ruler" class="memory-viz-pane is-active"><div id="memory-addr-ruler-host" class="muted-xs">Click to inspect 4-Zone Virtual KV Address Ruler.</div></div>
             <div id="mviz-pane-w0" class="memory-viz-pane"><div id="memory-w0-host" class="muted-xs">Click to inspect W0 Working Memory.</div></div>
-            <div id="mviz-pane-timeline" class="memory-viz-pane"><div id="memory-timeline-host" class="muted-xs">Click to lazy-load Timeline DAW.</div></div>
+            <div id="mviz-pane-timeline" class="memory-viz-pane"><div id="memory-timeline-host" class="muted-xs">Open Timeline DAW to inspect recorded turns.</div></div>
             <div id="mviz-pane-swarm" class="memory-viz-pane"><div id="memory-swarm-host" class="muted-xs">Click to lazy-load Swarm Gantt.</div></div>
           </article>
         </div>

@@ -18,8 +18,8 @@
     </div>
 
     <div class="mode-switch" role="tablist" aria-label="Render Mode">
-      <button class="mode-btn" data-mode="2d" title="Unmounts WebGL completely — 0% GPU overhead">
-        <span>◻</span> Focus 2D <span style="opacity:.65;font-size:10px">(0% GPU)</span>
+      <button class="mode-btn" data-mode="2d" title="Unmount the 3D renderer">
+        <span>◻</span> Focus 2D
       </button>
       <button class="mode-btn active" data-mode="bench" title="Theme A: Machined Obsidian Silicon Optical Bench">
         <span>▬</span> Silicon Bench 3D
@@ -60,8 +60,8 @@
   <main class="workspace">
     <section class="chat-pane">
       <div class="pane-header">
-        <h2>Human Narrative Transcript</h2>
-        <span class="no-compact-badge">EDITABLE PAGING · NO COMPACTION</span>
+        <h2>Conversation</h2>
+        <span class="no-compact-badge">Workspace</span>
       </div>
 
       <div id="snapshot-banner" class="snapshot-banner">
@@ -72,6 +72,7 @@
       <div id="chat-scroll" class="chat-scroll"></div>
 
       <div class="composer">
+        <p class="lens-note studio-only">Read-only view. Use Studio chat to send a message and Memory Lab to manage bricks.</p>
         <div class="chat-input-row">
           <textarea id="chat-input" class="chat-textarea" placeholder="Ask about mounted workspace KV bricks once connected… (Enter to send)"></textarea>
           <button id="btn-send" class="send-btn">Send ↵</button>
@@ -185,8 +186,8 @@
       <div class="right-dock">
         <div class="dock-tabs">
           <button class="dock-tab active" data-tab="vault">Indexed Vault</button>
-          <button class="dock-tab" data-tab="receipt">KVReceipt JSON</button>
-          <button class="dock-tab" data-tab="cues">Live GPU Cues</button>
+          <button class="dock-tab" data-tab="receipt">State JSON</button>
+          <button class="dock-tab" data-tab="cues">Activity</button>
         </div>
         <div id="dock-body" class="dock-body"></div>
       </div>

@@ -62,6 +62,8 @@ export function ensureTurnSwipes(turn) {
         fieldLocks: { ...(turn.fieldLocks || {}) },
         serverTurnId: turn.serverTurnId ?? null,
         turnIndex: turn.turnIndex ?? null,
+        threadId: turn.threadId ?? null,
+        localOnly: Boolean(turn.localOnly),
       },
     ];
     turn.activeSwipe = 0;
@@ -84,6 +86,8 @@ export function stepTurnSwipe(turn, delta) {
     fieldLocks: { ...(turn.fieldLocks || turn.swipes[prev].fieldLocks || {}) },
     serverTurnId: turn.serverTurnId ?? turn.swipes[prev].serverTurnId ?? null,
     turnIndex: turn.turnIndex ?? turn.swipes[prev].turnIndex ?? null,
+    threadId: turn.threadId ?? turn.swipes[prev].threadId ?? null,
+    localOnly: Boolean(turn.localOnly),
   };
   const next = (prev + delta + count) % count;
   turn.activeSwipe = next;
@@ -94,6 +98,8 @@ export function stepTurnSwipe(turn, delta) {
   turn.fieldLocks = { ...(target.fieldLocks || {}) };
   turn.serverTurnId = target.serverTurnId ?? null;
   turn.turnIndex = target.turnIndex ?? null;
+  if (target.threadId) turn.threadId = target.threadId;
+  turn.localOnly = Boolean(target.localOnly);
   return { changed: true, prev, activeSwipe: next, count, swipe: target };
 }
 
@@ -256,19 +262,32 @@ export function renderMessageActionBarHtml(turn, idx) {
 }
 
 export function createMessageActionsController({
-  state,
-  onRenderChat,
-  onRegenerateTurn,
-  onOpenInspector,
-  onOpenChallenge,
-  onSpeakTurn,
-  onRefreshLight,
+  state, onRenderChat, onRegenerateTurn, onInspectTurn,
+  onOpenChallenge, onSpeakTurn, onRefreshLight,
 } = {}) {
   const $ = (id) => document.getElementById(id);
 
   async function handleAction(act, idx) {
     const turn = state.chatTurns[idx];
     if (!turn) return;
+    if (["edit_rewind", "inspect", "fork", "page_out"].includes(act)) {
+      const st = state.studioState;
+      const thread = st?.threads?.find(t => t.id === st.activeThreadId);
+      const id = turn.serverTurnId;
+      if (turn.localOnly || !id || (turn.threadId && turn.threadId !== thread?.id) ||
+          !thread?.turns?.some(t => t.id === id)) {
+        showToast("This turn is not stored in the active thread", true);
+        return;
+      }
+      if (act === "inspect") {
+        onInspectTurn?.(id);
+        return;
+      }
+      if (state.chatStreaming || state.changingThread) {
+        showToast("Wait for the current turn or thread change to finish", true);
+        return;
+      }
+    }
 
     if (act === "edit_rewind") {
       try {
@@ -283,7 +302,12 @@ export function createMessageActionsController({
         const res = await api.rewindThread({ thread_id: activeThread?.id || undefined, turn_index: turnCount });
         if (!res || res.ok === false) throw new Error(res?.error || "Server rejected rewind");
         const inp = $("chat-input");
-        if (inp) { inp.value = turn.content || ""; inp.focus(); }
+        if (state.studioState?.activeThreadId !== activeId) return;
+        if (inp) {
+          inp.value = turn.content || "";
+          inp.dispatchEvent(new Event("input", { bubbles: true }));
+          inp.focus();
+        }
         state.chatTurns = state.chatTurns.slice(0, idx);
         onRenderChat?.();
         showToast(`Rewound conversation to exchange ${turnCount}`);
@@ -333,19 +357,12 @@ export function createMessageActionsController({
           turn_index: turnCount,
           title: `Fork @ turn ${turnCount}`,
         });
-        if (!res || res.ok === false) {
-          throw new Error(res?.error || "Server rejected fork request");
-        }
+        if (!res || res.ok === false) throw new Error(res?.error || "Server rejected fork request");
         showToast(`Forked thread branch @ turn ${turnCount}`);
         await onRefreshLight?.();
       } catch (err) {
         showToast(`Fork failed: ${err.message}`, true);
       }
-      return;
-    }
-
-    if (act === "inspect") {
-      onOpenInspector?.("config");
       return;
     }
 
@@ -364,10 +381,9 @@ export function createMessageActionsController({
           turn_id: turnId,
           save_episode: turn.role === "assistant",
         });
-        if (!res || res.ok === false) {
-          throw new Error(res?.error || "Server rejected page out request");
-        }
-        showToast(`Paged turn ${res.turn_id || turnId} into episodic memory brick`);
+        if (!res || res.ok === false) throw new Error(res?.error || "Server rejected page out request");
+        const savedId = res.turn_id || turnId;
+        showToast(turn.role === "assistant" ? `Episode saved (${savedId})` : `Turn paged out (${savedId})`);
         await onRefreshLight?.();
       } catch (err) {
         showToast(`Page out failed: ${err.message}`, true);

@@ -331,6 +331,16 @@ export function createSkinSdkShim({
       active: () => requestJson("/api/studio/sigkv/active"),
       hotswap: (payload = {}) => requestJson("/api/studio/sigkv/hotswap", { method: "POST", body: payload }),
     },
+    // Trusted built-in skins only. The iframe RPC allowlist remains separate.
+    snapshots: {
+      list: () => requestJson("/api/studio/snapshots"),
+      diff: (a, b = "current") =>
+        requestJson(`/api/studio/snapshots/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`),
+    },
+    router: { stats: () => requestJson("/api/studio/router/stats") },
+    reflection: { modes: () => requestJson("/api/studio/reflection/modes") },
+    core: { listPresets: () => requestJson("/api/studio/core/list_presets") },
+    chimera: { telemetry: () => requestJson("/api/studio/chimera/telemetry") },
     timeline: {
       get: (threadId = null) => requestJson(`/api/studio/timeline${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ""}`),
       inspectFrame: (frameId) => requestJson(`/api/studio/turn_frame?frame_id=${encodeURIComponent(frameId)}`),

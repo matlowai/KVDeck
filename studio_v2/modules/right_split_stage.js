@@ -98,10 +98,7 @@ export function createSplitTabStore() {
   return { openTab, closeTab, selectTab, toggleOpen, toggleMaximized, setWidth, getState };
 }
 
-export function createRightSplitStageController({
-  state,
-  onMountFile = async () => {},
-} = {}) {
+export function createRightSplitStageController({ state, onMountFile = async () => {}, timeline } = {}) {
   const $ = (id) => document.getElementById(id);
   const store = createSplitTabStore();
   let gitSummary = null;
@@ -123,11 +120,8 @@ export function createRightSplitStageController({
     if (pane) {
       pane.classList.toggle("is-hidden", !st.open);
       pane.setAttribute("aria-hidden", String(!st.open));
-      if (st.open && !st.maximized) {
-        pane.style.width = `${st.widthPx}px`;
-      } else {
-        pane.style.width = "";
-      }
+      if (st.open && !st.maximized) pane.style.width = `${st.widthPx}px`;
+      else pane.style.width = "";
     }
     if (resizer) resizer.classList.toggle("is-hidden", !st.open || st.maximized);
     $("btn-chat-toggle-split")?.classList.toggle("is-active", st.open);
@@ -150,11 +144,16 @@ export function createRightSplitStageController({
       .join("");
   }
 
-  function renderActiveBody() {
+  function renderActiveBody(frameId) {
     const body = $("right-split-body");
     if (!body) return;
     const st = store.getState();
     const active = st.tabs.find((t) => t.id === st.activeId);
+    if (st.open && active?.kind === "timeline" && state.activeDoor === "chat") {
+      return timeline?.()?.show(body, frameId);
+    }
+    timeline?.()?.close(body);
+    if (active?.kind === "timeline") return;
     if (!active) {
       body.innerHTML = `<div class="muted-xs" style="padding:16px;">Open a File, Git Review, Local Preview, or Terminal tab.</div>`;
       return;
@@ -250,10 +249,19 @@ export function createRightSplitStageController({
     }
   }
 
-  function render() {
+  function render(frameId) {
     syncSplitLayoutClasses();
     renderTabsBar();
-    renderActiveBody();
+    renderActiveBody(frameId);
+  }
+
+  function openTimeline(frameId) {
+    store.openTab({ id: "timeline", kind: "timeline", title: "Timeline" });
+    render(frameId);
+  }
+
+  function resumeTimeline() {
+    if (store.getState().activeId === "timeline") render();
   }
 
   async function openReviewTab() {
@@ -353,6 +361,7 @@ export function createRightSplitStageController({
     $("btn-chat-toggle-split")?.addEventListener("click", () => togglePane());
     $("btn-split-maximize")?.addEventListener("click", () => toggleMaximize());
     $("btn-split-close")?.addEventListener("click", () => togglePane(false));
+    $("btn-split-timeline")?.addEventListener("click", () => openTimeline());
     $("btn-split-new-review")?.addEventListener("click", () => openReviewTab());
     $("btn-split-new-preview")?.addEventListener("click", () => openPreviewTab());
     $("btn-split-new-terminal")?.addEventListener("click", () => openTerminalTab());
@@ -427,14 +436,9 @@ export function createRightSplitStageController({
   }
 
   return {
-    wire,
-    render,
-    openReviewTab,
-    openFileTab,
-    openPreviewTab,
-    openTerminalTab,
-    togglePane,
-    toggleMaximize,
+    wire, render, openTimeline, resumeTimeline,
+    openReviewTab, openFileTab, openPreviewTab, openTerminalTab,
+    togglePane, toggleMaximize,
     getState: () => store.getState(),
   };
 }

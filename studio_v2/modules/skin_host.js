@@ -6,6 +6,7 @@
  * (`chronicler_craft`, `graph_explorer`, workspace `.kvstudio/skins/*`) over MessageChannel JSON-RPC,
  * plus the lazy 0%-idle-GPU Spatial Lens 3D iframe (`about:blank` on close).
  */
+import { createTimelineHost, createTimelineSession } from "./timeline_surface.js";
 import { api } from "./api_client.js";
 import { buildIframeSandboxAttrs, mountSandboxedIframeSkin } from "./skin_iframe_bridge.js";
 import {
@@ -40,6 +41,10 @@ const BUILTIN_FALLBACKS = {
     slots: {
       workbench_tabs: [
         { id: "editor", label: "Editor" },
+        { id: "timeline", label: "Timeline" },
+        { id: "coding_ab", label: "Coding A/B" },
+        { id: "swarm", label: "Swarm" },
+        { id: "arena", label: "Arena" },
         { id: "preview", label: "Preview" },
         { id: "diff_tools", label: "Diff & T3" },
         { id: "kv_inspector", label: "KV Inspector" },
@@ -128,6 +133,7 @@ export function createSkinHostController({
   state,
   onRefreshLight,
   onCloseToChat,
+  onReplay,
   onWebMCPToolsChanged,
   onToggleChatDrawer,
 } = {}) {
@@ -144,20 +150,16 @@ export function createSkinHostController({
   let showingCraftCompanion = false;
 
   const getCurrentTheme = () =>
-    state?.theme ||
-    (typeof document !== "undefined" ? document.documentElement.dataset.theme : "") ||
-    "obsidian-dark";
+    state?.theme || (typeof document !== "undefined" ? document.documentElement.dataset.theme : "") || "obsidian-dark";
 
   const { sdk, notifyState, dispatchSseEvent, emitLocal } = createSkinSdkShim({
     state,
-    onRefreshState: async () => {
-      await onRefreshLight?.();
-      return state.studioState;
-    },
+    onRefreshState: async () => { await onRefreshLight?.(); return state.studioState; },
     onToast: (msg) => showToast(msg),
     onOpenTab: (tabId) => selectWorkspaceTab(tabId),
     onWebMCPToolsChanged: (tools) => onWebMCPToolsChanged?.(tools),
   });
+  const timeline = createTimelineHost(sdk, onReplay);
 
   async function refreshSkinsManifests() {
     try {
@@ -201,22 +203,18 @@ export function createSkinHostController({
     if (typeof mod.mount !== "function") {
       throw new Error(`Skin '${manifest.id}' does not export mount(sdk, container, ctx)`);
     }
-    const handle = await mod.mount(sdk, hostEl, { manifest, activeTabId: initTabId });
+    const session = manifest.id === "code_ide" ? createTimelineSession(sdk, onReplay) : null;
+    const handle = await mod.mount(session?.sdk || sdk, hostEl, { manifest, activeTabId: initTabId });
+    const dawHost = hostEl.querySelector("#ide-timeline-daw-host");
+    if (session && dawHost) session.attach(dawHost);
     await sdk.webmcp.flushTools(manifest.id);
     return {
       skinId: manifest.id,
       trustMode: "module",
       unmount() {
-        try {
-          handle?.unmount?.();
-        } catch {
-          // ignore cleanup error
-        }
+        try { session?.destroy(); handle?.unmount?.(); } catch { /* ignore */ }
         sdk.webmcp.clearSkinTools(manifest.id);
-        if (activeSkinCssLink) {
-          activeSkinCssLink.remove();
-          activeSkinCssLink = null;
-        }
+        if (activeSkinCssLink) { activeSkinCssLink.remove(); activeSkinCssLink = null; }
         hostEl.innerHTML = "";
         delete hostEl.dataset.skin;
       },
@@ -285,7 +283,7 @@ export function createSkinHostController({
     }
     if (!tabsEl) return;
     if (activeWorkspaceId === "spatial_lens") {
-      tabsEl.innerHTML = `<span class="pill pill-emerald mono">Live 3D · 0% GPU on close</span>`;
+      tabsEl.innerHTML = `<span class="pill pill-emerald mono">Spatial Lens</span>`;
       return;
     }
     const rawTabs = activeManifest?.slots?.workbench_tabs || activeManifest?.tabs || [];
@@ -422,24 +420,14 @@ export function createSkinHostController({
       const btn = ev.target.closest("[data-ws-tab]");
       if (btn) selectWorkspaceTab(btn.dataset.wsTab);
     });
-    $("btn-workspace-close")?.addEventListener("click", () => {
-      unmountWorkspace();
-      onCloseToChat?.();
-    });
-    $("btn-workspace-chat-drawer")?.addEventListener("click", () => {
-      onToggleChatDrawer?.();
-    });
+    $("btn-workspace-close")?.addEventListener("click", () => { unmountWorkspace(); onCloseToChat?.(); });
+    $("btn-workspace-chat-drawer")?.addEventListener("click", () => onToggleChatDrawer?.());
     workspaceFilesDrawer.wire();
   }
 
   return {
-    mountWorkspace,
-    unmountWorkspace,
-    selectWorkspaceTab,
-    broadcastTheme,
-    refreshSkinsManifests,
-    notifyState,
-    dispatchSseEvent,
+    timeline, mountWorkspace, unmountWorkspace, selectWorkspaceTab, broadcastTheme,
+    refreshSkinsManifests, notifyState, dispatchSseEvent,
     getActiveWorkspaceId: () => activeWorkspaceId,
     getDiscoveredSkins: () => [...discoveredSkins],
     getRegisteredSkinTools: () => sdk.webmcp.listTools(),

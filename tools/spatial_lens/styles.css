@@ -770,3 +770,21 @@ html, body {
 .fanout-lane-ans { color: #d5e2f7; font-size: 11px; line-height: 1.4; max-height: 110px; overflow-y: auto; }
 
 .mini-btn.rose { border-color: rgba(255,92,124,0.55); color: #ffc6d3; background: var(--rose-soft); }
+
+/* Only the standalone Lens server accepts its chat and native bus writes. */
+.lens-note { color:var(--muted); font-size:12px; line-height:1.55; margin:4px 0 12px }
+.standalone .studio-only,
+body:not(.standalone) :is(.chat-input-row, .composer-meta, #btn-inject, #act-inject,
+  #act-fanout, #btn-contrast, #btn-tour, #f2d-inject, #f2d-hot, #f2d-evict,
+  .insp-actions [data-act]:not([data-act="explore"]), #xray-tab-edit, .insert-divider,
+  [data-edit-seg], [data-evict-seg], #btn-excise-sel, #btn-evict-sel-brick, #xray-save-gpu) {
+  display:none!important;
+}
+body:not(.standalone) .turn-agent { white-space:pre-wrap; overflow-wrap:anywhere }
+button.vault-item { width:100%; color:inherit; text-align:left; font:inherit }
+button.vault-item :is(.v-name,.v-sub) { display:block; overflow-wrap:anywhere }
+body:not(.standalone) .brand > :last-child { min-width:0 }
+body:not(.standalone) .brand-mark { flex-shrink:0 }
+body:not(.standalone) .brand-sub { max-width:260px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+body:not(.standalone) .topbar { overflow-x:auto }
+body:not(.standalone) .mode-btn { white-space:nowrap }

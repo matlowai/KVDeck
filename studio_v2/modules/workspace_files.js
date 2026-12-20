@@ -47,7 +47,8 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
     const toggleBtn = $("btn-workspace-files-toggle");
     if (toggleBtn) toggleBtn.classList.toggle("is-hidden", !showForIde);
     if (!drawer) return;
-    drawer.classList.toggle("is-hidden", !showForIde);
+    const narrow = typeof window !== "undefined" && window.innerWidth <= 768;
+    drawer.classList.toggle("is-hidden", !showForIde || narrow);
     if (!showForIde) return;
     try {
       const res = await api.listFiles();

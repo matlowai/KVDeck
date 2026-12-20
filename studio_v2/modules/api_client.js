@@ -454,6 +454,10 @@ export const api = {
     });
   },
 
+  createThread(projectId = null) {
+    return requestJson("/api/studio/threads", { method: "POST", body: { project_id: projectId, select: true } });
+  },
+
   selectThread(threadId) {
     return requestJson("/api/studio/threads/select", {
       method: "POST",

@@ -247,6 +247,11 @@ export function createLayoutModesController({
     return Boolean(t?.pinned || localPinned.has(threadId));
   }
 
+  function isThreadArchived(threadId) {
+    const t = (state.studioState?.threads || []).find((x) => x.id === threadId);
+    return Boolean(t?.archived || localArchived.has(threadId));
+  }
+
   function renderProjectRail() {
     const pinnedHost = $("sidebar-pinned-threads");
     const projectsHost = $("sidebar-projects-tree");
@@ -396,6 +401,7 @@ export function createLayoutModesController({
     toggleLocalPin,
     toggleLocalArchive,
     isThreadPinned,
+    isThreadArchived,
     renderProjectRail,
     toggleAutomationsDrawer,
   };

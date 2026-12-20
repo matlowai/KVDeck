@@ -155,7 +155,7 @@ export function evaluateSensorsView({ lintResult = null, driftResult = null, res
 }
 
 /** Lazy-render 4-Zone Page Ruler & W0 Working Memory + Timeline DAW + Swarm Gantt on tab open. */
-export function createLazyMemoryVizBridge({ state } = {}) {
+export function createLazyMemoryVizBridge({ state, timeline } = {}) {
   const $ = (id) => document.getElementById(id);
   const loadedMods = {};
 
@@ -237,22 +237,9 @@ export function createLazyMemoryVizBridge({ state } = {}) {
     `;
   }
 
-  async function renderTimelineDaw() {
+  function renderTimelineDaw() {
     const host = $("memory-timeline-host");
-    if (!host) return;
-    host.innerHTML = `<div class="muted-xs">Lazy-loading Timeline DAW…</div>`;
-    let tlErr = null;
-    const [tl, mod] = await Promise.all([
-      api.getTimeline().catch((e) => { tlErr = e; return null; }),
-      safeLazyImport("/viz_timeline_daw.js"),
-    ]);
-    if (!tl) {
-      host.innerHTML = `<div class="muted-xs mono">Timeline disconnected (${escapeHtml(tlErr?.message || "fetch failed")})</div>`;
-      return;
-    }
-    const spans = Array.isArray(tl.spans) ? tl.spans : Array.isArray(tl.frames) ? tl.frames : [];
-    const label = mod?.mountTimelineDawPanel ? "Timeline DAW module ready" : "Timeline table";
-    host.innerHTML = `<div class="muted-xs mono">${label} · ${spans.length} recorded spans/frames (thread ${escapeHtml(String(tl.thread_id || state.studioState?.activeThreadId || "active"))}).</div>`;
+    if (host) return timeline?.()?.show(host);
   }
 
   async function renderSwarmGantt() {

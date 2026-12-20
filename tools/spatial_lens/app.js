@@ -650,6 +650,10 @@ class KVWorkspaceStore {
     this.heliosLive = false;
     this.heliosModel = null;
     this.workspaceBound = false;
+    this.standalone = false;
+    this.studioThread = null;
+    this.workspaceRevision = null;
+    this._healthSeq = 0;
     this.workspaceStatus = 'Waiting for workspace connection';
     this.gpuMetrics = {};
     this.vramMap = null;
@@ -750,15 +754,12 @@ class KVWorkspaceStore {
     const active = this.getActiveBricks();
     const vault = this.getVaultBricks();
     return {
-      event_id: `evt_${String(this.eventSeq).padStart(4, '0')}`,
-      turn_id: this.snapshotTurnId || `turn_${this.nextTurnNum - 1}_live`,
-      engine: this.heliosLive ? `LIVE: ${this.heliosModel}` : 'OFFLINE',
-      compose_ms: this.lastComposeMs !== null ? Number(this.lastComposeMs.toFixed(2)) : null,
-      ttft_ms: this.lastTtftMs !== null ? Number(this.lastTtftMs.toFixed(1)) : null,
-      total_gpu_tokens: this.getActiveTokens(),
-      budget_tokens: 196608,
-      compose_mode: 'naive_last',
-      concurrency: this.concurrency,
+      workspace_bound: this.workspaceBound,
+      bus_revision: this.workspaceRevision,
+      native_mapping: this.workspaceBound ? this.kvNativeLive : null,
+      compose_ms: this.lastComposeMs,
+      ttft_ms: this.lastTtftMs,
+      mounted_tokens: this.workspaceBound ? this.getActiveTokens() : null,
       mounted: active.map((b, idx) => {
         const pm = this.brickPageMap[b.id];
         return {
@@ -767,18 +768,25 @@ class KVWorkspaceStore {
           file: b.file,
           table: b.state === 'hot' ? 'T2' : b.table,
           tokens: b.tokens,
-          gpu_pages: pm ? `${pm.page_start}..${pm.page_end - 1} (${pm.pages} × 64t)` : 'pending_sync',
+          gpu_pages: (() => {
+            if (!pm || !Number.isSafeInteger(pm.page_start) || !Number.isSafeInteger(pm.pages) || pm.pages <= 0) return null;
+            const end = Number.isSafeInteger(pm.page_end) && pm.page_end > pm.page_start ? pm.page_end : pm.page_start + pm.pages;
+            return { start: pm.page_start, end_exclusive: end, count: pm.pages };
+          })(),
           rev: b.rev,
           pinned: b.pinned,
         };
       }),
-      vault_archived_count: vault.length,
-      compactions_performed: 0,
+      vault_archived_count: this.workspaceBound ? vault.length : null,
     };
   }
 
   computeWorkspaceStatus() {
-    if (!this.workspaceBound && !this.studioLive && !this.heliosLive) {
+    if (this.standalone) return this.heliosLive ? 'Standalone Lens connected' : 'Waiting for Lens backend';
+    if (!this.workspaceBound && (this.studioLive || this.heliosLive)) {
+      return 'Workspace read failed · Retrying';
+    }
+    if (!this.workspaceBound) {
       return 'Waiting for workspace connection';
     }
     const activeCount = this.getActiveBricks().length;
@@ -799,7 +807,7 @@ class KVWorkspaceStore {
       const r = await fetch('/api/studio/state', { cache: 'no-store' });
       if (!r.ok) return false;
       const st = await r.json();
-      if (!st || typeof st !== 'object') return false;
+      if (!st || st.ok === false || !Array.isArray(st.activeBricks) || !Array.isArray(st.vaultBricks)) return false;
       const nextBricks = {};
       const activeList = Array.isArray(st.activeBricks) ? st.activeBricks : [];
       const vaultList = Array.isArray(st.vaultBricks) ? st.vaultBricks : [];
@@ -838,10 +846,10 @@ class KVWorkspaceStore {
           content: String(b.content || ''),
         };
       });
+      this.studioThread = st.threads?.find(t => t.id === st.activeThreadId) || null;
+      this.workspaceRevision = st.busRevision ?? null;
       this.bricks = nextBricks;
-      if (st.brickPageMap && typeof st.brickPageMap === 'object') {
-        this.brickPageMap = st.brickPageMap;
-      }
+      this.brickPageMap = st.brickPageMap && typeof st.brickPageMap === 'object' ? st.brickPageMap : {};
       if (!this.selectedBrickId || !this.bricks[this.selectedBrickId]) {
         const firstActive = this.getActiveBricks()[0];
         this.selectedBrickId = firstActive ? firstActive.id : null;
@@ -854,30 +862,46 @@ class KVWorkspaceStore {
   }
 
   async checkHeliosHealth() {
+    const seq = ++this._healthSeq;
+    let standalone = false, studioLive = false, kvNativeLive = false, heliosModel = null, gpuMetrics = {}, workspaceBound = false;
     try {
       const r = await fetch('/api/health', { cache: 'no-store' });
+      if (!r.ok) throw new Error('Health unavailable');
       const d = await r.json();
-      this.studioLive = Boolean(d.studio_live ?? d.live);
-      this.kvNativeLive = Boolean(d.kv_native_live ?? d.live);
-      this.heliosLive = this.kvNativeLive;
-      this.heliosModel = d.model_id || null;
-      this.gpuMetrics = d.gpu_metrics || {};
-      if (this.studioLive || this.heliosLive) {
-        this.workspaceBound = true;
-        await this.hydrateFromStudioStateReadOnly();
-      } else {
-        this.workspaceBound = false;
+      if (seq !== this._healthSeq) return this.heliosLive;
+      // Only the standalone Lens server has the /api/kv/* and chat write routes.
+      standalone = d.service !== 'kvdeck_studio' && typeof d.endpoint === 'string';
+      studioLive = d.studio_live === true;
+      kvNativeLive = Boolean(d.kv_native_live ?? d.live);
+      heliosModel = d.model_id || null;
+      gpuMetrics = d.gpu_metrics || {};
+      // A live service cannot attest to the contents of the workspace.
+      if (standalone) {
+        workspaceBound = kvNativeLive;
+      } else if (d.service === 'kvdeck_studio') {
+        workspaceBound = await this.hydrateFromStudioStateReadOnly();
       }
+      if (seq !== this._healthSeq) return this.heliosLive;
     } catch {
-      this.studioLive = false;
-      this.kvNativeLive = false;
-      this.heliosLive = false;
-      this.heliosModel = null;
-      this.workspaceBound = false;
-      this.gpuMetrics = {};
+      if (seq !== this._healthSeq) return this.heliosLive;
+    }
+    this.standalone = standalone;
+    this.studioLive = studioLive;
+    this.kvNativeLive = kvNativeLive;
+    this.heliosLive = kvNativeLive;
+    this.heliosModel = heliosModel;
+    this.gpuMetrics = gpuMetrics;
+    this.workspaceBound = workspaceBound;
+    if (!this.workspaceBound && !this.standalone) {
+      this.studioThread = null;
+      this.workspaceRevision = null;
+      this.selectedBrickId = null;
+      this.bricks = {};
+      this.brickPageMap = {};
     }
     this.workspaceStatus = this.computeWorkspaceStatus();
     this.emit();
+    if (!this.standalone) renderXrayModalIfOpen();
     return this.heliosLive;
   }
 
@@ -887,7 +911,7 @@ class KVWorkspaceStore {
       if (r.ok) {
         const d = await r.json();
         this.vramMap = d;
-        if (d.session_alloc?.new_way_bricks?.length && !Object.keys(this.brickPageMap).length) {
+        if (this.standalone && d.session_alloc?.new_way_bricks?.length && !Object.keys(this.brickPageMap).length) {
           this.applyBrickMeta(d.session_alloc.new_way_bricks);
         }
         this.gpuMetrics = {
@@ -908,6 +932,10 @@ class KVWorkspaceStore {
     } catch (e) {
       console.warn('fetchGpuVramMap error:', e);
     }
+    this.vramMap = null;
+    this.gpuMetrics = {};
+    this.emit();
+    renderVramModalIfOpen();
     return null;
   }
 
@@ -2040,8 +2068,8 @@ class SpatialRenderer {
 
     // Clear 3D Spatial Zone Plaques so ANY human understands what is loaded from where at a glance!
     const busPlaque = this.makeZonePlaque(
-      '⚡ ACTIVE GPU MEMORY (WHAT THE AI SEES RIGHT NOW)',
-      'Left-to-Right Positional VRAM Bus · Mounted Files & Active Topics Only',
+      'ACTIVE WORKSPACE',
+      'Mounted bricks in context order',
       '#2ee59d',
       8.8
     );
@@ -2050,8 +2078,8 @@ class SpatialRenderer {
     this.scene.add(busPlaque);
 
     const vaultPlaque = this.makeZonePlaque(
-      '☁ ARCHIVED VAULT (RAM · NOT IN AI VIEW)',
-      'Unmounted Repo Files & Past Chat Topics · Click Any Brick to Pull In (1.2 ms)',
+      'ARCHIVED VAULT',
+      'Select a brick to inspect its details',
       '#a97cff',
       8.8
     );
@@ -2067,7 +2095,7 @@ class SpatialRenderer {
     curatorGroup.add(curatorOrb);
     const curatorPlaque = this.makeZonePlaque(
       '🧭 CURATOR MEMORY MANAGER',
-      'Tracks What Still Matters · Mounts / Evicts on Command',
+      'Workspace memory · Active and archived bricks',
       '#38e2ff',
       5.6
     );
@@ -2523,7 +2551,7 @@ function renderHeliosPill() {
   if (brandSub) {
     brandSub.textContent = store.heliosModel ? `${store.heliosModel} · Virtual Memory` : statusText;
   }
-  if (store.heliosLive) {
+  if (store.heliosLive && store.workspaceBound) {
     if (pill) {
       pill.className = 'helios-pill live';
       const slotStr = act !== undefined && free !== undefined ? ` · ${act}/${act + free} slots` : '';
@@ -2534,7 +2562,7 @@ function renderHeliosPill() {
       composerStatus.textContent = `● ${statusText}`;
       composerStatus.style.color = 'var(--emerald)';
     }
-  } else if (store.studioLive || store.workspaceBound) {
+  } else if (store.studioLive || store.heliosLive || store.workspaceBound) {
     if (pill) {
       pill.className = 'helios-pill off';
       pill.textContent = `○ ${statusText}`;
@@ -2555,9 +2583,10 @@ function renderHeliosPill() {
       composerStatus.style.color = 'var(--muted)';
     }
   }
+  document.body.classList.toggle('standalone', store.standalone && store.workspaceBound);
   const btnSend = document.getElementById('btn-send');
   if (btnSend) {
-    btnSend.disabled = store.streaming || !store.workspaceBound;
+    btnSend.disabled = store.streaming || !store.workspaceBound || !store.standalone;
     btnSend.textContent = store.streaming ? 'Streaming…' : 'Send ↵';
   }
 }
@@ -2582,11 +2611,11 @@ function renderAmbient() {
   `;
 
   const composeTxt = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : '—';
-  const decodeTxt = store.activeDecodeTps !== null ? `${store.activeDecodeTps} tok/s (C=${store.concurrency})` : 'idle';
+  const decodeTxt = store.activeDecodeTps != null ? `${store.activeDecodeTps} tok/s (C=${store.concurrency})` : '—';
   document.getElementById('ambient-metrics').innerHTML = `
     <span>Compose: <b>${composeTxt}</b></span>
-    <span>Mounted: <b>${totalTok.toLocaleString()} tok</b></span>
-    <span>Vault: <b>${store.getVaultBricks().length} archived</b></span>
+    <span>Mounted: <b>${store.workspaceBound ? totalTok.toLocaleString() + ' tok' : '—'}</b></span>
+    <span>Vault: <b>${store.workspaceBound ? store.getVaultBricks().length + ' archived' : '—'}</b></span>
     <span>Decode: <b>${decodeTxt}</b></span>
   `;
 
@@ -2604,7 +2633,7 @@ function renderAmbient() {
   const elDec = document.getElementById('tel-decode');
   if (elDec) elDec.textContent = store.activeDecodeTps !== null ? `${store.activeDecodeTps} tok/s (C=${store.concurrency})` : '—';
   const elOcc = document.getElementById('tel-occ');
-  if (elOcc) elOcc.textContent = active.length ? `${totalTok.toLocaleString()} tok (${totalPages || 'unmapped'} pg)` : '0 bricks mounted';
+  if (elOcc) elOcc.textContent = !store.workspaceBound ? '—' : active.length ? `${totalTok.toLocaleString()} tok (${totalPages || 'unmapped'} pg)` : '0 bricks mounted';
 
   const vramEl = document.getElementById('tel-vram');
   if (vramEl) {
@@ -2632,7 +2661,7 @@ function renderAmbient() {
   const pgEl = document.getElementById('tel-gpu-pages');
   const snEl = document.getElementById('tel-gpu-snaps');
   if (pgEl) {
-    if (typeof gm.flare_total_kv_pages === 'number' && Number.isFinite(gm.flare_total_kv_pages) && gm.flare_total_kv_pages > 0) {
+    if (typeof gm.flare_total_kv_pages === 'number' && Number.isFinite(gm.flare_total_kv_pages) && gm.flare_total_kv_pages > 0 && Number.isFinite(gm.flare_cached_kv_pages)) {
       pgEl.textContent = `${(gm.flare_cached_kv_pages || 0).toLocaleString()} / ${gm.flare_total_kv_pages.toLocaleString()}`;
     } else {
       pgEl.textContent = 'Page counts unavailable';
@@ -2651,6 +2680,18 @@ function renderAmbient() {
 
 function renderTranscript() {
   const host = document.getElementById('chat-scroll');
+  if (!store.standalone) {
+    const turns = store.studioThread?.turns;
+    const hint = !store.workspaceBound ? store.computeWorkspaceStatus() :
+      !Array.isArray(turns) ? 'Waiting for the active thread' : 'No saved turns in this thread';
+    host.innerHTML = turns?.length ? turns.map((turn, index) => `
+      <article class="turn-card">
+        <div class="turn-meta"><span class="turn-tag">Turn ${index + 1}${turn.paged_out ? ' · paged' : ''}</span></div>
+        <div class="turn-user">${escapeHtml(String(turn.user ?? ''))}</div>
+        <div class="turn-agent">${escapeHtml(String(turn.assistant ?? ''))}</div>
+      </article>`).join('') : `<p class="lens-note">${escapeHtml(hint)}</p>`;
+    return;
+  }
   host.innerHTML = store.turns.map((t) => {
     const sel = store.snapshotTurnId === t.id;
     const pill = t.snapshot
@@ -2720,8 +2761,20 @@ function updateStreamingTurnDOM(turnObj) {
   scrollChatBottom();
 }
 
+function formatPageRange(pm, unit = 'pg') {
+  if (!pm || !Number.isSafeInteger(pm.page_start) || !Number.isSafeInteger(pm.pages) || pm.pages <= 0) return null;
+  const end = Number.isSafeInteger(pm.page_end) && pm.page_end > pm.page_start ? pm.page_end : pm.page_start + pm.pages;
+  return `P${pm.page_start}..P${end - 1} (${pm.pages}${unit})`;
+}
+
 function renderInspector() {
-  const b = store.bricks[store.selectedBrickId] || store.bricks.query;
+  const b = store.bricks[store.selectedBrickId];
+  if (!b) {
+    const inspector = document.getElementById('brick-inspector');
+    inspector.textContent = store.workspaceBound && Object.keys(store.bricks).length
+      ? 'Select a brick to inspect it.' : store.computeWorkspaceStatus();
+    return;
+  }
   const kind = b.state === 'hot' ? 'T2' : b.table;
   const tm = TABLE_META[kind] || TABLE_META.T1;
   const isVault = b.state === 'vault';
@@ -2729,7 +2782,7 @@ function renderInspector() {
   const span = store.getActiveTokenSpans().find((s) => s.brick.id === b.id);
 
   const pm = span?.pageMeta;
-  const pageText = pm ? `P${pm.page_start}..P${pm.page_end - 1} (${pm.pages}pg)` : (span ? `${span.start}..${span.end}` : 'Vault (0 pg)');
+  const pageText = formatPageRange(pm, 'pg') || 'Unavailable';
 
   document.getElementById('brick-inspector').innerHTML = `
     <div class="insp-head">
@@ -2766,6 +2819,20 @@ function renderInspector() {
   root.querySelector('[data-act="evict"]')?.addEventListener('click', () => store.evictBrick(b.id));
 }
 
+function vaultRow(b, attr) {
+  const mount = store.standalone && store.workspaceBound;
+  const selected = !mount && store.selectedBrickId === b.id;
+  const revision = Number.isInteger(b.rev) ? ' · revision ' + b.rev : '';
+  return `<button type="button" class="vault-item" ${attr}="${escapeHtml(b.id)}">
+    <span>
+      <span class="v-name">${escapeHtml(b.name)} (${b.tokens}t)</span>
+      <span class="v-sub">${escapeHtml(b.table)} · ${escapeHtml(b.reason)}</span>
+      ${selected ? `<span class="v-sub">${escapeHtml(b.file)}${revision}${b.pinned ? ' · pinned' : ''}</span>` : ''}
+    </span>
+    <span class="v-act">${mount ? '+ Mount' : selected ? 'Selected' : 'Inspect'}</span>
+  </button>`;
+}
+
 function renderDock() {
   const body = document.getElementById('dock-body');
   document.querySelectorAll('.dock-tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === store.dockTab));
@@ -2773,18 +2840,10 @@ function renderDock() {
   if (store.dockTab === 'vault') {
     const vault = store.getVaultBricks();
     body.innerHTML = vault.length
-      ? vault.map((b) => `
-          <div class="vault-item" data-mount="${b.id}">
-            <div>
-              <div class="v-name">${escapeHtml(b.name)} <span style="opacity:.6;font-weight:400">(${b.tokens}t)</span></div>
-              <div class="v-sub">${b.table} · ${escapeHtml(b.reason)}</div>
-            </div>
-            <span class="v-act">+ Mount</span>
-          </div>
-        `).join('')
-      : `<div style="color:var(--muted);padding:10px 4px">All bricks are currently mounted on the VRAM Bus!</div>`;
+      ? vault.map(b => vaultRow(b, "data-mount")).join('')
+      : `<div style="color:var(--muted);padding:10px 4px">${store.workspaceBound ? 'Vault empty' : escapeHtml(store.computeWorkspaceStatus())}</div>`;
     body.querySelectorAll('.vault-item').forEach((el) => {
-      el.addEventListener('click', () => store.mountBrick(el.dataset.mount));
+      el.addEventListener('click', () => store.standalone && store.workspaceBound ? store.mountBrick(el.dataset.mount) : store.selectBrick(el.dataset.mount));
     });
   } else if (store.dockTab === 'receipt') {
     body.innerHTML = `<pre class="json-pre">${escapeHtml(JSON.stringify(store.getReceiptJSON(), null, 2))}</pre>`;
@@ -2800,12 +2859,12 @@ function renderFocus2D() {
   const spans = store.getActiveTokenSpans();
   const vault = store.getVaultBricks();
   const el = document.getElementById('view-2d');
-  const composeStr = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : 'syncing…';
+  const composeStr = store.lastComposeMs !== null ? `${store.lastComposeMs.toFixed(2)} ms` : '—';
 
   const fallbackBanner = spatial.webglUnavailable
     ? `<div class="card-2d" style="border-color:rgba(56,226,255,0.4);background:rgba(56,226,255,0.08);margin-bottom:10px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
         <div style="font-size:12px;color:#dff8ff;">
-          <b style="color:var(--cyan);">Focus 2D Fallback Active (0% GPU)</b> — ${escapeHtml(spatial.webglReason || 'WebGL is unavailable in this browser session.')} All live KV Bus inspection, eviction, and VRAM map controls remain fully interactive.
+          <b style="color:var(--cyan);">Focus 2D Fallback Active · WebGL off</b> — ${escapeHtml(spatial.webglReason || 'WebGL is unavailable in this browser session.')} Availability depends on the connected backend.
         </div>
         <span style="font-family:var(--mono);font-size:10.5px;color:var(--emerald);white-space:nowrap;">2D Mode</span>
       </div>`
@@ -2816,12 +2875,12 @@ function renderFocus2D() {
     <div class="card-2d">
       <h3>
         <span>Active KV Bus (Focus 2D — WebGL Unmounted)</span>
-        <span style="color:var(--emerald);font-family:var(--mono)">${store.getActiveTokens().toLocaleString()}t · Compose ${composeStr}</span>
+        <span style="color:var(--emerald);font-family:var(--mono)">${store.workspaceBound ? store.getActiveTokens().toLocaleString() + 't' : '—'} · Compose ${composeStr}</span>
       </h3>
       <div class="bus-2d-bar">
         ${spans.length ? spans.map(({ slot, brick: b, pageMeta }) => {
           const cls = b.state === 'hot' ? 'T2' : b.table;
-          const pgLabel = pageMeta ? `P${pageMeta.page_start}..P${pageMeta.page_end - 1} (${pageMeta.pages}pg)` : `~${b.tokens}t`;
+          const pgLabel = formatPageRange(pageMeta, 'pg') || `~${b.tokens}t`;
           return `
             <div class="brick-2d ${cls}" data-sel="${b.id}" style="flex:${Math.max(1, b.tokens / 280)}">
               <div class="b-top">[#${slot}] ${b.state === 'hot' ? '🔥 ' : ''}${escapeHtml(b.name)}</div>
@@ -2829,7 +2888,7 @@ function renderFocus2D() {
             </div>
           `;
         }).join('') : `<div style="padding:10px;font-family:var(--mono);font-size:11.5px;color:var(--muted)">${escapeHtml(store.computeWorkspaceStatus())}</div>`}
-        ${spans.length ? `<div class="brick-2d BINDER">
+        ${store.standalone && spans.length ? `<div class="brick-2d BINDER">
           <div class="b-top">🔗 Live Tail</div>
           <div class="b-bot"><span>Join-Table</span><span>${store.kvNativeLive ? 'Mapped' : 'Unmapped'}</span></div>
         </div>` : ''}
@@ -2863,27 +2922,19 @@ function renderFocus2D() {
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px">
       <div class="card-2d">
-        <h3><span>Archived Vault (Click to Extract & Mount on GPU 0)</span><span>${vault.length} unmounted</span></h3>
-        ${vault.map((b) => `
-          <div class="vault-item" data-m2d="${b.id}">
-            <div>
-              <div class="v-name">${escapeHtml(b.name)} (${b.tokens}t)</div>
-              <div class="v-sub">${b.table} · ${escapeHtml(b.reason)}</div>
-            </div>
-            <span class="v-act">+ Mount</span>
-          </div>
-        `).join('') || '<div style="color:var(--muted);font-size:12px">Vault empty — all bricks mounted.</div>'}
+        <h3><span>Archived Vault</span><span>${store.workspaceBound ? vault.length + ' unmounted' : '—'}</span></h3>
+        ${vault.map(b => vaultRow(b, "data-m2d")).join('') || '<p class="lens-note">No archived items to display</p>'}
       </div>
 
       <div class="card-2d">
-        <h3><span>Live Orrery-Compatible KVReceipt JSON</span><span>0 Compactions</span></h3>
+        <h3><span>Workspace state</span><span>JSON</span></h3>
         <pre class="json-pre">${escapeHtml(JSON.stringify(store.getReceiptJSON(), null, 2))}</pre>
       </div>
     </div>
   `;
 
   el.querySelectorAll('[data-sel]').forEach((n) => n.addEventListener('click', () => store.selectBrick(n.dataset.sel)));
-  el.querySelectorAll('[data-m2d]').forEach((n) => n.addEventListener('click', () => store.mountBrick(n.dataset.m2d)));
+  el.querySelectorAll('[data-m2d]').forEach((n) => n.addEventListener('click', () => store.standalone && store.workspaceBound ? store.mountBrick(n.dataset.m2d) : store.selectBrick(n.dataset.m2d)));
   el.querySelector('#f2d-view')?.addEventListener('click', () => openXrayModal('full', store.selectedBrickId));
   el.querySelector('#f2d-vram')?.addEventListener('click', () => openVramModal());
   el.querySelector('#f2d-inject')?.addEventListener('click', () => openInjectModal(2));
@@ -2947,9 +2998,7 @@ function openXrayModal(tab = 'full', brickId = null) {
     const seg = document.querySelector(`#xray-body .kv-segment[data-seg-brick="${brickId}"]`);
     seg?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
-  if (!Object.keys(store.brickPageMap).length && store.heliosLive) {
-    store.syncLiveGpuBus('block explorer open');
-  }
+  // Opening the explorer is read-only. Missing page metadata remains unavailable.
 }
 
 function renderXrayModalIfOpen() {
@@ -3120,15 +3169,27 @@ function renderXrayModal() {
   if (xrayTab === 'full') {
     const spans = store.getActiveTokenSpans();
     const activeHist = store.turns.filter((t) => !t.pagedOut && t.agent);
+    const selVault = store.bricks[store.selectedBrickId]?.state === 'vault' ? store.bricks[store.selectedBrickId] : null;
+    const vaultCardHtml = selVault
+      ? `<div class="kv-segment T4" data-seg-brick="${escapeHtml(selVault.id)}">
+          <div class="kv-seg-head">
+            <span><b>[Archived Vault · ${escapeHtml(selVault.table)}]</b> ${escapeHtml(selVault.file)} (v${selVault.rev})</span>
+            <span style="color:var(--muted)">${selVault.tokens}t · Unmounted (0 GPU pages)</span>
+          </div>
+          <pre class="kv-seg-pre">${escapeHtml(selVault.content || '(No preview content stored on brick metadata)')}</pre>
+        </div>`
+      : '';
     if (!spans.length) {
-      body.innerHTML = `<div style="padding:20px;font-family:var(--mono);color:var(--muted)">${escapeHtml(store.computeWorkspaceStatus())}</div>`;
+      body.innerHTML = vaultCardHtml
+        ? `<div class="explorer-scroll-list"><div style="padding:8px 4px;font-family:var(--mono);font-size:11px;color:var(--muted)">${escapeHtml(store.computeWorkspaceStatus())}</div>${vaultCardHtml}</div>`
+        : `<div style="padding:20px;font-family:var(--mono);color:var(--muted)">${escapeHtml(store.computeWorkspaceStatus())}</div>`;
       return;
     }
 
     // Build page tiles only from observed page maps
     const pageTiles = [];
     spans.forEach(({ brick: b, pageMeta }) => {
-      if (!pageMeta || !Number.isFinite(Number(pageMeta.pages))) return;
+      if (!Number.isSafeInteger(pageMeta?.pages) || !Number.isSafeInteger(pageMeta.page_start)) return;
       const pages = Math.max(0, Number(pageMeta.pages));
       const pStart = Number(pageMeta.page_start || 0);
       const tileCls = b.state === 'hot' ? 'T2' : b.table;
@@ -3168,9 +3229,8 @@ function renderXrayModal() {
 
     spans.forEach(({ slot, brick: b, start, end, pageMeta }) => {
       const cls = b.state === 'hot' ? 'T2' : b.table;
-      const pgInfo = pageMeta
-        ? `GPU Pages P${pageMeta.page_start}..P${pageMeta.page_end - 1} (${pageMeta.pages} × 64t = ${(pageMeta.pages * 696320 / (1024 * 1024)).toFixed(2)} MiB)`
-        : `~${b.tokens}t (syncing…)`;
+      const fmtPages = formatPageRange(pageMeta, ' pages');
+      const pgInfo = fmtPages ? `GPU Pages ${fmtPages}` : `${b.tokens}t · Pages unavailable`;
       html += `
         <div class="kv-segment ${cls}" data-seg-brick="${b.id}">
           <div class="kv-seg-head">
@@ -3194,7 +3254,8 @@ function renderXrayModal() {
       }
     });
 
-    html += `
+    html += vaultCardHtml;
+    html += store.standalone ? `
       <div class="kv-segment BINDER">
         <div class="kv-seg-head">
           <span><b>[TAIL · Live Join-Table + ${activeHist.length} Active Chat Turns]</b></span>
@@ -3207,7 +3268,7 @@ function renderXrayModal() {
         )}</pre>
       </div>
       </div>
-    `;
+    ` : '</div>';
     body.innerHTML = html;
 
     // Bind clickable 64-tok GPU page tiles → highlights the exact text slice inside the brick!
@@ -3317,7 +3378,7 @@ function buildCompactVramCardHtml(v) {
     ? `${(gpu.used_mib / 1024).toFixed(1)} / ${(gpu.total_mib / 1024).toFixed(1)} GiB${hasNum(gpu.util_pct) ? ` · ${gpu.util_pct}% util` : ''}`
     : (gpu.ok === false ? 'Device query failed · Telemetry unavailable' : 'Telemetry unavailable');
   const kvLabel = hasPages
-    ? `KV Arena${hasNum(v.kv_arena_mib) ? ` ${(v.kv_arena_mib / 1024).toFixed(1)}G` : ''} (${v.total_kv_pages.toLocaleString()} pages · ${num(v.free_kv_pages, 0).toLocaleString()} free)`
+    ? `KV Arena${hasNum(v.kv_arena_mib) ? ` ${(v.kv_arena_mib / 1024).toFixed(1)}G` : ''} (${v.total_kv_pages.toLocaleString()} pages · ${hasNum(v.free_kv_pages) ? v.free_kv_pages.toLocaleString() : '—'} free)`
     : 'Page counts unavailable';
   const barHtml = hasGpu
     ? (() => {
@@ -3340,7 +3401,7 @@ function buildCompactVramCardHtml(v) {
     <div class="card-2d">
       <h3>
         <span>🧬 ${escapeHtml(gpu.name || 'GPU VRAM')} (${gpuHeadline})</span>
-        <span style="font-family:var(--mono);color:var(--cyan)">New-Way: ${num(alloc.new_way_pages, 0)} pg · Old-Way: ${num(alloc.old_way_pages, 0)} pg</span>
+        <span style="font-family:var(--mono);color:var(--cyan)">New-Way: ${hasPages && hasNum(alloc.new_way_pages) ? alloc.new_way_pages : '—'} pg · Old-Way: ${hasPages && hasNum(alloc.old_way_pages) ? alloc.old_way_pages : '—'} pg</span>
       </h3>
       ${barHtml}
     </div>
@@ -3393,8 +3454,8 @@ function renderVramModal() {
   const snapPct = hasSnapCap ? Math.min(100, (usedSnaps / snapCap) * 100) : null;
   const hasReqSlots = hasNum(v.active_requests) && hasNum(v.free_request_slots);
   const alloc = v.session_alloc || {};
-  const newPages = num(alloc.new_way_pages, 0);
-  const oldPages = num(alloc.old_way_pages, 0);
+  const newPages = hasPageCounts && hasNum(alloc.new_way_pages) ? alloc.new_way_pages : '—';
+  const oldPages = hasPageCounts && hasNum(alloc.old_way_pages) ? alloc.old_way_pages : '—';
   const pageTokens = hasNum(v.kv_page_tokens) ? v.kv_page_tokens : null;
 
   const proportionalMapHtml =
@@ -3871,7 +3932,7 @@ document.querySelectorAll('.dock-tab').forEach((btn) => {
 const chatInput = document.getElementById('chat-input');
 function submitChat() {
   const txt = chatInput.value.trim();
-  if (!txt || store.streaming) return;
+  if (!txt || store.streaming || !store.standalone || !store.workspaceBound) return;
   chatInput.value = '';
   store.sendLiveMessage(txt);
 }
@@ -3887,9 +3948,9 @@ chatInput.addEventListener('keydown', (e) => {
 document.getElementById('btn-vram').addEventListener('click', () => openVramModal());
 document.getElementById('act-vram').addEventListener('click', () => openVramModal());
 document.getElementById('btn-refresh-vram').addEventListener('click', async () => {
-  await store.fetchGpuVramMap();
+  const map = await store.fetchGpuVramMap();
   renderVramModal();
-  toast('↻ Refreshed live 96 GiB Blackwell GPU 0 telemetry');
+  toast(map ? 'VRAM map response received' : 'VRAM map unavailable');
 });
 document.getElementById('btn-xray').addEventListener('click', () => openXrayModal('full'));
 document.getElementById('act-xray').addEventListener('click', () => openXrayModal('full'));
@@ -3946,7 +4007,7 @@ for (const mid of ['xray-modal', 'vram-modal', 'inject-modal']) {
     if (e.target.id === mid) closeModals();
   });
 }
-document.getElementById('btn-quick-slotbroker').addEventListener('click', async () => {
+document.getElementById('btn-quick-slotbroker')?.addEventListener('click', async () => {
   try {
     const r = await fetch('/api/file?path=kvlink/ecs.py');
     const d = await r.json();

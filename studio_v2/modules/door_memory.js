@@ -9,9 +9,9 @@ import {
 } from "./memory_viz_bridge.js";
 import { downloadJson, escapeHtml, fmtNum, shortHash, showToast } from "./utils.js";
 
-export function createMemoryLabController({ state, onRefreshLight, onRefreshCore }) {
+export function createMemoryLabController({ state, onRefreshLight, onRefreshCore, timeline }) {
   const $ = (id) => document.getElementById(id);
-  const vizBridge = createLazyMemoryVizBridge({ state });
+  const vizBridge = createLazyMemoryVizBridge({ state, timeline });
   let activeVizTab = "ruler";
 
   function renderSlotRibbon() {
@@ -34,11 +34,10 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
       }
     }
     if ($("ribbon-stats")) {
-      const frontMs = ribbon.front_ms ?? 0;
-      const backMs = ribbon.back_ms ?? 0;
+      const timing = ms => Number.isFinite(ms) ? String(ms) + " ms" : "—";
       $("ribbon-stats").innerHTML =
         `${slots.length} mounted · ${fmtNum(ribbon.total_tokens || 0)} tok · ${fmtNum(ribbon.total_pages || 0)} pages (${pageToks} tok/page)` +
-        `<span class="ribbon-blast-pills"><span class="pill pill-emerald mono">FRONT ${escapeHtml(String(frontMs))}ms</span><span class="pill pill-emerald mono">BACK ${escapeHtml(String(backMs))}ms</span></span>`;
+        `<span class="ribbon-blast-pills"><span class="pill pill-emerald mono">FRONT ${timing(ribbon.front_ms)}</span><span class="pill pill-emerald mono">BACK ${timing(ribbon.back_ms)}</span></span>`;
     }
 
     const bar = $("slot-ribbon-bar");
@@ -283,6 +282,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
 
   function selectVizTab(tab) {
     activeVizTab = tab || "ruler";
+    if (activeVizTab !== "timeline") timeline?.()?.close($("memory-timeline-host"));
     document.querySelectorAll("[data-mviz-tab]").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.mvizTab === activeVizTab);
     });
@@ -462,6 +462,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
     renderSlotRibbon,
     renderCoreInspector,
     selectVizTab,
+    resumeViz: () => selectVizTab(activeVizTab),
     renderSensorsAndOscilloscope: vizBridge.renderSensorsAndOscilloscope,
     wire,
   };
