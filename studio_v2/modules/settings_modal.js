@@ -53,6 +53,14 @@ export function createSettingsModalController({
   onXrayPrefChanged,
   onThemeChanged,
   onRefreshCore,
+  getTutorialsHubHtml = () => "",
+  getGuardrailsSummaryHtml = () => "",
+  onStartTutorial = () => {},
+  onRecoverTutorials = () => {},
+  getA11yPrefs = () => ({ srPassthrough: false, earconsEnabled: true }),
+  onToggleSrPassthrough = () => {},
+  onToggleEarcons = () => {},
+  onDescribeView = () => {},
 }) {
   const $ = (id) => document.getElementById(id);
   let activeTab = "general";
@@ -122,9 +130,32 @@ export function createSettingsModalController({
           <div class="kv-mini"><div class="kv-mini-label">Active Backbone</div><div class="kv-mini-val">${escapeHtml(activeBrain.model_id || caps?.deployment?.model_id || "—")}</div></div>
           <div class="kv-mini"><div class="kv-mini-label">Context / Output Allowance</div><div class="kv-mini-val">${escapeHtml(ctxText)} · ${escapeHtml(maxTok)} max</div></div>
           <div class="kv-mini"><div class="kv-mini-label">Operational Tier</div><div class="kv-mini-val">${escapeHtml(caps?.operational_tier || "tier_0_http")}</div></div>
-          <div class="kv-mini"><div class="kv-mini-label">Keyboard Shortcuts</div><div class="kv-mini-val">Ctrl+/ Settings · Space (PTT) · Esc Close</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">Keyboard Shortcuts</div><div class="kv-mini-val">Ctrl+K Palette · Ctrl+/ Settings · Ctrl+Shift+I Incognito · Alt+Shift+S SR · Alt+D Describe</div></div>
         </div>
       </div>
+
+      <div class="subcard" style="margin-top:12px;">
+        <div class="subcard-title">
+          <span>Accessibility &amp; Screen-Reader Voice Stack</span>
+          <button type="button" id="btn-set-describe-view" class="btn btn-ghost btn-xs">Describe View (Alt+D)</button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-row-title">Screen-Reader Passthrough (<code>sr_passthrough</code> · Alt+Shift+S)</div>
+            <div class="setting-row-desc">Routes clean replies (with <code>&lt;think&gt;</code> blocks stripped) into ARIA Live for Orca/NVDA/JAWS.</div>
+          </div>
+          <input id="set-sr-passthrough" type="checkbox"${getA11yPrefs().srPassthrough ? " checked" : ""} aria-label="Toggle Screen-Reader Passthrough" />
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-row-title">Procedural Audio Earcons (<code>sfx_synth</code>)</div>
+            <div class="setting-row-desc">Subtle Web Audio feedback tones for mic start, brick mount, and completion.</div>
+          </div>
+          <input id="set-earcons-enabled" type="checkbox"${getA11yPrefs().earconsEnabled ? " checked" : ""} aria-label="Toggle Procedural Earcons" />
+        </div>
+      </div>
+
+      ${getTutorialsHubHtml()}
     `;
 
     host.querySelectorAll("[data-pick-theme]").forEach((btn) => {
@@ -157,6 +188,25 @@ export function createSettingsModalController({
     host.querySelector("#set-clear-prompt")?.addEventListener("change", (ev) => {
       state.clearPromptOnSubmit = setClearPromptOnSubmit(ev.target.checked);
     });
+    host.querySelector("#set-sr-passthrough")?.addEventListener("change", (ev) => {
+      onToggleSrPassthrough(ev.target.checked);
+    });
+    host.querySelector("#set-earcons-enabled")?.addEventListener("change", (ev) => {
+      onToggleEarcons(ev.target.checked);
+    });
+    host.querySelector("#btn-set-describe-view")?.addEventListener("click", () => {
+      close();
+      onDescribeView();
+    });
+    host.querySelectorAll("[data-tut-start]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        close();
+        onStartTutorial(btn.dataset.tutStart, { runMode: btn.dataset.tutMode || "watch" });
+      });
+    });
+    host.querySelector("#btn-tut-recover")?.addEventListener("click", () => {
+      onRecoverTutorials();
+    });
   }
 
   function renderPipelineTab() {
@@ -173,6 +223,16 @@ export function createSettingsModalController({
         renderPipelineTab();
       },
     });
+    const grHtml = getGuardrailsSummaryHtml();
+    if (grHtml) {
+      const wrap = document.createElement("div");
+      wrap.innerHTML = grHtml;
+      host.appendChild(wrap);
+      host.querySelector("#btn-settings-open-guardrails")?.addEventListener("click", () => {
+        close();
+        onOpenDoor("guardrails");
+      });
+    }
   }
 
   function renderMemoryTab() {

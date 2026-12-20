@@ -1,0 +1,244 @@
+/**
+ * KVDeck Studio v2 — Layer 1 Kernel Guardrails & Security Audit Panel
+ *
+ * Mounts cleanly into `... More -> Guardrails & Audit` (#door-guardrails)
+ * and renders a compact summary inside `Settings -> Agent & Pipeline`.
+ */
+import { api } from "./api_client.js";
+import { computeWebMCPPolicyCounts } from "./webmcp.js";
+import { escapeHtml, showToast } from "./utils.js";
+
+/** Pure helper: immutably apply a Guardrail policy mutation (defaultMode, rules, deny_tags). */
+export function buildUpdatedGuardrailPolicy(
+  currentPolicy = {},
+  { defaultMode = null, addRule = null, removeRuleIndex = null, addDenyTag = null, removeDenyTag = null } = {},
+) {
+  const next = {
+    ...currentPolicy,
+    default_mode: currentPolicy.default_mode || "ro",
+    rules: Array.isArray(currentPolicy.rules) ? currentPolicy.rules.map((r) => ({ ...r })) : [],
+    deny_tags: Array.isArray(currentPolicy.deny_tags) ? [...currentPolicy.deny_tags] : ["secret", "private"],
+  };
+  if (defaultMode === "ro" || defaultMode === "rw") {
+    next.default_mode = defaultMode;
+  }
+  if (addRule && String(addRule.glob || addRule.pattern || "").trim()) {
+    const pattern = String(addRule.glob || addRule.pattern).trim();
+    const mode = ["ro", "rw", "deny"].includes(addRule.mode) ? addRule.mode : "deny";
+    next.rules.push({ pattern, glob: pattern, mode });
+  }
+  if (Number.isInteger(removeRuleIndex) && removeRuleIndex >= 0 && removeRuleIndex < next.rules.length) {
+    next.rules.splice(removeRuleIndex, 1);
+  }
+  if (addDenyTag && String(addDenyTag).trim()) {
+    const tag = String(addDenyTag).trim().toLowerCase();
+    if (!next.deny_tags.includes(tag)) next.deny_tags.push(tag);
+  }
+  if (removeDenyTag) {
+    next.deny_tags = next.deny_tags.filter((t) => t !== removeDenyTag);
+  }
+  return next;
+}
+
+export function createGuardrailsController({ state, getWebMCPTools = () => [] } = {}) {
+  const $ = (id) => document.getElementById(id);
+  let lastPayload = null;
+
+  async function refresh() {
+    try {
+      lastPayload = await api.getGuardrails();
+      state.guardrailsData = lastPayload;
+      renderDoor();
+      return lastPayload;
+    } catch (err) {
+      const host = $("guardrails-door-body");
+      if (host) {
+        host.innerHTML = `<div class="muted-xs">Guardrails unavailable: ${escapeHtml(err.message)}</div>`;
+      }
+      return null;
+    }
+  }
+
+  async function savePolicy(nextPolicy, toastMsg = "Guardrails policy updated") {
+    try {
+      const res = await api.updateGuardrails(nextPolicy);
+      if (res && res.policy) {
+        lastPayload = { ...lastPayload, policy: res.policy, summary: res.summary || lastPayload?.summary };
+      } else {
+        await refresh();
+      }
+      renderDoor();
+      showToast(toastMsg);
+    } catch (err) {
+      showToast(`Guardrail update failed: ${err.message}`, true);
+    }
+  }
+
+  function renderDoor() {
+    const host = $("guardrails-door-body");
+    if (!host) return;
+    const payload = lastPayload || state.guardrailsData;
+    if (!payload) {
+      host.innerHTML = `<div class="muted-xs">Loading Layer 1 kernel guardrails…</div>`;
+      return;
+    }
+    const pol = payload.policy || {};
+    const summary = payload.summary || {};
+    const audit = Array.isArray(payload.recent_audit) ? payload.recent_audit : [];
+    const defaultMode = String(pol.default_mode || summary.default_mode || "ro").toLowerCase();
+    const rules = Array.isArray(pol.rules) ? pol.rules : [];
+    const denyPatterns = Array.isArray(summary.deny_patterns) ? summary.deny_patterns : [];
+    const denyTags = Array.isArray(pol.deny_tags) ? pol.deny_tags : summary.deny_tags || [];
+    const webmcpCounts = computeWebMCPPolicyCounts(getWebMCPTools(), pol);
+
+    host.innerHTML = `
+      <div class="layer-grid">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Kernel File Access Default Mode</h2>
+              <p class="card-sub">Enforced in Layer 1 kernel before any agent tool or iframe skin sees a path.</p>
+            </div>
+            <div class="popover-row">
+              <button type="button" class="chip-btn${defaultMode === "ro" ? " is-active" : ""}" data-gr-mode="ro">ro (Read-Only)</button>
+              <button type="button" class="chip-btn${defaultMode === "rw" ? " is-active" : ""}" data-gr-mode="rw">rw (Read-Write)</button>
+            </div>
+          </div>
+
+          <div class="subcard" style="margin-top:10px;">
+            <div class="subcard-title"><span>Quick Rule Add</span><span class="pill pill-mono">${rules.length} custom</span></div>
+            <form id="gr-add-rule-form" class="form-row">
+              <input id="gr-rule-glob" class="input" placeholder="glob pattern (e.g. secrets/** or *.env)" required />
+              <select id="gr-rule-mode" class="select select-sm" aria-label="Rule access mode">
+                <option value="deny" selected>deny</option>
+                <option value="ro">ro</option>
+                <option value="rw">rw</option>
+              </select>
+              <button type="submit" class="btn btn-primary btn-sm">Add Rule</button>
+            </form>
+            <div class="item-list" style="margin-top:8px;">
+              ${
+                rules.length
+                  ? rules
+                      .map(
+                        (r, i) => `
+                  <div class="fact-row">
+                    <div><span class="fact-key mono">${escapeHtml(r.pattern || r.glob || "")}</span> · <span class="pill pill-mono">${escapeHtml(r.mode || "deny")}</span></div>
+                    <button type="button" class="btn btn-danger-ghost btn-xs" data-gr-del-rule="${i}">Remove</button>
+                  </div>`,
+                      )
+                      .join("")
+                  : `<div class="muted-xs">No custom workspace rules yet. Floor deny patterns remain enforced.</div>`
+              }
+            </div>
+          </div>
+
+          <div class="subcard" style="margin-top:10px;">
+            <div class="subcard-title"><span>Deny Patterns &amp; Deny Tags</span><span class="pill pill-amber">${denyTags.length} tags</span></div>
+            <div class="muted-xs mono" style="margin-bottom:6px;">Floor deny patterns: ${escapeHtml(denyPatterns.slice(0, 8).join(", ") || "kernel defaults")}</div>
+            <div class="webmcp-policy-row" style="margin-bottom:8px;">
+              ${denyTags.map((t) => `<span class="pill pill-amber mono">#${escapeHtml(t)}</span>`).join("")}
+            </div>
+            <form id="gr-add-tag-form" class="form-row">
+              <input id="gr-deny-tag-input" class="input" placeholder="Add deny tag (e.g. spoiler_locked)" />
+              <button type="submit" class="btn btn-secondary btn-sm">Add Tag</button>
+            </form>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">WebMCP Policy &amp; Security Audit</h2>
+              <p class="card-sub">Live breakdown of auto / confirm / deny tool gates and recent audit decisions.</p>
+            </div>
+            <div class="webmcp-policy-row">
+              <span class="pill pill-emerald">auto: ${webmcpCounts.auto}</span>
+              <span class="pill pill-amber">confirm: ${webmcpCounts.confirm}</span>
+              <span class="pill">deny: ${webmcpCounts.deny}</span>
+            </div>
+          </div>
+          <div class="item-list" style="margin-top:10px;max-height:380px;overflow-y:auto;">
+            ${
+              audit.length
+                ? [...audit]
+                    .reverse()
+                    .slice(0, 30)
+                    .map(
+                      (ev) => `
+                <div class="ev-row">
+                  <div class="ev-row-head">
+                    <span class="mono"><strong>${escapeHtml(ev.decision || ev.action || "audit")}</strong> · ${escapeHtml(ev.actor || "agent")}</span>
+                    <span class="muted-xs mono">${escapeHtml(ev.op || ev.kind || "")}</span>
+                  </div>
+                  <div class="ev-payload">${escapeHtml(ev.target || ev.path || ev.reason || JSON.stringify(ev).slice(0, 120))}</div>
+                </div>`,
+                    )
+                    .join("")
+                : `<div class="muted-xs">No security audit events logged yet.</div>`
+            }
+          </div>
+        </article>
+      </div>
+    `;
+  }
+
+  function renderSettingsSummaryHtml() {
+    const pol = (lastPayload || state.guardrailsData)?.policy || {};
+    const mode = String(pol.default_mode || "ro").toUpperCase();
+    const rulesCount = Array.isArray(pol.rules) ? pol.rules.length : 0;
+    const denyTags = Array.isArray(pol.deny_tags) ? pol.deny_tags : ["secret", "private"];
+    const counts = computeWebMCPPolicyCounts(getWebMCPTools(), pol);
+    return `
+      <div class="subcard" style="margin-top:12px;">
+        <div class="subcard-title">
+          <span>Layer 1 Guardrails &amp; WebMCP Policy</span>
+          <span class="pill pill-mono">default: ${escapeHtml(mode)}</span>
+        </div>
+        <div class="slot-grid">
+          <div class="kv-mini"><div class="kv-mini-label">Custom Rules / Deny Tags</div><div class="kv-mini-val">${rulesCount} rules · ${denyTags.length} deny tags</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">WebMCP Gates</div><div class="kv-mini-val">auto ${counts.auto} · confirm ${counts.confirm} · deny ${counts.deny}</div></div>
+        </div>
+        <div class="popover-row" style="margin-top:8px;">
+          <button type="button" id="btn-settings-open-guardrails" class="btn btn-secondary btn-sm">Open Guardrails &amp; Audit</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function wire() {
+    $("btn-guardrails-refresh")?.addEventListener("click", () => refresh());
+    $("guardrails-door-body")?.addEventListener("click", (ev) => {
+      const modeBtn = ev.target.closest("[data-gr-mode]");
+      if (modeBtn && lastPayload?.policy) {
+        const next = buildUpdatedGuardrailPolicy(lastPayload.policy, { defaultMode: modeBtn.dataset.grMode });
+        savePolicy(next, `Guardrails default mode → ${modeBtn.dataset.grMode}`);
+        return;
+      }
+      const delBtn = ev.target.closest("[data-gr-del-rule]");
+      if (delBtn && lastPayload?.policy) {
+        const idx = Number(delBtn.dataset.grDelRule);
+        const next = buildUpdatedGuardrailPolicy(lastPayload.policy, { removeRuleIndex: idx });
+        savePolicy(next, "Removed guardrail rule");
+      }
+    });
+    $("guardrails-door-body")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (!lastPayload?.policy) return;
+      if (ev.target.id === "gr-add-rule-form") {
+        const glob = $("gr-rule-glob")?.value || "";
+        const mode = $("gr-rule-mode")?.value || "deny";
+        if (!glob.trim()) return;
+        const next = buildUpdatedGuardrailPolicy(lastPayload.policy, { addRule: { glob, mode } });
+        savePolicy(next, `Added ${mode} rule for ${glob.trim()}`);
+      } else if (ev.target.id === "gr-add-tag-form") {
+        const tag = $("gr-deny-tag-input")?.value || "";
+        if (!tag.trim()) return;
+        const next = buildUpdatedGuardrailPolicy(lastPayload.policy, { addDenyTag: tag });
+        savePolicy(next, `Added deny tag #${tag.trim()}`);
+      }
+    });
+  }
+
+  return { refresh, renderDoor, renderSettingsSummaryHtml, wire };
+}

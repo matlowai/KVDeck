@@ -1,0 +1,195 @@
+/**
+ * KVDeck Studio v2 — Global Ctrl+K Fuzzy Command Palette
+ */
+import { STUDIO_THEMES } from "./theme_manager.js";
+import { V2_TUTORIALS } from "./tutorial_scripts.js";
+import { escapeHtml } from "./utils.js";
+
+/** Pure fuzzy filter matching label, category, keywords, or shortcut. */
+export function fuzzyFilterCommands(commands = [], rawQuery = "") {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  if (!q) return commands.slice(0, 20);
+  const terms = q.split(/\s+/).filter(Boolean);
+  const scored = [];
+  for (const cmd of commands) {
+    const hay = `${cmd.label || ""} ${cmd.category || ""} ${cmd.keywords || ""} ${cmd.shortcut || ""}`.toLowerCase();
+    let score = 0;
+    let ok = true;
+    for (const term of terms) {
+      const idx = hay.indexOf(term);
+      if (idx === -1) {
+        ok = false;
+        break;
+      }
+      score += idx === 0 ? 10 : String(cmd.label || "").toLowerCase().includes(term) ? 5 : 2;
+    }
+    if (ok) scored.push({ cmd, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((s) => s.cmd).slice(0, 20);
+}
+
+export function createCommandPaletteController({
+  state,
+  onSwitchDoor,
+  onOpenWorkspace,
+  onSwapSoul,
+  onApplyTheme,
+  onStartTutorial,
+  onToggleEphemeral,
+  onOpenSettings,
+  onToggleVoice,
+  onToggleSrPassthrough,
+  onDescribeView,
+} = {}) {
+  const $ = (id) => document.getElementById(id);
+  let open = false;
+  let filtered = [];
+  let selectedIdx = 0;
+
+  function buildCommands() {
+    const base = [
+      { id: "door:chat", label: "Calm Chat", category: "Doors", keywords: "chat new", action: () => onSwitchDoor?.("chat") },
+      { id: "door:memory", label: "Memory Lab (KV-as-RAM & .kvcore/)", category: "Doors", keywords: "memory kvcore bricks", action: () => onSwitchDoor?.("memory") },
+      { id: "door:compare", label: "Live Compare Arena", category: "Doors", keywords: "compare arena elo", action: () => onSwitchDoor?.("compare") },
+      { id: "door:tools", label: "Tools, WebMCP & Companion KB", category: "Doors", keywords: "tools webmcp kb packs", action: () => onSwitchDoor?.("tools") },
+      { id: "door:guardrails", label: "Guardrails & Security Audit", category: "Doors", keywords: "guardrails audit security ro rw", action: () => onSwitchDoor?.("guardrails") },
+      { id: "ws:chronicler", label: "Chronicler Manuscript (Prose + Craft)", category: "Workspaces", keywords: "novel book chronicler craft", action: () => onOpenWorkspace?.("chronicler") },
+      { id: "ws:code_ide", label: "Code IDE Workbench", category: "Workspaces", keywords: "code editor ide", action: () => onOpenWorkspace?.("code_ide") },
+      { id: "ws:graph", label: "Knowledge Graph Explorer", category: "Workspaces", keywords: "graph entities sandbox", action: () => onOpenWorkspace?.("graph_explorer") },
+      { id: "ws:3d", label: "Spatial Lens 3D Bus", category: "Workspaces", keywords: "3d spatial bus gpu", action: () => onOpenWorkspace?.("spatial_lens") },
+      { id: "act:ephemeral", label: "Toggle Ephemeral / Incognito Chat", category: "Actions", shortcut: "Ctrl+Shift+I", keywords: "incognito temp privacy", action: () => onToggleEphemeral?.() },
+      { id: "act:voice", label: "Launch Direct Neural Audio Voice Orb", category: "Actions", keywords: "voice mic platoear", action: () => onToggleVoice?.() },
+      { id: "act:sr", label: "Toggle Screen-Reader Passthrough", category: "Accessibility", shortcut: "Alt+Shift+S", keywords: "a11y blind screen reader", action: () => onToggleSrPassthrough?.() },
+      { id: "act:describe", label: "Describe Current View (A11y)", category: "Accessibility", shortcut: "Alt+D", keywords: "describe view announce", action: () => onDescribeView?.() },
+      { id: "act:settings", label: "Open Settings Modal", category: "Actions", shortcut: "Ctrl+/", keywords: "settings preferences", action: () => onOpenSettings?.("general") },
+    ];
+    for (const p of state.presets || []) {
+      const id = p.soul_id || p.id || String(p);
+      const name = p.name || id;
+      base.push({
+        id: `soul:${id}`,
+        label: `Swap Soul → ${name}`,
+        category: "Souls (01_soul)",
+        keywords: `soul persona ${id}`,
+        action: () => onSwapSoul?.(id),
+      });
+    }
+    for (const t of STUDIO_THEMES) {
+      base.push({
+        id: `theme:${t.id}`,
+        label: `Theme → ${t.name}`,
+        category: "Themes",
+        keywords: `theme color ${t.id} ${t.mode} ${t.wcag}`,
+        action: () => onApplyTheme?.(t.id),
+      });
+    }
+    for (const tut of V2_TUTORIALS) {
+      base.push({
+        id: `tut:${tut.id}`,
+        label: `Tutorial: ${tut.title}`,
+        category: "Guided Tutorials",
+        keywords: `tutorial penguin demo ${tut.summary}`,
+        action: () => onStartTutorial?.(tut.id, { runMode: "watch" }),
+      });
+    }
+    return base;
+  }
+
+  function renderList() {
+    const listEl = $("cmd-palette-list");
+    if (!listEl) return;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="muted-xs" style="padding:12px;">No matching commands.</div>`;
+      return;
+    }
+    listEl.innerHTML = filtered
+      .map(
+        (c, i) => `
+        <button type="button" class="cmd-item${i === selectedIdx ? " is-selected" : ""}" data-cmd-idx="${i}">
+          <div>
+            <div class="cmd-item-label">${escapeHtml(c.label)}</div>
+            <div class="muted-xs">${escapeHtml(c.category)}</div>
+          </div>
+          ${c.shortcut ? `<span class="pill pill-mono">${escapeHtml(c.shortcut)}</span>` : ""}
+        </button>`,
+      )
+      .join("");
+  }
+
+  function openPalette() {
+    open = true;
+    const bd = $("cmd-palette-backdrop");
+    const inp = $("cmd-palette-input");
+    if (bd) {
+      bd.classList.remove("is-hidden");
+      bd.setAttribute("aria-hidden", "false");
+    }
+    filtered = fuzzyFilterCommands(buildCommands(), "");
+    selectedIdx = 0;
+    renderList();
+    if (inp) {
+      inp.value = "";
+      inp.focus();
+    }
+  }
+
+  function closePalette() {
+    open = false;
+    const bd = $("cmd-palette-backdrop");
+    if (bd) {
+      bd.classList.add("is-hidden");
+      bd.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  function runSelected(idx = selectedIdx) {
+    const picked = filtered[idx];
+    if (!picked) return;
+    closePalette();
+    picked.action?.();
+  }
+
+  function wire() {
+    $("cmd-palette-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target.id === "cmd-palette-backdrop") closePalette();
+    });
+    $("cmd-palette-input")?.addEventListener("input", (ev) => {
+      filtered = fuzzyFilterCommands(buildCommands(), ev.target.value);
+      selectedIdx = 0;
+      renderList();
+    });
+    $("cmd-palette-input")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        selectedIdx = filtered.length ? (selectedIdx + 1) % filtered.length : 0;
+        renderList();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        selectedIdx = filtered.length ? (selectedIdx - 1 + filtered.length) % filtered.length : 0;
+        renderList();
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        runSelected();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closePalette();
+      }
+    });
+    $("cmd-palette-list")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-cmd-idx]");
+      if (btn) runSelected(Number(btn.dataset.cmdIdx));
+    });
+    window.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        if (open) closePalette();
+        else openPalette();
+      } else if (ev.key === "Escape" && open) {
+        closePalette();
+      }
+    });
+  }
+
+  return { open: openPalette, close: closePalette, isOpen: () => open, wire };
+}

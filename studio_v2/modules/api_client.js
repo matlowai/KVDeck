@@ -266,6 +266,38 @@ export const api = {
     return requestJson("/api/studio/webmcp/result", { method: "POST", body: payload });
   },
 
+  // Wave B — Undo, Watchdog, Tutorials, Catalog & Lenses
+  undoLast() {
+    return requestJson("/api/studio/undo", { method: "POST", body: {} });
+  },
+
+  getWatchdogStatus() {
+    return requestJson("/api/studio/watchdog/status");
+  },
+
+  stageTutorialScene(scene) {
+    return requestJson("/api/studio/tutorials/stage", { method: "POST", body: { scene } });
+  },
+
+  askTutorialHelper(question, { tutorialContext = null, useLlm = false } = {}) {
+    return requestJson("/api/studio/tutorials/helper", {
+      method: "POST",
+      body: { question, tutorial_context: tutorialContext, use_llm: Boolean(useLlm) },
+    });
+  },
+
+  queryCatalog(kql) {
+    return requestJson("/api/studio/catalog/query", { method: "POST", body: { kql } });
+  },
+
+  listLenses() {
+    return requestJson("/api/studio/lenses");
+  },
+
+  activateLens(lensId) {
+    return requestJson("/api/studio/lenses", { method: "POST", body: { activate: lensId } });
+  },
+
   async streamChat(
     {
       message,
@@ -281,6 +313,8 @@ export const api = {
       systemPromptOverride = null,
       backendUrlOverride = null,
       laneId = null,
+      ephemeral = false,
+      codingAgent = false,
     },
     handlers = {},
   ) {
@@ -293,6 +327,8 @@ export const api = {
       enable_tools: Boolean(enableTools),
       allow_native_bricks: Boolean(allowNativeBricks),
     };
+    if (ephemeral) body.ephemeral = true;
+    if (codingAgent) body.coding_agent = true;
     if (sessionId) body.session_id = sessionId;
     if (model) body.model = model;
     if (modelOverride) body.model_override = modelOverride;

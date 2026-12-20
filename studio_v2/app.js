@@ -2,14 +2,19 @@
  * KVDeck Studio v2 — Thin Multi-Door Bootstrapper & Door 1 Chat Controller
  */
 import { DBFS_FLOOR, DEFAULT_MAX_TOKENS, api } from "./api.js";
+import { createA11yAndWatchdogController } from "./modules/a11y_voice.js";
 import { createArenaCompareController } from "./modules/arena_compare.js";
+import { createCommandPaletteController } from "./modules/command_palette.js";
 import { createMemoryLabController } from "./modules/door_memory.js";
 import { createVoiceStageController } from "./modules/door_voice.js";
+import { createGuardrailsController } from "./modules/guardrails_panel.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
 import { renderBackbonePopover } from "./modules/pipeline_topology.js";
 import { createSettingsModalController } from "./modules/settings_modal.js";
 import { createSkinHostController } from "./modules/skin_host.js";
-import { initThemeAndPrefs } from "./modules/theme_manager.js";
+import { createSlashComposerController, parseSlashInvocation } from "./modules/slash_commands.js";
+import { applyTheme, initThemeAndPrefs } from "./modules/theme_manager.js";
+import { createTutorialEngineController } from "./modules/tutorial_engine.js";
 import { createWebMCPController } from "./modules/webmcp.js";
 import {
   TIER0_CHECK_SUBTITLE,
@@ -40,6 +45,9 @@ const state = {
   drawerOpen: false,
   drawerTab: "config",
   policyMode: "kv_os",
+  ephemeralMode: false,
+  codingAgentMode: false,
+  enableToolsMode: false,
   theme: "obsidian-dark",
   devMode: false,
   neuralLinkXray: false,
@@ -107,6 +115,11 @@ let arenaCompare = null;
 let settingsModal = null;
 let skinHost = null;
 let webmcp = null;
+let guardrailsCtrl = null;
+let slashComposer = null;
+let tutorialsCtrl = null;
+let cmdPalette = null;
+let a11yCtrl = null;
 
 function renderChrome() {
   const caps = state.capabilities;
@@ -136,6 +149,29 @@ function renderChrome() {
   document.querySelectorAll(".chip-btn[data-policy]").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.policy === state.policyMode);
   });
+  const hlPolicy = $("btn-hairline-policy");
+  if (hlPolicy) {
+    hlPolicy.textContent = state.policyMode === "legacy" ? "Legacy Flat" : "KV-OS";
+    hlPolicy.classList.toggle("is-active", state.policyMode === "kv_os");
+  }
+  const hlAgent = $("btn-hairline-coding-agent");
+  if (hlAgent) {
+    hlAgent.classList.toggle("is-active", Boolean(state.codingAgentMode));
+    hlAgent.setAttribute("aria-pressed", String(Boolean(state.codingAgentMode)));
+  }
+  const hlTools = $("btn-hairline-tools");
+  if (hlTools) {
+    hlTools.classList.toggle("is-active", Boolean(state.enableToolsMode));
+    hlTools.setAttribute("aria-pressed", String(Boolean(state.enableToolsMode)));
+  }
+  const ephBtn = $("btn-ephemeral-toggle");
+  if (ephBtn) {
+    ephBtn.classList.toggle("is-active", Boolean(state.ephemeralMode));
+    ephBtn.setAttribute("aria-pressed", String(Boolean(state.ephemeralMode)));
+    if ($("ephemeral-btn-label")) {
+      $("ephemeral-btn-label").textContent = state.ephemeralMode ? "Incognito ON" : "Incognito";
+    }
+  }
 }
 
 function renderSidebarLists() {
@@ -297,12 +333,99 @@ function appendCompletedVoiceTurnToChat(msg) {
   renderChatMessages();
 }
 
+async function handleSlashDispatch({ cmd, arg }) {
+  try {
+    if (cmd === "/mount") {
+      if (!arg) return showToast("Usage: /mount <workspace/path>", true);
+      await api.mountFile(arg, "T1");
+      a11yCtrl?.playEarcon("mount_ok");
+      showToast(`Mounted ${arg} (T1)`);
+      await refreshLightState();
+    } else if (cmd === "/unmount") {
+      if (!arg) return showToast("Usage: /unmount <brick_id>", true);
+      await api.evictBrick(arg);
+      showToast(`Evicted ${arg} to T4 Vault`);
+      await refreshLightState();
+    } else if (cmd === "/kql") {
+      const res = await api.queryCatalog(arg || "SELECT path FROM files LIMIT 10");
+      const rows = Array.isArray(res?.rows) ? res.rows.length : 0;
+      showToast(`KQL returned ${rows} row(s)`);
+      state.chatTurns.push({ role: "assistant", content: `KQL result (${rows} rows):\n${JSON.stringify(res?.rows || res, null, 2).slice(0, 1400)}`, think: "", streaming: false });
+      renderChatMessages();
+    } else if (cmd === "/lens") {
+      if (!arg) return showToast("Usage: /lens <lens_id>", true);
+      await api.activateLens(arg);
+      showToast(`Activated lens: ${arg}`);
+      await refreshLightState();
+    } else if (cmd === "/soul") {
+      if (!arg) return showToast("Usage: /soul <preset_id>", true);
+      await swapSoulByPreset(arg);
+    } else if (cmd === "/retcon") {
+      if (!arg) return showToast("Usage: /retcon <fact_key>", true);
+      await api.editCoreLayer({ layer: "02_episodic", action: "tombstone_fact", data: { key: arg, reason: "slash_retcon" } });
+      showToast(`RetconShear tombstoned '${arg}'`);
+      await refreshCoreAndEvents();
+    } else if (cmd === "/compare") {
+      switchDoor("compare");
+    } else if (cmd === "/voice") {
+      await enterVoiceMode();
+    } else if (cmd === "/sleep") {
+      const res = await api.runSleepConsolidate({});
+      showToast(`SHY Sleep complete (decayed=${res.decayed_bricks ?? 0})`);
+      await refreshCoreAndEvents();
+    } else if (cmd === "/guardrails") {
+      switchDoor("guardrails");
+    } else if (cmd === "/tutorials") {
+      tutorialsCtrl?.start("t1_tetris_snake", { runMode: "watch" });
+    } else if (cmd === "/chronicler") {
+      await openWorkspace("chronicler");
+    } else if (cmd === "/code") {
+      await openWorkspace("code_ide");
+    } else if (cmd === "/graph") {
+      await openWorkspace("graph_explorer");
+    } else if (cmd === "/3d") {
+      await openWorkspace("spatial_lens");
+    } else if (cmd === "/council") {
+      showToast("Opening Blind Challenge / Steering Council…");
+      document.dispatchEvent(new CustomEvent("kvdeck:open_challenge", { detail: { mode: "council", prompt: arg } }));
+    } else if (cmd === "/sigkv") {
+      showToast(arg ? `SIGKV nudge queued: ${arg}` : "SIGKV: type during streaming to steer mid-thought");
+      document.dispatchEvent(new CustomEvent("kvdeck:sigkv_nudge", { detail: { text: arg } }));
+    }
+  } catch (err) {
+    a11yCtrl?.playEarcon("error");
+    showToast(`${cmd} failed: ${err.message}`, true);
+  }
+}
+
+function toggleEphemeralMode() {
+  state.ephemeralMode = !state.ephemeralMode;
+  renderChrome();
+  const msg = state.ephemeralMode
+    ? "Ephemeral / Incognito Chat ON (02_episodic writes disabled)"
+    : "Ephemeral / Incognito Chat OFF";
+  a11yCtrl?.announceLive(msg);
+  showToast(msg);
+}
+
 async function handleSendChat(evt) {
   evt.preventDefault();
   if (state.chatStreaming) return;
   const input = $("chat-input");
   const msg = String(input?.value || "").trim();
   if (!msg) return;
+
+  const slashInv = parseSlashInvocation(msg);
+  if (slashInv) {
+    if (input) {
+      input.value = "";
+      input.style.height = "auto";
+    }
+    slashComposer?.hide();
+    syncComposerButtons();
+    await handleSlashDispatch(slashInv);
+    return;
+  }
 
   if (state.clearPromptOnSubmit) {
     input.value = "";
@@ -322,10 +445,12 @@ async function handleSendChat(evt) {
     await api.streamChat(
       {
         message: msg,
-        contextMode: state.policyMode,
+        contextMode: state.ephemeralMode ? "legacy" : state.policyMode,
         maxTokens: DEFAULT_MAX_TOKENS,
-        enableTools: false,
+        enableTools: Boolean(state.enableToolsMode),
         allowNativeBricks: allowNative,
+        ephemeral: Boolean(state.ephemeralMode),
+        codingAgent: Boolean(state.codingAgentMode),
       },
       {
         onEvent(evName, payload) {
@@ -346,6 +471,7 @@ async function handleSendChat(evt) {
               inspector?.renderEffectiveConfig();
             }
             renderChatMessages();
+            a11yCtrl?.speakAssistantTurn(assistantTurn.content, { thinkTokens: assistantTurn.think.length });
           } else if (evName === "error") {
             assistantTurn.streaming = false;
             assistantTurn.content += `\n[Error: ${payload.error || "Unknown stream error"}]`;
@@ -408,6 +534,8 @@ function switchDoor(door) {
     arenaCompare?.renderAll();
   } else if (door === "tools") {
     webmcp?.refreshPacksAndStatus();
+  } else if (door === "guardrails") {
+    guardrailsCtrl?.refresh();
   }
 }
 
@@ -654,6 +782,69 @@ function wireEvents() {
       skinHost?.broadcastTheme(themeId);
     },
     onRefreshCore: refreshCoreAndEvents,
+    getTutorialsHubHtml: () => tutorialsCtrl?.renderHubHtml() || "",
+    getGuardrailsSummaryHtml: () => guardrailsCtrl?.renderSettingsSummaryHtml() || "",
+    onStartTutorial: (id, opts) => tutorialsCtrl?.start(id, opts),
+    onRecoverTutorials: async () => {
+      await tutorialsCtrl?.stop({ restore: true });
+      showToast("Workspace recovered from tutorial staging");
+      await refreshLightState();
+    },
+    getA11yPrefs: () => a11yCtrl?.getPrefs() || { srPassthrough: false, earconsEnabled: true },
+    onToggleSrPassthrough: (en) => a11yCtrl?.toggleSrPassthrough(en),
+    onToggleEarcons: (en) => a11yCtrl?.setEarconsEnabled(en),
+    onDescribeView: () => a11yCtrl?.describeCurrentView(),
+  });
+
+  guardrailsCtrl = createGuardrailsController({
+    state,
+    getWebMCPTools: () => webmcp?.getStatus()?.allTools?.map((n) => ({ name: n })) || [],
+  });
+
+  tutorialsCtrl = createTutorialEngineController({
+    onSwitchDoor: switchDoor,
+    onOpenWorkspace: (wsId) => openWorkspace(wsId),
+  });
+
+  a11yCtrl = createA11yAndWatchdogController({
+    state,
+    getActiveWorkspaceId: () => skinHost?.getActiveWorkspaceId() || null,
+    onToggleEphemeral: toggleEphemeralMode,
+  });
+
+  slashComposer = createSlashComposerController({
+    state,
+    onDispatchSlash: handleSlashDispatch,
+    onMountAtPath: async (path) => {
+      try {
+        await api.mountFile(path, "T1");
+        a11yCtrl?.playEarcon("mount_ok");
+        showToast(`Mounted @${path} into T1`);
+        await refreshLightState();
+      } catch (err) {
+        showToast(`Mount failed: ${err.message}`, true);
+      }
+    },
+    onSyncComposerButtons: syncComposerButtons,
+  });
+
+  cmdPalette = createCommandPaletteController({
+    state,
+    onSwitchDoor: switchDoor,
+    onOpenWorkspace: (wsId) => openWorkspace(wsId),
+    onSwapSoul: swapSoulByPreset,
+    onApplyTheme: (tId) => {
+      const chosen = applyTheme(tId);
+      state.theme = chosen;
+      skinHost?.broadcastTheme(chosen);
+      showToast(`Theme → ${chosen}`);
+    },
+    onStartTutorial: (id, opts) => tutorialsCtrl?.start(id, opts),
+    onToggleEphemeral: toggleEphemeralMode,
+    onOpenSettings: (tab) => settingsModal?.open(tab),
+    onToggleVoice: () => enterVoiceMode(),
+    onToggleSrPassthrough: () => a11yCtrl?.toggleSrPassthrough(),
+    onDescribeView: () => a11yCtrl?.describeCurrentView(),
   });
 
   skinHost = createSkinHostController({
@@ -690,6 +881,11 @@ function wireEvents() {
   settingsModal.wire();
   skinHost.wire();
   webmcp.wire();
+  guardrailsCtrl.wire();
+  slashComposer.wire();
+  tutorialsCtrl.wire();
+  cmdPalette.wire();
+  a11yCtrl.wire();
 
   $("btn-sidebar-collapse")?.addEventListener("click", () => {
     state.sidebarCollapsed = true;
@@ -756,11 +952,49 @@ function wireEvents() {
     e.target.style.height = "auto";
     e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;
     syncComposerButtons();
+    slashComposer?.handleInput();
   });
   $("chat-input")?.addEventListener("keydown", (e) => {
+    if (slashComposer?.handleKeyDown(e)) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       $("chat-form")?.requestSubmit();
+    }
+  });
+  $("btn-ephemeral-toggle")?.addEventListener("click", () => toggleEphemeralMode());
+  $("btn-hairline-policy")?.addEventListener("click", () => {
+    state.policyMode = state.policyMode === "kv_os" ? "legacy" : "kv_os";
+    renderChrome();
+    renderBackboneMenu();
+    showToast(`Policy → ${state.policyMode === "kv_os" ? "KV-OS" : "Legacy Flat"}`);
+  });
+  $("btn-hairline-coding-agent")?.addEventListener("click", () => {
+    state.codingAgentMode = !state.codingAgentMode;
+    renderChrome();
+    showToast(`Coding Agent ${state.codingAgentMode ? "ON" : "OFF"}`);
+  });
+  $("btn-hairline-tools")?.addEventListener("click", () => {
+    state.enableToolsMode = !state.enableToolsMode;
+    renderChrome();
+    showToast(`KV + Catalog + WebMCP Tools ${state.enableToolsMode ? "ON" : "OFF"}`);
+  });
+  $("btn-hairline-sync")?.addEventListener("click", async () => {
+    try {
+      await api.syncKv();
+      a11yCtrl?.playEarcon("mount_ok");
+      showToast("KV Bus synced");
+      await refreshLightState();
+    } catch (err) {
+      showToast(`Sync failed: ${err.message}`, true);
+    }
+  });
+  $("btn-hairline-undo")?.addEventListener("click", async () => {
+    try {
+      await api.undoLast();
+      showToast("Undid last KV/file mutation");
+      await refreshLightState();
+    } catch (err) {
+      showToast(`Undo: ${err.message}`, true);
     }
   });
 

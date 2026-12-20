@@ -1,0 +1,273 @@
+/* KVDeck Studio v2 — Wave B Styles: Slash Menu, @path, Hairline Strip, Ephemeral, Ctrl+K, Tutorials & Watchdog */
+@layer components {
+  /* Top-Right Ephemeral / Incognito Chat Toggle */
+  .ephemeral-top-btn {
+    position: absolute;
+    top: 16px;
+    right: 20px;
+    z-index: 25;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-2);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+  .ephemeral-top-btn:hover {
+    color: var(--text-1);
+    border-color: var(--border-strong);
+  }
+  .ephemeral-top-btn.is-active {
+    background: var(--amber-bg);
+    border-color: var(--amber-bd);
+    color: var(--amber);
+  }
+
+  /* Flow-style `/` Direct Organ Bypass & `@path` Autocomplete Card */
+  .slash-menu {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 0;
+    right: 0;
+    z-index: 45;
+    max-height: 310px;
+    overflow-y: auto;
+    border-radius: 16px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.5);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .slash-menu.is-hidden {
+    display: none;
+  }
+  .slash-menu-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-3);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .slash-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-1);
+    text-align: left;
+    cursor: pointer;
+  }
+  .slash-item:hover,
+  .slash-item.is-selected {
+    background: var(--surface-2);
+  }
+  .slash-cmd {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--emerald-hi);
+    white-space: nowrap;
+  }
+  .slash-desc {
+    font-size: 12px;
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Subtle Under-Composer Hairline Action Strip */
+  .composer-hairline-strip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+  }
+  .hairline-chip {
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-2);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .hairline-chip:hover {
+    color: var(--text-1);
+    background: var(--hover-bg);
+  }
+  .hairline-chip.is-active {
+    background: var(--emerald-bg);
+    border-color: var(--emerald-bd);
+    color: var(--emerald-hi);
+  }
+
+  /* Global Ctrl+K Command Palette */
+  .cmd-palette-modal {
+    width: min(580px, 92vw);
+    border-radius: 18px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .cmd-palette-head {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .cmd-palette-list {
+    max-height: 360px;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cmd-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-1);
+    text-align: left;
+    cursor: pointer;
+  }
+  .cmd-item:hover,
+  .cmd-item.is-selected {
+    background: var(--surface-2);
+  }
+  .cmd-item-label {
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  /* Yellow-Orb Voiced Tutorial HUD & Beacon */
+  .v2-tut-orb {
+    position: fixed;
+    z-index: 95;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: radial-gradient(circle, #fef08a 0%, #f59e0b 65%, rgba(245, 158, 11, 0) 100%);
+    box-shadow: 0 0 18px 6px rgba(245, 158, 11, 0.55);
+    pointer-events: none;
+    transition: left 0.35s ease, top 0.35s ease;
+  }
+  .v2-tut-orb.is-hidden {
+    display: none;
+  }
+  .v2-tut-glow {
+    outline: 2px solid var(--amber) !important;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.22) !important;
+  }
+  .v2-tutorial-hud {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 90;
+    width: min(370px, 90vw);
+    padding: 14px;
+    border-radius: 16px;
+    background: var(--surface);
+    border: 1px solid var(--amber-bd);
+    box-shadow: 0 20px 52px rgba(0, 0, 0, 0.56);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .v2-tutorial-hud.is-hidden {
+    display: none;
+  }
+  .tut-hud-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .tut-hud-brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .tut-hud-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-1);
+  }
+  .tut-step-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--amber);
+    margin-bottom: 4px;
+  }
+  .tut-step-text {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-2);
+    line-height: 1.45;
+  }
+  .tut-hud-actions,
+  .tut-helper-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Quiet LCARS Watchdog Alert Badge (hidden unless YELLOW/RED or MemAvailable < 14 GiB) */
+  .watchdog-alert-pill {
+    font-size: 10.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    padding: 2px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--amber-bd);
+    background: var(--amber-bg);
+    color: var(--amber);
+  }
+  .watchdog-alert-pill.sev-red {
+    border-color: var(--red-bd);
+    background: var(--red-bg);
+    color: var(--red);
+  }
+  .watchdog-alert-pill.is-hidden {
+    display: none;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+}
