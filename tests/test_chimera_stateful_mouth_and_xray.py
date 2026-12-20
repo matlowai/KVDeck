@@ -388,6 +388,144 @@ class TestStatefulMouthStreamClient(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_push_delta_thread_safety_concurrent_abort_and_finish(self) -> None:
+        pcm_b64 = base64.b64encode(_pcm16_tone(128, amp=1500)).decode("ascii")
+
+        # 1. Stateful stream: abort() MUST NOT deadlock when push_delta() is blocked in HTTP I/O,
+        #    and an in-flight push returning 404 or stale audio after abort MUST cleanly return [].
+        push_entered = threading.Event()
+        release_push = threading.Event()
+        abort_called = threading.Event()
+        post_calls: list[dict[str, Any]] = []
+        post_lock = threading.Lock()
+
+        def _gated_stream_post(url: str, payload: Mapping[str, Any], _timeout: float) -> tuple[int, dict[str, Any]]:
+            body = dict(payload)
+            with post_lock:
+                post_calls.append(body)
+            action = body.get("action")
+            if action == "open":
+                return 200, {"ok": True, "stream_id": "sid_race_1", "sample_rate": 24_000, "provider_id": "mock_stream"}
+            if action == "push":
+                push_entered.set()
+                release_push.wait(timeout=3.0)
+                if abort_called.is_set():
+                    return 404, {"ok": False, "error": "stream aborted"}
+                return 200, {"ok": True, "pcm16_b64": pcm_b64, "ttfa_ms": 33.0, "provider_id": "mock_stream"}
+            if action == "abort":
+                abort_called.set()
+                return 200, {"ok": True, "aborted": True, "stream_id": body.get("stream_id")}
+            return 200, {"ok": True, "pcm16_b64": pcm_b64}
+
+        client = StatefulMouthStreamClient(
+            mouth_url="http://127.0.0.1:18830/v1/mouth/speak",
+            post_json_fn=_gated_stream_post,
+        )
+        handle = client.open_turn(steering_scales={"warm": 0.3})
+        push_result: dict[str, Any] = {}
+
+        def _run_push() -> None:
+            try:
+                push_result["chunks"] = handle.push_delta("In flight ")
+            except Exception as exc:  # pragma: no cover
+                push_result["error"] = exc
+
+        t_push = threading.Thread(target=_run_push, daemon=True)
+        t_push.start()
+        self.assertTrue(push_entered.wait(timeout=2.0), "push_delta did not enter HTTP post")
+
+        # Abort while push_delta is mid-HTTP — must complete immediately without lock deadlock!
+        abort_res = handle.abort(reason="barge_in_race")
+        self.assertTrue(abort_res.get("aborted"))
+        self.assertTrue(handle.aborted)
+        self.assertTrue(handle.closed)
+
+        release_push.set()
+        t_push.join(timeout=2.0)
+        self.assertFalse(t_push.is_alive())
+        self.assertNotIn("error", push_result)
+        self.assertEqual(push_result["chunks"], [])
+        self.assertEqual(handle.audio_chunks_received, 0)
+        # Subsequent push after abort is a clean no-op
+        calls_before = len(post_calls)
+        self.assertEqual(handle.push_delta("after abort"), [])
+        self.assertEqual(len(post_calls), calls_before)
+
+        # 2. Fallback speak mode: concurrent push_delta() + finish() never double-speak or lose counts
+        speak_calls: list[dict[str, Any]] = []
+        speak_lock = threading.Lock()
+
+        def _fallback_post(url: str, payload: Mapping[str, Any], _timeout: float) -> tuple[int, dict[str, Any]]:
+            if url.endswith("/v1/mouth/stream"):
+                return 404, {"ok": False, "error": "no stream"}
+            with speak_lock:
+                speak_calls.append(dict(payload))
+            return 200, {"ok": True, "pcm16_b64": pcm_b64, "ttfa_ms": 19.5, "provider_id": "mock_fallback"}
+
+        fb_client = StatefulMouthStreamClient(
+            mouth_url="http://127.0.0.1:18830/v1/mouth/speak",
+            post_json_fn=_fallback_post,
+        )
+        fb_handle = fb_client.open_turn(
+            steering_scales={"warm": 0.4},
+            style_cue="whisper",
+            temperature=0.72,
+            max_frames=320,
+            sample_rate=24_000,
+        )
+        self.assertEqual(fb_handle.mode, "fallback_speak")
+
+        n_workers = 12
+        start_barrier = threading.Barrier(n_workers + 1)
+        errors: list[Exception] = []
+        total_returned_chunks = 0
+        chunks_lock = threading.Lock()
+
+        def _push_worker(idx: int) -> None:
+            nonlocal total_returned_chunks
+            try:
+                start_barrier.wait(timeout=2.0)
+                res = fb_handle.push_delta(f"Sentence {idx}. ")
+                with chunks_lock:
+                    total_returned_chunks += len(res)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        def _finish_worker() -> None:
+            nonlocal total_returned_chunks
+            try:
+                start_barrier.wait(timeout=2.0)
+                res = fb_handle.finish("Final tail")
+                with chunks_lock:
+                    total_returned_chunks += len(res)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        workers = [threading.Thread(target=_push_worker, args=(i,), daemon=True) for i in range(n_workers)]
+        workers.append(threading.Thread(target=_finish_worker, daemon=True))
+        for w in workers:
+            w.start()
+        for w in workers:
+            w.join(timeout=3.0)
+            self.assertFalse(w.is_alive())
+
+        self.assertEqual(errors, [])
+        self.assertTrue(fb_handle.closed)
+        self.assertEqual(fb_handle._fallback_buf, "")
+        self.assertEqual(fb_handle.pushed_chunks, len(speak_calls))
+        self.assertEqual(fb_handle.audio_chunks_received, total_returned_chunks)
+        spoken_texts = [c["text"] for c in speak_calls]
+        # Zero duplicate sentences spoken across concurrent push_delta + finish!
+        self.assertEqual(len(spoken_texts), len(set(spoken_texts)))
+        self.assertGreaterEqual(len(speak_calls), 1)
+        # Verify prosody & synthesis controls were preserved in fallback_speak payload!
+        first_call = speak_calls[0]
+        self.assertEqual(first_call["steering_scales"], {"warm": 0.4})
+        self.assertEqual(first_call["style_cue"], "whisper")
+        self.assertAlmostEqual(first_call["temperature"], 0.72)
+        self.assertEqual(first_call["max_frames"], 320)
+        self.assertEqual(first_call["sample_rate"], 24_000)
+
 
 class TestDirectAudioSessionStatefulMouthAndXray(unittest.TestCase):
     def test_session_streams_single_mouth_turn_and_gates_xray(self) -> None:

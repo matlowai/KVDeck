@@ -4,6 +4,12 @@
 import { api } from "./api_client.js";
 import { escapeHtml } from "./utils.js";
 
+export function resolveWorkspaceFileTierLabel(file) {
+  const tier = file?.kv_tier ? String(file.kv_tier).trim() : "";
+  if (tier) return tier;
+  return file?.mounted ? "Mounted" : "—";
+}
+
 export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
   const $ = (id) => document.getElementById(id);
   let filesCache = [];
@@ -26,7 +32,11 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
       .map((f) => {
         const p = String(f.path || f || "");
         const activeCls = p === activeFilePath ? " is-active" : "";
-        const dot = f.kv_tier || f.mounted ? `<span class="ws-file-dot" title="Mounted in KV (${escapeHtml(f.kv_tier || "T1")})"></span>` : "";
+        const tier = f?.kv_tier ? String(f.kv_tier).trim() : "";
+        const badgeLabel = resolveWorkspaceFileTierLabel(f);
+        const dot = tier || f?.mounted
+          ? `<span class="ws-file-dot" data-kv-tier="${escapeHtml(badgeLabel)}" title="${tier ? `Mounted in KV (${escapeHtml(tier)})` : "Mounted in KV"}"></span>`
+          : "";
         return `<button type="button" class="ws-file-item${activeCls}" data-ws-open-file="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="ws-file-name">${escapeHtml(p)}</span>${dot}</button>`;
       })
       .join("");

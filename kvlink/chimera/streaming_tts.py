@@ -627,6 +627,8 @@ class StatefulMouthTurnHandle:
         steering_scales: dict[str, float],
         style_cue: Optional[str] = None,
         provider_id: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_frames: Optional[int] = None,
     ) -> None:
         self._client = client
         self.mode = mode  # "stateful_stream" | "fallback_speak"
@@ -635,6 +637,8 @@ class StatefulMouthTurnHandle:
         self.mouth_mode = str(mouth_mode)
         self.steering_scales = dict(steering_scales)
         self.style_cue = style_cue
+        self.temperature = float(temperature) if temperature is not None else None
+        self.max_frames = int(max_frames) if max_frames is not None else None
         self.provider_id = str(
             provider_id
             or ("chimera-mouth-stateful-stream" if mode == "stateful_stream" else "chimera-mouth-speak-fallback")
@@ -648,72 +652,110 @@ class StatefulMouthTurnHandle:
         self._lock = threading.Lock()
 
     def push_delta(self, text_delta: str) -> list[bytes]:
-        if not text_delta or self.closed or self.aborted:
+        if not text_delta:
             return []
-        if self.mode == "stateful_stream":
-            self.pushed_chunks += 1
+        delta_str = str(text_delta)
+        sentences: list[str] = []
+        with self._lock:
+            if self.closed or self.aborted:
+                return []
+            mode = self.mode
+            if mode == "stateful_stream":
+                self.pushed_chunks += 1
+                stream_id = self.stream_id
+                sample_rate = self.sample_rate
+            else:
+                # Backward-compatible fallback to `/v1/mouth/speak` on natural sentence boundaries
+                self._fallback_buf += delta_str
+                while True:
+                    m = re.search(r"[.!?\n]+(?:\s+|$)", self._fallback_buf)
+                    if not m:
+                        break
+                    sent = self._fallback_buf[: m.end()].strip()
+                    self._fallback_buf = self._fallback_buf[m.end() :]
+                    if sent:
+                        sentences.append(sent)
+
+        if mode == "stateful_stream":
             status, resp = self._client._post(
                 self._client.stream_url,
                 {
                     "action": "push",
-                    "stream_id": self.stream_id,
-                    "text_delta": str(text_delta),
-                    "sample_rate": self.sample_rate,
+                    "stream_id": stream_id,
+                    "text_delta": delta_str,
+                    "sample_rate": sample_rate,
                 },
             )
             if status >= 400 or not resp.get("ok", True):
+                with self._lock:
+                    if self.aborted:
+                        return []
                 raise RuntimeError(f"POST /v1/mouth/stream push failed (HTTP {status}): {resp}")
-            if resp.get("ttfa_ms") is not None and self.ttfa_ms is None:
-                self.ttfa_ms = float(resp["ttfa_ms"])
-            if resp.get("provider_id"):
-                self.provider_id = str(resp["provider_id"])
             chunks = _decode_mouth_response_pcm16(resp)
-            self.audio_chunks_received += len(chunks)
+            with self._lock:
+                if self.aborted:
+                    return []
+                if resp.get("ttfa_ms") is not None and self.ttfa_ms is None:
+                    self.ttfa_ms = float(resp["ttfa_ms"])
+                if resp.get("provider_id"):
+                    self.provider_id = str(resp["provider_id"])
+                self.audio_chunks_received += len(chunks)
             return chunks
 
-        # Backward-compatible fallback to `/v1/mouth/speak` on natural sentence boundaries
-        self._fallback_buf += str(text_delta)
         out: list[bytes] = []
-        while True:
-            m = re.search(r"[.!?\n]+(?:\s+|$)", self._fallback_buf)
-            if not m:
-                break
-            sent = self._fallback_buf[: m.end()].strip()
-            self._fallback_buf = self._fallback_buf[m.end() :]
-            if sent:
-                out.extend(self._speak_fallback_text(sent))
+        for sent in sentences:
+            with self._lock:
+                if self.aborted:
+                    return []
+            out.extend(self._speak_fallback_text(sent))
+        with self._lock:
+            if self.aborted:
+                return []
         return out
 
     def finish(self, text_delta: Optional[str] = None) -> list[bytes]:
+        tail = ""
         with self._lock:
-            if self.closed:
+            if self.closed or self.aborted:
                 return []
             self.closed = True
-        if self.aborted:
-            return []
+            mode = self.mode
+            if mode == "stateful_stream":
+                stream_id = self.stream_id
+                sample_rate = self.sample_rate
+                if text_delta:
+                    self.pushed_chunks += 1
+            else:
+                if text_delta:
+                    self._fallback_buf += str(text_delta)
+                tail = self._fallback_buf.strip()
+                self._fallback_buf = ""
 
-        if self.mode == "stateful_stream":
+        if mode == "stateful_stream":
             payload: dict[str, Any] = {
                 "action": "finish",
-                "stream_id": self.stream_id,
-                "sample_rate": self.sample_rate,
+                "stream_id": stream_id,
+                "sample_rate": sample_rate,
             }
             if text_delta:
                 payload["text_delta"] = str(text_delta)
-                self.pushed_chunks += 1
             status, resp = self._client._post(self._client.stream_url, payload)
             if status >= 400 or not resp.get("ok", True):
+                with self._lock:
+                    if self.aborted:
+                        return []
                 raise RuntimeError(f"POST /v1/mouth/stream finish failed (HTTP {status}): {resp}")
-            if resp.get("ttfa_ms") is not None and self.ttfa_ms is None:
-                self.ttfa_ms = float(resp["ttfa_ms"])
             chunks = _decode_mouth_response_pcm16(resp)
-            self.audio_chunks_received += len(chunks)
+            with self._lock:
+                if self.aborted:
+                    return []
+                if resp.get("ttfa_ms") is not None and self.ttfa_ms is None:
+                    self.ttfa_ms = float(resp["ttfa_ms"])
+                if resp.get("provider_id"):
+                    self.provider_id = str(resp["provider_id"])
+                self.audio_chunks_received += len(chunks)
             return chunks
 
-        if text_delta:
-            self._fallback_buf += str(text_delta)
-        tail = self._fallback_buf.strip()
-        self._fallback_buf = ""
         if tail:
             return self._speak_fallback_text(tail)
         return []
@@ -724,14 +766,16 @@ class StatefulMouthTurnHandle:
             self.aborted = True
             self.closed = True
             self._fallback_buf = ""
-        if already or self.mode != "stateful_stream" or not self.stream_id:
-            return {"ok": True, "aborted": True, "mode": self.mode, "stream_id": self.stream_id, "reason": reason}
+            mode = self.mode
+            stream_id = self.stream_id
+        if already or mode != "stateful_stream" or not stream_id:
+            return {"ok": True, "aborted": True, "mode": mode, "stream_id": stream_id, "reason": reason}
         try:
             status, resp = self._client._post(
                 self._client.stream_url,
                 {
                     "action": "abort",
-                    "stream_id": self.stream_id,
+                    "stream_id": stream_id,
                     "reason": str(reason),
                 },
             )
@@ -742,23 +786,37 @@ class StatefulMouthTurnHandle:
             return {"ok": False, "aborted": True, "error": str(exc)}
 
     def _speak_fallback_text(self, text: str) -> list[bytes]:
-        self.pushed_chunks += 1
-        status, resp = self._client._post(
-            self._client.speak_url,
-            {
+        with self._lock:
+            if self.aborted:
+                return []
+            self.pushed_chunks += 1
+            payload: dict[str, Any] = {
                 "text": text,
                 "mouth_mode": self.mouth_mode,
                 "steering_scales": dict(self.steering_scales),
                 "sample_rate": self.sample_rate,
-                **({"style_cue": self.style_cue} if self.style_cue else {}),
-            },
-        )
+            }
+            if self.style_cue:
+                payload["style_cue"] = self.style_cue
+            if self.temperature is not None:
+                payload["temperature"] = self.temperature
+            if self.max_frames is not None:
+                payload["max_frames"] = self.max_frames
+        status, resp = self._client._post(self._client.speak_url, payload)
         if status >= 400 or not resp.get("ok", True):
+            with self._lock:
+                if self.aborted:
+                    return []
             raise RuntimeError(f"POST /v1/mouth/speak fallback failed (HTTP {status}): {resp}")
-        if resp.get("provider_id"):
-            self.provider_id = str(resp["provider_id"])
         chunks = _decode_mouth_response_pcm16(resp)
-        self.audio_chunks_received += len(chunks)
+        with self._lock:
+            if self.aborted:
+                return []
+            if resp.get("ttfa_ms") is not None and self.ttfa_ms is None:
+                self.ttfa_ms = float(resp["ttfa_ms"])
+            if resp.get("provider_id"):
+                self.provider_id = str(resp["provider_id"])
+            self.audio_chunks_received += len(chunks)
         return chunks
 
 
@@ -870,6 +928,8 @@ class StatefulMouthStreamClient:
                     steering_scales=scales,
                     style_cue=style_cue,
                     provider_id=resp.get("provider_id"),
+                    temperature=float(temperature),
+                    max_frames=int(max_frames) if max_frames is not None else None,
                 )
             else:
                 raise RuntimeError(f"POST /v1/mouth/stream open failed (HTTP {status}): {resp}")
@@ -882,6 +942,8 @@ class StatefulMouthStreamClient:
             mouth_mode=mouth_mode,
             steering_scales=scales,
             style_cue=style_cue,
+            temperature=float(temperature),
+            max_frames=int(max_frames) if max_frames is not None else None,
         )
 
 

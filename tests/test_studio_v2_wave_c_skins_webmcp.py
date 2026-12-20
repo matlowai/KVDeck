@@ -40,7 +40,7 @@ def test_wave_c_js_syntax_and_loc_budget():
         proc = subprocess.run(["node", "--check", str(jf)], capture_output=True, text=True)
         assert proc.returncode == 0, f"node --check failed for {jf}: {proc.stderr}"
 
-    for name in ("skin_sdk_shim.js", "skin_iframe_bridge.js", "skin_host.js", "webmcp.js"):
+    for name in ("skin_sdk_shim.js", "skin_iframe_bridge.js", "skin_host.js", "workspace_files.js", "webmcp.js"):
         loc = len((STUDIO_V2_DIR / "modules" / name).read_text(encoding="utf-8").splitlines())
         assert loc <= 450, f"{name} exceeded 450 LOC modular cap ({loc} lines)"
 
@@ -248,6 +248,142 @@ def test_wave_c_default_skin_stylesheet_for_omitted_manifest_styles():
     assert out["omitted"] == "/skins/code_ide/styles.css"
     assert out["explicit"] == "/skins/chronicler/styles.css"
     assert out["disabled"] is None
+
+
+def test_wave_c_skin_host_switcher_rollback_and_workspace_files_truthful_badge():
+    # Static contract guard: workspace_files.js must never fabricate "T1" when kv_tier is absent
+    wf_src = (STUDIO_V2_DIR / "modules" / "workspace_files.js").read_text(encoding="utf-8")
+    assert 'f.kv_tier || "T1"' not in wf_src
+    assert "f.kv_tier || 'T1'" not in wf_src
+
+    out = _run_node_module(
+        """
+        const elements = new Map();
+        function makeEl(id, extra = {}) {
+          const listeners = new Map();
+          const el = {
+            id,
+            value: "",
+            innerHTML: "",
+            textContent: "",
+            dataset: {},
+            options: [],
+            classList: {
+              _set: new Set(),
+              add(c) { this._set.add(c); },
+              remove(c) { this._set.delete(c); },
+              toggle(c, force) {
+                if (force === undefined) {
+                  if (this._set.has(c)) this._set.delete(c);
+                  else this._set.add(c);
+                } else if (force) this._set.add(c);
+                else this._set.delete(c);
+              },
+            },
+            setAttribute(k, v) { this[k] = v; },
+            appendChild(child) {
+              if (this.options && child.value !== undefined) this.options.push(child);
+              this._lastChild = child;
+              return child;
+            },
+            remove() {},
+            addEventListener(type, fn) { listeners.set(type, fn); },
+            dispatch(type, ev) { return listeners.get(type)?.(ev); },
+            ...extra,
+          };
+          elements.set(id, el);
+          return el;
+        }
+
+        const switcher = makeEl("workspace-stage-switcher");
+        makeEl("workspace-skin-host");
+        makeEl("workspace-companion-host");
+        makeEl("workspace-stage-title");
+        makeEl("workspace-stage-tabs");
+        makeEl("workspace-files-list");
+        makeEl("workspace-files-drawer");
+        makeEl("btn-workspace-files-toggle");
+
+        globalThis.document = {
+          documentElement: { dataset: { theme: "obsidian-dark" } },
+          getElementById: (id) => elements.get(id) || null,
+          createElement: (tag) => makeEl(`_${tag}`),
+        };
+        globalThis.fetch = async () => {
+          const payload = {
+            ok: true,
+            skins: [],
+            files: [
+              { path: "mounted_no_tier.py", mounted: true },
+              { path: "mounted_t2.py", mounted: true, kv_tier: "T2" },
+              { path: "unmounted.py", mounted: false },
+            ],
+          };
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            text: async () => JSON.stringify(payload),
+            json: async () => payload,
+          };
+        };
+
+        import { createSkinHostController } from "./studio_v2/modules/skin_host.js";
+        import {
+          createWorkspaceFilesDrawer,
+          resolveWorkspaceFileTierLabel,
+        } from "./studio_v2/modules/workspace_files.js";
+
+        const host = createSkinHostController({ state: { studioState: {}, theme: "obsidian-dark" } });
+        host.wire();
+
+        // 1. Mount spatial_lens -> switcher syncs to "spatial_lens"
+        const r1 = await host.mountWorkspace("spatial_lens");
+        const afterMountValue = switcher.value;
+
+        // 2. Simulate switcher change to an unknown workspace -> must roll back switcher.value to "spatial_lens"
+        switcher.value = "nonexistent_skin";
+        switcher.dispatch("change", { target: switcher });
+        await new Promise((r) => setTimeout(r, 30));
+        const afterFailedSwitchValue = switcher.value;
+
+        // 3. unmountWorkspace() must cleanly reset switcher.value to ""
+        host.unmountWorkspace();
+        const afterUnmountValue = switcher.value;
+
+        // 4. Workspace files drawer truthful badge (no fabricated "T1")
+        const drawer = createWorkspaceFilesDrawer();
+        await drawer.sync(true);
+        const listHtml = elements.get("workspace-files-list").innerHTML;
+
+        console.log(JSON.stringify({
+          r1Ok: r1.ok,
+          afterMountValue,
+          afterFailedSwitchValue,
+          afterUnmountValue,
+          activeAfterUnmount: host.getActiveWorkspaceId(),
+          tierMountedNoTier: resolveWorkspaceFileTierLabel({ path: "a.py", mounted: true }),
+          tierExplicitT2: resolveWorkspaceFileTierLabel({ path: "b.py", mounted: true, kv_tier: "T2" }),
+          tierUnmounted: resolveWorkspaceFileTierLabel({ path: "c.py", mounted: false }),
+          listHtml,
+        }));
+        """
+    )
+
+    assert out["r1Ok"] is True
+    assert out["afterMountValue"] == "spatial_lens"
+    assert out["afterFailedSwitchValue"] == "spatial_lens"
+    assert out["afterUnmountValue"] == ""
+    assert out["activeAfterUnmount"] is None
+    assert out["tierMountedNoTier"] == "Mounted"
+    assert out["tierExplicitT2"] == "T2"
+    assert out["tierUnmounted"] == "—"
+    assert 'data-kv-tier="Mounted"' in out["listHtml"]
+    assert 'title="Mounted in KV"' in out["listHtml"]
+    assert 'data-kv-tier="T2"' in out["listHtml"]
+    assert 'title="Mounted in KV (T2)"' in out["listHtml"]
+    assert "(T1)" not in out["listHtml"]
+    assert 'data-kv-tier="T1"' not in out["listHtml"]
 
 
 def test_wave_c_validate_all_builtin_skins():

@@ -257,6 +257,8 @@ export function createSkinHostController({
     }
     const hostEl = $("workspace-skin-host");
     if (hostEl) hostEl.innerHTML = "";
+    const switcher = $("workspace-stage-switcher");
+    if (switcher) switcher.value = "";
     activeWorkspaceId = null;
     activeManifest = null;
     activeTabId = null;
@@ -339,7 +341,10 @@ export function createSkinHostController({
     activeWorkspaceId = workspaceId;
 
     const hostEl = $("workspace-skin-host");
-    if (!hostEl) return { ok: false, error: "workspace-skin-host missing" };
+    if (!hostEl) {
+      activeWorkspaceId = null;
+      return { ok: false, error: "workspace-skin-host missing" };
+    }
 
     if (workspaceId === "spatial_lens") {
       const frameState = buildSpatialLensFrameState(true, SPATIAL_LENS_DEFAULT_PATH);
@@ -358,6 +363,7 @@ export function createSkinHostController({
 
     const manifest = findSkinManifest(workspaceId);
     if (!manifest) {
+      activeWorkspaceId = null;
       hostEl.innerHTML = `<div class="muted-xs" style="padding:24px;">Workspace skin '${escapeHtml(workspaceId)}' not found.</div>`;
       return { ok: false, error: `Unknown workspace: ${workspaceId}` };
     }
@@ -386,6 +392,9 @@ export function createSkinHostController({
       await workspaceFilesDrawer.sync(manifest.id === "code_ide");
       return { ok: true, workspaceId: manifest.id, trustMode };
     } catch (err) {
+      activeWorkspaceId = null;
+      activeManifest = null;
+      activeTabId = null;
       hostEl.innerHTML = `<div class="muted-xs" style="padding:24px;">Failed to mount ${escapeHtml(manifest.name || manifest.id)}: ${escapeHtml(err.message)}</div>`;
       showToast(`Workspace mount failed: ${err.message}`, true);
       return { ok: false, error: err.message };
@@ -400,8 +409,14 @@ export function createSkinHostController({
 
   function wire() {
     $("workspace-stage-switcher")?.addEventListener("change", (ev) => {
-      const nextId = ev.target.value;
-      if (nextId && nextId !== activeWorkspaceId) mountWorkspace(nextId).catch(() => {});
+      const switcher = ev.target;
+      const nextId = switcher?.value;
+      if (!nextId || nextId === activeWorkspaceId) return;
+      const prevId = activeWorkspaceId;
+      Promise.resolve(mountWorkspace(nextId)).then(
+        (res) => { if (!res?.ok && switcher) switcher.value = prevId || ""; },
+        () => { if (switcher) switcher.value = prevId || ""; },
+      );
     });
     $("workspace-stage-tabs")?.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-ws-tab]");
