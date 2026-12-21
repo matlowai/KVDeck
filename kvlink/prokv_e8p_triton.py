@@ -271,12 +271,12 @@ def _resolve_pos_offset(positions: Any) -> int:
     import torch
 
     if torch.is_tensor(positions):
-        flat = positions.reshape(-1)
-        if flat.numel() == 0:
+        pos_i64 = positions.to(dtype=torch.int64).reshape(-1)
+        if pos_i64.numel() == 0:
             return 0
-        if flat.numel() > 1 and not bool(torch.all(flat[1:] - flat[:-1] == 1).item()):
+        if pos_i64.numel() > 1 and not bool(torch.all(pos_i64[1:] - pos_i64[:-1] == 1).item()):
             raise ValueError("non_contiguous_positions_require_reference_or_gather")
-        return int(flat[0].item())
+        return int(pos_i64[0].item())
     if hasattr(positions, "__len__"):
         seq = list(positions.flat) if hasattr(positions, "flat") else list(positions)
         if not seq:
@@ -304,10 +304,26 @@ def launch_a3_folded_triton_scores(
             raise ValueError(f"launch_a3_folded_triton_scores requires CUDA tensor for {name}")
         if ten.device != device:
             raise ValueError(f"launch_a3_folded_triton_scores device mismatch for {name}: {ten.device} != {device}")
+    if q_folded.ndim != 3:
+        raise ValueError(f"q_folded must be 3D (H_kv, G_gqa, D), got {tuple(q_folded.shape)}")
     h_kv, g_gqa, dim = int(q_folded.shape[0]), int(q_folded.shape[1]), int(q_folded.shape[2])
     if dim != int(config.head_dim):
         raise ValueError(f"q_folded head_dim={dim} != config.head_dim={config.head_dim}")
-    t_len = int(scales.shape[1]) if scales.ndim == 2 else int(scales.numel() // h_kv)
+    if tuple(q_raw.shape) != (h_kv, g_gqa, dim):
+        raise ValueError(f"q_raw shape {tuple(q_raw.shape)} != expected {(h_kv, g_gqa, dim)}")
+    if tuple(mu_k.shape) != (h_kv, dim):
+        raise ValueError(f"mu_k shape {tuple(mu_k.shape)} != expected {(h_kv, dim)}")
+    if scales.ndim == 2:
+        if int(scales.shape[0]) != h_kv:
+            raise ValueError(f"scales shape {tuple(scales.shape)} != expected ({h_kv}, T)")
+        t_len = int(scales.shape[1])
+    elif scales.ndim == 1 and h_kv > 0 and scales.numel() % h_kv == 0:
+        t_len = int(scales.numel() // h_kv)
+    else:
+        raise ValueError(f"scales must have shape ({h_kv}, T) or flat numel divisible by {h_kv}, got {tuple(scales.shape)}")
+    e8_lead = tuple(int(s) for s in e8_codes_or_packed.shape[:-1])
+    if e8_lead not in ((h_kv, t_len), (h_kv * t_len,)):
+        raise ValueError(f"e8_codes_or_packed leading shape {e8_lead} != ({h_kv}, {t_len}) or ({h_kv * t_len},)")
     if t_len == 0:
         return torch.empty((h_kv, g_gqa, 0), dtype=torch.float32, device=device)
     is_packed = e8_codes_or_packed.dtype == torch.uint8
