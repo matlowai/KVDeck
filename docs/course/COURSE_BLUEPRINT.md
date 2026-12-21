@@ -1,6 +1,6 @@
 # Course Blueprint & Super-Structure: *From Attention to Composable Minds*
 
-> **Status:** Complete `v0.5.15` Repo-Concept Sync (`2026-12-21`, `CP63b+ / T247c-d / T249–T301 / M12 Virtual-Memory KV OS`, `KVLink @ 035c3fa`, **Alpha / Research Preview — Under Active Proofing**) — All **13 modules (`M00`–`M12`)** + **12 interactive `.ipynb` labs** + `M12` zero-GPU verification suite + 2 primers + 2 starter `.kvcore` bundles are synced through Ritual `#7` Iter `#19`: **Flagship Capstone `M12` (Million-Token Virtual-Memory KV OS, `T249–T298`)** serving `C=64 @ 1,048,576 (1M)` hybrid `30-GDN / 10-QSA` inside **`1.309 GiB` VRAM (`1,004.3×` vs. `1,288.75 GiB` BF16; `0.4445 GiB` / `2,891.1×` compact)** at **`0.565 ms/agent`** (`36.18 ms` 40L, `[0.0]*63` isolation, `0 B` leak) across 6 layers (Pre-RoPE `E8P-18b` + `V-Sink-2` + `s_EM`, `129 KiB` `D2` FPS-16 landmarks + double-buffered PCIe `V4-TC-Stream`, `512`-tok `Split-LSE Adaptive >= 99.5% Sparse-V`, `GDN-Monoid-Skip` + `4 KiB` Lazy-Scale CoW + `max(beta)` guard + branchless Triton, `H4+LogVol` + Centered `CrossCheck [L15,19,23]` + `2×2`-Equiv `H_8 KVBridge`, & H3 Pre-RoPE Slice-Isolated `Hybrid Adaptive-α_t + E8P-18b`), **5 Empirical KVDeck Agentic Laws (`M07 §7.7`, `T254–T301`)** (Pure-Omission `RetconShear`, Epistemic-Amnesia Thinking Spiral, Opposite-Polarity Assistant-Fork Collapse, Prefix Policy / Role-Anchor / Symptom-Overfit, & `AST-V8` 32-commit real-git `pytest -W error` climb `18.8% → 84.4%` on both Igor & Qwen4), and **QSA-Orthogonality Law + Super-Additive `MLP-Only` Compilation (`M10 §5.F`, `T273+T285`) + `dpo_v16` (`488` pairs, `56` strictly real, `errors=0`, `T247c/d+T295`)** ([`CONVERGENCE_AND_ATTRIBUTION.md`](../CONVERGENCE_AND_ATTRIBUTION.md)).  
+> **Status:** Complete `v0.5.16` Repo-Concept Sync (`2026-12-21`, `CP64+ / T242–T246 / T322–T329 / M13 Lockstep Sparse-ROI Video Batching`, `KVLink @ f9132cb`, `ComfyUI-MAINodes @ 819a2d7`, **Alpha / Research Preview — Under Active Proofing**) — All **14 modules (`M00`–`M13`)** + **13 interactive `.ipynb` labs** + `M12` zero-GPU verification suite + 2 primers + 2 starter `.kvcore` bundles are synced through Ritual `#7` Iter `#20`: **New Module `M13` (Lockstep Sparse-ROI Multi-Variation Video Batching & 1-Block Crystal Weight Reuse)** shipping `4` simultaneous `864×480 × 73f` AV video clips (`MiniMax-H3 Alpha v0.5b`, `balanced_w4a8_early_sigma`) in **`54.08 s` vs. `134.62 s` (`2.49× faster`) inside `11.85 GiB` VRAM** (`Batch-2 = 37.39 s [1.80×] / 10.84 GiB`, `13,633,200` FFN tokens saved, `w_i8_reuses = 4,900`, `max_live_kv_blocks = 1`, `outside_bg_max_abs_err = 0.0`, `outside_roi_ssim = 0.9994–0.9995`, `selectivity = 37.6–52.4×`), building on **Capstone `M12` (Million-Token Virtual-Memory KV OS, `T249–T298`)** serving `C=64 @ 1,048,576 (1M)` hybrid `30-GDN / 10-QSA` inside **`1.309 GiB` VRAM (`1,004.3×` vs. `1,288.75 GiB` BF16; `0.4445 GiB` / `2,891.1×` compact)** at **`0.565 ms/agent`**, **5 Empirical KVDeck Agentic Laws (`M07 §7.7`, `T254–T301`)**, and **QSA-Orthogonality Law + `dpo_v16` (`M10 §5.F`)** ([`CONVERGENCE_AND_ATTRIBUTION.md`](../CONVERGENCE_AND_ATTRIBUTION.md)).  
 > **Audience:** ML engineers, systems builders, and researchers with a solid baseline (PyTorch, Transformers, attention, basic linear algebra, LoRA) who want to follow, reproduce, and push the frontier of **KVDeck / KVLink**.  
 > **Style (3-Beat Module Rhythm):**  
 > 1. **Core Text (`modules/M0X_*.md`):** Physical intuition & code first → minimal exact math → real lab receipts (wins **and** honest kills).  
@@ -50,11 +50,14 @@ flowchart TD
     M09 --> M12["M12: Million-Token Virtual-Memory KV OS (C=64 @ 1M)"]
     M10 --> M12
     M11 --> M12
+    M08 --> M13["M13: Lockstep Sparse-ROI Video Batching & 1-Block Crystal Reuse"]
+    M09 --> M13
+    M12 --> M13
 ```
 
 ---
 
-## 2. Detailed Module-by-Module Scaffold (`M00` – `M12`)
+## 2. Detailed Module-by-Module Scaffold (`M00` – `M13`)
 
 ### Module 0 (`M00`) — Measurement Hygiene & The Anti-Sandbagging Contract
 - **Prerequisite:** Basic Python + running an LLM API call.
@@ -242,6 +245,15 @@ flowchart TD
 
 ---
 
+### Module 13 (`M13`) — Lockstep Sparse-ROI Multi-Variation Video Batching & 1-Block Crystal Weight Reuse
+- **Prerequisite:** `M00`, `M08`, `M09`, `M12`.
+- **Learning Objectives:** Eliminate naive `4×` serial video generation waste (`134.62 s`) and naive `50`-block KV OOM walls by stepping Base + `K` variations in lockstep one DiT block at a time (`max_live_kv_blocks = 1`), combining Active-Token FFN Packing, isolated asymmetric Sparse-ROI attention `Q_act × [K_bg | K_act_v | K_txt]`, and Design B `Λ16` 1-Block `w_i8` weight reuse.
+- **First-Principles Topics:** `H3DiffBranchCache` (`T242–T243`, packed-3D `NestedTensor` & 4D-stereo audio fixes); `T246` Active-Token FFN Packing (`5.10×` FFN / `4.43×` transient VRAM, `0.0` outside drift); `T322/T327` Lockstep 1-Block `(K_bg, V_bg)` Sparse-ROI Streaming (`H3LockstepBlockEngine`, `live_kv_blocks_after = 0`); `T329` Design B `Λ16` 1-Block `w_i8` Reuse (`_LockstepBlockWeightReuseGuard`, `w_i8_reuses = 4,900`); live Penguin Story `864×480 × 73f` shipped ComfyUI proof (`Batch-1 = 33.66 s / 9.95 GiB`, `Batch-2 = 37.39 s [1.80×] / 10.84 GiB`, `Batch-4 = 54.08 s [2.49×] / 11.85 GiB`, `outside_roi_ssim = 0.9994–0.9995`, `selectivity = 37.6–52.4×`, `0` frozen frames, `0` audio clips).
+- **Code Anchors (`ComfyUI-MAINodes @ 819a2d7`):** `h3_lockstep_variation_batch.py`, `h3_diff_branch_alpha.py`, `examples/h3_penguin_story_fast_variations_batch.json`.
+- **Interactive Notebook (`notebooks/M13_lockstep_sparse_roi_batching.ipynb`):** 1-block vs. 50-block KV VRAM simulator, Active-Token FFN Packing FLOP & `0.0` outside-ROI test, Sparse-ROI attention equivalence & zero cross-variation bleed probe, and `(K, fork_step, α)` scaling sweep reproducing `1.80×` and `2.49×`.
+
+---
+
 ## 3. Master Cross-Reference Matrix (Audit View)
 
 | Mod | Primary Law(s) | Core Math Tool | Headline Empirical Proof | Honest Kill / Boundary | Live `KVLink` / `Helios` Code | Runnable Lab |
@@ -260,6 +272,7 @@ flowchart TD
 | **M11** | L1, L5, L3 | Pre-patch test oracle, `<patch>` + `R4`, `CrossCheck`, Zero-$H_1$ Gate + `Igor` 4-Role Steering Council & `30`-Sec Pre-Merge Gate | `3.96×` decode; `15/15` `<patch>`; `CrossCheck`; **`< 5 ms` zero-$H_1$ gate (`1.0000` AUROC) → `Igor` `2.41 s` rescue cascade, `16/16` blind red-teamer, `$0.00` `Igor` 4-Role Council (`12/12`, `0/4` FPR, `7–0` blind shutout) & anti-hagiography QA (`84.6%` ROI)** | `DWS-30` false-spec seduction; **honest `Takens-H1` `KILL` (`0.37` AUROC)**; `11.5%` friction denominator & `30`-sec pre-merge diff gate | `config_registry.py`, `crosscheck.py`, `think_loop_guard.py`, `red_teamer.py`, `tool_repair.py`, `coding_ab.py` | `M11.ipynb` |
 
 | **M12** | L1, L2, L3 | `E8P-18b` (`m/4` FP16 TC), `D2` FPS-16, `512`-tok `Split-LSE`, `GDN-Monoid` + `4 KiB` Lazy-Scale CoW, Centered `CrossCheck`, `2×2`-Equiv `H_8 KVBridge` | **`C=64 @ 1M` in `1.309 GiB` (`1,004×`) @ `0.565 ms/ag`**, `[0.0]*63` isolation, `100%` Qwen4 `1M` recall (`40.7 µs`), `72.6%` 0-B GDN heads, `+4.6–9.0 dB` H3 `Adaptive-α_t` | `EmbedKV` `KILL`; inner-loop `64`-tok `tile_lse` & Fixed `8k` Diffuse `KILL`; BF16 RTN / Naive Chunk-Skip GDN stall; raw `relu(-cos_h)` `0.50` AUROC; Post-RoPE & unisolated `TempoKV` | `kvb_format.py`, `prokv_e8p.py`, `prokv_e8p_triton.py`, `keystone_kvb.py` | Beat 2 CPU Exercises |
+| **M13** | L1, L3, L5 | `1`-Block `(K_bg, V_bg)` Lockstep, Active-Token FFN Packing, Isolated `Q_act × [K_bg \| K_act_v \| K_txt]`, Design B `Λ16` `w_i8` Reuse | **4 simultaneous `864×480 × 73f` AV clips in `54.08 s` vs `134.62 s` (`2.49×`) inside `11.85 GiB` VRAM** (`Batch-2 = 1.80× / 10.84 GiB`), `13.63M` FFN toks saved, `4,900` `w_i8` reuses, `SSIM 0.9994–0.9995`, `selectivity 37.6–52.4×` | Naive `50`-block KV OOM; `torch.where` FFN 100% FLOP waste; packed-3D `NestedTensor` & 4D stereo `(B,32,2,T_a)` traps; `>60%` ROI dense fallback guard | `ComfyUI-MAINodes`: `h3_lockstep_variation_batch.py`, `h3_diff_branch_alpha.py`, `examples/h3_penguin_story_fast_variations_batch.json` | `M13.ipynb` |
 ---
 
 ## 4. Gap Audit Resolution & Landed Course Verification Ledger (`2026-12-16 19:42 EST`)
