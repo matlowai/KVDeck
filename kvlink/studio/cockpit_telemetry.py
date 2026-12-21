@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.studio.cockpit_contract import sanitize_spoken_summary
+from kvlink.studio.cockpit_observations import queue_observations
 from kvlink.studio.cockpit_ops import stable_digest, strip_local_paths_from_text
 
 
@@ -169,6 +170,7 @@ def benchmark_receipts(data: Mapping[str, Any]) -> list[dict[str, Any]]:
             "id": str(item.get("id") or ""),
             "title": sanitize_spoken_summary(strip_local_paths_from_text(item.get("title")), max_words=25),
             "lane": item.get("lane"), "provenance": item.get("provenance"),
+            "arc_id": item.get("arc"), "stage": item.get("stage"),
             "observed_utc": item.get("completed_utc"), "summary": summary,
             "mean_gen": count("MeanGen"), "max_gen": count("MaxGen"), "cutoffs": cutoffs,
             "rates": [float(x) for x in re.findall(r"(?<![.,\d])(\d+(?:\.\d+)?)\s*tok/s\b", summary, re.I)[:10]],
@@ -208,12 +210,14 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
         }
 
     receipts = []
+    observed_queue = {}
     queue_file = base_dir / "work_queue.json"
     if queue_file.is_file():
         try:
             queue = json.loads(queue_file.read_text(encoding="utf-8"))
             if isinstance(queue, Mapping):
                 receipts = benchmark_receipts(queue)
+                observed_queue = queue_observations(queue)
         except (OSError, ValueError, TypeError):
             omissions.append({"source": "benchmark_receipts", "reason": "read_error"})
 
@@ -343,6 +347,7 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
         omissions.append({"source": "retro", "reason": "history_missing"})
 
     return {
+        **observed_queue,
         "benchmark_receipts": receipts,
         "fleet_health": fleet_health,
         "bridge_feed": bridge_feed,

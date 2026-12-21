@@ -144,3 +144,40 @@
   .cp-button { border:1px solid ButtonText; }
   .cp-button[aria-pressed=true] { border:3px double Highlight; }
 }
+
+/* Current operating mode and declared service footprints share the cockpit palette. */
+.cp-context {
+  display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr);
+  background: var(--rail); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  font-size: 13px; color: var(--text-2);
+}
+.cp-focus, .cp-services { min-width: 0; padding: 14px 18px; }
+.cp-focus { border-inline-end: 1px solid var(--border); }
+.cp-context :is(b,h3,strong) { color: var(--text-1); }
+.cp-focus > strong { display:block; margin:6px 0; font-size:18px; letter-spacing:-.02em; }
+.cp-services h3 { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:6px; }
+.cp-services small { font-weight:400; font-size:12px; color:var(--text-2); }
+.cp-resident { border-bottom:1px solid var(--border); }
+.cp-resident:last-child { border-bottom:0; }
+#mission-control-root .cp-resident summary {
+  display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr) 7rem minmax(0,1.3fr);
+  align-items:center; gap:8px; padding:8px 0; line-height:1.35;
+}
+.cp-service::before { content:"▸"; margin-inline-end:7px; color:var(--emerald-hi); }
+.cp-resident[open] .cp-service::before { content:"▾"; }
+.cp-resident .cp-tag { width:fit-content; }
+.cp-footprint { text-align:end; }
+.cp-guard { margin-block:6px; padding:6px 10px; border-inline-start:2px solid var(--amber);
+  background:var(--surface-2); color:var(--text-1); font-size:12px; }
+.cp-verdicts { padding:6px 0; }
+#cp-activity .cp-event strong { color:var(--text-1); }
+@container (max-width: 970px) {
+  .cp-context { grid-template-columns:minmax(0,1fr); }
+  .cp-focus { border-inline-end:0; border-bottom:1px solid var(--border); }
+}
+@container (max-width: 760px) {
+  #mission-control-root .cp-resident summary { grid-template-columns: minmax(0,1fr) auto; min-height:44px; }
+  .cp-resident .cp-service { grid-column:1/-1; }
+  .cp-footprint { grid-column:1/-1; text-align:start; }
+  .cp-focus,.cp-services { padding:12px; }
+}

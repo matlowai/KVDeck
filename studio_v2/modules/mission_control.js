@@ -289,7 +289,12 @@ export function createMissionControlController({ state, onRefreshLight, onOpen, 
     if(cp==="mode")return focus(id);
     if(cp==="brief")return describe();
     if(cp==="mic"){$("btn-voice-mute")?.click();b.textContent=state.micMuted?"Unmute mic":"Mute mic";return;}
-    if(cp==="models"){ui.tab="models";await render();$("cp-activity")?.querySelector("button")?.focus();return;}
+    if(cp==="models"||cp==="quality") {
+      ui.tab=cp;
+      await render();
+      $("cp-activity")?.querySelector('[aria-pressed="true"]')?.focus();
+      return;
+    }
     if(cp==="more"||cp==="less"){ui.limit=cp==="more"?Infinity:5;await render();root.querySelector('[data-cp="more"],[data-cp="less"]')?.focus();return;}
     if(cp==="mute") {
       a11y()?.setEarconsEnabled(ui.muted);ui.muted=!ui.muted;

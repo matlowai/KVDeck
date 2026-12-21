@@ -40,6 +40,9 @@ from kvlink.studio.cockpit_contract import (
     validate_cockpit_tool_args,
 )
 from kvlink.studio.cockpit_media import compute_fd_sha256_and_size, validate_media_filepath
+from kvlink.studio.cockpit_observations import (
+    annotate_renders, clip_fields, focus_view, merge_quality, resident_view,
+)
 from kvlink.studio.cockpit_ops import (
     CockpitOperationError,
     IdempotencyLedger,
@@ -506,6 +509,7 @@ def _normalize_ready_item(
         "tier": tier,
         "priority_score": prio_score,
         "status": item_status,
+        **clip_fields(raw_item),
         "triage_bucket": bucket,
         "score_10": _clamp_axis_score(raw_score),
         "est_minutes": est_minutes,
@@ -846,6 +850,9 @@ def normalize_mission_control_snapshot(
     )
 
     telem = dict(telemetry or {})
+    annotate_renders(ready_frontier, generation, telem)
+    for lane in queue_lanes:
+        annotate_renders(lane["tasks"], generation, telem)
     fleet_health = telem.get("fleet_health") or src.get("fleet_health") or {
         "observed_utc": None,
         "stale": True,
@@ -904,11 +911,9 @@ def normalize_mission_control_snapshot(
         "waiting_human": waiting_human,
         "recent_done": recent_done,
         "fleet_health": fleet_health,
-        "focus": {"mode": (src.get("focus") or {}).get("mode")} if isinstance(src.get("focus"), Mapping) else {},
-        "residents": {
-            str(key): {k: v.get(k) for k in ("lane", "state", "updated_utc", "port")}
-            for key, v in (src.get("residents") or {}).items() if isinstance(v, Mapping)
-        } if isinstance(src.get("residents"), Mapping) else {},
+        "focus": focus_view(src.get("focus")),
+        "residents": resident_view(src.get("residents")),
+        "quality_receipts": merge_quality(src, telem, recent_done),
         "bridge_feed": bridge_feed,
         "local_llms": local_llms,
         "benchmark_receipts": list(telem.get("benchmark_receipts") or src.get("benchmark_receipts") or []),

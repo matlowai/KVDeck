@@ -896,6 +896,15 @@ def _http_post_json(url: str, payload: Mapping[str, Any], *, timeout_s: float = 
     return parsed if isinstance(parsed, dict) else {"result": parsed}
 
 
+def _has_tool_channel(frame: Mapping[str, Any]) -> bool:
+    choices = frame.get("choices")
+    return bool(frame.get("tool_calls")) or (isinstance(choices, list) and any(
+        isinstance(c, Mapping) and any(
+            isinstance(c.get(key), Mapping) and bool(c[key].get("tool_calls")) for key in ("message", "delta")
+        ) for c in choices
+    ))
+
+
 def _http_post_sse_or_json(
     url: str,
     payload: Mapping[str, Any],
@@ -927,8 +936,14 @@ def _http_post_sse_or_json(
     raw_text_acc = ""
     raw_reasoning_acc = ""
     token_ids: list[int] = []
-    sse_chunks: list[dict[str, Any]] = []
+    last_chunk: dict[str, Any] = {}
+    chunk_count = 0
     streamed_sse = False
+    # Preserve the real tool channel across deltas, including a trailing usage frame.
+    wire_records: list[str] = []
+    saw_calls = False
+    stream_done = False
+    stream_invalid = False
 
     def _emit(t_delta: str, a_delta: str) -> None:
         if on_delta is not None and (t_delta or a_delta):
@@ -972,6 +987,7 @@ def _http_post_sse_or_json(
             parsed = json.loads(full_body) if full_body.strip() else {}
             if not isinstance(parsed, dict):
                 parsed = {"result": parsed}
+            saw_calls = _has_tool_channel(parsed)
             raw_content = ""
             reasoning_content = ""
             if isinstance(parsed.get("choices"), list) and parsed["choices"]:
@@ -1007,6 +1023,7 @@ def _http_post_sse_or_json(
                 "token_ids": token_ids,
                 "raw_response": parsed,
                 "streamed": False,
+                **({"tool_wire": [full_body]} if saw_calls else {}),
             }
 
         streamed_sse = True
@@ -1030,16 +1047,22 @@ def _http_post_sse_or_json(
                 continue
             data_str = stripped[5:].strip()
             if data_str == "[DONE]":
+                stream_done = True
                 break
             if not data_str:
                 continue
+            wire_records.append(data_str)
             try:
                 chunk = json.loads(data_str)
             except json.JSONDecodeError:
+                stream_invalid = True
                 continue
             if not isinstance(chunk, dict):
+                stream_invalid = True
                 continue
-            sse_chunks.append(chunk)
+            saw_calls |= _has_tool_channel(chunk)
+            last_chunk = chunk
+            chunk_count += 1
 
             if isinstance(chunk.get("choices"), list) and chunk["choices"]:
                 c0 = chunk["choices"][0]
@@ -1085,8 +1108,10 @@ def _http_post_sse_or_json(
     return {
         "raw_content": raw_combined,
         "token_ids": token_ids,
-        "raw_response": sse_chunks[-1] if sse_chunks else {},
-        "sse_chunk_count": len(sse_chunks),
+        "raw_response": last_chunk,
+        "sse_chunk_count": chunk_count,
+        **({"tool_wire": wire_records, "tool_done": stream_done, "tool_invalid": stream_invalid}
+           if saw_calls else {}),
         "streamed": streamed_sse,
     }
 
@@ -1767,10 +1792,17 @@ class ChimeraDaemon:
             try:
                 p = Path(audit_dir)
                 p.mkdir(parents=True, exist_ok=True)
-                with (p / "chimera_direct_audio_audit.jsonl").open("a", encoding="utf-8") as fh:
+                with open(p / "chimera_direct_audio_audit.jsonl", "a", encoding="utf-8",
+                          opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW, 0o600)) as fh:
                     fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                    if "tool_wire" in entry:
+                        fh.flush()
+                        os.fsync(fh.fileno())
             except OSError:
-                pass
+                if "tool_wire" in entry:
+                    raise
+        elif "tool_wire" in entry:
+            raise RuntimeError("Structured voice calls require a local audit destination")
 
     def _estimate_available_ctx(self, *, audio_tokens: int = 0) -> Optional[int]:
         """Compute available output context window from attached kernel adapter when known."""
@@ -2218,8 +2250,19 @@ class ChimeraDaemon:
                             "raw_content": raw_combined,
                             "token_ids": token_ids,
                             "raw_response": stream_res.get("raw_response") or {},
+                            **({"tool_wire": stream_res["tool_wire"]} if "tool_wire" in stream_res else {}),
                         }
                     )
+                    calls = []
+                    if ("tool_wire" in stream_res and not stream_res.get("tool_invalid")
+                            and not cancel_ev.is_set()
+                            and split_think_and_say(raw_combined)[1].strip().upper()
+                            not in ("[NO_REPLY]", "NO_REPLY", "<NO_REPLY>")):
+                        from kvlink.studio.cockpit_voice import extract_cockpit_calls
+                        calls = extract_cockpit_calls(
+                            stream_res["tool_wire"], streamed=bool(stream_res.get("streamed")),
+                            done=bool(stream_res.get("tool_done")),
+                        )
                     return {
                         "ok": True,
                         "scripted_fallback": False,
@@ -2234,7 +2277,7 @@ class ChimeraDaemon:
                         ),
                         "content": raw_combined,
                         "token_ids": token_ids,
-                        "tool_calls": [],
+                        "tool_calls": calls,
                     }
 
                 eff_brain_fn = _direct_neural_audio_brain_turn
@@ -2268,6 +2311,14 @@ class ChimeraDaemon:
                 kernel_ref = self.kernel
 
                 async def _kernel_tool_runner(req: Any) -> dict[str, Any]:
+                    if req.tool_name.startswith("cockpit."):
+                        result = await asyncio.to_thread(
+                            kernel_ref.dispatch_tool_call, req.tool_name, req.arguments,
+                            actor="agent", wait_for_approval=False,
+                        )
+                        if result.get("ok") and isinstance(result.get("result"), dict):
+                            return result["result"]
+                        return result
                     reg = getattr(kernel_ref, "tool_registry", None)
                     known = set()
                     if reg is not None and hasattr(reg, "all_tool_entries"):

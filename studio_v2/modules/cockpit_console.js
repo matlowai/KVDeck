@@ -1,4 +1,5 @@
 /** DOM fragments only. The controller owns drafts, focus, operations and clocks. */
+import { dispatchContext, clipGuard, qualityView } from "./cockpit_context.js";
 import { escapeHtml as esc } from "./utils.js";
 import { freshness, speakable, mediaItems } from "./cockpit_tools.js";
 
@@ -33,7 +34,7 @@ export function toolbar(s,ui) {
     </div>
     <div class="cp-source" id="mc-provider-badge">
       <span>${text(s.provider.name||s.provider.id)} · ${text(s.provider.status==="live"?"connected":s.provider.status || "Unknown")} · ${timeLabel(s.observed_utc || s.generated_utc)}</span>
-      <span>${s.focus?.mode?text(s.focus.mode.replaceAll("_"," "))+" · ":""}${s.revision?"Revision "+short(s.revision):"Legacy snapshot · read only"}</span>
+      <span>${ui.mode!=="console"&&s.focus?.mode?text(s.focus.mode.replaceAll("_"," "))+" · ":""}${s.revision?"Revision "+short(s.revision):"Legacy snapshot · read only"}</span>
     </div>
     ${s.omissions?.length?`<details class="cp-missing"><summary>${s.omissions.length} missing sources</summary>
     ${s.omissions.map(o=>text([o.source,o.reason].filter(Boolean).join(" · ") || o)).join("<br>")}</details>`:""}`;
@@ -67,7 +68,8 @@ export function fleet(s,compact=false) {
      ${[["ctx","Context"],["eager_llm","Eager LLM"],["hitl_bus","HITL bus"]].map(([k,label])=>{
        const d=dogs[k];const known=d?.observed_utc && !freshness(d.observed_utc).stale;
        return tag(label+" · "+(known?d.status||"unknown":d?.observed_utc?"stale":"unreported"),known&&d?.status==="alert"?"warn":"");
-     }).join("")}${compact?"":btn("models","Local models ↓")}</div></section>`;
+     }).join("")}${compact?"":btn("models","Local models ↓")+btn("quality","KV quality ↓")}</div></section>
+    ${compact?"":dispatchContext(s)}`;
 }
 
 export function inbox(s,ui) {
@@ -113,7 +115,7 @@ export function queue(s,ui) {
   const tiers=["P0_CRITICAL","P1_HIGH","P2_NORMAL","P3_OPPORTUNISTIC"];
   return `<section class="cp-panel" aria-labelledby="cp-queue"><div class="cp-between">
     <h2 id="cp-queue">Priority queue</h2>${can?btn("add","+ Add render"):""}</div>
-    <div class="cp-row">${tag(n(summary.running_count)+" running","good")} ${tag(n(summary.queued_count)+" queued")}
+    <div class="cp-row">${tag(n(summary.running_count)+" running",summary.running_count>0?"good":"")} ${tag(n(summary.queued_count)+" queued")}
     ${tag(n(summary.blocked_count)+" blocked","warn")}</div>
     <div class="cp-row">
       <select aria-label="Filter queue by lane" data-filter="lane">${option("","All lanes",ui.lane)}${lanes.map(l=>option(l.lane,l.lane+(l.paused?" · paused":""),ui.lane)).join("")}</select>
@@ -128,7 +130,8 @@ export function queue(s,ui) {
           <div class="cp-row"><strong class="cp-index">${text(t.slot_ref)}</strong>${tag(t.tier?.split("_")[0] || "—",t.tier?.startsWith("P0")?"warn":"")}
           <span>${text(t.lane)} · ${text(t.status)}</span></div>
           <h3>${text(t.title?.replace(/^\[(RUNNING|QUEUED)\]\s*/,""))}</h3>
-          ${blocked.map(x=>`<p class="cp-warning">${text([x.code?.replaceAll("_"," "),x.detail,x.blocking_id,...(x.blocking_ids||[])].filter(Boolean).join(" · "))}</p>`).join("")}
+          ${clipGuard(t,meta)}
+          ${blocked.filter(x=>x?.code!=="sniff_first_required").map(x=>`<p class="cp-warning">${text([x.code?.replaceAll("_"," "),x.detail,x.blocking_id,...(x.blocking_ids||[])].filter(Boolean).join(" · "))}</p>`).join("")}
           <details><summary>${text(meta.eligibility||"Eligibility unreported")} · score ${n(t.priority_score)}</summary>
             <p>${text(t.summary)}</p><p>${text(t.provenance)} · RAM ${n(t.ram_gb," GiB")} · VRAM ${n(t.vram_gb," GiB")}</p>
             <div class="cp-row">${btn("trace","Lineage",t.id)}
@@ -141,7 +144,7 @@ export function queue(s,ui) {
 
 export function activity(s,ui) {
   const tab=ui.tab;
-  const controls=[["models","Local models"],["bridge","Agent bridge"],["retro","Retro lineage"]];
+  const controls=[["models","Local models"],["quality","KV quality"],["bridge","Agent bridge"],["retro","Retro lineage"]];
   let body="";
   if(tab==="models") {
     const models=s.local_llms||[];
@@ -162,6 +165,8 @@ export function activity(s,ui) {
        <p>${text(r.summary)}</p>${btn("trace","Trace receipt",r.id)}</details>`).join("")}
     ${(s.recent_done||[]).filter(d=>!s.benchmark_receipts?.some(r=>r.id===d.id)&&/kvb3|e8p|pro.?kv|c8/i.test(d.title+" "+d.summary)).map(d=>
       `<article class="cp-event"><h3>${text(d.title)}</h3><p>${text(d.summary)}</p>${btn("trace","View source event",d.id)}</article>`).join("")}`;
+  } else if(tab==="quality") {
+    body=qualityView(s);
   } else if(tab==="bridge") {
     body=[...(s.bridge_feed||[])].reverse().map(m=>`<article class="cp-event"><div class="cp-between"><h3>${text(m.msg_id)} · event ${n(m.seq)}</h3>${text(m.observed_utc)}</div>
       <p>${text(m.summary)}</p>
