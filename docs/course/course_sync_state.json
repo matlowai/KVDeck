@@ -1,38 +1,34 @@
 {
   "schema_version": "kvdeck.course_sync_state.v1",
   "ritual": "Ritual #7",
-  "iteration": 16,
-  "course_version": "v0.5.12",
-  "synced_at_utc": "2026-12-21T00:05:00Z",
+  "iteration": 17,
+  "course_version": "v0.5.13",
+  "synced_at_utc": "2026-12-21T02:05:00Z",
   "previous_watermark": {
-    "iteration": 15,
-    "course_version": "v0.5.11",
-    "kvlink_sha": "4948fe9",
-    "course_commit_sha": "fae99e9",
-    "comfyui_mainodes_sha": "5ca7e86",
-    "checkpoint": "CP54+ / T231 / T222f / T219an"
-  },
-  "current_watermark": {
+    "iteration": 16,
+    "course_version": "v0.5.12",
     "kvlink_sha": "50e2a7a",
+    "course_commit_sha": "a473845",
     "comfyui_mainodes_sha": "ad07fde",
     "checkpoint": "CP57+ / T230 / T232 / T233c"
   },
+  "current_watermark": {
+    "kvlink_sha": "2de837d",
+    "comfyui_mainodes_sha": "5417f30+",
+    "checkpoint": "CP58+ / T232b / T242a-v2 / T234-243"
+  },
   "synced_milestones": [
-    "Table 232 (PROMOTE, 12/12 -W error): Fused SM120 Triton PRO-KV + E8P-18b/Keyed-2R (A3_folded + 48-bit Pure-FP32 Dekker FMA, 2.23x-2.55x faster @ 262k, R_ws=1.008-1.018, 12.0x key MSE cut / +7.16 dB SQNR across 28 layers, 2.16x softmax cut, +0.0921 128k needle; + ConvRot H_512 + AscMLA -57.6% outlier err @ 1.024x)",
-    "Table 230 (PROMOTE_SHARED_CORE_PLUS_ROUTED_MOLORA, 6/6 -W error): Phase 2.3 MoLoRA + ETM DPO on real Qwen4-35B-A3B-NVFP4 (7.04 MiB Rank-16 QSA 100.00% 59/59, Delta_logp=+5.00, KL12=0.040, code2k KL=0.031, S_dual_H=0.4546, live 35B T219ap H^{1/2} COP -228.6x KL & T219ac 0.043 ms hot-swap; T230b open-ended pending)",
-    "P23 KG-v2 (embeddinggemma-2 124,842 papers in 263.5 s, 72/170 42.35% Structural-Hole scout, 429-paper 0600 ROI Bubble-Up Gate 18 BUBBLE_NEON_NOW) & T233/b/c $0.00 Local-First Timeline Synthesis + Blind 2-Family Red-Team (7/7 unanimous)",
-    "Tables 219ao-219ax SM120 Silicon Falsifier Laws (PROMOTE COP-Unlearning in H^{1/2} 284.88x, TreeWY 0.0 GDN leak / 131.3x, PRO-KV, W=2048 83.6x @ 400k, AscMLA+ConvRot H_512 3.15x L2 knee @ 262k, Windowed-MTP, Weights That Stay, Sparse-Prefix-Caching, AngelSpec-EDR, ResServe M<=32 only, VAE-Rhythm RhythmProbe; SM120 cc=12.0 NO sm_100 tcgen05 TMEM + CUDA-graph R_ws metrology)",
-    "ComfyUI-MAINodes (591999a -> ad07fde, 66/66 -W error): P1 brick_dials/ + P2 MAINodes_H3BrickDial & H3AttentionCoupler single-owner pre-out_proj seam; honest caveats preserved (T214e 4f_staircase 1.0792x PASS / 9.57x burst-jam -> T214f; Alpha v0.5-AWR live HOLD/MIXED; Table 219 PlatoMouth P11 reopen for sarcastic/whisper EOS static + real shadow-tapped Igor hidden states)",
-    "KVDeck Studio v2 & SGLang Direct Audio Overlay (4948fe9 -> 50e2a7a): ASTRA-015 Real-Data-Only (5ce3ced), stock-SGLang Igor Direct Audio overlay (4eec7c7), ASTRA-022/NEON-015 v2 DAW Timeline, reload history, Spatial Lens boot, & 32/32 SDK parity (102 passed -W error, Studio v1 untouched)"
+    "KVLink @ 2de837d — Table 232 / 232b / 242a-v2 real SM120 @triton.jit PRO-KV + E8P-18b A3_folded (4.20x Igor zero-trig NoPE 103-127 us, 3.49x Qwen4 25%-Partial-RoPE, 48-bit Pure-FP32 Dekker FMA dodging 5090 1:64 FP64 stall; wired across kvlink/prokv_e8p.py, kvlink/prokv_e8p_triton.py, backends/sglang_igor_overlay/prokv_e8p_arm.py, backends/flare/kvlink_flare_adapter/prokv_e8p_bridge.py)",
+    "Dylan's Real-Contract CPU Fixture & Zero-GPU Pipeline Testing Law (tests/fixtures/kvlink_real_contract_fixtures.py, < 2 s CPU -W error) & $0.00 2-Family Self-Sufficiency / Pre-Push Audits (Tables 225c/d/e/f Igor 16/16 in 36.7 s & 14/16 multi-file in 24.8 s, Tables 241/241b pre-push P1 fixes, dpo_v12 = 419 2-family certified zero-slip ETM pairs)",
+    "ComfyUI-MAINodes @ 5417f30+ — Table 234 + 236 Alpha v0.5b (blocks.5.attn.out_proj silence-anchor root cause + Text+Audio=W4A8 <0.8% tokens 7/7 win at 1.001x-1.003x), Table 232b Separable 3D-RoPE LUT (3.73x, 6.74x compression) in H3DynamicRoomBrick, MAINodes_H3AudioReactiveDialMask + full 2D/3D SAM2/SAM3 causal (1,4,4,4,4) mask auto-adaptation, and MAINodes_H3DiffBranchCache (Alpha) (Table 243 Igor 8-angle red-team)",
+    "Multimodal Direct-Eyes/Ears Closures & Falsifier Verdicts — Table 214f/g True-24fps 2x mirror (1.893x) & uniform-Delta_u optical-flow 0.5x pre-warp (13.2x lower flow jerk), Table 240 PlatoMouth safe_dial_envelope_v2 (8/8, 0% static drone), and Tables 237/238/239 (GO_FOR_T224 P3, CGRA kill, Dual-Erank COP 0/41 sign flips)"
   ],
   "modules_updated": [
     "docs/course/README.md",
     "docs/course/COURSE_BLUEPRINT.md",
     "docs/course/modules/M00_measurement_hygiene.md",
-    "docs/course/modules/M01_hybrid_memory.md",
     "docs/course/modules/M02_kvb_composition_geometry.md",
     "docs/course/modules/M03_boundaries_and_hives.md",
-    "docs/course/modules/M04_two_tier_swr_memory.md",
     "docs/course/modules/M05_jepa_sigreg_and_cow.md",
     "docs/course/modules/M06_cross_scale_kv_transport.md",
     "docs/course/modules/M07_agentic_memory_and_kvcores.md",
