@@ -29,7 +29,34 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Protocol, runtime_checkable
 
+from kvlink.studio.cockpit_contract import (
+    APPROVED_RENDER_TEMPLATES,
+    COCKPIT_MANIFEST_VERSION,
+    VALID_BRIDGE_DISPOSITIONS,
+    VALID_MEDIA_VERDICTS,
+    resolve_scoped_ordinal,
+    sanitize_spoken_summary,
+    validate_cockpit_tool_args,
+)
+from kvlink.studio.cockpit_media import compute_fd_sha256_and_size, validate_media_filepath
+from kvlink.studio.cockpit_ops import (
+    CockpitOperationError,
+    IdempotencyLedger,
+    build_collections_meta,
+    build_queue_lanes,
+    make_event_id,
+    normalize_artifacts_list,
+    stable_digest,
+    strip_local_paths_from_text,
+)
+from kvlink.studio.cockpit_telemetry import (
+    build_task_lineage,
+    load_sidecar_telemetry,
+    read_allowlisted_retro_records,
+)
+
 MISSION_CONTROL_SCHEMA = "kvdeck.mission_control.v1"
+MISSION_CONTROL_SCHEMA_VERSION = "1.1.0"
 L0_BRICK_SCHEMA = "kvdeck.mission_control.l0_brick.v1"
 ETM_HITL_SEED_SCHEMA = "etm.hitl_preference_seed.v1"
 ENTRY_POINT_GROUP = "kvdeck.mission_control.v1"
@@ -214,6 +241,7 @@ def write_etm_hitl_seed(
     cutoff_t0: str,
     item_snapshot: Optional[Mapping[str, Any]] = None,
     actor: str = "human",
+    event_id: str = "",
 ) -> dict[str, Any]:
     """Write a `cutoff_t0`-stamped `0o600` HITL preference seed for `epistemic-time-machine`."""
     safe_seed_path = validate_safe_path(seed_path, field_name="etm_seed_path")
@@ -222,6 +250,8 @@ def write_etm_hitl_seed(
     eff_cutoff = str(cutoff_t0 or "").strip() or recorded_utc
     body_for_hash = {
         "schema": ETM_HITL_SEED_SCHEMA,
+        "event_id": str(event_id or make_event_id()),
+        "event_kind": "hitl_decision",
         "provider_id": provider_id,
         "decision_id": decision_id,
         "choice": choice,
@@ -229,6 +259,7 @@ def write_etm_hitl_seed(
         "cutoff_t0": eff_cutoff,
         "recorded_utc": recorded_utc,
         "actor": actor,
+        "training_label_excluded": bool(choice == "defer"),
         "item_context": {
             "title": str(sanitized_item.get("title") or ""),
             "arc_id": str(sanitized_item.get("arc_id") or ""),
@@ -247,9 +278,11 @@ def write_etm_hitl_seed(
     append_owner_only_jsonl(safe_seed_path, record)
     return {
         "written": True,
+        "event_id": body_for_hash["event_id"],
         "path": str(safe_seed_path),
         "cutoff_t0": eff_cutoff,
         "seed_sha256": digest,
+        "training_label_excluded": body_for_hash["training_label_excluded"],
         "mode_octal": "0600",
     }
 
@@ -433,6 +466,7 @@ def _normalize_ready_item(
     raw_item: Any,
     idx: int,
     bucket_by_id: Optional[Mapping[str, str]] = None,
+    server_allowlist: Optional[dict[str, dict[str, Any]]] = None,
 ) -> Optional[dict[str, Any]]:
     if not isinstance(raw_item, Mapping):
         return None
@@ -447,19 +481,42 @@ def _normalize_ready_item(
         raw_score = raw_item.get("triage_score", 0)
     inferred_bucket = (bucket_by_id or {}).get(item_id, "")
     bucket = str(raw_item.get("triage_bucket") or raw_item.get("bucket") or inferred_bucket or "B").strip().upper()
+    tier = str(raw_item.get("tier") or raw_item.get("priority") or ("P0_CRITICAL" if bucket == "A" else "P1_HIGH")).strip()
+    prio_score = (
+        int(raw_item["priority_score"])
+        if isinstance(raw_item.get("priority_score"), (int, float)) and not isinstance(raw_item.get("priority_score"), bool)
+        else int(round(_clamp_axis_score(raw_score) * 100))
+    )
+    artifacts = normalize_artifacts_list(raw_item.get("artifacts"), item_id=item_id, server_allowlist=server_allowlist)
+    skip_reasons = [dict(s) for s in (raw_item.get("skip_reasons") or []) if isinstance(s, Mapping)] if isinstance(raw_item.get("skip_reasons"), list) else []
+    item_status = str(raw_item.get("status") or "").strip().lower()
+    if not item_status:
+        item_status = "running" if str(raw_item.get("title") or "").startswith("[RUNNING]") else "queued"
     return {
         "id": item_id,
-        "title": strip_think_traces(raw_item.get("title") or raw_item.get("name") or "Untitled Task"),
+        "slot_ref": str(raw_item.get("slot_ref") or f"#{idx + 1}").strip(),
+        "title": strip_local_paths_from_text(strip_think_traces(raw_item.get("title") or raw_item.get("name") or "Untitled Task")),
         "arc_id": str(raw_item.get("arc_id") or raw_item.get("parent_id") or "").strip(),
+        "parent_id": str(raw_item.get("parent_id") or "").strip(),
+        "lane": str(raw_item.get("lane") or slot_class).strip(),
         "slot_class": slot_class,
         "gpu_need": gpu_need,
         "priority": str(raw_item.get("priority") or ("P0" if bucket == "A" else "P1")).strip(),
+        "tier": tier,
+        "priority_score": prio_score,
+        "status": item_status,
         "triage_bucket": bucket,
         "score_10": _clamp_axis_score(raw_score),
         "est_minutes": est_minutes,
         "depends_on": [str(d) for d in deps] if isinstance(deps, list) else [],
         "labels": [strip_think_traces(lb) for lb in labels] if isinstance(labels, list) else [],
-        "summary": strip_think_traces(raw_item.get("summary") or raw_item.get("notes") or ""),
+        "summary": strip_local_paths_from_text(strip_think_traces(raw_item.get("summary") or raw_item.get("notes") or "")),
+        "routing_hint": strip_local_paths_from_text(strip_think_traces(raw_item.get("routing_hint") or "")),
+        "provenance": str(raw_item.get("provenance") or "unknown").strip(),
+        "ram_gb": float(raw_item.get("ram_gb") or 0.0) if isinstance(raw_item.get("ram_gb"), (int, float)) else 0.0,
+        "vram_gb": float(raw_item.get("vram_gb") or 0.0) if isinstance(raw_item.get("vram_gb"), (int, float)) else 0.0,
+        "skip_reasons": skip_reasons,
+        "artifacts": artifacts,
         "evidence_sha256": _extract_evidence_sha256(raw_item),
     }
 
@@ -468,6 +525,7 @@ def _normalize_waiting_item(
     raw_item: Any,
     idx: int,
     local_decisions: Mapping[str, Mapping[str, Any]],
+    server_allowlist: Optional[dict[str, dict[str, Any]]] = None,
 ) -> Optional[dict[str, Any]]:
     if not isinstance(raw_item, Mapping):
         return None
@@ -481,40 +539,96 @@ def _normalize_waiting_item(
     local_res = local_decisions.get(did) or local_decisions.get(nid)
     existing_res = raw_item.get("resolution") if isinstance(raw_item.get("resolution"), Mapping) else None
     resolution = dict(local_res) if local_res else (sanitize_payload(dict(existing_res)) if existing_res else None)
-    resolved = bool(raw_item.get("resolved", False) or resolution is not None)
+    res_choice = str((resolution or {}).get("choice") or "").strip().lower()
+    # Deferral stays discoverable (NOT permanently erased as resolved!)
+    deferred = bool(raw_item.get("deferred", False) or res_choice == "defer")
+    resolved = bool((raw_item.get("resolved", False) and not deferred) or (resolution is not None and res_choice in ("accept", "reject")))
+    artifacts = normalize_artifacts_list(raw_item.get("artifacts"), item_id=did, server_allowlist=server_allowlist)
+    raw_rec = str(raw_item.get("recommended_choice") or "").strip().lower()
+    if raw_rec == "approve":
+        raw_rec = "accept"
+    allowed_raw = raw_item.get("allowed_choices")
+    allowed_choices = (
+        [str(c).strip().lower() for c in allowed_raw if str(c).strip()]
+        if isinstance(allowed_raw, list) and allowed_raw
+        else ["accept", "reject", "defer"]
+    )
+    ev_sha = _extract_evidence_sha256(raw_item)
+    if not ev_sha and artifacts:
+        art_shas = [a["sha256"] for a in artifacts if a.get("sha256")]
+        if art_shas:
+            ev_sha = stable_digest({"decision_id": did, "artifacts": art_shas}, length=64)
+    dec_ver = str(
+        raw_item.get("decision_version")
+        or raw_item.get("item_version")
+        or stable_digest({"decision_id": did, "cutoff_t0": raw_item.get("cutoff_t0"), "ev": ev_sha, "artifacts": [a.get("version") for a in artifacts]}, prefix="dv_")
+    ).strip()
+    tier = str(raw_item.get("tier") or "P0_CRITICAL").strip()
+    prio_score = (
+        int(raw_item["priority_score"])
+        if isinstance(raw_item.get("priority_score"), (int, float)) and not isinstance(raw_item.get("priority_score"), bool)
+        else 900
+    )
     return {
         "id": did,
         "decision_id": did,
         "node_id": nid,
-        "title": strip_think_traces(raw_item.get("title") or raw_item.get("question") or did),
-        "prompt": strip_think_traces(raw_item.get("prompt") or raw_item.get("summary") or raw_item.get("notes") or ""),
+        "slot_ref": str(raw_item.get("slot_ref") or f"#{idx + 1}").strip(),
+        "decision_version": dec_ver,
+        "item_version": dec_ver,
+        "title": strip_local_paths_from_text(strip_think_traces(raw_item.get("title") or raw_item.get("question") or did)),
+        "prompt": strip_local_paths_from_text(strip_think_traces(raw_item.get("prompt") or raw_item.get("summary") or raw_item.get("notes") or "")),
         "arc_id": str(raw_item.get("arc_id") or raw_item.get("parent_id") or "").strip(),
-        "recommended_choice": str(raw_item.get("recommended_choice") or "").strip().lower(),
+        "parent_id": str(raw_item.get("parent_id") or "").strip(),
+        "tier": tier,
+        "priority_score": prio_score,
+        "routing_hint": strip_local_paths_from_text(strip_think_traces(raw_item.get("routing_hint") or "")),
+        "action_scope": str(raw_item.get("action_scope") or raw_item.get("stage") or "human_gate").strip(),
+        "allowed_choices": allowed_choices,
+        "recommended_choice": raw_rec,
         "created_utc": str(raw_item.get("created_utc") or "").strip(),
         "cutoff_t0": str(
             raw_item.get("cutoff_t0") or raw_item.get("etm_cutoff_t0") or raw_item.get("created_utc") or ""
         ).strip(),
-        "evidence_sha256": _extract_evidence_sha256(raw_item),
-        "context_summary": strip_think_traces(raw_item.get("context_summary") or raw_item.get("notes") or ""),
+        "evidence_sha256": ev_sha,
+        "context_summary": strip_local_paths_from_text(strip_think_traces(raw_item.get("context_summary") or raw_item.get("notes") or "")),
+        "artifacts": artifacts,
+        "status": "resolved" if resolved else ("deferred" if deferred else "pending"),
+        "deferred": deferred,
+        "deferred_until": (resolution or {}).get("deferred_until") or raw_item.get("deferred_until"),
         "resolved": resolved,
         "resolution": resolution,
     }
 
 
-def _normalize_done_item(raw_item: Any, idx: int) -> Optional[dict[str, Any]]:
+def _normalize_done_item(
+    raw_item: Any,
+    idx: int,
+    server_allowlist: Optional[dict[str, dict[str, Any]]] = None,
+) -> Optional[dict[str, Any]]:
     if not isinstance(raw_item, Mapping):
         return None
+    item_id = str(raw_item.get("id") or raw_item.get("node_id") or f"done-{idx + 1}").strip()
+    raw_ev_path = str(raw_item.get("evidence_path") or "").strip()
+    safe_ev_name = Path(raw_ev_path).name if raw_ev_path else ""
+    artifacts = normalize_artifacts_list(raw_item.get("artifacts"), item_id=item_id, server_allowlist=server_allowlist)
+    raw_outcome = str(raw_item.get("outcome") or "").strip().lower()
+    if not raw_outcome:
+        raw_status = str(raw_item.get("status") or "").strip().lower()
+        raw_outcome = "failed" if raw_status == "failed" else "unknown"
     return {
-        "id": str(raw_item.get("id") or raw_item.get("node_id") or f"done-{idx + 1}").strip(),
-        "title": strip_think_traces(raw_item.get("title") or raw_item.get("name") or "Completed Item"),
+        "id": item_id,
+        "title": strip_local_paths_from_text(strip_think_traces(raw_item.get("title") or raw_item.get("name") or "Completed Item")),
         "arc_id": str(raw_item.get("arc_id") or raw_item.get("parent_id") or "").strip(),
+        "parent_id": str(raw_item.get("parent_id") or "").strip(),
         "finished_utc": str(
             raw_item.get("finished_utc") or raw_item.get("completed_utc") or raw_item.get("updated_utc") or ""
         ).strip(),
-        "outcome": str(raw_item.get("outcome") or raw_item.get("status") or "passed").strip().lower(),
+        "outcome": raw_outcome,
         "evidence_sha256": _extract_evidence_sha256(raw_item),
-        "evidence_path": strip_think_traces(raw_item.get("evidence_path") or ""),
-        "summary": strip_think_traces(raw_item.get("summary") or raw_item.get("notes") or ""),
+        "evidence_path": safe_ev_name,
+        "artifacts": artifacts,
+        "summary": strip_local_paths_from_text(strip_think_traces(raw_item.get("summary") or raw_item.get("notes") or "")),
     }
 
 
@@ -566,7 +680,7 @@ def synthesize_l0_frontier_markdown(
         "# KVDeck Mission Control — L0 Frontier",
         f"- Schema: `{MISSION_CONTROL_SCHEMA}`",
         f"- Provider: `{provider.get('id', 'unknown')}` ({provider.get('status', 'unknown')})",
-        f"- Generated UTC: `{snapshot.get('generated_utc', utc_now_iso())}`",
+        f"- Generated UTC: `{snapshot.get('generated_utc') or 'unknown'}`",
         "",
         "## Goal Ancestry Arcs",
     ]
@@ -621,10 +735,13 @@ def normalize_mission_control_snapshot(
     *,
     provider_meta: Mapping[str, Any],
     local_decisions: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    server_allowlist: Optional[dict[str, dict[str, Any]]] = None,
+    telemetry: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Normalize any provider dict into the canonical `kvdeck.mission_control.v1` envelope."""
+    """Normalize any provider dict into the flat backward-compatible `kvdeck.mission_control.v1` envelope."""
     src = sanitize_payload(dict(raw or {}))
     decisions_map = dict(local_decisions or {})
+    allowlist = server_allowlist if server_allowlist is not None else {}
 
     arcs: list[dict[str, Any]] = []
     for idx, entry in enumerate(src.get("arcs") or []):
@@ -641,61 +758,154 @@ def normalize_mission_control_snapshot(
 
     ready_frontier: list[dict[str, Any]] = []
     for idx, entry in enumerate(src.get("ready_frontier") or []):
-        norm = _normalize_ready_item(entry, idx, bucket_by_id=bucket_by_id)
+        norm = _normalize_ready_item(entry, idx, bucket_by_id=bucket_by_id, server_allowlist=allowlist)
         if norm is not None:
             ready_frontier.append(norm)
 
     waiting_human: list[dict[str, Any]] = []
     for idx, entry in enumerate(src.get("waiting_human") or []):
-        norm = _normalize_waiting_item(entry, idx, decisions_map)
+        norm = _normalize_waiting_item(entry, idx, decisions_map, server_allowlist=allowlist)
         if norm is not None:
             waiting_human.append(norm)
 
     recent_done: list[dict[str, Any]] = []
     for idx, entry in enumerate(src.get("recent_done") or []):
-        norm = _normalize_done_item(entry, idx)
+        norm = _normalize_done_item(entry, idx, server_allowlist=allowlist)
         if norm is not None:
             recent_done.append(norm)
 
     raw_provider = src.get("provider") if isinstance(src.get("provider"), Mapping) else {}
     merged_provider = {
-        **sanitize_payload(dict(raw_provider)),
+        **{k: v for k, v in sanitize_payload(dict(raw_provider)).items() if k not in ("queue_path", "history_path")},
         **sanitize_payload(dict(provider_meta)),
     }
+    if merged_provider.get("source"):
+        merged_provider["source"] = Path(str(merged_provider["source"])).name or str(merged_provider["source"])
+
+    paused_lanes = src.get("paused_lanes") if isinstance(src.get("paused_lanes"), Mapping) else {}
+    queue_lanes, lane_counts = build_queue_lanes(ready_frontier, src.get("queue_lanes"), paused_lanes)
 
     pending_waiting = sum(1 for item in waiting_human if not item.get("resolved"))
+    deferred_waiting = sum(1 for item in waiting_human if item.get("deferred") and not item.get("resolved"))
     triage_counts = {b: len(triage_board["buckets"][b]) for b in TRIAGE_BUCKETS}
     raw_summary = src.get("summary") if isinstance(src.get("summary"), Mapping) else {}
     summary = {
         **sanitize_payload(dict(raw_summary)),
         "total_arcs": len(arcs),
         "active_arcs": sum(1 for a in arcs if a.get("status") not in ("done", "completed", "archived")),
-        "ready_count": len(ready_frontier),
+        "ready_count": lane_counts["queued"],
+        "queued_count": lane_counts["queued"],
+        "eligible_count": lane_counts["eligible"],
+        "blocked_count": lane_counts["blocked"],
+        "running_count": lane_counts["running"],
+        "in_progress_count": lane_counts["running"],
         "waiting_human_count": pending_waiting,
+        "deferred_human_count": deferred_waiting,
         "waiting_human_total": len(waiting_human),
         "recent_done_count": len(recent_done),
         "triage_counts": triage_counts,
-        "headline": strip_think_traces(
-            raw_summary.get("headline")
-            or (
-                f"{len(arcs)} arcs · {pending_waiting} waiting human · {len(ready_frontier)} ready"
-                if (arcs or ready_frontier or waiting_human or recent_done)
-                else "No Mission Control snapshot loaded yet — drop .lab_ops/mission_control_v1.json or register a plugin."
+        "headline": strip_local_paths_from_text(
+            strip_think_traces(
+                raw_summary.get("headline")
+                or (
+                    f"{len(arcs)} arcs · {pending_waiting} waiting human · {lane_counts['queued']} queued · {lane_counts['running']} running"
+                    if (arcs or ready_frontier or waiting_human or recent_done)
+                    else "No Mission Control snapshot loaded yet — drop .lab_ops/mission_control_v1.json or register a plugin."
+                )
             )
         ),
     }
 
-    generated_utc = str(src.get("generated_utc") or utc_now_iso()).strip()
+    # Honest timestamps: NEVER synthesize utc_now() when observation time is absent!
+    raw_gen = str(src.get("generated_utc") or "").strip() or None
+    observed_utc = str(src.get("observed_utc") or raw_gen or "").strip() or None
+    generation = int(src.get("generation") or 0) if isinstance(src.get("generation"), (int, float)) else 0
+
+    provider_id = str(merged_provider.get("id") or "unknown")
+    artifacts_flat: list[dict[str, Any]] = []
+    for coll in (waiting_human, ready_frontier, recent_done):
+        for it in coll:
+            artifacts_flat.extend(it.get("artifacts") or [])
+
+    collections = build_collections_meta(provider_id, waiting_human, ready_frontier, artifacts_flat)
+    revision = stable_digest(
+        {
+            "provider_id": provider_id,
+            "generation": generation,
+            "waiting_human": [
+                (w.get("decision_id"), w.get("decision_version"), w.get("resolved"), w.get("deferred"), w.get("evidence_sha256"))
+                for w in waiting_human
+            ],
+            "queue_lanes": [
+                (ln.get("lane"), ln.get("paused"), [(t.get("id"), t.get("status"), t.get("tier"), t.get("priority_score")) for t in ln.get("tasks") or []])
+                for ln in queue_lanes
+            ],
+        },
+        prefix="rev_",
+    )
+
+    telem = dict(telemetry or {})
+    fleet_health = telem.get("fleet_health") or src.get("fleet_health") or {
+        "observed_utc": None,
+        "stale": True,
+        "status": "unknown",
+        "host_ram": {"available_gib": None, "total_gib": None, "floor_gib": 14.0, "state": "unknown"},
+        "watchdogs": {
+            "ctx": {"armed": None, "observed_utc": None, "status": "unknown"},
+            "eager_llm": {"status": "unknown", "observed_utc": None},
+            "hitl_bus": {"status": "unknown", "observed_utc": None},
+        },
+        "gpus": [],
+    }
+    bridge_feed = list(telem.get("bridge_feed") if telem.get("bridge_feed") is not None else (src.get("bridge_feed") or []))
+    local_llms = list(telem.get("local_llms") if telem.get("local_llms") is not None else (src.get("local_llms") or []))
+    retro_recent = list(telem.get("retro_recent") if telem.get("retro_recent") is not None else (src.get("retro_recent") or []))
+    obs_by_src = {
+        "snapshot": {"observed_utc": observed_utc, "status": str(merged_provider.get("status") or "unknown")},
+        **(dict(src.get("observed_by_source") or {}) if isinstance(src.get("observed_by_source"), Mapping) else {}),
+        **(dict(telem.get("observed_by_source") or {}) if isinstance(telem.get("observed_by_source"), Mapping) else {}),
+    }
+    omissions = list(src.get("omissions") or [])
+    for om in telem.get("omissions") or []:
+        if om not in omissions:
+            omissions.append(om)
+    if observed_utc is None and not any(isinstance(o, Mapping) and o.get("source") == "snapshot" for o in omissions):
+        omissions.append({"source": "snapshot", "reason": "observed_utc_missing"})
+
+    capabilities = {
+        **(dict(merged_provider.get("capabilities") or {}) if isinstance(merged_provider.get("capabilities"), Mapping) else {}),
+        "cockpit_manifest_version": COCKPIT_MANIFEST_VERSION,
+        "media_session": True,
+        "rate_media": True,
+        "queue_action": True,
+        "bridge_action": True,
+        "retro_trace": True,
+        "versioned_optimistic_writes": True,
+    }
+
     snapshot: dict[str, Any] = {
         "schema": MISSION_CONTROL_SCHEMA,
+        "schema_version": MISSION_CONTROL_SCHEMA_VERSION,
         "provider": merged_provider,
-        "generated_utc": generated_utc,
+        "generation": generation,
+        "revision": revision,
+        "generated_utc": raw_gen,
+        "observed_utc": observed_utc,
+        "observed_by_source": obs_by_src,
+        "omissions": omissions,
+        "capabilities": capabilities,
+        "collections": collections,
         "summary": summary,
         "arcs": arcs,
         "ready_frontier": ready_frontier,
+        "queue_lanes": queue_lanes,
         "triage_board": triage_board,
         "waiting_human": waiting_human,
         "recent_done": recent_done,
+        "fleet_health": fleet_health,
+        "bridge_feed": bridge_feed,
+        "local_llms": local_llms,
+        "retro_recent": retro_recent,
         "l0_frontier_markdown": "",
     }
 
@@ -824,13 +1034,26 @@ class LabOpsFileProvider(BaseMissionControlProvider):
             self.decisions_path = validate_safe_path(decisions_path, field_name="decisions_path")
         else:
             self.decisions_path = self.snapshot_path.parent / "mission_control_decisions.jsonl"
+        self._last_media_allowlist: dict[str, dict[str, Any]] = {}
+
+    @property
+    def sidecar_dir(self) -> Path:
+        return self.snapshot_path.parent
+
+    def get_media_allowlist(self) -> dict[str, dict[str, Any]]:
+        if not self._last_media_allowlist and self.snapshot_path.is_file():
+            self.snapshot()
+        return dict(self._last_media_allowlist)
 
     def snapshot(self) -> dict[str, Any]:
         decisions = _read_decisions_jsonl(self.decisions_path)
+        allowlist: dict[str, dict[str, Any]] = {}
+        telem = load_sidecar_telemetry(self.snapshot_path.parent)
         if not self.snapshot_path.is_file():
+            self._last_media_allowlist = {}
             meta = self.provider_metadata(
                 status="empty",
-                source=str(self.snapshot_path),
+                source=self.snapshot_path.name,
                 note=(
                     "Waiting for .lab_ops/mission_control_v1.json. "
                     "Run `lab-ops export-studio` or configure --mission-control-source."
@@ -847,6 +1070,8 @@ class LabOpsFileProvider(BaseMissionControlProvider):
                 },
                 provider_meta=meta,
                 local_decisions=decisions,
+                server_allowlist=allowlist,
+                telemetry=telem,
             )
 
         try:
@@ -855,23 +1080,30 @@ class LabOpsFileProvider(BaseMissionControlProvider):
             if not isinstance(parsed, dict):
                 raise ValueError("Snapshot root must be a JSON object")
         except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self._last_media_allowlist = {}
             meta = self.provider_metadata(
                 status="degraded",
-                source=str(self.snapshot_path),
+                source=self.snapshot_path.name,
                 note=f"Could not parse snapshot JSON: {type(exc).__name__}",
             )
             return normalize_mission_control_snapshot(
                 {"summary": {"headline": f"Snapshot unreadable ({type(exc).__name__}); degraded safely."}},
                 provider_meta=meta,
                 local_decisions=decisions,
+                server_allowlist=allowlist,
+                telemetry=telem,
             )
 
-        meta = self.provider_metadata(status="live", source=str(self.snapshot_path))
-        return normalize_mission_control_snapshot(
+        meta = self.provider_metadata(status="live", source=self.snapshot_path.name)
+        snap = normalize_mission_control_snapshot(
             parsed,
             provider_meta=meta,
             local_decisions=decisions,
+            server_allowlist=allowlist,
+            telemetry=telem,
         )
+        self._last_media_allowlist = allowlist
+        return snap
 
     def resolve_inbox(
         self,
@@ -927,6 +1159,12 @@ class JsonSnapshotProvider(BaseMissionControlProvider):
             self.decisions_path = self.snapshot_path.with_suffix(".decisions.jsonl")
         else:
             self.decisions_path = None
+        self._last_media_allowlist: dict[str, dict[str, Any]] = {}
+
+    def get_media_allowlist(self) -> dict[str, dict[str, Any]]:
+        if not self._last_media_allowlist and self.snapshot_path.is_file():
+            self.snapshot()
+        return dict(self._last_media_allowlist)
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -937,38 +1175,46 @@ class JsonSnapshotProvider(BaseMissionControlProvider):
 
     def snapshot(self) -> dict[str, Any]:
         decisions = _read_decisions_jsonl(self.decisions_path)
+        allowlist: dict[str, dict[str, Any]] = {}
         if not self.snapshot_path.is_file():
+            self._last_media_allowlist = {}
             meta = self.provider_metadata(
                 status="empty",
-                source=str(self.snapshot_path),
+                source=self.snapshot_path.name,
                 note="Configured JSON snapshot file does not exist yet.",
             )
             return normalize_mission_control_snapshot(
                 {"summary": {"headline": f"Waiting for JSON snapshot at {self.snapshot_path.name}."}},
                 provider_meta=meta,
                 local_decisions=decisions,
+                server_allowlist=allowlist,
             )
         try:
             parsed = json.loads(self.snapshot_path.read_text(encoding="utf-8"))
             if not isinstance(parsed, dict):
                 raise ValueError("JSON snapshot root must be an object")
         except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self._last_media_allowlist = {}
             meta = self.provider_metadata(
                 status="degraded",
-                source=str(self.snapshot_path),
+                source=self.snapshot_path.name,
                 note=f"Invalid JSON snapshot ({type(exc).__name__})",
             )
             return normalize_mission_control_snapshot(
                 {"summary": {"headline": f"JSON snapshot parse error ({type(exc).__name__})."}},
                 provider_meta=meta,
                 local_decisions=decisions,
+                server_allowlist=allowlist,
             )
-        meta = self.provider_metadata(status="live", source=str(self.snapshot_path))
-        return normalize_mission_control_snapshot(
+        meta = self.provider_metadata(status="live", source=self.snapshot_path.name)
+        snap = normalize_mission_control_snapshot(
             parsed,
             provider_meta=meta,
             local_decisions=decisions,
+            server_allowlist=allowlist,
         )
+        self._last_media_allowlist = allowlist
+        return snap
 
     def resolve_inbox(
         self,
@@ -1010,6 +1256,8 @@ class MissionControlPluginRegistry:
         self._providers: dict[str, MissionControlProvider] = {}
         self._descriptions: dict[str, str] = {}
         self._active_id: Optional[str] = None
+        self._idempotency = IdempotencyLedger()
+        self._media_allowlists: dict[str, dict[str, dict[str, Any]]] = {}
         self._etm_seed_path: Optional[Path] = (
             validate_safe_path(etm_seed_path, field_name="etm_seed_path")
             if etm_seed_path is not None and str(etm_seed_path).strip()
@@ -1120,6 +1368,31 @@ class MissionControlPluginRegistry:
                 )
             return out
 
+    def _sidecar_dir_for_provider(self, prov: MissionControlProvider) -> Optional[Path]:
+        if hasattr(prov, "sidecar_dir") and isinstance(getattr(prov, "sidecar_dir"), Path):
+            return getattr(prov, "sidecar_dir")
+        if hasattr(prov, "snapshot_path") and isinstance(getattr(prov, "snapshot_path"), Path):
+            return getattr(prov, "snapshot_path").parent
+        if self._etm_seed_path is not None:
+            return self._etm_seed_path.parent
+        return None
+
+    def _hitl_decisions_path(self, prov: MissionControlProvider) -> Optional[Path]:
+        if self._etm_seed_path is not None:
+            return self._etm_seed_path.parent / "hitl_decisions.jsonl"
+        base = self._sidecar_dir_for_provider(prov)
+        return (base / "hitl_decisions.jsonl") if base is not None else None
+
+    def get_media_allowlist(self, *, provider_id: Optional[str] = None) -> dict[str, dict[str, Any]]:
+        pid, prov = self.get_provider(provider_id)
+        self.snapshot(provider_id=pid)
+        with self._lock:
+            merged = dict(self._media_allowlists.get(pid) or {})
+        if hasattr(prov, "get_media_allowlist") and callable(prov.get_media_allowlist):
+            for k, v in (prov.get_media_allowlist() or {}).items():
+                merged.setdefault(k, dict(v))
+        return merged
+
     def snapshot(self, *, provider_id: Optional[str] = None) -> dict[str, Any]:
         pid, prov = self.get_provider(provider_id)
         raw = prov.snapshot()
@@ -1136,7 +1409,18 @@ class MissionControlPluginRegistry:
         if raw_prov_meta.get("note"):
             prov_meta["note"] = strip_think_traces(raw_prov_meta.get("note"))
 
-        canonical = normalize_mission_control_snapshot(raw if isinstance(raw, Mapping) else {}, provider_meta=prov_meta)
+        allowlist: dict[str, dict[str, Any]] = {}
+        if hasattr(prov, "get_media_allowlist") and callable(prov.get_media_allowlist):
+            allowlist.update(prov.get_media_allowlist() or {})
+
+        canonical = normalize_mission_control_snapshot(
+            raw if isinstance(raw, Mapping) else {},
+            provider_meta=prov_meta,
+            server_allowlist=allowlist,
+        )
+        with self._lock:
+            self._media_allowlists[pid] = allowlist
+
         canonical["ok"] = True
         canonical["plugins"] = {
             "seam": ENTRY_POINT_GROUP,
@@ -1154,61 +1438,568 @@ class MissionControlPluginRegistry:
         *,
         provider_id: Optional[str] = None,
         actor: str = "human",
+        if_revision: Optional[str] = None,
+        item_version: Optional[str] = None,
+        evidence_sha256: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        list_id: Optional[str] = None,
+        list_revision: Optional[str] = None,
+        deferred_until: Optional[str] = None,
     ) -> dict[str, Any]:
-        did = validate_decision_id(decision_id_or_node_id)
+        raw_ref = str(decision_id_or_node_id or "").strip()
         norm_choice = validate_inbox_choice(choice)
         norm_rationale = validate_rationale(rationale)
         pid, prov = self.get_provider(provider_id)
 
-        # Look up matching waiting item before mutation to preserve its cutoff_t0 context
-        item_ctx: Optional[dict[str, Any]] = None
-        cutoff_t0 = utc_now_iso()
-        try:
-            cur_snap = prov.snapshot()
-            for item in cur_snap.get("waiting_human") or []:
-                if not isinstance(item, Mapping):
-                    continue
-                cand_ids = {
-                    str(item.get("decision_id") or "").strip(),
-                    str(item.get("id") or "").strip(),
-                    str(item.get("node_id") or "").strip(),
-                }
-                if did in cand_ids:
-                    item_ctx = sanitize_payload(dict(item))
-                    raw_cutoff = str(item.get("cutoff_t0") or item.get("created_utc") or "").strip()
-                    if raw_cutoff:
-                        cutoff_t0 = raw_cutoff
-                    break
-        except Exception:
-            item_ctx = None
-
-        provider_res = prov.resolve_inbox(did, norm_choice, norm_rationale)
-        clean_res = sanitize_payload(dict(provider_res or {})) if isinstance(provider_res, Mapping) else {}
-
-        etm_info: dict[str, Any] = {"written": False, "cutoff_t0": cutoff_t0}
-        if self._etm_seed_path is not None:
-            etm_info = write_etm_hitl_seed(
-                self._etm_seed_path,
-                decision_id=did,
-                choice=norm_choice,
-                rationale=norm_rationale,
-                provider_id=pid,
-                cutoff_t0=cutoff_t0,
-                item_snapshot=item_ctx,
-                actor=actor,
+        with self._lock:
+            op_fp = stable_digest(
+                {
+                    "op": "resolve_inbox",
+                    "provider_id": pid,
+                    "ref": raw_ref,
+                    "choice": norm_choice,
+                    "rationale": norm_rationale,
+                    "if_revision": str(if_revision or ""),
+                    "item_version": str(item_version or ""),
+                    "evidence_sha256": str(evidence_sha256 or ""),
+                },
+                length=64,
             )
+            if idempotency_key:
+                replay = self._idempotency.lookup(idempotency_key, op_fp)
+                if replay is not None:
+                    return replay
+
+            cur_snap = self.snapshot(provider_id=pid)
+            cur_rev = str(cur_snap.get("revision") or "")
+            if if_revision and str(if_revision).strip() != cur_rev:
+                raise CockpitOperationError(
+                    "REVISION_CHANGED",
+                    f"Snapshot revision changed ({if_revision} != {cur_rev}); refresh before resolving.",
+                    status_code=409,
+                    recovery_hint="Reload the inbox and confirm the updated target.",
+                    revision=cur_rev,
+                )
+
+            waiting_items = list(cur_snap.get("waiting_human") or [])
+            coll = (cur_snap.get("collections") or {}).get("waiting_human") or {}
+            if raw_ref.startswith("#"):
+                resolved_ref = resolve_scoped_ordinal(
+                    raw_ref,
+                    waiting_items,
+                    collection="waiting_human",
+                    provider_id=pid,
+                    list_id=str(coll.get("list_id") or f"{pid}:waiting_human"),
+                    list_revision=str(coll.get("list_revision") or cur_rev),
+                    expected_list_id=list_id,
+                    expected_list_revision=list_revision,
+                    expected_provider_id=pid,
+                    id_keys=("decision_id", "id", "node_id"),
+                )
+                if not resolved_ref.get("ok"):
+                    raise CockpitOperationError(
+                        str(resolved_ref.get("error_code") or "REVISION_CHANGED"),
+                        str(resolved_ref.get("error") or "Failed to resolve ordinal."),
+                        status_code=int(resolved_ref.get("status_code") or 409),
+                        recovery_hint=str(resolved_ref.get("recovery_hint") or ""),
+                        candidates=resolved_ref.get("candidates") or [],
+                        revision=cur_rev,
+                    )
+                item_ctx = dict(resolved_ref["item"])
+                did = validate_decision_id(str(item_ctx.get("decision_id") or item_ctx.get("id") or ""))
+            else:
+                did = validate_decision_id(raw_ref)
+                item_ctx = None
+                for item in waiting_items:
+                    cand_ids = {
+                        str(item.get("decision_id") or "").strip(),
+                        str(item.get("id") or "").strip(),
+                        str(item.get("node_id") or "").strip(),
+                    }
+                    if did in cand_ids:
+                        item_ctx = sanitize_payload(dict(item))
+                        break
+                if item_ctx is None:
+                    cands = [
+                        {
+                            "slot_ref": str(w.get("slot_ref") or f"#{i + 1}"),
+                            "id": str(w.get("decision_id") or w.get("id") or ""),
+                            "title": sanitize_spoken_summary(w.get("title") or "", max_words=20),
+                            "collection": "waiting_human",
+                            "provider_id": pid,
+                            "list_id": str(coll.get("list_id") or f"{pid}:waiting_human"),
+                            "list_revision": str(coll.get("list_revision") or cur_rev),
+                        }
+                        for i, w in enumerate(waiting_items[:3])
+                    ]
+                    raise CockpitOperationError(
+                        "ITEM_NOT_FOUND",
+                        f"No pending waiting_human item matching '{did}' under provider '{pid}'.",
+                        status_code=404,
+                        recovery_hint="Refresh the inbox and select an active pending item.",
+                        candidates=cands,
+                        revision=cur_rev,
+                    )
+
+            if item_ctx.get("resolved") is True and not item_ctx.get("deferred"):
+                raise CockpitOperationError(
+                    "ALREADY_RESOLVED",
+                    f"Decision '{did}' is already resolved.",
+                    status_code=409,
+                    recovery_hint="Refresh the inbox; no further action is pending for this item.",
+                    revision=cur_rev,
+                )
+
+            if item_version and str(item_ctx.get("decision_version") or "") and str(item_version).strip() != str(item_ctx.get("decision_version")):
+                raise CockpitOperationError(
+                    "REVISION_CHANGED",
+                    f"Decision '{did}' version changed ({item_version} != {item_ctx.get('decision_version')}).",
+                    status_code=409,
+                    recovery_hint="Reload the decision card before submitting.",
+                    revision=cur_rev,
+                )
+
+            if evidence_sha256 and str(item_ctx.get("evidence_sha256") or "") and str(evidence_sha256).strip() != str(item_ctx.get("evidence_sha256")):
+                raise CockpitOperationError(
+                    "STALE_EVIDENCE",
+                    f"Evidence digest mismatch for '{did}'.",
+                    status_code=409,
+                    recovery_hint="Re-inspect the updated evidence before deciding.",
+                    revision=cur_rev,
+                )
+
+            cutoff_t0 = str(item_ctx.get("cutoff_t0") or item_ctx.get("created_utc") or utc_now_iso()).strip()
+            event_id = make_event_id()
+            resolved_utc = utc_now_iso()
+
+            # Commit durable ETM/wakeup event atomically first, then project into provider
+            etm_info: dict[str, Any] = {"written": False, "cutoff_t0": cutoff_t0, "event_id": event_id}
+            if self._etm_seed_path is not None:
+                etm_info = write_etm_hitl_seed(
+                    self._etm_seed_path,
+                    decision_id=did,
+                    choice=norm_choice,
+                    rationale=norm_rationale,
+                    provider_id=pid,
+                    cutoff_t0=cutoff_t0,
+                    item_snapshot=item_ctx,
+                    actor=actor,
+                    event_id=event_id,
+                )
+
+            provider_res = prov.resolve_inbox(did, norm_choice, norm_rationale)
+            clean_res = sanitize_payload(dict(provider_res or {})) if isinstance(provider_res, Mapping) else {}
+            if deferred_until and norm_choice == "defer":
+                clean_res["deferred_until"] = str(deferred_until)
+
+            next_snap = self.snapshot(provider_id=pid)
+            receipt = {
+                "ok": True,
+                "schema": MISSION_CONTROL_SCHEMA,
+                "event_id": event_id,
+                "provider_id": pid,
+                "decision_id": did,
+                "choice": norm_choice,
+                "rationale": norm_rationale,
+                "deferred": norm_choice == "defer",
+                "deferred_until": str(deferred_until) if (deferred_until and norm_choice == "defer") else None,
+                "cutoff_t0": etm_info.get("cutoff_t0", cutoff_t0),
+                "resolved_utc": str(clean_res.get("resolved_utc") or resolved_utc),
+                "next_revision": str(next_snap.get("revision") or ""),
+                "delivery_state": "decision_recorded",
+                "wakeup_state": "delivery_pending" if etm_info.get("written") else "not_configured",
+                "worker_acknowledged": False,
+                "action_completed": False,
+                "verified": False,
+                "spoken_summary": sanitize_spoken_summary(
+                    f"Recorded {norm_choice} for {item_ctx.get('title') or did}. Awaiting worker acknowledgement."
+                ),
+                "provider_result": clean_res,
+                "etm_seed": etm_info,
+            }
+            if idempotency_key:
+                self._idempotency.record(idempotency_key, op_fp, receipt)
+            return receipt
+
+    def rate_media(
+        self,
+        *,
+        artifact_id: str,
+        evidence_sha256: str,
+        verdict: str,
+        tags: Optional[list[str]] = None,
+        note: str = "",
+        comparison_id: Optional[str] = None,
+        companion_sha256: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        provider_id: Optional[str] = None,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Record a content-addressed media rating; NEVER authorizes a merge/inbox gate."""
+        aid = str(artifact_id or "").strip()
+        ev_sha = str(evidence_sha256 or "").strip().lower()
+        v = str(verdict or "").strip().lower()
+        if not aid:
+            raise CockpitOperationError("INVALID_ARTIFACT_ID", "artifact_id is required.", status_code=400)
+        if v not in VALID_MEDIA_VERDICTS:
+            raise CockpitOperationError("INVALID_VERDICT", f"verdict must be one of {VALID_MEDIA_VERDICTS}.", status_code=400)
+        if len(ev_sha) != 64 or not all(c in "0123456789abcdef" for c in ev_sha):
+            raise CockpitOperationError("INVALID_SHA256", "evidence_sha256 must be a 64-char hex digest.", status_code=400)
+
+        pid, prov = self.get_provider(provider_id)
+        norm_tags = [sanitize_spoken_summary(t, max_words=6) for t in (tags or [])[:12] if str(t).strip()]
+        norm_note = validate_rationale(note)
+
+        with self._lock:
+            op_fp = stable_digest(
+                {"op": "rate_media", "provider_id": pid, "artifact_id": aid, "sha": ev_sha, "verdict": v, "tags": norm_tags, "note": norm_note},
+                length=64,
+            )
+            if idempotency_key:
+                replay = self._idempotency.lookup(idempotency_key, op_fp)
+                if replay is not None:
+                    return replay
+
+            allowlist = self.get_media_allowlist(provider_id=pid)
+            entry = allowlist.get(aid)
+            if entry is None:
+                raise CockpitOperationError(
+                    "ARTIFACT_NOT_ALLOWLISTED",
+                    f"Artifact '{aid}' is not in the approved media allowlist.",
+                    status_code=404,
+                    recovery_hint="Refresh the snapshot before rating media.",
+                )
+            raw_path = str(entry.get("raw_path") or entry.get("local_path") or "").strip()
+            ok_p, _, reason = validate_media_filepath(raw_path)
+            if not ok_p:
+                raise CockpitOperationError("FORBIDDEN_MEDIA_PATH", f"Cannot verify media file: {reason}.", status_code=403)
+            try:
+                fd = os.open(raw_path, os.O_RDONLY | os.O_NOFOLLOW)
+                try:
+                    live_sha, _ = compute_fd_sha256_and_size(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                raise CockpitOperationError("MEDIA_UNAVAILABLE", "Media file unavailable for digest verification.", status_code=404)
+
+            if live_sha != ev_sha:
+                raise CockpitOperationError(
+                    "STALE_EVIDENCE",
+                    f"Media '{aid}' changed on disk ({ev_sha[:12]} != {live_sha[:12]}).",
+                    status_code=409,
+                    recovery_hint="Refresh snapshot and re-inspect the new media version before rating.",
+                )
+
+            event_id = make_event_id()
+            recorded_utc = utc_now_iso()
+            rec = {
+                "schema": "kvdeck.cockpit.media_rating.v1",
+                "event_id": event_id,
+                "event_kind": "media_rating",
+                "authorizes_gate": False,
+                "provider_id": pid,
+                "artifact_id": aid,
+                "evidence_sha256": live_sha,
+                "verdict": v,
+                "tags": norm_tags,
+                "note": norm_note,
+                "comparison_id": str(comparison_id or "") or None,
+                "companion_sha256": str(companion_sha256 or "") or None,
+                "actor": actor,
+                "recorded_utc": recorded_utc,
+            }
+            decisions_file = self._hitl_decisions_path(prov)
+            if decisions_file is not None:
+                append_owner_only_jsonl(decisions_file, rec)
+
+            receipt = {
+                "ok": True,
+                "event_id": event_id,
+                "provider_id": pid,
+                "artifact_id": aid,
+                "evidence_sha256": live_sha,
+                "verdict": v,
+                "tags": norm_tags,
+                "note": norm_note,
+                "authorizes_gate": False,
+                "recorded_utc": recorded_utc,
+                "delivery_state": "decision_recorded",
+                "wakeup_state": "delivery_pending" if decisions_file is not None else "not_configured",
+                "spoken_summary": sanitize_spoken_summary(
+                    f"Recorded media rating {v} for {entry.get('display_name') or aid}. Pending gate decisions remain separate."
+                ),
+            }
+            if idempotency_key:
+                self._idempotency.record(idempotency_key, op_fp, receipt)
+            return receipt
+
+    def queue_action(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        provider_id: Optional[str] = None,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Validated discriminated queue action with optimistic revision, idempotency, and standing guards."""
+        clean_args = {k: v for k, v in payload.items() if k not in ("actor",)}
+        valid, err = validate_cockpit_tool_args("cockpit.reprioritize_item", clean_args)
+        if not valid:
+            raise CockpitOperationError("INVALID_QUEUE_ACTION", str(err or "Invalid queue action."), status_code=400)
+
+        pid, prov = self.get_provider(provider_id or clean_args.get("provider_id"))
+        action = str(clean_args["action"])
+        idempotency_key = clean_args.get("idempotency_key")
+        if_revision = clean_args.get("if_revision")
+
+        with self._lock:
+            op_fp = stable_digest({"op": "queue_action", "provider_id": pid, "args": clean_args}, length=64)
+            if idempotency_key:
+                replay = self._idempotency.lookup(str(idempotency_key), op_fp)
+                if replay is not None:
+                    return replay
+
+            cur_snap = self.snapshot(provider_id=pid)
+            cur_rev = str(cur_snap.get("revision") or "")
+            if if_revision and str(if_revision).strip() != cur_rev:
+                raise CockpitOperationError(
+                    "REVISION_CHANGED",
+                    f"Queue revision changed ({if_revision} != {cur_rev}).",
+                    status_code=409,
+                    recovery_hint="Refresh the queue before mutating.",
+                    revision=cur_rev,
+                )
+
+            if action == "add_render":
+                prov_str = str(clean_args.get("provenance") or "").strip().lower()
+                if any(bad in prov_str for bad in ("synthetic", "fake", "injected")):
+                    raise CockpitOperationError("REAL_HISTORY_VIOLATION", "Synthetic provenance is forbidden.", status_code=400)
+                tpl = str(clean_args.get("template") or "")
+                if tpl not in APPROVED_RENDER_TEMPLATES:
+                    raise CockpitOperationError("UNAPPROVED_TEMPLATE", f"Template '{tpl}' is not allowlisted.", status_code=400)
+
+            event_id = make_event_id()
+            recorded_utc = utc_now_iso()
+            base_dir = self._sidecar_dir_for_provider(prov)
+            wq_path = (base_dir / "work_queue.json") if base_dir is not None else None
+            applied_local = False
+
+            if wq_path is not None and wq_path.is_file():
+                wq_data = json.loads(wq_path.read_text(encoding="utf-8"))
+                items = wq_data.setdefault("items", [])
+                paused_lanes = wq_data.setdefault("paused_lanes", {})
+                if action == "pause_new_dispatch":
+                    paused_lanes[str(clean_args["lane"])] = {"paused": True, "paused_utc": recorded_utc, "note": validate_rationale(clean_args.get("notes") or "")}
+                elif action == "resume_dispatch":
+                    paused_lanes[str(clean_args["lane"])] = {"paused": False, "resumed_utc": recorded_utc, "note": validate_rationale(clean_args.get("notes") or "")}
+                elif action in ("bump", "cancel_queued"):
+                    target_id = str(clean_args.get("item_id") or clean_args.get("ref") or "").strip()
+                    found = next((it for it in items if str(it.get("id")) == target_id), None)
+                    if found is None:
+                        raise CockpitOperationError("ITEM_NOT_FOUND", f"Queue item '{target_id}' not found.", status_code=404, revision=cur_rev)
+                    if action == "cancel_queued":
+                        if found.get("status") != "queued":
+                            raise CockpitOperationError("CANNOT_CANCEL_NON_QUEUED", f"Cannot cancel item in status '{found.get('status')}'; only queued items may be cancelled.", status_code=409, revision=cur_rev)
+                        found["status"] = "cancelled"
+                    else:
+                        if clean_args.get("tier"):
+                            found["tier"] = str(clean_args["tier"])
+                        if clean_args.get("score") is not None:
+                            found["priority_score"] = int(clean_args["score"])
+                    found["updated_utc"] = recorded_utc
+                elif action == "add_render":
+                    new_id = f"render_{event_id[-8:]}"
+                    items.append({
+                        "id": new_id,
+                        "lane": str(clean_args["lane"]),
+                        "tier": str(clean_args.get("tier") or "P0_CRITICAL"),
+                        "priority_score": int(clean_args.get("score") if clean_args.get("score") is not None else 950),
+                        "status": "queued",
+                        "provenance": str(clean_args["provenance"]),
+                        "runtime": "standard",
+                        "template": str(clean_args["template"]),
+                        "ram_gb": float(clean_args.get("ram_gb") or 4.0),
+                        "vram_gb": float(clean_args.get("vram_gb") or 16.0),
+                        "title": validate_rationale(clean_args["title"], max_chars=200),
+                        "notes": validate_rationale(clean_args.get("notes") or ""),
+                        "depends_on": list(clean_args.get("depends_on") or []),
+                        "artifacts": [],
+                        "created_utc": recorded_utc,
+                        "updated_utc": recorded_utc,
+                    })
+                wq_data["generation"] = int(wq_data.get("generation") or 0) + 1
+                wq_data["updated_utc"] = recorded_utc
+                tmp = wq_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(wq_data, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp, wq_path)
+                applied_local = True
+
+            decisions_file = self._hitl_decisions_path(prov)
+            if decisions_file is not None:
+                append_owner_only_jsonl(
+                    decisions_file,
+                    {
+                        "schema": "kvdeck.cockpit.queue_action.v1",
+                        "event_id": event_id,
+                        "event_kind": "queue_action",
+                        "provider_id": pid,
+                        "action": action,
+                        "args": clean_args,
+                        "applied_local": applied_local,
+                        "actor": actor,
+                        "recorded_utc": recorded_utc,
+                    },
+                )
+
+            receipt = {
+                "ok": True,
+                "event_id": event_id,
+                "provider_id": pid,
+                "action": action,
+                "applied_local": applied_local,
+                "recorded_utc": recorded_utc,
+                "delivery_state": "decision_recorded",
+                "wakeup_state": "delivery_pending" if decisions_file is not None else "not_configured",
+                "spoken_summary": sanitize_spoken_summary(f"Queue action {action} recorded."),
+            }
+            if idempotency_key:
+                self._idempotency.record(str(idempotency_key), op_fp, receipt)
+            return receipt
+
+    def bridge_action(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        provider_id: Optional[str] = None,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Record mailbox disposition ack (msg_id+seq+content_digest) or peer follow_up/steer/interrupt."""
+        clean_args = {k: v for k, v in payload.items() if k not in ("actor",)}
+        valid, err = validate_cockpit_tool_args("cockpit.agent_bridge", clean_args)
+        if not valid:
+            raise CockpitOperationError("INVALID_BRIDGE_ACTION", str(err or "Invalid bridge action."), status_code=400)
+        action = str(clean_args["action"])
+        if action == "status":
+            raise CockpitOperationError("USE_GET_FOR_STATUS", "Use snapshot/read path for bridge status.", status_code=400)
+
+        pid, prov = self.get_provider(provider_id or clean_args.get("provider_id"))
+        idempotency_key = clean_args.get("idempotency_key")
+
+        with self._lock:
+            op_fp = stable_digest({"op": "bridge_action", "provider_id": pid, "args": clean_args}, length=64)
+            if idempotency_key:
+                replay = self._idempotency.lookup(str(idempotency_key), op_fp)
+                if replay is not None:
+                    return replay
+
+            event_id = make_event_id()
+            recorded_utc = utc_now_iso()
+            base_dir = self._sidecar_dir_for_provider(prov)
+
+            if action == "ack":
+                disp = str(clean_args["disposition"])
+                if disp not in VALID_BRIDGE_DISPOSITIONS:
+                    raise CockpitOperationError("INVALID_DISPOSITION", f"Invalid disposition {disp!r}.", status_code=400)
+                key = f"{clean_args['msg_id']}:{int(clean_args['seq'])}:{clean_args['content_digest']}"
+                if base_dir is not None:
+                    _ensure_owner_only_dir(base_dir)
+                    disp_path = base_dir / "bridge_dispositions.json"
+                    existing: dict[str, Any] = {}
+                    if disp_path.is_file():
+                        try:
+                            existing = json.loads(disp_path.read_text(encoding="utf-8"))
+                        except (OSError, json.JSONDecodeError):
+                            existing = {}
+                    existing[key] = {
+                        "event_id": event_id,
+                        "msg_id": clean_args["msg_id"],
+                        "seq": int(clean_args["seq"]),
+                        "content_digest": clean_args["content_digest"],
+                        "disposition": disp,
+                        "note": validate_rationale(clean_args.get("note") or ""),
+                        "actor": actor,
+                        "recorded_utc": recorded_utc,
+                    }
+                    tmp = disp_path.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(existing, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                    os.chmod(tmp, OWNER_ONLY_FILE_MODE)
+                    os.replace(tmp, disp_path)
+
+            decisions_file = self._hitl_decisions_path(prov)
+            if decisions_file is not None:
+                append_owner_only_jsonl(
+                    decisions_file,
+                    {
+                        "schema": "kvdeck.cockpit.bridge_action.v1",
+                        "event_id": event_id,
+                        "event_kind": f"bridge_{action}",
+                        "provider_id": pid,
+                        "action": action,
+                        "args": clean_args,
+                        "actor": actor,
+                        "recorded_utc": recorded_utc,
+                    },
+                )
+
+            receipt = {
+                "ok": True,
+                "event_id": event_id,
+                "provider_id": pid,
+                "action": action,
+                "recorded_utc": recorded_utc,
+                "delivery_state": "decision_recorded",
+                "wakeup_state": "delivery_pending" if decisions_file is not None else "not_configured",
+                "spoken_summary": sanitize_spoken_summary(f"Bridge {action} recorded."),
+            }
+            if idempotency_key:
+                self._idempotency.record(str(idempotency_key), op_fp, receipt)
+            return receipt
+
+    def get_retro(
+        self,
+        *,
+        task_id: Optional[str] = None,
+        last: int = 25,
+        cursor: Optional[str] = None,
+        provider_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Return bounded allowlisted retro history pages and optional task parent/dependency lineage."""
+        pid, prov = self.get_provider(provider_id)
+        base_dir = self._sidecar_dir_for_provider(prov)
+        hist_path = (base_dir / "work_queue_history.jsonl") if base_dir is not None else None
+        records, next_cursor, total = (
+            read_allowlisted_retro_records(hist_path, last=last, cursor=cursor)
+            if hist_path is not None and hist_path.is_file()
+            else ([], None, 0)
+        )
+        lineage: Optional[dict[str, Any]] = None
+        if task_id and str(task_id).strip():
+            tid = str(task_id).strip()
+            graph_items: list[dict[str, Any]] = []
+            wq_path = (base_dir / "work_queue.json") if base_dir is not None else None
+            if wq_path is not None and wq_path.is_file():
+                try:
+                    wq_data = json.loads(wq_path.read_text(encoding="utf-8"))
+                    if isinstance(wq_data.get("items"), list):
+                        graph_items = [dict(it) for it in wq_data["items"] if isinstance(it, Mapping)]
+                except (OSError, json.JSONDecodeError):
+                    graph_items = []
+            if not graph_items:
+                snap = self.snapshot(provider_id=pid)
+                graph_items = list(snap.get("ready_frontier") or []) + list(snap.get("waiting_human") or []) + list(snap.get("recent_done") or [])
+            lineage = build_task_lineage(graph_items, tid)
 
         return {
             "ok": True,
-            "schema": MISSION_CONTROL_SCHEMA,
             "provider_id": pid,
-            "decision_id": did,
-            "choice": norm_choice,
-            "rationale": norm_rationale,
-            "cutoff_t0": etm_info.get("cutoff_t0", cutoff_t0),
-            "resolved_utc": str(clean_res.get("resolved_utc") or utc_now_iso()),
-            "provider_result": clean_res,
-            "etm_seed": etm_info,
+            "total_records": total,
+            "next_cursor": next_cursor,
+            "retro_recent": records,
+            "lineage": lineage,
+            "observed_utc": records[-1]["ts_utc"] if records else None,
+            "spoken_summary": sanitize_spoken_summary(
+                f"Loaded {len(records)} retro events."
+                + (f" Lineage for {task_id} has {len((lineage or {}).get('ancestors_to_task') or [])} nodes." if lineage else "")
+            ),
         }
 
     def export_l0_brick_payload(self, *, provider_id: Optional[str] = None) -> dict[str, Any]:

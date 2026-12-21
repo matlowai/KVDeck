@@ -89,6 +89,7 @@ RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
     "kv",
     "catalog",
     "mem",
+    "cockpit",
 )
 
 # Sandboxed iframe skins (built-in or external) are additionally blocked from claiming `ui.*`
@@ -102,6 +103,7 @@ IFRAME_RESERVED_WEBMCP_NAMESPACES: tuple[str, ...] = (
     "guardrails",
     "catalog",
     "mem",
+    "cockpit",
 )
 
 # Only trusted built-in module skins (`trust_mode == "module"` & `source == "builtin"`)
@@ -155,6 +157,11 @@ DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
             "kv.apply_ids",
             "kv.offload_nvme",
             "kv.mount_subdoc",
+            "cockpit.resolve_inbox",
+            "cockpit.rate_media",
+            "cockpit.reprioritize_item",
+            "cockpit.mount_l0_brick",
+            "cockpit.agent_bridge",
         ],
         "deny": list(MANDATORY_DENY_WEBMCP),
     },
@@ -215,6 +222,12 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "read_workspace_file",
             "kv_mount_file",
             "kv_evict_brick",
+            "cockpit.briefing",
+            "cockpit.focus_view",
+            "cockpit.list_inbox",
+            "cockpit.inspect_media",
+            "cockpit.list_queue",
+            "cockpit.trace_retro",
         ],
         "confirm": [
             "ui.apply_edit",
@@ -226,6 +239,11 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "kv.apply_ids",
             "kv.offload_nvme",
             "kv.mount_subdoc",
+            "cockpit.resolve_inbox",
+            "cockpit.rate_media",
+            "cockpit.reprioritize_item",
+            "cockpit.mount_l0_brick",
+            "cockpit.agent_bridge",
             "term.run_command",
         ],
         "deny": list(MANDATORY_DENY_WEBMCP),
@@ -1083,6 +1101,13 @@ class GuardrailsEngine:
                 and source == "builtin"
                 and name in TRUSTED_BUILTIN_KV_UI_TOOLS
                 and "kv" in allowed
+            ):
+                return True, "ok"
+            if (
+                ns == "cockpit"
+                and trust_mode == "module"
+                and source == "builtin"
+                and "cockpit" in allowed
             ):
                 return True, "ok"
             return False, f"Reserved kernel namespace '{ns}.*' cannot be registered by skins"

@@ -1467,14 +1467,36 @@ class DirectAudioSkydiveSession:
                 else:
                     await asyncio.sleep(0.01)
                     result = {"ok": True, "tool_name": req.tool_name, "echo_args": req.arguments}
+                # Propagate inner tool failure honestly — never wrap inner failure as outer success!
+                inner_ok = True
+                inner_err: Optional[str] = None
+                inner_code: Optional[str] = None
+                if isinstance(result, Mapping):
+                    if result.get("ok") is False:
+                        inner_ok = False
+                        inner_err = str(
+                            result.get("error")
+                            or result.get("error_code")
+                            or result.get("code")
+                            or "Inner tool call failed"
+                        )
+                        if result.get("error_code") or result.get("code"):
+                            inner_code = str(result.get("error_code") or result.get("code"))
+                    elif result.get("error") and "ok" not in result:
+                        inner_ok = False
+                        inner_err = str(result.get("error"))
                 completed = {
                     "tool_id": req.tool_id,
                     "tool_name": req.tool_name,
-                    "ok": True,
+                    "ok": inner_ok,
                     "result": result,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "completed_at_s": round(time.time(), 4),
                 }
+                if not inner_ok:
+                    completed["error"] = inner_err or "Inner tool call failed"
+                    if inner_code:
+                        completed["error_code"] = inner_code
             except asyncio.CancelledError:
                 self._in_flight_tools.pop(req.tool_id, None)
                 self._tool_queue.task_done()

@@ -560,6 +560,7 @@ class StudioKernel:
         # WebMCP tool registry & dispatch coordination
         self.webmcp_tools: dict[str, dict[str, Any]] = {}
         self._pending_webmcp: dict[str, dict[str, Any]] = {}
+        self.register_builtin_cockpit_tools()
 
         # Single-use approvals bound to (call_id, args_sha256)
         self.pending_approvals: dict[str, dict[str, Any]] = {}
@@ -8710,6 +8711,8 @@ class StudioKernel:
         return out
 
     def _skin_meta(self, skin_id: str) -> tuple[list[str], str, str]:
+        if skin_id == "studio_core":
+            return ["cockpit", "ui"], "module", "builtin"
         for sk in self.discover_skins():
             if sk.get("id") == skin_id:
                 ns = sk.get("webmcp_namespaces") or sk.get("webmcp_namespace")
@@ -8721,6 +8724,27 @@ class StudioKernel:
                 return ns_list, str(sk.get("trust_mode") or "iframe"), str(sk.get("source") or "external")
         return [], "iframe", "external"
 
+    def register_builtin_cockpit_tools(self) -> dict[str, Any]:
+        """Register the protected built-in 11-verb `cockpit.*` manifest under `studio_core`."""
+        from kvlink.studio.cockpit_contract import COCKPIT_MANIFEST_VERSION, COCKPIT_TOOLS
+
+        tools = [
+            {
+                "name": t["name"],
+                "description": t["description"],
+                "inputSchema": dict(t["inputSchema"]),
+                "risk": t["risk"],
+                "manifest_version": COCKPIT_MANIFEST_VERSION,
+            }
+            for t in COCKPIT_TOOLS
+        ]
+        return self.register_webmcp_tools(
+            "studio_core",
+            tools,
+            declared_namespaces=["cockpit"],
+            strict=False,
+        )
+
     def _allowed_namespaces_for_skin(self, skin_id: str) -> list[str]:
         return self._skin_meta(skin_id)[0]
 
@@ -8731,51 +8755,94 @@ class StudioKernel:
         declared_namespaces: Optional[Sequence[str]] = None,
         strict: bool = False,
     ) -> dict[str, Any]:
-        """Register WebMCP tools strictly within the skin's declared `webmcp_namespace` and trust mode."""
+        """Register WebMCP tools strictly within the skin's declared `webmcp_namespace` and trust mode.
+
+        Validates ALL candidate tools BEFORE replacing existing registrations, and protects
+        the built-in `cockpit.*` namespace from external or non-core skins.
+        """
+        from kvlink.studio.cockpit_contract import COCKPIT_MANIFEST_VERSION, COCKPIT_NAMESPACE
+
         skin_ns, trust_mode, source = self._skin_meta(skin_id)
         allowed_ns = list(declared_namespaces) if declared_namespaces is not None else skin_ns
         accepted: list[dict[str, Any]] = []
         blocked: list[dict[str, str]] = []
 
-        with self._lock:
-            self.webmcp_tools = {k: v for k, v in self.webmcp_tools.items() if v.get("skin_id") != skin_id}
-            for t in tools:
-                name = str(t.get("name") or "").strip()
-                if not name:
-                    continue
-                ns_ok, ns_reason = self.guardrails.check_webmcp_namespace(
-                    name, allowed_ns, trust_mode=trust_mode, source=source
-                )
-                if not ns_ok:
-                    blocked.append({"name": name, "reason": ns_reason})
-                    self.guardrails.record_audit("webmcp_register", skin_id, name, "deny", ns_reason)
-                    continue
-                tier = self.guardrails.get_webmcp_tier(name)
-                if tier == "deny":
-                    blocked.append({"name": name, "reason": "Tool denied by guardrails policy"})
-                    self.guardrails.record_audit("webmcp_register", skin_id, name, "deny", "Tool denied by guardrails")
-                    continue
-                desc = {
-                    "name": name,
-                    "description": str(t.get("description") or ""),
-                    "inputSchema": dict(t.get("inputSchema") or {"type": "object", "properties": {}}),
-                    "risk": str(t.get("risk") or "ui"),
-                    "policy_tier": tier,
-                    "skin_id": skin_id,
-                }
-                self.webmcp_tools[name] = desc
-                accepted.append(desc)
+        for t in tools:
+            name = str(t.get("name") or "").strip()
+            if not name:
+                continue
+            if name.startswith(f"{COCKPIT_NAMESPACE}.") and (
+                skin_id != "studio_core" or trust_mode != "module" or source != "builtin"
+            ):
+                reason = "Built-in 'cockpit.*' namespace is reserved for studio_core and cannot be registered by skins"
+                blocked.append({"name": name, "reason": reason})
+                self.guardrails.record_audit("webmcp_register", skin_id, name, "deny", reason)
+                continue
+            ns_ok, ns_reason = self.guardrails.check_webmcp_namespace(
+                name, allowed_ns, trust_mode=trust_mode, source=source
+            )
+            if not ns_ok:
+                blocked.append({"name": name, "reason": ns_reason})
+                self.guardrails.record_audit("webmcp_register", skin_id, name, "deny", ns_reason)
+                continue
+            tier = self.guardrails.get_webmcp_tier(name)
+            if tier == "deny":
+                blocked.append({"name": name, "reason": "Tool denied by guardrails policy"})
+                self.guardrails.record_audit("webmcp_register", skin_id, name, "deny", "Tool denied by guardrails")
+                continue
+            desc = {
+                "name": name,
+                "description": str(t.get("description") or ""),
+                "inputSchema": dict(t.get("inputSchema") or {"type": "object", "properties": {}}),
+                "risk": str(t.get("risk") or "ui"),
+                "policy_tier": tier,
+                "skin_id": skin_id,
+                "owner": skin_id,
+                "manifest_version": str(t.get("manifest_version") or COCKPIT_MANIFEST_VERSION),
+            }
+            accepted.append(desc)
+
         if strict and blocked:
             first = blocked[0]
             raise AccessDeniedByGuardrail(first["name"], first["reason"], actor=skin_id, mode="deny")
-        self.emit("webmcp_tools_updated", {"skin_id": skin_id, "count": len(accepted)})
-        return {"ok": True, "registered": accepted, "blocked": blocked}
 
-    def submit_webmcp_result(self, call_id: str, result: Any, ok: bool = True, error: Optional[str] = None) -> dict[str, Any]:
+        # Only mutate registry AFTER validation passes (and never let an all-blocked batch wipe valid tools!)
+        if accepted or not blocked:
+            with self._lock:
+                self.webmcp_tools = {k: v for k, v in self.webmcp_tools.items() if v.get("skin_id") != skin_id}
+                for desc in accepted:
+                    self.webmcp_tools[desc["name"]] = desc
+
+        self.emit("webmcp_tools_updated", {"skin_id": skin_id, "count": len(accepted)})
+        return {"ok": True, "owner": skin_id, "registered": accepted, "blocked": blocked}
+
+    def submit_webmcp_result(
+        self,
+        call_id: str,
+        result: Any,
+        ok: bool = True,
+        error: Optional[str] = None,
+        owner_id: Optional[str] = None,
+    ) -> dict[str, Any]:
         with self._lock:
             slot = self._pending_webmcp.get(call_id)
             if not slot:
-                return {"ok": False, "error": f"Unknown or expired WebMCP call_id: {call_id}"}
+                return {"ok": False, "code": "UNKNOWN_WEBMCP_CALL", "error": f"Unknown or expired WebMCP call_id: {call_id}"}
+            expected_owner = slot.get("owner_id")
+            if expected_owner and owner_id != expected_owner:
+                return {
+                    "ok": False,
+                    "code": "RESULT_OWNER_MISMATCH",
+                    "error": f"WebMCP result owner mismatch for call_id={call_id}",
+                }
+            if slot.get("resolved"):
+                return {
+                    "ok": False,
+                    "code": "RESULT_ALREADY_RESOLVED",
+                    "error": f"WebMCP call_id={call_id} already resolved",
+                }
+            slot["resolved"] = True
+            slot["resolved_by"] = owner_id
             slot["result"] = result
             slot["ok"] = bool(ok)
             slot["error"] = error
@@ -8930,10 +8997,41 @@ class StudioKernel:
         approval_timeout_s: float = 120.0,
         webmcp_timeout_s: float = 12.0,
         view: Optional[CallerView] = None,
+        owner_id: Optional[str] = None,
     ) -> dict[str, Any]:
         """Route a Core KV/Catalog or WebMCP tool call through Layer 1 Guardrails (`auto` / `confirm` / `deny`) and `CallerView`."""
         eff_view = self.resolve_view(view, actor=actor)
         tier = self.guardrails.get_webmcp_tier(tool_name)
+        call_id = f"call_{uuid.uuid4().hex[:10]}"
+        args_hash = canonical_args_sha256(arguments)
+
+        if tool_name.startswith("cockpit."):
+            from kvlink.studio.cockpit_contract import (
+                build_cockpit_error,
+                resolve_cockpit_action_risk,
+                validate_cockpit_tool_args,
+            )
+
+            valid_args, arg_val_err = validate_cockpit_tool_args(tool_name, arguments)
+            if not valid_args:
+                return {
+                    **build_cockpit_error(
+                        "INVALID_COCKPIT_ARGS",
+                        str(arg_val_err or f"Invalid arguments for {tool_name}"),
+                        recovery_hint="Check required fields, types, and action-specific parameters in the cockpit manifest.",
+                    ),
+                    "status": "invalid_args",
+                    "status_code": 400,
+                    "tier": tier,
+                    "call_id": call_id,
+                    "tool_name": tool_name,
+                }
+            risk_info = resolve_cockpit_action_risk(tool_name, arguments)
+            if tool_name == "cockpit.agent_bridge" and tier != "deny":
+                tier = "auto" if risk_info["risk"] == "read_ui" else "confirm"
+            elif risk_info["risk"] == "mutate" and tier == "auto":
+                tier = "confirm"
+
         # NVMe offload ALWAYS enforces the stricter `kv.offload_nvme` floor (confirm/deny)
         if tool_name == "kv.apply_ids" and str(arguments.get("action") or "").lower() == "offload" and str(arguments.get("target") or "").lower() == "nvme":
             nvme_tier = self.guardrails.get_webmcp_tier("kv.offload_nvme")
@@ -8949,8 +9047,6 @@ class StudioKernel:
             and str(arguments.get("target") or "ram").lower() != "nvme"
         ):
             tier = "auto"
-        call_id = f"call_{uuid.uuid4().hex[:10]}"
-        args_hash = canonical_args_sha256(arguments)
 
         if tier == "deny":
             self.guardrails.record_audit("tool_dispatch", eff_view.principal, tool_name, "deny", "Blocked by WebMCP deny policy", {"call_id": call_id})
@@ -9066,6 +9162,9 @@ class StudioKernel:
                     "call_id": call_id,
                     "tool_name": tool_name,
                     "arguments": arguments,
+                    "owner_id": owner_id,
+                    "resolved": False,
+                    "resolved_by": None,
                     "event": ev,
                     "ok": False,
                     "result": None,
@@ -9075,18 +9174,22 @@ class StudioKernel:
                 "call_id": call_id,
                 "name": tool_name,
                 "arguments": arguments,
+                "owner_id": owner_id,
             })
             got = ev.wait(timeout=webmcp_timeout_s)
             with self._lock:
                 slot = self._pending_webmcp.pop(call_id, None) or {}
             if not got:
                 return {
-                    "ok": True,
-                    "status": "dispatched_no_ui_ack",
+                    "ok": False,
+                    "status": "timeout",
+                    "code": "UI_ACK_TIMEOUT",
+                    "error_code": "UI_ACK_TIMEOUT",
                     "tier": tier,
                     "tool_name": tool_name,
                     "call_id": call_id,
-                    "result": {"dispatched": True, "note": "No live browser acknowledged within timeout"},
+                    "error": "No live browser acknowledged WebMCP dispatch within timeout",
+                    "recovery_hint": "Verify Studio v2 is open and connected, then inspect status before retrying.",
                 }
             return {
                 "ok": bool(slot.get("ok")),

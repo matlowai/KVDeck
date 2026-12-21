@@ -46,6 +46,9 @@ from kvlink.studio.memory_core import (
     diff_cores as _diff_memory_core_objects,
     load_checkpoint as _load_memory_core_checkpoint,
 )
+from kvlink.studio.cockpit_contract import build_cockpit_error, get_cockpit_manifest
+from kvlink.studio.cockpit_media import CockpitMediaManager, stream_verified_media_to_handler
+from kvlink.studio.cockpit_ops import CockpitOperationError
 from kvlink.studio.mission_control_plugin import (
     MissionControlPluginRegistry,
     build_default_mission_control_registry,
@@ -299,6 +302,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
                 source_spec=eff_mc_source,
                 etm_seed_path=eff_etm_seed,
             )
+        self.cockpit_media = CockpitMediaManager()
         if hasattr(kernel, "register_backbone_audio_url_overrides"):
             try:
                 kernel.register_backbone_audio_url_overrides(
@@ -983,6 +987,63 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         msg = f"{prefix}event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
         self.wfile.write(msg)
         self.wfile.flush()
+
+    # ------------------------------------------------------------------
+    # HEAD Routes (RFC 9110 metadata-only probes for protected media)
+    # ------------------------------------------------------------------
+
+    def do_HEAD(self) -> None:
+        if not self._require_valid_host():
+            return
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        if path == "/api/mission_control/media":
+            self._handle_mission_control_media(qs, head_only=True)
+            return
+        self.send_response(405)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _handle_mission_control_media(self, qs: dict[str, list[str]], *, head_only: bool = False) -> None:
+        # Never accept reusable human tokens in media URLs!
+        if qs.get("token"):
+            self.send_json(
+                403,
+                build_cockpit_error(
+                    "MEDIA_QUERY_TOKEN_FORBIDDEN",
+                    "Query tokens are forbidden on /api/mission_control/media; use POST /api/mission_control/media/session.",
+                    recovery_hint="Mint a short-lived HttpOnly media session cookie first.",
+                ),
+            )
+            return
+
+        cookie_hdr = str(self.headers.get("Cookie") or "")
+        session = self.server.cockpit_media.get_session_from_cookie_header(cookie_hdr)
+        fallback_allowlist = None
+        if session is None:
+            view = self._require_scoped_auth(qs, scope="mission_control.media", allow_query_token=False)
+            if view is None:
+                return
+            req_provider = (qs.get("provider") or [None])[0]
+            try:
+                fallback_allowlist = self.server.mission_control.get_media_allowlist(provider_id=req_provider)
+            except (KeyError, ValueError) as e:
+                self.send_json(404, build_cockpit_error("UNKNOWN_MISSION_CONTROL_PROVIDER", str(e)))
+                return
+
+        aid = (qs.get("artifact_id") or [""])[0]
+        ver = (qs.get("version") or [None])[0]
+        info = self.server.cockpit_media.open_verified_media(
+            artifact_id=aid,
+            version=ver,
+            session=session,
+            fallback_allowlist=fallback_allowlist,
+        )
+        if not info.get("ok"):
+            self.send_json(int(info.get("status_code") or 400), dict(info.get("error_body") or {"ok": False}))
+            return
+        stream_verified_media_to_handler(self, info, head_only=head_only)
 
     # ------------------------------------------------------------------
     # GET Routes (Host-validated on EVERY request)
@@ -1888,6 +1949,55 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_MISSION_CONTROL_REQUEST"})
             return
 
+        if path == "/api/mission_control/cockpit/manifest":
+            view = self._require_scoped_auth(qs, scope="mission_control.cockpit.manifest")
+            if view is None:
+                return
+            self.send_json(
+                200,
+                get_cockpit_manifest(
+                    capabilities={
+                        "media_session_cookie": True,
+                        "range_streaming": True,
+                        "optimistic_revisions": True,
+                        "idempotency_keys": True,
+                        "action_specific_risk": True,
+                    }
+                ),
+            )
+            return
+
+        if path == "/api/mission_control/media":
+            self._handle_mission_control_media(qs, head_only=False)
+            return
+
+        if path == "/api/mission_control/retro":
+            view = self._require_scoped_auth(qs, scope="mission_control.retro")
+            if view is None:
+                return
+            req_provider = (qs.get("provider") or [None])[0]
+            task_id = (qs.get("task_id") or [None])[0]
+            cursor = (qs.get("cursor") or [None])[0]
+            raw_last = (qs.get("last") or ["25"])[0]
+            try:
+                last_n = max(1, min(100, int(raw_last)))
+            except ValueError:
+                self.send_json(400, build_cockpit_error("INVALID_LAST_PARAM", "Parameter 'last' must be an integer 1..100."))
+                return
+            try:
+                res = self.server.mission_control.get_retro(
+                    task_id=task_id,
+                    last=last_n,
+                    cursor=cursor,
+                    provider_id=req_provider,
+                )
+                self.send_json(200, res)
+            except KeyError as e:
+                self.send_json(404, build_cockpit_error("UNKNOWN_MISSION_CONTROL_PROVIDER", str(e)))
+            except ValueError as e:
+                self.send_json(400, build_cockpit_error("INVALID_RETRO_REQUEST", str(e)))
+            return
+
         if path.startswith("/api/studio/arena/traces/"):
             rid = urllib.parse.unquote(path[len("/api/studio/arena/traces/") :]).strip("/")
             if not rid:
@@ -2784,20 +2894,39 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/webmcp/result":
+            req_owner = body.get("owner_id") or self.headers.get("X-Studio-Client-Id") or None
             res = self.kernel.submit_webmcp_result(
                 call_id=str(body.get("call_id") or ""),
                 result=body.get("result"),
                 ok=bool(body.get("ok", True)),
                 error=body.get("error"),
+                owner_id=str(req_owner) if req_owner else None,
             )
-            self.send_json(200, res)
+            st_code = 200
+            if not res.get("ok"):
+                if res.get("code") == "RESULT_OWNER_MISMATCH":
+                    st_code = 403
+                elif res.get("code") == "RESULT_ALREADY_RESOLVED":
+                    st_code = 409
+            self.send_json(st_code, res)
             return
 
         if path == "/api/studio/approval":
+            raw_approved = body.get("approved")
+            if not isinstance(raw_approved, bool):
+                self.send_json(
+                    400,
+                    build_cockpit_error(
+                        "INVALID_APPROVAL_BOOLEAN",
+                        "Field 'approved' must be a strict JSON boolean (true or false).",
+                        recovery_hint="Send approved: true or approved: false as a boolean, not a string or number.",
+                    ),
+                )
+                return
             try:
                 res = self.kernel.resolve_approval(
                     approval_id=str(body.get("approval_id") or ""),
-                    approved=bool(body.get("approved", False)),
+                    approved=raw_approved,
                     headers=dict(self.headers.items()),
                     call_id=body.get("call_id"),
                     args_sha256=body.get("args_sha256"),
@@ -4418,20 +4547,148 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/mission_control/media/session":
+            if view.principal != "human":
+                self.send_json(403, build_cockpit_error("HUMAN_PRINCIPAL_REQUIRED", "Human principal required for media session."))
+                return
+            raw_provider = body.get("provider_id") or body.get("provider") or None
+            raw_ttl = body.get("ttl_s")
+            try:
+                pid, _ = self.server.mission_control.get_provider(
+                    str(raw_provider) if raw_provider is not None and str(raw_provider).strip() else None
+                )
+                allowlist = self.server.mission_control.get_media_allowlist(provider_id=pid)
+                sess = self.server.cockpit_media.create_session(
+                    provider_id=pid,
+                    allowlisted_artifacts=allowlist,
+                    ttl_s=int(raw_ttl) if isinstance(raw_ttl, int) and not isinstance(raw_ttl, bool) else None,
+                )
+                payload = {k: v for k, v in sess.items() if k != "set_cookie"}
+                raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Set-Cookie", sess["set_cookie"])
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw_bytes)))
+                self.end_headers()
+                self.wfile.write(raw_bytes)
+            except KeyError as e:
+                self.send_json(404, build_cockpit_error("UNKNOWN_MISSION_CONTROL_PROVIDER", str(e)))
+            except ValueError as e:
+                self.send_json(400, build_cockpit_error("INVALID_MEDIA_SESSION_REQUEST", str(e)))
+            return
+
+        if path == "/api/mission_control/media/rate":
+            if view.principal != "human":
+                self.send_json(403, build_cockpit_error("HUMAN_PRINCIPAL_REQUIRED", "Human principal required for media rating."))
+                return
+            try:
+                res = self.server.mission_control.rate_media(
+                    artifact_id=str(body.get("artifact_id") or ""),
+                    evidence_sha256=str(body.get("evidence_sha256") or ""),
+                    verdict=str(body.get("verdict") or ""),
+                    tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+                    note=str(body.get("note") or ""),
+                    comparison_id=body.get("comparison_id"),
+                    companion_sha256=body.get("companion_sha256"),
+                    idempotency_key=body.get("idempotency_key"),
+                    provider_id=body.get("provider_id") or body.get("provider"),
+                    actor=view.principal,
+                )
+                self.kernel.guardrails.record_audit(
+                    event="mission_control_media_rate",
+                    actor=view.principal,
+                    target=str(res.get("artifact_id") or ""),
+                    decision=str(res.get("verdict") or ""),
+                    reason=str(res.get("note") or ""),
+                    meta={"evidence_sha256": res.get("evidence_sha256"), "authorizes_gate": False},
+                )
+                self.send_json(200, res)
+            except CockpitOperationError as e:
+                self.send_json(
+                    e.status_code,
+                    build_cockpit_error(e.error_code, str(e), recovery_hint=e.recovery_hint, candidates=e.candidates, revision=e.revision),
+                )
+            except KeyError as e:
+                self.send_json(404, build_cockpit_error("UNKNOWN_MISSION_CONTROL_PROVIDER", str(e)))
+            except ValueError as e:
+                self.send_json(400, build_cockpit_error("INVALID_MEDIA_RATE", str(e)))
+            return
+
+        if path == "/api/mission_control/queue/action":
+            if view.principal != "human":
+                self.send_json(403, build_cockpit_error("HUMAN_PRINCIPAL_REQUIRED", "Human principal required for queue actions."))
+                return
+            try:
+                res = self.server.mission_control.queue_action(
+                    body,
+                    provider_id=body.get("provider_id") or body.get("provider"),
+                    actor=view.principal,
+                )
+                self.kernel.guardrails.record_audit(
+                    event="mission_control_queue_action",
+                    actor=view.principal,
+                    target=str(body.get("item_id") or body.get("lane") or body.get("title") or ""),
+                    decision=str(res.get("action") or ""),
+                    reason=str(body.get("notes") or ""),
+                    meta={"event_id": res.get("event_id"), "applied_local": res.get("applied_local")},
+                )
+                self.send_json(200, res)
+            except CockpitOperationError as e:
+                self.send_json(
+                    e.status_code,
+                    build_cockpit_error(e.error_code, str(e), recovery_hint=e.recovery_hint, candidates=e.candidates, revision=e.revision),
+                )
+            except KeyError as e:
+                self.send_json(404, build_cockpit_error("UNKNOWN_MISSION_CONTROL_PROVIDER", str(e)))
+            except ValueError as e:
+                self.send_json(400, build_cockpit_error("INVALID_QUEUE_ACTION", str(e)))
+            return
+
+        if path == "/api/mission_control/bridge/action":
+            if view.principal != "human":
+                self.send_json(403, build_cockpit_error("HUMAN_PRINCIPAL_REQUIRED", "Human principal required for bridge actions."))
+                return
+            try:
+                res = self.server.mission_control.bridge_action(
+                    body,
+                    provider_id=body.get("provider_id") or body.get("provider"),
+                    actor=view.principal,
+                )
+                self.kernel.guardrails.record_audit(
+                    event="mission_control_bridge_action",
+                    actor=view.principal,
+                    target=str(body.get("msg_id") or body.get("target") or ""),
+                    decision=str(res.get("action") or ""),
+                    reason=str(body.get("note") or ""),
+                    meta={"event_id": res.get("event_id")},
+                )
+                self.send_json(200, res)
+            except CockpitOperationError as e:
+                self.send_json(
+                    e.status_code,
+                    build_cockpit_error(e.error_code, str(e), recovery_hint=e.recovery_hint, candidates=e.candidates, revision=e.revision),
+                )
+            except KeyError as e:
+                self.send_json(404, build_cockpit_error("UNKNOWN_MISSION_CONTROL_PROVIDER", str(e)))
+            except ValueError as e:
+                self.send_json(400, build_cockpit_error("INVALID_BRIDGE_ACTION", str(e)))
+            return
+
         if path == "/api/mission_control/inbox/resolve":
             if view.principal != "human":
                 self.send_json(
                     403,
-                    {
-                        "ok": False,
-                        "error": "Human principal required for mission_control.inbox.resolve",
-                        "code": "HUMAN_PRINCIPAL_REQUIRED",
-                    },
+                    build_cockpit_error(
+                        "HUMAN_PRINCIPAL_REQUIRED",
+                        "Human principal required for mission_control.inbox.resolve",
+                    ),
                 )
                 return
             raw_did = (
                 body.get("decision_id_or_node_id")
                 or body.get("decision_id")
+                or body.get("ref")
                 or body.get("node_id")
                 or body.get("id")
                 or ""
@@ -4446,6 +4703,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     str(raw_rationale),
                     provider_id=str(raw_provider) if raw_provider is not None and str(raw_provider).strip() else None,
                     actor=view.principal,
+                    if_revision=body.get("if_revision"),
+                    item_version=body.get("item_version"),
+                    evidence_sha256=body.get("evidence_sha256"),
+                    idempotency_key=body.get("idempotency_key"),
+                    list_id=body.get("list_id"),
+                    list_revision=body.get("list_revision"),
+                    deferred_until=body.get("deferred_until"),
                 )
                 self.kernel.guardrails.record_audit(
                     event="mission_control_inbox_resolve",
@@ -4455,17 +4719,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     reason=str(res.get("rationale") or ""),
                     meta={
                         "provider_id": res.get("provider_id"),
+                        "event_id": res.get("event_id"),
                         "cutoff_t0": res.get("cutoff_t0"),
                         "etm_seed_written": bool((res.get("etm_seed") or {}).get("written")),
                     },
                 )
                 self.send_json(200, res)
+            except CockpitOperationError as e:
+                self.send_json(
+                    e.status_code,
+                    build_cockpit_error(e.error_code, str(e), recovery_hint=e.recovery_hint, candidates=e.candidates, revision=e.revision),
+                )
             except KeyError as e:
-                self.send_json(404, {"ok": False, "error": str(e), "code": "UNKNOWN_MISSION_CONTROL_PROVIDER"})
+                self.send_json(404, build_cockpit_error("UNKNOWN_MISSION_CONTROL_PROVIDER", str(e)))
             except PermissionError as e:
-                self.send_json(403, {"ok": False, "error": str(e), "code": "MISSION_CONTROL_READ_ONLY"})
+                self.send_json(403, build_cockpit_error("MISSION_CONTROL_READ_ONLY", str(e)))
             except ValueError as e:
-                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_MISSION_CONTROL_RESOLVE"})
+                self.send_json(400, build_cockpit_error("INVALID_MISSION_CONTROL_RESOLVE", str(e)))
             return
 
         if path == "/api/studio/chat":
