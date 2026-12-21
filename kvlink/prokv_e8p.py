@@ -315,16 +315,17 @@ def _quantize_e8_block_cpu(y_blocks: np.ndarray) -> np.ndarray:
 
 @dataclass
 class EncodedProKvE8pCache:
-    """CPU/reference container for PRO-KV + E8P-18b / Keyed-2R encoded residual keys."""
+    """Container for PRO-KV + E8P-18b / Keyed-2R encoded residual keys (CPU or CUDA)."""
 
-    q_e8: np.ndarray
-    scales_f16: np.ndarray
+    q_e8: Any
+    scales_f16: Any
     config: ProKvE8pConfig
     pos_offset: int = 0
+    packed_codes: Optional[Any] = None
 
     def decode_residuals(self, tf: Optional[Keyed2RTransform] = None) -> np.ndarray:
         t = tf or Keyed2RTransform(self.config.head_dim, self.config.key)
-        return t.inverse(self.scales_f16.astype(np.float32)[..., None] * self.q_e8)
+        return t.inverse(_to_numpy_f32(self.scales_f16)[..., None] * _to_numpy_f32(self.q_e8))
 
 
 def encode_prokv_e8p_residual(
@@ -421,25 +422,59 @@ def score_a3_folded_reference(
     return _maybe_to_torch(logits, q_post)
 
 
-def triton_sm120_available() -> bool:
+def _is_cuda_tensor(x: Any) -> bool:
+    t = _get_loaded_torch()
+    return bool(t is not None and isinstance(x, t.Tensor) and x.is_cuda)
+
+
+def triton_sm120_available(*, min_sm: Tuple[int, int] = (12, 0)) -> bool:
     t = _get_loaded_torch()
     if t is None:
         try:
             import torch as t
         except ImportError:
             return False
-    if not t.cuda.is_available():
+    if not t.cuda.is_available() or importlib.util.find_spec("triton") is None:
         return False
-    return importlib.util.find_spec("triton") is not None
+    try:
+        return tuple(int(v) for v in t.cuda.get_device_capability()) >= min_sm
+    except Exception:
+        return False
 
 
 def score_a3_folded_triton(
     q_post: Any, cache: EncodedProKvE8pCache, mu_k: Any, pos_offset: int, config: ProKvE8pConfig,
     *, fallback_to_reference: bool = True, include_nope_const_bias: bool = True,
+    tf: Optional[Keyed2RTransform] = None, return_telemetry: bool = False,
 ) -> Any:
-    """Optional SM120 Triton dispatch hook (lazily imported; safely falls back on CPU/no-Triton)."""
-    if not triton_sm120_available() and not fallback_to_reference:
-        raise RuntimeError("SM120 Triton A3_folded kernel requires CUDA + triton")
-    return score_a3_folded_reference(
-        q_post, cache, mu_k, pos_offset, config, include_nope_const_bias=include_nope_const_bias
+    """SM120 Triton A3_folded dispatcher (lazily imported; zero CPU round-trip on CUDA)."""
+    e8_src = cache.packed_codes if cache.packed_codes is not None else cache.q_e8
+    all_cuda = all(_is_cuda_tensor(x) for x in (q_post, mu_k, e8_src, cache.scales_f16))
+    sm120_ok = triton_sm120_available() if all_cuda else False
+    if all_cuda and sm120_ok:
+        import torch
+        from .prokv_e8p_triton import get_keyed2r_ut_cuda, launch_a3_folded_triton_scores
+
+        t_obj = tf or Keyed2RTransform(config.head_dim, config.key)
+        u_t = get_keyed2r_ut_cuda(t_obj, q_post.device)
+        q_folded = torch.matmul(q_post.to(torch.float32), u_t).contiguous()
+        logits = launch_a3_folded_triton_scores(
+            q_folded, q_post, mu_k, e8_src, cache.scales_f16, pos_offset, config,
+            include_nope_const_bias=include_nope_const_bias,
+        )
+        if return_telemetry:
+            return logits, {
+                "backend": "triton_sm120", "mode": config.mode,
+                "packed": bool(e8_src.dtype == torch.uint8),
+            }
+        return logits
+
+    reason = "non_cuda_inputs" if not all_cuda else "triton_sm120_unavailable"
+    if not fallback_to_reference:
+        raise RuntimeError(f"SM120 Triton A3_folded kernel unavailable ({reason})")
+    logits = score_a3_folded_reference(
+        q_post, cache, mu_k, pos_offset, config, tf=tf, include_nope_const_bias=include_nope_const_bias,
     )
+    if return_telemetry:
+        return logits, {"backend": "reference_cpu", "mode": config.mode, "reason": reason}
+    return logits

@@ -360,3 +360,135 @@ def test_t232_flare_bridge_metadata_roundtrip_and_dekker_terms() -> None:
     assert float(np.max(np.abs(terms.cos_base - ref_cos[0]))) < 1e-6
     assert float(np.max(np.abs(terms.sin_base - ref_sin[0]))) < 1e-6
     assert terms.step_table_bytes == 16 * 32 * 4 * 2 == 4096
+
+
+# =============================================================================
+# Part 3: Table 232b — Real SM120 Triton Kernel AST, Lazy-Import & CPU Contracts
+# =============================================================================
+
+def test_t232b_prokv_e8p_triton_ast_kernels_and_loc_budgets() -> None:
+    import ast
+    import inspect
+
+    triton_path = REPO_ROOT / "kvlink" / "prokv_e8p_triton.py"
+    prokv_path = REPO_ROOT / "kvlink" / "prokv_e8p.py"
+    triton_src = triton_path.read_text(encoding="utf-8")
+    prokv_src = prokv_path.read_text(encoding="utf-8")
+    assert len(triton_src.splitlines()) <= 380, f"prokv_e8p_triton.py exceeded 380 LOC: {len(triton_src.splitlines())}"
+    assert len(prokv_src.splitlines()) <= 480, f"prokv_e8p.py exceeded 480 LOC: {len(prokv_src.splitlines())}"
+
+    tree = ast.parse(triton_src, filename=str(triton_path))
+
+    # Zero top-level eager torch / triton / numpy imports
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name.split(".")[0] not in {"torch", "triton", "numpy"}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert node.module.split(".")[0] not in {"torch", "triton", "numpy"}
+
+    # Both real @triton.jit kernels must exist at module top level
+    jit_fns = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            for dec in node.decorator_list:
+                if (
+                    isinstance(dec, ast.Attribute)
+                    and isinstance(dec.value, ast.Name)
+                    and dec.value.id == "triton"
+                    and dec.attr == "jit"
+                ):
+                    jit_fns[node.name] = node
+    assert "_a3_folded_nope_qk_kernel" in jit_fns
+    assert "_a3_folded_partrope_qk_kernel" in jit_fns
+
+    # Exact public launcher API signature
+    import kvlink.prokv_e8p_triton as triton_mod
+
+    sig = inspect.signature(triton_mod.launch_a3_folded_triton_scores)
+    params = list(sig.parameters.keys())
+    expected_prefix = [
+        "q_folded",
+        "q_raw",
+        "mu_k",
+        "e8_codes_or_packed",
+        "scales",
+        "positions",
+        "config",
+        "inv_freq",
+        "include_nope_const_bias",
+    ]
+    assert params[: len(expected_prefix)] == expected_prefix
+    assert sig.parameters["inv_freq"].default is None
+    assert sig.parameters["include_nope_const_bias"].default is False
+
+
+def test_t232b_zero_eager_torch_triton_numpy_import_hygiene() -> None:
+    code = (
+        "import sys, kvlink\n"
+        "for m in ('torch', 'triton', 'numpy'):\n"
+        "    assert m not in sys.modules, f'eager {m} on import kvlink!'\n"
+        "import kvlink.prokv_e8p_triton\n"
+        "for m in ('torch', 'triton', 'numpy'):\n"
+        "    assert m not in sys.modules, f'eager {m} on import kvlink.prokv_e8p_triton!'\n"
+        "import kvlink.prokv_e8p\n"
+        "for m in ('torch', 'triton'):\n"
+        "    assert m not in sys.modules, f'eager {m} on import kvlink.prokv_e8p!'\n"
+        "print('HYGIENE_OK')\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "HYGIENE_OK" in proc.stdout
+
+
+def test_t232b_triton_cpu_fallback_telemetry_and_strict_error() -> None:
+    from kvlink.prokv_e8p import score_a3_folded_triton
+    import kvlink.prokv_e8p_triton as triton_mod
+
+    rng = np.random.default_rng(2320)
+    for cfg in (
+        ProKvE8pConfig.igor_nope(head_dim=128),
+        ProKvE8pConfig.qwen4_partial_rope(head_dim=256, d_rope=64),
+        ProKvE8pConfig.full_rope(head_dim=128),
+    ):
+        h_kv, g_gqa, t_len, d = 2, 4, 32, cfg.head_dim
+        k_pre = rng.standard_normal((h_kv, t_len, d)).astype(np.float32)
+        mu_k = np.mean(k_pre, axis=1).astype(np.float16).astype(np.float32)
+        q_post = rng.standard_normal((h_kv, g_gqa, d)).astype(np.float32)
+        cache = encode_prokv_e8p_residual(k_pre, mu_k, pos_offset=1024, config=cfg)
+
+        ref = score_a3_folded_reference(q_post, cache, mu_k, 1024, cfg, include_nope_const_bias=True)
+        out, meta = score_a3_folded_triton(
+            q_post, cache, mu_k, 1024, cfg,
+            fallback_to_reference=True,
+            include_nope_const_bias=True,
+            return_telemetry=True,
+        )
+        assert meta["backend"] == "reference_cpu"
+        assert meta["mode"] == cfg.mode
+        assert np.array_equal(out, ref)
+
+        with pytest.raises(RuntimeError, match="unavailable"):
+            score_a3_folded_triton(q_post, cache, mu_k, 1024, cfg, fallback_to_reference=False)
+
+    # Non-CUDA inputs rejected cleanly by direct Triton launcher
+    torch = pytest.importorskip("torch")
+    cfg = ProKvE8pConfig.igor_nope(head_dim=128)
+    z = torch.zeros((2, 4, 128), dtype=torch.float32)
+    with pytest.raises(ValueError, match="CUDA"):
+        triton_mod.launch_a3_folded_triton_scores(
+            z, z, torch.zeros((2, 128)), torch.zeros((2, 16, 128)), torch.ones((2, 16)), 0, cfg
+        )
+
+    # Verify deferred @triton.jit binding produces real Triton JITFunctions when triton is installed
+    triton = pytest.importorskip("triton")
+    triton_mod._ensure_triton_compiled()
+    assert isinstance(triton_mod._a3_folded_nope_qk_kernel, triton.runtime.jit.JITFunction)
+    assert isinstance(triton_mod._a3_folded_partrope_qk_kernel, triton.runtime.jit.JITFunction)
+    assert "IS_PACKED" in triton_mod._a3_folded_nope_qk_kernel.arg_names
+    assert "HALF_ROPE" in triton_mod._a3_folded_partrope_qk_kernel.arg_names
