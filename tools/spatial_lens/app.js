@@ -802,7 +802,7 @@ class KVWorkspaceStore {
     return `Workspace connected · ${activeCount} mounted brick(s)`;
   }
 
-  async hydrateFromStudioStateReadOnly() {
+  async hydrateFromStudioStateReadOnly(expectedSeq = null) {
     try {
       const r = await fetch('/api/studio/state', { cache: 'no-store' });
       if (!r.ok) return false;
@@ -846,6 +846,7 @@ class KVWorkspaceStore {
           content: String(b.content || ''),
         };
       });
+      if (expectedSeq !== null && expectedSeq !== this._healthSeq) return false;
       this.studioThread = st.threads?.find(t => t.id === st.activeThreadId) || null;
       this.workspaceRevision = st.busRevision ?? null;
       this.bricks = nextBricks;
@@ -879,7 +880,7 @@ class KVWorkspaceStore {
       if (standalone) {
         workspaceBound = kvNativeLive;
       } else if (d.service === 'kvdeck_studio') {
-        workspaceBound = await this.hydrateFromStudioStateReadOnly();
+        workspaceBound = await this.hydrateFromStudioStateReadOnly(seq);
       }
       if (seq !== this._healthSeq) return this.heliosLive;
     } catch {
@@ -892,7 +893,7 @@ class KVWorkspaceStore {
     this.heliosModel = heliosModel;
     this.gpuMetrics = gpuMetrics;
     this.workspaceBound = workspaceBound;
-    if (!this.workspaceBound && !this.standalone) {
+    if (!this.workspaceBound) {
       this.studioThread = null;
       this.workspaceRevision = null;
       this.selectedBrickId = null;

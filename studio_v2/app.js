@@ -841,7 +841,7 @@ async function changeThread(threadId = null, projectId = null) {
     showToast("Wait for the current turn or thread change to finish", true);
     return;
   }
-  if (state.voiceModeActive) voiceStage.exitVoiceMode();
+  if (state.voiceModeActive) voiceStage?.exitVoiceMode?.();
   if (!threadId && state.ephemeralMode) {
     // A new incognito conversation must not create a persistent thread.
     state.privateDraft = true;
@@ -1545,7 +1545,7 @@ function wireEvents() {
   $("btn-launch-voice")?.addEventListener("click", () => enterVoiceMode());
   $("mode-btn-voice")?.addEventListener("click", () => enterVoiceMode());
   $("mode-btn-chat")?.addEventListener("click", () => {
-    if (state.voiceModeActive) voiceStage.exitVoiceMode();
+    if (state.voiceModeActive) voiceStage?.exitVoiceMode?.();
   });
 
   document.addEventListener("click", (evt) => {

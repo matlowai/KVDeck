@@ -156,6 +156,7 @@ export function resolveForkTurnCount(chatTurns = [], idx = 0, serverTurns = []) 
   const row = rows[idx];
   const isMultiSwipe = Array.isArray(row?.swipes) && row.swipes.length > 1;
   const activeSwipeObj = isMultiSwipe ? row.swipes[Number(row.activeSwipe || 0)] : null;
+  if (isMultiSwipe && activeSwipeObj?.localOnly) return null;
   const sid = String(
     (isMultiSwipe ? activeSwipeObj?.serverTurnId || activeSwipeObj?.turnId || activeSwipeObj?.turn_id : "") ||
       row?.serverTurnId ||
@@ -198,6 +199,7 @@ export function resolveStoredTurnId(chatTurns = [], idx = 0, serverTurns = []) {
   const isMultiSwipe = Array.isArray(row?.swipes) && row.swipes.length > 1;
   if (isMultiSwipe) {
     const activeSwipeObj = row.swipes[Number(row.activeSwipe || 0)];
+    if (activeSwipeObj?.localOnly) return "";
     return String(
       activeSwipeObj?.serverTurnId || activeSwipeObj?.turnId || activeSwipeObj?.turn_id || row?.serverTurnId || "",
     ).trim();

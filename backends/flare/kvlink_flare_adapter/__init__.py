@@ -92,6 +92,28 @@ from .laws import (
     verify_referential_integrity,
 )
 
+_LAZY_PROKV_BRIDGE_EXPORTS = frozenset(
+    {
+        "DEFAULT_KEYED2R_KEY",
+        "E8P_18B_CALIBRATED_ALPHA",
+        "KVB_FLAG_PROKV_MEAN",
+        "PROKV_EXTRA_META_KEY",
+        "DekkerRopePhaseTerms",
+        "attach_prokv_mean_header",
+        "dekker_fma_rope_phase_terms",
+        "extract_prokv_mean_header",
+        "fold_query_for_keyed2r",
+    }
+)
+
+
+def __getattr__(name: str):
+    if name in _LAZY_PROKV_BRIDGE_EXPORTS:
+        from . import prokv_e8p_bridge as _bridge
+
+        return getattr(_bridge, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 __all__ = [
     # Laws & Guards
     "HARD_MIN_MAX_TOKENS",
@@ -182,4 +204,14 @@ __all__ = [
     "loads_kvb2",
     "save_kvb2",
     "load_kvb2",
+    # Table 232 PRO-KV + E8P-18b / Keyed-2R Bridge
+    "DEFAULT_KEYED2R_KEY",
+    "E8P_18B_CALIBRATED_ALPHA",
+    "KVB_FLAG_PROKV_MEAN",
+    "PROKV_EXTRA_META_KEY",
+    "DekkerRopePhaseTerms",
+    "attach_prokv_mean_header",
+    "extract_prokv_mean_header",
+    "fold_query_for_keyed2r",
+    "dekker_fma_rope_phase_terms",
 ]

@@ -32,3 +32,8 @@ docker run -d --name igor_sglang_gpu1 --gpus '"device=1"' \
 ```
 
 Set `IGOR_DISABLE_DIRECT_AUDIO_OVERLAY=1` to cleanly disable the overlay without changing mounts.
+
+## Payload Bounds & Opt-In `PRO-KV + E8P-18b` Arm (Table 232)
+
+- **Audio Payload Guardrails:** `decode_precomputed_embeddings_payload` enforces upper bounds on `num_tokens` (`IGOR_PLATOEAR_MAX_TOKENS`, default `16384`) and base64 payload size (`IGOR_PLATOEAR_MAX_B64_BYTES`) prior to base64 decoding and tensor materialization.
+- **Opt-In `PRO-KV + E8P-18b / Keyed-2R` Arm (`prokv_e8p_arm.py`):** Strictly **OFF** by default (`0` runtime impact on live `:18820`). Set `KVDECK_PROKV_E8P=1` (and optional `KVDECK_PROKV_E8P_MODE=nope|partial_rope|full_rope`, default `nope` for Igor's 13 Global-NoPE layers) to activate `IgorProKvE8pArm` with fail-closed validation and safe fallback to stock attention.

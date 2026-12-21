@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -28,6 +29,37 @@ import torch
 
 MUSE_GLIMMER_HIDDEN_SIZE = 6656
 MUSE_GLIMMER_PATCH_TOKEN_ID = 200092  # <|patch|>
+DEFAULT_PLATOEAR_MAX_TOKENS = 16384
+DEFAULT_PLATOEAR_MAX_B64_BYTES = ((DEFAULT_PLATOEAR_MAX_TOKENS * MUSE_GLIMMER_HIDDEN_SIZE * 2 + 2) // 3) * 4
+
+
+def _resolve_platoear_limits(
+    max_num_tokens: Optional[int] = None,
+    max_b64_bytes: Optional[int] = None,
+) -> Tuple[int, int]:
+    """Return validated `(max_num_tokens, max_b64_bytes)` bounds from args or env."""
+    if max_num_tokens is None:
+        raw_tok = os.environ.get("IGOR_PLATOEAR_MAX_TOKENS", "").strip()
+        try:
+            tok_limit = int(raw_tok) if raw_tok else DEFAULT_PLATOEAR_MAX_TOKENS
+        except ValueError:
+            tok_limit = DEFAULT_PLATOEAR_MAX_TOKENS
+    else:
+        tok_limit = int(max_num_tokens)
+    if tok_limit <= 0:
+        raise ValueError(f"max_num_tokens must be positive, got {tok_limit}")
+
+    if max_b64_bytes is None:
+        raw_b64 = os.environ.get("IGOR_PLATOEAR_MAX_B64_BYTES", "").strip()
+        try:
+            b64_limit = int(raw_b64) if raw_b64 else DEFAULT_PLATOEAR_MAX_B64_BYTES
+        except ValueError:
+            b64_limit = DEFAULT_PLATOEAR_MAX_B64_BYTES
+    else:
+        b64_limit = int(max_b64_bytes)
+    if b64_limit <= 0:
+        raise ValueError(f"max_b64_bytes must be positive, got {b64_limit}")
+    return tok_limit, b64_limit
 
 
 def compute_precomputed_audio_digest(
@@ -144,12 +176,19 @@ def parse_platoear_data_url(url: str) -> Dict[str, Any]:
         if "=" in part:
             k, v = part.split("=", 1)
             meta[k.strip()] = v.strip()
+    if "num_tokens" not in meta:
+        raise ValueError("Malformed PlatoEar data URL: missing 'num_tokens'")
+    try:
+        n_tok = int(meta["num_tokens"])
+        h_dim = int(meta.get("hidden_size", MUSE_GLIMMER_HIDDEN_SIZE))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Malformed PlatoEar data URL integer field: {exc}") from exc
     return {
         "format": "processor_output",
         "modality": "image",
         "dtype": "bfloat16",
-        "num_tokens": int(meta["num_tokens"]),
-        "hidden_size": int(meta.get("hidden_size", MUSE_GLIMMER_HIDDEN_SIZE)),
+        "num_tokens": n_tok,
+        "hidden_size": h_dim,
         "hash_feature_digest": meta.get("sha256", ""),
         "precomputed_embeddings_b64": b64,
     }
@@ -165,6 +204,8 @@ def decode_precomputed_embeddings_payload(
     payload: Union[Dict[str, Any], str, Any],
     *,
     expected_hidden_size: int = MUSE_GLIMMER_HIDDEN_SIZE,
+    max_num_tokens: Optional[int] = None,
+    max_b64_bytes: Optional[int] = None,
 ) -> torch.Tensor:
     """Server-side decoder: base64 BF16 dict or data URL -> validated `[N, expected_hidden_size]` `torch.bfloat16`."""
     url = _extract_platoear_url(payload)
@@ -172,13 +213,33 @@ def decode_precomputed_embeddings_payload(
         payload = parse_platoear_data_url(url)
     elif not isinstance(payload, dict):
         raise ValueError(f"Unsupported PlatoEar payload type: {type(payload).__name__}")
-    n_tok = int(payload["num_tokens"])
-    h_dim = int(payload.get("hidden_size", expected_hidden_size))
+    if "num_tokens" not in payload:
+        raise ValueError("Missing 'num_tokens' in PlatoEar payload")
+    if "precomputed_embeddings_b64" not in payload:
+        raise ValueError("Missing 'precomputed_embeddings_b64' in PlatoEar payload")
+    try:
+        n_tok = int(payload["num_tokens"])
+        h_dim = int(payload.get("hidden_size", expected_hidden_size))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid PlatoEar payload dimensions: {exc}") from exc
+    tok_limit, b64_limit = _resolve_platoear_limits(
+        max_num_tokens=max_num_tokens,
+        max_b64_bytes=max_b64_bytes,
+    )
     if h_dim != int(expected_hidden_size):
         raise ValueError(f"Expected hidden_size={expected_hidden_size}, got {h_dim}")
     if n_tok <= 0:
         raise ValueError(f"num_tokens must be positive, got {n_tok}")
-    raw = base64.b64decode(payload["precomputed_embeddings_b64"])
+    if n_tok > tok_limit:
+        raise ValueError(f"num_tokens={n_tok} exceeds maximum allowed {tok_limit}")
+    b64_payload = payload["precomputed_embeddings_b64"]
+    if not isinstance(b64_payload, (str, bytes, bytearray)):
+        raise ValueError(f"precomputed_embeddings_b64 must be str/bytes, got {type(b64_payload).__name__}")
+    if len(b64_payload) > b64_limit:
+        raise ValueError(
+            f"precomputed_embeddings_b64 length={len(b64_payload)} exceeds maximum allowed {b64_limit} bytes"
+        )
+    raw = base64.b64decode(b64_payload)
     expected_bytes = n_tok * h_dim * 2
     if len(raw) != expected_bytes:
         raise ValueError(f"Corrupt payload length: got {len(raw)} bytes, expected {expected_bytes}")

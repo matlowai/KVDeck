@@ -142,6 +142,12 @@ export function serializeAbSaveNote(opts = {}) {
   };
 }
 
+function normalizeMaxTokens(raw, fallback = 262144) {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? Math.max(65536, Math.trunc(parsed)) : fallback;
+}
+
 export function serializeAbRun(opts = {}) {
   const maxTokens = opts.max_tokens !== undefined ? opts.max_tokens : opts.maxTokens;
   return {
@@ -150,7 +156,7 @@ export function serializeAbRun(opts = {}) {
     execution_mode: opts.execution_mode !== undefined ? opts.execution_mode : (opts.executionMode ?? null),
     max_rounds: opts.max_rounds !== undefined ? opts.max_rounds : (opts.maxRounds ?? null),
     timeout_s: opts.timeout_s !== undefined ? opts.timeout_s : (opts.timeoutS ?? 900),
-    max_tokens: Math.max(65536, Number(maxTokens || 262144)),
+    max_tokens: normalizeMaxTokens(maxTokens),
   };
 }
 
@@ -179,7 +185,7 @@ export function serializeArenaStreamTurn(opts = {}) {
     evict_ids: opts.evict_ids !== undefined ? opts.evict_ids : (opts.evictIds ?? null),
     autonomous_kv_os:
       opts.autonomous_kv_os !== undefined ? opts.autonomous_kv_os : (opts.autonomousKvOs ?? null),
-    max_tokens: Math.max(65536, Number(maxTokens || 262144)),
+    max_tokens: normalizeMaxTokens(maxTokens),
   };
 }
 
@@ -190,7 +196,7 @@ export function serializeArenaStreamRace(opts = {}) {
     scenario: opts.scenario ?? null,
     autonomous_kv_os:
       opts.autonomous_kv_os !== undefined ? opts.autonomous_kv_os : (opts.autonomousKvOs ?? null),
-    max_tokens: Math.max(65536, Number(maxTokens || 262144)),
+    max_tokens: normalizeMaxTokens(maxTokens),
     reset_before: Boolean(opts.reset_before !== undefined ? opts.reset_before : (opts.resetBefore ?? true)),
   };
 }

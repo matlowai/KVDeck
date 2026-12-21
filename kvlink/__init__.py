@@ -93,6 +93,30 @@ from .voe_controller import (
     compute_reverse_reap_alpha,
 )
 
+_LAZY_PROKV_E8P_EXPORTS = frozenset(
+    {
+        "DEFAULT_KEYED2R_KEY",
+        "E8P_18B_CALIBRATED_ALPHA",
+        "KVB_FLAG_PROKV_MEAN",
+        "EncodedProKvE8pCache",
+        "Keyed2RTransform",
+        "ProKvE8pConfig",
+        "ProKvMeanState",
+        "dekker_fma_cos_sin",
+        "encode_prokv_e8p_residual",
+        "score_a3_folded_reference",
+        "score_a3_folded_triton",
+    }
+)
+
+
+def __getattr__(name: str):
+    if name in _LAZY_PROKV_E8P_EXPORTS:
+        from . import prokv_e8p as _prokv_e8p
+
+        return getattr(_prokv_e8p, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 __version__ = "0.5.1"
 
 __all__ = [
@@ -192,4 +216,15 @@ __all__ = [
     "VoEChannelConfig",
     "VoEDecision",
     "compute_reverse_reap_alpha",
+    "DEFAULT_KEYED2R_KEY",
+    "E8P_18B_CALIBRATED_ALPHA",
+    "KVB_FLAG_PROKV_MEAN",
+    "EncodedProKvE8pCache",
+    "Keyed2RTransform",
+    "ProKvE8pConfig",
+    "ProKvMeanState",
+    "dekker_fma_cos_sin",
+    "encode_prokv_e8p_residual",
+    "score_a3_folded_reference",
+    "score_a3_folded_triton",
 ]

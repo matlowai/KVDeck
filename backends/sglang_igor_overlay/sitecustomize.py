@@ -44,4 +44,20 @@ def _install_igor_direct_audio_overlay() -> None:
     print("[IgorDirectAudioOverlay] Active on MuseGlimmerMultimodalProcessor", flush=True)
 
 
+def _install_prokv_e8p_arm() -> None:
+    """Opt-in Table 232 PRO-KV + E8P-18b arm (strictly OFF unless KVDECK_PROKV_E8P=1)."""
+    if os.environ.get("KVDECK_PROKV_E8P", "0").strip() != "1":
+        return
+    overlay_dir = os.environ.get("IGOR_OVERLAY_DIR", "/igor_overlay")
+    if os.path.isdir(overlay_dir) and overlay_dir not in sys.path:
+        sys.path.insert(0, overlay_dir)
+    try:
+        from prokv_e8p_arm import install_prokv_e8p_arm_if_opted_in
+
+        install_prokv_e8p_arm_if_opted_in()
+    except Exception:
+        return
+
+
 _install_igor_direct_audio_overlay()
+_install_prokv_e8p_arm()
