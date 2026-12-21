@@ -1,6 +1,6 @@
 # Module 11 (`M11`) — Execution-Grounded Coding Loops, False-Spec Seduction & Production Harness Engineering
 
-> **Navigation:** [← M10: KV-OS v3 Coherency & Time-Machine](M10_kvos_coherency_and_timemachine.md) · [Course Index](../README.md) · [Math Primer](../APPENDIX_MATH_PRIMER.md) · [Systems & Hardware](../APPENDIX_SYSTEMS_AND_HARDWARE.md) · [Interactive Notebook (`M11`)](../notebooks/M11_execution_loops_and_harnesses.ipynb)  
+> **Navigation:** [← M10: KV-OS v3 Coherency & Time-Machine](M10_kvos_coherency_and_timemachine.md) · [Course Index](../README.md) · [Math Primer](../APPENDIX_MATH_PRIMER.md) · [Systems & Hardware](../APPENDIX_SYSTEMS_AND_HARDWARE.md) · [Interactive Notebook (`M11`)](../notebooks/M11_execution_loops_and_harnesses.ipynb) · [M12: 1M-Token Virtual-Memory KV OS →](M12_million_token_virtual_memory_os.md)  
 > **Prerequisites:** `M00` (Measurement Hygiene), `M07` (Agentic Loops), `M10` (KV-OS v3 Coherency).  
 > **Unifying Laws in Action:** **L1 · Honest Measurement**, **L5 · Behavioral Target > Surface Norm**, and **L3 · Boundaries & Local-to-Global Gluing**.
 

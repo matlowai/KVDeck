@@ -1,37 +1,33 @@
 {
   "schema_version": "kvdeck.course_sync_state.v1",
   "ritual": "Ritual #7",
-  "iteration": 18,
-  "course_version": "v0.5.14",
-  "synced_at_utc": "2026-12-21T03:05:00Z",
+  "iteration": 19,
+  "course_version": "v0.5.15",
+  "synced_at_utc": "2026-12-21T10:15:00Z",
   "previous_watermark": {
-    "iteration": 17,
-    "course_version": "v0.5.13",
-    "kvlink_sha": "2de837d",
-    "course_commit_sha": "acb5e4e",
-    "comfyui_mainodes_sha": "5417f30+",
-    "checkpoint": "CP58+ / T232b / T242a-v2 / T234-243"
-  },
-  "current_watermark": {
+    "iteration": 18,
+    "course_version": "v0.5.14",
     "kvlink_sha": "765b596",
     "comfyui_mainodes_sha": "8b45b20",
     "checkpoint": "CP59+ / T214g / T242b-v3 / T242c / T246 / T247-REAL / T225g-REAL"
   },
+  "current_watermark": {
+    "kvlink_sha": "035c3fa",
+    "comfyui_mainodes_sha": "8b45b20",
+    "checkpoint": "CP63b+ / T247c-d / T249-T301 / M12 Virtual-Memory KV OS"
+  },
   "synced_milestones": [
-    "HERO Table 214g (0.5x Half-Time Silky Flow Cure) — full engineering case study in M08 Track 9: 3-stage causal arc (T214 Step-2 v2 2.37x 6 Hz staircase -> T214e 1.0792x DeRoPE -> T214f 21-25 latent pullback valleys & 2x D2 mirror 1.893x -> T214g uniform-Delta_u 72/157 bidirectional occlusion-aware DIS pixel-flow pre-warp + Stock Kijai Video VAE encode + Stage-2 DeRoPE DiT polish healing G0 occlusion ghosting into G2 8/8 winner Flow Jerk=0.0870 8.4x smoother, 0 valleys, 0.488x, 0.0 clip & G3 C_4=0.2993 8/8) + Multimodal Video & Audio Audit methodology",
-    "ComfyUI-MAINodes @ 8b45b20 (Tables 242c & 242b-v3) — live 2.33 s 56f 720p 1.54x H3DiffBranchCache stride=2 smoke, live packed-3D (1,1,1651008) latent_shapes P0 catch & fix, WeakRef room-brick cache 0/20 aliasing, H3ProKvE8p 0.796 GiB (2.02x lower & 1.98x faster), and 4/4 SM120 STRICT PASS with 0 B CUDA leak across 40/40 cycles",
-    "Table 246 (PROMOTE) — H3DiffBranchCache Phase-2 Active-Token FFN/MLP Packing on real MiniMax-H3 720p (D_hidden=5376, D_mlp=14336, S=17372): 5.10x FFN / 1.73x E2E 1-block speedup at 20% active (1.99x at 5%, >= 1.25x up to 61% active under Spark-25%), 4.43x lower transient VRAM, exact 0.0 outside drift, 0 B CUDA leak",
-    "Empirical Proof of Dylan's Real-History Time-Machine Only Law (Table 247-REAL & Table 225g-REAL) — Table 247-REAL 15/18 (83.3%) real etm TimeMachineView(t0) replay with 0 leakage & 18 validated Dual-Contrast DPO pairs (errors=0, 76.6x CoT compression); Table 225g-REAL 5/12 (41.7%) untouched real historical git commits vs 16/16 synthetic drills (52,770-tok T09 proving >32k floor)"
+    "New Flagship Capstone Module M12 (Million-Token Virtual-Memory KV OS, Tables 249-298) \u2014 C=64 @ 1,048,576 (1M) hybrid 30-GDN / 10-QSA serving inside 1.309 GiB VRAM (1,004.3x actual vs 1,288.75 GiB BF16; 0.4445 GiB / 2,891.1x compact) at 36.18 ms (0.565 ms/agent) with [0.0]*63 exact isolation and 0 B CUDA leak across 6 layers: Pre-RoPE E8P-18b (q_e8=m/4 FP16 TC exact) + V-Sink-2 + s_EM (-27.6% to -31.4% KL_p95), 129 KiB D2 FPS-16 Landmarks (100.0% Qwen4 / 98.96% Igor 1M needle recall in 40.7 us, 75% PCIe skip) + 2-slot double-buffered PCIe V4-TC-Stream, 512-tok End-of-Split Split-LSE Adaptive >=99.5% Sparse-V (Cos=1.0000 across peaked/8-needle/diffuse), 30-GDN GDN-Monoid-Skip (72.6% 0-B real heads) + 4 KiB Lazy-Scale CoW (7.51x, 64.84 dB, O(C) max(beta) guard, branchless Triton), Zero-Decode H4+LogVol (99.89%-99.94%) + Centered CrossCheck [L15,19,23] (0.91-1.00 AUROC) + 2x2-Equiv Pre-Folded H_8 KVBridge (6.58x QK, 32x VRAM, KL=1.51e-14), and H3 Video/Audio Pre-RoPE Slice-Isolated Hybrid Adaptive-alpha_t + E8P-18b (+4.61 to +9.01 dB, 0.986x decode parity)",
+    "M07 \u00a77.7 Five Empirical KVDeck Agentic Laws (Tables 254-301, 2-Family Live C=8, Cutoffs=0) \u2014 (1) Hybrid-GDN Pure-Omission RetconShear Law (T287+T294: 8/8 both families vs Qwen4 1/8 reminder backfire & 5/8 tombstone), (2) Epistemic-Amnesia Thinking Spiral (T299+T301: 8/8 both families, -92.8%/-94.4% prompt, 20.5x/12.4x TTFT vs 4x-7x thinking spiral under sliding-window/lossy summary), (3) Opposite-Polarity Assistant-Fork Collapse Law (T254+T261: Igor 66.7% sycophancy FN vs Qwen4 100% paranoia FP; 0% FP 2-family consensus), (4) System-Prefix Policy Brick vs Role-Anchored Suffix & Symptom-Overfit Law (T256/T260/T261/T263), (5) AST-V8 + RetconShear V3 32-Commit Real-Git pytest -W error Climb (18.8% -> 84.4% on both Igor & Qwen4)",
+    "M10 \u00a75.F QSA-Orthogonality Law, ASF vs EFF MoLoRA Separation, Super-Additive MLP-Only Compilation & Real-History dpo_v16 (Tables 247c/d, 273, 285, 293, 295) \u2014 proving 83.6% of naive stacking interference came from QSA attention-proj LoRA, training MLP-Only dpo_v15 (qsa_attn_keys=0) to SUPER_ADDITIVE +1.1670 @ a=0.50, isolating EFF as 4.17x higher otKL & accuracy regressor while pure ASF + KVDeck .kvb sets an all-time record (+1.3276 @ a=1.0, otKL=0.524 < .kvb alone @ a=0.50), confirming real 35B 30-GDN BF16 RTN stall (2.24x KL blowup cured by T266 FP32-Acc +10.43 dB ultra-slow / 2.03x lower KL), and scaling 2-family certified real-history DPO to dpo_v16 = 488 pairs (56 strictly real: 33 real_etm_replay + 23 real_etm_git, etm validate-dpo errors=0)"
   ],
   "modules_updated": [
     "docs/course/README.md",
     "docs/course/COURSE_BLUEPRINT.md",
-    "docs/course/modules/M00_measurement_hygiene.md",
     "docs/course/modules/M07_agentic_memory_and_kvcores.md",
-    "docs/course/modules/M08_frontier_math_capstones.md",
-    "docs/course/modules/M09_lowlevel_kernels_and_arch.md",
     "docs/course/modules/M10_kvos_coherency_and_timemachine.md",
     "docs/course/modules/M11_execution_loops_and_harnesses.md",
+    "docs/course/modules/M12_million_token_virtual_memory_os.md",
     "docs/course/course_sync_state.json"
   ]
 }

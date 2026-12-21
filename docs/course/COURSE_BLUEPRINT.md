@@ -1,6 +1,6 @@
 # Course Blueprint & Super-Structure: *From Attention to Composable Minds*
 
-> **Status:** Complete `v0.5.14` Repo-Concept Sync (`2026-12-21`, `CP59+ / T214g / T242b-v3 / T242c / T246 / T247-REAL / T225g-REAL`, `KVLink @ 765b596`, `ComfyUI-MAINodes @ 8b45b20`, **Alpha / Research Preview — Under Active Proofing**) — All **12 modules (`M00`–`M11`)** + **12 interactive `.ipynb` labs** + 2 primers + 2 starter `.kvcore` bundles are landed, verified (`tests/test_course_notebooks.py`, zero `torch` in `cpu_fast`), and synced on `main` through Ritual `#7` Iter `#18`: **HERO `Table 214g` (`0.5×` Half-Time Silky Flow Cure)** (full engineering case study in `M08` Track 9: 3-stage causal arc `T214 Step-2 v2` `2.37×` → `T214e` `1.08×` → `T214f` `21–25` valleys & `2×` `D2` `1.893×` → **`T214g` uniform-`Δu` DIS pixel-flow pre-warp + Stock Kijai Video VAE + Stage-2 DeRoPE DiT polish** healing `G0` occlusion ghosting into **`G2` `8/8` winner `Flow Jerk = 0.0870` `8.4×↓`, `0` valleys, `0.488×`, `0.0` clip** & **`G3` `C_4 = 0.2993`, `8/8`** + Multimodal Video & Audio Audit methodology), **`ComfyUI-MAINodes @ 8b45b20` (`Tables 242c, 242b-v3, 246`)** (`T242c` live `1.54×` `56f` `720p` `H3DiffBranchCache` `stride=2` smoke catching packed-3D `(1,1,1651008)` `latent_shapes` P0; `T242b-v3` `4/4` SM120 PASS `0 B` leak across `40/40` cycles, WeakRef `0/20` aliasing, `H3ProKvE8p` `0.796 GiB` `2.02×↓` & `1.98×` faster; and **`T246` `PROMOTE`** Phase-2 Active-Token FFN Packing `5.10×` FFN / `1.73×` E2E @ `20%` active, `4.43×↓` VRAM, `0.0` outside drift, `0 B` leak), **Empirical Proof of Dylan's Real-History Time-Machine Only Law (`Table 247-REAL` & `Table 225g-REAL`)** (`T247-REAL` `15/18 = 83.3%` real `etm` `TimeMachineView(t0)` replay, `0` leak, `18` validated DPO pairs `errors=0`, `76.6×` CoT cut; `T225g-REAL` `5/12 = 41.7%` untouched real historical git commits vs `16/16` synthetic drills, `52,770`-tok `T09` proving `> 32k` floor), plus **`Table 232 / 232b / 242a-v2` Real SM120 `@triton.jit` `PRO-KV` + `E8P-18b A3_folded` (`KVLink @ 765b596`)**, **Real-Contract CPU Fixtures (`< 2 s` `-W error`)**, **`Table 230` Real-35B MoLoRA**, & **`T234+236` `Alpha v0.5b` (`7/7`) / `T240` `PlatoMouth` (`8/8`)** ([`CONVERGENCE_AND_ATTRIBUTION.md`](../CONVERGENCE_AND_ATTRIBUTION.md)). Note: While every CPU lab is deterministic with paired negative controls, the broader KVDeck / Chimera / Persistent-World subsystems remain alpha research software under active independent proofing and hardware generalization.  
+> **Status:** Complete `v0.5.15` Repo-Concept Sync (`2026-12-21`, `CP63b+ / T247c-d / T249–T301 / M12 Virtual-Memory KV OS`, `KVLink @ 035c3fa`, **Alpha / Research Preview — Under Active Proofing**) — All **13 modules (`M00`–`M12`)** + **12 interactive `.ipynb` labs** + `M12` zero-GPU verification suite + 2 primers + 2 starter `.kvcore` bundles are synced through Ritual `#7` Iter `#19`: **Flagship Capstone `M12` (Million-Token Virtual-Memory KV OS, `T249–T298`)** serving `C=64 @ 1,048,576 (1M)` hybrid `30-GDN / 10-QSA` inside **`1.309 GiB` VRAM (`1,004.3×` vs. `1,288.75 GiB` BF16; `0.4445 GiB` / `2,891.1×` compact)** at **`0.565 ms/agent`** (`36.18 ms` 40L, `[0.0]*63` isolation, `0 B` leak) across 6 layers (Pre-RoPE `E8P-18b` + `V-Sink-2` + `s_EM`, `129 KiB` `D2` FPS-16 landmarks + double-buffered PCIe `V4-TC-Stream`, `512`-tok `Split-LSE Adaptive >= 99.5% Sparse-V`, `GDN-Monoid-Skip` + `4 KiB` Lazy-Scale CoW + `max(beta)` guard + branchless Triton, `H4+LogVol` + Centered `CrossCheck [L15,19,23]` + `2×2`-Equiv `H_8 KVBridge`, & H3 Pre-RoPE Slice-Isolated `Hybrid Adaptive-α_t + E8P-18b`), **5 Empirical KVDeck Agentic Laws (`M07 §7.7`, `T254–T301`)** (Pure-Omission `RetconShear`, Epistemic-Amnesia Thinking Spiral, Opposite-Polarity Assistant-Fork Collapse, Prefix Policy / Role-Anchor / Symptom-Overfit, & `AST-V8` 32-commit real-git `pytest -W error` climb `18.8% → 84.4%` on both Igor & Qwen4), and **QSA-Orthogonality Law + Super-Additive `MLP-Only` Compilation (`M10 §5.F`, `T273+T285`) + `dpo_v16` (`488` pairs, `56` strictly real, `errors=0`, `T247c/d+T295`)** ([`CONVERGENCE_AND_ATTRIBUTION.md`](../CONVERGENCE_AND_ATTRIBUTION.md)).  
 > **Audience:** ML engineers, systems builders, and researchers with a solid baseline (PyTorch, Transformers, attention, basic linear algebra, LoRA) who want to follow, reproduce, and push the frontier of **KVDeck / KVLink**.  
 > **Style (3-Beat Module Rhythm):**  
 > 1. **Core Text (`modules/M0X_*.md`):** Physical intuition & code first → minimal exact math → real lab receipts (wins **and** honest kills).  
@@ -47,11 +47,14 @@ flowchart TD
     M00 --> M11["M11: Execution-Grounded Coding Loops, False-Spec Seduction & Harnesses"]
     M07 --> M11
     M10 --> M11
+    M09 --> M12["M12: Million-Token Virtual-Memory KV OS (C=64 @ 1M)"]
+    M10 --> M12
+    M11 --> M12
 ```
 
 ---
 
-## 2. Detailed Module-by-Module Scaffold (`M00` – `M11`)
+## 2. Detailed Module-by-Module Scaffold (`M00` – `M12`)
 
 ### Module 0 (`M00`) — Measurement Hygiene & The Anti-Sandbagging Contract
 - **Prerequisite:** Basic Python + running an LLM API call.
@@ -231,6 +234,14 @@ flowchart TD
 
 ---
 
+### Module 12 (`M12`) — The Million-Token Virtual-Memory KV OS (`C=64 @ 1M` in `1.31 GiB` VRAM)
+- **Prerequisite:** `M01`, `M02`, `M06`, `M09`, `M10`.
+- **Learning Objectives:** Virtualize `C=64` concurrent `1M`-token hybrid `30-GDN / 10-QSA` agents from `1,288.75 GiB` BF16 into `1.309 GiB` VRAM (`1,004.3×` actual; `0.4445 GiB` / `2,891.1×` compact) at `0.565 ms/agent` with `[0.0]*63` exact isolation.
+- **First-Principles Topics:** Pre-RoPE `E8P-18b` (`q_e8=m/4` FP16 TC exact) + `V-Sink-2` + `s_EM` (`T250/255/259/271/284/290`); `129 KiB` `D2` FPS-16 Landmarks + double-buffered PCIe `V4-TC-Stream` (`T274/277/279`); `512`-tok `Split-LSE Adaptive >= 99.5% Sparse-V` (`T296/298`); `GDN-Monoid-Skip` + `4 KiB` Lazy-Scale CoW + `max(beta)` guard + branchless Triton (`T266/267/281/288/296`); `H4+LogVol` + Centered `CrossCheck [L15,19,23]` + `2×2`-Equiv `H_8 KVBridge` (`T262/264/267/273`); Pre-RoPE Slice-Isolated `Hybrid Adaptive-α_t + E8P-18b` (`T292`).
+- **Code Anchors:** `kvlink/kvb_format.py`, `kvlink/prokv_e8p.py`, `kvlink/prokv_e8p_triton.py`, `kvlink/keystone_kvb.py`.
+
+---
+
 ## 3. Master Cross-Reference Matrix (Audit View)
 
 | Mod | Primary Law(s) | Core Math Tool | Headline Empirical Proof | Honest Kill / Boundary | Live `KVLink` / `Helios` Code | Runnable Lab |
@@ -248,6 +259,7 @@ flowchart TD
 | **M10** | L5, L3, L1 | `WS=(base,δ)`, 3-hash AST, `addaudithook`, `MCPToolExpertRegistry`, AAIF `seam_packs`, `20 ms` WS, Portable Headless REST/SSE/WS | `pi-kvdeck` `14.85 ms` TTFT; **`origin/main` public ship (`b8c4dfd`: Zero-Dep `pip install -e .`, Two-Door onboarding, fail-closed `.kvcore/` visibility, portable backend contracts & Codex multi-UX blueprint)**; `pi`-Killer `v0.8` (`97.88%` MCP, `~45 ms` `KVDeckTUI`); `Chimera Chat` & `20 ms` WS | `flag_only=True`; Hard Rule `#8`; fail-closed `brick_mount_guard.py` (`seq_len=0`) & `state_snapshots.py` visibility; `kvdeck pack doctor` firewall | `os_core/{backend_discovery,boot_canary,mcp_experts,tui,mcp_codemode_sandbox,seam_packs,tool_repair,session_filters}.py`, `chimera/*`, `studio/*` | `M10.ipynb` |
 | **M11** | L1, L5, L3 | Pre-patch test oracle, `<patch>` + `R4`, `CrossCheck`, Zero-$H_1$ Gate + `Igor` 4-Role Steering Council & `30`-Sec Pre-Merge Gate | `3.96×` decode; `15/15` `<patch>`; `CrossCheck`; **`< 5 ms` zero-$H_1$ gate (`1.0000` AUROC) → `Igor` `2.41 s` rescue cascade, `16/16` blind red-teamer, `$0.00` `Igor` 4-Role Council (`12/12`, `0/4` FPR, `7–0` blind shutout) & anti-hagiography QA (`84.6%` ROI)** | `DWS-30` false-spec seduction; **honest `Takens-H1` `KILL` (`0.37` AUROC)**; `11.5%` friction denominator & `30`-sec pre-merge diff gate | `config_registry.py`, `crosscheck.py`, `think_loop_guard.py`, `red_teamer.py`, `tool_repair.py`, `coding_ab.py` | `M11.ipynb` |
 
+| **M12** | L1, L2, L3 | `E8P-18b` (`m/4` FP16 TC), `D2` FPS-16, `512`-tok `Split-LSE`, `GDN-Monoid` + `4 KiB` Lazy-Scale CoW, Centered `CrossCheck`, `2×2`-Equiv `H_8 KVBridge` | **`C=64 @ 1M` in `1.309 GiB` (`1,004×`) @ `0.565 ms/ag`**, `[0.0]*63` isolation, `100%` Qwen4 `1M` recall (`40.7 µs`), `72.6%` 0-B GDN heads, `+4.6–9.0 dB` H3 `Adaptive-α_t` | `EmbedKV` `KILL`; inner-loop `64`-tok `tile_lse` & Fixed `8k` Diffuse `KILL`; BF16 RTN / Naive Chunk-Skip GDN stall; raw `relu(-cos_h)` `0.50` AUROC; Post-RoPE & unisolated `TempoKV` | `kvb_format.py`, `prokv_e8p.py`, `prokv_e8p_triton.py`, `keystone_kvb.py` | Beat 2 CPU Exercises |
 ---
 
 ## 4. Gap Audit Resolution & Landed Course Verification Ledger (`2026-12-16 19:42 EST`)
@@ -266,7 +278,7 @@ All **6 initial super-structure gaps** were resolved before/during authoring, an
 
 ---
 
-## 5. Landed Modules & Notebooks Inventory (`M00–M11` Complete)
+## 5. Landed Modules & Notebooks Inventory (`M00–M12` Complete)
 
 | Track | Landed Modules (`docs/course/modules/`) | Landed Interactive Notebooks (`docs/course/notebooks/`) | Verification Status |
 |---|---|---|---|
@@ -276,3 +288,4 @@ All **6 initial super-structure gaps** were resolved before/during authoring, an
 | **Cross-Scale & `.kvcore` Minds** | `M06_cross_scale_kv_transport.md`, `M07_agentic_memory_and_kvcores.md`, `cores/*` (2 SHA-256 starter bundles) | `M06_cross_scale_kv_transport.ipynb`, `M07_agentic_memory_and_kvcores.ipynb` | Verified (`Protocol A PASS` ready for `M07` fold-in) |
 | **Frontier Math Capstones** | `M08_frontier_math_capstones.md` | `M08_frontier_math_capstones.ipynb` | Verified (`cpu_fast`, `0` torch) |
 | **Repo-Discovery Expansion (`M09–M11`, Landed `2026-12-16`)** | `M09_lowlevel_kernels_and_arch.md`, `M10_kvos_coherency_and_timemachine.md`, `M11_execution_loops_and_harnesses.md` | `M09_lowlevel_kernels_and_arch.ipynb`, `M10_kvos_coherency_and_timemachine.ipynb`, `M11_execution_loops_and_harnesses.ipynb` | Verified via `tests/test_course_notebooks.py` (**`4/4 OK` in `4.025s`**, all `12/12` notebooks green) |
+| **Million-Token Virtual-Memory OS Capstone (`M12`, `v0.5.15`)** | `M12_million_token_virtual_memory_os.md` | Beat 2 Zero-GPU CPU Verification Exercises | Staged & verified (`T249–T301`, `0` broken links, `0` private paths) |
