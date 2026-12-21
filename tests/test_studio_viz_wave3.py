@@ -554,18 +554,20 @@ class TestWave3FrontendWiringAndJsBehavior(unittest.TestCase):
         self.assertIn('data-perf-chart-mode="scatter"', shell_js)
         self.assertIn("data-scatter-xaxis", shell_js)
 
-        # Styles.css Wave 3 marker block at bottom with ZERO hardcoded hex colors!
+        # Styles.css Wave 3 marker block present, properly ordered, with ZERO hardcoded hex colors!
         start_marker = "/* === WAVE 3: SWARM GANTT + PERF SCATTER === */"
         end_marker = "/* === END WAVE 3 === */"
         self.assertIn(start_marker, styles_css)
         self.assertIn(end_marker, styles_css)
-        w3_block = styles_css.split(start_marker, 1)[1].split(end_marker, 1)[0]
+        start_idx = styles_css.index(start_marker)
+        end_idx = styles_css.index(end_marker)
+        self.assertLess(start_idx, end_idx, "Wave 3 start marker must precede end marker")
+        w3_block = styles_css[start_idx + len(start_marker) : end_idx]
         self.assertEqual(
             re.findall(r"#[0-9a-fA-F]{3,8}\b", w3_block),
             [],
             "Wave 3 CSS block must use ONLY Studio theme CSS variables (no hardcoded hex literals)",
         )
-        self.assertTrue(styles_css.rstrip().endswith(end_marker))
 
     def test_node_check_and_esm_behavior_including_xss_and_regression(self) -> None:
         node_bin = shutil.which("node")

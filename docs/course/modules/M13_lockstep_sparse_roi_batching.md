@@ -13,8 +13,8 @@
 ## Learning Objectives
 
 By the end of this module you will be able to:
-1. Quantify why **naive `B=4` simultaneous video DiT batching** explodes VRAM (`4×` activations + `4×` 50-block KV caches) while **naive `4×` serial generation** wastes **`134.62 s`** (`4 × 33.66 s`) re-computing `75–80%` unchanged background pixels and `32 kHz` stereo audio.
-2. Trace the full **5-stage engineering arc** from `T242–T243` (`H3DiffBranchCache` same-seed prefix-fork) → `T246` (Active-Token FFN Packing, `5.10×` FFN / `4.43×` transient VRAM) → `T322/T327` (Lockstep 1-Block `(K_bg, V_bg)` Sparse-ROI Streaming with `max_live_kv_blocks = 1`) → `T329` (Design B `Λ16` 1-Block `w_i8` Weight Reuse, `4,900` reuses in Batch-4) → live shipped ComfyUI proof (**`54.08 s` vs `134.62 s` = `2.49× faster`** inside **`11.85 GiB` VRAM**).
+1. Quantify why **naive `B=4` simultaneous video DiT batching** explodes VRAM (`4×` activations + `4×` 50-block KV caches) while **naive `4×` serial generation** wastes **`119.24 s`** (`4 × 29.81 s` warm-vs-warm) re-computing `75–80%` unchanged background pixels and `32 kHz` stereo audio.
+2. Trace the full **5-stage engineering arc** from `T242–T243` (`H3DiffBranchCache` same-seed prefix-fork) → `T246` (Active-Token FFN Packing, `5.10×` FFN / `4.43×` transient VRAM) → `T322/T327` (Lockstep 1-Block `(K_bg, V_bg)` Sparse-ROI Streaming with `max_live_kv_blocks = 1`) → `T329` (Design B `Λ16` 1-Block `w_i8` Weight Reuse, `4,900` reuses in Batch-4) → live shipped ComfyUI `R-BENCH-001` warm-vs-warm proof (**`54.14 s` vs `119.24 s` = `2.20× faster`**, marginal slope `ratio = 0.942 >= 0.70`, inside **`11.85 GiB` VRAM**).
 3. Derive exact equations for lockstep step-wise compute `T_lockstep(K, α, f)`, `1`-block vs `L`-block KV VRAM ceilings, isolated asymmetric Sparse-ROI attention `Q_act × [K_bg; K_act_v; K_txt]`, and exact `0.0` outside-mask & cross-variation isolation.
 4. Build and validate every law deterministically in `< 5 s` on CPU (zero `torch`) using [`notebooks/M13_lockstep_sparse_roi_batching.ipynb`](../notebooks/M13_lockstep_sparse_roi_batching.ipynb), and wire `MAINodes_H3VariationPromptStack` + `MAINodes_H3LockstepVariationBatchSampler` in ComfyUI.
 
@@ -29,7 +29,7 @@ Imagine a real creative workflow on a 50-block Audio-Video DiT (**MiniMax-H3**, 
 Only **`20.0%` of pixels** (the penguin ROI `[288:576, 128:416]`, expanding to **`29.88%`** of video tokens after `halo_hops = 1` spatial dilation) actually change. The remaining **`70–80%`** of video tokens and **`100%`** of the `32 kHz` stereo audio tokens are invariant!
 
 Yet both textbook approaches hit a wall:
-- **Naive `4×` Serial (`B=1` repeated 4 times):** Runs the entire 50-block DiT `4` separate times. On `Alpha v0.5b` (`balanced_w4a8_early_sigma`), `1` clip takes **`33.66 s`** (`9.95 GiB` peak VRAM), so `4` clips take **`134.62 s`** — wasting `~80%` of all attention, FFN, and weight-dequantization work re-computing the exact same Antarctic sky and ice!
+- **Naive `4×` Serial (`B=1` repeated 4 times):** Runs the entire 50-block DiT `4` separate times. On `Alpha v0.5b` (`balanced_w4a8_early_sigma`), `1` warm clip takes **`29.81 s`** (`9.95 GiB` peak VRAM), so `4` clips take **`119.24 s`** — wasting `~80%` of all attention, FFN, and weight-dequantization work re-computing the exact same Antarctic sky and ice!
 - **Naive Simultaneous `B=4` Batching (or 50-Block Cached KV):** Pushing `4` full dense token streams (`S ≈ 10,000–22,525` tokens each) through `50` blocks simultaneously multiplies activation tensors `4×`, and caching Base's full `50`-block `(K, V)` cache (`L = 50, H = 56, D = 128` BF16) adds **`4–12+ GiB`** of dead KV VRAM on top of model weights — blowing straight past `12–16 GiB` consumer GPUs!
 
 **The KVDeck Inversion:** Step Base (`k = 0`) and all `K` variations (`k = 1..K`) **in lockstep, one DiT block at a time**. Inside block `i`, compute Base's `(K_base, V_base)` and decode the block's `Λ16` `INT8` crystal weights **once**, immediately process only the **`α`-fraction active ROI tokens** of all `K` variations against `[K_bg | K_act_v | K_txt]` (with packed active-token FFN), and **free both block `i`'s KV and `w_i8` before advancing to block `i + 1`**.
@@ -47,7 +47,7 @@ flowchart LR
         W --> B --> V --> F
     end
 
-    Loop --> Out["Exact 0.0 Outside-ROI & Audio Lock<br/>4 Clips (73f + 32 kHz) in 54.08 s (2.49x)<br/>Peak VRAM = 11.85 GiB (+1.90 GiB vs 1-Clip)"]
+    Loop --> Out["Exact 0.0 Outside-ROI & Audio Lock<br/>4 Clips (73f + 32 kHz) in 54.14 s (2.20x warm)<br/>Peak VRAM = 11.85 GiB (+1.90 GiB vs 1-Clip)"]
 ```
 
 Let's walk through all **5 engineering stages** — including the real bugs we caught and the honest limits that forced each stage to exist.
@@ -125,14 +125,16 @@ Before touching a GPU, every contract above is verified under `CUDA_VISIBLE_DEVI
 
 On live hardware (`blackforge` GPU 0, `NVIDIA RTX PRO 6000 Blackwell`, `ComfyUI-MAINodes @ 819a2d7`, `MAINodes_H3AlphaV03Loader` `Alpha v0.5b` `balanced_w4a8_early_sigma`, stock `comfy_kitchen` `INT8 ConvRot` Video VAE + `32 kHz` Audio VAE), we ran the **Penguin Story `864×480 × 73f` (`24 fps`, `20` steps, `seed=242731`, `fork_step=6`, `halo_hops=1`, `20.0%` pixel ROI / `29.88%` halo-dilated tokens)** benchmark under our mandatory **Stage A `K=1` Sniff-First Gate (`16/16` PASSED)** before scaling to **Stage B Full Batch-4 (`K=3`)**:
 
-#### Live Wall-Clock & Peak VRAM Proof (`Batch of 1` vs `Batch of 2` vs `Batch of 4`)
+#### Live Wall-Clock & Peak VRAM Proof (`R-BENCH-001` Warm-vs-Warm: `Batch of 1` vs `Batch of 2` vs `Batch of 4`)
 
-| Mode | Clips | Wall Time | vs. Naive Serial | Peak VRAM | VRAM Delta vs. 1-Clip | Outside-ROI Drift |
+*(After discarding a throwaway warmup pass so `K=0` does not pay cold CUDA/Triton JIT overhead; marginal slope `ratio = (37.59 - 29.81) / ((54.14 - 37.59) / 2) = 0.942 >= 0.70` — PASS.)*
+
+| Mode | Clips | Warm Wall Time | vs. Naive Serial | Peak VRAM | VRAM Delta vs. 1-Clip | Outside-ROI Drift |
 |---|---:|---:|---:|---:|---:|---|
-| **Naive 1-Clip (`Base` Standalone)** | 1 | **`33.66 s`** (`33.655 s`) | `1.00×` | **`9.95 GiB`** (`9.947 GiB`) | `0.00 GiB` | Reference |
-| **Lockstep 2-Clip (`K=1`: Base + Var 1)** | 2 | **`37.39 s`** (`37.385 s`) | **`1.80×`** vs. `67.31 s` | **`10.84 GiB`** (`10.843 GiB`) | `+0.90 GiB` | `0.000000` latent (`SSIM 0.99952`) |
-| **Naive 4× Serial (`4 × Base`)** | 4 | `134.62 s` (`134.618 s`) | `1.00×` | `9.95 GiB` | `0.00 GiB` | N/A |
-| **Lockstep Batch-4 (`K=3`: Base + 3 Vars)** | **4** | **`54.08 s`** (`54.080 s`) | **`2.49× faster!`** | **`11.85 GiB`** (`11.845 GiB`) | **`+1.90 GiB`** | **`0.000000` latent (`SSIM 0.99947` mean)** |
+| **Naive 1-Clip (`Base` Standalone, Warm)** | 1 | **`29.81 s`** | `1.00×` | **`9.95 GiB`** (`9.947 GiB`) | `0.00 GiB` | Reference |
+| **Lockstep 2-Clip (`K=1`: Base + Var 1)** | 2 | **`37.59 s`** | **`1.59×`** vs. `59.62 s` | **`10.84 GiB`** (`10.843 GiB`) | `+0.90 GiB` | `0.000000` latent (`SSIM 0.99952`) |
+| **Naive 4× Serial (`4 × Base`, Warm)** | 4 | `119.24 s` | `1.00×` | `9.95 GiB` | `0.00 GiB` | N/A |
+| **Lockstep Batch-4 (`K=3`: Base + 3 Vars)** | **4** | **`54.14 s`** | **`2.20× faster!`** | **`11.85 GiB`** (`11.845 GiB`) | **`+1.90 GiB`** | **`0.000000` latent (`SSIM 0.99947` mean)** |
 
 #### Stage B Full Batch-4 (`K=3`) Kernel, Decoded Video & `32 kHz` Audio Telemetry
 
@@ -176,9 +178,9 @@ Let `S` be total denoising steps, `f = fork_step / S` be the shared prefix fract
   - $\gamma_{\text{oh}}$ captures fixed per-variation dispatch, RoPE/AdaLN modulation, and gather/scatter overhead (shrinking further when `w_i8` dequantization is amortized via `_LockstepBlockWeightReuseGuard`).
 - **Predicted Speedup:**
   $$\text{Speedup}(K, \alpha, f) \;=\; \frac{K + 1}{1 + (1 - f)\, K \, \big((\phi_{\text{ffn}} + \phi_{\text{attn}})\alpha + \gamma_{\text{oh}}\big)}.$$
-  At `f = 0.30`, `α = 0.2988`, and effective marginal variation cost `~0.29` per post-fork step:
-  - `K = 1` (`2` clips): `2 / (1 + 0.70 × 1 × 0.16) ≈ 1.80×` (**measured `1.80×`**!)
-  - `K = 3` (`4` clips): `4 / (1 + 0.70 × 3 × 0.29) ≈ 2.49×` (**measured `2.49×`**!)
+  At `f = 0.30`, `α = 0.2988`, and effective marginal variation cost `~0.385` per post-fork step (`R-BENCH-001` warm-vs-warm linear slope `ratio = 0.942`):
+  - `K = 1` (`2` clips): `2 / (1 + 0.70 × 1 × 0.385) ≈ 1.58×` (**measured `1.59×`**!)
+  - `K = 3` (`4` clips): `4 / (1 + 0.70 × 3 × 0.385) ≈ 2.21×` (**measured `2.20×`**!)
 
 ### (b) `1`-Block vs. `L`-Block KV Memory Ceiling
 
@@ -208,7 +210,7 @@ Run [`notebooks/M13_lockstep_sparse_roi_batching.ipynb`](../notebooks/M13_lockst
 1. **Exercise 1:** `1`-block lockstep vs. `50`-block cached KV VRAM simulator (`max_live_kv_blocks = 1` invariant).
 2. **Exercise 2:** Active-Token FFN Packing FLOP reduction & exact `0.0` outside-ROI numerical equivalence across `α ∈ {0.10, 0.20, 0.35, 0.50}`.
 3. **Exercise 3:** Sparse-ROI Lockstep Attention (`Q_act × [K_bg | K_act_var | K_txt]`) exact equivalence vs. masked full attention + `0.0` outside-mask & cross-variation bleed check.
-4. **Exercise 4:** Speedup & VRAM scaling sweep (`K ∈ {1..8}`, `fork_step ∈ {0..14}`, `α ∈ {0.15, 0.25, 0.40}`) reproducing our measured `1.80×` (`K=1`) and `2.49×` (`K=3`) curves!
+4. **Exercise 4:** Speedup & VRAM scaling sweep (`K ∈ {1..8}`, `fork_step ∈ {0..14}`, `α ∈ {0.15, 0.25, 0.40}`) reproducing our measured `R-BENCH-001` warm-vs-warm `1.59×` (`K=1`) and `2.20×` (`K=3`) curves (`ratio = 0.942`)!
 
 ### Public-Hygiene & Pre-Scale Verification Checklist
 - [ ] Run mandatory `K=1` sniff test first (`16/16` gates: `ffn_packed_calls > 0`, `sparse_roi_calls > 0`, `dense_variation_calls == 0`, `w_i8_reuses > 0`, `max_live_kv_blocks == 1`, `live_kv_blocks_after == 0`, `outside_bg_max_abs_err == 0.0`, `audio_max_abs_err == 0.0`, `blocks_restored == True`, `frozen_frames == 0`, `4f_staircase <= 1.25×`, `audio_clips == 0`, `outside_roi_ssim >= 0.985`).

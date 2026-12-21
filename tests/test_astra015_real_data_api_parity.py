@@ -347,8 +347,9 @@ def test_bucket2_spatial_lens_server_zero_invented_gpu_fallbacks(monkeypatch):
     assert nv["name"] is None
     assert nv["total_mib"] is None
     assert nv["used_mib"] is None
-    assert "RTX PRO 6000" not in json.dumps(nv)
-    assert "97887" not in json.dumps(nv)
+    nv_no_ts = {k: v for k, v in nv.items() if k != "observed_at"}
+    assert "RTX PRO 6000" not in json.dumps(nv_no_ts)
+    assert "97887" not in json.dumps(nv_no_ts)
 
     vmap = sl.build_gpu_vram_map()
     assert vmap["gpu_available"] is False
@@ -356,8 +357,9 @@ def test_bucket2_spatial_lens_server_zero_invented_gpu_fallbacks(monkeypatch):
     assert vmap["total_kv_pages"] is None
     assert vmap["snapshot_capacity"] is None
     assert vmap["weights_resident_mib"] is None
-    assert "109888" not in json.dumps(vmap)
-    assert "972" not in json.dumps(vmap)
+    vmap_no_ts = {k: v for k, v in vmap.items() if k != "observed_at"}
+    assert "109888" not in json.dumps(vmap_no_ts)
+    assert "972" not in json.dumps(vmap_no_ts)
 
 
 def test_node_bucket3_all_9_serializers_pinned_libraries_and_sse_handlers():
