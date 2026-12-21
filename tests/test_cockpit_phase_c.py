@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from kvlink.studio.cockpit_actions import voice_session
-from kvlink.studio.cockpit_contract import get_cockpit_manifest
+from kvlink.studio.cockpit_telemetry import benchmark_receipts
 from test_cockpit_phase_b_real_contract import _make_server, _http_req
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +27,7 @@ def studio(tmp_path_factory):
     snapshot = dict(generation=1, waiting_human=[
         dict(id="review", title="Review evidence", allowed_choices=["defer", "reject"]),
         dict(id="verdict", title="Confirm verdict")], ready_frontier=[queue])
-    server, kernel, guards, ops = _make_server(folder, snapshot, wq_payload={"items": [queue]})
+    server, kernel, guards, ops = _make_server(folder, snapshot, wq_payload={"generation": 1, "items": [queue]})
     (ops / "heartbeat.json").write_text(json.dumps({"data": {
         "timestamp": "2026-12-21T06:57:44Z",
         "host_memory": {"mem_available_gb": 42.47, "mem_total_gb": 91.7},
@@ -78,6 +78,25 @@ def test_wire_preview_rejects_late_or_wrong_target(studio):
     assert approve(request, late)[0] == 409
 
 
+def test_benchmark_receipts_keep_rates_distinct_and_reject_relative_counts():
+    rows = benchmark_receipts({"items": [
+        {"status": "done", "id": "t251", "result_summary":
+         "Table 251 C8 Igor. Arm A 124.80 tok/s. Arm C 941.44 tok/s. Cutoffs=0/24."},
+        {"status": "done", "id": "t260", "result_summary":
+         "T260 COMPLETE (88/88 C8 Igor calls, 0 cutoffs). MeanGen -25.25%."},
+        {"status": "done", "id": "t261", "result_summary":
+         "Part 1 MeanGen=417. Part 2 MeanGen 1118.5 (-28.7% vs base)."},
+        {"status": "running", "id": "not_a_receipt", "result_summary": "C8"},
+    ]})
+    by_id = {r["id"]: r for r in rows}
+    assert set(by_id) == {"t251", "t260", "t261"}
+    assert by_id["t261"]["mean_gen"] is None
+    assert by_id["t251"]["rates"] == [124.8, 941.44]
+    assert by_id["t251"]["cutoffs"] == by_id["t260"]["cutoffs"] == 0
+    assert by_id["t260"]["mean_gen"] is None
+    assert by_id["t260"]["max_gen"] is None
+
+
 def test_queue_preview_and_confirm(studio):
     request, _, _, ops = studio
     db = ops / "work_queue.json"
@@ -89,6 +108,10 @@ def test_queue_preview_and_confirm(studio):
     status, res = approve(request, p)
     assert status == 200 and res["receipt"]["applied_local"]
     assert json.loads(db.read_text())["items"][0]["priority_score"] == 955
+    # Writer advanced, but the old projection is still on disk.
+    _, late = preview(request, "reprioritize_item", **args)
+    stale, result = approve(request, late)
+    assert stale == 409 and result["error_code"] == "REVISION_CHANGED"
 
 
 def test_direct_audio_runner_dispatches_to_owner(studio):
@@ -151,6 +174,12 @@ def test_real_manifest_browser_validation_and_scoped_selection(studio):
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
       const {m,s}=JSON.parse(fs.readFileSync(0,'utf8'));
+      const {createCockpitTools}=await import('./studio_v2/modules/cockpit_tools.js');
+      globalThis.fetch=async () => new Response(JSON.stringify(m));
+      const tools=createCockpitTools({cockpit:{setManifest(){}, snapshot:async()=>s}, normalize:v=>v});
+      await tools.load();
+      assert.equal(tools.descriptors().length,11);
+      assert.ok((await tools.execute('cockpit.briefing',{})).ok);
       const schema=m.tools.find(x=>x.name==='cockpit.reprioritize_item').inputSchema;
       assert.equal(validate(schema,{action:'pause_new_dispatch'}),false);
       assert.equal(validate(schema,{action:'pause_new_dispatch',lane:'box0:1'}),true);
@@ -162,4 +191,4 @@ def test_real_manifest_browser_validation_and_scoped_selection(studio):
       assert.ok(!briefing(s).includes('<think>'));
     """
     subprocess.run(["node", "--input-type=module", "-e", code], cwd=ROOT, text=True,
-                   input=json.dumps({"m": get_cockpit_manifest(), "s": snap}), check=True)
+                   input=json.dumps({"m": request("mission_control/cockpit/manifest")[1], "s": snap}), check=True)

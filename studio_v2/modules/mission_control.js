@@ -1,21 +1,17 @@
-/**
- * KVDeck Studio v2 — Mission Control Tab (`kvdeck.mission_control.v1` Plugin Seam)
- *
- * Top Bar: Active Provider Plugin badge + switcher + Refresh + Copy / Mount L0 (.kvb).
- * 4 Panels: (a) Sticky Goal Ancestry Arc Progress Bars, (b) Waiting for Dylan HITL Inbox,
- * (c) Ready Frontier (Slot-Broker schedulable), (d) 7-Axis 1-10 Triage Board (A/B/C/D)
- * + expandable Recently Finished with SHA-256 evidence badges.
- */
-import { api } from "./api_client.js";
-import { escapeHtml, showToast } from "./utils.js";
-
+import { renderArcsHtml, renderTriageAndDonePanel } from "./cockpit_history.js";
+/** Door 7 and Voice share one provider, selection and approval queue. */
+import { toolbar, fleet, queue, activity, inbox, btn, text } from "./cockpit_console.js";
+import { createTheater } from "./cockpit_media.js";
+import { createDialogs } from "./cockpit_dialogs.js";
+import { briefing, freshness, mediaItems, speakable } from "./cockpit_tools.js";
+import { api, requestJson } from "./api_client.js";
+import { escapeHtml } from "./utils.js";
 const TRIAGE_META = {
   A: { label: "Bucket A · Ship Now", pill: "pill-emerald" },
   B: { label: "Bucket B · Queue Next", pill: "pill-sky" },
   C: { label: "Bucket C · Hold / Probe", pill: "pill-amber" },
   D: { label: "Bucket D · Kill / Defer", pill: "pill-red" },
 };
-
 /** Defensive client-side `<think>` stripper (zero raw thinking traces in UI). */
 export function stripThinkTracesClient(raw = "") {
   const s = String(raw ?? "");
@@ -26,12 +22,10 @@ export function stripThinkTracesClient(raw = "") {
     .replace(/<\/think>/gi, "")
     .trim();
 }
-
 /** Pure helper: return display label & pill class for triage bucket A/B/C/D. */
 export function formatTriageBucketMeta(bucket = "B") {
   return TRIAGE_META[String(bucket || "B").trim().toUpperCase()] || TRIAGE_META.B;
 }
-
 /** Pure helper: compute compact Mission Control summary counts from snapshot. */
 export function summarizeMissionControlState(snapshot = null) {
   if (!snapshot || typeof snapshot !== "object") {
@@ -58,7 +52,7 @@ export function summarizeMissionControlState(snapshot = null) {
     providerStatus: String(prov.status || "live").toLowerCase(),
     pendingInbox: waiting.filter((w) => !w.resolved).length,
     activeArcs: arcs.filter((a) => !["done", "completed", "archived"].includes(String(a.status || "").toLowerCase())).length,
-    readyCount: ready.length,
+    readyCount: snapshot.summary?.queued_count ?? ready.length,
     doneCount: done.length,
     triageCounts: {
       A: Array.isArray(buckets.A) ? buckets.A.length : 0,
@@ -68,333 +62,320 @@ export function summarizeMissionControlState(snapshot = null) {
     },
   };
 }
-
 const shortSha = (sha) => (String(sha || "").trim() ? `sha256:${String(sha).trim().slice(0, 12)}` : "");
 const cleanEsc = (val) => escapeHtml(stripThinkTracesClient(val));
-
-function statusPillClass(status) {
-  const st = String(status || "").toLowerCase();
-  if (["live", "passed", "done", "accept"].includes(st)) return "pill-emerald";
-  if (["degraded", "failed", "reject"].includes(st)) return "pill-red";
-  if (["empty", "defer", "paused"].includes(st)) return "pill-amber";
-  return "pill-sky";
-}
-
-function renderArcsHtml(arcs) {
-  if (!arcs.length) return `<div class="muted-xs">No active Goal Ancestry arcs in this snapshot yet.</div>`;
-  return `<div class="mc-arcs-grid">${arcs
-    .map((arc) => {
-      const pct = Math.max(0, Math.min(100, Number(arc.progress_pct || 0)));
-      const chain = Array.isArray(arc.goal_ancestry) && arc.goal_ancestry.length
-        ? arc.goal_ancestry.map((g) => cleanEsc(g)).join(" › ")
-        : "Workspace Goal";
-      const counts = arc.total_nodes ? `${arc.done_nodes || 0}/${arc.total_nodes}` : `${pct.toFixed(0)}%`;
-      return `<div class="mc-arc-row">
-        <div class="mc-arc-head">
-          <div class="mc-arc-titles">
-            <span class="mc-arc-ancestry mono">${chain}</span>
-            <strong class="mc-arc-title">${cleanEsc(arc.title || arc.id)}</strong>
-          </div>
-          <div class="mc-arc-meta">
-            <span class="pill ${statusPillClass(arc.status)}">${escapeHtml(arc.status || "active")}</span>
-            <span class="pill pill-mono">${escapeHtml(counts)} · ${pct.toFixed(0)}%</span>
-          </div>
-        </div>
-        <div class="mc-progress-track" role="progressbar" aria-valuenow="${pct.toFixed(0)}" aria-valuemin="0" aria-valuemax="100">
-          <div class="mc-progress-fill" style="width:${pct.toFixed(1)}%"></div>
-        </div>
-      </div>`;
-    })
-    .join("")}</div>`;
-}
-
-function renderInboxPanel(waiting, etmConfigured) {
-  const pending = waiting.filter((w) => !w.resolved);
-  const resolved = waiting.filter((w) => w.resolved);
-  const etmBadge = etmConfigured
-    ? `<span class="pill pill-emerald" title="Resolutions write 0600 cutoff_t0 preference seeds for epistemic-time-machine">ETM 0600 Seed ON</span>`
-    : `<span class="pill pill-mono">ETM Seed Optional</span>`;
-
-  const pendingHtml = pending.length
-    ? pending
-        .map((it) => {
-          const did = String(it.decision_id || it.id || it.node_id || "");
-          const sha = shortSha(it.evidence_sha256);
-          const rec = it.recommended_choice ? `<span class="pill pill-sky">rec: ${escapeHtml(it.recommended_choice)}</span>` : "";
-          const meta = `${did}${it.arc_id ? ` · ${it.arc_id}` : ""}${it.cutoff_t0 ? ` · t0 ${it.cutoff_t0}` : ""}`;
-          return `<div class="mc-inbox-item" data-mc-item="${escapeHtml(did)}">
-            <div class="mc-item-head">
-              <div><div class="mc-item-title">${cleanEsc(it.title || did)}</div><div class="muted-xs mono">${escapeHtml(meta)}</div></div>
-              <div class="popover-row">${rec}${sha ? `<span class="pill pill-mono" title="${escapeHtml(it.evidence_sha256)}">${escapeHtml(sha)}</span>` : ""}</div>
-            </div>
-            ${it.prompt ? `<div class="mc-item-body">${cleanEsc(it.prompt)}</div>` : ""}
-            <div class="mc-inbox-controls">
-              <input type="text" class="input input-sm mc-rationale-input" data-mc-rationale-for="${escapeHtml(did)}" maxlength="512" placeholder="1-line rationale (saved + stamped into 0600 ETM seed)…" aria-label="Rationale for ${escapeHtml(did)}" />
-              <div class="mc-inbox-btns">
-                <button type="button" class="btn btn-primary btn-xs" data-mc-resolve-id="${escapeHtml(did)}" data-mc-choice="accept">Accept</button>
-                <button type="button" class="btn btn-danger-ghost btn-xs" data-mc-resolve-id="${escapeHtml(did)}" data-mc-choice="reject">Reject</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-mc-resolve-id="${escapeHtml(did)}" data-mc-choice="defer">Defer</button>
-              </div>
-            </div>
-          </div>`;
-        })
-        .join("")
-    : `<div class="muted-xs">Waiting for Dylan inbox is clear.</div>`;
-
-  const resolvedHtml = resolved.length
-    ? `<details class="mc-resolved-details"><summary class="muted-xs mono">Resolved (${resolved.length})</summary><div class="item-list" style="margin-top:8px;">${resolved
-        .map((it) => {
-          const r = it.resolution || {};
-          const ch = String(r.choice || "resolved");
-          return `<div class="mc-resolved-row">
-            <div><span class="mono">${escapeHtml(it.decision_id || it.id)}</span> · ${cleanEsc(it.title || "")}</div>
-            <div class="popover-row"><span class="pill ${statusPillClass(ch)}">${escapeHtml(ch)}</span>${r.rationale ? `<span class="muted-xs">${cleanEsc(r.rationale)}</span>` : ""}</div>
-          </div>`;
-        })
-        .join("")}</div></details>`
-    : "";
-
-  return `<article class="card mc-panel">
-    <div class="card-head">
-      <div>
-        <h2 class="card-title">Waiting for Dylan · HITL Inbox</h2>
-        <p class="card-sub">1-click Accept / Reject / Defer + 1-line rationale &amp; <code>cutoff_t0</code> ETM seed.</p>
-      </div>
-      <div class="popover-row"><span class="pill ${pending.length ? "pill-amber" : "pill-emerald"}">${pending.length} pending</span>${etmBadge}</div>
-    </div>
-    <div class="item-list">${pendingHtml}</div>${resolvedHtml}
-  </article>`;
-}
-
-function renderReadyPanel(ready) {
-  const rows = ready.length
-    ? ready
-        .map((it) => {
-          const bMeta = formatTriageBucketMeta(it.triage_bucket || "A");
-          const deps = Array.isArray(it.depends_on) && it.depends_on.length ? `deps: ${it.depends_on.join(", ")}` : "0 blockers";
-          const score = Number(it.score_10 || 0) > 0 ? `<span class="pill pill-mono">${Number(it.score_10).toFixed(1)}/10</span>` : "";
-          return `<div class="mc-ready-row">
-            <div class="mc-item-head">
-              <div><div class="mc-item-title">${cleanEsc(it.title || it.id)}</div><div class="muted-xs mono">${escapeHtml(it.id)}${it.arc_id ? ` · ${escapeHtml(it.arc_id)}` : ""} · ${escapeHtml(deps)}</div></div>
-              <div class="popover-row">
-                <span class="pill pill-mono">${escapeHtml(it.slot_class || "cpu-only")}</span>
-                <span class="pill ${bMeta.pill}">${escapeHtml(it.priority || "P1")} · ${escapeHtml(it.triage_bucket || "A")}</span>
-                ${score}
-              </div>
-            </div>
-            ${it.summary ? `<div class="muted-xs">${cleanEsc(it.summary)}</div>` : ""}
-          </div>`;
-        })
-        .join("")
-    : `<div class="muted-xs">No Slot-Broker schedulable frontier tasks queued.</div>`;
-
-  return `<article class="card mc-panel">
-    <div class="card-head">
-      <div><h2 class="card-title">Ready Frontier (Slot-Broker Schedulable)</h2><p class="card-sub">Unblocked work items tagged by compute slot class &amp; priority.</p></div>
-      <span class="pill pill-sky">${ready.length} ready</span>
-    </div>
-    <div class="item-list">${rows}</div>
-  </article>`;
-}
-
-function renderTriageAndDonePanel(triageBoard, recentDone) {
-  const axes = Array.isArray(triageBoard?.axes) ? triageBoard.axes : [];
-  const buckets = triageBoard?.buckets || { A: [], B: [], C: [], D: [] };
-  const colsHtml = ["A", "B", "C", "D"]
-    .map((b) => {
-      const meta = formatTriageBucketMeta(b);
-      const items = Array.isArray(buckets[b]) ? buckets[b] : [];
-      const cards = items.length
-        ? items
-            .map((it) => {
-              const scores = it.scores || {};
-              const pills = axes
-                .filter((ax) => scores[ax] !== undefined && Number(scores[ax]) > 0)
-                .map((ax) => `<span class="mc-axis-chip mono" title="${escapeHtml(ax)}: ${Number(scores[ax]).toFixed(1)}/10">${escapeHtml(ax.slice(0, 3))}:${Number(scores[ax]).toFixed(0)}</span>`)
-                .join("");
-              return `<div class="mc-triage-item">
-                <div class="mc-triage-item-head"><strong>${cleanEsc(it.title || it.id)}</strong><span class="pill pill-mono">${Number(it.score_10 || 0).toFixed(1)}</span></div>
-                ${pills ? `<div class="mc-axes-row">${pills}</div>` : ""}
-                ${it.rationale ? `<div class="muted-xs">${cleanEsc(it.rationale)}</div>` : ""}
-              </div>`;
-            })
-            .join("")
-        : `<div class="muted-xs">Empty</div>`;
-      return `<div class="subcard mc-bucket-col"><div class="subcard-title"><span>${escapeHtml(meta.label)}</span><span class="pill ${meta.pill}">${items.length}</span></div><div class="mc-bucket-list">${cards}</div></div>`;
-    })
-    .join("");
-
-  const doneRows = recentDone.length
-    ? recentDone
-        .map((d) => {
-          const sha = shortSha(d.evidence_sha256);
-          const meta = `${d.id}${d.finished_utc ? ` · ${d.finished_utc}` : ""}${d.evidence_path ? ` · ${d.evidence_path}` : ""}`;
-          return `<div class="mc-done-row">
-            <div><div class="mc-item-title">${cleanEsc(d.title || d.id)}</div><div class="muted-xs mono">${escapeHtml(meta)}</div>${d.summary ? `<div class="muted-xs">${cleanEsc(d.summary)}</div>` : ""}</div>
-            <div class="popover-row"><span class="pill ${statusPillClass(d.outcome)}">${escapeHtml(d.outcome || "passed")}</span>${sha ? `<span class="pill pill-mono" title="${escapeHtml(d.evidence_sha256)}">${escapeHtml(sha)}</span>` : ""}</div>
-          </div>`;
-        })
-        .join("")
-    : `<div class="muted-xs">No completed receipts yet.</div>`;
-
-  return `<article class="card mc-panel">
-    <div class="card-head">
-      <div><h2 class="card-title">7-Axis 1–10 Triage Board (Buckets A / B / C / D)</h2><p class="card-sub mono">Axes: ${escapeHtml(axes.join(" · ") || "impact · evidence · novelty · feasibility · alignment · leverage · urgency")}</p></div>
-    </div>
-    <div class="mc-triage-grid">${colsHtml}</div>
-    <details class="mc-done-details">
-      <summary class="mc-done-summary"><span>Recently Finished &amp; Evidence Receipts</span><span class="pill pill-mono">${recentDone.length} items</span></summary>
-      <div class="item-list" style="margin-top:10px;">${doneRows}</div>
-    </details>
-  </article>`;
-}
-
-export function createMissionControlController({ state, onRefreshLight = null } = {}) {
-  const $ = (id) => document.getElementById(id);
-  let activeProviderId = null;
-  let lastL0Brick = null;
-  let showL0Preview = false;
-  let loading = false;
-
-  function updateSidebarBadge(snapshot) {
-    const badge = $("mission-control-inbox-badge");
-    if (!badge) return;
-    const summary = summarizeMissionControlState(snapshot);
-    badge.textContent = String(summary.pendingInbox);
-    badge.classList.toggle("is-hidden", summary.pendingInbox <= 0);
+export function createMissionControlController({ state, onRefreshLight, onOpen, a11y }) {
+  const $ = id => document.getElementById(id);
+  const root = $("mission-control-root"), plane = $("cp-overlay");
+  const home = root.parentElement;
+  const ui = { mode:"console", tab:"models", selected:null, lane:"", tier:"", overlay:false, limit:5 };
+  let current, schema, version=0, liveError="", lastFocus, refreshTimer, proposalBusy=false;
+  let mediaId, compareId, frontier;
+  const visible=()=>state.activeDoor==="mission-control"||ui.overlay;
+  const pid=()=>current?.provider?.id;
+  function announce(msg, urgent=false) {
+    const clean=speakable(msg);
+    const target=$(urgent?"cp-alert":"cp-status");
+    if(target) target.textContent=clean;
+    if(urgent) a11y()?.playEarcon("error");
   }
-
-  async function refresh(providerId = activeProviderId) {
-    loading = true;
+  function fail(err) {
+    announce(err.payload?.spoken_summary || err.error || err.message || "Cockpit unavailable",true);
+  }
+  function refocus() { (root.querySelector("#cp-inbox") || root.querySelector("button"))?.focus({preventScroll:true}); }
+  const dialogs=createDialogs({current:()=>current,manifest:()=>schema,announce,
+    restored:refocus,reload:async applied=>{
+      if (applied) ui.selected=null;
+      await Promise.allSettled([onRefreshLight?.(),applied?refresh():null]);
+      renderPending();
+    }});
+  const theater=createTheater({provider:pid,propose:confirmAction,announce});
+  function updateSidebarBadge(snap) {
+    const pending=snap.waiting_human?.filter(w=>!w.resolved&&!w.deferred).length;
+    const badge=$("mission-control-inbox-badge");
+    badge.textContent=Number.isFinite(pending)?String(pending):"—";
+    badge.classList.toggle("is-hidden",pending===0);
+  }
+  function renderPending() {
+    const p=dialogs.getPending();
+    const approvals=(state.studioState?.pendingApprovals||[]).filter(x=>x.cockpit&&x.status==="pending"&&x.expires_at*1000>Date.now());
+    if(p && !approvals.some(x=>x.id===p.id) && p.expires_at*1000>Date.now()) approvals.push(p);
+    const tray=$("cp-tray");
+    if(!tray)return;
+    tray.hidden=!approvals.length;
+    tray.innerHTML=approvals.map(x=>btn("review","Review · "+speakable(x.target),x.id)).join("");
+    tray.querySelectorAll("button").forEach((button,i)=>button.onclick=()=>dialogs.confirm(approvals[i]));
+  }
+  function restoreDrafts() {
+    for(const input of root.querySelectorAll("[data-draft]")) {
+      const val=dialogs.drafts.get(pid()+":"+input.dataset.draft);
+      if(val!==undefined) input.value=val;
+    }
+  }
+  function updateClock() {
+    for(const el of root.querySelectorAll("[data-cp-time]")) {
+      const age=freshness(el.dataset.cpTime);
+      el.textContent=age.label;
+      el.classList.toggle("cp-warning",age.stale);
+    }
+  }
+  async function refresh(providerId=pid(),background=false) {
+    const ticket=++version;
     try {
-      const snap = await api.getMissionControlSnapshot(providerId);
-      state.missionControl = snap;
-      activeProviderId = snap?.plugins?.active_id || snap?.provider?.id || providerId || null;
-      updateSidebarBadge(snap);
-      render();
-      return snap;
-    } catch (err) {
-      const host = $("mission-control-root");
-      if (host) host.innerHTML = `<article class="card"><div class="muted-xs">Mission Control unavailable: ${escapeHtml(err.message)}</div></article>`;
+      const next=await api.getMissionControlSnapshot(providerId);
+      if(ticket!==version) return current;
+      if(!next?.ok||!next.provider||!Array.isArray(next.waiting_human)) throw Error("No usable cockpit snapshot.");
+      updateSidebarBadge(next);
+      if(background && current && (ui.mode==="media"||root.contains(document.activeElement)||
+        document.querySelector("dialog[open]")||root.querySelector("details[open]"))) {
+        if(next.revision!==current.revision) announce("Updated evidence available. Refresh to review.");
+        return current;
+      }
+      if(current && pid()!==next.provider.id) {
+        mediaId=compareId=frontier=ui.trace=ui.traceId=ui.selected=null;
+        ui.lane=ui.tier="";
+      }
+      current=state.missionControl=next;
+      liveError="";
+      if(visible()) await render();
+      return current;
+    } catch(err) {
+      if(ticket!==version) return current;
+      liveError=speakable(err.message);
+      if(!background || !current) await render();
+      announce("Refresh failed. "+liveError,true);
       return null;
-    } finally {
-      loading = false;
     }
   }
-
-  async function handleCopyOrMountL0(mountNow = false) {
-    try {
-      const brick = await api.getMissionControlL0Brick(activeProviderId);
-      lastL0Brick = brick;
-      showL0Preview = true;
-      if (navigator?.clipboard?.writeText && brick.markdown) {
-        await navigator.clipboard.writeText(brick.markdown).catch(() => {});
-      }
-      if (mountNow && brick.suggested_path && brick.markdown) {
-        try {
-          await api.writeFile(brick.suggested_path, brick.markdown, { autoMountHot: true });
-          await api.mountFile(brick.suggested_path, "T1");
-          showToast(`Mounted L0 Frontier (${brick.estimated_tokens} tok · ${shortSha(brick.sha256)})`);
-          if (onRefreshLight) await onRefreshLight();
-        } catch {
-          showToast(`Copied L0 Frontier (${brick.estimated_tokens} tok · ${shortSha(brick.sha256)}) — workspace read-only`);
-        }
-      } else {
-        showToast(`L0 Frontier copied (${brick.estimated_tokens} tok · ${shortSha(brick.sha256)})`);
-      }
-      render();
-    } catch (err) {
-      showToast(`L0 Frontier export failed: ${err.message}`, true);
-    }
+  async function snapshot(providerId) {
+    if(!current||liveError||providerId&&providerId!==pid()) await refresh(providerId);
+    if(!current||liveError||providerId&&providerId!==pid())throw Error("Reconnect to the requested provider.");
+    return current;
   }
-
-  async function handleResolve(decisionId, choice) {
-    const host = $("mission-control-root");
-    const inputs = host ? Array.from(host.querySelectorAll("[data-mc-rationale-for]")) : [];
-    const input = inputs.find((el) => el.dataset.mcRationaleFor === decisionId);
-    const rationale = stripThinkTracesClient(input?.value || "");
-    try {
-      const res = await api.resolveMissionControlInbox({ decisionId, choice, rationale, providerId: activeProviderId });
-      showToast(`${decisionId} → ${choice.toUpperCase()}${res?.etm_seed?.written ? " + 0600 ETM seed" : ""}`);
-      await refresh(activeProviderId);
-    } catch (err) {
-      showToast(`Inbox resolve failed: ${err.message}`, true);
+  function close() {
+    theater.release();
+    if(ui.overlay){
+      ui.overlay=false;
+      home.append(root);
+      plane.close();
+      lastFocus?.focus();
     }
+    ui.mode="console";
   }
-
-  function render() {
-    const host = $("mission-control-root");
-    if (!host) return;
-    const snap = state.missionControl;
-    if (!snap) {
-      host.innerHTML = `<article class="card"><div class="muted-xs">${loading ? "Loading Mission Control…" : "Click Refresh to load active Mission Control plugin."}</div></article>`;
+  function overlay() {
+    if(!ui.overlay) {
+      lastFocus=document.activeElement;
+      ui.overlay=true;
+      plane.append(root);
+      plane.showModal();
+    }
+    plane.dataset.mode=ui.mode;
+  }
+  async function render(autoPlay=false) {
+    theater.release();
+    const s=current;
+    if(!s) {
+      root.innerHTML=`<p role="status">${text(liveError||"Waiting for a snapshot")}</p>${btn("refresh","Retry")}${ui.overlay?btn("close","Close"):""}`;
       return;
     }
-    const summary = summarizeMissionControlState(snap);
-    const plugins = Array.isArray(snap.plugins?.registered) ? snap.plugins.registered : [];
-    const providerSelect = plugins.length > 1
-      ? `<select id="mc-provider-select" class="select select-sm" aria-label="Active Mission Control plugin">${plugins
-          .map((p) => `<option value="${escapeHtml(p.id)}"${p.id === activeProviderId ? " selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`)
-          .join("")}</select>`
-      : "";
-    const l0Html = showL0Preview && lastL0Brick
-      ? `<article class="card mc-l0-preview">
-          <div class="card-head" style="margin-bottom:8px;">
-            <div><h3 class="card-title">L0 Frontier Brick (<code>${escapeHtml(lastL0Brick.brick_id)}</code>)</h3><p class="card-sub mono">${escapeHtml(shortSha(lastL0Brick.sha256))} · ${lastL0Brick.estimated_tokens} / ${lastL0Brick.max_tokens} tok</p></div>
-            <div class="popover-row"><button type="button" id="btn-mc-mount-l0" class="btn btn-primary btn-xs">Write &amp; Mount (.kvb)</button><button type="button" id="btn-mc-close-l0" class="btn btn-ghost btn-xs">Hide</button></div>
-          </div>
-          <pre class="mc-l0-code mono">${cleanEsc(lastL0Brick.markdown || "")}</pre>
-        </article>`
-      : "";
-
-    host.innerHTML = `
-      <div class="mc-topbar card">
-        <div class="mc-topbar-left">
-          <span id="mc-provider-badge" class="pill ${statusPillClass(summary.providerStatus)}">Plugin: ${escapeHtml(summary.providerName)} · ${escapeHtml(summary.providerStatus)}</span>
-          <span class="pill pill-mono">${escapeHtml(snap.schema || "kvdeck.mission_control.v1")}</span>
-          ${providerSelect}
-        </div>
-        <div class="mc-topbar-actions">
-          <button type="button" id="btn-mc-copy-l0" class="btn btn-primary btn-sm">Copy / Mount L0 Frontier (.kvb)</button>
-          <button type="button" id="btn-mc-refresh" class="btn btn-secondary btn-sm">Refresh</button>
-        </div>
-      </div>
-      ${snap.provider?.note ? `<div class="compat-banner">${cleanEsc(snap.provider.note)}</div>` : ""}
-      ${l0Html}
-      <article class="card mc-arcs-pinned" aria-label="Goal Ancestry Arc Progress Bars">
-        <div class="card-head" style="margin-bottom:10px;">
-          <div><h2 class="card-title">Goal Ancestry Arc Progress</h2><p class="card-sub">${cleanEsc(snap.summary?.headline || "")}</p></div>
-          <span class="pill pill-mono">${summary.activeArcs} active / ${(snap.arcs || []).length} total</span>
-        </div>
-        ${renderArcsHtml(snap.arcs || [])}
-      </article>
-      <div class="mc-grid">
-        ${renderInboxPanel(snap.waiting_human || [], Boolean(snap.plugins?.etm_seed_configured))}
-        ${renderReadyPanel(snap.ready_frontier || [])}
-      </div>
-      ${renderTriageAndDonePanel(snap.triage_board || {}, snap.recent_done || [])}
-    `;
+    const focused=document.activeElement;
+    const prior=focused?.dataset;
+    const candidates=s.waiting_human.filter(x=>!x.resolved);
+    if(ui.selected!==false && !candidates.some(x=>x.decision_id===ui.selected)) ui.selected=candidates.find(x=>!x.deferred)?.decision_id || null;
+    ui.micMuted=state.micMuted;
+    ui.enabled=Boolean(schema && s.revision && !liveError && s.provider.status==="live");
+    ui.muted=!a11y()?.getPrefs()?.earconsEnabled;
+    const compact=ui.mode==="compact";
+    const detail=ui.mode==="media" ? '<div id="cp-theater"></div>' :
+      fleet(s,compact)+`<div class="cp-layout">${inbox(s,ui)}${compact?"":queue(s,ui)}</div>`+
+      (compact?"":activity(s,ui)+`<details class="cp-panel cp-legacy">
+       <summary>Goal ancestry, triage &amp; receipts</summary>${renderArcsHtml(s.arcs||[])}
+       ${renderTriageAndDonePanel(s.triage_board||{},s.recent_done||[],formatTriageBucketMeta)}</details>
+       <section class="cp-panel"><div class="cp-between"><h2>Frontier memory</h2>
+       ${btn("frontier","Preview L0","","id=\"btn-mc-copy-l0\"")}</div><div id="cp-l0"></div></section>`);
+    root.dataset.mode=ui.mode;
+    root.innerHTML=toolbar(s,ui)+
+      '<div id="cp-status" role="status" aria-live="polite" aria-atomic="true"></div><div id="cp-alert" role="alert"></div>'+
+      '<div id="cp-tray" class="cp-row" role="region" aria-label="Pending human confirmation"></div>'+
+      (ui.enabled?"":`<p class="cp-notice">${text(liveError || "Read-only · waiting for a compatible provider and tool manifest.")}</p>`)+detail;
+    if(ui.overlay) plane.dataset.mode=ui.mode;
+    renderPending();
+    restoreDrafts();
+    if(prior?.cp) [...root.querySelectorAll("[data-cp]")].find(b=>b.dataset.cp===prior.cp&&b.dataset.id===prior.id)?.focus({preventScroll:true});
+    if(ui.mode==="media") {
+      const result=await theater.mount($("cp-theater"),s,mediaId,compareId,autoPlay);
+      restoreDrafts();
+      return result;
+    }
   }
-
+  async function focus(mode="console",ref,door) {
+    if(door && !["voice","mission_control"].includes(door)) {
+      if(state.voiceModeActive) throw Error("Close Voice explicitly before switching workspaces.");
+      return onOpen(door);
+    }
+    if(door==="voice"&&!state.voiceModeActive)throw Error("Start Voice first.");
+    ui.mode=mode;
+    if(state.voiceModeActive) overlay();
+    else if(state.activeDoor!=="mission-control") onOpen();
+    const s=await snapshot();
+    if(ref) {
+      const file=mediaItems(s).find(x=>x.artifact_id===ref);
+      if(file) { mediaId=ref;compareId=null;ui.mode="media"; }
+      else if(s.waiting_human.some(w=>w.decision_id===ref&&!w.resolved)) {ui.selected=ref;if(ui.mode==="media")ui.mode="console";}
+      else if(s.ready_frontier.some(t=>t.id===ref)) {ui.mode="console";ui.lane=ui.tier="";ui.limit=Infinity;}
+      else throw Error("Requested item unavailable.");
+    }
+    await render();
+    const target=[...root.querySelectorAll("[data-case],[data-task]")].find(x=>ref&&[x.dataset.case,x.dataset.task].includes(ref));
+    const node=target?.querySelector("button,summary") || root.querySelector('[data-cp="mode"][aria-pressed=true]');
+    node?.focus();
+    announce(ui.mode+" view");
+  }
+  async function inspect(media,play=false) {
+    mediaId=media.artifact_id;
+    compareId=null;
+    ui.mode="media";
+    if(state.voiceModeActive) overlay();
+    else if(!visible()) onOpen();
+    return render(play);
+  }
+  async function propose(name,args) {
+    const p=await dialogs.prepare(name,args);
+    dialogs.setPending(p);
+    renderPending();
+    announce(p.spoken_summary);
+    return {ok:true,needs_confirmation:true,approval_id:p.id,call_id:p.call_id,args_sha256:p.args_sha256,
+      expires_at:p.expires_at,spoken_summary:p.spoken_summary,status:"pending_approval"};
+  }
+  async function confirmAction(name,args) {
+    if(proposalBusy)return;
+    proposalBusy=true;
+    try { dialogs.confirm(await dialogs.prepare(name,args)); }
+    finally { proposalBusy=false; }
+  }
+  async function retro(taskId,last=25,cursor) {
+    const q=new URLSearchParams({provider:pid(),last:String(last)});
+    if(taskId)q.set("task_id",taskId);
+    if(cursor)q.set("cursor",cursor);
+    return requestJson("/api/mission_control/retro?"+q);
+  }
+  async function trace(taskId,cursor) {
+    ui.tab="retro";ui.traceId=taskId;
+    ui.trace=await retro(taskId,25,cursor);
+    await render();
+    $("cp-activity")?.scrollIntoView({block:"nearest"});
+  }
+  function describe() {
+    if(!visible()||!current)return false;
+    const message=briefing(current);
+    announce(message);
+    if(state.voiceModeActive && state.audioWs?.readyState===1 && !state.voiceLiveStreaming) {
+      state.audioWs.send(JSON.stringify({type:"tool_event",tool_name:"cockpit.briefing",arguments:{provider_id:pid()},safe_on_barge_in:true}));
+    }
+    return true;
+  }
+  function frontierView() {
+    const el=$("cp-l0");
+    if(!el || !frontier) return;
+    el.innerHTML=`<p>${nTokens(frontier)} · ${shortSha(frontier.sha256)}</p>
+      <pre class="mc-l0-code">${cleanEsc(frontier.markdown)}</pre>
+      <div class="cp-row">${btn("copy","Copy text")}${ui.enabled&&frontier.within_budget?btn("mount","Review T1 mount")+btn("hot","Review T2 mount"):""}</div>`;
+  }
+  function nTokens(brick) {return Number.isFinite(brick.estimated_tokens)?brick.estimated_tokens+" estimated tokens":"Size unknown";}
+  async function act(b) {
+    const {cp,id,choice,verdict,disposition,seq}=b.dataset;
+    if(cp==="close")return close();
+    if(cp==="refresh")return refresh();
+    if(cp==="mode")return focus(id);
+    if(cp==="brief")return describe();
+    if(cp==="mic"){$("btn-voice-mute")?.click();b.textContent=state.micMuted?"Unmute mic":"Mute mic";return;}
+    if(cp==="models"){ui.tab="models";await render();$("cp-activity")?.querySelector("button")?.focus();return;}
+    if(cp==="more"||cp==="less"){ui.limit=cp==="more"?Infinity:5;await render();root.querySelector('[data-cp="more"],[data-cp="less"]')?.focus();return;}
+    if(cp==="mute") {
+      a11y()?.setEarconsEnabled(ui.muted);ui.muted=!ui.muted;
+      b.textContent=ui.muted?"Sound off":"Sound on";return;
+    }
+    if(cp==="case"){ui.selected=ui.selected===id?false:id;return render();}
+    if(cp==="decision") {
+      const item=current.waiting_human.find(w=>w.decision_id===id);
+      return confirmAction("cockpit.resolve_inbox",{decision_id:id,choice,rationale:b.closest("article").querySelector("input").value,
+        item_version:item.decision_version,...(item.evidence_sha256?{evidence_sha256:item.evidence_sha256}:{})});
+    }
+    if(cp==="inspect")return inspect(mediaItems(current).find(a=>a.artifact_id===id));
+    if(cp==="play")return theater.play();
+    if(cp==="pause-media")return theater.pause();
+    if(cp==="rate")return theater.rate(b);
+    if(cp==="renew")return refresh();
+    if(cp==="tab"){ui.tab=id;ui.trace=null;ui.traceId=null;return render();}
+    if(cp==="trace")return trace(id);
+    if(cp==="older")return trace(ui.traceId,id);
+    if(cp==="reset")return trace("");
+    if(cp==="message"||cp==="add")return dialogs.form(cp);
+    if(cp==="ack"){
+      const msg=current.bridge_feed.find(m=>m.msg_id===id&&m.seq===Number(seq));
+      return confirmAction("cockpit.agent_bridge",{action:"ack",msg_id:id,seq:msg.seq,content_digest:msg.content_digest,disposition});
+    }
+    if(cp==="bump"||cp==="cancel"||cp==="pause") {
+      const args=cp==="pause"?{action:current.queue_lanes.find(l=>l.lane===id)?.paused?"resume_dispatch":"pause_new_dispatch",lane:id}:
+        cp==="bump"?{action:"bump",item_id:id,tier:"P0_CRITICAL",score:Math.max(950,current.ready_frontier.find(t=>t.id===id).priority_score)}:
+        {action:"cancel_queued",item_id:id};
+      return confirmAction("cockpit.reprioritize_item",args);
+    }
+    if(cp==="frontier"){frontier=await api.getMissionControlL0Brick(pid());frontierView();return;}
+    if(cp==="copy"){await navigator.clipboard.writeText(frontier.markdown);announce("Frontier copied.");return;}
+    if(cp==="mount"||cp==="hot")return confirmAction("cockpit.mount_l0_brick",
+      {expected_sha256:frontier.sha256,tier:cp==="hot"?"T2":"T1",expected_bus_revision:state.studioState.busRevision});
+  }
   function wire() {
-    $("mission-control-root")?.addEventListener("click", (ev) => {
-      if (ev.target.closest("#btn-mc-refresh")) return void refresh(activeProviderId);
-      if (ev.target.closest("#btn-mc-copy-l0")) return void handleCopyOrMountL0(false);
-      if (ev.target.closest("#btn-mc-mount-l0")) return void handleCopyOrMountL0(true);
-      if (ev.target.closest("#btn-mc-close-l0")) {
-        showL0Preview = false;
-        return void render();
-      }
-      const btn = ev.target.closest("[data-mc-resolve-id]");
-      if (btn) handleResolve(btn.dataset.mcResolveId, btn.dataset.mcChoice);
+    plane.addEventListener("cancel",e=>{e.preventDefault();close();});
+    $("cp-voice-open").onclick=()=>focus("compact").catch(fail);
+    root.addEventListener("input",e=>{
+      if(e.target.dataset.draft) dialogs.drafts.set(pid()+":"+e.target.dataset.draft,e.target.value);
     });
-    $("mission-control-root")?.addEventListener("change", (ev) => {
-      if (ev.target.id === "mc-provider-select") {
-        activeProviderId = ev.target.value || null;
-        refresh(activeProviderId);
+    root.addEventListener("change",e=>{
+      const el=e.target;
+      if(el.id==="mc-provider-select")return void refresh(el.value);
+      if(el.dataset.filter){ui.limit=5;ui[el.dataset.filter]=el.value;render().then(()=>root.querySelector('[data-filter="'+el.dataset.filter+'"]')?.focus()).catch(fail);}
+      if(el.dataset.player){
+        [mediaId,compareId]=theater.selection();
+        if(el.dataset.player==="a")mediaId=el.value;else compareId=el.value;
+        render().catch(fail);
       }
     });
+    root.addEventListener("click",e=>{
+      const z=e.target.closest("[data-zoom]");
+      if(z)return theater.zoom(z.dataset.zoom);
+      const b=e.target.closest("[data-cp]");
+      if(b&&e.isTrusted)act(b).catch(fail);
+    });
+    root.addEventListener("submit",e=>{
+      if(e.target.id==="cp-trace-form"){e.preventDefault();trace(e.target.elements.task.value).catch(fail);}
+    });
+    root.addEventListener("keydown",e=>{
+      if(e.isComposing || e.altKey||e.metaKey||e.ctrlKey||e.target.closest("input,textarea,select,[contenteditable],video,audio"))return;
+      if(["1","2","3"].includes(e.key)) {e.preventDefault();focus(["compact","console","media"][Number(e.key)-1]).catch(fail);}
+      if(["j","k"].includes(e.key.toLowerCase())){
+        const buttons=[...root.querySelectorAll('[data-cp="case"]')].filter(b=>b.offsetWidth);
+        if(!buttons.length)return;
+        e.preventDefault();
+        const from=buttons.indexOf(e.target.closest("article")?.querySelector('[data-cp="case"]'));
+        buttons[(from+(e.key.toLowerCase()==="j"?1:-1)+buttons.length)%buttons.length].focus();
+      }
+    });
+    clearInterval(refreshTimer);
+    refreshTimer=setInterval(()=>{
+      if(!visible()||document.hidden)return;
+      updateClock();refresh(pid(),true).catch(fail);
+    },30000);
   }
-
-  return { refresh, render, wire, updateSidebarBadge };
+  return {wire,render,refresh,updateSidebarBadge,describe,snapshot,focus,inspect,retro,propose,close,renderPending,
+    mode:()=>ui.mode,contactSheet:theater.contactSheet,
+    setManifest(m){schema=m;if(current&&visible())render().catch(fail);},
+    toolEvent(e){
+      const r=e.result;
+      if(r?.needs_confirmation){dialogs.setPending(r);renderPending();}
+      if(r?.spoken_summary)announce(r.spoken_summary,!r.ok&&!r.needs_confirmation);
+      if(r?.ok && e.tool_name==="cockpit.briefing" && r.spoken_summary && state.voiceModeActive && state.audioWs?.readyState===1 && !state.voiceLiveStreaming)
+        state.audioWs.send(JSON.stringify({type:"test_mouth",text:speakable(r.spoken_summary)}));
+    }};
 }

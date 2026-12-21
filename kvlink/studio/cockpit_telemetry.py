@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -142,6 +143,39 @@ def build_task_lineage(items: Sequence[Mapping[str, Any]], task_id: str) -> dict
     }
 
 
+def benchmark_receipts(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Only explicit counts from completed producer receipts, never endpoint estimates."""
+    out = []
+    for item in data.get("items") or []:
+        if not isinstance(item, Mapping) or item.get("status") != "done":
+            continue
+        summary = sanitize_spoken_summary(strip_local_paths_from_text(item.get("result_summary")), max_words=180)
+        if not summary or not re.search(r"\bC8\b|KVB3|E8P|PRO-KV|MeanGen|MaxGen", summary, re.I):
+            continue
+
+        def count(label: str):
+            # Multiple study arms or relative deltas cannot stand in for a single run.
+            if len(re.findall(rf"\b{label}\b", summary, re.I)) != 1:
+                return None
+            match = re.search(rf"\b{label}\s*[:=]\s*(\d+(?:\.\d+)?)(?![.\d,]|\s*%)", summary, re.I)
+            return float(match[1]) if match else None
+
+        cutoffs = count("cutoffs")
+        if cutoffs is None:
+            matches = re.findall(r"(?<![.\d])([0-9]+)\s+cutoffs\b", summary, re.I)
+            if len(matches) == 1 and len(re.findall(r"\bcutoffs\b", summary, re.I)) == 1:
+                cutoffs = int(matches[0])
+        out.append({
+            "id": str(item.get("id") or ""),
+            "title": sanitize_spoken_summary(strip_local_paths_from_text(item.get("title")), max_words=25),
+            "lane": item.get("lane"), "provenance": item.get("provenance"),
+            "observed_utc": item.get("completed_utc"), "summary": summary,
+            "mean_gen": count("MeanGen"), "max_gen": count("MaxGen"), "cutoffs": cutoffs,
+            "rates": [float(x) for x in re.findall(r"(?<![.,\d])(\d+(?:\.\d+)?)\s*tok/s\b", summary, re.I)[:10]],
+        })
+    return sorted(out, key=lambda r: r["observed_utc"] or "", reverse=True)[:12]
+
+
 def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
     """Read optional sibling `.lab_ops` telemetry files honestly (never synthesize timestamps)."""
     omissions: list[dict[str, str]] = []
@@ -172,6 +206,16 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
             "observed_by_source": observed_by_source,
             "omissions": omissions,
         }
+
+    receipts = []
+    queue_file = base_dir / "work_queue.json"
+    if queue_file.is_file():
+        try:
+            queue = json.loads(queue_file.read_text(encoding="utf-8"))
+            if isinstance(queue, Mapping):
+                receipts = benchmark_receipts(queue)
+        except (OSError, ValueError, TypeError):
+            omissions.append({"source": "benchmark_receipts", "reason": "read_error"})
 
     hb_path = base_dir / "heartbeat.json"
     if hb_path.is_file():
@@ -299,6 +343,7 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
         omissions.append({"source": "retro", "reason": "history_missing"})
 
     return {
+        "benchmark_receipts": receipts,
         "fleet_health": fleet_health,
         "bridge_feed": bridge_feed,
         "local_llms": local_llms,

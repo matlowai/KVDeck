@@ -48,6 +48,7 @@ export function formatVoiceLiveMeterLabel({
 export function createVoiceStageController({
   state,
   onAppendVoiceTurn,
+  cockpitClient, onCockpitEvent,
   onOpenPipelineSettings,
   onDiagnosticsChanged,
   onMicMeterChanged,
@@ -442,6 +443,7 @@ export function createVoiceStageController({
     if (!state.audioWs || state.audioWs.readyState > 1) {
       state.audioWsStatus = "connecting";
       state.audioWs = connectDirectAudioWs({
+        cockpitClient,
         onStatus(st) {
           state.audioWsStatus = st;
           if (st === "closed" || st === "error") {
@@ -454,7 +456,9 @@ export function createVoiceStageController({
           if (!msg || typeof msg !== "object") return;
           rx.handleJson(msg);
           const t = String(msg.type || "");
-          if (t === "session_ready") {
+          if (t === "tool_event" && msg.status === "completed" && msg.tool_name?.startsWith("cockpit.")) {
+            onCockpitEvent?.(msg);
+          } else if (t === "session_ready") {
             state.voiceSessionReady = msg;
             if (!state.chimeraStatus) state.chimeraStatus = {};
             if (msg.per_organ_modes) state.chimeraStatus.per_organ_modes = msg.per_organ_modes;

@@ -309,13 +309,14 @@
             <div id="voice-live-meter" class="voice-live-meter mono">Mic standby · -54 dB</div>
             <div id="voice-honest-note" class="voice-honest-note"></div>
             <div class="voice-action-pills">
+              <button type="button" class="cp-button" id="cp-voice-open" aria-haspopup="dialog">Cockpit</button>
               <button type="button" id="btn-voice-ptt" class="btn btn-primary btn-sm is-hidden">Hold Space or Press to Talk</button>
               <button type="button" id="btn-voice-ptt-toggle" class="btn btn-secondary btn-sm" title="Switch between Push-to-Talk and hands-free Auto Mic">Mode: Push-to-Talk</button>
               <button type="button" id="btn-voice-send-turn" class="btn btn-secondary btn-sm is-hidden">Send Turn</button>
             </div>
 
             <div id="voice-live-feed" class="voice-live-feed is-hidden" aria-live="polite" aria-label="Live Voice Stream">
-              <details id="voice-think-disclosure" class="voice-think-disclosure is-hidden">
+              <details id="voice-think-disclosure" aria-live="off" class="voice-think-disclosure is-hidden">
                 <summary id="voice-think-summary" class="voice-think-summary">Thinking</summary>
                 <div id="voice-think-body" class="voice-think-body mono"></div>
               </details>
@@ -696,13 +697,15 @@
           <header class="page-header">
             <div>
               <h1 class="page-title">Mission Control</h1>
-              <p class="page-sub">Pluggable <code>kvdeck.mission_control.v1</code> seam — Goal Ancestry, HITL Inbox, Ready Frontier &amp; 7-Axis Triage.</p>
+              <p class="page-sub">Review evidence, manage the queue and track fleet activity.</p>
             </div>
           </header>
           <div id="mission-control-root" class="mc-root" data-target="studio.mission_control_panel"></div>
         </div>
       </section>
     </main>
+
+    <dialog id="cp-overlay" aria-label="Voice cockpit"></dialog>
 
     <!-- Right-Hand Inspector Drawer (Developer Mode) -->
     <aside id="config-drawer" class="drawer" aria-hidden="true" aria-label="Inspector Drawer">

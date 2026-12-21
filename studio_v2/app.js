@@ -33,6 +33,7 @@ import { createSkinHostController } from "./modules/skin_host.js";
 import { createSlashComposerController, parseSlashInvocation } from "./modules/slash_commands.js";
 import { applyTheme, initThemeAndPrefs } from "./modules/theme_manager.js";
 import { createTutorialEngineController } from "./modules/tutorial_engine.js";
+import { clientId as cockpitClient } from "./modules/cockpit_tools.js";
 import { createWebMCPController } from "./modules/webmcp.js";
 import {
   TIER0_CHECK_SUBTITLE,
@@ -159,10 +160,11 @@ let cloudProvidersUi = null;
 let appearancePrefs = null;
 
 function renderApprovalsChrome() {
+  missionControlCtrl?.renderPending();
   const host = $("approval-chrome");
   if (!host) return;
   const pending = Array.isArray(state.studioState?.pendingApprovals)
-    ? state.studioState.pendingApprovals.filter((a) => !a.status || a.status === "pending")
+    ? state.studioState.pendingApprovals.filter((a) => !a.cockpit && (!a.status || a.status === "pending"))
     : [];
   if (!pending.length) {
     host.classList.add("is-hidden");
@@ -756,6 +758,11 @@ function setSidebarCollapsed(collapsed) {
 }
 
 function switchDoor(door) {
+  if (door === "mission-control" && state.voiceModeActive) {
+    missionControlCtrl?.focus("compact").catch(err=>showToast(err.message,true));
+    return;
+  }
+  if (state.activeDoor === "mission-control" && door !== "mission-control") missionControlCtrl?.close();
   if (window.innerWidth <= 768) setSidebarCollapsed(true);
   if (door !== state.activeDoor) skinHost?.timeline.close();
   if (door !== "chat" && state.voiceModeActive) voiceStage?.exitVoiceMode();
@@ -966,6 +973,10 @@ function startSse() {
       if (evName === "soul_swapped" || evName === "memory_diff") {
         refreshCoreAndEvents().catch(() => {});
       }
+      if (evName === "webmcp_dispatch" && payload.name?.startsWith("cockpit.")) {
+        webmcp?.dispatchCockpit(payload).catch(err=>showToast(err.message,true));
+        return;
+      }
       skinHost?.dispatchSseEvent(evName, payload);
     },
   });
@@ -1025,6 +1036,7 @@ async function bootstrap() {
     inspector?.renderAudioDiagnostics();
     skinHost?.notifyState(state.studioState);
     webmcp?.mirrorToNativeWebMCP();
+    webmcp?.loadCockpit().catch(() => {});
     startSse();
   } catch (err) {
     showToast(`Failed to connect KVDeck: ${err.message}`, true);
@@ -1068,6 +1080,8 @@ async function bootstrap() {
 
 function wireEvents() {
   voiceStage = createVoiceStageController({
+    cockpitClient,
+    onCockpitEvent: (event) => missionControlCtrl?.toolEvent(event),
     state,
     onAppendVoiceTurn: appendCompletedVoiceTurnToChat,
     onOpenPipelineSettings: () => settingsModal?.open("pipeline"),
@@ -1267,6 +1281,12 @@ function wireEvents() {
   });
 
   missionControlCtrl = createMissionControlController({
+    a11y: () => a11yCtrl,
+    onOpen: (door) => {
+      if (door==="code") return openWorkspace("code_ide");
+      if (door==="canvas") return openWorkspace("spatial_lens");
+      return switchDoor(({chat:"chat",arena:"compare",kb:"tools"})[door] || "mission-control");
+    },
     state,
     onRefreshLight: refreshLightState,
   });
@@ -1277,6 +1297,7 @@ function wireEvents() {
   });
 
   a11yCtrl = createA11yAndWatchdogController({
+    describeCockpit: () => missionControlCtrl?.describe(),
     state,
     getActiveWorkspaceId: () => skinHost?.getActiveWorkspaceId() || null,
     onToggleEphemeral: toggleEphemeralMode,
@@ -1339,6 +1360,7 @@ function wireEvents() {
   });
 
   webmcp = createWebMCPController({
+    cockpit: missionControlCtrl,
     state,
     onOpenWorkspace: (wsId) => openWorkspace(wsId),
     onDescribeView: () => ({

@@ -343,7 +343,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     server: StudioHTTPServer  # type: ignore[assignment]
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        print(f"[kvlink-studio] {self.address_string()} {fmt % args}", flush=True)
+        # Browser event streams and audio upgrades carry scoped query credentials.
+        # Never print URL query parameters in routine access logs.
+        import re
+        line = re.sub(r'\?[^\s"]+', '?[redacted]', fmt % args)
+        print(f"[kvlink-studio] {self.address_string()} {line}", flush=True)
 
     @property
     def kernel(self) -> StudioKernel:

@@ -911,6 +911,7 @@ def normalize_mission_control_snapshot(
         } if isinstance(src.get("residents"), Mapping) else {},
         "bridge_feed": bridge_feed,
         "local_llms": local_llms,
+        "benchmark_receipts": list(telem.get("benchmark_receipts") or src.get("benchmark_receipts") or []),
         "retro_recent": retro_recent,
         "l0_frontier_markdown": "",
     }
@@ -1808,6 +1809,9 @@ class MissionControlPluginRegistry:
 
             if wq_path is not None and wq_path.is_file():
                 wq_data = json.loads(wq_path.read_text(encoding="utf-8"))
+                # A work-queue producer can change the store before publishing its projection.
+                if if_revision and cur_snap.get("generation") and wq_data.get("generation") != cur_snap["generation"]:
+                    raise CockpitOperationError("REVISION_CHANGED", "Wait for a fresh queue snapshot.", status_code=409)
                 items = wq_data.setdefault("items", [])
                 paused_lanes = wq_data.setdefault("paused_lanes", {})
                 if action == "pause_new_dispatch":

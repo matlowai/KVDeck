@@ -20,8 +20,8 @@ const EARCONS_KEY = "kvdeck_v2_earcons_enabled";
 export function stripThinkBlocksForSpeech(rawText, { thinkTokens = 0, readThinkingSummary = false } = {}) {
   const src = String(rawText || "");
   const cleaned = src
-    .replace(/<think>[\s\S]*?<\/think>/gi, " ")
-    .replace(/<think>[\s\S]*$/gi, " ")
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, " ")
+    .replace(/<think\b[^>]*>[\s\S]*$/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (readThinkingSummary && Number(thinkTokens) > 0) {
@@ -133,6 +133,7 @@ export function createSfxSynth() {
 export function createA11yAndWatchdogController({
   state,
   getActiveWorkspaceId = () => null,
+  describeCockpit,
   onToggleEphemeral = () => {},
 } = {}) {
   const $ = (id) => document.getElementById(id);
@@ -260,7 +261,7 @@ export function createA11yAndWatchdogController({
         toggleSrPassthrough();
       } else if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === "d") {
         ev.preventDefault();
-        describeCurrentView();
+        if (!describeCockpit?.()) describeCurrentView();
       } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "i") {
         ev.preventDefault();
         onToggleEphemeral();

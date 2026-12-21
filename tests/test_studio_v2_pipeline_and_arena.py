@@ -131,7 +131,7 @@ def _start_studio_server(
     return srv, port, guardrails.human_token
 
 
-def _start_local_mock_sidecar() -> tuple[ThreadingHTTPServer, int, list[dict[str, Any]]]:
+def _start_local_mock_sidecar(model_id: str = "meta-models/Muse-Glimmer-1.5-30B-NVFP4") -> tuple[ThreadingHTTPServer, int, list[dict[str, Any]]]:
     recorded: list[dict[str, Any]] = []
 
     class _Handler(BaseHTTPRequestHandler):
@@ -140,7 +140,7 @@ def _start_local_mock_sidecar() -> tuple[ThreadingHTTPServer, int, list[dict[str
 
         def do_GET(self) -> None:
             if self.path in ("/v1/models", "/models"):
-                body = json.dumps({"data": [{"id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4"}]}).encode("utf-8")
+                body = json.dumps({"data": [{"id": model_id}]}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -512,7 +512,24 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                     auto_persist=False,
                 )
                 igor_cli_url = f"{mock_url}/generate"
-                qwen4_cli_url = "http://127.0.0.1:18096"
+                # Exercise the real models handshake on a second isolated origin.
+                # Both explicit and automatic swaps must avoid the operator's live port.
+                from unittest.mock import patch
+                from kvlink.studio import pipeline_topology
+
+                q4_server, q4_port, _ = _start_local_mock_sidecar("WARMIND-Qwen4-35B-A3B-DUO")
+                self.addCleanup(q4_server.server_close)
+                self.addCleanup(q4_server.shutdown)
+                qwen4_cli_url = f"http://127.0.0.1:{q4_port}"
+                presets = tuple(
+                    {**p, "backend_url": qwen4_cli_url, "direct_audio_url": qwen4_cli_url}
+                    if p["id"] == "qwen4_flare_kvos"
+                    else {**p, "backend_url": mock_url, "direct_audio_url": igor_cli_url} if p["id"] == "igor_muse_glimmer_30b" else p
+                    for p in pipeline_topology.DEFAULT_BACKBONE_PRESETS
+                )
+                registry = patch.object(pipeline_topology, "DEFAULT_BACKBONE_PRESETS", presets)
+                registry.start()
+                self.addCleanup(registry.stop)
                 srv = StudioHTTPServer(
                     ("127.0.0.1", 0),
                     kernel,
@@ -587,6 +604,8 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                     )
                     self.assertEqual(st_sw, 200)
                     self.assertEqual(sw_q4["hidden_size"], 2048)
+                    self.assertEqual(sw_q4["topology"]["brain"]["active"]["hidden_size"], 2048)
+                    self.assertEqual(sw_q4["topology"]["brain"]["active"]["backend_url"], qwen4_cli_url)
                     self.assertEqual(sw_q4["direct_audio_protocol"], "flare_audio_embeds")
                     self.assertEqual(sw_q4["direct_audio_url"], qwen4_cli_url)
                     self.assertEqual(srv.chimera.endpoints.qwen4_audio_url, qwen4_cli_url)

@@ -24,7 +24,7 @@ export function failure(error_code, message, candidates = []) {
 export function validate(schema, value) {
   if (schema.type === "object") {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-    if (!schema.required?.every?.(k => Object.hasOwn(value, k)) && schema.required?.length) return false;
+    if (!(schema.required || []).every(k => Object.hasOwn(value, k))) return false;
     if (!Object.entries(value).every(([k,v]) => Object.hasOwn(schema.properties, k) && validate(schema.properties[k], v))) return false;
     if (schema.oneOf && schema.oneOf.filter(branch =>
       Object.entries(branch.properties || {}).every(([k,s]) => value[k] === s.const) &&
@@ -101,7 +101,7 @@ export function createCockpitTools({ cockpit, normalize }) {
     if (!loading) loading = requestJson("/api/mission_control/cockpit/manifest").then(m => {
       if (!m.ok || m.namespace !== "cockpit" || m.manifest_version !== "1.0.0" ||
           m.tools?.length !== 11 || !m.capabilities?.bound_approvals ||
-          !m.tools.every(t => /^cockpit\.[a-z_]+$/.test(t.name)) ||
+          !m.tools.every(t => /^cockpit\.[a-z][a-z0-9_]*$/.test(t.name)) ||
           new Set(m.tools.map(t=>t.name)).size !== 11) throw Error("Unsupported cockpit manifest");
       manifest = m;
       cockpit?.setManifest(m);
