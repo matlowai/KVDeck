@@ -202,8 +202,8 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
                 if isinstance(g, Mapping)
             ]
             hm = hb_data.get("host_memory") if isinstance(hb_data.get("host_memory"), Mapping) else {}
-            avail = hm.get("available_gib") if hm.get("available_gib") is not None else hm.get("mem_available_gib")
-            total = hm.get("total_gib") if hm.get("total_gib") is not None else hm.get("mem_total_gib")
+            avail = hm.get("available_gib") if hm.get("available_gib") is not None else hm.get("mem_available_gib", hm.get("mem_available_gb"))
+            total = hm.get("total_gib") if hm.get("total_gib") is not None else hm.get("mem_total_gib", hm.get("mem_total_gb"))
             ram_state = "unknown"
             if isinstance(avail, (int, float)):
                 ram_state = "critical" if avail < 14.0 else ("tight" if avail < 18.0 else "ok")
@@ -218,7 +218,10 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
                 if isinstance(ep, Mapping):
                     local_llms.append({
                         "name": str(ep.get("name") or ""),
-                        "status": "healthy" if ep.get("ok") else "down",
+                        "status": ("healthy" if ep["ok"] else "down") if type(ep.get("ok")) is bool else "unknown",
+                        "gpu_id": ep.get("gpu_id"),
+                        **{k: ep[k] for k in ("mean_gen", "max_gen", "cutoffs", "c8_tps", "overlap", "job_id")
+                           if k in ep},
                         "observed_utc": hb_obs,
                         "latency_ms": ep.get("latency_ms"),
                     })
@@ -236,7 +239,7 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
                 "last_fired_tokens": ctx_raw.get("last_fired_tokens"),
                 "rearm_count": ctx_raw.get("rearm_count"),
                 "observed_utc": ctx_raw.get("observed_utc"),
-                "status": "armed" if ctx_raw.get("armed") else "disarmed",
+                "status": ("armed" if ctx_raw["armed"] else "disarmed") if "armed" in ctx_raw else "unknown",
             }
         except (OSError, ValueError, json.JSONDecodeError):
             omissions.append({"source": "ctx_watchdog", "reason": "parse_error"})

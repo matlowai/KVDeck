@@ -4,6 +4,7 @@
  * Mirrors canonical `kvlink_*` + active workspace skin (`book.*`, `craft.*`, `graph.*`,
  * `ui.*`, `kv.*`) tools onto native `document.modelContext ?? navigator.modelContext`.
  */
+import { createCockpitTools } from "./cockpit_tools.js";
 import { api } from "./api_client.js";
 import { escapeHtml, showToast } from "./utils.js";
 
@@ -98,7 +99,7 @@ export function computeWebMCPPolicyCounts(tools = [], guardrailPolicy = null) {
   };
 }
 
-export function createWebMCPController({ state, onOpenWorkspace, onDescribeView, onRefreshLight } = {}) {
+export function createWebMCPController({ state, cockpit, onOpenWorkspace, onDescribeView, onRefreshLight } = {}) {
   const $ = (id) => document.getElementById(id);
   let abortCtrl = null;
   let mirroredNames = [];
@@ -109,8 +110,10 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
   let cachedGuardrails = null;
   let packsReadError = null;
 
+  const core = createCockpitTools({ cockpit, normalize: normalizeToolResultForMCP });
   function buildCanonicalTools() {
     return [
+      ...core.descriptors(),
       {
         name: "kvlink_kb_search",
         description: "Zero-VRAM SQLite FTS5 search over KVDeck Companion KB.",
@@ -219,7 +222,7 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
   }
 
   function getAllTools() {
-    const mappedSkin = skinTools.map((t) => ({
+    const mappedSkin = skinTools.filter(t => !t.name.startsWith("cockpit.")).map((t) => ({
       name: t.name,
       description: t.description || `Workspace skin tool (${t.skinId})`,
       risk: t.risk || "read_ui",
@@ -406,6 +409,8 @@ export function createWebMCPController({ state, onOpenWorkspace, onDescribeView,
   const initialMirror = mirrorToNativeWebMCP();
   const controller = {
     mirrorToNativeWebMCP,
+    loadCockpit: () => core.load().then(mirrorToNativeWebMCP),
+    dispatchCockpit: core.dispatch,
     setSkinTools,
     refreshPacksAndStatus,
     renderToolsDoor,

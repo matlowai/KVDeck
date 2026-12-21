@@ -9073,6 +9073,19 @@ class StudioKernel:
                 "error": arg_err,
             }
 
+        if (tool_name.startswith("cockpit.") and risk_info["risk"] == "mutate"
+                and getattr(self, "cockpit_actions", None) is not None):
+            # Voice/tool-originated changes never borrow a browser human token.
+            # Return a bound proposal and let the human approval route commit it once.
+            from kvlink.studio.cockpit_ops import CockpitOperationError
+            try:
+                preview = self.cockpit_actions.prepare(tool_name, arguments, call_id=call_id)
+            except CockpitOperationError as exc:
+                return build_cockpit_error(exc.error_code, str(exc), candidates=exc.candidates)
+            except (OSError, KeyError, ValueError):
+                return build_cockpit_error("INVALID_TARGET", "Refresh the current provider.")
+            return {**preview, "ok": False, "error_code": "NEEDS_CONFIRMATION", "status": "pending_approval"}
+
         if tier == "confirm" and eff_view.principal == "agent":
             approval_id = f"apr_{uuid.uuid4().hex[:10]}"
             ev = threading.Event()
@@ -13685,7 +13698,7 @@ class StudioKernel:
                 else [
                     {k: v for k, v in a.items() if k != "_event"}
                     for a in self.pending_approvals.values()
-                    if a.get("status") == "pending"
+                    if a.get("status") == "pending" and (not a.get("cockpit") or a["expires_at"] > time.time())
                 ]
             )
             undo_pub = [] if is_agent else [{k: v for k, v in e.items() if k != "revert"} for e in self.undo_stack[-20:]]

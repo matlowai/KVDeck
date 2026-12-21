@@ -47,6 +47,7 @@ from kvlink.studio.memory_core import (
     load_checkpoint as _load_memory_core_checkpoint,
 )
 from kvlink.studio.cockpit_contract import build_cockpit_error, get_cockpit_manifest
+from kvlink.studio.cockpit_actions import CockpitActions, voice_session
 from kvlink.studio.cockpit_media import CockpitMediaManager, stream_verified_media_to_handler
 from kvlink.studio.cockpit_ops import CockpitOperationError
 from kvlink.studio.mission_control_plugin import (
@@ -303,6 +304,8 @@ class StudioHTTPServer(ThreadingHTTPServer):
                 etm_seed_path=eff_etm_seed,
             )
         self.cockpit_media = CockpitMediaManager()
+        self.cockpit_actions = CockpitActions(kernel, self.mission_control)
+        kernel.cockpit_actions = self.cockpit_actions
         if hasattr(kernel, "register_backbone_audio_url_overrides"):
             try:
                 kernel.register_backbone_audio_url_overrides(
@@ -1635,7 +1638,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             serve_rfc6455_direct_audio_connection(
                 self.connection,
                 ws_key,
-                session_factory=self.server.chimera.create_direct_audio_session,
+                session_factory=lambda: voice_session(
+                    self.server.chimera, self.kernel, (qs.get("cockpit_client") or [None])[0]
+                ),
                 on_session_open=self.server.chimera.register_ws_session,
                 on_session_close=self.server.chimera.unregister_ws_session,
             )
@@ -1962,6 +1967,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         "optimistic_revisions": True,
                         "idempotency_keys": True,
                         "action_specific_risk": True,
+                        "bound_approvals": True,
                     }
                 ),
             )
@@ -2911,7 +2917,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(st_code, res)
             return
 
+        if path == "/api/mission_control/cockpit/prepare":
+            if view.principal != "human":
+                self.send_json(403, build_cockpit_error("HUMAN_PRINCIPAL_REQUIRED", "Human session required."))
+                return
+            try:
+                preview = self.server.cockpit_actions.prepare(str(body.get("name") or ""), body.get("arguments"))
+                self.send_json(200, preview)
+            except CockpitOperationError as e:
+                self.send_json(e.status_code, build_cockpit_error(
+                    e.error_code, str(e), candidates=e.candidates, recovery_hint=e.recovery_hint))
+            except (KeyError, ValueError, OSError):
+                self.send_json(400, build_cockpit_error("INVALID_TARGET", "Refresh the current provider."))
+            return
+
         if path == "/api/studio/approval":
+            if view.principal != "human":
+                self.send_json(403, build_cockpit_error("HUMAN_PRINCIPAL_REQUIRED", "Human approval required."))
+                return
             raw_approved = body.get("approved")
             if not isinstance(raw_approved, bool):
                 self.send_json(
@@ -2931,9 +2954,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     call_id=body.get("call_id"),
                     args_sha256=body.get("args_sha256"),
                 )
+                if res.get("ok") and raw_approved:
+                    aid = res["approval_id"]
+                    if self.kernel.pending_approvals.get(aid, {}).get("cockpit"):
+                        res["receipt"] = self.server.cockpit_actions.finish(aid)
                 self.send_json(200 if res.get("ok") else 400, res)
             except AccessDeniedByGuardrail as e:
                 self.send_json(403, {"error": str(e)})
+            except CockpitOperationError as e:
+                self.send_json(e.status_code, build_cockpit_error(
+                    e.error_code, str(e), candidates=e.candidates, recovery_hint=e.recovery_hint))
+            except (OSError, KeyError, ValueError, PermissionError, RuntimeError):
+                self.send_json(409, build_cockpit_error("CONFIRMATION_FAILED", "Check current state before retrying."))
             return
 
         if path == "/api/studio/undo":
@@ -4545,6 +4577,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": str(e), "code": "CLOUD_MODELS_DISABLED"})
             except ValueError as e:
                 self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path.startswith("/api/mission_control/") and "dry_run" in body and body["dry_run"] is not False:
+            self.send_json(400, build_cockpit_error("USE_PREVIEW", "Use cockpit/prepare for a preview."))
             return
 
         if path == "/api/mission_control/media/session":

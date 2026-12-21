@@ -466,10 +466,13 @@ export function createEpochSafeAudioReceiver({
   };
 }
 
-export function connectDirectAudioWs({ onJson = () => {}, onBinary = () => {}, onStatus = () => {} } = {}) {
+export function connectDirectAudioWs({ cockpitClient = "", onJson = () => {}, onBinary = () => {}, onStatus = () => {} } = {}) {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const token = getHumanToken();
-  const q = token ? `?token=${encodeURIComponent(token)}` : "";
+  const query = new URLSearchParams();
+  if (token) query.set("token", token);
+  if (cockpitClient) query.set("cockpit_client", cockpitClient);
+  const q = query.size ? "?" + query : "";
   const ws = new WebSocket(`${proto}//${window.location.host}/ws/studio/chimera/direct_audio${q}`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => onStatus("open");

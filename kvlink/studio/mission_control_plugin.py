@@ -18,6 +18,7 @@ Security & Hygiene Invariants:
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 import importlib.metadata
 import json
 import math
@@ -903,6 +904,11 @@ def normalize_mission_control_snapshot(
         "waiting_human": waiting_human,
         "recent_done": recent_done,
         "fleet_health": fleet_health,
+        "focus": {"mode": (src.get("focus") or {}).get("mode")} if isinstance(src.get("focus"), Mapping) else {},
+        "residents": {
+            str(key): {k: v.get(k) for k in ("lane", "state", "updated_utc", "port")}
+            for key, v in (src.get("residents") or {}).items() if isinstance(v, Mapping)
+        } if isinstance(src.get("residents"), Mapping) else {},
         "bridge_feed": bridge_feed,
         "local_llms": local_llms,
         "retro_recent": retro_recent,
@@ -1244,6 +1250,21 @@ class JsonSnapshotProvider(BaseMissionControlProvider):
         }
 
 
+@contextmanager
+def _queue_writer(provider):
+    """Serialize with the producer's existing queue lock on Unix."""
+    directory = getattr(provider, "sidecar_dir", None)
+    if not directory or os.name != "posix":
+        yield
+        return
+    import fcntl
+    locks = Path(directory) / "locks"
+    locks.mkdir(mode=0o700, exist_ok=True)
+    with (locks / "work_queue.json.lock").open("a+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
 class MissionControlPluginRegistry:
     """Thread-safe registry managing `MissionControlProvider` plugins + ETM HITL seed output."""
 
@@ -1541,6 +1562,8 @@ class MissionControlPluginRegistry:
                         revision=cur_rev,
                     )
 
+            if norm_choice not in item_ctx.get("allowed_choices", VALID_INBOX_CHOICES):
+                raise CockpitOperationError("CHOICE_UNAVAILABLE", "Choice not allowed for this item.", status_code=409)
             if item_ctx.get("resolved") is True and not item_ctx.get("deferred"):
                 raise CockpitOperationError(
                     "ALREADY_RESOLVED",
@@ -1751,7 +1774,7 @@ class MissionControlPluginRegistry:
         idempotency_key = clean_args.get("idempotency_key")
         if_revision = clean_args.get("if_revision")
 
-        with self._lock:
+        with self._lock, _queue_writer(prov):
             op_fp = stable_digest({"op": "queue_action", "provider_id": pid, "args": clean_args}, length=64)
             if idempotency_key:
                 replay = self._idempotency.lookup(str(idempotency_key), op_fp)
@@ -1796,6 +1819,8 @@ class MissionControlPluginRegistry:
                     found = next((it for it in items if str(it.get("id")) == target_id), None)
                     if found is None:
                         raise CockpitOperationError("ITEM_NOT_FOUND", f"Queue item '{target_id}' not found.", status_code=404, revision=cur_rev)
+                    if action == "bump" and found.get("status") != "queued":
+                        raise CockpitOperationError("NOT_QUEUED", "Only queued items can be bumped.", status_code=409)
                     if action == "cancel_queued":
                         if found.get("status") != "queued":
                             raise CockpitOperationError("CANNOT_CANCEL_NON_QUEUED", f"Cannot cancel item in status '{found.get('status')}'; only queued items may be cancelled.", status_code=409, revision=cur_rev)
@@ -1828,8 +1853,12 @@ class MissionControlPluginRegistry:
                     })
                 wq_data["generation"] = int(wq_data.get("generation") or 0) + 1
                 wq_data["updated_utc"] = recorded_utc
-                tmp = wq_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(wq_data, indent=2) + "\n", encoding="utf-8")
+                tmp = wq_path.with_name(f".work_queue.{event_id}.tmp")
+                with tmp.open("x", encoding="utf-8") as stream:
+                    os.chmod(tmp, OWNER_ONLY_FILE_MODE)
+                    json.dump(wq_data, stream, indent=2)
+                    stream.flush()
+                    os.fsync(stream.fileno())
                 os.replace(tmp, wq_path)
                 applied_local = True
 

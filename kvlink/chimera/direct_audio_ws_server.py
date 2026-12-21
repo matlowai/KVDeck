@@ -1513,6 +1513,7 @@ class DirectAudioSkydiveSession:
             finally:
                 self._in_flight_tools.pop(req.tool_id, None)
 
+            completed["safe_on_barge_in"] = req.safe_on_barge_in
             self._completed_tool_results.append(completed)
             await self._emit_json(
                 {
@@ -1769,7 +1770,11 @@ class DirectAudioSkydiveSession:
         )
 
         # Deliver any completed background tool results at this clean turn boundary
-        boundary_tools = self.drain_completed_tool_results()
+        # Reserve results for this turn. Never rerun a tool after an interrupted
+        # turn. Only its already-computed safe receipt may be delivered again.
+        boundary_tools = list(self._completed_tool_results)
+        self._completed_tool_results.clear()
+        boundary_committed = False
 
         cancel_event = threading.Event()
         use_stateful_mouth = self.mouth.supports_stateful_stream
@@ -2253,6 +2258,8 @@ class DirectAudioSkydiveSession:
                 summary["xray_tokens"] = turn_xray_tokens
                 summary["xray_meta"] = turn_xray_meta or {}
             self.turn_history.append(summary)
+            self._delivered_tool_results.extend(boundary_tools)
+            boundary_committed = True
             await self._emit_json(summary)
             return summary
         except asyncio.CancelledError:
@@ -2276,6 +2283,10 @@ class DirectAudioSkydiveSession:
             await self._emit_json(err_ev)
             return err_ev
         finally:
+            if not boundary_committed:
+                self._completed_tool_results.extendleft(
+                    item for item in reversed(boundary_tools) if item.get("safe_on_barge_in", False)
+                )
             cancel_event.set()
             if tts_task is not None and not tts_task.done():
                 tts_task.cancel()
@@ -2329,6 +2340,10 @@ class DirectAudioSkydiveSession:
 
         # 2. Preserve safe background async tools unless explicitly invalidated
         invalidated = set(str(tid) for tid in invalidate_tool_ids)
+        self._completed_tool_results = deque(
+            item for item in self._completed_tool_results
+            if item.get("safe_on_barge_in", False) and item["tool_id"] not in invalidated
+        )
         preserved_tools = [
             tid
             for tid, req in self._in_flight_tools.items()
