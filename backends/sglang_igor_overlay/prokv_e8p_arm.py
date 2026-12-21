@@ -89,7 +89,15 @@ class IgorProKvE8pArm:
             return "mu_shape_mismatch"
         if cache.config.mode != self.config.mode or cache.config.head_dim != dim:
             return "cache_config_mismatch"
-        q_np = np.asarray(q_post.detach().cpu().float().numpy() if hasattr(q_post, "detach") else q_post, dtype=np.float32)
+        if hasattr(q_post, "detach"):
+            import sys
+
+            torch_mod = sys.modules.get("torch")
+            if torch_mod is not None and isinstance(q_post, torch_mod.Tensor):
+                if not bool(torch_mod.isfinite(q_post).all().item()):
+                    return "non_finite_query"
+                return None
+        q_np = np.asarray(q_post, dtype=np.float32)
         if not np.isfinite(q_np).all():
             return "non_finite_query"
         return None

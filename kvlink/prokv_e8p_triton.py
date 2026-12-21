@@ -271,35 +271,39 @@ def _resolve_pos_offset(positions: Any) -> int:
     import torch
 
     if torch.is_tensor(positions):
-        if positions.numel() == 0:
+        flat = positions.reshape(-1)
+        if flat.numel() == 0:
             return 0
-        return int(positions.reshape(-1)[0].item())
-    return int(positions[0]) if hasattr(positions, "__len__") and len(positions) > 0 else int(positions)
+        if flat.numel() > 1 and not bool(torch.all(flat[1:] - flat[:-1] == 1).item()):
+            raise ValueError("non_contiguous_positions_require_reference_or_gather")
+        return int(flat[0].item())
+    if hasattr(positions, "__len__"):
+        seq = list(positions.flat) if hasattr(positions, "flat") else list(positions)
+        if not seq:
+            return 0
+        p0 = int(seq[0])
+        if any(int(v) != p0 + i for i, v in enumerate(seq)):
+            raise ValueError("non_contiguous_positions_require_reference_or_gather")
+        return p0
+    return int(positions)
 
 
 def launch_a3_folded_triton_scores(
-    q_folded: Any,
-    q_raw: Any,
-    mu_k: Any,
-    e8_codes_or_packed: Any,
-    scales: Any,
-    positions: Any,
-    config: Any,
-    inv_freq: Optional[Any] = None,
-    include_nope_const_bias: bool = False,
-    *,
-    abs_2c_packed: Optional[Any] = None,
+    q_folded: Any, q_raw: Any, mu_k: Any, e8_codes_or_packed: Any, scales: Any, positions: Any,
+    config: Any, inv_freq: Optional[Any] = None, include_nope_const_bias: bool = False,
+    *, abs_2c_packed: Optional[Any] = None,
 ) -> Any:
     """Launch real SM120 ``@triton.jit`` A3_folded QK kernel directly on CUDA tensors."""
     import torch
 
     if not (torch.is_tensor(q_folded) and q_folded.is_cuda):
         raise ValueError("launch_a3_folded_triton_scores requires CUDA tensors (q_folded is not CUDA)")
+    device = q_folded.device
     for name, ten in (("q_raw", q_raw), ("mu_k", mu_k), ("e8_codes_or_packed", e8_codes_or_packed), ("scales", scales)):
         if not (torch.is_tensor(ten) and ten.is_cuda):
             raise ValueError(f"launch_a3_folded_triton_scores requires CUDA tensor for {name}")
-    real_triton = _ensure_triton_compiled()
-    device = q_folded.device
+        if ten.device != device:
+            raise ValueError(f"launch_a3_folded_triton_scores device mismatch for {name}: {ten.device} != {device}")
     h_kv, g_gqa, dim = int(q_folded.shape[0]), int(q_folded.shape[1]), int(q_folded.shape[2])
     if dim != int(config.head_dim):
         raise ValueError(f"q_folded head_dim={dim} != config.head_dim={config.head_dim}")
@@ -311,53 +315,40 @@ def launch_a3_folded_triton_scores(
         row_bytes = (dim // 8 // 4) * 9
         if int(e8_codes_or_packed.shape[-1]) != row_bytes:
             raise ValueError(f"Packed E8P-18b last dim must be {row_bytes} for D={dim}, got {e8_codes_or_packed.shape}")
-        lut = abs_2c_packed if abs_2c_packed is not None else get_e8p_abs_2c_packed_lut(device)
+        if abs_2c_packed is not None:
+            if not (torch.is_tensor(abs_2c_packed) and abs_2c_packed.is_cuda and abs_2c_packed.device == device and abs_2c_packed.dtype == torch.int32 and abs_2c_packed.numel() >= 1024):
+                raise ValueError("abs_2c_packed must be a CUDA int32 tensor on q_folded.device with numel() >= 1024")
+            lut = abs_2c_packed.contiguous()
+        else:
+            lut = get_e8p_abs_2c_packed_lut(device)
     else:
         if tuple(e8_codes_or_packed.shape[-1:]) != (dim,):
             raise ValueError(f"Unpacked q_e8 last dim must be {dim}, got {e8_codes_or_packed.shape}")
         lut = scales  # unused when IS_PACKED=False
-    e8_buf = e8_codes_or_packed.contiguous()
     block_r = int(config.block_r)
     if block_r <= 0 or (block_r & (block_r - 1)) != 0:
         raise ValueError(f"Triton A3_folded kernel requires power-of-2 block_r, got {block_r}")
-    q_rot_f32, scales_c = q_folded.to(torch.float32).contiguous(), scales.contiguous()
-    logits = torch.empty((h_kv, g_gqa, t_len), dtype=torch.float32, device=device)
-    scale_qk = 1.0 / math.sqrt(float(dim))
-    grid = (real_triton.cdiv(t_len, block_r), h_kv)
-
-    if int(config.d_rope) == 0:
-        _a3_folded_nope_qk_kernel[grid](
-            e8_buf, scales_c, lut, q_rot_f32, logits,
-            t_len, scale_qk,
-            BLOCK_R=block_r, HEAD_DIM=dim, G_GQA=g_gqa, IS_PACKED=is_packed, num_warps=4,
-        )
-    else:
-        d_rope = int(config.d_rope)
-        half_rope = d_rope // 2
-        half_rope_pad = 1 << (half_rope - 1).bit_length()
-        pos_offset = _resolve_pos_offset(positions)
-        q_raw_f32 = q_raw.to(torch.float32)
-        mu_f32 = mu_k.to(torch.float32)
-        q1, q2 = q_raw_f32[..., :half_rope], q_raw_f32[..., half_rope:d_rope]
-        mu1, mu2 = mu_f32[:, None, :half_rope], mu_f32[:, None, half_rope:d_rope]
-        alpha = (q1 * mu1 + q2 * mu2).contiguous()
-        beta = (q2 * mu1 - q1 * mu2).contiguous()
-        c_hi, c_lo, cos_step, sin_step = _get_dekker_tables_cuda(
-            d_rope, float(config.rope_theta), block_r, device, inv_freq=inv_freq
-        )
-        _a3_folded_partrope_qk_kernel[grid](
-            e8_buf, scales_c, lut, q_rot_f32, alpha, beta,
-            c_hi, c_lo, cos_step, sin_step, logits,
-            t_len, pos_offset, scale_qk,
-            BLOCK_R=block_r, HEAD_DIM=dim,
-            HALF_ROPE=half_rope, HALF_ROPE_PAD=half_rope_pad,
-            G_GQA=g_gqa, IS_PACKED=is_packed, num_warps=4,
-        )
-
-    if include_nope_const_bias and int(config.d_nope) > 0:
-        d_rope = int(config.d_rope)
-        c_nope = torch.einsum("hgd,hd->hg", q_raw[..., d_rope:].float(), mu_k[:, d_rope:].float()) * scale_qk
-        logits.add_(c_nope[:, :, None])
+    pos_offset = _resolve_pos_offset(positions) if int(config.d_rope) > 0 else 0
+    real_triton = _ensure_triton_compiled()
+    with torch.cuda.device(device):
+        e8_buf, q_rot_f32, scales_c = e8_codes_or_packed.contiguous(), q_folded.to(torch.float32).contiguous(), scales.contiguous()
+        logits = torch.empty((h_kv, g_gqa, t_len), dtype=torch.float32, device=device)
+        scale_qk, grid = 1.0 / math.sqrt(float(dim)), (real_triton.cdiv(t_len, block_r), h_kv)
+        if int(config.d_rope) == 0:
+            _a3_folded_nope_qk_kernel[grid](e8_buf, scales_c, lut, q_rot_f32, logits, t_len, scale_qk, BLOCK_R=block_r, HEAD_DIM=dim, G_GQA=g_gqa, IS_PACKED=is_packed, num_warps=4)
+        else:
+            d_rope, half_rope = int(config.d_rope), int(config.d_rope) // 2
+            half_rope_pad = 1 << (half_rope - 1).bit_length()
+            q_raw_f32, mu_f32 = q_raw.to(torch.float32), mu_k.to(torch.float32)
+            q1, q2 = q_raw_f32[..., :half_rope], q_raw_f32[..., half_rope:d_rope]
+            mu1, mu2 = mu_f32[:, None, :half_rope], mu_f32[:, None, half_rope:d_rope]
+            alpha, beta = (q1 * mu1 + q2 * mu2).contiguous(), (q2 * mu1 - q1 * mu2).contiguous()
+            c_hi, c_lo, cos_step, sin_step = _get_dekker_tables_cuda(d_rope, float(config.rope_theta), block_r, device, inv_freq=inv_freq)
+            _a3_folded_partrope_qk_kernel[grid](e8_buf, scales_c, lut, q_rot_f32, alpha, beta, c_hi, c_lo, cos_step, sin_step, logits, t_len, pos_offset, scale_qk, BLOCK_R=block_r, HEAD_DIM=dim, HALF_ROPE=half_rope, HALF_ROPE_PAD=half_rope_pad, G_GQA=g_gqa, IS_PACKED=is_packed, num_warps=4)
+        if include_nope_const_bias and int(config.d_nope) > 0:
+            d_rope = int(config.d_rope)
+            c_nope = torch.einsum("hgd,hd->hg", q_raw[..., d_rope:].float(), mu_k[:, d_rope:].float()) * scale_qk
+            logits.add_(c_nope[:, :, None])
     return logits
 
 

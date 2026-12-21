@@ -41,6 +41,25 @@ def _to_numpy_f32(x: Any) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(x, dtype=np.float32))
 
 
+_to_numpy_fp32 = _to_numpy_f32
+
+
+def _positions_to_i64(positions: Any, t_len: int) -> Tuple[np.ndarray, bool]:
+    if positions is None:
+        return np.arange(0, t_len, dtype=np.int64), True
+    if isinstance(positions, (int, np.integer)):
+        return np.arange(int(positions), int(positions) + t_len, dtype=np.int64), True
+    t = _get_loaded_torch()
+    arr = positions.detach().to("cpu").numpy() if (t is not None and isinstance(positions, t.Tensor)) else np.asarray(positions)
+    if arr.ndim == 0:
+        p0 = int(arr.item())
+        return np.arange(p0, p0 + t_len, dtype=np.int64), True
+    pos = np.ascontiguousarray(arr.reshape(-1), dtype=np.int64)
+    if pos.shape[0] != t_len:
+        raise ValueError(f"Expected {t_len} positions, got {pos.shape[0]}")
+    return pos, (pos.size <= 1 or bool(np.all(pos[1:] - pos[:-1] == 1)))
+
+
 def _maybe_to_torch(arr: np.ndarray, like: Any) -> Any:
     t = _get_loaded_torch()
     if t is not None and isinstance(like, t.Tensor):
@@ -261,11 +280,7 @@ class ProKvMeanState:
             raise ValueError(f"ProKvMeanState sha256 mismatch: {digest} != {data['sha256']}")
         arr = np.frombuffer(raw, dtype=np.dtype(data["dtype"])).copy().reshape(tuple(int(x) for x in data["shape"]))
         c = data["config"]
-        cfg = ProKvE8pConfig(
-            mode=str(c["mode"]), head_dim=int(c["head_dim"]), d_rope=int(c["d_rope"]),
-            rope_theta=float(c["rope_theta"]), alpha=float(c.get("alpha", E8P_18B_CALIBRATED_ALPHA)),
-            block_r=int(c.get("block_r", 16)), key=key,
-        )
+        cfg = ProKvE8pConfig(mode=str(c["mode"]), head_dim=int(c["head_dim"]), d_rope=int(c["d_rope"]), rope_theta=float(c["rope_theta"]), alpha=float(c.get("alpha", E8P_18B_CALIBRATED_ALPHA)), block_r=int(c.get("block_r", 16)), key=key)
         return cls(mu_k=arr, config=cfg, layer_ids=tuple(int(i) for i in data.get("layer_ids", ())))
 
     def to_bytes(self) -> bytes:
@@ -329,36 +344,30 @@ class EncodedProKvE8pCache:
 
 
 def encode_prokv_e8p_residual(
-    k_pre: Any, mu_k: Any, pos_offset: int, config: ProKvE8pConfig, *, tf: Optional[Keyed2RTransform] = None
+    k_pre: Any, mu_k: Any, pos_offset: Any, config: ProKvE8pConfig, *, tf: Optional[Keyed2RTransform] = None
 ) -> EncodedProKvE8pCache:
     """Subtract ``R_partial(pos) mu_k`` from ``k_post = R_partial(pos) k_pre`` and encode via Keyed-2R + E8P."""
-    k_np, mu_np = _to_numpy_f32(k_pre), _to_numpy_f32(mu_k)
+    k_np, mu_np = _to_numpy_fp32(k_pre), _to_numpy_fp32(mu_k)
     if k_np.ndim != 3 or k_np.shape[-1] != config.head_dim:
         raise ValueError(f"Expected k_pre [H_kv, T, {config.head_dim}], got {k_np.shape}")
     h_kv, t_len, dim = k_np.shape
     if mu_np.shape != (h_kv, dim):
         raise ValueError(f"Expected mu_k [{h_kv}, {dim}], got {mu_np.shape}")
-
+    pos_arr, _ = _positions_to_i64(pos_offset, t_len)
     if config.d_rope > 0:
-        inv_f = make_inv_freq_f64(config.d_rope, config.rope_theta)
-        cos_t, sin_t = compute_rope_cos_sin_exact(np.arange(pos_offset, pos_offset + t_len, dtype=np.int64), inv_f)
+        cos_t, sin_t = compute_rope_cos_sin_exact(pos_arr, make_inv_freq_f64(config.d_rope, config.rope_theta))
         k_post = apply_rope_partial(k_np, cos_t[None, :, :], sin_t[None, :, :], config.d_rope)
-        off_t = apply_rope_partial(
-            np.broadcast_to(mu_np[:, None, :], (h_kv, t_len, dim)), cos_t[None, :, :], sin_t[None, :, :], config.d_rope
-        )
+        off_t = apply_rope_partial(np.broadcast_to(mu_np[:, None, :], (h_kv, t_len, dim)), cos_t[None, :, :], sin_t[None, :, :], config.d_rope)
         r_post = k_post - off_t
     else:
         r_post = k_np - mu_np[:, None, :]
-
     t = tf or Keyed2RTransform(dim, config.key)
     y = t.forward(r_post)
     s_init = np.sqrt(np.mean(y * y, axis=-1, keepdims=True) + 1e-12) / np.float32(config.alpha)
-    q_e8 = _quantize_e8_block_cpu((y / np.maximum(s_init, np.float32(1e-8))).reshape(h_kv, t_len, dim // 8, 8)).reshape(
-        h_kv, t_len, dim
-    )
+    q_e8 = _quantize_e8_block_cpu((y / np.maximum(s_init, np.float32(1e-8))).reshape(h_kv, t_len, dim // 8, 8)).reshape(h_kv, t_len, dim)
     xq, qq = np.sum(y * q_e8, axis=-1), np.sum(q_e8 * q_e8, axis=-1)
     scales = np.where(qq > 1e-12, xq / np.maximum(qq, 1e-12), 0.0).astype(np.float16)
-    return EncodedProKvE8pCache(q_e8=q_e8, scales_f16=scales, config=config, pos_offset=int(pos_offset))
+    return EncodedProKvE8pCache(q_e8=q_e8, scales_f16=scales, config=config, pos_offset=int(pos_arr[0]) if pos_arr.size else 0)
 
 
 def precompute_alpha_beta(q_post: np.ndarray, mu_k: np.ndarray, d_rope: int) -> Tuple[np.ndarray, np.ndarray]:
@@ -376,48 +385,37 @@ def precompute_alpha_beta(q_post: np.ndarray, mu_k: np.ndarray, d_rope: int) -> 
 
 
 def score_a3_folded_reference(
-    q_post: Any,
-    cache: EncodedProKvE8pCache,
-    mu_k: Any,
-    pos_offset: int,
-    config: ProKvE8pConfig,
-    *,
-    tf: Optional[Keyed2RTransform] = None,
-    include_nope_const_bias: bool = True,
+    q_post: Any, cache: EncodedProKvE8pCache, mu_k: Any, pos_offset: Any, config: ProKvE8pConfig,
+    *, tf: Optional[Keyed2RTransform] = None, include_nope_const_bias: bool = True,
 ) -> Any:
     """Bit-exact CPU reference for ``A3_folded`` across ``nope``, ``partial_rope``, and ``full_rope``."""
-    q_np, mu_np = _to_numpy_f32(q_post), _to_numpy_f32(mu_k)
+    q_np, mu_np = _to_numpy_fp32(q_post), _to_numpy_fp32(mu_k)
+    q_e8_np, scales_np = _to_numpy_fp32(cache.q_e8), _to_numpy_fp32(cache.scales_f16)
     _, _, dim = q_np.shape
-    t_len = int(cache.q_e8.shape[1])
+    t_len = int(q_e8_np.shape[1])
     if dim != config.head_dim:
         raise ValueError(f"Query head_dim={dim} != config.head_dim={config.head_dim}")
-
     t = tf or Keyed2RTransform(dim, config.key)
-    q_rot = t.fold_query(q_np)
-    logits = np.einsum("hgd,htd->hgt", q_rot, cache.q_e8, optimize=True).astype(np.float32)
-    logits *= cache.scales_f16.astype(np.float32)[:, None, :]
-
+    logits = np.einsum("hgd,htd->hgt", t.fold_query(q_np), q_e8_np, optimize=True).astype(np.float32)
+    logits *= scales_np[:, None, :]
     if config.d_rope > 0:
+        pos_arr, is_contig = _positions_to_i64(pos_offset, t_len)
         inv_f = make_inv_freq_f64(config.d_rope, config.rope_theta)
-        c_hi, c_lo = make_inv_freq_dekker(inv_f)
-        br = config.block_r
-        cos_step, sin_step = make_step_tables(br, inv_f)
         alpha, beta = precompute_alpha_beta(q_np, mu_np, config.d_rope)
-        for t0 in range(0, t_len, br):
-            t1 = min(t0 + br, t_len)
-            blk = t1 - t0
-            c0, s0 = dekker_fma_cos_sin(pos_offset + t0, c_hi, c_lo)
-            a0 = alpha * c0[None, None, :] + beta * s0[None, None, :]
-            b0 = beta * c0[None, None, :] - alpha * s0[None, None, :]
-            logits[:, :, t0:t1] += (
-                np.einsum("hgd,kd->hgk", a0, cos_step[:blk], optimize=True)
-                + np.einsum("hgd,kd->hgk", b0, sin_step[:blk], optimize=True)
-            ).astype(np.float32)
-
+        if is_contig:
+            p0, br = (int(pos_arr[0]) if pos_arr.size else 0), config.block_r
+            c_hi, c_lo = make_inv_freq_dekker(inv_f)
+            cos_step, sin_step = make_step_tables(br, inv_f)
+            for t0 in range(0, t_len, br):
+                t1 = min(t0 + br, t_len)
+                c0, s0 = dekker_fma_cos_sin(p0 + t0, c_hi, c_lo)
+                a0, b0 = alpha * c0[None, None, :] + beta * s0[None, None, :], beta * c0[None, None, :] - alpha * s0[None, None, :]
+                logits[:, :, t0:t1] += (np.einsum("hgd,kd->hgk", a0, cos_step[: t1 - t0], optimize=True) + np.einsum("hgd,kd->hgk", b0, sin_step[: t1 - t0], optimize=True)).astype(np.float32)
+        else:
+            cos_t, sin_t = compute_rope_cos_sin_exact(pos_arr, inv_f)
+            logits += (np.einsum("hgd,td->hgt", alpha, cos_t, optimize=True) + np.einsum("hgd,td->hgt", beta, sin_t, optimize=True)).astype(np.float32)
     if include_nope_const_bias and config.d_nope > 0:
-        c_nope = np.einsum("hgd,hd->hg", q_np[..., config.d_rope :], mu_np[:, config.d_rope :]).astype(np.float32)
-        logits += c_nope[:, :, None]
-
+        logits += np.einsum("hgd,hd->hg", q_np[..., config.d_rope :], mu_np[:, config.d_rope :]).astype(np.float32)[:, :, None]
     logits *= np.float32(1.0 / math.sqrt(float(dim)))
     return _maybe_to_torch(logits, q_post)
 
@@ -443,7 +441,7 @@ def triton_sm120_available(*, min_sm: Tuple[int, int] = (12, 0)) -> bool:
 
 
 def score_a3_folded_triton(
-    q_post: Any, cache: EncodedProKvE8pCache, mu_k: Any, pos_offset: int, config: ProKvE8pConfig,
+    q_post: Any, cache: EncodedProKvE8pCache, mu_k: Any, pos_offset: Any, config: ProKvE8pConfig,
     *, fallback_to_reference: bool = True, include_nope_const_bias: bool = True,
     tf: Optional[Keyed2RTransform] = None, return_telemetry: bool = False,
 ) -> Any:
@@ -451,30 +449,21 @@ def score_a3_folded_triton(
     e8_src = cache.packed_codes if cache.packed_codes is not None else cache.q_e8
     all_cuda = all(_is_cuda_tensor(x) for x in (q_post, mu_k, e8_src, cache.scales_f16))
     sm120_ok = triton_sm120_available() if all_cuda else False
+    reason = "non_cuda_inputs" if not all_cuda else "triton_sm120_unavailable"
     if all_cuda and sm120_ok:
         import torch
         from .prokv_e8p_triton import get_keyed2r_ut_cuda, launch_a3_folded_triton_scores
 
-        t_obj = tf or Keyed2RTransform(config.head_dim, config.key)
-        u_t = get_keyed2r_ut_cuda(t_obj, q_post.device)
+        u_t = get_keyed2r_ut_cuda(tf or Keyed2RTransform(config.head_dim, config.key), q_post.device)
         q_folded = torch.matmul(q_post.to(torch.float32), u_t).contiguous()
-        logits = launch_a3_folded_triton_scores(
-            q_folded, q_post, mu_k, e8_src, cache.scales_f16, pos_offset, config,
-            include_nope_const_bias=include_nope_const_bias,
-        )
-        if return_telemetry:
-            return logits, {
-                "backend": "triton_sm120", "mode": config.mode,
-                "packed": bool(e8_src.dtype == torch.uint8),
-            }
-        return logits
-
-    reason = "non_cuda_inputs" if not all_cuda else "triton_sm120_unavailable"
+        try:
+            logits = launch_a3_folded_triton_scores(q_folded, q_post, mu_k, e8_src, cache.scales_f16, pos_offset, config, include_nope_const_bias=include_nope_const_bias)
+            return (logits, {"backend": "triton_sm120", "mode": config.mode, "packed": bool(e8_src.dtype == torch.uint8)}) if return_telemetry else logits
+        except ValueError as exc:
+            if "non_contiguous_positions_require_reference_or_gather" not in str(exc) or not fallback_to_reference:
+                raise
+            reason = "non_contiguous_positions_require_reference_or_gather"
     if not fallback_to_reference:
         raise RuntimeError(f"SM120 Triton A3_folded kernel unavailable ({reason})")
-    logits = score_a3_folded_reference(
-        q_post, cache, mu_k, pos_offset, config, tf=tf, include_nope_const_bias=include_nope_const_bias,
-    )
-    if return_telemetry:
-        return logits, {"backend": "reference_cpu", "mode": config.mode, "reason": reason}
-    return logits
+    logits = score_a3_folded_reference(q_post, cache, mu_k, pos_offset, config, tf=tf, include_nope_const_bias=include_nope_const_bias)
+    return (logits, {"backend": "reference_cpu", "mode": config.mode, "reason": reason}) if return_telemetry else logits
