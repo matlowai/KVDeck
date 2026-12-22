@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import pack_cohesive_files
-from kvlink.os_core.ast_mount import ASTSymbolIndex
 from kvlink.os_core.coherency_kernel import (
     format_declarative_tool_notice,
     route_hotswap_regime,
@@ -349,6 +348,63 @@ def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]
     return calls, errors
 
 
+# Ways models write a tool call as plain text when nobody parsed it for them. Each one is a call the
+# model meant to make, so a reply that ends on one is unfinished work, not an answer.
+_TEXT_TOOL_CALL_RE = re.compile(
+    r"<(?:\w+:)?function_calls>"                       # <function_calls>, <atem:function_calls>
+    r"|<(?:\w+:)?invoke\s+name="                       # <invoke name="...">
+    r"|<\|start\|>assistant\s+to=(?!user\b|self\b)\w"  # a turn addressed to a tool
+    r"|</?tool_call>|<function=\w"                     # Qwen / Hermes
+    r"|\[TOOL_CALLS\]|<\|python_tag\|>|<\|tool_calls?(?:_\w+)?\|>"
+    r"|<\uff5ctool\u2581calls?\u2581begin\uff5c>"
+)
+_CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+
+
+def find_unreadable_tool_call(text: str, tool_names: Sequence[str] = ()) -> Optional[int]:
+    """Position of a tool call written as text that KVDeck did not parse, or None.
+
+    Markup quoted in code (a fence or backticks) is an example, not a call. A reply that is nothing
+    but a call, or nothing but one JSON object naming a declared tool, counts even inside a fence.
+    """
+    raw = str(text or "")
+    masked = _CODE_RE.sub(lambda m: " " * len(m.group(0)), raw)
+    hit = _TEXT_TOOL_CALL_RE.search(masked)
+    if hit:
+        return hit.start()
+    body = re.sub(r"\A```\w*\s*|\s*```\Z", "", raw.strip()).strip()
+    if _TEXT_TOOL_CALL_RE.match(body):
+        return 0
+    if body.startswith("{") and body.endswith("}"):
+        try:
+            obj = json.loads(body)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(obj, dict) and obj.get("name") in set(tool_names) and ({"arguments", "args", "parameters"} & set(obj)):
+            return 0
+    return None
+
+
+def adapter_sends_native_tools(adapter: Any) -> bool:
+    """True when the adapter itself says it supports structured tool calls AND its stream call can carry `tools`.
+
+    An adapter that says nothing counts only if `tools` is a named argument. `**kwargs` alone proves nothing.
+    """
+    try:
+        params = inspect.signature(adapter.stream_completion).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
+    named = "tools" in params
+    if not named and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return False
+    declared: Any = None
+    if callable(getattr(adapter, "capability", None)):
+        declared = getattr(adapter.capability(), "supports_native_tool_calls", None)
+    if declared is None and callable(getattr(adapter, "capabilities", None)):
+        declared = (adapter.capabilities() or {}).get("supports_native_tool_calls")
+    return named if declared is None else bool(declared)
+
+
 def format_openai_tools(specs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Convert Studio `CodingToolbox.tool_specs()` into canonical OpenAI `tools=[...]` schemas."""
     out: list[dict[str, Any]] = []
@@ -609,9 +665,10 @@ class KVOSPolicy:
         self.slice_threshold_tokens = int(slice_threshold_tokens)
         self.tool_specs: list[dict[str, Any]] = [dict(sp) for sp in tool_specs]
         self.openai_tools: list[dict[str, Any]] = format_openai_tools(self.tool_specs)
-        adapter_name = str(getattr(kernel.adapter, "name", "") or "").lower()
-        self._use_native_tools: bool = bool(
-            self.openai_tools and adapter_name in ("helios", "openai", "llama_cpp")
+        self._use_native_tools: bool = bool(self.openai_tools and adapter_sends_native_tools(kernel.adapter))
+        # Only real KV bricks replace the system message, so only they need the tool list written into T0.
+        self._tools_in_bricks: bool = bool(
+            self._use_native_tools and getattr(kernel.adapter, "supports_kv_bricks", False)
         )
         self._sys_prompt = _format_tool_schema_block(
             self.tool_specs,
@@ -634,15 +691,17 @@ class KVOSPolicy:
                 pass
         self._brick_sys_prompt: str = (
             render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
-            if self._use_native_tools
+            if self._tools_in_bricks
             else self._sys_prompt
         )
         # Lock default brick system prompt on StudioKernel to prevent prompt ping-pong re-extractions!
-        if self._use_native_tools and hasattr(kernel, "_default_brick_system_prompt"):
+        if self._tools_in_bricks and hasattr(kernel, "_default_brick_system_prompt"):
             try:
                 kernel._default_brick_system_prompt = self._brick_sys_prompt
             except Exception:
                 pass
+        from kvlink.os_core.ast_mount import ASTSymbolIndex  # here, because that module loads kvlink.studio
+
         self._ast_index = ASTSymbolIndex(kernel.workspace_root)
         self.user_request: str = ""
         self.amendment_notices: list[str] = []
@@ -1255,7 +1314,7 @@ class KVOSPolicy:
             sync_kw: dict[str, Any] = {}
             if "skip_mount" in sig_sync:
                 sync_kw["skip_mount"] = supports_bids
-            if "system_prompt" in sig_sync and self._use_native_tools:
+            if "system_prompt" in sig_sync and self._tools_in_bricks:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
             self.kernel.sync_kv(**sync_kw)
 
@@ -1430,7 +1489,7 @@ class KVOSPolicy:
                 )
                 self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · repeat #{repeat_read_n}]")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
-            elif already_vram_unchanged and (has_t0_already or not self._use_native_tools):
+            elif already_vram_unchanged and (has_t0_already or not self._tools_in_bricks):
                 rev = existing_b.get("rev", 1) if existing_b else 1
                 loc_tag = f"inside {existing_b.get('title')}" if in_crate and existing_b else f"pinned {existing_b.get('tier', 'T1') if existing_b else 'VRAM'}"
                 body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
@@ -1442,7 +1501,7 @@ class KVOSPolicy:
                 entry = f"[RAM_WARM RELOADED -> VRAM_ACTIVE: {rel} ({est_tok}t, 0 prefill)]\n{body_out}"
                 self.round_trace.append(f"[RAM_RELOAD {rel}] {est_tok}t")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
-            elif self._freeze_h_bus_mid_turn or (rel and (not supports_kv or len(content) < 900 or (self._use_native_tools and not has_t0_already))):
+            elif self._freeze_h_bus_mid_turn or (rel and (not supports_kv or len(content) < 900 or (self._tools_in_bricks and not has_t0_already))):
                 body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
                 entry = f"[READ_FILE {rel} ({est_tok}t)]\n{body_out}" if self._freeze_h_bus_mid_turn else body_out
                 self.round_trace.append(f"[READ_FILE {rel}] {result.get('outline') or result.get('summary')}")
@@ -1533,7 +1592,7 @@ class KVOSPolicy:
             sync_kw: dict[str, Any] = {}
             if "skip_mount" in sig_sync:
                 sync_kw["skip_mount"] = supports_bids
-            if "system_prompt" in sig_sync and self._use_native_tools:
+            if "system_prompt" in sig_sync and self._tools_in_bricks:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
             sync_res = self.kernel.sync_kv(**sync_kw) or {}
         except Exception:
@@ -1677,7 +1736,7 @@ class KVOSPolicy:
         )
         raw_has_bricks = bool(brick_ids or sync_res.get("checkpoint_id"))
         eff_checkpoint_id = sync_res.get("checkpoint_id")
-        if self._use_native_tools and raw_has_bricks and not has_t0_gpu:
+        if self._tools_in_bricks and raw_has_bricks and not has_t0_gpu:
             # Wait for T0 root anchor (>=2 mounted bricks) so `<|im_start|>system` + `<tools>` is never clipped!
             will_tail_only = False
             brick_ids = []
@@ -2113,6 +2172,11 @@ class CodingAgentRunner:
         cutoffs = 0
         consecutive_cutoffs = 0
         cutoff_recoveries = 0
+        tool_names = [str(sp.get("name") or "") for sp in self.toolbox.tool_specs(include_kv_tools=True)]
+        unreadable_in_a_row = 0
+        unreadable_tool_calls = 0
+        unreadable_reply = ""
+        failure_reason = ""
         incomplete_cutoff = False
         completed_reply = False
         min_headroom = self.n_ctx
@@ -2332,6 +2396,7 @@ class CodingAgentRunner:
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
+            round_think_from = len(thinking_parts)
             round_peak_p: Optional[float] = None
             round_p_loop_series: list[float] = []
             round_last_h20: Optional[float] = None
@@ -2493,13 +2558,51 @@ class CodingAgentRunner:
             if native_tool_calls:
                 calls = native_tool_calls + calls
 
+            # A tool call nobody could read is not an answer: never let the turn end on it as a success.
+            unreadable_at: Optional[int] = None
+            if not calls and not round_cut:
+                unreadable_at = find_unreadable_tool_call(reply, tool_names)
+                if unreadable_at is None and not reply.strip():
+                    # Some models leave the call inside their thinking and then say nothing.
+                    if find_unreadable_tool_call("".join(thinking_parts[round_think_from:]), tool_names) is not None:
+                        unreadable_at = 0
+                if unreadable_at is None and (parse_errors or finish_reason == "tool_calls"):
+                    unreadable_at = len(reply)
+            # Keep the broken markup out of the history, or the model copies it.
+            kept_reply = reply if unreadable_at is None else reply[:unreadable_at]
+
             call_ids: list[str] = []
             if hasattr(self.policy, "record_assistant_turn"):
-                call_ids = self.policy.record_assistant_turn(reply, calls)
+                call_ids = self.policy.record_assistant_turn(kept_reply, calls)
             else:
-                self.policy.record_assistant_reply(reply)
+                self.policy.record_assistant_reply(kept_reply)
             if self.shadow is not None:
                 self.shadow.record_assistant_reply(reply)
+
+            if unreadable_at is not None:
+                unreadable_in_a_row += 1
+                unreadable_tool_calls += 1
+                unreadable_reply = reply
+                consecutive_cutoffs = 0
+                how = (
+                    "Call it again through the tool functions you were given, not as text."
+                    if getattr(self.policy, "_use_native_tools", False)
+                    else 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
+                )
+                errors = list(parse_errors) or ["Your last reply had a tool call KVDeck could not read, so nothing ran."]
+                will_retry = unreadable_in_a_row <= 1 and (self.max_rounds is None or round_idx < self.max_rounds)
+                yield ("tool_parse_error", {"round": round_idx, "errors": errors, "will_retry": will_retry})
+                if will_retry:
+                    self.policy.record_parse_errors([*errors, how])
+                    continue
+                failure_reason = "unreadable_tool_call"
+                final_text = (
+                    "I stopped before finishing: the model asked for a tool in a form KVDeck could not read"
+                    + (", twice in a row." if unreadable_in_a_row > 1 else ".")
+                    + " That tool did not run. Try again, or use a model or server that supports tool calls."
+                )
+                break
+            unreadable_in_a_row = 0
 
             if not calls and not parse_errors:
                 if round_cut:
@@ -2674,7 +2777,8 @@ class CodingAgentRunner:
         mean_gen = round(sum(round_gen_tokens) / max(1, len(round_gen_tokens)), 1)
         max_gen = max(round_gen_tokens) if round_gen_tokens else 0
         capped = (self.max_rounds is not None and rounds_executed >= self.max_rounds
-                  and not completed_reply and not timed_out and not self._aborted and not incomplete_cutoff)
+                  and not completed_reply and not timed_out and not self._aborted and not incomplete_cutoff
+                  and not failure_reason)
         if timed_out:
             yield ("timeout", {"round": rounds_executed, "timeout_s": self.timeout_s})
         total_cached_tokens = aggregate_cached_tokens(round_timings)
@@ -2711,6 +2815,9 @@ class CodingAgentRunner:
             "max_rounds": self.max_rounds,
             "aborted": self._aborted,
             "incomplete_cutoff": incomplete_cutoff,
+            "failure_reason": failure_reason,
+            "unreadable_tool_calls": unreadable_tool_calls,
+            "unreadable_reply": unreadable_reply,
             "cutoff_recoveries": cutoff_recoveries,
             "context_mode": self.mode,
             "rounds": rounds_executed,

@@ -903,6 +903,9 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
                 self.stream_calls: list[dict[str, Any]] = []
                 self.extract_sys_prompts: list[str] = []
 
+            def capabilities(self) -> dict[str, Any]:
+                return {**super().capabilities(), "supports_native_tool_calls": True}
+
             def extract_brick(
                 self,
                 brick_id: str,

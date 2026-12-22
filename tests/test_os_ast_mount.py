@@ -1,6 +1,8 @@
 """Unit & integration tests for `kvlink.os_core.ast_mount` (`ASTSymbolIndex` & `ASTQuickLinker`)."""
 from __future__ import annotations
 
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -223,6 +225,11 @@ class TestOSASTMount(unittest.TestCase):
             cmd_res = rt.handle_slash_command("/ast-mount dispatch_job --budget 4096")
             self.assertTrue(cmd_res["ok"])
             self.assertEqual(cmd_res["budget_tokens"], 4096)
+
+    def test_module_loads_on_its_own(self):
+        # Another test loading kvlink.studio first would hide an import loop, so use a new process.
+        done = subprocess.run([sys.executable, "-c", "import kvlink.os_core.ast_mount"], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr[-600:])
 
 
 if __name__ == "__main__":
