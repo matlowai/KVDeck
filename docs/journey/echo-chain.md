@@ -12,6 +12,8 @@
 
 [Back to the short story](README.md)
 
+**The code is public too:** [`experiments/echo_chain/`](../../experiments/echo_chain/), a single Python file with its tests. KVDeck does not use it yet.
+
 **This page shows work while it happens.** It works on our test engine so far, and it may still hit a wall. If it does, we will write that here.
 
 ## The problem with the new rule
