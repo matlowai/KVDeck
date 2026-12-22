@@ -67,15 +67,13 @@ The same kind of sessions, on three sets of about 100,000 tokens in which most f
 | Items of the game Space Station 14 | 111 | 112 | not finished |
 | Robot settings from Isaac Lab, first run | **107** | **113** | not run |
 
-**The Isaac Lab set is where the new rule slips.** A typical file there shares 76% of its lines with its nearest twin. We asked the same 120 questions again with another random seed, and added [the echo chain](echo-chain.md), our work in progress:
+**The Isaac Lab set is where the new rule slips.** A typical file there shares 76% of its lines with its nearest twin. We asked the same 120 questions two more times with other random seeds, and added [the echo chain](echo-chain.md), our work in progress:
 
 | Isaac Lab | Echo chain | New rule | Normal reading |
 |---|---|---|---|
-| First run | 112 | 107 | 113 |
-| Second run | 114 | 104 | 115 |
-| **Of 240** | **226** | **211** | **228** |
+| Three runs of the same 120 questions, of 360 | **338** | **317** | **339** |
 
-The slip is real: in 19 answers only normal reading was right, in 2 only the new rule (sign test p below 0.001). With the new rule the model mixed up twins, missed loaded files and thought three to four times as long. The echo chain did as well as normal reading: 2 answers better, 4 worse. The new rule ran here without the repair for quotes that Studio has since the same day.
+The slip is real: in 26 answers only normal reading was right, in 4 only the new rule. With the new rule the model mixed up twins, missed loaded files and thought almost four times as long. The echo chain did as well as normal reading. [All seven projects](echo-chain.md#on-whole-projects). The new rule ran here without the repair for quotes that Studio has since the same day.
 
 In the first runs, copies of a passage were right 72 of 72 times with bricks and 70 of 72 times with normal reading, over all three sets.
 

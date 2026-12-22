@@ -74,7 +74,7 @@ Quite a lot. One tiny made-up file in front of each brick. A mathematical correc
 
 The most promising idea compiles a brick behind made-up files and then takes them away. Facts come back nearly perfect. But the newest result says that the model then cannot *quote* wording that also stood in the files we took away. And with several alike files it stumbles over questions that go through all of them.
 
-What replaced it is simpler. Show a new brick only the *title* of each earlier file, and the lines that look like its own. We call it the echo chain. In the first tests it does about as well as the full new rule, with much less text in front. On one whole project full of near twins it did better: 226 of 240 answers, the new rule 211, normal reading 228. **It is work in progress and not in KVDeck yet.**
+What replaced it is simpler. Show a new brick only the *title* of each earlier file, and the lines that look like its own. We call it the echo chain. In the first tests it does about as well as the full new rule, with much less text in front. On four ordinary projects all three ways were equal (439, 440 and 441 of 480). On three projects full of look-alikes it did better than the new rule: 565 of 600 answers, the new rule 541, normal reading 564. **It is work in progress and not in KVDeck yet.**
 
 → [The echo chain](echo-chain.md)
 

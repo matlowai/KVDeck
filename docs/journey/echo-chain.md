@@ -4,17 +4,19 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 14:27 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 15:24 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
-| Sizes | Mostly sets of 7 files. KVDeck's own files at 2,048 tokens each |
+| Sizes | Seven whole projects of 60,000 to 200,000 tokens, 24,000 loaded at a time. Smaller sets of mostly 7 files |
 | Runs | One run over several sets. Where a count is small, the number of sets is given |
 
 [Back to the short story](README.md)
 
 **The code is public too:** [`experiments/echo_chain/`](../../experiments/echo_chain/), a single Python file with its tests. KVDeck does not use it yet.
 
-**This page shows work while it happens.** It works on our test engine so far, and it may still hit a wall. If it does, we will write that here.
+**In short, so far:** as right as normal reading, on ordinary projects and on look-alikes, where our present rule slips.
+
+**This page shows work while it happens.** It runs on our test engine only, and it may still hit a wall. If it does, we will write that here.
 
 ## The problem with the new rule
 
@@ -30,28 +32,58 @@ In front of a new brick we put, for every file that was compiled before it, load
 
 1. its title,
 2. the lines that look like one of the new file's own lines,
-3. common lines that most earlier files have and this one lacks,
-4. nothing else. A passage of three or more equal lines stays out, so that the brick keeps the wording itself.
+3. common lines that most earlier files have and this one lacks.
 
-After compiling, this front is thrown away. We changed the recipe several times today. This is the form that we now take to whole projects.
+A passage of three or more equal lines stays out, so that the brick keeps the wording itself. After compiling, this front is thrown away.
 
-## What we have
+**Near twins are the exception.** When seven of ten lines are equal, up to three such files stand in front whole. If one of them leaves later, one brick is compiled again.
 
-Only questions that all three got, word for word the same, about the same files.
+We changed the recipe several times on December 22. The public code is version 7. The whole projects ran with version 4, which does not have the exception yet. In those seven projects no two files are that much alike.
+
+## On whole projects
+
+The same 120 questions per project for all three, files swapped in from RAM and edited on the way. One run each, Isaac Lab three runs of the same questions.
+
+| Project | Echo chain | New rule | Normal reading |
+|---|---|---|---|
+| Flask | 105 | 105 | 106 |
+| image-to-3dlab | 119 | 120 | 120 |
+| `django/core` | 106 | 106 | 106 |
+| pytest | 109 | 109 | 109 |
+| **Ordinary code, of 480** | **439** | **440** | **441** |
+| Model settings from Transformers | 115 | 113 | 113 |
+| Items of the game Space Station 14 | 112 | 111 | 112 |
+| Robot settings from Isaac Lab, 3 runs, of 360 | 338 | 317 | 339 |
+| **Look-alikes, of 600** | **565** | **541** | **564** |
+
+On ordinary code all three are the same. On look-alikes the echo chain was right 27 times where the new rule was wrong, and wrong 3 times where that was right. Nearly all of that comes from Isaac Lab. Against normal reading it is 8 to 7.
+
+It also read less. Over a whole session on the four ordinary projects, compiling, edits and questions together, the model read 1.86 million tokens with the echo chain, 2.57 million with the new rule, and 10.5 million with normal reading that starts afresh for every question.
+
+(Flask with the new rule is the repeat on our newest engine. The first run had 104, that is why [the page on real codebases](real-codebases.md) says 439.)
+
+## On near twins
+
+Version 7, only questions that both got. The new rule is being measured again here, because some of its very long answers had been cut off too early.
+
+| Near twins | Questions | Echo chain | Normal reading |
+|---|---|---|---|
+| Copy 6 lines, half of the files taken out | 16 | 14 | 15 |
+| Copy 6 lines, first file taken out | 24 | 23 | 21 |
+| Copy 6 lines, all files loaded | 32 | 28 | 30 |
+| Facts from 4 versions of one library file | 84 | 83 | 84 |
+| **All** | **156** | **148** | **150** |
+
+Without the exception for near twins it did not work: version 4 often got lost in thought there.
+
+## Other tests, with earlier versions
 
 | Test | Questions | Echo chain | New rule | Normal reading |
 |---|---|---|---|---|
 | Largest, smallest, how many, after a larger file was added. Nearly identical settings files | 84 | 84 | 84 | 83 |
-| Copy 6 lines after half of the files were taken out. Nearly identical settings files | 32 | **30** | 23 | 29 |
-| The same, files that differ in one line | 16 | **14** | **0** | 14 |
 | Everyday questions, KVDeck's own files | 160 | 157 | 160 | 159 |
-| What is *not* in a file, KVDeck's own files, still running | 48 | 46 | 47 | 48 |
 
-So: clearly better at quoting after a change, equal at comparing files, and perhaps one or two in a hundred worse at everyday questions. That small gap is neither proven nor ruled out. The new rule stands here without [Studio's repair](how-a-perfect-law-fell.md#when-a-file-leaves).
-
-**On a whole project full of twins it beat the new rule.** Isaac Lab, robot settings, 104,576 tokens, files swapped in from RAM and edited, the same 120 questions in two runs: echo chain 226 of 240, new rule 211, normal reading 228. Against the new rule it was right 18 times where that was wrong, and wrong 3 times where that was right (sign test p = 0.001). [Details](real-codebases.md#the-stress-test-projects-full-of-look-alikes). This is one project. Ordinary projects are next.
-
-An earlier form was tied on 477 questions: echo chain 475, new rule 477, normal reading 476.
+These run again with version 7, and so do questions about what is *not* in a file.
 
 **The values in the echo do not matter.** We put wrong values into the echoed lines and kept the true file names. The score stayed at 167 of 168. Our reading of it: the brick learns that others have this kind of line too, and that seems to be enough.
 
@@ -59,7 +91,7 @@ An earlier form was tied on 477 questions: echo chain 475, new rule 477, normal 
 
 **What it saves, and what it costs.** Suppose one line changes in a workspace of 24 KVDeck files, 13,004 tokens each. If every brick that saw this line is compiled again, the new rule reads about 156,000 tokens. An earlier form of the echo chain read 7,000 to 13,000.
 
-The first compile is dearer. The bricks of the new rule share the text in front of them, and echo bricks cannot. For eight files of 2,048 tokens the new rule read 16,392 tokens, the echo chain about 25,000, and it held half as many pages again. With many files that grows: by our count 50% extra for 24 KVDeck files, 141% for 40 library files. **So the echo chain can only pay off where files are edited or swapped.** A mix of both is being tried.
+The first compile can be dearer. The bricks of the new rule share the text in front of them, and echo bricks cannot. When eight files of 2,048 tokens are all loaded at once, the new rule read 16,392 tokens, an earlier echo chain about 25,000. In the whole projects above, where files come and go, the echo chain read less.
 
 ## Quotes can come back
 
@@ -78,14 +110,13 @@ Why one is enough: the bricks behind it seem to hold shared wording only as "sam
 
 **What is missing.** An earlier form credited files with an import that they do not have. An echo shows a brick the lines that are alike, and says nothing about a line that is missing. That is why common lines are now shown too.
 
-**Files that are equal but for one line.** The answers are right, but the model thinks long about them: 5,418 tokens on average, normal reading 298. Two bricks hold the same passage, and neither has read it under the other's name.
+**Near twins.** They need the exception above, and with it a repair when one of them leaves. That is simple in a program like Studio, less so elsewhere.
 
 ## Open
 
-- Questions about what is *not* in a file.
+- Questions about what is *not* in a file, with version 7.
 - Old values in the echo of look-alike files, with more sets.
 - Can a brick be carried into another project, with other neighbours?
-- Text without clear lines: prose, tables, minified code.
-- More whole projects, other models, thinking off.
+- Version 7 on the whole projects. Other models. Thinking off.
 
 One trap we fell into: marking the left-out lines with "..." made the model call the *real* files truncated. A blank line works better.
