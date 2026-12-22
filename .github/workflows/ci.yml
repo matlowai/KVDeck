@@ -82,6 +82,10 @@ jobs:
               assert (k.studio_ui_dir / "index.html").is_file(), f"Missing index.html in wheel: {k.studio_ui_dir}"
               skins = sorted(s["id"] for s in k.discover_skins())
               assert len(skins) >= 4, f"Expected >=4 skins in wheel, got {skins}"
+              from kvlink.studio.server import _studio_v2_dir
+              v2 = _studio_v2_dir()
+              for part in ("index.html", "app.js", "modules/desk.js", "styles/desk.css", "themes/midnight.css", "vendor/three.module.min.js"):
+                  assert (v2 / part).is_file(), f"Studio v2 is missing {part} in the wheel: {v2}"
               print(f"[OK] Wheel bundles Studio UI ({k.studio_ui_dir}) + {len(skins)} skins: {skins}")
           PY
 

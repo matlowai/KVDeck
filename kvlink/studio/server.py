@@ -263,6 +263,13 @@ def _build_cloud_chat_messages(
     return msgs
 
 
+def _studio_v2_dir() -> Path:
+    """The v2 page: `studio_v2/` in a checkout, `kvlink/_studio_v2_assets/` in an installed package."""
+    here = Path(__file__).resolve()
+    checkout = here.parents[2] / "studio_v2"
+    return checkout if (checkout / "index.html").is_file() else here.parents[1] / "_studio_v2_assets"
+
+
 class StudioHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -2166,7 +2173,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _serve_static(self, path: str) -> None:
         # Serve KVDeck Studio v2 multi-door Web UI cleanly from `studio_v2/`
         if path == "/v2" or path == "/v2/" or path.startswith("/v2/"):
-            v2_root = (Path(__file__).resolve().parents[2] / "studio_v2").resolve()
+            v2_root = _studio_v2_dir()
             raw_rel = "" if path in ("/v2", "/v2/") else path[len("/v2/") :]
             decoded_rel = urllib.parse.unquote(raw_rel).lstrip("/")
             rel_v2 = "index.html" if decoded_rel == "" else decoded_rel

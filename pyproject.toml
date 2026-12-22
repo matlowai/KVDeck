@@ -85,12 +85,18 @@ packages = [
   "kvlink._studio_assets.skins.chronicler_craft",
   "kvlink._studio_assets.skins.graph_explorer",
   "kvlink._studio_assets.skins._template",
+  "kvlink._studio_v2_assets",
+  "kvlink._studio_v2_assets.modules",
+  "kvlink._studio_v2_assets.styles",
+  "kvlink._studio_v2_assets.themes",
+  "kvlink._studio_v2_assets.vendor",
   "kvlink._docs_assets",
 ]
 
 [tool.setuptools.package-dir]
 kvlink = "kvlink"
 "kvlink._studio_assets" = "studio"
+"kvlink._studio_v2_assets" = "studio_v2"
 "kvlink._docs_assets" = "docs"
 
 [tool.setuptools.package-data]
@@ -109,6 +115,11 @@ kvlink = "kvlink"
 "kvlink._studio_assets.skins.chronicler_craft" = ["*"]
 "kvlink._studio_assets.skins.graph_explorer" = ["*"]
 "kvlink._studio_assets.skins._template" = ["*"]
+"kvlink._studio_v2_assets" = ["*"]
+"kvlink._studio_v2_assets.modules" = ["*"]
+"kvlink._studio_v2_assets.styles" = ["*"]
+"kvlink._studio_v2_assets.themes" = ["*"]
+"kvlink._studio_v2_assets.vendor" = ["*"]
 "kvlink._docs_assets" = [
   "QUICKSTART_PI_AND_CHIMERA.md",
   "STUDIO_PILOT.md",
