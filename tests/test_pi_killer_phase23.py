@@ -5,6 +5,7 @@ and Phase 3a (`PiKVOSv3Orchestrator.attach_runtime()` + `run_isolated_lane()`).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -34,9 +35,9 @@ from kvlink.studio.mcp_server import KVDeckMemoryMCPServer
 
 def _find_pytest_bin() -> Optional[str]:
     for cand in (
-        "/mnt/work/AI/HoloPip/.venv/bin/pytest",
-        "/mnt/work/AI/patrol-lab/.venv/bin/pytest",
+        os.environ.get("KVDECK_PYTEST_BIN", ""),
         shutil.which("pytest") or "",
+        str(Path(sys.executable).with_name("pytest")),
     ):
         if cand and Path(cand).is_file():
             return cand

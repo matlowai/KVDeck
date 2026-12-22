@@ -376,7 +376,7 @@ DEFAULT_PLATOEAR_ADAPTERS: tuple[dict[str, Any], ...] = (
         "direct_audio_protocol": "sglang_precomputed_embeddings",
         "enforce_unit_rms": True,
         "checkpoint": "platoear_v61_omni_moss_to_igor_bridge.safetensors",
-        "checkpoint_path": "/home/dylan-matlow/kvdeck_chimera_live/checkpoints/platoear_v61_omni_moss_to_igor_bridge.safetensors",
+        "checkpoint_path": "platoear_v61_omni_moss_to_igor_bridge.safetensors",
         "tick_ms": 20.0,
         "metadata_source": "builtin",
     },
@@ -391,7 +391,7 @@ DEFAULT_PLATOEAR_ADAPTERS: tuple[dict[str, Any], ...] = (
         "direct_audio_protocol": "flare_audio_embeds",
         "enforce_unit_rms": False,
         "checkpoint": "platoear_v61_omni_moss_to_qwen4_bridge.safetensors",
-        "checkpoint_path": "/home/dylan-matlow/kvdeck_chimera_live/checkpoints/platoear_v61_omni_moss_to_qwen4_bridge.safetensors",
+        "checkpoint_path": "platoear_v61_omni_moss_to_qwen4_bridge.safetensors",
         "tick_ms": 20.0,
         "metadata_source": "builtin",
     },
@@ -1695,6 +1695,12 @@ def forward_ear_sidecar_reload(
     clean = validate_lan_url(ear_url, field_name="ear_url")
     origin = _normalize_origin_url(clean) or clean
     target = f"{origin}/v1/ear/reload"
+    # A bare file name means "next to the checkpoint the sidecar has loaded now"
+    # (the sidecar itself would look in whatever directory it was started from).
+    if checkpoint_path and "/" not in checkpoint_path:
+        live = str(_probe_ear_sidecar_health(origin).get("platoear_checkpoint") or "")
+        if "/" in live:
+            checkpoint_path = f"{live.rsplit('/', 1)[0]}/{checkpoint_path}"
     req_obj: dict[str, Any] = {
         "checkpoint_path": checkpoint_path,
         "ear_version": ear_version,

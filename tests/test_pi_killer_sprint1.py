@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import socket
 import stat
@@ -65,7 +66,7 @@ from kvlink.studio.adapters import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PI_EXTENSION_DIR = REPO_ROOT / "pi_extension"
-REAL_PI_BIN = Path("/home/dylan/.local/bin/pi")
+REAL_PI_BIN = Path(os.environ.get("KVDECK_PI_BIN") or shutil.which("pi") or "pi-not-installed")
 
 
 def _http_json(

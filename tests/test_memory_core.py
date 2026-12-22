@@ -180,7 +180,7 @@ class TestBundlePersistenceForkComposeDiff(unittest.TestCase):
             workspace_root=ws,
             brick_ids=["b_router", "b_kernel"],
             ast_hashes={"kvlink/studio/auto_router.py": "abc123", "kvlink/studio/kernel.py": "def456"},
-            sigreg_checkpoint_path="/mnt/weights/sigreg.npz",
+            sigreg_checkpoint_path="/srv/example/sigreg.npz",
         )
         core.history.append_event(
             brick_id="b_router",

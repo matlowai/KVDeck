@@ -20,12 +20,13 @@ Covers (strictly zero GPU, zero network):
      atomic snapshot, file edit/delete/create rollback, `.kvb` brick delta, and post-restore Obstruction->Pivot
      scar durability in `.kvcore/` `EpisodicHistory`.
   8. Tactical Bridge HUD (`GET /v1/kvdeck/bridge`) + Captain's Log Stardate Shift Handoff (`/v1/kvdeck/handoff`).
-  9. Real offline `/home/dylan/.local/bin/pi` `--list-models` verification (`1.0M` context, `262.1K` max-out).
+  9. Real offline `pi --list-models` verification (`1.0M` context, `262.1K` max-out).
 """
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -59,7 +60,7 @@ from kvlink.studio.adapters import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PI_EXTENSION_DIR = REPO_ROOT / "pi_extension"
-REAL_PI_BIN = Path("/home/dylan/.local/bin/pi")
+REAL_PI_BIN = Path(os.environ.get("KVDECK_PI_BIN") or shutil.which("pi") or "pi-not-installed")
 
 
 def _http_json(

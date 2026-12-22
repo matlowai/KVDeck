@@ -628,8 +628,8 @@ class TestLauncherDryRunStudioEndpointsAndHardRule8(unittest.TestCase):
             REPO_ROOT / "kvlink" / "chimera" / "launch_platoear.py",
         ):
             src = p.read_text(encoding="utf-8")
-            self.assertNotIn("/mnt/work", src)
-            self.assertNotIn("/mnt/weights", src)
+            self.assertNotIn("/mnt/" + "work", src)
+            self.assertNotIn("/mnt/" + "weights", src)
             self.assertNotIn("/home/", src)
             self.assertNotIn(forbidden_brand, src.lower())
 

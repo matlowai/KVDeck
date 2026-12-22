@@ -14,7 +14,7 @@ Covers (zero GPU, zero external internet):
   8. `POST /v1/kvdeck/oracle` (`~10k` surgical briefing + `prove_or_refute` template + `256k` cap).
   9. `POST /v1/kvdeck/flare/v1/chat/completions` (mock upstream Flare proxy verifying JSON + SSE
      streaming, `max_tokens=262144` enforcement, and `kvlink_view_id`/`compose_mode`/`brick_ids` injection).
-  10. Real installed `/home/dylan/.local/bin/pi 1.9.0` smoke tests (live `kvdeckd` AND offline-daemon
+  10. Real installed `pi 1.9.0` smoke tests (live `kvdeckd` AND offline-daemon
       graceful degradation -> exit code 0, `kvdeck-flare` / `qwen4-35b-a3b` listed).
 """
 from __future__ import annotations
@@ -25,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import sys
 import threading
 import unittest
 import urllib.error
@@ -43,14 +44,14 @@ from kvlink.studio.adapters import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PI_EXTENSION_DIR = REPO_ROOT / "pi_extension"
-REAL_PI_BIN = Path("/home/dylan/.local/bin/pi")
+REAL_PI_BIN = Path(os.environ.get("KVDECK_PI_BIN") or shutil.which("pi") or "pi-not-installed")
 
 
 def _find_pytest_bin() -> Optional[str]:
     for cand in (
-        "/mnt/work/AI/HoloPip/.venv/bin/pytest",
-        "/mnt/work/AI/patrol-lab/.venv/bin/pytest",
+        os.environ.get("KVDECK_PYTEST_BIN", ""),
         shutil.which("pytest") or "",
+        str(Path(sys.executable).with_name("pytest")),
     ):
         if cand and Path(cand).is_file():
             return cand

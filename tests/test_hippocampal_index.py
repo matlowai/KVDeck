@@ -42,14 +42,11 @@ from kvlink.studio.hippocampal_index import (
 )
 from kvlink.studio.kernel import StudioKernel
 
-_SIGREG_CKPT_PATH = Path(
-    "/mnt/weights/ai/kvlink/microvoxel_edit_20261211_2201/biome/loop/lab/relink/"
-    "consolidation_20261215/paper_track_20261216/day_gpu1_sigreg_voe/sigreg_lam1_full.pt"
-)
-_VOE_PAIRS_PATH = Path(
-    "/mnt/weights/ai/kvlink/microvoxel_edit_20261211_2201/biome/loop/lab/relink/"
-    "consolidation_20261215/paper_track_20261216/day_gpu1_sigreg_voe/voe_cow_pairs_20.json"
-)
+# Trained SIGReg checkpoint and its pairs are not part of the repo: set KVDECK_SIGREG_DIR,
+# or make `.sigreg_lab` in the repo root a link to the folder that holds them.
+_SIGREG_DIR = Path(os.environ.get("KVDECK_SIGREG_DIR") or Path(__file__).resolve().parents[1] / ".sigreg_lab")
+_SIGREG_CKPT_PATH = _SIGREG_DIR / "sigreg_lam1_full.pt"
+_VOE_PAIRS_PATH = _SIGREG_DIR / "voe_cow_pairs_20.json"
 _HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
 
@@ -673,7 +670,7 @@ class TestSIGRegProjectorAndCompactStorage(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertEqual(len(out[0]), 128)
 
-    @unittest.skipUnless(_HAS_NUMPY and _HAS_TORCH and _SIGREG_CKPT_PATH.is_file(), "Requires numpy, torch, and sigreg_lam1_full.pt")
+    @unittest.skipUnless(_HAS_NUMPY and _HAS_TORCH and _SIGREG_CKPT_PATH.is_file(), "Requires numpy, torch, and sigreg_lam1_full.pt in KVDECK_SIGREG_DIR")
     def test_real_sigreg_lam1_full_weights_parity_npz_and_latency(self) -> None:
         import numpy as np
         import torch

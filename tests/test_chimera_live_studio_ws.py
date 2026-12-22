@@ -749,8 +749,8 @@ class TestStudioEndpointsLiveWsCockpitAndHygiene(unittest.TestCase):
             low = txt.lower()
             for term in banned_terms:
                 self.assertNotIn(term.lower(), low, f"Banned term {term!r} found in {p.name}")
-            self.assertNotIn("/mnt/work", txt)
-            self.assertNotIn("/mnt/weights", txt)
+            self.assertNotIn("/mnt/" + "work", txt)
+            self.assertNotIn("/mnt/" + "weights", txt)
             self.assertNotIn("/home/", txt)
 
         # 5. Node verification of new pure UI helpers + 20 ms PCM16 framing
@@ -1817,7 +1817,7 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
                         200,
                         {
                             "ok": True,
-                            "platoear_checkpoint": "/home/dylan-matlow/kvdeck_chimera_live/checkpoints/platoear_v5_prefixcured_r2_moss_to_qwen4_bridge.safetensors",
+                            "platoear_checkpoint": "/srv/example/checkpoints/platoear_v5_prefixcured_r2_moss_to_qwen4_bridge.safetensors",
                             "platoear_checkpoint_stage": "platoear_v5_prefixcured_r2_moss_to_qwen4_bridge",
                             "platoear_ready": True,
                             "hidden_size": 2048,
