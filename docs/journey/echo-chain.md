@@ -4,13 +4,15 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 13:30 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 13:40 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Mostly sets of 7 files. KVDeck's own files at 2,048 tokens each |
 | Runs | One run over several sets. Where a count is small, the number of sets is given |
 
 [Back to the short story](README.md)
+
+**This page shows work while it happens.** It works on our test engine so far, and it may still hit a wall. If it does, we will write that here.
 
 ## The problem with the new rule
 
@@ -45,7 +47,7 @@ The first row used the form with only the last three look-alikes. "Everyday ques
 
 **The values in the echo do not matter.** We put wrong values into the echoed lines and kept the true file names. The score stayed at 167 of 168. Our reading of it: the brick learns that others have this kind of line too, and that seems to be enough.
 
-**An old value in the echo did no harm so far.** After two edits, the other bricks had still been compiled behind the old lines. The answers were right 162 of 162 times. This was tested only on files that differ.
+**An old value in the echo did no harm so far.** After two edits, the other bricks had still been compiled behind the old lines. The answers were right 162 of 162 times with files that differ, and 36 of 36 times with look-alikes (only 2 sets).
 
 **What it would save.** One line changes in a workspace of 24 KVDeck files, 13,004 tokens each. If every brick that saw this line is compiled again, the new rule reads about 156,000 tokens, the echo chain about 7,000 to 13,000. For near-identical files it saves nothing.
 
@@ -56,13 +58,20 @@ The new rule has [a known fault](kv-cache-as-ram.md#what-we-cannot-say): take ou
 | Files | Before | After | Normal reading |
 |---|---|---|---|
 | Near-identical settings files from Transformers | 6 of 11 | 31 of 32 | 29 of 32 |
-| Look-alike rule sheets | 0 of 6 | 8 of 8 (4 sets) | 16 of 16 |
+| Look-alike rule sheets | 0 of 16 | 16 of 16 | 16 of 16 |
 
 This was measured with the echo chain, not yet with the rule that KVDeck uses today. A repair for KVDeck itself is being tested.
 
+Why one is enough: the bricks behind it seem to hold shared wording only as "same as before". If one loaded brick has the full wording, the model can look it up there.
+
+## A miss that may be a limit
+
+Of 292 everyday questions, one went wrong. Asked which files import the module `time`, the model also named the one file that does *not*. An echo shows a brick the lines that are alike. **It says nothing about a line that is missing.** One miss proves nothing, but this kind of question needs a test of its own.
+
 ## Open
 
-- Old values in the echo, when the files are look-alikes.
+- Questions about what is *not* in a file.
+- Old values in the echo of look-alike files, with more sets.
 - What the first compile costs. The new rule shares its front between bricks, the echo chain cannot.
 - Can a brick be carried into another project, with other neighbours?
 - Text without clear lines: prose, tables, minified code.
