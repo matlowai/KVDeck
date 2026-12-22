@@ -120,7 +120,7 @@ Copies of 6 lines or a paragraph after the first half of the files was taken out
 
 Facts, a new order of the files, and questions over all files were as good as before. In 11 of the 32 answers in the first row, some files went along as text.
 
-**A fault in the first version, repaired the same day.** A brick could go back to an older version of itself that did not know one of the files loaded now. The two files then hid each other, and the model gave the value of the wrong one. It took a rare order of steps: load a file, swap it for another, add a third, bring the first one back in front, take the third one out. In our random tests 1 of 120 orders did it. If you use a version from the afternoon of December 22, please update.
+**A fault in the first version, repaired the same day.** A brick could go back to an older version of itself that did not know one of the files loaded now. The two files then hid each other, and the model gave the value of the wrong one. It took a rare order of steps: load a file, swap it for another, add a third, bring the first one back in front, take the third one out. In our random tests 1 of 120 orders did it. We then played that order of steps on 8 sets of nearly identical settings files. It did harm in 5 of them: 22 of 51 answers were right before the repair, 51 of 51 after it, and 51 of 51 with plain text. If you use a version from the afternoon of December 22, please update.
 
 **What it does not cover:** licence headers and import lines are left out of the comparison, because almost every file shares them, so they may still be quoted wrongly. Reworded text is not found either.
 

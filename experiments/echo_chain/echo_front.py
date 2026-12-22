@@ -1,4 +1,13 @@
-"""The echo recipe: what a file is read behind while it is compiled into a brick.
+"""The echo recipe, version 8: what a file is read behind while it is compiled into a brick.
+
+What changed since version 7: nothing in what a file is shown, the fronts are the same text for text. Only the rule for
+near twins that must be compiled again is exact now. Version 7 asked whether one of the files that a brick had read whole
+is still mounted. That is not enough: when the third version of a file kept lines that came with the second one, and the
+second one is edited or taken out, the third holds these lines only as "same as before", and nobody holds them in full.
+Version 7 did not see it, because the first version was still there, and the reader then copied the line of the first
+version. Now by_reference() says which passages a brick holds only as "same as before", store that list with the brick
+instead of stood_whole(); and repairs() asks for each passage whether a mounted file before the brick still has it. Give
+it the texts as they are now, so an edited file counts with its new text.
 
 A line is found again in a joined memory, and a walk through all files works, only if the line has read the same KIND of
 line in the files before it. The chain gives it that by reading every earlier file in full. Here a new file is shown, of
@@ -17,10 +26,10 @@ What a file has read before, its brick keeps only as "same as before", and that 
 So a passage that both files share word for word is not shown, and of a long line only the words around what differs.
 
 Near twins, files that are the same but for a few lines, are the exception. They get mixed up when neither has read the
-other. So a new file is shown its near twins whole, up to three, and the bricks must be watched: of mounted twins the
-first one must not have read any that is gone, and each later one must have read one that is mounted. repairs() names the
-bricks to compile again after a removal or when two decks are joined. Where nothing can be compiled again, use twins=0:
-all copies stay possible, but the model thinks much longer about near twins.
+other. So a new file is shown its near twins whole, up to three, and the bricks must be watched: every line that a brick
+holds only as "same as before" must stand in a mounted file before it. repairs() names the bricks to compile again after
+a file was removed or edited, and when two decks are joined. Where nothing can be compiled again, use twins=0: all copies
+stay possible, but the model thinks much longer about near twins, sometimes without an end.
 
 Plain text in, plain text out: no model, no tokenizer, nothing invented. Files that come later never matter.
 Left-out lines are replaced by a blank line on purpose. A mark such as "..." makes the model call the real files truncated.
@@ -247,9 +256,31 @@ def shown(earlier: Sequence[str], this_file: str, twins: int = TWINS) -> list[st
     return _shown([_File(text) for text in earlier], _File(this_file), twins)[0]
 
 
-def stood_whole(earlier: Sequence[str], this_file: str, twins: int = TWINS) -> list[int]:
-    """Which earlier files stand in front whole. Keep this with the brick, repairs() asks for it."""
-    return _shown([_File(text) for text in earlier], _File(this_file), twins)[1]
+def by_reference(earlier: Sequence[str], this_file: str, twins: int = TWINS, chain: bool = False) -> list[tuple[int, int]]:
+    """The passages of this file (numbers of their first and last line) that it has read in a file that stood whole in
+    front of it. The brick keeps them only as "same as before". Store this list with the brick, repairs() asks for it.
+
+    chain=True: for a brick of the chain, which has read every earlier file whole. There a passage counts when it has at
+    least three equal lines in a row, a single line only when it is long or when the other file is a near twin."""
+    files, new = [_File(text) for text in earlier], _File(this_file)
+    whole = [i for i, old in enumerate(files) if _equal(old, new) >= TWIN] if chain else _shown(files, new, twins)[1]
+    rows = {row for old in (files if chain else [files[i] for i in whole]) for row in old.rows}
+    read = {line.strip() for i in whole for line in files[i].lines}
+    if chain:
+        read.update(line.strip() for old in files for line in old.lines if len(line.split()) > LONG)
+    out: list[tuple[int, int]] = []
+    last = -1  # the last row that belongs to the passage at the end of the list
+    for n, row in enumerate(new.rows):
+        if row in rows:
+            end = new.telling[n + SHARED - 1]
+            if out and last == n - 1:
+                out[-1] = (out[-1][0], end)
+            else:
+                out.append((new.telling[n], end))
+            last = n
+    inside = {i for first, end in out for i in range(first, end + 1)}
+    single = [(i, i) for i in new.telling if i not in inside and new.lines[i].strip() in read]
+    return sorted(out + single)
 
 
 def fronts_of(files: Sequence[str], twins: int = TWINS) -> list[list[str]]:
@@ -270,20 +301,43 @@ def echo(
     return slot0 + "".join(whole_pages(text) for text in shown(files_in_front, this_file, twins))
 
 
-def repairs(mounted: Mapping[Hashable, str], read_whole: Mapping[Hashable, Collection[Hashable]]) -> list[Hashable]:
-    """Which mounted bricks have to be compiled again, behind the mounted files that come before them.
+def repairs(mounted: Mapping[Hashable, str], reference: Mapping[Hashable, Collection[tuple[int, int]]]) -> list[Hashable]:
+    """Which bricks have to be compiled again, each behind the mounted files that come before it. Ask after a file was
+    removed or edited, and when two decks are joined.
 
-    mounted: body by file, in the order in which the files were compiled. read_whole: for every one of them the files that
-    stood whole in front of it (stood_whole; for a brick of the chain its near twins), mounted or not. Only near twins are
-    ever named, mostly one."""
+    mounted: body by file as it is now, in the order in which the files were compiled. reference: by_reference() of every
+    brick, as it was when that brick was compiled. A brick is named when a passage that it holds only as "same as before"
+    stands in no mounted file before it any more, or when it has never read the near twin before it. Of bricks made with
+    echo() only near twins are ever named."""
     again: list[Hashable] = []
     before: list[_File] = []
+    lines: set[str] = set()
+    rows: set[tuple[str, ...]] = set()
     for name, text in mounted.items():
-        read, this = set(read_whole.get(name, ())), _File(text)
-        if not read & set(mounted) and (read or any(_equal(old, this) >= TWIN for old in before)):
+        this, same = _File(text), list(reference.get(name, ()))
+        if any(not _stands(this, first, last, lines, rows) for first, last in same) or any(
+            _equal(old, this) >= TWIN and not _has_read(old, this, same) for old in before
+        ):
             again.append(name)
         before.append(this)
+        lines.update(line.strip() for line in this.lines)
+        rows.update(this.rows)
     return again
+
+
+def _stands(this: _File, first: int, last: int, lines: set[str], rows: set[tuple[str, ...]]) -> bool:
+    """Does this passage stand in one of the files with these lines and rows of lines?"""
+    words = [this.lines[i].strip() for i in this.telling if first <= i <= last]
+    if len(words) < SHARED:
+        return lines.issuperset(words)
+    return all(tuple(words[n : n + SHARED]) in rows for n in range(len(words) - SHARED + 1))
+
+
+def _has_read(old: _File, this: _File, same: Collection[tuple[int, int]]) -> bool:
+    """Has this file read most of what it has in common with the old one?"""
+    there = {line.strip() for line in old.lines}
+    common = [i for i in this.telling if this.lines[i].strip() in there]
+    return 2 * sum(any(first <= i <= last for first, last in same) for i in common) >= len(common)
 
 
 def left_in_front(files_in_front: Sequence[str], this_file: str, twins: int = TWINS) -> dict[int, list[str]]:

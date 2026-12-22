@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 15:24 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 16:01 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Seven whole projects of 60,000 to 200,000 tokens, 24,000 loaded at a time. Smaller sets of mostly 7 files |
@@ -38,7 +38,7 @@ A passage of three or more equal lines stays out, so that the brick keeps the wo
 
 **Near twins are the exception.** When seven of ten lines are equal, up to three such files stand in front whole. If one of them leaves later, one brick is compiled again.
 
-We changed the recipe several times on December 22. The public code is version 7. The whole projects ran with version 4, which does not have the exception yet. In those seven projects no two files are that much alike.
+We changed the recipe several times on December 22. The public code is version 8. The whole projects ran with version 4, which does not have the exception yet. In those seven projects no two files are that much alike.
 
 ## On whole projects
 
@@ -64,17 +64,27 @@ It also read less. Over a whole session on the four ordinary projects, compiling
 
 ## On near twins
 
-Version 7, only questions that both got. The new rule is being measured again here, because some of its very long answers had been cut off too early.
+Files that are the same but for a few lines. Only questions that all three got. The new rule stands here without [Studio's repair](how-a-perfect-law-fell.md#when-a-file-leaves).
 
-| Near twins | Questions | Echo chain | Normal reading |
-|---|---|---|---|
-| Copy 6 lines, half of the files taken out | 16 | 14 | 15 |
-| Copy 6 lines, first file taken out | 24 | 23 | 21 |
-| Copy 6 lines, all files loaded | 32 | 28 | 30 |
-| Facts from 4 versions of one library file | 84 | 83 | 84 |
-| **All** | **156** | **148** | **150** |
+| Near twins | Questions | Echo chain | New rule | Normal reading |
+|---|---|---|---|---|
+| Copy 6 lines, half of the files taken out | 16 | 14 | **0** | 15 |
+| Copy 6 lines, first file taken out | 24 | 23 | 11 | 21 |
+| Copy 6 lines, all files loaded | 32 | 28 | 29 | 30 |
+| Facts from 4 versions of one library file | 168 | 166 | 166 | 166 |
+| **All** | **240** | **231** | **206** | **232** |
 
-Without the exception for near twins it did not work: version 4 often got lost in thought there.
+With half of the files taken out, the new rule also got lost in thought: 11,594 tokens on average. The echo chain needed 411, normal reading 305.
+
+**When a twin is edited**, the other one has to know. Version 7 missed that, version 8 repairs it by compiling one brick again. Copy six lines around each changed place, out of all versions:
+
+| Versions of one file | Questions | Version 8 | Version 7 without a repair | New rule | Normal reading |
+|---|---|---|---|---|---|
+| Two, the first edited | 45 | 45 | 27 | 28 | 45 |
+| Three, the second edited | 48 | 47 | 35 | 35 | 47 |
+| Three, the second taken out | 36 | 35 | 26 | 27 | 35 |
+
+The wrong copies had the line as it stands in the other version. Whether Studio's repair catches all of this is being checked.
 
 ## Other tests, with earlier versions
 
@@ -95,28 +105,31 @@ The first compile can be dearer. The bricks of the new rule share the text in fr
 
 ## Quotes can come back
 
-The new rule had a fault: take out the files in front, and a look-alike behind them cannot be quoted word for word. The cure may be small. **Compile one of the remaining look-alikes again, with no look-alike in front of it.** With half of the files taken out:
+The new rule had a fault: take out the files in front, and a look-alike behind them cannot be quoted word for word. The bricks hold shared wording only as "same as before". If one loaded brick has the full wording, the model can look it up there.
 
-| Files | Before | After | Normal reading |
-|---|---|---|---|
-| Near-identical settings files from Transformers | 6 of 11 | 31 of 32 | 29 of 32 |
-| Look-alike rule sheets | 0 of 16 | 16 of 16 | 16 of 16 |
+The echo chain now goes around this: wording that two files share is not shown to the new file, so its brick keeps it in full. Only near twins need a brick compiled again. Copy six lines, half of the files taken out, the same questions for all:
 
-This was measured with an earlier form of the echo chain, which showed look-alikes whole. KVDeck Studio has [a repair of its own](how-a-perfect-law-fell.md#when-a-file-leaves) since the same day. It compiles every brick again that shared wording with the file that left. Whether one brick is enough there too is being tested.
+| Files | Questions | Echo chain | New rule | Normal reading |
+|---|---|---|---|---|
+| Rule sheets, made up, look-alike | 16 | 16 | 0 | 16 |
+| Settings files from Transformers | 32 | 30 | 24 | 31 |
+| Near twins of a library file | 16 | 14 | 0 | 15 |
 
-Why one is enough: the bricks behind it seem to hold shared wording only as "same as before". If one loaded brick has the full wording, the model can look it up there.
+(An earlier table here compared before and after on a different number of questions. This one replaces it.)
 
 ## The soft spots
 
 **What is missing.** An earlier form credited files with an import that they do not have. An echo shows a brick the lines that are alike, and says nothing about a line that is missing. That is why common lines are now shown too.
 
+**Files that are gone.** Their titles still stand in the fronts of the others. Twice in 16 answers the model then looked for such a file for a long time, up to 12,919 tokens, before it gave the right answer.
+
 **Near twins.** They need the exception above, and with it a repair when one of them leaves. That is simple in a program like Studio, less so elsewhere.
 
 ## Open
 
-- Questions about what is *not* in a file, with version 7.
+- Questions about what is *not* in a file, with the present version.
 - Old values in the echo of look-alike files, with more sets.
 - Can a brick be carried into another project, with other neighbours?
-- Version 7 on the whole projects. Other models. Thinking off.
+- The present version on the whole projects. Other models. Thinking off.
 
 One trap we fell into: marking the left-out lines with "..." made the model call the *real* files truncated. A blank line works better.

@@ -1,4 +1,4 @@
-"""PYTHONDONTWRITEBYTECODE=1 python3 test_echo_front.py   or pytest. No model, no server, no tokenizer."""
+"""python3 test_echo_front.py   or pytest. No model, no server, no tokenizer."""
 import time
 
 import echo_front as E
@@ -28,12 +28,12 @@ def lines(text):
 
 
 def test_first_file_stands_alone():
-    assert E.shown([], MAIL) == [] and E.echo("TOP\n", [], MAIL) == "TOP\n" and E.stood_whole([], MAIL) == []
+    assert E.shown([], MAIL) == [] and E.echo("TOP\n", [], MAIL) == "TOP\n" and E.by_reference([], MAIL) == []
 
 
 def test_title_and_lines_that_look_alike():
     (front,) = E.shown([MAIL], AREA)
-    assert E.stood_whole([MAIL], AREA) == [] and lines(front)[0] == "### FILE: app/mail.py"
+    assert E.by_reference([MAIL], AREA) == [] and lines(front)[0] == "### FILE: app/mail.py"
     assert "import os" in front and 'BUILD_LABEL = "AB-11111"' in front and "    size: int = 12" in front
     assert "smtplib.SMTP" not in front and "sendmail" not in front and "Sends letters" not in front and "x x" not in front
 
@@ -82,19 +82,19 @@ def test_what_changes_a_front():
 def test_near_twins_stand_whole_the_latest_three():
     files = [twin(f"n{i}", f"AB-{i}") for i in range(6)]
     front = E.shown(files[:5], files[5])
-    assert E.stood_whole(files[:5], files[5]) == [2, 3, 4] and front[2:] == files[2:5]
+    assert front[2:] == files[2:5]
     assert lines(front[0]) == ["### FILE: settings_n0.py", 'TAG = "AB-0"']
 
 
 def test_the_nearest_twin_goes_first():
     exact = twin("old", "AB-1")
     others = [twin(f"s{i}", f"AB-{i}").replace("value + 3", "value - 3") for i in range(2, 6)]
-    assert 0 in E.stood_whole([exact, *others], twin("new", "AB-9"))
+    assert exact in E.shown([exact, *others], twin("new", "AB-9"))
 
 
 def test_without_twins_nothing_stands_whole():
     files = [twin(f"n{i}", f"AB-{i}") for i in range(3)]
-    assert E.stood_whole(files[:2], files[2], twins=0) == []
+    assert E.by_reference(files[:2], files[2], twins=0) == []
     assert [lines(s) for s in E.shown(files[:2], files[2], twins=0)] == [[f"### FILE: settings_n{i}.py", f'TAG = "AB-{i}"'] for i in range(2)]
 
 
@@ -104,7 +104,7 @@ def test_without_twins_nothing_stands_whole():
 def test_every_look_alike_shows_the_lines_that_differ():
     files = [conf(f"n{i}", 80 + i) for i in range(7)]
     front = E.shown(files[:6], files[6])
-    assert E.stood_whole(files[:6], files[6]) == []
+    assert E.by_reference(files[:6], files[6]) == []
     assert all(s.startswith(f"### FILE: conf/n{i}.json\n") and f'"port": {80 + i},' in s and f'"region": "n{i}"' in s for i, s in enumerate(front))
 
 
@@ -167,39 +167,96 @@ def test_a_look_alike_also_shows_what_the_new_file_lacks():
 # --- which bricks to compile again
 
 
-def read_whole(names, files):
-    return {name: {names[j] for j in E.stood_whole(files[:k], files[k])} for k, name in enumerate(names)}
+def references(names, files):
+    return {name: E.by_reference(files[:k], files[k]) for k, name in enumerate(names)}
+
+
+def without(names, files, gone):
+    return {n: f for n, f in zip(names, files) if n not in gone}
+
+
+def test_what_a_brick_holds_only_as_same_as_before():
+    a, b = twin("a", "AB-1"), twin("b", "AB-2")
+    mine = b.split("\n")[1:]
+    assert E.by_reference([], b) == [] and E.by_reference([MAIL], AREA) == []
+    assert [(mine[i], mine[j]) for i, j in E.by_reference([a], b)] == [("def step_0(value):", "    return value + 11")]
 
 
 def test_repairs_after_a_removal():
     files, names = [twin(f"n{i}", f"AB-{i}") for i in range(5)], list("abcde")
-    read = read_whole(names, files)
-    left = lambda gone: {n: f for n, f in zip(names, files) if n not in gone}
-    assert E.repairs(left(""), read) == [] and E.repairs(left("e"), read) == [] and E.repairs(left("c"), read) == []
-    assert E.repairs(left("a"), read) == ["b"] and E.repairs(left("ab"), read) == ["c"]
+    same = references(names, files)
+    assert E.repairs(without(names, files, ""), same) == [] and E.repairs(without(names, files, "e"), same) == []
+    assert E.repairs(without(names, files, "c"), same) == []
+    assert E.repairs(without(names, files, "a"), same) == ["b"] and E.repairs(without(names, files, "ab"), same) == ["c"]
 
 
 def test_after_the_repair_nothing_is_left_to_do():
     files, names = [twin(f"n{i}", f"AB-{i}") for i in range(5)], list("abcde")
-    read = read_whole(names, files) | {"b": set()}
-    assert E.repairs({n: f for n, f in zip(names, files) if n != "a"}, read) == []
+    same = references(names, files) | {"b": E.by_reference([], files[1])}
+    assert E.repairs(without(names, files, "a"), same) == []
+
+
+def test_an_edited_twin():
+    a, b = twin("a", "AB-1"), twin("b", "AB-2")
+    same = references("ab", [a, b])
+    new = a.replace("value + 5\n", "value * 50\n")
+    assert E.repairs({"a": new, "b": b}, same) == ["b"]
+    assert E.repairs({"a": new, "b": b}, same | {"b": E.by_reference([new], b)}) == []
+    assert E.repairs({"a": a.replace("AB-1", "AB-7"), "b": b}, same) == []  # a line the two never shared
+
+
+def test_a_line_that_only_the_second_version_shared():
+    one = twin("v1", "AB-1")
+    two, three = (twin(f"v{i}", f"AB-{i}").replace("value + 5\n", "value * 50\n") for i in (2, 3))
+    same = references("123", [one, two, three])
+    assert E.repairs({"1": one, "3": three}, same) == ["3"]
+    assert E.repairs({"1": one, "2": two.replace("value * 50", "value / 9"), "3": three}, same) == ["3"]
+    assert E.repairs({"2": two, "3": three}, same) == ["2"] and E.repairs({"1": one, "2": two}, same) == []
+
+
+def test_a_passage_whose_lines_stand_elsewhere():
+    one = twin("v1", "AB-1") + "\ndef other(value):\n    return value * 50\n"
+    two, three = (twin(f"v{i}", f"AB-{i}").replace("value + 5\n", "value * 50\n") for i in (2, 3))
+    assert E.repairs({"1": one, "3": three}, references("123", [one, two, three])) == ["3"]
+
+
+def test_a_brick_of_the_chain():
+    a, b, c = conf("a", 1), conf("b", 2).replace("}\n", '  "x": 1,\n  "y": 2,\n  "z": 3\n}\n'), MAIL
+    both = '\ndef shared(value):\n    value = value.strip()\n    return value.lower()\n'
+    one, two = NOTES + both, AREA + both
+    same = {"n": [], "c": E.by_reference([NOTES], c, chain=True), "t": E.by_reference([one, c], two, chain=True)}
+    mine = two.split("\n")[1:]
+    assert same["c"] == [] and [mine[i : j + 1] for i, j in same["t"]] == [both.strip("\n").split("\n")]
+    assert E.repairs({"n": one, "c": c, "t": two}, same) == [] and E.repairs({"c": c, "t": two}, same) == ["t"]
+    assert E.repairs({"n": NOTES, "c": c, "t": two}, same) == ["t"]
+    assert E.by_reference([a], b) == [] and E.by_reference([twin("a", "AB-1")], twin("b", "AB-2"), chain=True) == E.by_reference([twin("a", "AB-1")], twin("b", "AB-2"))
+
+
+def test_two_passages_that_overlap():
+    say = lambda *numbers: "".join(f"call_number_{i}(alpha, beta, {i})\n" for i in numbers)
+    one, two = "### FILE: 1.py\n" + say(1, 2, 3, 90, 91), "### FILE: 2.py\n" + say(3, 4, 5, 80, 81)
+    new = "### FILE: 3.py\n" + say(1, 2, 3, 4, 5, 70, 71)
+    same = {"3": E.by_reference([one, two], new, chain=True)}
+    assert same["3"] == [(0, 2), (2, 4)] and E.repairs({"1": one, "2": two, "3": new}, same) == []
+    assert E.repairs({"1": one, "3": new}, same) == ["3"] and E.repairs({"2": two, "3": new}, same) == ["3"]
 
 
 def test_repairs_of_two_joined_decks():
     one, two = [twin(f"n{i}", f"AB-{i}") for i in range(3)], [twin(f"m{i}", f"CD-{i}") for i in range(3)]
-    read = read_whole("abc", one) | read_whole("xyz", two)
-    assert E.repairs(dict(zip("abcxyz", one + two)), read) == ["x"]
+    same = references("abc", one) | references("xyz", two)
+    assert E.repairs(dict(zip("abcxyz", one + two)), same) == ["x"]
+    assert E.repairs(dict(zip("abcxyz", one + two)), same | {"x": E.by_reference(one, two[0])}) == []
 
 
 def test_look_alikes_that_are_no_twins_need_no_repair():
     files = [conf(f"n{i}", 80 + i) for i in range(4)]
-    read = read_whole("abcd", files)
-    assert E.repairs({"c": files[2], "d": files[3]}, read) == []
+    same = references("abcd", files)
+    assert not any(same.values()) and E.repairs({"c": files[2], "d": files[3]}, same) == []
 
 
 def test_unlike_files_need_no_repair():
     files = {"a": MAIL, "b": NOTES, "c": AREA, "d": conf("x", 1)}
-    assert E.repairs(files, {name: set() for name in files}) == []
+    assert E.repairs(files, {}) == []
 
 
 # --- the rest
