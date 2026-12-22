@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KVDeck: Composable Virtual Memory for LLM Context</title>
-  <meta name="description" content="KVDeck makes LLM KV caches composable instead of append-only: independently reusable, editable, shareable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), enable non-destructive context compaction with 0 ghosts, and share across conversations and subagents." />
+  <meta name="description" content="KVDeck makes LLM KV caches composable instead of append-only: editable, movable KV blocks (.kvb / KVB2-FP8) that link in 0.4–1.2 ms (24M–40M tok/s effective mount rate, not re-prefill), enable non-destructive context compaction with 0 ghosts, and share across conversations and subagents." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://matlowai.github.io/KVDeck/" />
   <meta property="og:title" content="KVDeck: Composable Virtual Memory for LLM Context" />
@@ -1537,6 +1537,10 @@
       color: var(--accent-deep);
       margin-right: 6px;
     }
+    /* Medium widths: keep the top menu on one line */
+    @media (max-width: 1260px) {
+      .nav-links a[href="#whats-new"], .nav-links a[href="#live-proof"] { display: none; }
+    }
     .footer-a11y {
       margin-top: 12px;
       padding-top: 12px;
@@ -1560,6 +1564,7 @@
       </a>
       <div class="topbar-right">
         <div class="nav-links">
+          <a href="#journey">Journey</a>
           <a href="#whats-new">v0.5.2</a>
           <a href="#overview">Overview</a>
           <a href="#live-proof">Live Proof</a>
@@ -1591,9 +1596,9 @@
         (the <strong>KV cache</strong>). Standard prefix caches are strictly <strong>append-only</strong>: editing or
         removing earlier context invalidates everything after it, forcing the GPU to slowly re-ingest the entire suffix
         &mdash; or forcing lossy <code>/compact</code> summaries that discard exact detail. <strong>KVDeck makes cached
-        context composable instead of append-only</strong>: independently reusable memory blocks (<code>.kvb</code> /
+        context composable instead of append-only</strong>: memory blocks (<code>.kvb</code> /
         <code>KVB2-FP8</code>) you can patch in place, evict <strong>non-destructively</strong> to RAM or NVMe (and
-        reload verbatim with zero prefill), or assemble across concurrent agents in any order.
+        reload verbatim with zero prefill), or share between agents that work in the same workspace.
       </p>
       <div class="meta-strip">
         <span><strong>Author:</strong> Dylan Matlow</span>
@@ -1821,13 +1826,13 @@
               <span class="hero-kpi-chip">44.1&ndash;49.9 ms Live TTFT (36.1k Stack)</span>
             </div>
             <p class="hero-replay-note">
-              Captured live inside <strong>KVDeck Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B-DUO</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code>, <code>65,536</code> floor, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token real code stack is mounted as <strong>3 FRONT (14.8kt)</strong> &vert; <strong>MIDDLE <code>config.py</code> (832t)</strong> &vert; <strong>2 BACK (20.4kt)</strong>. <strong>Act 1</strong> (<code>49.8 ms</code> TTFT) verifies all 3 zones (<code>32768</code>); <strong>Act 2</strong> edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>) in <code>56.6 ms</code> patch + <code>2.9 ms</code> RoPE link with all <code>35.3k</code> front &amp; back tokens untouched (<code>0 ms</code>, <code>49.9 ms</code> TTFT); <strong>Act 3</strong> clicks <code>&times;</code> to evict <code>config.py</code> out of the middle in <code>1.8 ms</code> (<code>44.1 ms</code> TTFT) &mdash; <code>config.py</code> reports <strong>NOT MOUNTED (0 ghosts)</strong> while FRONT &amp; BACK stay 100% intact.
+              Captured live inside <strong>KVDeck Studio (Sage Light)</strong> on RTX PRO 6000 Blackwell (<code>WARMIND-Qwen4-35B-A3B-DUO</code> + Helios <code>695086f8</code> Optimal Trio <code>s=0.35</code>, <code>65,536</code> floor, the old Law 10 recipe, <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">since found wrong</a> for look-alike files). A <code>36.1k</code>-token real code stack is mounted as <strong>3 FRONT (14.8kt)</strong> &vert; <strong>MIDDLE <code>config.py</code> (832t)</strong> &vert; <strong>2 BACK (20.4kt)</strong>. <strong>Act 1</strong> (<code>49.8 ms</code> TTFT) verifies all 3 zones (<code>32768</code>); <strong>Act 2</strong> edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>) in <code>56.6 ms</code> patch + <code>2.9 ms</code> RoPE link with all <code>35.3k</code> front &amp; back tokens untouched (<code>0 ms</code>, <code>49.9 ms</code> TTFT); <strong>Act 3</strong> clicks <code>&times;</code> to evict <code>config.py</code> out of the middle in <code>1.8 ms</code> (<code>44.1 ms</code> TTFT) &mdash; <code>config.py</code> reports <strong>NOT MOUNTED (0 ghosts)</strong> while FRONT &amp; BACK stay 100% intact.
             </p>
             <details class="video-transcript">
               <summary>Step-by-Step Text Description (Silent Screen Capture &mdash; WCAG 1.2.1 Alternative)</summary>
               <div class="video-transcript-body">
                 <ul>
-                  <li><strong>Setup:</strong> Uncut silent capture inside KVDeck Studio (Sage Light) running <code>WARMIND-Qwen4-35B-A3B-DUO</code> on Helios (<code>695086f8</code>, Engine Law #10 immutable <code>T0</code> repo anchor). A <code>36.1k</code>-token stack is mounted across <strong>3 FRONT files (14.8k tok)</strong>, <strong>MIDDLE <code>config.py</code> (832 tok)</strong>, and <strong>2 BACK files (20.4k tok)</strong>.</li>
+                  <li><strong>Setup:</strong> Uncut silent capture inside KVDeck Studio (Sage Light) running <code>WARMIND-Qwen4-35B-A3B-DUO</code> on Helios (<code>695086f8</code>, the old Law 10 recipe, <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">since found wrong</a> for look-alike files). A <code>36.1k</code>-token stack is mounted across <strong>3 FRONT files (14.8k tok)</strong>, <strong>MIDDLE <code>config.py</code> (832 tok)</strong>, and <strong>2 BACK files (20.4k tok)</strong>.</li>
                   <li><strong>Act 1 (Baseline Verification):</strong> Model answers in <code>49.8 ms</code> TTFT confirming all 3 zones and reading <code>32768</code> from <code>config.py</code>.</li>
                   <li><strong>Act 2 (Live Mid-Bus Edit):</strong> Operator edits <code>config.py</code> in place (<code>32768 &rarr; 98304</code>). KVDeck patches only <code>config.py</code> in <code>56.6 ms</code> and RoPE-links in <code>2.9 ms</code> (<code>35.3k</code> front and back tokens untouched at <code>0 ms</code>). Model answers in <code>49.9 ms</code> TTFT verifying <code>98304</code> with zero stale values.</li>
                   <li><strong>Act 3 (Live Mid-Bus Eviction):</strong> Operator clicks the eviction control (<code>&times;</code>) on <code>config.py</code>, removing it from the middle of the stack in <code>1.8 ms</code>. Model answers in <code>44.1 ms</code> TTFT reporting <code>config.py</code> as <strong>NOT MOUNTED (0 ghosts)</strong> while front and back files remain intact (<code>12/12</code> checks verified, <code>0</code> cutoffs).</li>
@@ -1947,16 +1952,53 @@
           <div class="metric-sub">Cut a dead-end tangent out of the middle or swap a file without re-reading unchanged context, or archive it verbatim to host RAM instead of blurring your session with lossy <code>/compact</code>.</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-label">Order-Independent Reuse</div>
+          <div class="metric-label">Reuse in a New Order</div>
           <div class="metric-value">1&times; Compile</div>
-          <span class="metric-pill teal">Any order &middot; any subset</span>
-          <div class="metric-sub">Linear prefix caching drops to <code>0%</code> hit rate the instant two agents mount files in a different order. KVDeck compiles once and links arbitrary subsets or orderings with <strong>zero duplicate prefill</strong>.</div>
+          <span class="metric-pill teal">Within one workspace</span>
+          <div class="metric-sub">Linear prefix caching drops to <code>0%</code> hit rate the instant two agents mount files in a different order. KVDeck joins stored files in a new order without reading them again. Each file must be compiled behind the files already loaded, so a brick belongs to its workspace. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">Why</a></div>
         </div>
       </div>
     </div>
   </header>
 
   <main id="main-content" tabindex="-1">
+    <!-- Our journey: short story and links to the deeper .md files -->
+    <section id="journey" aria-label="Our journey so far">
+      <div class="prose">
+        <span class="section-num">Our Journey &middot; December 22, 2026</span>
+        <h2>Our Best Rule Was Wrong. Here Is What We Learned.</h2>
+        <p>
+          We compile files into memory bricks and join them, and that was fast from the start. Then our tenth law, the one
+          with a perfect score, fell: <strong>bricks that all start from the same text can hide each other</strong>. With four
+          look-alike files of 1,600 tokens it got 8 of 32 values right, normal reading 32 of 32. Compiling each new file
+          behind the files already loaded brought it back to 32 of 32, but ties a brick to its workspace.
+          (Qwen4-35B-A3B, thinking off, one run over 8 sets of files.) Most numbers and videos on this page are from
+          early December and used the old rule.
+        </p>
+        <p><a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/README.md"><strong>Read the short story (5 minutes) &rarr;</strong></a></p>
+      </div>
+      <div class="wide">
+        <div class="catch-grid">
+          <div class="catch-card">
+            <h3><a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">How a perfect law fell</a></h3>
+            <p>The wrong suspect we announced first, the real cause, and a second fault in our own file list.</p>
+          </div>
+          <div class="catch-card">
+            <h3><a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-to-test-memory-bricks.md">How to test memory bricks</a></h3>
+            <p>Why our old tests were happy, and 15 rules for anybody who reuses a KV cache.</p>
+          </div>
+          <div class="catch-card">
+            <h3><a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/inside-a-brick.md">Inside a brick</a></h3>
+            <p>The content stays. The lines lose the name of their file. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/other-models.md">Muse and Inkling do it too.</a></p>
+          </div>
+          <div class="catch-card">
+            <h3><a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/what-did-not-work.md">What did not work</a></h3>
+            <p>Failed repairs, one test still running, and <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/kv-cache-as-ram.md">what is open</a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Section 00a: What's New in v0.5.2 (December 2026) -->
     <section id="whats-new" aria-label="What is new in KVDeck v0.5.2">
       <div class="prose">
@@ -2089,7 +2131,7 @@
           summarization (<code>/compact</code>) that discards verbatim detail.
         </p>
         <p>
-          <strong>KVDeck turns cached context into independently reusable, composable memory blocks</strong> &mdash;
+          <strong>KVDeck turns cached context into composable memory blocks</strong> &mdash;
           enabling <strong>non-destructive context compaction</strong>. Just as a C or Rust toolchain compiles source
           files into <code>.o</code> objects once and links them without recompiling the whole program, KVDeck compiles
           each file or episode once into an addressable <strong>KVBrick</strong> (<code>.kvb</code> /
@@ -2647,7 +2689,7 @@
     <section id="shared-memory">
       <div class="prose">
         <span class="section-num">Overview &middot; The Multi-Agent &amp; Agentic Memory Unlock</span>
-        <h2>Compile Once. Reuse Across Many Conversations &amp; Subagents.</h2>
+        <h2>Compile a File. Reuse It Across Conversations &amp; Subagents of One Workspace.</h2>
         <p>
           Speed isn&rsquo;t even the biggest unlock &mdash; <strong>reusable, addressable memory is</strong>. Standard
           prefix caching only shares work if two agents read the exact same files in the <em>exact same order from
@@ -2656,8 +2698,9 @@
         </p>
         <p>
           KVDeck acts like a <strong>build cache for model memory</strong>: compile each file once into an addressable
-          block, then link arbitrary subsets and orderings for each conversation, branch, or subagent with <strong>zero
-          duplicate prefill</strong>. On the open <code>llama.cpp</code> daemon, compiled bricks are shared in host RAM
+          block, then link it for each conversation, branch, or subagent in the same workspace without reading it again.
+          A new file has to be compiled behind the files already loaded, or look-alike files
+          <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">can hide each other</a>. The figure below shows the early December design. On the open <code>llama.cpp</code> daemon, compiled bricks are shared in host RAM
           and copied into VRAM per view (<code>76–87 ms</code>). On the public Flare/Helios fork, <code>/v1/kv/patch</code>
           and identical-prefix forks share physical VRAM <code>PageId</code>s copy-on-write, while reordered multi-brick
           views copy + MRoPE-shift into ephemeral VRAM pages in <code>~1.2 ms</code> (auto-reclaimed via RAII when the
@@ -2817,7 +2860,7 @@
         <div class="syscall-grid" aria-label="Agentic Memory OS Syscalls">
           <div class="syscall-card">
             <div class="syscall-fn">mount(bricks)</div>
-            <p>Link precompiled blocks in any order (<code>llama.cpp</code> daemon &amp; Flare/Helios).</p>
+            <p>Link stored blocks of one workspace (<code>llama.cpp</code> daemon &amp; Flare/Helios).</p>
           </div>
           <div class="syscall-card">
             <div class="syscall-fn">patch(file_id)</div>
@@ -2876,8 +2919,8 @@
             <h3>1. Not mathematically bit-identical to full causal prefill</h3>
             <p>
               Separately compiled blocks cannot attend to each other during prefill, and naive KV stitching fails badly
-              (especially on recurrent layers). KVDeck earns empirical task parity through <strong>10 hard-won laws</strong>
-              &mdash; including an immutable <code>&ge;512t</code> <code>T0</code> extraction primer (Law #10), cohesive file packing, an AST/import join-table right
+              (especially on recurrent layers). KVDeck earns empirical task parity through <strong>hard-won rules</strong>
+              &mdash; including compiling each file behind the files already loaded (this replaces Law 10, <a href="https://github.com/matlowai/KVDeck/blob/main/docs/ENGINE_LAWS_STATUS.md">which fell</a>), cohesive file packing, an AST/import join-table right
               before <code>&lt;think&gt;</code>, and two-sided <code>BpeValidPagePadder</code> eliminating unmerged <code>[198, 198]</code> BPE seam shocks.
               Some strict configurations still trail native (e.g., strict T1 modular daemon <code>8/12</code>, multi-branch <code>5/6</code>).
             </p>
@@ -3085,8 +3128,8 @@
             <div class="tier-tag pine">Cross-Engine Proof &middot; SM120 CUDA</div>
             <h3>Flare / Helios 4-Launch Compose</h3>
             <p>
-              The same 10 Engine Laws and two-sided <code>BpeValidPagePadder</code> transfer verbatim to an independent Rust/CUDA
-              engine (<code>NVFP4 + MXFP8 + FP8 KV</code>), achieving <strong>0.40–1.22 ms</strong> warm compose
+              The early December laws and two-sided <code>BpeValidPagePadder</code> were also run on an independent Rust/CUDA
+              engine (<code>NVFP4 + MXFP8 + FP8 KV</code>), with <strong>0.40–1.22 ms</strong> warm compose
               (<strong>40.16M tok/s peak</strong>), <strong>0.33 ms</strong> CoW patching, explicit <code>/v1/kv/evict</code>,
               and an embedded <strong>5.25 KiB</strong> over-thinking sensor (4.15 &micro;s/tok) with zero register spills.
             </p>
@@ -4117,8 +4160,10 @@
         <span class="section-num">Section 06 &middot; Engine Specification</span>
         <h2>The Ten Empirical KVDeck Engine Laws</h2>
         <p>
-          Each invariant below was isolated through paired causal ablations across RepoQA, LongBench v2 Code, and
-          SWE-bench Verified, and verified independently across <code>llama.cpp</code>, Flare/Helios, and pure PyTorch.
+          We wrote these rules down in early December after tests on RepoQA, LongBench v2 Code, and SWE-bench Verified,
+          mostly on one model. <strong>Law 10 fell on December 22, 2026.</strong> The other nine have not been checked again
+          with files that look alike. Read them as working rules, not guarantees.
+          <a href="https://github.com/matlowai/KVDeck/blob/main/docs/ENGINE_LAWS_STATUS.md">What still stands</a>
         </p>
       </div>
 
@@ -4172,7 +4217,7 @@
           <div class="law-row">
             <div class="law-id">LAW 10</div>
             <div class="law-name">Immutable <code>T0</code> Anchor == Extraction Primer</div>
-            <div class="law-desc">Every brick mounted at inference time must be compiled behind the exact bit-identical <code>T0</code> anchor prefix (verified via <code>KVB3</code> <code>primer_hash</code>), keeping the Slot-0 manifold and attention sinks strictly invariant across mid-bus edits, evictions, and forks.</div>
+            <div class="law-desc">Every brick mounted at inference time must be compiled behind the exact bit-identical <code>T0</code> anchor prefix (verified via <code>KVB3</code> <code>primer_hash</code>), keeping the Slot-0 manifold and attention sinks strictly invariant across mid-bus edits, evictions, and forks.<br /><strong>Fell on December 22, 2026.</strong> We keep it as a record. Bricks compiled behind the same text can hide each other. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">How a perfect law fell</a></div>
           </div>
         </div>
 
@@ -4205,13 +4250,13 @@
           lossy prose recap. However, modular linking is <em>not</em> mathematically bit-identical to a monolithic
           contiguous prefill: independently compiled bricks lack cross-brick causal attention during extraction, and
           Gated DeltaNet recurrent states are reconciled via <code>DECAY_BLEND</code> (<code>γ = 0.65</code>) rather than
-          replayed sequentially. KVDeck's claim is therefore empirical rather than lossless-identity—under the Ten Laws
-          and two-sided <code>BpeValidPagePadder</code>, linked workspaces match or outperform Contiguous Gold on RepoQA,
-          LongBench v2 Code, and SWE-bench Verified while making KV memory directly editable.
+          replayed sequentially. KVDeck's claim is therefore empirical rather than lossless-identity. In early December, linked workspaces came close to or matched Contiguous Gold on small sets from RepoQA,
+          LongBench v2 Code, and SWE-bench Verified. Those questions could mostly be answered from one file, so they
+          <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-to-test-memory-bricks.md">could not show the fault</a> that later broke Law 10.
         </p>
         <p>
-          <strong>Architecture Generalization.</strong> The Ten Laws and pluggable <code>kvlink/arch/</code> adapters
-          have now been live GPU-verified across <strong>6 distinct architectures</strong>: <code>Qwen4-35B-A3B</code>
+          <strong>Architecture Generalization.</strong> The pluggable <code>kvlink/arch/</code> adapters
+          have run live on a GPU across <strong>6 distinct architectures</strong>: <code>Qwen4-35B-A3B</code>
           (<code>llama.cpp</code> + Helios SM120), dense <code>Qwen3.8-27B</code> (<code>6/12</code>, <code>3/3</code> Django),
           <code>Inkling 2 Mini</code> (<code>0</code> RoPE, <code>0</code> GDN, <code>0</code> LoRA: exact <code>9/12 == 9/12</code> SWE-bench
           &amp; <code>40/40</code> RepoQA), <code>Olmicro 2.7B</code> (<code>100% NoPE</code>, <code>0.0000 nats</code>),

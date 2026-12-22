@@ -1,0 +1,103 @@
+# What did not work
+
+**We tried many ways to make bricks that need nothing from their neighbours. Most failed, and the most promising one has a problem with quoting that is still being tested.**
+
+| | |
+|---|---|
+| Date | December 22, 2026 |
+| Model | Qwen4-35B-A3B |
+| Engine | Flare. The gate and the correction ran in PyTorch |
+| Sizes | 256 to 1,024 tokens per file, given with each result |
+| Runs | One run each, over the number of sets given |
+
+[Back to the short story](README.md)
+
+The goal behind all of this: compile a file *alone*, and still join it with any others later. Our repair today does not do that, because it compiles each file behind its neighbours.
+
+## One tiny made-up file
+
+[Inside a brick](inside-a-brick.md) we learned that a file must have seen another file. So why not put one small made-up file in front of each brick and take it away afterwards?
+
+With thinking off it looked great: 92 of 96 values right, against 36 the old way (24 sets of four files that share a setting name). We were already smiling. Then we shuffled eight files and turned thinking on. 64 questions:
+
+| In front of each brick | Right |
+|---|---|
+| Nothing (old way) | 47 |
+| One small made-up file, three versions tried | 47, 48, 48 |
+| New rule, or normal reading | 64 |
+
+No gain at all.
+
+## One library for everything
+
+Next we tried five realistic sample files, the same for every kind of brick. On shuffled code files that gave 41 of 64, and the old way got 43 on the same questions. Made-up files that looked like the test files gave 64. The company has to match. In the PyTorch test, three code modules in front hardly helped a brick of JSON settings.
+
+## Correcting the stored values
+
+If a brick made alone and a brick made in company differ, perhaps we can learn the difference and add it. We tried a fixed correction, one built from the file name, and one computed from the brick's own numbers. 16 sets, thinking off, first answer word only, files of 320 tokens:
+
+| | Shared setting name | JSON settings |
+|---|---|---|
+| Old way | 25 of 64 | 46 of 174 |
+| Fixed correction | 23 of 64 | 34 of 174 |
+| From the file name | 26 of 64 | 47 of 174 |
+| From the brick's own numbers, four versions | 2 to 9 of 64 | 2 to 29 of 174 |
+| New rule | 64 of 64 | 174 of 174 |
+
+At best it did nothing. The more it knew about the brick, the more it broke.
+
+## The file gate
+
+This one hurt, because it began so well. Early in the model, a few parts already find the right file by its name, even with old bricks. So we used them as a gate: find the file that is asked for, and turn the others down.
+
+With thinking off and only the first answer word counted, the old bricks went from 24 to 64 of 64, and from 47 to 174 of 174. Then came whole answers with thinking on, 8 files of 384 tokens, 32 questions per test:
+
+| Test | Old way | With the gate | Normal reading |
+|---|---|---|---|
+| First page with a file list | 23 | 28 | 32 |
+| Neutral first page, set A | 10 | 15 | 32 |
+| Neutral first page, set B | 16 | 15 | 32 |
+
+On questions like "which file holds this value?" it made things worse, 4 of 8 against 8 of 8. Those questions name no file, so the gate picked a wrong one. (Each arm had about three minutes. Answers that ran out of time count as wrong.)
+
+A cousin of the gate turns down the stored keys of the files that are not asked for. It was perfect in four kinds of test with thinking off. We have not tried it on old bricks with thinking on, and it has the same weak spot: somebody must know which file is meant. **Open.**
+
+## Made-up twins that make the model brood
+
+We then made copies of each file with another name and other values, and put them in front. Facts improved a lot. But now and then the model fell into a loop. It would recall a sheet that was no longer there, doubt itself, and start again.
+
+The longest one was about a sheet of house rules. We stopped it by hand after 208,353 tokens, which is about as long as a thick novel. We count such answers as wrong.
+
+Changing only the file name and keeping all values was worse: none of the 3 finished answers was right, and the others were still thinking when we stopped them.
+
+## The filler that spoiled a morning
+
+Our engine stores memory in pages of 64 tokens. When the text in front of a brick does not end on a full page, the engine adds filler. Our made-up files did not end on a full page. So a crumb of filler stuck to the title line of the next file, and the model took the whole file for a comment.
+
+Most tests with made-up files on Flare before 11:16 that morning had this flaw. A few ended on a full page by luck. So the results above about one tiny file, the shared library and the made-up twins may look worse than they should, and we have not repeated all of them. Filling whole pages is now [rule 11](how-to-test-memory-bricks.md#measure-what-people-will-get).
+
+## Still running: made-up files that are taken away
+
+**Interim results, counted at 11:50 on December 22, 2026. Open.**
+
+With the filler fixed, we compile every brick behind at least three made-up files of its own kind, a different number for each brick, and then take them away. Thinking on:
+
+| Files | Tokens per file | Old way | Made-up files in front, then removed | Normal reading |
+|---|---|---|---|---|
+| Small code files, shuffled | about 330 | 13 of 32 (1 set) | 512 of 512 (16 sets) | 227 of 227 (8 sets) |
+| Real library code | 1,024 | 64 of 83 (4 sets) | 251 of 252 (12 sets) | 82 of 83 (4 sets) |
+
+The number of sets differs between the columns, so compare with care. Three more answers of the old way on library code were stopped by hand while they were still thinking.
+
+That looks like victory. Then we asked the model to *copy* a passage word for word:
+
+| Files | Normal reading | New rule | Made-up files kept in memory | Made-up files removed |
+|---|---|---|---|---|
+| House rules, nearly the same text | 12 of 12 | 8 of 8 | 8 of 8 | **0 of 7** |
+| Code where one line differs | 5 of 8 | 7 of 8 | 6 of 6 | **0 of 4** |
+
+The facts are there and the wording is gone. The model gives the gist and makes up the wording.
+
+Our guess: when a brick has already seen the same words in front of it, it stores something like "same as before". Take "before" away, and the note points at nothing. If that is right, the new rule may have the same problem when the first file is removed. That test is running now.
+
+These are small numbers from a test that is still running. We give no verdict yet.

@@ -1,0 +1,102 @@
+# How a perfect law fell
+
+**Law 10 told us to compile every brick behind the same opening text, and it passed 12 checks out of 12. Harder questions showed that this same opening is what makes bricks hide each other.**
+
+| | |
+|---|---|
+| Date | December 8 and December 22, 2026 |
+| Model | Qwen4-35B-A3B |
+| Engine | Flare, our GPU server |
+| Sizes | 384 to 6,528 tokens per file, given with each result |
+| Runs | One run per table, over several sets of files. The number of sets is given each time |
+
+[Back to the short story](README.md) · [The state of all ten laws](../ENGINE_LAWS_STATUS.md)
+
+## Words we use
+
+- **Brick:** a file that the model has read once, stored as pieces of its working memory.
+- **Compile:** read a file and store the brick.
+- **In front:** the text the model has already read when it compiles the brick.
+- **Old law:** every brick is compiled right behind the same opening text, and knows no other file.
+- **New rule:** every new brick is compiled behind the files that are already loaded.
+- **Normal reading:** the model reads the whole text in one go, no bricks. This is what we compare with.
+
+## December 8: a perfect score
+
+We were about to film a demo. After one edit, a loaded file turned invisible: it was in memory, and the model said it was not. An evening of tests found a pattern. When the text in front of every brick was the same, and listed the files of the workspace, the demo worked. 12 checks out of 12. We called it Law 10.
+
+## December 22: the wrong suspect
+
+We rebuilt the demos and asked about files that look alike. Files went invisible again. We suspected the move: a brick that is compiled in one place and used in another. We announced it.
+
+Then we tested the suspect alone. Eight sets of files each:
+
+| Brick | All answers right |
+|---|---|
+| Moved, another file in front when compiled | 8 of 8 sets |
+| Never moved, no file in front when compiled | 1 of 8 sets |
+
+Moving was innocent. We took the announcement back. The difference was what the brick had seen before it.
+
+## The clue in our own notes
+
+The December notes already had a brick that failed without moving. And the 12 out of 12 was three scenes, run once each, in which every value had a name of its own. We ran the same three scenes eight times. All values were right in 19 of 24. Normal reading got 24 of 24.
+
+A perfect score from one run is a hint, not a law.
+
+## How bad it is
+
+Four files that share a setting name, 8 sets of files, thinking off:
+
+| Tokens per file | Old law | New rule | Normal reading |
+|---|---|---|---|
+| 1,600 | 8 of 32 | 32 of 32 | 32 of 32 |
+| 6,528 | 7 of 32 | 32 of 32 | 31 of 32 |
+
+We made a mistake here too. An early version of this table gave the total size of the test as the size of each file. It is corrected.
+
+A larger test shuffled eight small files of about 330 tokens each. Eight sets, 256 questions, thinking on, one run, asked straight at the model server:
+
+| Old law | New rule | Normal reading |
+|---|---|---|
+| 179 of 256 | 241 of 256 | 256 of 256 |
+
+So the new rule is much better, and at this point it still lost 15 answers. That led to the next find.
+
+## The second fault: our own map
+
+The misses had something in common. They were about files that were compiled late and then moved forward. The model said that such a file was only listed, not loaded.
+
+Through KVDeck Studio, our web page, the same questions went right. So we took both prompts apart and swapped the parts one by one. The culprit was the first page. Our test put an **index sheet** there: a list of the files with a few lines copied from each, and the sentence that every file listed is loaded in full.
+
+New rule, five sets of eight files (about 330 tokens each), 81 questions about files that had moved forward, each asked three times, thinking on:
+
+| First page | Right |
+|---|---|
+| Our index sheet | 200 of 243 |
+| Index sheet, without the lines copied from the files | 205 of 243 |
+| Index sheet, without the sentence that all files are loaded | 194 of 243 |
+| Index sheet, files listed in the order of compiling | 226 of 243 |
+| File names only | 239 of 243 |
+| **A page that says nothing about files** | **243 of 243** |
+| Studio's own first page | 243 of 243 |
+
+In all 43 misses of the first row, the model said that it could not see a file it needed. No single line of the sheet is to blame. *Why* the sheet does this is **open**.
+
+One more surprise: adding "Answer only from the files that are mounted right now. If they do not hold the answer, reply exactly: NOT MOUNTED." to the old prompt made it worse, 165 of 243. A well-meant rule can teach a model to doubt what it has.
+
+These are two different faults. A neutral first page does not save the old law: in two later tests of 32 questions (PyTorch, 8 files of 384 tokens, thinking on) it still got only 10 and 16 right.
+
+## What we do now
+
+KVDeck Studio compiles each new file behind the files that are already loaded. After an edit, only that file is compiled again. The price:
+
+- A brick belongs to its workspace. It cannot simply be reused in another project.
+- Files are compiled one after another.
+- A brick carries traces of the files that stood in front of it. When you ask Studio to forget a file, it compiles the bricks behind that file again.
+
+The terminal program, the `kvdeckd` daemon and the file watcher still use the old way.
+
+## What we took from it
+
+Ask questions that more than one file could answer. Repeat. Suspect your own helpful additions. The long version is [How to test memory bricks](how-to-test-memory-bricks.md).
