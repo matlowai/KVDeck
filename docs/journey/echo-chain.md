@@ -93,7 +93,7 @@ The wrong copies had the line as it stands in the other version. Whether Studio'
 | Largest, smallest, how many, after a larger file was added. Nearly identical settings files | 84 | 84 | 84 | 83 |
 | Everyday questions, KVDeck's own files | 160 | 157 | 160 | 159 |
 
-These run again with version 7, and so do questions about what is *not* in a file.
+These run again with the present version, and so do questions about what is *not* in a file.
 
 **The values in the echo do not matter.** We put wrong values into the echoed lines and kept the true file names. The score stayed at 167 of 168. Our reading of it: the brick learns that others have this kind of line too, and that seems to be enough.
 
