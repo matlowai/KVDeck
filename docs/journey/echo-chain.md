@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 13:40 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 13:44 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Mostly sets of 7 files. KVDeck's own files at 2,048 tokens each |
@@ -34,16 +34,18 @@ After compiling, this front is thrown away.
 
 ## What we have
 
-| Test | Echo chain | New rule | Normal reading |
-|---|---|---|---|
-| Largest, smallest, how many: look-alike files | 84 of 84 | 84 of 84 | 83 of 84 |
-| The same, files that differ | 54 of 54 | 36 of 36 | 36 of 36 |
-| Facts, KVDeck's own files | 128 of 128 | 64 of 64 | 80 of 80 |
-| Facts, Python's library | 69 of 69 | 64 of 64 | 66 of 66 |
-| Everyday questions, KVDeck's own files | 159 of 160 | 80 of 80 | 80 of 80 |
-| Everyday questions, Python's library | 132 of 132 | 30 of 30 | 30 of 30 |
+Only questions that all three got, word for word the same, about the same files in the same order. We test two forms: one echoes every earlier file, the other shows only the last three look-alikes whole.
 
-The first row used the form with only the last three look-alikes. "Everyday questions" are things like: which file imports this module, what is the first function in each file, who defines this class. The other columns are still short in the last two rows, and we are evening them out. Three misses in the last row turned out to be mistakes in our own answer key, so we took questions of that sort out for everyone.
+| Test | Questions | Echo chain | New rule | Normal reading |
+|---|---|---|---|---|
+| Compare files (largest, how many), all echoes | 36 | 36 | 36 | 36 |
+| Compare files, last three look-alikes | 100 | 100 | 100 | 100 |
+| Facts and quotes, all echoes | 201 | 200 | 201 | 201 |
+| Everyday questions, all echoes | 128 | 125 | 127 | 128 |
+| Everyday questions, last three look-alikes | 126 | 123 | 126 | 126 |
+| Mostly quotes after files in front were taken out, with the repair below | 78 | **76** | **39** | 74 |
+
+These are raw scores. "Everyday questions" are things like: which files import this module, what is the first function in each file, who defines this class. Some misses there are mistakes in our own answer key, others are real, see below.
 
 **The values in the echo do not matter.** We put wrong values into the echoed lines and kept the true file names. The score stayed at 167 of 168. Our reading of it: the brick learns that others have this kind of line too, and that seems to be enough.
 
@@ -64,9 +66,9 @@ This was measured with the echo chain, not yet with the rule that KVDeck uses to
 
 Why one is enough: the bricks behind it seem to hold shared wording only as "same as before". If one loaded brick has the full wording, the model can look it up there.
 
-## A miss that may be a limit
+## The soft spot
 
-Of 292 everyday questions, one went wrong. Asked which files import the module `time`, the model also named the one file that does *not*. An echo shows a brick the lines that are alike. **It says nothing about a line that is missing.** One miss proves nothing, but this kind of question needs a test of its own.
+Nearly all misses among the everyday questions are of one kind: **"which files import this module?"** Once the model also named the one file that does *not* import it. An echo shows a brick the lines that are alike. It says nothing about a line that is missing. Some of the newest misses are not checked by hand yet. A test only for this kind of question comes next.
 
 ## Open
 
