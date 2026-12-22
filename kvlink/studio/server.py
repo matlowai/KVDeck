@@ -76,6 +76,7 @@ from kvlink.studio.tutorial_runtime import (
     run_tutorial_helper,
     stage_tutorial_scene,
 )
+from kvlink.typed_text import as_typed
 
 SHELL_CSP = (
     "default-src 'self' 'unsafe-inline'; "
@@ -3315,7 +3316,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            msg = str(body.get("message") or body.get("prompt") or "").strip()
+            msg = as_typed(body.get("message") or body.get("prompt"))
             if not msg:
                 self.send_json(400, {"ok": False, "error": "'message' or 'prompt' is required", "code": "MISSING_COMPARE_PROMPT"})
                 return

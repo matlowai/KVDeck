@@ -20,6 +20,7 @@ import threading
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.typed_text import as_typed
 
 from .mcp_experts import TIER0_MCP_META_TOOLS
 from .session_filters import ConservativeBatchEvictor, EvictionPlan
@@ -393,7 +394,7 @@ class AgentLoop:
 
     def steer(self, message: str) -> dict[str, Any]:
         """Thread-safely enqueue a live mid-turn steering message (applied immediately after active tool round)."""
-        msg = str(message or "").strip()
+        msg = as_typed(message)
         if not msg:
             return {"ok": False, "error": "Steer message must be non-empty", "pending_steer": self._steer_queue.qsize()}
         self._steer_queue.put(msg)
@@ -401,7 +402,7 @@ class AgentLoop:
 
     def follow_up(self, message: str) -> dict[str, Any]:
         """Thread-safely enqueue a follow-up turn message (run seamlessly after active turn completes)."""
-        msg = str(message or "").strip()
+        msg = as_typed(message)
         if not msg:
             return {"ok": False, "error": "Follow-up message must be non-empty", "pending_follow_up": self._follow_up_queue.qsize()}
         self._follow_up_queue.put(msg)

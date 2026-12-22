@@ -35,6 +35,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TextIO
 
+from kvlink.typed_text import as_typed
+
 from .session_filters import (
     FILTER_MODES,
     PicoTaskBoard,
@@ -587,7 +589,7 @@ class KVDeckTUI:
 
     def queue_steer(self, message: str) -> dict[str, Any]:
         """`Enter` during active generation: enqueue mid-turn steering (applied after active tool round)."""
-        msg = str(message or "").strip()
+        msg = as_typed(message)
         if not msg:
             return {"ok": False, "queue": "steer", "error": "Steer message must be non-empty"}
         res = self.runtime.steer(msg)
@@ -597,7 +599,7 @@ class KVDeckTUI:
 
     def queue_follow_up(self, message: str) -> dict[str, Any]:
         """`Alt+Enter`: enqueue a post-turn follow-up message (executed after active turn completes)."""
-        msg = str(message or "").strip()
+        msg = as_typed(message)
         if not msg:
             return {"ok": False, "queue": "follow_up", "error": "Follow-up message must be non-empty"}
         res = self.runtime.follow_up(msg)
@@ -1056,7 +1058,7 @@ class KVDeckTUI:
         on_interrupt: Optional[Callable[[], Optional[str]]] = None,
     ) -> dict[str, Any]:
         """Run one interactive prompt turn (and execute any non-destructive steered retry cleanly)."""
-        current_prompt = str(prompt_text or "").strip()
+        current_prompt = as_typed(prompt_text)
         last_res: dict[str, Any] = {"ok": True, "interrupted": False}
         while current_prompt:
             self.runtime.reset_abort()

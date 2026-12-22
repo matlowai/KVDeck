@@ -44,6 +44,7 @@ from kvlink.studio.coding_tools import (
     is_ephemeral_scratch_path,
 )
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.typed_text import as_typed
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
@@ -2116,7 +2117,7 @@ class CodingAgentRunner:
 
     def queue_follow_up(self, message: str) -> int:
         """Queue a Pi-style follow-up message executed cleanly after the current turn completes."""
-        clean = str(message or "").strip()
+        clean = as_typed(message)
         if clean:
             self._follow_up_queue.append(clean)
         return len(self._follow_up_queue)

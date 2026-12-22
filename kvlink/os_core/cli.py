@@ -25,6 +25,7 @@ from kvlink.studio.adapters import (
     create_adapter_from_spec,
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
+from kvlink.typed_text import as_typed
 
 from .backend_discovery import compute_effective_max_tokens, discover_backend, discover_sidecar
 from .boot_canary import run_boot_canary
@@ -198,7 +199,7 @@ def prepare_prompt_with_attachments(
                 f"{head}\n... [{omitted} chars omitted; full file mounted in KV] ...\n{tail}"
             )
 
-    clean_msg = str(message or "").strip()
+    clean_msg = as_typed(message)
     clean_stdin = str(piped_stdin or "").strip()
     if clean_msg:
         sections.append(clean_msg)

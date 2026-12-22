@@ -39,6 +39,7 @@ from kvlink.join_table import (
     estimate_tokens,
 )
 from kvlink.studio import brick_fronts as bf
+from kvlink.typed_text import as_typed, take_out_files
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
     DEFAULT_LOOP_BREAKER_MODE,
@@ -2389,7 +2390,7 @@ class StudioKernel:
 
     def queue_followup_coding_agent(self, thread_id: Optional[str], message: str) -> dict[str, Any]:
         """Queue a Pi-style follow-up prompt onto a running coding agent turn."""
-        clean = str(message or "").strip()
+        clean = as_typed(message)
         if not clean:
             return {"ok": False, "error": "message must be non-empty"}
         tid = thread_id or self.active_thread_id
@@ -11913,9 +11914,11 @@ class StudioKernel:
 
         Mythos 5.2 fix: hazardous `-brick` substring sniffing (where `-py` evicted the first brick
         containing `py`) is completely removed.
+
+        Everything else reaches the model as it was typed, line breaks and indentation too: messages contain code.
         """
         actions: list[dict[str, Any]] = []
-        raw = user_msg.strip()
+        raw = as_typed(user_msg)
         eff_view = self.resolve_view(view, actor="human" if view is None else view.principal)
 
         # Check leading slash commands first so pipe queries containing `@` or flags are untouched
@@ -11963,10 +11966,10 @@ class StudioKernel:
                 actions.append({"cmd": "mem", "target": mq, "ok": False, "error": str(e)})
             return "", actions
 
-        m_unmount = re.match(r"^/unmount\s+(\S+)(?:\s+(.*))?$", raw, re.S)
+        m_unmount = re.match(r"^/unmount\s+(\S+)(?:[ \t]*\r?\n|[ \t]+|\Z)(.*)\Z", raw, re.S)
         if m_unmount:
             target_id = m_unmount.group(1).strip()
-            rest = (m_unmount.group(2) or "").strip()
+            rest = as_typed(m_unmount.group(2))
             res = self.evict_brick(target_id, actor=eff_view.principal, exact_only=True)
             actions.append({
                 "cmd": "unmount",
@@ -11977,10 +11980,10 @@ class StudioKernel:
             })
             raw = rest
 
-        m_lens = re.match(r"^/lens\s+([a-zA-Z0-9_.-]+)(?:\s+(.*))?$", raw, re.S)
+        m_lens = re.match(r"^/lens\s+([a-zA-Z0-9_.-]+)(?:[ \t]*\r?\n|[ \t]+|\Z)(.*)\Z", raw, re.S)
         if m_lens:
             lid = m_lens.group(1)
-            rest = (m_lens.group(2) or "").strip()
+            rest = as_typed(m_lens.group(2))
             try:
                 self.activate_lens(lid, actor=eff_view.principal)
                 actions.append({"cmd": "lens", "target": lid, "ok": True})
@@ -11988,19 +11991,17 @@ class StudioKernel:
                 actions.append({"cmd": "lens", "target": lid, "ok": False, "error": str(e)})
             raw = rest
 
-        cleaned_tokens: list[str] = []
-        for token in raw.split():
-            if token.startswith("@") and len(token) > 1 and ("/" in token or "." in token):
-                rel = token[1:].rstrip(",;:")
-                try:
-                    self.mount_file(rel, tier="T1", actor=eff_view.principal, view=eff_view)
-                    actions.append({"cmd": "mount", "target": rel, "ok": True})
-                except Exception as e:
-                    actions.append({"cmd": "mount", "target": rel, "ok": False, "error": str(e)})
-            else:
-                cleaned_tokens.append(token)
+        def mount(rel: str) -> Optional[Exception]:
+            try:
+                self.mount_file(rel, tier="T1", actor=eff_view.principal, view=eff_view)
+                return None
+            except Exception as e:
+                return e
 
-        cleaned = " ".join(cleaned_tokens).strip()
+        cleaned, tried = take_out_files(raw, mount)
+        for rel, error in tried:
+            actions.append({"cmd": "mount", "target": rel, "ok": error is None, **({"error": str(error)} if error else {})})
+        cleaned = as_typed(cleaned)
         return cleaned, actions
 
     def _effective_chat_view(self, thread_id: str, view: Optional[CallerView] = None) -> CallerView:
@@ -13362,7 +13363,7 @@ class StudioKernel:
         model: Optional[str] = None,
     ) -> dict[str, Any]:
         """Run up to 4 KV View lanes concurrently with per-lane `CallerView` isolation and hard 64k max_tokens floor."""
-        clean_prompt = str(prompt or "").strip()
+        clean_prompt = as_typed(prompt)
         if not clean_prompt:
             raise ValueError("Swarm prompt must be non-empty")
         lane_list = list(lanes or [])

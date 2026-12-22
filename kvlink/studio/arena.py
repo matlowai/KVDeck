@@ -35,6 +35,7 @@ from kvlink.studio.portable_api import (
     build_immutable_workspace_manifest,
 )
 from kvlink.studio.working_memory import parse_kv_commit_block
+from kvlink.typed_text import as_typed
 
 DEFAULT_ARENA_TRACES_DIR = Path(
     os.environ.get("KVLINK_ARENA_TRACES_DIR")
@@ -616,7 +617,7 @@ class ArenaEngine:
         """Run both lanes (Left: Classic Flat Chat, Right: KVDeck KV-as-RAM) with isolated sessions & honest execution order."""
         eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
         eff_exec = "parallel" if str(execution_mode or "sequential").strip().lower() == "parallel" else "sequential"
-        msg = str(message or "").strip()
+        msg = as_typed(message)
         if not msg:
             yield ("error", {"error": "Arena message is required"})
             yield ("done", {"ok": False})

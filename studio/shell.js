@@ -2377,7 +2377,8 @@ function renderChatHistory(st) {
 
 async function sendChatMessage(explicitMsg = null) {
   const input = $("#chat-input");
-  const msg = String(explicitMsg !== null ? explicitMsg : input.value || "").trim();
+  // Without empty lines before and white space behind. The first line keeps its indentation: it may be code.
+  const msg = String(explicitMsg !== null ? explicitMsg : input.value || "").replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
   if (!msg) return;
   if (explicitMsg === null) input.value = "";
   $("#composer-autocomplete").classList.add("hidden");

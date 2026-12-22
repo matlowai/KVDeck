@@ -695,7 +695,8 @@ async function handleSendChat(evt) {
   evt.preventDefault();
   if (state.changingThread) return;
   const input = $("chat-input");
-  const msg = String(input?.value || "").trim();
+  // Without empty lines before and white space behind. The first line keeps its indentation: it may be code.
+  const msg = String(input?.value || "").replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
   if (!msg) return;
 
   // Inline SIGKV mid-<think> steering while streaming without aborting!
@@ -1480,7 +1481,7 @@ function wireEvents() {
   $("workspace-chat-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const inp = $("workspace-chat-input");
-    const txt = String(inp?.value || "").trim();
+    const txt = String(inp?.value || "").trimEnd();
     if (!txt || state.chatStreaming) return;
     inp.value = "";
     const mainInp = $("chat-input");

@@ -37,6 +37,7 @@ from kvlink.studio.agent_policy import (
     validate_turn_timeout,
 )
 from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary, installed_pi
+from kvlink.typed_text import as_typed
 
 SENSITIVE_DIR_PREFIXES: tuple[str, ...] = (
     "/etc",
@@ -561,7 +562,7 @@ class CodingABCoordinator:
 
     def steer_lane(self, lane: str, message: str) -> dict[str, Any]:
         ln = str(lane or "").strip().lower()
-        msg = str(message or "").strip()
+        msg = as_typed(message)
         if not msg:
             raise ValueError("Steering message cannot be empty.")
         if ln == "left":
@@ -729,7 +730,7 @@ class CodingABCoordinator:
                      max_rounds: Optional[int], timeout_s: float, max_tokens: int
                      ) -> Iterator[tuple[str, dict[str, Any]]]:
         timeout_s = validate_turn_timeout(timeout_s)
-        clean_prompt = str(prompt or "").strip()
+        clean_prompt = as_typed(prompt)
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty.")
         tgt = str(target or "both").strip().lower()
