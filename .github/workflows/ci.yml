@@ -85,12 +85,6 @@ jobs:
               print(f"[OK] Wheel bundles Studio UI ({k.studio_ui_dir}) + {len(skins)} skins: {skins}")
           PY
 
-      # KVDeck itself still installs with no dependencies (checked above). These are only for the tests.
-      - name: Run the test suite (core, Studio, OS kernel, notebook schemas, regressions)
-        run: |
-          python -m pip install pytest numpy websockets
-          python -m pytest -q tests
-
       - name: Build & run C++17 llama.cpp engine parity tests (portable no-CUDA)
         run: |
           mkdir -p build
@@ -98,6 +92,12 @@ jobs:
             -Ibackends/llama_cpp/engine -Ibackends/llama_cpp/cuda \
             tests/cpp/test_kvlink_llama_cpp.cpp -o build/test_kvlink_llama_cpp
           ./build/test_kvlink_llama_cpp
+
+      # KVDeck itself still installs with no dependencies (checked above). These are only for the tests.
+      - name: Run the test suite (core, Studio, OS kernel, notebook schemas, regressions)
+        run: |
+          python -m pip install pytest numpy websockets
+          python -m pytest -q tests
 
       - name: Run standalone KVDeck engine, KVB3 & llama.cpp parity unit tests
         run: |

@@ -445,9 +445,11 @@ class TestSprintU1CliAndRpc(unittest.TestCase):
 
                 self.assertTrue(round1_entered.wait(timeout=2.0))
                 send({"id": "st1", "type": "steer", "message": "use minimal diff"})
+                # Round 1 may only finish once the steer has been received, or it can slip past round 2
+                recs_steer = read_until(lambda r: r.get("id") == "st1")
                 # Let round 1 finish and emit tool call -> steer drains before round 2
                 release_round1.set()
-                recs_turn1 = read_until(lambda r: r.get("type") == "agent_settled")
+                recs_turn1 = recs_steer + read_until(lambda r: r.get("type") == "agent_settled")
                 self.assertTrue(any(r.get("id") == "st1" and r.get("success") for r in recs_turn1))
                 self.assertTrue(any(r.get("type") == "steer_applied" and r.get("message") == "use minimal diff" for r in recs_turn1))
                 self.assertTrue(any(r.get("type") == "loop_done" and "RPC_STEER_OK" in r.get("final_text", "") for r in recs_turn1))
