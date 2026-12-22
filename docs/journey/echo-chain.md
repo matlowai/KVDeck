@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 13:44 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 14:08 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Mostly sets of 7 files. KVDeck's own files at 2,048 tokens each |
@@ -24,34 +24,38 @@ Bricks that know nothing of each other would be ideal. We tried hard, and [facts
 
 ## The recipe
 
-In front of a new brick we put, for every earlier file:
+In front of a new brick we put, for every file that was compiled before it, loaded or not:
 
 1. its title,
 2. the lines that look like one of the new file's own lines,
-3. nothing else, unless the file is a close look-alike. Then it comes whole, but only the last three of those.
+3. common lines that most earlier files have and this one lacks,
+4. nothing else. A passage of three or more equal lines stays out, so that the brick keeps the wording itself.
 
-After compiling, this front is thrown away.
+After compiling, this front is thrown away. We changed the recipe several times today. This is the form that we now take to whole projects.
 
 ## What we have
 
-Only questions that all three got, word for word the same, about the same files in the same order. We test two forms: one echoes every earlier file, the other shows only the last three look-alikes whole.
+Only questions that all three got, word for word the same, about the same files.
 
 | Test | Questions | Echo chain | New rule | Normal reading |
 |---|---|---|---|---|
-| Compare files (largest, how many), all echoes | 36 | 36 | 36 | 36 |
-| Compare files, last three look-alikes | 100 | 100 | 100 | 100 |
-| Facts and quotes, all echoes | 201 | 200 | 201 | 201 |
-| Everyday questions, all echoes | 128 | 125 | 127 | 128 |
-| Everyday questions, last three look-alikes | 126 | 123 | 126 | 126 |
-| Mostly quotes after files in front were taken out, with the repair below. The new rule here is still without Studio's repair | 78 | **76** | **39** | 74 |
+| Largest, smallest, how many, after a larger file was added. Nearly identical settings files | 84 | 84 | 84 | 83 |
+| Copy 6 lines after half of the files were taken out. Nearly identical settings files | 32 | **30** | 23 | 29 |
+| The same, files that differ in one line | 16 | **14** | **0** | 14 |
+| Everyday questions, KVDeck's own files | 160 | 157 | 160 | 159 |
+| What is *not* in a file, KVDeck's own files, still running | 48 | 46 | 47 | 48 |
 
-These are raw scores. "Everyday questions" are things like: which files import this module, what is the first function in each file, who defines this class. Some misses there are mistakes in our own answer key, others are real, see below.
+So: clearly better at quoting after a change, equal at comparing files, and perhaps one or two in a hundred worse at everyday questions. That small gap is neither proven nor ruled out. The new rule stands here without [Studio's repair](how-a-perfect-law-fell.md#when-a-file-leaves).
+
+An earlier form was tied on 477 questions: echo chain 475, new rule 477, normal reading 476.
 
 **The values in the echo do not matter.** We put wrong values into the echoed lines and kept the true file names. The score stayed at 167 of 168. Our reading of it: the brick learns that others have this kind of line too, and that seems to be enough.
 
 **An old value in the echo did no harm so far.** After two edits, the other bricks had still been compiled behind the old lines. The answers were right 162 of 162 times with files that differ, and 36 of 36 times with look-alikes (only 2 sets).
 
-**What it would save.** One line changes in a workspace of 24 KVDeck files, 13,004 tokens each. If every brick that saw this line is compiled again, the new rule reads about 156,000 tokens, the echo chain about 7,000 to 13,000. For near-identical files it saves nothing.
+**What it saves, and what it costs.** Suppose one line changes in a workspace of 24 KVDeck files, 13,004 tokens each. If every brick that saw this line is compiled again, the new rule reads about 156,000 tokens. An earlier form of the echo chain read 7,000 to 13,000.
+
+The first compile is dearer. The bricks of the new rule share the text in front of them, and echo bricks cannot. For eight files of 2,048 tokens the new rule read 16,392 tokens, the echo chain about 25,000, and it held half as many pages again. With many files that grows: by our count 50% extra for 24 KVDeck files, 141% for 40 library files. **So the echo chain can only pay off where files are edited or swapped.** A mix of both is being tried.
 
 ## Quotes can come back
 
@@ -62,19 +66,20 @@ The new rule had a fault: take out the files in front, and a look-alike behind t
 | Near-identical settings files from Transformers | 6 of 11 | 31 of 32 | 29 of 32 |
 | Look-alike rule sheets | 0 of 16 | 16 of 16 | 16 of 16 |
 
-This was measured with the echo chain. KVDeck Studio has [a repair of its own](how-a-perfect-law-fell.md#when-a-file-leaves) since the same day. It compiles every brick again that shared wording with the file that left. Whether one brick is enough there too is being tested.
+This was measured with an earlier form of the echo chain, which showed look-alikes whole. KVDeck Studio has [a repair of its own](how-a-perfect-law-fell.md#when-a-file-leaves) since the same day. It compiles every brick again that shared wording with the file that left. Whether one brick is enough there too is being tested.
 
 Why one is enough: the bricks behind it seem to hold shared wording only as "same as before". If one loaded brick has the full wording, the model can look it up there.
 
-## The soft spot
+## The soft spots
 
-Nearly all misses among the everyday questions are of one kind: **"which files import this module?"** Once the model also named the one file that does *not* import it. An echo shows a brick the lines that are alike. It says nothing about a line that is missing. Some of the newest misses are not checked by hand yet. A test only for this kind of question comes next.
+**What is missing.** An earlier form credited files with an import that they do not have. An echo shows a brick the lines that are alike, and says nothing about a line that is missing. That is why common lines are now shown too.
+
+**Files that are equal but for one line.** The answers are right, but the model thinks long about them: 5,418 tokens on average, normal reading 298. Two bricks hold the same passage, and neither has read it under the other's name.
 
 ## Open
 
 - Questions about what is *not* in a file.
 - Old values in the echo of look-alike files, with more sets.
-- What the first compile costs. The new rule shares its front between bricks, the echo chain cannot.
 - Can a brick be carried into another project, with other neighbours?
 - Text without clear lines: prose, tables, minified code.
 - Whole projects, other models, thinking off.
