@@ -43,24 +43,35 @@ Compiling each file behind the files already loaded is a simple form of linking.
 
 ## Earlier work by others
 
-**Others described the main fault, and the main idea of our repair, before we wrote this page.** We searched on December 22, 2026 and read the papers below. We may have missed some, and we do not claim to be first with anything here.
+**Others described the main fault, and most parts of our repair, before we wrote this page.** We searched on December 22, 2026, and read the closest papers. We may have missed some, and we do not claim to be first with anything here.
 
-*The fault.* Peng and colleagues joined passages that were stored separately. The model often gave an answer from a similar passage, and usually lost more when the other passages were of the same kind. ATTUNER found that one stored document stays readable, and that trouble starts when the model must work with several.
+**We also overlooked it ourselves.** Our first README, from December 5, already showed it. With eight overlapping Python files, joined files gave 22 of 24 values right, but named the right file only 16 of 24 times. We advised a different mode for such code, and then lost sight of it.
 
-*The repair.* Storing a piece with its neighbours in front is known as "warm" reuse. Cache-Craft did it in 2025. Kamera and AKV also keep such pieces after earlier ones are removed, and only shift their positions.
+*The fault.* Peng and colleagues joined passages that were stored separately. The model often answered from a similar passage instead. ATTUNER found that one stored document usually stays readable, and that trouble grows with several.
 
-*Company that is thrown away.* EPIC used four dummy tokens, FusionRAG similar passages, and SurroKV one fixed text. Peng and colleagues also tried text of the same kind. It helped, sometimes only a little, and mostly fell well short of normal reading.
+*The repair.* Cache-Craft stored pieces behind their real neighbours in 2025. Kamera and AKV keep such pieces after earlier ones are removed, and only shift their positions.
 
-*A warning for us.* In the Boxoffice test, a stored piece can remember that it was "the largest so far". With other neighbours that is wrong, and one method fell from 0.98 to 0.00. These pages report no test of such comparison questions.
+*Company that is thrown away.* EPIC used four dummy tokens, FusionRAG similar passages, and SurroKV one fixed text. SurroKV reached arXiv on December 19, but Peng's paper of November 4 already cites it as a conference submission. So it was very probably readable before our repository opened on December 5.
 
-| What we saw | Described before? |
-|---|---|
-| Look-alike files get mixed up | Yes: [Peng et al.](https://arxiv.org/abs/2611.06397), [ATTUNER](https://arxiv.org/abs/2609.36722) |
-| "Only one file is loaded" | We did not find it |
-| Compile behind neighbours, then move or remove | Yes, in parts: [Cache-Craft](https://arxiv.org/abs/2502.15734), [Kamera](https://arxiv.org/abs/2606.23581), [AKV](https://arxiv.org/abs/2610.28577) |
-| Company in front, then dropped | Yes: [EPIC](https://arxiv.org/abs/2410.15332), [FusionRAG](https://arxiv.org/abs/2601.12904), [SurroKV](https://arxiv.org/abs/2612.32638) |
-| Facts return, exact quoting is lost | We did not find it |
-| A file list makes a loaded file look absent | We did not find it |
-| Easy tests hide the fault | Yes, in related forms: [Boxoffice](https://arxiv.org/abs/2609.31415), [Kamera](https://arxiv.org/abs/2606.23581) |
+*What a piece remembers.* In June, "Models Take Notes at Prefill" showed that a stored text keeps conclusions from its old surroundings. On December 2, "Fast but Forgetful" showed that reused caches can make a code check call a real problem "not applicable".
 
-"We did not find it" does not mean that nobody did it. The picture of compiling and linking is not ours either: EPIC uses it too. If you know a paper that belongs here, please [open an issue](https://github.com/matlowai/KVDeck/issues).
+*Two warnings for us.* In the Boxoffice test, a stored piece can remember that it was "the largest so far", even when that is no longer true. One method fell from 0.98 to 0.00. Another study found that joined pieces can start faster but finish later, because the model thinks longer. Our speed numbers are mostly about the first word.
+
+*Our own first look at "the largest".* On real, very similar settings files, with the file holding the largest value taken out, the new rule got 55 of 55 with thinking on. With thinking off it got 20 of 48, and normal reading 35 of 55. We did not yet turn the roles around on purpose, as Boxoffice does.
+
+*What our CacheBlend comparison does not show.* In early December we [compared KVDeck with CacheBlend and EPIC](../STAGE35A_PRIOR_ART_AND_SCALING.md). We used our own rebuilds, not the released code, and questions about unique names, without look-alike files. That is no proof that KVDeck is better.
+
+| What we saw | Described before? | First public | Ours |
+|---|---|---|---|
+| Look-alike files get mixed up | Yes: [Peng et al.](https://arxiv.org/abs/2611.06397), [ATTUNER](https://arxiv.org/abs/2609.36722) | Sep 2026 | Dec 5 |
+| Compile behind neighbours, then move or remove | Yes, in parts: [Cache-Craft](https://arxiv.org/abs/2502.15734), [Kamera](https://arxiv.org/abs/2606.23581), [AKV](https://arxiv.org/abs/2610.28577) | Feb 2025 | Dec 22 |
+| Company in front, then dropped | Yes: [EPIC](https://arxiv.org/abs/2410.15332), [FusionRAG](https://arxiv.org/abs/2601.12904), [SurroKV](https://arxiv.org/abs/2612.32638) | May 2025 | Dec 5 (neutral text), Dec 22 (similar files) |
+| Compile and link as a picture | Yes: [EPIC](https://arxiv.org/abs/2410.15332) | Oct 2024 | Dec 5 |
+| Easy tests hide the fault | Yes: [Boxoffice](https://arxiv.org/abs/2609.31415), [Fast to Start, Slow to Finish](https://arxiv.org/abs/2611.41720) | Sep 2026 | Dec 22 |
+| A stored piece remembers its old surroundings | Yes: [Models Take Notes](https://arxiv.org/abs/2606.17107), [Boxoffice](https://arxiv.org/abs/2609.31415) | Jun 2026 | Dec 22 |
+| Something loaded is treated as absent | In a related form: [Fast but Forgetful](https://arxiv.org/abs/2612.03697) | Dec 2026 | Dec 22 |
+| "Only one file is loaded" | We did not find it | | Dec 22 |
+| Facts return, exact quoting is lost | We did not find it | | Dec 22 |
+| A file list makes a loaded file look absent | We did not find it | | Dec 22 |
+
+"Ours" is the day it first stood in our public repository in 2026. "We did not find it" does not mean that nobody did it. If you know a paper that belongs here, please [open an issue](https://github.com/matlowai/KVDeck/issues).

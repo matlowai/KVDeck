@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | December 8 and December 22, 2026 |
+| Date | December 5, 8 and 22, 2026 |
 | Model | Qwen4-35B-A3B |
 | Engine | Flare, our GPU server |
 | Sizes | 384 to 6,528 tokens per file, given with each result |
@@ -20,6 +20,10 @@
 - **Old law:** every brick is compiled right behind the same opening text, and knows no other file.
 - **New rule:** every new brick is compiled behind the files that are already loaded.
 - **Normal reading:** the model reads the whole text in one go, no bricks. This is what we compare with.
+
+## December 5: the warning we wrote ourselves
+
+Our [first README](https://github.com/matlowai/KVDeck/blob/3962776/README.md) already held the clue. With eight overlapping Python files, joined files gave 22 of 24 values right, but named the right file only 16 of 24 times. We advised a different mode for such code. Three days later we wrote a law that did not mention it.
 
 ## December 8: a perfect score
 
