@@ -103,6 +103,24 @@ On [four whole projects](real-codebases.md) the new rule answered 439 of 480 que
 
 The terminal program, the `kvdeckd` daemon and the file watcher still use the old way.
 
+## When a file leaves
+
+A brick stores wording that also stood in front of it as "the same as before". Take the file in front away, and the wording cannot be quoted any more. Facts are not hit.
+
+Since the afternoon of December 22, Studio looks for this. When a file leaves, or an edit removes the wording, every brick that shared at least 16 words in a row with it is compiled again. A question waits two seconds for that, or a little longer if a compile is already running. What is not ready then goes along as plain text, for that question only. If the file comes back, the old version of the brick is still there.
+
+Copies of 6 lines or a paragraph after the first half of the files was taken out, asked through Studio, thinking on, one run:
+
+| Files | Before | Now | As plain text |
+|---|---|---|---|
+| Settings files from Transformers, nearly identical, 8 sets | 19 of 32 | 28 of 32 | 29 of 32 |
+| Look-alike rule sheets | 0 of 8 (4 sets) | 12 of 12 (6 sets) | 8 of 8 (4 sets) |
+| Ordinary library files | 15 of 16 | 16 of 16 | 15 of 16 |
+
+Facts, a new order of the files, and questions over all files were as good as before. In 11 of the 32 answers in the first row, some files went along as text.
+
+**What it does not cover:** licence headers and import lines are left out of the comparison, because almost every file shares them, so they may still be quoted wrongly. Reworded text is not found either.
+
 ## What we took from it
 
 Ask questions that more than one file could answer. Repeat. Suspect your own helpful additions. The long version is [How to test memory bricks](how-to-test-memory-bricks.md).

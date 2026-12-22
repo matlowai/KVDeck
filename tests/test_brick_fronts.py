@@ -447,6 +447,289 @@ def test_a_cut_part_leaves_the_fronts_of_others(k: StudioKernel) -> None:
     assert "MARK-ash" not in front(k, "birch")
 
 
+# --- Wording shared with a file that leaves -------------------------------------------------------
+
+
+HOUSE = (
+    "Greet people within a minute, even when the queue is long, and write each refund in the blue book with the time and "
+    "your initials. After the last order wipe the steam wand, empty the drip tray, stack the chairs and lock the side door."
+)
+
+
+def sheet(name: str, rev: int = 0, house: str = HOUSE) -> str:
+    return f"# {name}\n\nMARK-{name}-r{rev}.\n\n{house}\n\n" + f"The {name} grows by the river. " * 40
+
+
+@pytest.fixture()
+def alike(k: StudioKernel, monkeypatch: pytest.MonkeyPatch):
+    """Ash, birch, cedar and elm share a paragraph, fir and hazel do not. The real client, on a pretended server."""
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 600.0)  # tests say themselves when time has passed
+    for n in NAMES[:4]:
+        (k.workspace_root / f"{n}.md").write_text(sheet(n), encoding="utf-8")
+    k.srv = on_page_server(k, monkeypatch)
+    k.sent = []
+    real = k.srv.post
+    monkeypatch.setattr(k.adapter, "_post", lambda p, b, timeout=0: (k.sent.append(b["brick_id"]) if p == "/v1/kv/extract" else None, real(p, b))[1])
+    return k
+
+
+def behind(k: StudioKernel, name: str) -> list[str]:
+    hid = next(b["helios_brick_id"] for b in k.active_bricks if b.get("file") == f"{name}.md")
+    return [m.split("-r")[0] for m in marks(k.srv.held[hid][0])]
+
+
+def held(k: StudioKernel, handles=None) -> str:
+    """All text behind these bricks of the pretended server, or behind everything it holds."""
+    return "".join((front or "") + body for h, (front, body) in k.srv.held.items() if handles is None or h in handles)
+
+
+def compiles(k: StudioKernel, act) -> int:
+    k.sent.clear()
+    act()
+    return len(k.sent)
+
+
+def repair_all(k: StudioKernel) -> list[str]:
+    out = []
+    while (i := k.repair_next_front()) is not None:
+        out.append(i)
+    return out
+
+
+def test_what_counts_as_wording() -> None:
+    lic = "# Copyright 2025 The Authors.\n# Licensed under the Apache License, Version 2.0; you may not use this file except so.\n"
+    code = "from a.b import (\n    c,\n    d,\n)\nimport os, sys\nx = 1\n"
+    words = bf.own_words("### FILE: a.py\n" + lic + code + "# x x x\n")
+    assert words == ["x", "=", "1"]
+    assert bf.own_words("import { a,\n b } from './c.js';\nimport d from 'e';\nlet y = 2;") == ["let", "y", "=", "2;"]
+    assert bf.own_words("# Licence rules\nAsk for the licence of every guest.\n* Copyright is a big word.")[:3] == ["Ask", "for", "the"]
+    many = "".join(f"### Rule {i}\nWash hands before work.\n" for i in range(40))
+    assert len(bf.own_words(many)) > 250  # headings of a sheet are wording
+    assert bf.word_runs(sheet("ash")) & bf.word_runs(sheet("birch")) and not bf.word_runs(text_of("ash")) & bf.word_runs(text_of("birch"))
+
+
+def test_taking_out_a_file_repairs_only_what_shares_wording(alike: StudioKernel) -> None:
+    k = alike
+    a, b, f, c = add(k, "ash", "birch", "fir", "cedar")
+    assert compiles(k, lambda: k.evict_brick(a)) == 0 and k._front_waiting == [b, c]  # the page does not wait
+    assert k._front_timer is not None and behind(k, "birch") == ["ash"]
+    k._pinned_generations["g"] = {}
+    assert compiles(k, k._refresh_when_idle) == 0  # an answer is being written
+    k._pinned_generations.clear()
+    assert compiles(k, k._refresh_when_idle) == 1 and k._front_waiting == [c]
+    assert compiles(k, k._refresh_when_idle) == 1 and k._front_waiting == []
+    # Fir was compiled behind birch and knows it, so birch does not need to stand behind fir.
+    assert behind(k, "birch") == [] and behind(k, "cedar") == ["birch", "fir"] and behind(k, "fir") == ["ash", "birch"]
+    assert k._front_timer is None and repair_all(k) == []
+
+
+def test_a_repair_goes_on_where_the_server_has_read_already(alike: StudioKernel) -> None:
+    k = alike
+    _, a, b, _, c = add(k, "fir", "ash", "birch", "hazel", "cedar")
+    k.evict_brick(a)
+    assert repair_all(k) == [b, c]
+    text = {i: k.srv.held[k._active_helios_ids[i]] for i in (b, c)}
+    assert behind(k, "birch") == ["fir"] and behind(k, "cedar") == ["fir", "birch", "hazel"]
+    assert text[c][0].startswith("".join(text[b]))  # one long text, read once
+
+
+def test_putting_back_and_taking_out_again_compiles_nothing(alike: StudioKernel) -> None:
+    k = alike
+    a, b, c = add(k, "ash", "birch", "cedar")
+    first = {n: behind(k, n) for n in ("birch", "cedar")}
+    k.evict_brick(a)
+    assert repair_all(k) == [b, c] and len(k._spares) == 2
+    second = {n: behind(k, n) for n in first}
+    for _ in range(3):
+        assert compiles(k, lambda: k.mount_entity(a, tier="T1")) == 0 and k._front_waiting == []
+        assert {n: behind(k, n) for n in first} == first and behind(k, "ash") == []
+        assert compiles(k, lambda: k.evict_brick(a)) == 0 and k._front_waiting == []
+        assert {n: behind(k, n) for n in first} == second
+    k.sync_kv()
+    # The map, two versions of birch and cedar, and ash that waits to be put back: nothing else is held.
+    assert len(k.srv.held) == 6
+    k.mount_entity(a, tier="T1")
+    k.write_file("birch.md", sheet("birch", 1), actor="human")
+    assert not any("MARK-birch-r0" in body for _, body in k.srv.held.values())  # no version keeps the old text
+
+
+def test_an_edit_repairs_only_when_the_shared_wording_is_gone(alike: StudioKernel) -> None:
+    k = alike
+    _, b = add(k, "ash", "birch")
+    assert compiles(k, lambda: k.write_file("ash.md", sheet("ash", 1), actor="human")) == 1 and k._front_waiting == []
+    assert compiles(k, lambda: k.write_file("ash.md", sheet("ash", 2, HOUSE.replace("blue", "red")), actor="human")) == 1
+    assert k._front_waiting == [b] and repair_all(k) == [b]
+    assert marks(k.srv.held[k._active_helios_ids[b]][0]) == ["ash-r2"]
+
+
+def test_two_bricks_never_lean_on_each_other(alike: StudioKernel) -> None:
+    k = alike
+    a, b, c, d = add(k, "ash", "birch", "cedar", "elm")
+    k.evict_brick(a)
+    repair_all(k)
+    k.reorder_bricks([d, c, b])
+    k._fronts.drop([b])  # birch is compiled again while cedar and elm stand behind it
+    k.sync_kv()
+    assert behind(k, "birch") == [] and "birch" in behind(k, "cedar") and set(behind(k, "elm")) == {"birch", "cedar"}
+
+
+def leaning(k: StudioKernel) -> dict[str, set[str]]:
+    now = k._joined_bodies
+    return {
+        i: {p["id"] for p in k._fronts.recs[i]["files"] if p["id"] in now and k._fronts.shares(now[i], p["sha"], {})} for i in now
+    }
+
+
+def has_loop(lean: dict[str, set[str]]) -> bool:
+    while free := [i for i, on in lean.items() if not on & set(lean)]:
+        for i in free:
+            del lean[i]
+    return bool(lean)
+
+
+def test_two_files_put_back_one_after_the_other(alike: StudioKernel) -> None:
+    k = alike
+    a, b, c, d = add(k, "ash", "birch", "cedar", "elm")
+    k.evict_brick(a)
+    k.evict_brick(b)
+    assert repair_all(k) == [c, d]
+    # Ash and cedar now both stand right behind slot 0 and would hide each other: ash gets a second version.
+    assert compiles(k, lambda: k.mount_entity(a, tier="T1")) == 1 and not has_loop(leaning(k))
+    assert compiles(k, lambda: k.mount_entity(b, tier="T1")) == 0 and not has_loop(leaning(k)) and k._front_waiting == []
+
+
+def ask(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], str]:
+    """One question. Returns the bricks and the text that reach the model."""
+    sent: list = []
+
+    def answer(*a, brick_ids=None, messages=None, **kw):  # takes brick ids, as the real client does
+        sent.append((list(brick_ids), messages[-1]["content"]))
+        yield {"type": "content", "delta": "Yes."}
+        yield {"type": "done", "finish_reason": "stop"}
+
+    def stream(model_id, messages, checkpoint_id=None, tail_only=False, max_tokens=0, brick_ids=None, compose_mode=None, **kw):
+        yield from answer(brick_ids=brick_ids, messages=messages)
+
+    monkeypatch.setattr(k.adapter, "stream_completion", stream)
+    monkeypatch.setattr(k.adapter, "health", lambda *a, **kw: {"ok": True, "live": True, "model_id": "m"})
+    list(k.stream_chat("hi", thread_id=k.create_thread(select=False)["id"], enable_tools=False, context_mode="kv_os", allow_native_bricks=True))
+    return sent[0]
+
+
+def test_a_question_repairs_first(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    a, b, c = add(k, "ash", "birch", "cedar")
+    k.evict_brick(a)
+    ids, text = ask(k, monkeypatch)
+    assert ids == [k._active_helios_ids[i] for i in (bf.MAP_ID, b, c)] and HOUSE not in text
+    assert not any("MARK-ash" in held(k, [h]) for h in ids)
+
+
+def test_what_is_not_ready_goes_as_text_for_this_question(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    a, b, c, f = add(k, "ash", "birch", "cedar", "fir")
+    k.evict_brick(a)
+    monkeypatch.setattr(bf, "WAIT_SECONDS", 0.0)
+    ids, text = ask(k, monkeypatch)
+    assert ids == [k._active_helios_ids[i] for i in (bf.MAP_ID, f)]
+    assert text.count("MARK-birch-r0") == text.count("MARK-cedar-r0") == 1 and "MARK-fir" not in text and "MARK-ash" not in text
+    assert {b, c} <= set(k._active_helios_ids)  # still joined, only not in this question
+    assert repair_all(k) == [b, c]
+    ids, text = ask(k, monkeypatch)
+    assert len(ids) == 4 and HOUSE not in text
+
+
+def test_files_that_come_and_go_do_not_compile_for_ever(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    a, b = add(k, "ash", "birch")
+    for r in range(1, 9):
+        k.write_file("ash.md", sheet("ash", r, " ".join(HOUSE.split()[: -3 * r])), actor="human")
+        repair_all(k)
+    assert len(k._repairs[b]) == bf.MAX_REPAIRS and k._front_waiting == [b]
+    assert bf.REPAIR_WINDOW - 60 < k._front_timer.interval <= bf.REPAIR_WINDOW
+    ids, text = ask(k, monkeypatch)
+    assert "MARK-birch-r0" in text and k._active_helios_ids[b] not in ids
+    k._repairs[b] = [t - bf.REPAIR_WINDOW for t in k._repairs[b]]  # ten minutes later
+    assert repair_all(k) == [b]
+
+
+def test_the_switch_turns_all_of_it_off(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    monkeypatch.setattr(bf, "REPAIR_SHARED", False)
+    a, b, _ = add(k, "ash", "birch", "cedar")
+    k.evict_brick(a)
+    assert k._front_waiting == [] and k._front_timer is None and repair_all(k) == []
+    ids, text = ask(k, monkeypatch)
+    assert len(ids) == 3 and HOUSE not in text and k._spares == {} and k._fronts.older == {}
+    assert behind(k, "birch") == ["ash"]
+
+
+def test_a_reader_of_a_part_gets_bricks_that_fit_the_part(alike: StudioKernel) -> None:
+    k = alike
+    add(k, "ash", "birch", "fir", "cedar")
+    part = [b for b in files(k) if b["file"] != "ash.md"]
+    slot0 = next(b for b in k.active_bricks if b["tier"] == "T0")
+    before = json.dumps(k._fronts.recs, sort_keys=True)
+    fronts, _ = k._plan_fronts(part, slot0["content"], slot0, k.resolve_view(None, actor="agent"), remember=True)
+    got = {b["file"][:-3]: [m.split("-r")[0] for m in marks(fronts[b["id"]][0])] for b in part}
+    assert got == {"birch": [], "fir": ["ash", "birch"], "cedar": ["birch", "fir"]}
+    assert json.dumps(k._fronts.recs, sort_keys=True) == before and k._front_waiting == []
+
+
+def test_forget_and_cut_drop_every_version(alike: StudioKernel) -> None:
+    k = alike
+    a, b, c = add(k, "ash", "birch", "cedar")
+    k._persist_thread_context(k.active_thread_id)
+    k.adapter.extract_brick(b, sheet("birch"), "s", primer_text="A front of a swarm lane.\n" + sheet("ash"))
+    k.evict_brick(a)
+    repair_all(k)
+    assert "MARK-ash" in held(k)  # the first versions wait for ash
+    k.forget_brick(a)
+    left = held(k) + "".join(k._fronts._texts.values())
+    left += "".join(p.read_text(encoding="utf-8") for p in k.state_dir.glob("fronts_*/*")) + json.dumps([k._fronts.older, k._fronts.recs, k._fronts.threads])
+    assert "MARK-ash" not in left and a not in left and k._spares == {}
+    # A cut: no version of the brick itself keeps the uncut text, and no version of another one holds it.
+    k.evict_brick(b)
+    repair_all(k)
+    k.mount_entity(b, tier="T1")
+    text = next(x["content"] for x in k.active_bricks if x["id"] == b)
+    at = text.index("MARK-birch")
+    k.excise_brick_range(b, start_char=at, end_char=at + 13)
+    assert "MARK-birch" not in held(k) + "".join(k._fronts._texts.values())
+
+
+def test_a_second_version_with_a_hidden_file_is_let_go(alike: StudioKernel) -> None:
+    k = alike
+    a, b, _ = add(k, "ash", "birch", "cedar")
+    k.evict_brick(a)
+    repair_all(k)
+    assert len(k._spares) == 2
+    deny(k, "ash")
+    k.sync_kv()
+    assert "MARK-ash" not in held(k, k._active_helios_ids.values())
+    assert k._spares == {} and k._fronts.older == {}
+    assert not any("MARK-ash" in front for front, _ in k.srv.held.values() if front)
+
+
+def test_second_versions_make_room_first(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    a, _, _ = add(k, "ash", "birch", "cedar")
+    k.evict_brick(a)
+    repair_all(k)
+    real, fails = k.adapter.extract_brick, [ServerBusyError()]
+
+    def extract(*args, **kw):
+        if fails:
+            raise fails.pop()
+        return real(*args, **kw)
+
+    monkeypatch.setattr(k.adapter, "extract_brick", extract)
+    k.mount_file("fir.md")
+    assert k._spares == {} and k._parked == {} and len(k.srv.held) == 4
+    assert compiles(k, lambda: k.mount_entity(a, tier="T1")) >= 1 and k._front_waiting == []
+    assert not (behind(k, "ash") == behind(k, "birch"))
+
+
 # --- Everything in random order -------------------------------------------------------------------
 
 
@@ -542,6 +825,82 @@ def test_random_sequences_keep_the_rules(tmp_path: Path, block: int) -> None:
                     assert f"MARK-{b['file'][:-3]}-r" not in got_front, where
                 heads = [k._fronts.recs[b["id"]]["front"] for b in files(k) if b["file"][:-3] not in hidden]
                 assert len(heads) == len(set(heads)), where
+        finally:
+            k.close()
+
+
+@pytest.mark.parametrize("block", range(4))
+def test_random_sequences_with_shared_wording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: int) -> None:
+    """After every step: no version anywhere holds forgotten or old text, no joined brick or second version a hidden one,
+    a question gets only bricks that fit, and no two bricks lean on each other."""
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 600.0)
+    monkeypatch.setattr(bf, "MAX_REPAIRS", 99)
+    parts = ["the steam wand is wiped after the last order and the side door is locked before the front door by Ruta",
+             "write every refund in the blue book with the time and your initials so that the desk can find it again"]
+    for seed in range(block * 4, block * 4 + 4):
+        rng, k = random.Random(seed), make(tmp_path / str(seed))
+        rev, hidden, forgotten, log = dict.fromkeys(NAMES, 0), set(), set(), []
+        write = lambda n: sheet(n, rev[n], " Then ".join(p for p in parts if rng.random() < 0.7))
+        for n in NAMES:
+            (k.workspace_root / f"{n}.md").write_text(write(n), encoding="utf-8")
+        srv = k.srv = on_page_server(k, monkeypatch)
+        try:
+            for _ in range(16):
+                on, out = files(k), [i for i, b in k.vault_bricks.items() if b.get("file") and b["file"][:-3] not in hidden]
+                off = [n for n in NAMES if n not in {b["file"][:-3] for b in on} | hidden]
+                op = rng.choice(["add", "add", "add", "out", "out", "back", "back", "move", "swap", "edit", "forget", "hide", "thread", "idle", "undo"])
+                if op == "add" and off:
+                    forgotten.discard(n := rng.choice(off))
+                    k.mount_file(f"{n}.md")
+                elif op == "out" and on:
+                    k.evict_brick(rng.choice(on)["id"])
+                elif op == "back" and out:
+                    k.mount_entity(rng.choice(out), tier="T1")
+                elif op == "move" and len(on) > 1:
+                    k.reorder_bricks(rng.sample([b["id"] for b in on], len(on)))
+                elif op == "swap" and on and off:
+                    forgotten.discard(n := rng.choice(off))
+                    k.swap_brick(rng.choice(on)["id"], path=f"{n}.md")
+                elif op == "edit" and on:
+                    n = rng.choice(on)["file"][:-3]
+                    if n in hidden:
+                        continue
+                    rev[n] += 1
+                    k.write_file(f"{n}.md", write(n), actor="human")
+                elif op == "forget" and on:
+                    b = rng.choice(on)
+                    k.forget_brick(b["id"])
+                    forgotten.add(b["file"][:-3])
+                elif op == "hide" and on and len(hidden) < 2:
+                    hidden.add(n := rng.choice(on)["file"][:-3])
+                    deny(k, n)
+                elif op == "thread":
+                    k.create_thread() if len(k.threads) < 3 else k.select_thread(rng.choice(list(k.threads)))
+                elif op == "idle":
+                    k.repair_next_front()
+                elif op == "undo":
+                    k.undo_event()
+                    hidden = {n for n in hidden if "spoiler_locked" in (k.workspace_root / f"{n}.md").read_text(encoding="utf-8")}
+                log.append(op)
+                where = f"seed {seed}: {log}"
+                res = k.sync_kv(skip_mount=True, for_question=rng.random() < 0.7)
+                forgotten -= {b["file"][:-3] for b in (*files(k), *k.vault_bricks.values()) if b.get("file")} if op in ("thread", "undo") else set()
+                everything = held(k) + "".join(k._fronts._texts.values())
+                assert not {m.split("-r")[0] for m in marks(everything)} & forgotten, where
+                mine = {*k._active_helios_ids.values(), *(h for h, v in k._spares.items() if v[0] in k._active_helios_ids)}
+                assert not {m.split("-r")[0] for m in marks(held(k, mine))} & hidden, where
+                assert set(srv.held) == {*k._active_helios_ids.values(), *k._parked.values(), *k._spares}, where
+                per = [v[0] for v in k._spares.values()]
+                assert len(per) == len(set(per)), where  # never more than two versions
+                now, texts = k._joined_bodies, {}
+                sent = {m["id"] for m in res["brick_meta"]}
+                assert all(not k._fronts.missing(k._fronts.recs[i], now[i], now, texts) for i in now if i not in k._front_waiting), where
+                assert "as_text_ids" not in res or not sent & set(res["as_text_ids"]), where
+                if k._front_waiting:
+                    continue
+                assert not has_loop(leaning(k)), where
+                fronts = [k._fronts.recs[i]["front"] for i in now]
+                assert len(fronts) == len(set(fronts)), where
         finally:
             k.close()
 

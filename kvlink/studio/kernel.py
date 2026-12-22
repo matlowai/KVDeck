@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import (
     parse_file_ast,
@@ -702,7 +702,12 @@ class StudioKernel:
         self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
         self._joined_bodies: dict[str, str] = {}
         self._parked: dict[str, str] = {}  # taken-out bricks still on the model server, oldest first: id -> handle
+        self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
         self._front_timer: Optional[threading.Timer] = None
+        self._front_lock = threading.RLock()  # one repair at a time
+        self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
+        self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
+        self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
         self._closed = False
         self._pending_patch_ids: set[str] = set()
         self._brick_rev_ledger: dict[str, tuple[int, Optional[str]]] = {}  # brick id -> (highest rev, its text hash)
@@ -6186,12 +6191,18 @@ class StudioKernel:
         remember: bool,
         joined_before: Sequence[str] = (),
         system_prompt: str = STUDIO_SYS_PROMPT,
+        again: Optional[str] = None,
+        waiting: Optional[list[str]] = None,
     ) -> tuple[dict[str, tuple[str, dict[str, Any]]], dict[str, str]]:
         """Front text and record for every brick that is joined for this caller, plus the texts of the pieces.
 
         `bricks` are the caller's visible bricks in bus order, without slot 0. With `remember`, a brick keeps the front
         it was compiled behind as long as this caller may see all of it. Otherwise, and for new bricks, the front is
         made of the visible bricks that already have one, in bus order. Every piece of every front is checked.
+
+        A front that holds a file which shares wording with the brick and is not joined now does not fit. Of the versions
+        of a brick, the one that fits with the most joined files is used. Without one the brick keeps what it has, so
+        that nobody waits, and is added to `waiting`; `again` is the one to compile now. No `waiting`: all are compiled.
         """
         texts: dict[str, str] = {}
         seen: dict[tuple[str, str], bool] = {}
@@ -6235,31 +6246,116 @@ class StudioKernel:
         shared_ids = {str(b["id"]) for b in shared}
         plan: dict[str, tuple[str, dict[str, Any]]] = {}
 
-        def keep(b: Mapping[str, Any]) -> None:
+        joined = {i: str(p["sha"]) for i, p in pieces.items()}
+        repair = remember and bf.REPAIR_SHARED
+
+        def usable(b: Mapping[str, Any], rec: Mapping[str, Any]) -> Optional[tuple[str, dict[str, Any]]]:
             bid = str(b["id"])
-            rec = self._fronts.recs.get(bid)
-            if rec is None or bid in bf.front_ids(rec) or bid == rec["slot0"]["id"]:
-                return
+            if bid in bf.front_ids(rec) or bid == rec["slot0"]["id"]:
+                return None
             if rec["body"] != bf.sha(body[bid]) and not bf.EDIT_KEEPS_FRONT:
-                return
+                return None
             if own_slot0 and rec["slot0"]["sha"] != slot0["sha"]:
-                return  # a file the user put "always first" replaces slot 0 itself
+                return None  # a file the user put "always first" replaces slot 0 itself
             if bf.is_private(b) and not shared_ids <= bf.front_ids(rec):
-                return  # no shared brick is ever compiled behind a private one, so the private one has to follow
+                return None  # no shared brick is ever compiled behind a private one, so the private one has to follow
             if not all(may_stand_before(p, b) for p in (rec["slot0"], *rec["files"])):
+                hidden.append((bid, str(rec["front"])))
+                return None
+            return self._fronts.rebuild(rec, body[bid], top)
+
+        def place(bid: str, version: tuple[str, dict[str, Any]]) -> None:
+            plan[bid] = version
+            if bf.REPAIR_SHARED:
+                lean[bid] = leans_on(bid, version[1])
+
+        def leans_on(bid: str, rec: Mapping[str, Any]) -> set[str]:
+            return {p["id"] for p in rec["files"] if p["id"] in joined and self._fronts.shares(joined[bid], p["sha"], texts)}
+
+        def behind(bid: str, without: Collection[str] = ()) -> set[str]:
+            """This brick and those in the plan that lean on its wording, directly or through another."""
+            found, todo = {bid}, [bid]
+            while todo:
+                on = todo.pop()
+                more = [o for o, needs in lean.items() if on in needs and o not in found and o not in without]
+                found.update(more)
+                todo += more
+            return found
+
+        def loops(bid: str, rec: Mapping[str, Any]) -> bool:
+            """Two bricks that each hold "the same as in the other" could not be quoted, though both are joined."""
+            return bool(leans_on(bid, rec) & behind(bid, without=broken))
+
+        lean: dict[str, set[str]] = {}
+        hidden: list[tuple[str, str]] = []
+
+        def keep(b: Mapping[str, Any], choose: bool = False) -> None:
+            bid = str(b["id"])
+            recs = self._fronts.versions(bid) if repair else [r for r in [self._fronts.recs.get(bid)] if r]
+            found = [v for v in (usable(b, rec) for rec in recs) if v is not None]
+            if not found:
                 return
-            built = self._fronts.rebuild(rec, body[bid], top)
-            if built is not None:
-                plan[bid] = built
+            if not repair:
+                place(bid, found[0])
+                return
+            good = [v for v in found if not self._fronts.missing(v[1], joined[bid], joined, texts) and not loops(bid, v[1])]
+            if len(good) > 1 and not choose:
+                return
+            now = (self._fronts.recs.get(bid) or {}).get("front")
+            if choose or (good and good[0][1]["front"] != now):
+                taken = {rec["front"] for _, rec in plan.values()}
+                good = [v for v in good if v[1]["front"] not in taken] or [v for v in good if v[1]["front"] == now]
+                if not good:
+                    return  # the same front as another brick: they would hide each other
+                # On the server already first, then the one that knows most of the joined files, then the one in use.
+                good.sort(key=lambda v: (
+                    v[1]["front"] != now and (bid, v[1]["front"]) not in spare, -len(bf.front_ids(v[1]) & set(joined))
+                ))
+            if not good:
+                broken.append(bid)
+            place(bid, (good or found)[0])
 
         def fresh(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+            """Behind all joined bricks that have a front, but never two bricks each behind the wording of the other."""
             bid = str(b["id"])
-            before = [pieces[str(o["id"])] for o in bricks if str(o["id"]) in plan and str(o["id"]) != bid]
+            later = behind(bid) if bf.REPAIR_SHARED else {bid}
+            before = [pieces[str(o["id"])] for o in bricks if str(o["id"]) in plan and str(o["id"]) not in later]
             return bf.make_front(slot0, [p for p in before if may_stand_before(p, b)], body[bid], texts, top)
 
+        def repaired(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+            """Behind the bricks that were compiled without knowing this one, or two of them could hide each other.
+
+            The front goes on where another brick ended, if it can: the server has read that text already. Bricks that
+            stand behind this one are left out, so that a repair does not read the whole project again.
+            """
+            bid = str(b["id"])
+            later = behind(bid)
+            may = {i: p for i, p in pieces.items() if i in plan and i not in later and may_stand_before(p, b)}
+            chains = [
+                [pieces[str(p["id"])] for p in plan[i][1]["files"]] + [may[i]] for i in may
+                if plan[i][1]["slot0"]["sha"] == slot0["sha"]
+                and all(p["id"] in may and joined[str(p["id"])] == p["sha"] for p in plan[i][1]["files"])
+            ]
+            files = max(chains, key=lambda c: sum(len(texts[p["sha"]]) for p in c), default=[])
+            have = {str(p["id"]) for p in files}
+            files += [p for i, p in may.items() if i not in have and bid not in bf.front_ids(plan[i][1])]
+            return bf.make_front(slot0, files, body[bid], texts, top)
+
+        broken: list[str] = []
+        spare = {v[:2] for v in self._spares.values()}
         if remember:
             for b in bricks:
                 keep(b)
+            for b in bricks:  # those with a choice of versions, once the others have their places
+                if str(b["id"]) not in plan:
+                    keep(b, choose=True)
+            for b in bricks:
+                bid = str(b["id"])
+                if bid in broken and (waiting is None or bid == again):
+                    place(bid, repaired(b))
+                    broken.remove(bid)
+            if waiting is not None:
+                waiting[:] = broken
             if bf.REPAIR_SAME_FRONT:
                 was = set(joined_before)
                 for b in shared:
@@ -6267,10 +6363,12 @@ class StudioKernel:
                     if bid in plan and bid not in was and any(
                         o != bid and o in plan and plan[o][1]["front"] == plan[bid][1]["front"] for o in shared_ids
                     ):
-                        plan[bid] = fresh(b)
+                        place(bid, fresh(b))
+            for bid, front in hidden:
+                self._fronts.drop_version(bid, front)
         for b in (*shared, *(b for b in bricks if bf.is_private(b))):
             if str(b["id"]) not in plan:
-                plan[str(b["id"])] = fresh(b)
+                place(str(b["id"]), fresh(b))
         return plan, texts
 
     def _joined_still_visible(self, view: CallerView, joined: Sequence[str]) -> bool:
@@ -6290,8 +6388,8 @@ class StudioKernel:
                     return False
         return True
 
-    def _arm_front_refresh(self) -> None:
-        """Compile bricks with an old front again once the page has been idle.
+    def _arm_front_refresh(self, delay: Optional[float] = None) -> None:
+        """Compile bricks again that wait for a new front, or whose front is old, once nothing else happens.
 
         This is a timer because idle means that nothing happens: there is no event to wait for.
         """
@@ -6299,9 +6397,17 @@ class StudioKernel:
             if self._front_timer is not None:
                 self._front_timer.cancel()
                 self._front_timer = None
-            if self._closed or not self._fronts.stale(self._joined_bodies):
+            if self._closed:
                 return
-            self._front_timer = threading.Timer(bf.IDLE_SECONDS, self._refresh_when_idle)
+            if delay is None:
+                rests = [self._rest_left(i) for i in self._front_waiting]
+                if rests:
+                    delay = max(bf.REPAIR_SECONDS, min(rests))
+                elif self._fronts.stale(self._joined_bodies):
+                    delay = bf.IDLE_SECONDS
+                else:
+                    return
+            self._front_timer = threading.Timer(delay, self._refresh_when_idle)
             self._front_timer.daemon = True
             self._front_timer.start()
 
@@ -6310,8 +6416,8 @@ class StudioKernel:
             self._front_timer = None
             busy = bool(self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
         if busy:
-            self._arm_front_refresh()
-        else:
+            self._arm_front_refresh(bf.IDLE_SECONDS)
+        elif not self.repair_next_front():
             self.refresh_stale_fronts()
 
     def refresh_stale_fronts(self) -> list[str]:
@@ -6323,6 +6429,61 @@ class StudioKernel:
             self._try_sync_kv_nonfatal()
             self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": stale, "bus_revision": self.bus_revision})
         return stale
+
+    def _rest_left(self, brick_id: str) -> float:
+        """Seconds until this brick may be compiled again. Files that come and go all the time must not compile for ever."""
+        now = time.monotonic()
+        with self._lock:
+            done = self._repairs[brick_id] = [t for t in self._repairs.get(brick_id, ()) if now - t < bf.REPAIR_WINDOW]
+            return 0.0 if len(done) < bf.MAX_REPAIRS else done[-bf.MAX_REPAIRS] + bf.REPAIR_WINDOW - now
+
+    def repair_next_front(self) -> Optional[str]:
+        """Compile the first brick again that lacks wording of a file that left. The sync at the end arms the timer for
+        the next one. Returns the brick's id."""
+        with self._lock:
+            tid, waiting = self.active_thread_id, list(self._front_waiting)
+        with self._chat_scope(tid):  # so that the tool results of the open conversation stay joined
+            done, _ = self._repair_front(waiting)
+        if done:
+            self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": [done], "bus_revision": self.bus_revision})
+        return done
+
+    def _repair_front(self, waiting: Sequence[str], **sync_args: Any) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+        """One sync with a new front for the first of these bricks. The old brick stays in use when that fails."""
+        if not waiting or not self._front_lock.acquire(timeout=bf.WAIT_SECONDS):
+            return None, None
+        try:
+            with self._lock:
+                bid = None if self._closed else next((i for i in waiting if self._rest_left(i) <= 0), None)
+                if bid is None:
+                    return None, None
+                if bid in self._front_waiting:  # else another question had it done while this one waited for the lock
+                    self._repairs[bid].append(time.monotonic())
+                self._compile_again = bid
+            return bid, self._sync_kv_once(**sync_args)
+        except Exception:
+            return None, None  # the next change or question tries again
+        finally:
+            self._compile_again = None
+            self._front_lock.release()
+
+    def _settle_fronts(self, **sync_args: Any) -> dict[str, Any]:
+        """Join for a question: repair for at most WAIT_SECONDS, then leave out what is not ready, to go as text."""
+        end = time.monotonic() + bf.WAIT_SECONDS
+        res = self._sync_kv_once(**sync_args)
+        while res.get("waiting_ids") and time.monotonic() < end:
+            _, again = self._repair_front(res["waiting_ids"], **sync_args)
+            if again is None:
+                break
+            res = again
+        out = set(res.get("waiting_ids") or ())
+        if not out or not getattr(self.adapter, "supports_brick_ids", False):
+            return res  # a mounted checkpoint cannot leave a brick out
+        meta = [m for m in res["brick_meta"] if m["id"] not in out]
+        return {
+            **res, "brick_meta": meta, "helios_brick_ids": [m["helios_brick_id"] for m in meta], "as_text_ids": sorted(out),
+            "total_tokens": sum(int(m["tokens"]) for m in meta), "total_pages": sum(int(m["pages"]) for m in meta),
+        }
 
     def forget_brick(self, brick_id: str) -> dict[str, Any]:
         """Take a brick out for good: also compile every brick again that was compiled behind it.
@@ -6373,6 +6534,13 @@ class StudioKernel:
                 pass
         self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
+        with self._lock:
+            here = {b["id"] for b in self.active_bricks} | set(self.vault_bricks)
+        for i in here:  # versions that swarm lanes made: nobody holds them, and the file may stand in their fronts
+            try:
+                self.adapter.evict_brick(i) if isinstance(self.adapter, HeliosAdapter) else None
+            except Exception:
+                pass
         again = [str(m["title"]) for m in sync_res.get("brick_meta") or [] if m["id"] in hit and not m.get("cached")]
         self.emit("state_sync", {"reason": "kv_forget", "brick_id": brick_id, "bus_revision": self.bus_revision})
         return {"ok": True, "forgotten": title, "read_again": again, "sync": sync_res}
@@ -7376,6 +7544,27 @@ class StudioKernel:
             }
             return list(self._parked.values())
 
+    def _keep_spare(self, brick_id: str, handle: Optional[str]) -> None:
+        """Note the handle a brick had until now, before another front takes its place."""
+        rec = self._fronts.recs.get(brick_id)
+        if handle and rec and isinstance(self.adapter, HeliosAdapter):  # other backends hold one version of a brick
+            self._spares.pop(handle, None)
+            self._spares[handle] = (brick_id, str(rec["front"]), str(rec["body"]))
+
+    def _spare_handles(self, plan: _ReaderPlan) -> list[str]:
+        """Handles of second versions to hold on to: only for bricks still here, with the text they have now, and only
+        while their front is remembered. A forgotten, hidden, cut or edited text is let go here."""
+        with self._lock:
+            use = {*self._active_helios_ids.values(), *self._parked.values()}
+            fronts = {(i, r["front"]) for i, rows in self._fronts.older.items() for r in rows}
+            kept = {
+                h: v for h, v in self._spares.items()
+                if h not in use and v[:2] in fronts and (plan.resident is None or h in plan.resident or h in plan.handles)
+                and (v[0] in self.vault_bricks or self._joined_bodies.get(v[0]) == v[2])
+            }
+            self._spares = dict(list(kept.items())[-bf.KEEP_SPARES :])
+            return list(self._spares)
+
     def sync_kv(
         self,
         override_bricks: Optional[list[dict[str, Any]]] = None,
@@ -7383,8 +7572,25 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         skip_mount: bool = False,
         system_prompt: Optional[str] = None,
+        for_question: bool = False,
     ) -> dict[str, Any]:
-        """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans."""
+        """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans.
+
+        `for_question`: a request follows at once, so bricks that lack wording of a file that left are compiled again
+        first, or left out of the result so that the caller sends them as text. A coding run always asks this way.
+        """
+        if override_bricks is None and (for_question or self._active_coding_runners):
+            return self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
+        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
+
+    def _sync_kv_once(
+        self,
+        override_bricks: Optional[list[dict[str, Any]]] = None,
+        model_id: str = "",
+        view: Optional[CallerView] = None,
+        skip_mount: bool = False,
+        system_prompt: Optional[str] = None,
+    ) -> dict[str, Any]:
         adapter = self.adapter
         narrowed = view is not None and (view.horizon_rank is not None or view.strip_summaries)
         plan = adapter.begin_plan() if isinstance(adapter, HeliosAdapter) and not narrowed else None
@@ -7396,19 +7602,22 @@ class StudioKernel:
                     if self.bus_revision != result["bus_revision"] or self.adapter is not adapter:
                         self._last_sync_fast_key = None
                         raise RuntimeError("Studio bus changed before Helios publication")
-                    published = [m["helios_brick_id"] for m in result["brick_meta"]] + self._parked_handles(plan)
+                    published = [m["helios_brick_id"] for m in result["brick_meta"]] + [
+                        *self._parked_handles(plan), *self._spare_handles(plan)
+                    ]
             return result
         except ServerBusyError:
             with self._lock:
-                parked, self._parked = set(self._parked.values()), {}
+                parked, self._parked = {*self._parked.values(), *self._spares}, {}
+                self._spares = {}
             if not parked:
                 raise
-            if plan is not None:  # the taken-out bricks go first when memory is short
+            if plan is not None:  # the taken-out bricks and second versions go first when memory is short
                 published = [h for h in adapter._readers.get(self, ()) if h not in parked]
         finally:
             if plan is not None:
                 plan.adapter.finish_plan(plan, self, published)
-        return self.sync_kv(override_bricks, model_id, view, skip_mount, system_prompt)
+        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
 
     def _sync_kv(
         self,
@@ -7469,6 +7678,7 @@ class StudioKernel:
                     not self._pending_patch_ids
                     and pre_fast_key == self._last_sync_fast_key
                     and self._last_sync_fast_res is not None
+                    and self._compile_again is None
                     and self._joined_still_visible(eff_view, [m["id"] for m in self._last_sync_fast_res.get("brick_meta") or []])
                 ):
                     cached = dict(self._last_sync_fast_res)
@@ -7518,6 +7728,7 @@ class StudioKernel:
                 self._park_map()
                 self._active_helios_ids.clear()
                 self._active_brick_keys.clear()
+                self._front_waiting, self._joined_bodies = [], {}
                 self.brick_page_map = {}
                 for b in self.active_bricks:
                     if holds_kv and (b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"):
@@ -7591,10 +7802,12 @@ class StudioKernel:
         user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
         fronts: dict[str, tuple[str, dict[str, Any]]] = {}
         front_texts: dict[str, str] = {}
+        waiting: list[str] = []
         if holds_kv:
             fronts, front_texts = self._plan_fronts(
                 user_bricks, stable_primer, t0_gpu_brick, eff_view,
                 remember=not is_narrowed_view, joined_before=prev_mounted_ids, system_prompt=eff_sys_prompt,
+                again=self._compile_again, waiting=waiting,
             )
 
         def _do_extract_and_mount(retry: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
@@ -7833,7 +8046,11 @@ class StudioKernel:
                 self._active_helios_ids.pop(oid, None)
                 self._active_brick_keys.pop(oid, None)
             if not is_narrowed_view:
+                self._front_waiting = list(waiting)
                 for m in brick_meta:
+                    before = self._active_helios_ids.get(m["id"]) or self._parked.get(m["id"])  # parked: just put back
+                    if before != m["helios_brick_id"]:
+                        self._keep_spare(m["id"], before)
                     self._active_helios_ids[m["id"]] = m["helios_brick_id"]
 
                 # Update residency on active_bricks without erasing human-mounted bricks outside policy view
@@ -7891,6 +8108,7 @@ class StudioKernel:
                 "view_cache_hit": view_cache_hit,
                 "tokens_recompute_avoided": avoided_this_mount,
                 "inline_count": len(inline_bricks),
+                "waiting_ids": waiting,
                 "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "synced_at": round(time.time(), 3),
             }
@@ -12111,6 +12329,7 @@ class StudioKernel:
                             model_id=model_id,
                             view=chat_view,
                             skip_mount=adapter_supports_brick_ids,
+                            for_question=True,
                         )
                     pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
                     pinned_ckpt = mount_info["checkpoint_id"]
@@ -12515,6 +12734,8 @@ class StudioKernel:
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
                 self._pinned_generations.pop(gen_id, None)
+            if use_native_kv:
+                self._arm_front_refresh()
 
         if cancelled:
             reason = str(scope.metadata.get("cancel_reason") or "cancelled") if scope else "cancelled"
@@ -15313,6 +15534,7 @@ class StudioKernel:
             if self._front_timer is not None:
                 self._front_timer.cancel()
             self._parked.clear()
+            self._spares.clear()
         self._fronts.close()
         try:
             self.evict_mounted_bricks()

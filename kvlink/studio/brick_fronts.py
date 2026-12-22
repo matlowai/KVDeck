@@ -22,6 +22,13 @@ EDIT_KEEPS_FRONT = True  # an edited or swapped-in brick uses the front of the b
 REPAIR_SAME_FRONT = True  # a brick put back beside one with the very same front is compiled again, or they hide each other
 MAX_FRONT_CHANGES = 3  # so many edits or removals of files in a front, then the brick is compiled again when idle
 IDLE_SECONDS = 20.0
+REPAIR_SHARED = True  # a brick is compiled again when a file that shares wording with it has left; False: it stays as it is
+SHARED_WORDS = 16  # so many equal words in a row count as shared wording; harm was measured from 24 on
+KEEP_VERSIONS = 2  # versions of one brick, each behind another front; the first one is found again when a file comes back
+KEEP_SPARES = 64  # so many second versions stay on the model server; they go first when its memory is full
+REPAIR_SECONDS = 1.0  # after the last change, so that a row of changes is repaired once
+WAIT_SECONDS = 2.0  # so long a question waits for repairs; what is left goes along as plain text for this question
+MAX_REPAIRS, REPAIR_WINDOW = 4, 600.0  # so many repairs of a brick in so many seconds, then plain text until it rests
 KEEP_TAKEN_OUT = 8  # so many taken-out bricks stay on the model server, so putting one back compiles nothing
 
 MAP_ID = "t0_repo_anchor"
@@ -51,6 +58,44 @@ RECIPE = "chain"
 
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+_FILLER = re.compile(r"\n#(?: x)*\n\Z")  # written by HeliosAdapter.whole_pages
+_COMMENT = re.compile(r"\s*(?:#|//|/\*|<!--)")
+_COMMENT_GOES_ON = re.compile(r"\s*(?:#|//|/?\*|<!--)")
+_LICENCE = re.compile(r"licen[cs]e|copyright|spdx", re.I)
+_IMPORTS = re.compile(
+    r"^[ \t]*import\s*(?:type\s*)?[\w*, \t]*\{[^}]*\}\s*from\s*[\"'][^\"'\n]+[\"'];?"
+    r"|^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n]*)|import[ \t][^\n]*|#include[^\n]*"
+    r"|(?:const|let|var)[^\n=]*=[ \t]*require\([^\n]*)",
+    re.M,
+)
+
+
+def own_words(text: str) -> list[str]:
+    """The words that count as wording of this file: not its title, the filler, a licence at the top or imports."""
+    text = _FILLER.sub("\n", text)
+    lines = text.split("\n")
+    if lines[0].startswith("### "):
+        lines = lines[1:]
+    kept, i = [], 0
+    while i < len(lines):
+        j = i
+        while i < 60 and j < len(lines) and (_COMMENT if j == i else _COMMENT_GOES_ON).match(lines[j]):
+            j += 1
+        if j == i:
+            j += 1
+        elif _LICENCE.search("\n".join(lines[i:j])):
+            i = j
+            continue
+        kept += lines[i:j]
+        i = j
+    return _IMPORTS.sub("", "\n".join(kept)).split()
+
+
+def word_runs(text: str) -> frozenset[int]:
+    words = own_words(text)
+    return frozenset(hash(tuple(words[i : i + SHARED_WORDS])) for i in range(len(words) - SHARED_WORDS + 1))
 
 
 def is_private(brick: Mapping[str, Any]) -> bool:
@@ -120,6 +165,10 @@ class FrontStore:
         self.recs: dict[str, dict[str, Any]] = {}
         self.threads: dict[str, dict[str, dict[str, Any]]] = {}
         self._bodies: dict[str, str] = {}
+        # Second versions, in memory only: after a restart a file that comes back costs one compile.
+        self.older: dict[str, list[dict[str, Any]]] = {}
+        self._runs: dict[str, frozenset[int]] = {}  # of texts, by hash; numbers only, no text
+        self._shares: dict[tuple[str, str], bool] = {}
         if path and path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -203,6 +252,81 @@ class FrontStore:
                 self._texts[key] = found
             return found
 
+    # --- shared wording ---
+
+    def runs(self, key: str, text: Optional[str] = None) -> Optional[frozenset[int]]:
+        """Runs of words of a text, by its hash. None when the text is not known."""
+        with self._lock:
+            found = self._runs.get(key)
+            if found is None:
+                text = self.text(key) if text is None else text
+                if text is None:
+                    return None
+                if len(self._runs) >= 256:
+                    self._runs.clear()
+                if len(self._shares) >= 65536:
+                    self._shares.clear()
+                found = self._runs[key] = word_runs(text)
+            return found
+
+    def missing(self, rec: Mapping[str, Any], body: str, joined: Mapping[str, str], texts: Mapping[str, str]) -> list[str]:
+        """Files of this front that shared wording with the brick and are gone, or no longer hold that wording.
+
+        The model stores repeated wording as "the same as before", so without that file it cannot be quoted any more.
+        `body` is the hash of the brick's text now, `joined` the hashes of all joined bricks by id.
+        This is a script test for equal words. It does not see wording that was put in other words, nor a licence block or
+        imports: those would send whole projects back to the compiler, and may be quoted wrongly after a removal.
+        """
+        out = []
+        for piece in rec["files"]:
+            now = joined.get(piece["id"])
+            if now == piece["sha"]:
+                continue
+            mine, theirs = self.runs(body, texts.get(body)), self.runs(piece["sha"], texts.get(piece["sha"]))
+            if mine is None or theirs is None:
+                out.append(piece["id"])  # cannot be checked
+                continue
+            shared = mine & theirs
+            if shared and (now is None or not shared <= (self.runs(now, texts.get(now)) or frozenset())):
+                out.append(piece["id"])
+        return out
+
+    def shares(self, one: str, other: str, texts: Mapping[str, str]) -> bool:
+        """Whether two texts, by hash, have wording in common. Unknown texts count as sharing."""
+        with self._lock:
+            found = self._shares.get((one, other))
+            if found is None:
+                a, b = self.runs(one, texts.get(one)), self.runs(other, texts.get(other))
+                if a is None or b is None:
+                    return True
+                found = self._shares[one, other] = not a.isdisjoint(b)
+            return found
+
+    # --- versions ---
+
+    def versions(self, brick_id: str) -> list[dict[str, Any]]:
+        """The front in use, then the ones used before."""
+        with self._lock:
+            return [r for r in (self.recs.get(brick_id), *self.older.get(brick_id, ())) if r is not None]
+
+    def _set(self, brick_id: str, rec: Mapping[str, Any]) -> None:
+        """Use this front from now on and keep the one it replaces."""
+        same = lambda r: [p["sha"] for p in (r["slot0"], *r["files"])] == [p["sha"] for p in (rec["slot0"], *rec["files"])]
+        rest = [r for r in self.versions(brick_id) if not same(r)] if REPAIR_SHARED else []
+        self.recs[brick_id] = copy.deepcopy(dict(rec))
+        self.older[brick_id] = rest[: KEEP_VERSIONS - 1]
+        if not self.older[brick_id]:
+            del self.older[brick_id]
+
+    def drop_version(self, brick_id: str, front: str) -> None:
+        """Forget one front of a brick, because it holds text that may not be seen any more."""
+        with self._lock:
+            if (self.recs.get(brick_id) or {}).get("front") == front:
+                del self.recs[brick_id]
+            kept = [r for r in self.older.pop(brick_id, ()) if r["front"] != front]
+            if kept:
+                self.older[brick_id] = kept
+
     # --- fronts ---
 
     def rebuild(
@@ -236,7 +360,7 @@ class FrontStore:
             before = json.dumps(self.recs, sort_keys=True)
             edited = {i for i, h in bodies.items() if self._bodies.get(i, h) != h}
             for i, rec in recs.items():
-                self.recs[i] = copy.deepcopy(dict(rec))
+                self._set(i, rec)
             for rec in self.recs.values():
                 rec["changes"] = int(rec.get("changes") or 0) + sum(
                     1 for piece in rec["files"] if piece["id"] in edited and piece["sha"] != bodies[piece["id"]]
@@ -269,6 +393,7 @@ class FrontStore:
         with self._lock:
             for i in brick_ids:
                 self.recs.pop(i, None)
+                self.older.pop(i, None)
         self.save()
 
     def inherit(self, new_id: str, old_id: str) -> None:
@@ -290,7 +415,8 @@ class FrontStore:
 
     def open_thread(self, thread_id: str) -> None:
         with self._lock:
-            self.recs.update(copy.deepcopy(self.threads.get(thread_id) or {}))
+            for i, rec in (self.threads.get(thread_id) or {}).items():
+                self._set(i, rec)
 
     def copy_thread(self, parent_id: str, child_id: str) -> None:
         with self._lock:
@@ -306,12 +432,24 @@ class FrontStore:
     # --- forgetting and tidying ---
 
     def forget(self, brick_id: str, files: Iterable[str] = ()) -> list[str]:
-        """Drop every front that holds this brick's text, saved conversations included. Returns the bricks concerned."""
+        """Drop every front that holds this brick's text, second versions and saved conversations included.
+
+        Returns the bricks whose front in use held it.
+        """
         files = [f for f in files if f]
         with self._lock:
             hit = [i for i, rec in self.recs.items() if holds(rec, brick_id, files)]
             for i in hit:
                 del self.recs[i]
+            self.recs.pop(brick_id, None)
+            self.older.pop(brick_id, None)
+            for i, rows in list(self.older.items()):
+                kept = [r for r in rows if not holds(r, brick_id, files)]
+                self.older[i] = kept
+                if not kept:
+                    del self.older[i]
+            self._runs.clear()
+            self._shares.clear()
             for rows in self.threads.values():
                 for i in [i for i, rec in rows.items() if i == brick_id or holds(rec, brick_id, files)]:
                     del rows[i]
@@ -325,7 +463,8 @@ class FrontStore:
             if keep is not None:
                 alive = set(keep)
                 self.recs = {i: r for i, r in self.recs.items() if i in alive}
-            every = [*self.recs.values(), *(r for rows in self.threads.values() for r in rows.values())]
+                self.older = {i: r for i, r in self.older.items() if i in alive}
+            every = [*self.recs.values(), *(r for rows in self.older.values() for r in rows), *(r for rows in self.threads.values() for r in rows.values())]
             used = {p["sha"] for r in every for p in (r["slot0"], *r["files"])}
             self._texts = {k: v for k, v in self._texts.items() if k in used}
             if self._dir and self._dir.is_dir():

@@ -58,7 +58,7 @@ Muse Glimmer 1.5 30B and Inkling 2 Mini show the same fault. The same repair bri
 
 → [Other models](other-models.md)
 
-There is a limit that we have to state plainly. Suppose a file that stood in front is taken out later. Can the bricks behind it still quote wording that they shared with it? **No, not if the files look alike.** Of 12 paragraphs from look-alike sheets, none came back word for word, and normal reading got all 14 of its own. Real library files did not suffer: 24 of 24. Real files that are nearly identical did: 23 of 32, against 29 of 32. A repair is being tested.
+There is a limit that we have to state plainly. Suppose a file that stood in front is taken out later. Can the bricks behind it still quote wording that they shared with it? **No, not if the files look alike.** Of 12 paragraphs from look-alike sheets, none came back word for word, and normal reading got all 14 of its own. Real library files did not suffer: 24 of 24. Real files that are nearly identical did: 23 of 32, against 29 of 32. **Since the afternoon of December 22, KVDeck Studio repairs this by itself:** when a file leaves, it compiles only those bricks again that shared wording with it. On the nearly identical files that brought copies from 19 of 32 to 28 of 32 through Studio. The same files as plain text got 29.
 
 ## 6. The helpful sheet that did not help
 

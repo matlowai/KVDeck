@@ -43,7 +43,7 @@ Only questions that all three got, word for word the same, about the same files 
 | Facts and quotes, all echoes | 201 | 200 | 201 | 201 |
 | Everyday questions, all echoes | 128 | 125 | 127 | 128 |
 | Everyday questions, last three look-alikes | 126 | 123 | 126 | 126 |
-| Mostly quotes after files in front were taken out, with the repair below | 78 | **76** | **39** | 74 |
+| Mostly quotes after files in front were taken out, with the repair below. The new rule here is still without Studio's repair | 78 | **76** | **39** | 74 |
 
 These are raw scores. "Everyday questions" are things like: which files import this module, what is the first function in each file, who defines this class. Some misses there are mistakes in our own answer key, others are real, see below.
 
@@ -55,14 +55,14 @@ These are raw scores. "Everyday questions" are things like: which files import t
 
 ## Quotes can come back
 
-The new rule has [a known fault](kv-cache-as-ram.md#what-we-cannot-say): take out the files in front, and a look-alike behind them cannot be quoted word for word. The cure may be small. **Compile one of the remaining look-alikes again, with no look-alike in front of it.** With half of the files taken out:
+The new rule had a fault: take out the files in front, and a look-alike behind them cannot be quoted word for word. The cure may be small. **Compile one of the remaining look-alikes again, with no look-alike in front of it.** With half of the files taken out:
 
 | Files | Before | After | Normal reading |
 |---|---|---|---|
 | Near-identical settings files from Transformers | 6 of 11 | 31 of 32 | 29 of 32 |
 | Look-alike rule sheets | 0 of 16 | 16 of 16 | 16 of 16 |
 
-This was measured with the echo chain, not yet with the rule that KVDeck uses today. A repair for KVDeck itself is being tested.
+This was measured with the echo chain. KVDeck Studio has [a repair of its own](how-a-perfect-law-fell.md#when-a-file-leaves) since the same day. It compiles every brick again that shared wording with the file that left. Whether one brick is enough there too is being tested.
 
 Why one is enough: the bricks behind it seem to hold shared wording only as "same as before". If one loaded brick has the full wording, the model can look it up there.
 
