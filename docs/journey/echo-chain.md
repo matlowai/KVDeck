@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 14:08 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 14:27 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Mostly sets of 7 files. KVDeck's own files at 2,048 tokens each |
@@ -49,6 +49,8 @@ Only questions that all three got, word for word the same, about the same files.
 
 So: clearly better at quoting after a change, equal at comparing files, and perhaps one or two in a hundred worse at everyday questions. That small gap is neither proven nor ruled out. The new rule stands here without [Studio's repair](how-a-perfect-law-fell.md#when-a-file-leaves).
 
+**On a whole project full of twins it beat the new rule.** Isaac Lab, robot settings, 104,576 tokens, files swapped in from RAM and edited, the same 120 questions in two runs: echo chain 226 of 240, new rule 211, normal reading 228. Against the new rule it was right 18 times where that was wrong, and wrong 3 times where that was right (sign test p = 0.001). [Details](real-codebases.md#the-stress-test-projects-full-of-look-alikes). This is one project. Ordinary projects are next.
+
 An earlier form was tied on 477 questions: echo chain 475, new rule 477, normal reading 476.
 
 **The values in the echo do not matter.** We put wrong values into the echoed lines and kept the true file names. The score stayed at 167 of 168. Our reading of it: the brick learns that others have this kind of line too, and that seems to be enough.
@@ -84,6 +86,6 @@ Why one is enough: the bricks behind it seem to hold shared wording only as "sam
 - Old values in the echo of look-alike files, with more sets.
 - Can a brick be carried into another project, with other neighbours?
 - Text without clear lines: prose, tables, minified code.
-- Whole projects, other models, thinking off.
+- More whole projects, other models, thinking off.
 
 One trap we fell into: marking the left-out lines with "..." made the model call the *real* files truncated. A blank line works better.
