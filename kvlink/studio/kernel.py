@@ -6360,7 +6360,9 @@ class StudioKernel:
                 was = set(joined_before)
                 for b in shared:
                     bid = str(b["id"])
-                    if bid in plan and bid not in was and any(
+                    # Only a brick that is new here, or that took up an older front of its own. The others are joined already.
+                    now = (self._fronts.recs.get(bid) or {}).get("front")
+                    if bid in plan and (bid not in was or plan[bid][1]["front"] != now) and any(
                         o != bid and o in plan and plan[o][1]["front"] == plan[bid][1]["front"] for o in shared_ids
                     ):
                         place(bid, fresh(b))
@@ -6524,6 +6526,7 @@ class StudioKernel:
                     thr["hot_brick_id"] = None if thr.get("hot_brick_id") in refs else thr.get("hot_brick_id")
                     changed_threads.append(copy.deepcopy(thr))
             self._last_sync_fast_key = None
+            self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
         for thr in changed_threads:
             self.time_machine.save_thread(thr)

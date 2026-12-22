@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import random
 import re
 import threading
@@ -598,6 +599,19 @@ def test_two_files_put_back_one_after_the_other(alike: StudioKernel) -> None:
     assert compiles(k, lambda: k.mount_entity(b, tier="T1")) == 0 and not has_loop(leaning(k)) and k._front_waiting == []
 
 
+@pytest.mark.parametrize("first", ["ash", "fir"])
+def test_an_older_front_is_not_used_beside_a_brick_with_the_same_one(alike: StudioKernel, first: str) -> None:
+    k = alike
+    a, = add(k, "ash")
+    f = k.swap_brick(a, path="fir.md") and ids_of(k, "fir")[0]  # fir stands where ash stood: right behind slot 0
+    b, = add(k, "birch")
+    k.mount_entity(a, tier="T1")
+    assert set(behind(k, "ash")) == {"fir", "birch"}
+    k.reorder_bricks([a, f, b] if first == "ash" else [f, a, b])
+    k.evict_brick(b)  # ash has wording of birch, and its older front, right behind slot 0, would hide fir
+    assert behind(k, "ash") == ["fir"] and behind(k, "fir") == [] and k._front_waiting == []
+
+
 def ask(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], str]:
     """One question. Returns the bricks and the text that reach the model."""
     sent: list = []
@@ -829,16 +843,24 @@ def test_random_sequences_keep_the_rules(tmp_path: Path, block: int) -> None:
             k.close()
 
 
+FIRST_SEED = int(os.environ.get("KVDECK_TEST_SEED") or random.SystemRandom().randrange(10**6))
+ORDERS = int(os.environ.get("KVDECK_TEST_ORDERS") or 16)
+
+
 @pytest.mark.parametrize("block", range(4))
 def test_random_sequences_with_shared_wording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: int) -> None:
     """After every step: no version anywhere holds forgotten or old text, no joined brick or second version a hidden one,
-    a question gets only bricks that fit, and no two bricks lean on each other."""
+    a question gets only bricks that fit, no two bricks lean on each other, and no two have the same front.
+
+    Every run tries other orders. A failure names its seed: KVDECK_TEST_SEED=<seed> runs it again, as the first one.
+    KVDECK_TEST_ORDERS=400 tries that many."""
     monkeypatch.setattr(bf, "REPAIR_SECONDS", 600.0)
     monkeypatch.setattr(bf, "MAX_REPAIRS", 99)
     parts = ["the steam wand is wiped after the last order and the side door is locked before the front door by Ruta",
              "write every refund in the blue book with the time and your initials so that the desk can find it again"]
-    for seed in range(block * 4, block * 4 + 4):
+    for seed in range(FIRST_SEED + block, FIRST_SEED + ORDERS, 4):
         rng, k = random.Random(seed), make(tmp_path / str(seed))
+        print(f"KVDECK_TEST_SEED={seed}")  # pytest shows it when anything below fails
         rev, hidden, forgotten, log = dict.fromkeys(NAMES, 0), set(), set(), []
         write = lambda n: sheet(n, rev[n], " Then ".join(p for p in parts if rng.random() < 0.7))
         for n in NAMES:

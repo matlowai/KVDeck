@@ -120,10 +120,9 @@ def kinds(k: StudioKernel) -> set[str]:
 
 
 def test_what_still_holds_a_forgotten_file(k: StudioKernel) -> None:
-    """The recorded history keeps a copy of every file that was mounted when a question was asked, and the last join result
-    keeps the first 140 characters of each page until the next join. Nothing else."""
+    """Only the recorded history: it keeps a copy of every file that was mounted when a question was asked."""
     k.forget_brick(k.ids["ash"])  # type: ignore[attr-defined]
-    assert kinds(k) <= {"content_blobs of the time machine", "last result"}
+    assert kinds(k) == {"content_blobs of the time machine"}
 
 
 def test_what_still_holds_a_hidden_file(k: StudioKernel) -> None:
@@ -142,7 +141,7 @@ def test_what_still_holds_a_line_that_was_edited_out(k: StudioKernel) -> None:
     k.sync_kv(skip_mount=True)
     assert kinds(k) == {"model server", "undo", "fronts", "saved fronts", "content_blobs of the time machine"}
     k.forget_brick(k.ids["ash"])  # type: ignore[attr-defined]
-    assert kinds(k) <= {"undo", "content_blobs of the time machine", "last result"}
+    assert kinds(k) == {"undo", "content_blobs of the time machine"}
 
 
 def test_the_page_counter_never_keeps_a_text(k: StudioKernel) -> None:

@@ -98,7 +98,7 @@ KVDeck Studio compiles each new file behind the files that are already loaded. A
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - Files are compiled one after another. Since December 22 the files in front are read once, and not again for every brick: 45,820 tokens instead of 232,929 for eight real files.
 - A brick carries traces of the files that stood in front of it. When you ask Studio to forget a file, it compiles the bricks behind that file again.
-- **"Forget" does not reach the history yet.** For its "what changed since then" view, Studio keeps a full copy of every file that was loaded when you asked a question. The copy lies in a database on your own disk and stays after "forget". Undo can also bring back the text from before an edit. If a password was in a file, change the password.
+- **"Forget" does not reach the history yet.** For its "what changed since then" view, Studio keeps a full copy of every file that was loaded when you asked a question. The copy lies in a database on your own disk and stays after "forget". In a git project, a copy also goes into the project's own `.git` folder, outside any commit. Undo can also bring back the text from before an edit. If a password was in a file, change the password.
 
 On [four whole projects](real-codebases.md) the new rule answered 439 of 480 questions, normal reading 441, the old law 351. The next idea is [a much shorter front](echo-chain.md).
 
@@ -119,6 +119,8 @@ Copies of 6 lines or a paragraph after the first half of the files was taken out
 | Ordinary library files | 15 of 16 | 16 of 16 | 15 of 16 |
 
 Facts, a new order of the files, and questions over all files were as good as before. In 11 of the 32 answers in the first row, some files went along as text.
+
+**A fault in the first version, repaired the same day.** A brick could go back to an older version of itself that did not know one of the files loaded now. The two files then hid each other, and the model gave the value of the wrong one. It took a rare order of steps: load a file, swap it for another, add a third, bring the first one back in front, take the third one out. In our random tests 1 of 120 orders did it. If you use a version from the afternoon of December 22, please update.
 
 **What it does not cover:** licence headers and import lines are left out of the comparison, because almost every file shares them, so they may still be quoted wrongly. Reworded text is not found either.
 
