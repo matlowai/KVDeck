@@ -26,16 +26,24 @@ What we took from it: one perfect run is a hint, not a law. And ask questions th
 
 **What happens:** bricks compiled behind the same text can hide each other. The model then says a loaded file is missing, or gives another file's value. It is worst when files look alike.
 
-Four files that all use the same setting name, 32 values, Qwen4-35B-A3B on Flare, thinking off:
+Four files that all use the same setting name, 32 values, Qwen4-35B-A3B on Flare, thinking off. (Corrected the same day: an earlier version gave the test's total sizes, 8k and 32k, as tokens per file.)
 
 | Tokens per file | Old law | Each file behind the files before it | Normal reading |
 |---|---|---|---|
-| 8k | 8 / 32 | 32 / 32 | 32 / 32 |
-| 32k | 7 / 32 | 32 / 32 | 31 / 32 |
+| 1,600 | 8 / 32 | 32 / 32 | 32 / 32 |
+| 6,528 | 7 / 32 | 32 / 32 | 31 / 32 |
 
-Reorder test, 24 questions, two runs at about 2k tokens per file: old law 19 and 17, new rule 24 and 24, normal reading 24 and 24.
+Reorder test, 8 files, about 2k tokens in all, 24 questions, two runs: old law 19 and 17, new rule 24 and 24, normal reading 24 and 24.
 
 **Why we missed it:** the December test ran each scene once, and every value had a name of its own. Repeated eight times per scene, it gives 19 of 24, against 24 of 24 for normal reading.
+
+**It is not only Qwen4.** Inkling 2 Mini, which has no recurrent layers, shows the same fault. First small run: four files of 2,048 tokens that share a setting name, 32 values, thinking off:
+
+| Joined | Old law | New rule | Normal reading |
+|---|---|---|---|
+| Same order | 5 / 32 | 32 / 32 | 32 / 32 |
+| New order | 11 / 32 | 32 / 32 | 32 / 32 |
+| Edited, one file removed, new order | 19 / 32 | 32 / 32 | 32 / 32 |
 
 **What is not to blame:** moving a brick. The position shift was exact wherever we compared it. In our tests most of the damage sat in the stored values, which a position shift does not touch.
 
@@ -61,7 +69,7 @@ Reorder test, 24 questions, two runs at about 2k tokens per file: old law 19 and
 | 7 Nothing extra for one file | Open | Open | Open | Open | Open |
 | 8 Most relevant file last | Open | Open | Open | Open | Open |
 | 9 Only name what is loaded | Open | Open | Open | Open | Open |
-| 10 Same text in front of every brick | **Wrong** | Never tried | Possibly wrong, open | Possibly wrong, open | Possibly wrong, open |
+| 10 Same text in front of every brick | **Wrong** | Never tried | **Wrong**, first run | Possibly wrong, open | Possibly wrong, open |
 
 Order: Muse and Inkling first, then Gemma 4. Qwen2.5 and Llama 3 come last. Bricks have never run on Muse, so there every law is untested, not only open.
 
