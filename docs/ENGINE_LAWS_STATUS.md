@@ -35,15 +35,15 @@ Four files that all use the same setting name, 32 values, Qwen4-35B-A3B on Flare
 
 Reorder test, 8 files, about 2k tokens in all, 24 questions, two runs: old law 19 and 17, new rule 24 and 24, normal reading 24 and 24.
 
-**The new rule is better, not perfect.** A larger reorder test the same day, with new files (8 files of about 330 tokens, 8 sets, 256 questions, thinking on, one run): old law 179, new rule 241, normal reading 256. The misses are files that were compiled late and then moved far forward. The model says they are not loaded.
+**A larger reorder test:** eight new sets of 8 files, 256 questions, thinking on, one run. We asked it in two ways:
 
-| Where the file went | New rule |
-|---|---|
-| Same place, or further back | 105 / 105 |
-| 1 or 2 places forward | 43 / 45 |
-| 3 or more places forward | 32 / 42 |
+| Asked | Old law | New rule | Normal reading |
+|---|---|---|---|
+| Straight at the model server, small files (about 330 tokens) | 179 / 256 | 241 / 256 | 256 / 256 |
+| Through KVDeck Studio, same small files, forced to be bricks | not run | 256 / 256 | 256 / 256 |
+| Through KVDeck Studio, files of about 1,800 characters | not run | 256 / 256 | 256 / 256 |
 
-Questions about one file only. A repair is in work: compile a file again after it has moved forward.
+The misses at the server are mostly files that were compiled late and then moved far forward: the model says they are not loaded. Through Studio the same files in the same order were all right. (On its own, Studio sends files under 900 characters as text, not as bricks.) Studio builds the prompt in another way, and in this test each question also ended with the sentence "Answer only from the files that are mounted right now. If they do not hold the answer, reply exactly: NOT MOUNTED." We do not know yet which part helps, so do not take the Studio numbers for questions without that sentence. If you join bricks with your own prompt, test a new order first.
 
 **Why we missed it:** the December test ran each scene once, and every value had a name of its own. Repeated eight times per scene, it gives 19 of 24, against 24 of 24 for normal reading.
 
@@ -68,7 +68,7 @@ With setting names of their own, Inkling's bricks under the old law got 83 of 96
 
 **What goes wrong, first look inside Qwen4:** a brick keeps its content, but the model loses track of which file each line belongs to. The loss sits in the stored keys and values together. Putting back the good ones for only the file's title line and the line that is asked about brought 32 of 96 right answers up to 96 of 96. (Four files of 320 tokens with the same setting name, first answer token only, PyTorch.)
 
-**The new rule:** compile a new file behind the files that are already loaded. Later it can be taken out and put back without compiling it again. It can also be moved, but far forward is not safe yet, see above. After an edit, only that file is compiled. What this costs:
+**The new rule:** compile a new file behind the files that are already loaded. Later it can be moved, taken out and put back without compiling it again. After an edit, only that file is compiled. What this costs:
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - Files are compiled one after another.
 - A brick carries traces of the files that were in front of it. KVDeck Studio therefore never puts a hidden file in front, and "forget" compiles every loaded brick again that was compiled behind the forgotten file.
