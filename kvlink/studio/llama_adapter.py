@@ -399,7 +399,7 @@ class LlamaCppAdapter:
         t0 = time.perf_counter()
         eff_model = model_id or self.default_model
         b_hash = hashlib.sha256(body_text.encode("utf-8", errors="ignore")).hexdigest()[:12]
-        p_hash = hashlib.sha256((primer_text or system_prompt or "").encode("utf-8", errors="ignore")).hexdigest()[:12]
+        p_hash = hashlib.sha256(f"{primer_text or ''}\0{system_prompt or ''}".encode("utf-8", errors="ignore")).hexdigest()[:12]
         cache_key = (brick_id, b_hash, p_hash, eff_model)
         with self._cache_lock:
             cached = self._extracted_cache.get(cache_key)
@@ -407,7 +407,7 @@ class LlamaCppAdapter:
                 return {**cached, "cached": True}
 
         safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", brick_id).strip("_")[:48] or "brick"
-        engine_bid = f"llama_{safe_id}_{b_hash}"
+        engine_bid = f"llama_{safe_id}_{b_hash}_{p_hash}"
         payload: dict[str, Any] = {
             "brick_id": engine_bid,
             "text": body_text,

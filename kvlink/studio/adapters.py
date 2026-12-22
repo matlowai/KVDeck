@@ -17,6 +17,7 @@ Hard Standing Orders & Mythos 5.2 Milestone 2 Hardening:
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -1361,6 +1362,17 @@ def _reconcile_gpu_and_arena(
     }
 
 
+SERVER_BUSY = "awaiting GPU retirement"
+BUSY_PAUSES = (0.25, 0.5, 1.0, 2.0, 4.0)  # seconds; the server frees memory in the meantime but does not say when
+
+
+class ServerBusyError(RuntimeError):
+    """The model server had no free page memory, also after waiting."""
+
+    def __init__(self) -> None:
+        super().__init__("The model server's memory is full at the moment. Nothing is lost. Please try again in a few seconds.")
+
+
 class _ReaderPlan:
     """Pin candidate handles until a Studio kernel publishes or abandons its plan."""
 
@@ -1569,6 +1581,31 @@ class HeliosAdapter:
             return 503, {"error": str(e)}
 
     def _post(self, path: str, payload: dict[str, Any], timeout: int = 180) -> tuple[int, dict[str, Any]]:
+        for pause in (*BUSY_PAUSES, None):
+            st, res = self._post_once(path, payload, timeout)
+            if st != 503 or SERVER_BUSY not in str(res):
+                return st, res
+            if pause is None:
+                raise ServerBusyError()
+            time.sleep(pause)
+        raise AssertionError("unreachable")
+
+    def _open_stream(self, req: urllib.request.Request, timeout_s: float) -> Any:
+        """Open a chat stream. Nothing has been shown before it opens, so a busy server can be asked again."""
+        end = time.monotonic() + timeout_s
+        for pause in (*BUSY_PAUSES, None):
+            try:
+                return urllib.request.urlopen(req, timeout=max(1.0, end - time.monotonic()))
+            except urllib.error.HTTPError as e:
+                raw = e.read()
+                if e.code != 503 or SERVER_BUSY not in raw.decode("utf-8", errors="replace"):
+                    raise urllib.error.HTTPError(req.full_url, e.code, e.reason, e.headers, io.BytesIO(raw)) from None
+            if pause is None or time.monotonic() + pause >= end:
+                raise ServerBusyError()
+            time.sleep(pause)
+        raise AssertionError("unreachable")
+
+    def _post_once(self, path: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=json.dumps(payload).encode("utf-8"),
@@ -1799,6 +1836,9 @@ class HeliosAdapter:
                 else None
             ),
         }
+        for key in ("page_start", "page_end"):  # plain integers on the server: it refuses null, leaving them out means 0
+            if wire_payload[key] is None:
+                del wire_payload[key]
         t0 = time.perf_counter()
         st, res = self._post("/v1/kv/hotswap", wire_payload, timeout=30)
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -2266,6 +2306,7 @@ class HeliosAdapter:
         t0 = time.perf_counter()
         promoter_present = has_promoter_header(body_text)
         safe_body, neutralized_count = _sanitize_brick_body_text_with_count(body_text)
+        primer_text = _sanitize_brick_body_text(primer_text) if primer_text else primer_text  # holds file text too
         eff_model = model_id or self._last_model_id or "default"
         m_hash = sha12(eff_model)[:6]
         p_hash = "root" if not primer_text else sha12(primer_text)
@@ -2302,6 +2343,8 @@ class HeliosAdapter:
             if st == 400 and "core_parameters" in payload and "not declared" in str(res):
                 self._core_parameters_meta = {}
                 payload.pop("core_parameters", None)
+                st, res = self._post("/v1/kv/extract", payload, timeout=180)
+            if st == 500 and "was not published in cache" in str(res):  # the server lost a race with other requests
                 st, res = self._post("/v1/kv/extract", payload, timeout=180)
             wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
             if st != 200:
@@ -2657,7 +2700,7 @@ class HeliosAdapter:
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
 
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
+        with self._open_stream(req, float(timeout_s)) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):

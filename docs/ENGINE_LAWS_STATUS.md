@@ -1,0 +1,68 @@
+# Engine laws: what still stands
+
+December 22, 2026. The laws in the [README](../README.md#architecture--empirical-engine-laws) came from small tests in early December, most of them on one model, Qwen4-35B-A3B. One of them has failed a harder test. Until each law is checked again on each model, read them as working rules, not as guarantees.
+
+## Law 10 is wrong for Qwen4-35B-A3B
+
+### How a law with a perfect score fell
+
+The law, as we wrote it in December:
+
+> **Immutable `T0` Anchor == Extraction Primer (Law #10):** Compile every independent brick behind the exact immutable Slot-0 workspace anchor (`primer == T0`), guaranteeing zero cascading drift on mid-bus edits, evictions, and variable-length whole-file swaps across `llama.cpp`, Flare/Helios, and PyTorch/`transformers`.
+
+**December 8.** We are about to film a demo. One edit, and a loaded file turns invisible: it is in memory, and the model swears it is not there. A quick evening of tests clears the engine and finds a pattern. When the text in front of every brick is the same, and lists the workspace files, the demo works: 12 checks out of 12. We call it Law 10 and film the demo.
+
+**December 22.** We rebuild the demos for the new Studio and ask harder questions, about files that look alike. Bricks go invisible again. First suspect: moving a brick. We even announced it. Then a moved brick scored 8 of 8, and a brick that had never moved scored 1 of 8.
+
+**The clue was in our own logs.** The December notes already had a brick that failed without moving. And the 12 out of 12 was three scenes, run once each, in which every value had a name of its own. We ran the same test again: the first answer came back with the same length, 516 tokens. Then we ran every scene eight times, and got 19 of 24.
+
+**The twist.** Law 10 told us to give every brick the same start. The same start is what makes them hide each other. Let each file see the ones before it, and they stop.
+
+What we took from it: one perfect run is a hint, not a law. And ask questions that more than one file could answer.
+
+### The numbers
+
+**The old law in short:** compile every file behind the same fixed opening text, and bricks stay right after edits, removals and swaps.
+
+**What happens:** bricks compiled behind the same text can hide each other. The model then says a loaded file is missing, or gives another file's value. It is worst when files look alike.
+
+Four files that all use the same setting name, 32 values, Qwen4-35B-A3B on Flare, thinking off:
+
+| Tokens per file | Old law | Each file behind the files before it | Normal reading |
+|---|---|---|---|
+| 8k | 8 / 32 | 32 / 32 | 32 / 32 |
+| 32k | 7 / 32 | 32 / 32 | 31 / 32 |
+
+Reorder test, 24 questions, two runs at about 2k tokens per file: old law 19 and 17, new rule 24 and 24, normal reading 24 and 24.
+
+**Why we missed it:** the December test ran each scene once, and every value had a name of its own. Repeated eight times per scene, it gives 19 of 24, against 24 of 24 for normal reading.
+
+**What is not to blame:** moving a brick. The position shift was exact wherever we compared it. In our tests most of the damage sat in the stored values, which a position shift does not touch.
+
+**The new rule:** compile a new file behind the files that are already loaded. Later it can be moved, taken out and put back without compiling it again. After an edit, only that file is compiled. What this costs:
+- A brick belongs to its workspace. It cannot simply be reused in another project.
+- Files are compiled one after another.
+- A brick carries traces of the files that were in front of it. KVDeck Studio therefore never puts a hidden file in front, and "forget" compiles every loaded brick again that was compiled behind the forgotten file.
+
+**Still on the old rule:** the terminal program, the `kvdeckd` daemon and the watcher (`kvlink/os_core/`). The Studio pages use the new one.
+
+## To check, law by law and model by model
+
+"Open" means not tested again since this finding. Earlier results stay in their receipts, but most used questions that only one file could answer, so they could not show this fault.
+
+| Law | Qwen4-35B-A3B | Muse Glimmer 30B | Inkling 2 Mini | Gemma 4 | Qwen2.5-14B, Llama 3 |
+|---|---|---|---|---|---|
+| 1 Warm start of 512 tokens | Open. 768 tokens did not cure the fault above | Open | Open | Open | Open |
+| 2 Whole files, 4k to 8k | Open | Open | Open | Open | Open |
+| 3 Link table before the question | Open. Helps with file order, does not cure the fault | Open | Open | Open | Open |
+| 4 Tool descriptions at the end | Open | Open | Open | Open | Open |
+| 5 Small files as text | Open | Open | Open | Open | Open |
+| 6 Patchable map | Open | Open | Open | Open | Open |
+| 7 Nothing extra for one file | Open | Open | Open | Open | Open |
+| 8 Most relevant file last | Open | Open | Open | Open | Open |
+| 9 Only name what is loaded | Open | Open | Open | Open | Open |
+| 10 Same text in front of every brick | **Wrong** | Never tried | Possibly wrong, open | Possibly wrong, open | Possibly wrong, open |
+
+Order: Muse and Inkling first, then Gemma 4. Qwen2.5 and Llama 3 come last. Bricks have never run on Muse, so there every law is untested, not only open.
+
+Each check needs files that share names, several runs, edits, removals and a new order, and normal reading of the same text beside it.

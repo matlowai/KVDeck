@@ -5922,10 +5922,13 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             self.assertGreaterEqual((len(t0_1["content"]) + 3) // 4, 512)
             self.assertEqual(k._stable_calibration_primer(), t0_1["content"])
 
-            # Verify every non-T0 brick extracted in Act 1 used primer_text == Slot 0 verbatim
+            # Every non-T0 brick is compiled behind Slot 0 verbatim and then the files mounted before it, in order
             t0_body = next(body for bid, prim, body in reversed(recorded) if bid == "t0_repo_anchor")
             mid_prim = next(prim for bid, prim, _ in reversed(recorded) if bid.endswith("middle_py") or "middle" in bid)
-            self.assertEqual(mid_prim, t0_body)
+            self.assertTrue(mid_prim.startswith(t0_body))
+            in_front = mid_prim[len(t0_body):]
+            self.assertLess(in_front.index("def alpha_join"), in_front.index("class SystemRunner"))
+            self.assertNotIn("PAGE_SIZE", in_front)
 
             hids_1 = {m["file"]: m["helios_brick_id"] for m in res1["brick_meta"] if m.get("file")}
             t0_hash_1 = t0_1["content_hash"]
@@ -5947,9 +5950,9 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             for untouched in ("pkg/front_a.py", "pkg/front_b.py", "pkg/back_a.py", "pkg/back_b.py"):
                 self.assertEqual(hids_2[untouched], hids_1[untouched])
             self.assertNotEqual(hids_2["pkg/middle.py"], hids_1["pkg/middle.py"])
-            # The re-extracted middle.py still used the exact same immutable T0 primer!
+            # The edited middle.py is compiled behind the front its predecessor had, which was read before
             mid_prim_2 = next(prim for bid, prim, _ in recorded if "middle" in bid)
-            self.assertEqual(mid_prim_2, t0_body)
+            self.assertEqual(mid_prim_2, mid_prim)
 
             # Act 3: Evict middle.py -> T0 + all 4 remaining bricks untouched; query tail immediately reflects removal!
             ctx_before = k.compose_chat_context("audit", enable_tools=False)

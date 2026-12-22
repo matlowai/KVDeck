@@ -288,7 +288,7 @@ To compare directly on the **exact 3B pure-attention model** Yang et al. trained
 
 ## Architecture & Empirical Engine Laws
 
-Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such as Qwen4's `30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers). Through controlled ablations documented in [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) and [`docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md`](docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md), KVDeck enforces **10 empirical laws** and **4 low-level guards**:
+Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such as Qwen4's `30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers). Through controlled ablations documented in [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) and [`docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md`](docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md), we wrote down **10 empirical laws** and **4 low-level guards**. Most were measured on one model. Law 10 has since fallen, and the others are waiting to be checked again [model by model](docs/ENGINE_LAWS_STATUS.md):
 
 1. **Warm-Manifold Floor (`>= 512t`, Law #1):** Compile `.kvb` bricks against an in-domain `>= 512`-token Brick 0 rather than cold `pos = 0` to clear Qwen4's `L35–L39` cold-start attention-sink cliff.
 2. **Cohesive Whole-File Packing (`4k–8k` bricks, Law #2):** Keep intra-file DeltaNet recurrent state intact; pack small sibling files into cohesive package bricks (`pack_cohesive_files`) rather than splitting mid-AST.
@@ -300,6 +300,7 @@ Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such 
 8. **Earned-Signal Open-Tab Last Ordering (Law #8):** Rank mounted files strictly by prompt/symbol overlap (`rank_files_by_prompt_overlap`) and mount the hottest `1–2` intact files last before the join-table.
 9. **Referential Integrity & Balanced Brick-0 (Law #9):** Derive every path, symbol, and import in Brick 0 and the join-table strictly from the exact mounted brick set, with zero phantom claims.
 10. **Immutable `T0` Anchor == Extraction Primer (Law #10):** Compile every independent brick behind the exact immutable Slot-0 workspace anchor (`primer == T0`), guaranteeing zero cascading drift on mid-bus edits, evictions, and variable-length whole-file swaps across `llama.cpp`, Flare/Helios, and PyTorch/`transformers`.
+    - **⚠️ Fell on December 22, 2026, on Qwen4-35B-A3B; possibly wrong on other models too.** We keep it here as a record. Bricks compiled behind the same text can hide each other. Studio now compiles each new file behind the files already loaded. [How a law with a perfect score fell](docs/ENGINE_LAWS_STATUS.md).
 
 **Low-Level Guards (A–D):**
 - **Explicit CUDA Snapshot Fencing (`llama_synchronize`):** Eliminates async Blackwell stream bleed across `L31–L39` before snapshotting bricks (`4/10 → 9/10` on Stage 4B).

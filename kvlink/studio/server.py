@@ -1389,6 +1389,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.get_sigkv_active(view=view))
             return
 
+        if path == "/api/studio/kv/brick_text":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            wanted = str((qs.get("brick_id") or [""])[0])
+            with self.kernel._lock:
+                brick = next((b for b in self.kernel.active_bricks if b["id"] == wanted), None)
+                text = None if brick is None else {"ok": True, "brick_id": wanted, "rev": int(brick.get("rev") or 1), "text": str(brick.get("content") or "")}
+            self.send_json(200 if text else 404, text or {"ok": False, "error": "That brick is not mounted"})
+            return
+
         if path == "/api/studio/kv/pinned_libraries":
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.list_pinned_libraries(view=view))
@@ -2766,6 +2778,43 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"error": str(e)})
             except Exception as e:
                 self.send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/studio/kv/reorder":
+            ids = body.get("brick_ids")
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            elif not isinstance(ids, list):
+                self.send_json(400, {"ok": False, "error": "brick_ids (list) is required"})
+            else:
+                try:
+                    self.send_json(200, self.kernel.reorder_bricks(ids))
+                except ValueError as e:
+                    self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/kv/swap":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.send_json(200, self.kernel.swap_brick(
+                    str(body.get("brick_id") or ""), path=str(body.get("path") or ""), entity_id=str(body.get("entity_id") or "")
+                ))
+            except AccessDeniedByGuardrail as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except (FileNotFoundError, KeyError) as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/kv/forget":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = self.kernel.forget_brick(str(body.get("brick_id") or ""))
+            self.send_json(200 if res["ok"] else 404, res)
             return
 
         if path == "/api/studio/kv/excise":

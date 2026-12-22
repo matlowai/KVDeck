@@ -15,9 +15,11 @@ import concurrent.futures
 import contextlib
 import copy
 from dataclasses import dataclass, field, replace as _dc_replace
+import functools
 import hashlib
 import hmac
 import inspect
+import itertools
 import json
 import os
 import queue
@@ -32,12 +34,11 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import (
-    build_balanced_brick0,
     parse_file_ast,
     build_rich_join_table,
-    ensure_warm_manifold_floor,
     estimate_tokens,
 )
+from kvlink.studio import brick_fronts as bf
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
     DEFAULT_LOOP_BREAKER_MODE,
@@ -49,7 +50,9 @@ from kvlink.studio.adapters import (
     VALID_LOOP_DETECTOR_PROFILES,
     VALID_SIGKV_EXCISE_MODES,
     HeliosAdapter,
+    ServerBusyError,
     _ReaderPlan,
+    _sanitize_brick_body_text,
     KVBackendAdapter,
     OpenAIFallbackAdapter,
     enforce_thinking_max_tokens,
@@ -404,6 +407,10 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+LOOKALIKES_AS_TEXT = False  # stopgap from before bricks were compiled behind each other; it hides joining faults
+LOOKALIKE_SHARE = 0.5  # of the shorter brick's five-word runs
+
+
 def _coerce_int_rank(val: Any) -> Optional[int]:
     """Coerce an explicit integer rank (ignoring bools); return None if unpositioned."""
     if val is None or isinstance(val, bool):
@@ -451,6 +458,26 @@ def _format_brick_body(brick: dict[str, Any]) -> str:
     if stripped.startswith(("### FILE:", "### BRICK:", "### EPISODE", "### TOOL:", "### MOUNTED")):
         return txt if txt.endswith("\n") else (txt + "\n")
     return f"### FILE: {name}\n{txt}\n"
+
+
+@functools.lru_cache(maxsize=64)
+def _word_runs(text: str) -> frozenset[int]:
+    words = text.split()
+    return frozenset(hash(tuple(words[i : i + 5])) for i in range(max(1, len(words) - 4)))
+
+
+def lookalike_ids(bricks: Sequence[Mapping[str, Any]]) -> set[str]:
+    """Bricks that share a good part of their wording with another one, such as two versions of a sheet.
+
+    Joined as stored KV, the model mostly sees only the last of them and may give one file's facts under the
+    other's name. Sent as text they stay apart, so these are read again with each question.
+    """
+    grams = {str(b["id"]): _word_runs(str(b.get("content") or "")) for b in bricks}
+    out: set[str] = set()
+    for (a, ga), (b, gb) in itertools.combinations(grams.items(), 2):
+        if len(ga & gb) >= LOOKALIKE_SHARE * min(len(ga), len(gb)):
+            out |= {a, b}
+    return out
 
 
 def _compute_line_page_spans(content: str, page_start: int, total_pages: int) -> list[dict[str, Any]]:
@@ -671,6 +698,12 @@ class StudioKernel:
         self._defer_kv_sync_depth: int = 0
         self._coding_symbol_anchor = False
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
+        self._fronts = bf.FrontStore(self.state_dir / f"fronts_{ws_sha}.json" if auto_persist else None)
+        self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
+        self._joined_bodies: dict[str, str] = {}
+        self._parked: dict[str, str] = {}  # taken-out bricks still on the model server, oldest first: id -> handle
+        self._front_timer: Optional[threading.Timer] = None
+        self._closed = False
         self._pending_patch_ids: set[str] = set()
         self._brick_rev_ledger: dict[str, tuple[int, Optional[str]]] = {}  # brick id -> (highest rev, its text hash)
         self._last_mounted_brick_ids: list[str] = []
@@ -884,6 +917,7 @@ class StudioKernel:
         )
         self.tool_registry = StudioToolRegistry(self, mcp_client=self.mcp_client)
         self._hydrate_persisted_threads()
+        self._fronts.tidy(keep=self.vault_bricks)
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -4356,7 +4390,7 @@ class StudioKernel:
                 self._file_revisions[rel_posix] = self._file_revisions.get(rel_posix, 1) + 1
                 self.bus_revision += 1
             self._try_sync_kv_nonfatal()
-        elif kind in ("kv_mount", "kv_evict", "kv_excise", "lens_switch", "snapshot_restore", "headroom_promote"):
+        elif kind in ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote"):
             with self._lock:
                 prev_ids = {b["id"] for b in self.active_bricks}
                 self.active_bricks = copy.deepcopy(rev["active_bricks"])
@@ -4367,6 +4401,10 @@ class StudioKernel:
                     self.headroom_staged = copy.deepcopy(rev["headroom_staged"])
                 restored_ids = {b["id"] for b in self.active_bricks}
                 orphan_ids = sorted(prev_ids - restored_ids)
+                if bf.MAP_ID in orphan_ids:
+                    self._park_map()
+                    orphan_ids.remove(bf.MAP_ID)
+                    self._active_helios_ids.pop(bf.MAP_ID, None)
                 for oid in orphan_ids:
                     self._active_helios_ids.pop(oid, None)
                     self.brick_page_map.pop(oid, None)
@@ -4791,7 +4829,8 @@ class StudioKernel:
             rank = self.resolve_item_rank(rel_posix=rel_posix, content=content)
             if rank is None or rank > eff_view.horizon_rank:
                 return False
-        return True
+        # Text that is mounted can be older than the file: a file that was locked since then is hidden now.
+        return content is None or not resolved.is_file() or self.is_path_visible_in_view(rel_path, view)
 
     def is_entity_visible_in_view(
         self,
@@ -4878,6 +4917,11 @@ class StudioKernel:
 
         has_manual_t0 = any(b.get("tier") == "T0" and not b.get("auto_generated") for b in ordered)
         file_bricks = [b for b in ordered if b.get("tier") != "T0" and b.get("kind") != "tool_output" and b.get("content")]
+        if eff_view.principal == "human" and eff_view.horizon_rank is None and not eff_view.strip_summaries:
+            # A person is shown the map that is mounted, not a second one built for their view.
+            live_t0 = next((b for b in bricks if self._is_auto_anchor(b)), None)
+            if live_t0 is not None and not has_manual_t0:
+                return [copy.deepcopy(dict(live_t0))] + ordered
         if not has_manual_t0 and len(file_bricks) >= 2:
             anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
             if anchor_text:
@@ -5154,7 +5198,7 @@ class StudioKernel:
                 front_tokens = sum(int(m.get("tokens") or 0) for m in front_items)
                 back_tokens = sum(int(m.get("tokens") or 0) for m in back_items)
                 target_tokens = int(target_item.get("tokens") or brick.get("tokens") or 0)
-                patch_ms = round(float(target_item.get("extract_ms") or sync_res.get("extract_total_ms") or 0.0), 2)
+                patch_ms = max(float(sync_res.get("extract_total_ms") or 0.0), float(sync_res.get("compile_wall_ms") or 0.0))
                 compose_ms = round(float(sync_res.get("compose_ms") or 0.0), 2)
                 mid_bus_receipt = {
                     "action": "mid_bus_patch" if len(back_items) > 0 else "patch",
@@ -5178,7 +5222,7 @@ class StudioKernel:
                     "patched_tokens": target_tokens,
                     "untouched_count": len(front_items) + len(back_items),
                     "untouched_tokens": front_tokens + back_tokens,
-                    "recompiled_count": 1,
+                    "recompiled_count": int(sync_res.get("compiled_count", 1)),
                     "patch_extract_ms": patch_ms,
                     "compose_ms": compose_ms,
                     "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
@@ -5819,44 +5863,31 @@ class StudioKernel:
         lens.hot_id = next((b["id"] for b in self.active_bricks if b.get("tier") == "T2"), None)
         self.graph.save_lens(lens)
 
-    def _build_domain_aware_brick0(
-        self,
-        pairs: list[tuple[str, str]],
-        strip_summaries: bool = False,
-    ) -> str:
-        """Build Brick-0 using DomainIndexers so Markdown `#` headings & frontmatter are preserved.
-        When `strip_summaries=True`, omits `Synopsis:` / docstring summary lines.
+    def _names_map(self, pairs: Sequence[tuple[str, str]]) -> str:
+        """The map in slot 0: file, class and function names, never file text.
+
+        It outlives evictions and also lists files nobody mounted, so any text copied here would let the model
+        answer from a brick that was taken out.
         """
-        has_prose = any(self.graph.indexers.pick(fid).name == "markdown_prose" for fid, _ in pairs)
-        if not has_prose and not strip_summaries:
-            return build_balanced_brick0(pairs, repo=self.workspace_root.name)
+        blocks = [self._anchor_symbols(name, source).splitlines() for name, source in pairs]
         lines = [
-            f"### MOUNTED WORKSPACE INDEX ({self.workspace_root.name}, {len(pairs)} mounted items)",
-            "Every document listed below is mounted verbatim in the context that follows.",
+            f"### WORKSPACE NAMES ({self.workspace_root.name}, {len(blocks)} files)",
+            "Names only. A name here does not mean the file is mounted: "
+            "the live memory table near the end of the prompt says what is mounted now.",
             "",
         ]
-        for fid, content in pairs:
-            lines.extend(
-                self.graph.indexers.build_anchor_lines(
-                    fid, content, max_lines=14, strip_summaries=strip_summaries
-                )
-            )
-        lines.append("### END MOUNTED WORKSPACE INDEX\n")
-        text = "\n".join(lines)
-        if estimate_tokens(text) < 512:
-            floor_pairs = pairs
-            if strip_summaries:
-                floor_pairs = [
-                    (
-                        fid,
-                        MarkdownProseIndexer.parse_frontmatter(content)[1]
-                        if self.graph.indexers.pick(fid).name == "markdown_prose"
-                        else content,
-                    )
-                    for fid, content in pairs
-                ]
-            text = ensure_warm_manifold_floor(text, floor_pairs, min_tokens=512)
-        return text
+        for path, *names in blocks:
+            lines.append(f"## {path}")
+            if names:
+                lines.append("  " + ", ".join(names))
+        if (size := estimate_tokens("\n".join(lines))) < 512:
+            # Engine Law #1: slot 0 needs at least 512 tokens. Repeat the names, there is nothing else safe to add.
+            again = itertools.cycle([f"  {path}: {', '.join(names)}" if names else f"  {path}" for path, *names in blocks])
+            lines += ["", "### THE SAME NAMES AGAIN"]
+            while size < 520:
+                lines.append(next(again))
+                size = estimate_tokens("\n".join(lines))
+        return "\n".join([*lines, "### END WORKSPACE NAMES", ""])
 
     def enable_coding_symbol_anchor(self) -> None:
         """Freeze identifiers, never live source excerpts, for this coding workspace."""
@@ -5873,7 +5904,7 @@ class StudioKernel:
         # Project to identifiers first, also for sibling files and non-Python sources.
         classes, funcs, _ = parse_file_ast(source, file_id=path)
         names = [entry[0].partition("(")[0].strip() for entry in (*classes, *funcs)]
-        return "\n".join([path] + [name for name in names if name.isidentifier()][:64])
+        return "\n".join([path] + [name for name in names if name.isidentifier()][:24])
 
     def _t0_view_key(self, eff_view: CallerView) -> tuple[Any, ...]:
         return (
@@ -5988,30 +6019,21 @@ class StudioKernel:
         vkey = self._t0_view_key(eff_view)
         with self._lock:
             cached = self._immutable_t0_by_view.get(vkey)
-            if cached:
+            if cached and self._map_visible(cached, eff_view):
                 return cached
+            self._immutable_t0_by_view.pop(vkey, None)
+            if eff_view.horizon_rank is None and not eff_view.strip_summaries:
+                # Bricks that come back were compiled behind a map: use that one again, so none has to be compiled again.
+                for b in file_bricks:
+                    slot0 = (self._fronts.recs.get(str(b.get("id"))) or {}).get("slot0") or {}
+                    old_map = self._fronts.text(slot0["sha"]) if slot0.get("id") == bf.MAP_ID else None
+                    if old_map and self._map_visible(old_map, eff_view):
+                        return self._immutable_t0_by_view.setdefault(vkey, old_map)
 
         pairs = self._collect_static_anchor_pairs(file_bricks, eff_view)
         if len(pairs) < 2:
             return ""
-        if self._coding_symbol_anchor:
-            pairs = [(name, self._anchor_symbols(name, source)) for name, source in pairs]
-        anchor_text = self._build_domain_aware_brick0(pairs, strip_summaries=eff_view.strip_summaries)
-        if not anchor_text:
-            return ""
-        static_note = (
-            "Static workspace symbol anchor for KV brick coordinates. "
-            "Check the live memory table in the prompt tail for currently mounted VRAM_ACTIVE files."
-        )
-        anchor_text = anchor_text.replace(
-            "Every file listed below is mounted verbatim in the context that follows.",
-            static_note,
-        ).replace(
-            "Every document listed below is mounted verbatim in the context that follows.",
-            static_note,
-        )
-        if not anchor_text.endswith("\n"):
-            anchor_text += "\n"
+        anchor_text = self._names_map(pairs)
         with self._lock:
             return self._immutable_t0_by_view.setdefault(vkey, anchor_text)
 
@@ -6088,7 +6110,6 @@ class StudioKernel:
         or cross-repo library bricks).
         """
         eff_view = self.resolve_view(view, actor="agent")
-        vkey = self._t0_view_key(eff_view)
         with self._lock:
             is_default_view = (
                 eff_view.horizon_rank is None
@@ -6102,11 +6123,241 @@ class StudioKernel:
                 )
                 if t0_b and str(t0_b.get("content") or "").strip():
                     return _format_brick_body(t0_b)
-            cached_t0 = self._immutable_t0_by_view.get(vkey)
-            if cached_t0 and cached_t0.strip():
-                return cached_t0 if cached_t0.endswith("\n") else (cached_t0 + "\n")
+            visible = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=False)
+        files = [b for b in visible if b.get("content") and b.get("tier") != "T0" and not bf.is_private(b)]
+        # The first file already goes behind the map that arrives with the second, so it is not compiled twice.
+        names = self._get_or_build_immutable_t0_text(files, eff_view) if files else ""
+        if names:
+            return names if names.endswith("\n") else names + "\n"
         pid = "canon:docs_md:v1" if str(self.active_skin_id or "").startswith("chronicler") else "canon:code_py:v1"
         return get_canonical_primer(pid).text
+
+    # ------------------------------------------------------------------
+    # Fronts: what a brick is compiled behind (recipes and storage in brick_fronts.py)
+    # ------------------------------------------------------------------
+
+    def _map_visible(self, text: str, view: CallerView) -> bool:
+        names = bf.names_in_map(text)
+        return bool(names) and all(self.is_path_visible_in_view(name, view) for name in names)
+
+    def _piece_visible(self, piece: Mapping[str, Any], text: str, view: CallerView) -> bool:
+        """May this caller see the text of this piece today? Anything that cannot be checked counts as hidden."""
+        try:
+            if piece["id"] == bf.PRIMER_ID:
+                return any(text == _sanitize_brick_body_text(p.text) for p in CANONICAL_DOMAIN_PRIMERS.values())
+            if piece["id"] == bf.MAP_ID:
+                return self._map_visible(text, view)
+            if piece.get("kind") == "crate":
+                members = list(piece.get("members") or [])
+                return bool(members) and all(self.is_path_visible_in_view(str(m), view) for m in members)
+            rel = piece.get("file")
+            if rel and not self.is_path_visible_in_view(str(rel), view, content=text):
+                return False
+            ent = self.graph.get_entity(str(piece["id"])) or {
+                "id": str(piece["id"]), "uri": f"file://{rel}" if rel else "", "tags": list(piece.get("tags") or [])
+            }
+            return self.is_entity_visible_in_view(ent, view, content=text)
+        except Exception:
+            return False
+
+    def _plan_fronts(
+        self,
+        bricks: Sequence[Mapping[str, Any]],
+        slot0_text: str,
+        t0_brick: Optional[Mapping[str, Any]],
+        view: CallerView,
+        *,
+        remember: bool,
+        joined_before: Sequence[str] = (),
+    ) -> tuple[dict[str, tuple[str, dict[str, Any]]], dict[str, str]]:
+        """Front text and record for every brick that is joined for this caller, plus the texts of the pieces.
+
+        `bricks` are the caller's visible bricks in bus order, without slot 0. With `remember`, a brick keeps the front
+        it was compiled behind as long as this caller may see all of it. Otherwise, and for new bricks, the front is
+        made of the visible bricks that already have one, in bus order. Every piece of every front is checked.
+        """
+        texts: dict[str, str] = {}
+        seen: dict[tuple[str, str], bool] = {}
+
+        def piece(b: Mapping[str, Any], text: str) -> dict[str, Any]:
+            texts[bf.sha(text)] = text
+            return {
+                "id": str(b["id"]), "sha": bf.sha(text), "file": b.get("file") or b.get("source_file"),
+                "kind": str(b.get("kind") or "file"), "tier": b.get("tier"), "owner": b.get("thread_id"),
+                "tags": list(b.get("tags") or []), "members": [str(m) for m in b.get("members") or []],
+            }
+
+        def visible(p: Mapping[str, Any]) -> bool:
+            key = (str(p["id"]), str(p["sha"]))
+            if key not in seen:
+                text = texts[key[1]] if key[1] in texts else self._fronts.text(key[1])
+                seen[key] = text is not None and self._piece_visible(p, text, view)
+            return seen[key]
+
+        def may_stand_before(p: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+            """Private text only stands before private text of the same conversation."""
+            if bf.is_private(p) and not (
+                bf.is_private(b) and p.get("tier") != "W0" and p.get("owner") and p["owner"] == b.get("thread_id")
+            ):
+                return False
+            return visible(p)
+
+        slot0_text = _sanitize_brick_body_text(slot0_text)
+        own_slot0 = t0_brick is not None and not self._is_auto_anchor(t0_brick)
+        if own_slot0:
+            slot0 = piece(t0_brick, slot0_text)  # type: ignore[arg-type]
+        else:
+            known = any(slot0_text == _sanitize_brick_body_text(p.text) for p in CANONICAL_DOMAIN_PRIMERS.values())
+            slot0 = piece({"id": bf.PRIMER_ID if known else bf.MAP_ID, "kind": "anchor"}, slot0_text)
+        if not visible(slot0):
+            slot0 = piece({"id": bf.PRIMER_ID, "kind": "anchor"}, _sanitize_brick_body_text(get_canonical_primer().text))
+        body = {str(b["id"]): _sanitize_brick_body_text(_format_brick_body(b)) for b in bricks}
+        pieces = {str(b["id"]): piece(b, body[str(b["id"])]) for b in bricks}
+        shared = [b for b in bricks if not bf.is_private(b)]
+        shared_ids = {str(b["id"]) for b in shared}
+        plan: dict[str, tuple[str, dict[str, Any]]] = {}
+
+        def keep(b: Mapping[str, Any]) -> None:
+            bid = str(b["id"])
+            rec = self._fronts.recs.get(bid)
+            if rec is None or bid in bf.front_ids(rec) or bid == rec["slot0"]["id"]:
+                return
+            if rec["body"] != bf.sha(body[bid]) and not bf.EDIT_KEEPS_FRONT:
+                return
+            if own_slot0 and rec["slot0"]["sha"] != slot0["sha"]:
+                return  # a file the user put "always first" replaces slot 0 itself
+            if bf.is_private(b) and not shared_ids <= bf.front_ids(rec):
+                return  # no shared brick is ever compiled behind a private one, so the private one has to follow
+            if not all(may_stand_before(p, b) for p in (rec["slot0"], *rec["files"])):
+                return
+            built = self._fronts.rebuild(rec, body[bid])
+            if built is not None:
+                plan[bid] = built
+
+        def fresh(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+            bid = str(b["id"])
+            before = [pieces[str(o["id"])] for o in bricks if str(o["id"]) in plan and str(o["id"]) != bid]
+            return bf.make_front(slot0, [p for p in before if may_stand_before(p, b)], body[bid], texts)
+
+        if remember:
+            for b in bricks:
+                keep(b)
+            if bf.REPAIR_SAME_FRONT:
+                was = set(joined_before)
+                for b in shared:
+                    bid = str(b["id"])
+                    if bid in plan and bid not in was and any(
+                        o != bid and o in plan and plan[o][1]["front"] == plan[bid][1]["front"] for o in shared_ids
+                    ):
+                        plan[bid] = fresh(b)
+        for b in (*shared, *(b for b in bricks if bf.is_private(b))):
+            if str(b["id"]) not in plan:
+                plan[str(b["id"])] = fresh(b)
+        return plan, texts
+
+    def _joined_still_visible(self, view: CallerView, joined: Sequence[str]) -> bool:
+        """The shortcut for an unchanged bus skips the plan, so it asks again whether this caller may see all of it."""
+        now = {str(b["id"]) for b in self.filter_bricks_for_view(self.active_bricks, view, include_auto_t0=True)}
+        checked: set[str] = set()
+        for bid in joined:
+            if bid not in now:
+                return False
+            rec = self._fronts.recs.get(bid)
+            for p in (rec["slot0"], *rec["files"]) if rec else ():
+                if p["id"] + p["sha"] in checked:
+                    continue
+                checked.add(p["id"] + p["sha"])
+                text = self._fronts.text(p["sha"])
+                if text is None or not self._piece_visible(p, text, view):
+                    return False
+        return True
+
+    def _arm_front_refresh(self) -> None:
+        """Compile bricks with an old front again once the page has been idle.
+
+        This is a timer because idle means that nothing happens: there is no event to wait for.
+        """
+        with self._lock:
+            if self._front_timer is not None:
+                self._front_timer.cancel()
+                self._front_timer = None
+            if self._closed or not self._fronts.stale(self._joined_bodies):
+                return
+            self._front_timer = threading.Timer(bf.IDLE_SECONDS, self._refresh_when_idle)
+            self._front_timer.daemon = True
+            self._front_timer.start()
+
+    def _refresh_when_idle(self) -> None:
+        with self._lock:
+            self._front_timer = None
+            busy = bool(self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
+        if busy:
+            self._arm_front_refresh()
+        else:
+            self.refresh_stale_fronts()
+
+    def refresh_stale_fronts(self) -> list[str]:
+        """Compile the bricks whose front changed too often again, behind what is mounted now. Returns their ids."""
+        with self._lock:
+            stale = [] if self._closed else self._fronts.stale(self._joined_bodies)
+            self._fronts.drop(stale)
+        if stale:
+            self._try_sync_kv_nonfatal()
+            self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": stale, "bus_revision": self.bus_revision})
+        return stale
+
+    def forget_brick(self, brick_id: str) -> dict[str, Any]:
+        """Take a brick out for good: also compile every brick again that was compiled behind it.
+
+        Taking out leaves the file's text in the fronts of bricks added after it. This drops those fronts, the saved ones
+        of conversations too, and the ways back (taken-out list, undo). Past chats and the recorded turns are not changed.
+        """
+        with self._lock:
+            brick = next((b for b in self.active_bricks if b["id"] == brick_id), None) or self.vault_bricks.get(brick_id)
+            if brick is None or self._is_auto_anchor(brick):
+                return {"ok": False, "error": "That brick is not here"}
+            title, rel = str(brick.get("title") or brick_id), brick.get("file") or brick.get("source_file")
+            refs = {brick_id, *([rel] if rel else [])}
+        with self.defer_kv_sync():
+            self.evict_brick(brick_id, exact_only=True)
+        with self._lock:
+            self.vault_bricks.pop(brick_id, None)
+            for ev in self.undo_stack:
+                for key in ("active_bricks", "vault_bricks"):
+                    kept = (ev.get("revert") or {}).get(key)
+                    if isinstance(kept, list):
+                        ev["revert"][key] = [b for b in kept if b.get("id") != brick_id]
+                    elif isinstance(kept, dict):
+                        kept.pop(brick_id, None)
+            hit = self._fronts.forget(brick_id, [rel] if rel else [])
+            for i in (brick_id, *hit):
+                self._parked.pop(i, None)
+            parked = [i for i in hit if i in self.vault_bricks]
+            for i in parked:
+                self.vault_bricks[i]["residency"] = "TEXT_ONLY"
+                for key in ("helios_brick_id", "last_mount_source", "state_kind"):
+                    self.vault_bricks[i].pop(key, None)
+            changed_threads = []
+            for thr in self.threads.values():
+                ids = list(thr.get("mounted_brick_ids") or [])
+                if refs & set(ids) or thr.get("hot_brick_id") in refs:
+                    thr["mounted_brick_ids"] = [i for i in ids if i not in refs]
+                    thr["hot_brick_id"] = None if thr.get("hot_brick_id") in refs else thr.get("hot_brick_id")
+                    changed_threads.append(copy.deepcopy(thr))
+            self._last_sync_fast_key = None
+            self.bus_revision += 1
+        for thr in changed_threads:
+            self.time_machine.save_thread(thr)
+        for i in (brick_id, *parked):
+            try:
+                self.adapter.evict_brick(i)
+            except Exception:
+                pass
+        self._save_persisted_vault()
+        sync_res = self._try_sync_kv_nonfatal()
+        again = [str(m["title"]) for m in sync_res.get("brick_meta") or [] if m["id"] in hit and not m.get("cached")]
+        self.emit("state_sync", {"reason": "kv_forget", "brick_id": brick_id, "bus_revision": self.bus_revision})
+        return {"ok": True, "forgotten": title, "read_again": again, "sync": sync_res}
 
     def _build_live_os_memory_table(self, eff_view: CallerView) -> str:
         """Compact live OS residency table prepended to T0 so the agent knows VRAM, RAM Warm & Graph state."""
@@ -6125,6 +6376,15 @@ class StudioKernel:
         as_text = [b for b in active if b.get("residency") != "VRAM_ACTIVE"]
         if as_text:
             lines.append("TEXT_ONLY (mounted, sent as prompt text): " + _items(as_text))
+        gone = [
+            str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
+            for b in vault if b.get("kind") != "tool_output"
+        ]
+        if gone:
+            lines.append(
+                "TAKEN_OUT (not in your context, their text cannot be read now; earlier replies about them may be out of date): "
+                + "; ".join(gone[-24:])
+            )
         if ram_warm:
             rw_items = [
                 f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
@@ -6465,8 +6725,8 @@ class StudioKernel:
                 "patched_tokens": target_tokens,
                 "untouched_count": len(front_items) + len(back_items),
                 "untouched_tokens": front_tokens + back_tokens,
-                "recompiled_count": 1,
-                "patch_extract_ms": round(float(target_item.get("extract_ms") or sync_res.get("extract_total_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
+                "recompiled_count": int(sync_res.get("compiled_count", 1)),
+                "patch_extract_ms": max(float(sync_res.get("extract_total_ms") or 0.0), float(sync_res.get("compile_wall_ms") or 0.0)),
                 "compose_ms": round(float(sync_res.get("compose_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
                 "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
                 "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
@@ -6675,12 +6935,8 @@ class StudioKernel:
                     if eff_view.principal == "agent":
                         raise FileNotFoundError("File not found")
                     raise AccessDeniedByGuardrail(entity_id, "Hidden in caller view", actor=eff_view.principal, mode="deny")
+                self._push_undo("kv_mount", f"Put back {recalled.get('title', entity_id)}", self._bricks_snapshot())
                 self.vault_bricks.pop(entity_id, None)
-                self._push_undo(
-                    "kv_mount",
-                    f"Recalled {recalled.get('title', entity_id)} from Vault",
-                    {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
-                )
                 prev_residency = str(recalled.get("residency") or "TEXT_ONLY")
                 recall_hid = recalled.get("helios_brick_id")
                 reload_info: Optional[dict[str, Any]] = None
@@ -6859,7 +7115,7 @@ class StudioKernel:
                 "edit_tokens": ev_target_tokens,
             }
         self._save_persisted_vault()
-        gpu_evict = self.adapter.evict_brick(target["id"])
+        gpu_evict = self._park(target) if to_vault else self.adapter.evict_brick(target["id"])
         sync_res = self._try_sync_kv_nonfatal()
         ev_receipt: dict[str, Any] = {
             "action": "mid_bus_evict" if len(ev_back_items) > 0 else "evict",
@@ -6882,8 +7138,8 @@ class StudioKernel:
             "patched_tokens": 0,
             "untouched_count": len(ev_front_items) + len(ev_back_items),
             "untouched_tokens": ev_front_tokens + ev_back_tokens,
-            "recompiled_count": 0,
-            "patch_extract_ms": 0.0,
+            "recompiled_count": int(sync_res.get("compiled_count", 0)),
+            "patch_extract_ms": float(sync_res.get("compile_wall_ms") or 0.0),
             "compose_ms": round(float(sync_res.get("compose_ms") or 0.0), 2) if isinstance(sync_res, dict) else 0.0,
             "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0) if isinstance(sync_res, dict) else 0,
             "allocated_pages": int(sync_res.get("allocated_pages") or 0) if isinstance(sync_res, dict) else 0,
@@ -6954,6 +7210,8 @@ class StudioKernel:
             target.setdefault("excised_ranges", []).append({"start": s, "end": e, "chars": len(removed)})
             self._pending_patch_ids.add(brick_id)
             self.bus_revision += 1
+            # "The model should not see this" holds for bricks compiled behind the uncut text too.
+            self._fronts.forget(brick_id, [target["file"]] if target.get("file") else [])
 
         gpu_evict = self.adapter.evict_brick(brick_id)
         sync_res = self._try_sync_kv_nonfatal()
@@ -6966,6 +7224,94 @@ class StudioKernel:
             "gpu_evict": gpu_evict,
             "sync": sync_res,
         }
+
+    def _bricks_snapshot(self) -> dict[str, Any]:
+        return {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)}
+
+    def reorder_bricks(self, brick_ids: Sequence[str]) -> dict[str, Any]:
+        """Join the mounted bricks in a new order. Nothing is read again; bricks not named keep their place.
+
+        A brick marked "always first" (T0) or "always last" (T2) stays there, so the order returned is the one in use.
+        """
+        wanted = list(dict.fromkeys(str(b) for b in brick_ids))
+        with self._lock:
+            by_id = {b["id"]: b for b in self.active_bricks}
+            unknown = [bid for bid in wanted if bid not in by_id]
+            if unknown or not wanted:
+                raise ValueError(f"Not mounted: {', '.join(unknown)}" if unknown else "brick_ids is empty")
+            before = [b["id"] for b in self.active_bricks]
+            undo = self._bricks_snapshot()
+            queue = iter(wanted)
+            self.active_bricks = self._order_bricks_by_laws(
+                [by_id[next(queue)] if b["id"] in wanted else b for b in self.active_bricks]
+            )
+            order = [b["id"] for b in self.active_bricks]
+            changed = order != before
+            if changed:
+                self._push_undo("kv_reorder", "Rearranged the bricks", undo)
+                self.bus_revision += 1
+                self._update_active_lens_membership()
+        sync_res: dict[str, Any] = {}
+        if changed:
+            sync_res = self._try_sync_kv_nonfatal()
+            tokens = {b["id"]: int(b.get("tokens") or 0) for b in self.active_bricks}
+            moved = [bid for bid, was in zip(order, before) if bid != was]
+            with self._lock:
+                self.last_bus_mutation = {
+                    "action": "reorder", "mutation_action": "reorder", "brick_id": moved[0], "title": "Rearranged the bricks",
+                    "slot_index": order.index(moved[0]), "slot_num": order.index(moved[0]) + 1, "total_bricks": len(order),
+                    "front_ids": [], "back_ids": [], "front_count": 0, "back_count": 0, "front_tokens": 0, "back_tokens": 0,
+                    "front_untouched_tokens": 0, "back_untouched_tokens": 0, "target_tokens": 0, "patched_tokens": 0,
+                    "untouched_count": len(order), "untouched_tokens": sum(tokens.values()),
+                    "recompiled_count": sum(1 for m in sync_res.get("brick_meta") or [] if not m.get("cached")),
+                    "patch_extract_ms": float(sync_res.get("compile_wall_ms") or 0.0),
+                    "compose_ms": float(sync_res.get("compose_ms") or 0.0),
+                    "shared_pages_reused": int(sync_res.get("shared_pages_reused") or 0),
+                    "allocated_pages": int(sync_res.get("allocated_pages") or 0),
+                    "view_cache_hit": bool(sync_res.get("view_cache_hit", False)),
+                    "is_mid_bus": False, "bus_revision": self.bus_revision, "ts": round(time.time(), 3),
+                }
+            self.emit("state_sync", {"reason": "kv_reorder", "order": order, "bus_revision": self.bus_revision})
+        return {"ok": True, "changed": changed, "order": order, "sync": sync_res}
+
+    def swap_brick(self, old_id: str, *, path: str = "", entity_id: str = "") -> dict[str, Any]:
+        """Put another file (or a taken-out brick) in the place of a mounted one, as one step and one undo."""
+        with self._lock:
+            old = next((b for b in self.active_bricks if b["id"] == old_id and not self._is_auto_anchor(b)), None)
+            if old is None:
+                raise ValueError(f"Not mounted: {old_id}")
+            if entity_id == old_id or (path and any(b.get("file") == path for b in self.active_bricks)):
+                raise ValueError("That file is already mounted")
+            tier, undo, undo_events = str(old.get("tier") or "T1"), self._bricks_snapshot(), list(self.undo_stack)
+            place = [b["id"] for b in self.active_bricks if not self._is_auto_anchor(b)].index(old_id)
+        try:
+            with self.defer_kv_sync():
+                self.evict_brick(old_id, exact_only=True)
+                res = self.mount_file(path, tier=tier) if path else self.mount_entity(entity_id, tier=tier)
+        except Exception:
+            with self._lock:
+                self.active_bricks, self.vault_bricks = undo["active_bricks"], undo["vault_bricks"]
+                self.undo_stack = undo_events
+                self.bus_revision += 1
+            self._save_persisted_vault()
+            self._try_sync_kv_nonfatal()
+            raise
+        new_id = res["brick"]["id"]
+        own = self._fronts.recs.get(new_id)
+        if own is None or own["body"] != bf.sha(_sanitize_brick_body_text(_format_brick_body(res["brick"]))):
+            self._fronts.inherit(new_id, old_id)
+        with self._lock:
+            new = next(b for b in self.active_bricks if b["id"] == new_id)
+            rest = [b for b in self.active_bricks if b is not new]
+            place += sum(1 for b in rest if self._is_auto_anchor(b))
+            self.active_bricks = self._order_bricks_by_laws(rest[:place] + [new] + rest[place:])
+            self.undo_stack = undo_events
+            self._push_undo("kv_mount", f"Swapped {old.get('title', old_id)} for {new.get('title', new_id)}", undo)
+            self.bus_revision += 1
+            self._update_active_lens_membership()
+        sync_res = self._try_sync_kv_nonfatal()
+        self.emit("state_sync", {"reason": "kv_swap", "brick_id": new_id, "replaced": old_id, "bus_revision": self.bus_revision})
+        return {"ok": True, "brick": new, "replaced_id": old_id, "sync": sync_res}
 
     def pin_brick(self, brick_id: str, pinned: bool = True) -> dict[str, Any]:
         with self._lock:
@@ -6981,6 +7327,36 @@ class StudioKernel:
         self.graph.set_entity_pinned(brick_id, pinned=pinned)
         self.emit("state_sync", {"reason": "kv_pin", "brick_id": brick_id, "pinned": pinned})
         return {"ok": True, "brick_id": brick_id, "pinned": pinned}
+
+    def _park(self, brick: Mapping[str, Any]) -> dict[str, Any]:
+        """Leave a taken-out brick on the model server, joined to nothing, and let go of the oldest above the limit."""
+        handle = str(brick.get("helios_brick_id") or "")
+        if not handle or not self._adapter_holds_kv():
+            return self.adapter.evict_brick(brick["id"])
+        with self._lock:
+            self._parked.pop(brick["id"], None)
+            self._parked[brick["id"]] = handle
+            over = [self._parked.pop(i) for i in [i for i in self._parked if i != bf.MAP_ID][: -bf.KEEP_TAKEN_OUT]]
+        for h in over:
+            self.adapter.evict_brick(h)
+        return {"ok": True, "status": 200, "evicted": 0, "kept": True}
+
+    def _park_map(self) -> None:
+        """The map of names leaves with the second-last file and comes back with the next one, so keep it as well."""
+        with self._lock:
+            handle = self._active_helios_ids.get(bf.MAP_ID)
+            if handle and self._adapter_holds_kv():
+                self._parked[bf.MAP_ID] = handle
+
+    def _parked_handles(self, plan: Optional[_ReaderPlan]) -> list[str]:
+        """Handles to hold on to, without those that were put back, forgotten or lost by the server."""
+        with self._lock:
+            out = {*self.vault_bricks, *({bf.MAP_ID} - set(self._active_helios_ids))}
+            self._parked = {
+                i: h for i, h in self._parked.items()
+                if i in out and (plan is None or plan.resident is None or h in plan.resident)
+            }
+            return list(self._parked.values())
 
     def sync_kv(
         self,
@@ -7002,11 +7378,19 @@ class StudioKernel:
                     if self.bus_revision != result["bus_revision"] or self.adapter is not adapter:
                         self._last_sync_fast_key = None
                         raise RuntimeError("Studio bus changed before Helios publication")
-                    published = [m["helios_brick_id"] for m in result["brick_meta"]]
+                    published = [m["helios_brick_id"] for m in result["brick_meta"]] + self._parked_handles(plan)
             return result
+        except ServerBusyError:
+            with self._lock:
+                parked, self._parked = set(self._parked.values()), {}
+            if not parked:
+                raise
+            if plan is not None:  # the taken-out bricks go first when memory is short
+                published = [h for h in adapter._readers.get(self, ()) if h not in parked]
         finally:
             if plan is not None:
                 plan.adapter.finish_plan(plan, self, published)
+        return self.sync_kv(override_bricks, model_id, view, skip_mount, system_prompt)
 
     def _sync_kv(
         self,
@@ -7046,6 +7430,7 @@ class StudioKernel:
                         b.get("content_hash") or _content_hash(str(b.get("content") or "")),
                         self._active_helios_ids.get(b["id"]),
                         b.get("last_mount_source"),
+                        (self._fronts.recs.get(b["id"]) or {}).get("front"),
                     )
                     for b in self.active_bricks
                 )
@@ -7058,6 +7443,7 @@ class StudioKernel:
                     eff_view.principal,
                     eff_view.horizon_rank,
                     eff_view.strip_summaries,
+                    bool(self._active_coding_runners),  # look-alike bricks are kept apart only outside a coding run
                     getattr(self._chat_ctx, "thread_id", None),  # each conversation sees its own tool results
                 )
                 pre_fast_key = (pre_rev, *fast_key_prefix, pre_sig)
@@ -7065,6 +7451,7 @@ class StudioKernel:
                     not self._pending_patch_ids
                     and pre_fast_key == self._last_sync_fast_key
                     and self._last_sync_fast_res is not None
+                    and self._joined_still_visible(eff_view, [m["id"] for m in self._last_sync_fast_res.get("brick_meta") or []])
                 ):
                     cached = dict(self._last_sync_fast_res)
                     cached["compose_ms"] = 0.0
@@ -7090,13 +7477,16 @@ class StudioKernel:
             if b["id"] not in safe_ids and not self._tool_brick_owner(b):
                 self.guardrails.record_audit("kv_sync_drop", "kernel", b["id"], "deny", "Stripped denied/out-of-view brick before GPU mount")
 
+        # The coding agent rereads files with its own tools and shortens inline text, so it keeps its bricks.
+        apart = LOOKALIKES_AS_TEXT and holds_kv and not self._active_coding_runners
+        twins = lookalike_ids([b for b in safe_bricks if b.get("tier") != "T0"]) if apart else set()
         gpu_bricks: list[dict[str, Any]] = []
         inline_bricks: list[dict[str, Any]] = []
         for b in safe_bricks:
             if str(b.get("residency") or "") in ("RAM_WARM", "NVME_COLD"):
                 continue
             body = _format_brick_body(b)
-            if b.get("tier") == "T0" or b.get("force_gpu") or len(body) >= 900:
+            if b.get("tier") == "T0" or b.get("force_gpu") or (len(body) >= 900 and b["id"] not in twins):
                 gpu_bricks.append(b)
             else:
                 inline_bricks.append(b)
@@ -7107,6 +7497,7 @@ class StudioKernel:
         if not gpu_bricks:
             with self._lock:
                 orphan_ids = list(self._active_helios_ids.keys())
+                self._park_map()
                 self._active_helios_ids.clear()
                 self._active_brick_keys.clear()
                 self.brick_page_map = {}
@@ -7155,6 +7546,7 @@ class StudioKernel:
                             b.get("content_hash") or _content_hash(str(b.get("content") or "")),
                             self._active_helios_ids.get(b["id"]),
                             b.get("last_mount_source"),
+                            (self._fronts.recs.get(b["id"]) or {}).get("front"),
                         )
                         for b in self.active_bricks
                     )
@@ -7175,6 +7567,14 @@ class StudioKernel:
             pending_edit_ctx = self._pending_edit_context
             self._pending_edit_context = None
 
+        user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
+        fronts: dict[str, tuple[str, dict[str, Any]]] = {}
+        front_texts: dict[str, str] = {}
+        if holds_kv:
+            fronts, front_texts = self._plan_fronts(
+                user_bricks, stable_primer, t0_gpu_brick, eff_view, remember=not is_narrowed_view, joined_before=prev_mounted_ids
+            )
+
         def _do_extract_and_mount(retry: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
             helios_ids: list[str] = []
             extract_total_ms = 0.0
@@ -7188,10 +7588,21 @@ class StudioKernel:
                     is_patch_pending = b["id"] in self._pending_patch_ids
                     if is_patch_pending:
                         self._pending_patch_ids.discard(b["id"])
+                eff_primer = None if b.get("tier") == "T0" else fronts[str(b["id"])][0] if fronts else stable_primer
+                with self._lock:
+                    if system_prompt is not None and str(system_prompt).strip():
+                        self._default_brick_system_prompt = str(system_prompt)
+                    eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
+                cur_key = (
+                    _content_hash(body),
+                    "root" if not eff_primer else _content_hash(eff_primer),
+                    _content_hash(eff_sys_prompt),
+                )
                 reloaded_hid = str(b.get("helios_brick_id") or "")
                 is_fast_reloaded = (
                     str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
                     and bool(reloaded_hid)
+                    and self._handle_keys.get(reloaded_hid) == cur_key  # the same text behind the same front
                     and (plan is None or plan.resident is None or reloaded_hid in plan.resident)
                     and not is_patch_pending
                 )
@@ -7211,19 +7622,6 @@ class StudioKernel:
                     }
                     ex_kind = "reload"
                 else:
-                    eff_primer = None if b.get("tier") == "T0" else stable_primer
-                    if system_prompt is not None and str(system_prompt).strip():
-                        eff_sys_prompt = str(system_prompt)
-                        with self._lock:
-                            self._default_brick_system_prompt = eff_sys_prompt
-                    else:
-                        with self._lock:
-                            eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
-                    cur_key = (
-                        _content_hash(body),
-                        "root" if not eff_primer else _content_hash(eff_primer),
-                        _content_hash(eff_sys_prompt),
-                    )
                     with self._lock:
                         prev_hid = self._active_helios_ids.get(b["id"])
                         prev_key = self._active_brick_keys.get(b["id"])
@@ -7248,9 +7646,12 @@ class StudioKernel:
                     )
                     ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
                     new_hid = info["helios_brick_id"]
-                    ex_kind = "patch" if (is_patch_pending or content_changed) else "extract"
-                    with self._lock:
-                        self._active_brick_keys[b["id"]] = cur_key
+                    # Only a changed text is an edit; the same text behind another front is a plain compile.
+                    text_changed = bool(prev_hid) and prev_key is not None and prev_key[0] != cur_key[0]
+                    ex_kind = "patch" if (is_patch_pending or text_changed) else "extract"
+                with self._lock:
+                    self._active_brick_keys[b["id"]] = cur_key
+                    self._handle_keys[new_hid] = cur_key
 
                 if is_patch_pending or content_changed:
                     mutated_indices.append(slot_idx)
@@ -7288,6 +7689,7 @@ class StudioKernel:
                     "page_end": p_end,
                     "cached": bool(info.get("cached", False)),
                     "extract_ms": round(float(info.get("extract_ms", 0.0)), 2),
+                    "wall_ms": round(ex_wall_ms, 2),
                     "page_spans_authoritative": False,
                     "page_spans_kind": "proportional_char_estimate",
                     "page_spans": _compute_line_page_spans(str(b.get("content") or ""), p_start, int(info["pages"])),
@@ -7407,6 +7809,8 @@ class StudioKernel:
             if not is_narrowed_view:
                 self._last_mounted_brick_ids = [m["id"] for m in brick_meta]
             orphan_ids = [] if is_narrowed_view else [bid for bid in self._active_helios_ids if bid not in new_active_ids]
+            if bf.MAP_ID in orphan_ids:
+                self._park_map()
             for oid in orphan_ids:
                 self._active_helios_ids.pop(oid, None)
                 self._active_brick_keys.pop(oid, None)
@@ -7416,6 +7820,7 @@ class StudioKernel:
 
                 # Update residency on active_bricks without erasing human-mounted bricks outside policy view
                 for b in self.active_bricks:
+                    b["lookalike"] = b["id"] in twins
                     if b["id"] in page_map:
                         pm = page_map[b["id"]]
                         b["tokens"] = pm["tokens"]
@@ -7429,6 +7834,13 @@ class StudioKernel:
                     else:
                         b["residency"] = "TEXT_ONLY"
                 self.brick_page_map = page_map
+                live = {*self._active_helios_ids.values(), *(v.get("helios_brick_id") for v in self.vault_bricks.values())}
+                self._handle_keys = {h: key for h, key in self._handle_keys.items() if h in live}
+                self._joined_bodies = {
+                    str(b["id"]): fronts[str(b["id"])][1]["body"] for b in user_bricks if fronts and not bf.is_private(b)
+                }
+                if fronts:
+                    self._fronts.publish({i: rec for i, (_, rec) in fronts.items()}, front_texts, self._joined_bodies)
             shared_pages_reused = int(mount_res.get("shared_pages_reused") or 0)
             allocated_pages = int(mount_res.get("allocated_pages") or 0)
             view_cache_hit = bool(mount_res.get("view_cache_hit", False))
@@ -7452,6 +7864,8 @@ class StudioKernel:
                 ),
                 "compose_ms": round(float(mount_res["compose_ms"]), 2),
                 "extract_total_ms": round(extract_total_ms, 2),
+                "compiled_count": sum(1 for m in brick_meta if not m["cached"]),
+                "compile_wall_ms": round(sum(m["wall_ms"] for m in brick_meta if not m["cached"]), 2),
                 "total_tokens": int(mount_res["total_tokens"]),
                 "total_pages": int(mount_res["total_pages"]),
                 "shared_pages_reused": shared_pages_reused,
@@ -7482,12 +7896,16 @@ class StudioKernel:
                     )
 
         for oid in orphan_ids:
+            if oid in self._parked:
+                continue
             try:
                 self.adapter.evict_brick(oid)
             except Exception:
                 pass
 
         if not is_narrowed_view:
+            if fronts:
+                self._arm_front_refresh()
             try:
                 self.refresh_catalog(include_engine_bricks=False)
             except Exception:
@@ -7523,6 +7941,7 @@ class StudioKernel:
                         b.get("content_hash") or _content_hash(str(b.get("content") or "")),
                         self._active_helios_ids.get(b["id"]),
                         b.get("last_mount_source"),
+                        (self._fronts.recs.get(b["id"]) or {}).get("front"),
                     )
                     for b in self.active_bricks
                 )
@@ -7552,7 +7971,7 @@ class StudioKernel:
         try:
             return self.sync_kv()
         except Exception as e:
-            return {"ok": False, "offline": True, "error": str(e)}
+            return {"ok": False, "offline": True, "busy": isinstance(e, ServerBusyError), "error": str(e)}
 
     # ------------------------------------------------------------------
     # Context Lenses Activation (Decoupled from Skins)
@@ -9882,6 +10301,11 @@ class StudioKernel:
             "runtime_params": self.get_runtime_params(),
         }
 
+    @staticmethod
+    def _thread_brick_ref(b: Mapping[str, Any]) -> str:
+        """What a conversation remembers about a brick: the file, or the exact part when only a part was mounted."""
+        return str(b["id"] if b.get("kind") == "subdoc" else b.get("file") or b["id"])
+
     def _persist_thread_context(self, thread_id: Optional[str]) -> None:
         tid = str(thread_id or "")
         if not tid:
@@ -9892,14 +10316,15 @@ class StudioKernel:
                 return
             if tid == self.active_thread_id:
                 mounted_ids = [
-                    str(b.get("file") or b["id"])
+                    self._thread_brick_ref(b)
                     for b in self.active_bricks
                     if b.get("tier") not in ("T0", "W0") and b.get("id") != "t0_repo_anchor" and not b.get("auto_generated")
                     and not self._is_other_threads_brick(b, tid)
                 ]
                 hot_b = next((b for b in self.active_bricks if b.get("tier") == "T2"), None)
                 thr["mounted_brick_ids"] = mounted_ids
-                thr["hot_brick_id"] = str(hot_b.get("file") or hot_b["id"]) if hot_b else None
+                self._fronts.save_thread(tid, [b["id"] for b in self.active_bricks if not bf.is_private(b)])
+                thr["hot_brick_id"] = self._thread_brick_ref(hot_b) if hot_b else None
                 if not thr.get("project_id") and self.active_lens_id:
                     thr["project_id"] = self.active_lens_id
                     thr["lens_id"] = self.active_lens_id
@@ -9932,20 +10357,21 @@ class StudioKernel:
                     b for b in self.active_bricks
                     if b.get("tier") in ("T0", "W0") or b.get("id") == "t0_repo_anchor"
                 ]
-            for tgt in mounted_targets:
-                clean = str(tgt or "").strip()
-                if not clean:
-                    continue
-                tier = "T2" if (hot_target and clean == str(hot_target)) else "T1"
-                try:
-                    self.mount_file(clean, tier=tier, actor="human")
-                    mounted_count += 1
-                except Exception:
+            with self.defer_kv_sync():  # one join at the end instead of one per brick
+                for tgt in mounted_targets:
+                    clean = str(tgt or "").strip()
+                    if not clean:
+                        continue
+                    tier = "T2" if (hot_target and clean == str(hot_target)) else "T1"
                     try:
-                        self.mount_entity(clean, tier=tier)
+                        self.mount_file(clean, tier=tier, actor="human")
                         mounted_count += 1
                     except Exception:
-                        pass
+                        try:
+                            self.mount_entity(clean, tier=tier)
+                            mounted_count += 1
+                        except Exception:
+                            pass
         else:
             with self._lock:
                 mounted_count = len([b for b in self.active_bricks if b.get("tier") not in ("T0", "W0")])
@@ -10074,7 +10500,7 @@ class StudioKernel:
                 pass
         with self._lock:
             mounted_ids = [
-                str(b.get("file") or b["id"])
+                self._thread_brick_ref(b)
                 for b in self.active_bricks
                 if b.get("tier") not in ("T0", "W0") and b.get("id") != "t0_repo_anchor" and not b.get("auto_generated")
             ]
@@ -10102,6 +10528,7 @@ class StudioKernel:
                 "updated_at": now,
             }
             self.threads[new_id] = thr
+            self._fronts.save_thread(new_id, [b["id"] for b in self.active_bricks if not bf.is_private(b)])
             if select:
                 self.active_thread_id = new_id
                 self.working_memory.reset()
@@ -10145,6 +10572,7 @@ class StudioKernel:
         self.time_machine.set_meta("active_thread_id", tid)
         ctx_res = {"mounted_count": 0, "compose_ms": 0.0, "total_tokens": 0}
         if restore_context:
+            self._fronts.open_thread(tid)
             ctx_res = self._restore_bricks_for_context(
                 project_id=thr.get("project_id") or thr.get("lens_id"),
                 mounted_targets=list(thr.get("mounted_brick_ids") or []),
@@ -10191,6 +10619,7 @@ class StudioKernel:
             if tid not in self.threads:
                 raise KeyError(f"Unknown thread: {tid}")
             self.threads.pop(tid, None)
+            self._fronts.forget_thread(tid)
             if not self.threads:
                 fallback = self.create_thread(title="Main Workbench", select=True, project_id=self.active_lens_id)
                 next_tid = fallback["id"]
@@ -10412,6 +10841,8 @@ class StudioKernel:
         with self._lock:
             self.threads[new_id] = child
             self.active_thread_id = new_id
+        self._fronts.copy_thread(parent_id, new_id)
+        self._fronts.open_thread(new_id)
 
         # Apply brick & W0 deltas on top of historical Turn K state!
         drop_set = {str(x) for x in (overrides.get("drop_bricks") or [])}
@@ -10805,13 +11236,16 @@ class StudioKernel:
                 if supports_kv:
                     try:
                         scout_primer = self._stable_calibration_primer()
-                        for d in scout_docs:
+                        scout_bodies = [
+                            _sanitize_brick_body_text(f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}\n") for d in scout_docs
+                        ]
+                        for d, s_body, s_front in zip(scout_docs, scout_bodies, bf.fronts_for_texts(scout_primer, scout_bodies)):
                             sbid = f"scout_{_content_hash(d['path'] + d['content'])[:12]}"
                             ex = self.adapter.extract_brick(
                                 brick_id=sbid,
-                                body_text=f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}",
+                                body_text=s_body,
                                 system_prompt=STUDIO_SYS_PROMPT,
-                                primer_text=scout_primer,
+                                primer_text=s_front,
                                 model_id=model_id,
                             )
                             if isinstance(ex, Mapping) and ex.get("helios_brick_id"):
@@ -10969,7 +11403,8 @@ class StudioKernel:
             except Exception:
                 continue
         with self._lock:
-            for b in self.active_bricks:
+            mine = self.filter_bricks_for_view(self.active_bricks, self.resolve_view(None, actor=actor), include_auto_t0=False)
+            for b in mine:
                 fp = b.get("file")
                 if fp and fp not in seen and len(ctx_docs) < 6:
                     seen.add(fp)
@@ -10999,13 +11434,14 @@ class StudioKernel:
                 if supports_kv and ctx_docs:
                     try:
                         sub_primer = self._stable_calibration_primer()
-                        for d in ctx_docs:
+                        sub_bodies = [_sanitize_brick_body_text(f"### FILE: {d['path']}\n{d['content'][:10000]}\n") for d in ctx_docs]
+                        for d, s_body, s_front in zip(ctx_docs, sub_bodies, bf.fronts_for_texts(sub_primer, sub_bodies)):
                             sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
                             ex = self.adapter.extract_brick(
                                 brick_id=sbid,
-                                body_text=f"### FILE: {d['path']}\n{d['content'][:10000]}",
+                                body_text=s_body,
                                 system_prompt=STUDIO_SYS_PROMPT,
-                                primer_text=sub_primer,
+                                primer_text=s_front,
                                 model_id=model_id,
                             )
                             if isinstance(ex, Mapping) and ex.get("helios_brick_id"):
@@ -11462,7 +11898,19 @@ class StudioKernel:
         tools_section = self._build_tools_prompt_block() if enable_tools else ""
 
         os_table = self._build_live_os_memory_table(eff_view)
-        user_tail = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}{hist_section}\n### USER REQUEST\n{message}{tool_transcript}"
+        # Right before the question: a brick remembers the order it was compiled in, this says the order now.
+        names = [
+            str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
+            for b in non_t0 if b.get("tier") != "W0" and b.get("kind") != "tool_output"
+        ]
+        if t0_brick and not self._is_auto_anchor(t0_brick):
+            names.insert(0, str(t0_brick.get("file") or t0_brick.get("title")))
+        ends = {1: " (first)", len(names): " (last)"} if len(names) > 1 else {}
+        order_section = (
+            f"\n### MOUNTED NOW, IN THIS ORDER ({len(names)})\n"
+            + "".join(f"{i}{ends.get(i, '')}: {name}\n" for i, name in enumerate(names, 1))
+        ) if names else ""
+        user_tail = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}{hist_section}{order_section}\n### USER REQUEST\n{message}{tool_transcript}"
         messages = []
         if ephemeral_system_text:
             messages.append({"role": "system", "content": ephemeral_system_text})
@@ -12854,7 +13302,7 @@ class StudioKernel:
                         mount_list.append(copy.deepcopy(shared_global_t0))
                     elif len(lane_bricks) >= 2:
                         pairs = [(b.get("file") or b.get("title") or b["id"], str(b.get("content") or "")) for b in lane_bricks]
-                        anchor_txt = self._build_domain_aware_brick0(pairs, strip_summaries=lane_view.strip_summaries)
+                        anchor_txt = self._names_map(pairs)
                         if anchor_txt:
                             lane_brick0_text = anchor_txt
                             t0_tag = f"h{lane_view.horizon_rank}_s{int(lane_view.strip_summaries)}"
@@ -12872,6 +13320,12 @@ class StudioKernel:
                         lane_primer = _format_brick_body(mount_list[0])
                     else:
                         lane_primer = self._stable_calibration_primer(view=lane_view)
+                    lane_t0 = mount_list[0] if mount_list and mount_list[0].get("tier") == "T0" else None
+                    lane_fronts, _ = self._plan_fronts(
+                        [b for b in mount_list if b.get("tier") != "T0"], lane_primer,
+                        None if is_narrowed_lane else lane_t0,  # a narrowed lane's own map is checked name by name
+                        lane_view, remember=not is_narrowed_lane,
+                    )
                     helios_ids: list[str] = []
                     extracted_slots: list[tuple[str, int, bool, bool]] = []
                     for mb in mount_list:
@@ -12881,7 +13335,7 @@ class StudioKernel:
                             brick_id=mb["id"],
                             body_text=body,
                             system_prompt=STUDIO_SYS_PROMPT,
-                            primer_text=None if mb.get("tier") == "T0" else lane_primer,
+                            primer_text=None if mb.get("tier") == "T0" else lane_fronts[str(mb["id"])][0],
                             model_id=model_id,
                         )
                         ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
@@ -14156,6 +14610,10 @@ class StudioKernel:
                 _pub_brick(b, "TEXT_ONLY")
                 for b in filtered_vault
             ]
+            if not is_agent:
+                here = [b["id"] for b in (*bricks_pub, *vault_pub)]
+                for b in (*bricks_pub, *vault_pub):
+                    b["traces_in"] = len(self._fronts.traces(b["id"], b.get("file"), here))
             approvals_pub = (
                 []
                 if is_agent
@@ -14388,11 +14846,18 @@ class StudioKernel:
             self.default_max_tokens = eff_max_tokens
             self._active_helios_ids.clear()
             self._active_brick_keys.clear()
+            # Stored KV belongs to the server that made it. The bricks stay; the new server reads their text.
+            for b in (*self.active_bricks, *self.vault_bricks.values()):
+                b["residency"] = "TEXT_ONLY"
+                for key in ("helios_brick_id", "last_mount_source", "state_kind"):
+                    b.pop(key, None)
             self.bus_revision += 1
 
         if isinstance(previous, HeliosAdapter):
             previous.release_reader(self)
         health = self.adapter.health()
+        if health.get("live"):
+            self._try_sync_kv_nonfatal()
         self.guardrails.record_audit(
             event="adapter.reconfigure",
             actor=actor,
@@ -14825,6 +15290,12 @@ class StudioKernel:
 
     def close(self) -> None:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
+        with self._lock:
+            self._closed = True
+            if self._front_timer is not None:
+                self._front_timer.cancel()
+            self._parked.clear()
+        self._fronts.close()
         try:
             self.evict_mounted_bricks()
         except Exception:
