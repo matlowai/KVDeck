@@ -506,7 +506,9 @@ def test_what_counts_as_wording() -> None:
     assert bf.own_words("# Licence rules\nAsk for the licence of every guest.\n* Copyright is a big word.")[:3] == ["Ask", "for", "the"]
     many = "".join(f"### Rule {i}\nWash hands before work.\n" for i in range(40))
     assert len(bf.own_words(many)) > 250  # headings of a sheet are wording
-    assert bf.word_runs(sheet("ash")) & bf.word_runs(sheet("birch")) and not bf.word_runs(text_of("ash")) & bf.word_runs(text_of("birch"))
+    own = lambda text: bf.word_runs(text)[0]
+    assert own(sheet("ash")) & own(sheet("birch")) and not own(text_of("ash")) & own(text_of("birch"))
+    assert bf.word_runs(sheet("ash"))[1] == frozenset() and len(bf.word_runs(lic + sheet("ash"))[1]) > 5
 
 
 def test_taking_out_a_file_repairs_only_what_shares_wording(alike: StudioKernel) -> None:
@@ -532,6 +534,21 @@ def test_a_repair_goes_on_where_the_server_has_read_already(alike: StudioKernel)
     text = {i: k.srv.held[k._active_helios_ids[i]] for i in (b, c)}
     assert behind(k, "birch") == ["fir"] and behind(k, "cedar") == ["fir", "birch", "hazel"]
     assert text[c][0].startswith("".join(text[b]))  # one long text, read once
+
+
+def test_one_brick_is_enough_for_a_licence(alike: StudioKernel) -> None:
+    k = alike
+    lic = "# Copyright 2025 The Authors. Licensed under the Apache License, Version 2.0; you may not use this file except in compliance.\n"
+    for n in ("ash", "birch", "fir", "hazel"):
+        (k.workspace_root / f"{n}.md").write_text(lic + (sheet(n) if n in ("ash", "birch") else text_of(n)), encoding="utf-8")
+    f, h, a, b = add(k, "fir", "hazel", "ash", "birch")
+    k.evict_brick(h)
+    assert k._front_waiting == []  # fir holds the licence for all
+    k.evict_brick(f)
+    assert k._front_waiting == [a] and repair_all(k) == [a]  # now ash does
+    assert behind(k, "ash") == [] and not has_loop(leaning(k))
+    k.evict_brick(a)
+    assert k._front_waiting == [b]  # licence and wording
 
 
 def test_putting_back_and_taking_out_again_compiles_nothing(alike: StudioKernel) -> None:

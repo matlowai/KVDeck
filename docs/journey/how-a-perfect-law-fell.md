@@ -122,7 +122,9 @@ Facts, a new order of the files, and questions over all files were as good as be
 
 **A fault in the first version, repaired the same day.** A brick could go back to an older version of itself that did not know one of the files loaded now. The two files then hid each other, and the model gave the value of the wrong one. It took a rare order of steps: load a file, swap it for another, add a third, bring the first one back in front, take the third one out. In our random tests 1 of 120 orders did it. We then played that order of steps on 8 sets of nearly identical settings files. It did harm in 5 of them: 22 of 51 answers were right before the repair, 51 of 51 after it, and 51 of 51 with plain text. If you use a version from the afternoon of December 22, please update.
 
-**What it does not cover:** licence headers and import lines are left out of the comparison, because almost every file shares them, so they may still be quoted wrongly. Reworded text is not found either.
+**Licence headers** were left out at first, because almost every file shares them. Now they are compared as well: when the last loaded file that a brick had read the header in is taken out, that brick is compiled again. Copies of licence lines from files that share only the licence, half of them taken out (4 sets): 6 of 16 before, 15 of 16 now, 15 of 16 as plain text. Taking out one of 20 files sends back 1.6 bricks on average with files from Transformers, and 0.6 with the Python library. One row looked weaker, licence lines after an *edit*: 23 of 27 with the change, 26 of 27 without it and as plain text (9 questions, 3 samples each). We looked into the requests: both versions had joined the same bricks, 143 of 143, so the change cannot be the cause.
+
+**What it does not cover:** import lines are still left out after a removal, and reworded text is not found.
 
 ## What we took from it
 

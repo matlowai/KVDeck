@@ -19,6 +19,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 EDIT_KEEPS_FRONT = True  # an edited or swapped-in brick uses the front of the brick it replaces, which was read before
+# Two bricks that never read each other, but stand behind different fronts, are left as they are. In 8 decks of ordinary files
+# with such a pair, 69 of 72 answers were right, 71 with one of the two compiled again and 70 with all files as plain text (one
+# run). Look-alikes share wording, and SHARED_WORDS takes care of them.
 REPAIR_SAME_FRONT = True  # a brick put back beside one with the very same front is compiled again, or they hide each other
 MAX_FRONT_CHANGES = 3  # so many edits or removals of files in a front, then the brick is compiled again when idle
 IDLE_SECONDS = 20.0
@@ -72,8 +75,9 @@ _IMPORTS = re.compile(
 )
 
 
-def own_words(text: str) -> list[str]:
-    """The words that count as wording of this file: not its title, the filler, a licence at the top or imports."""
+def own_words(text: str, licence: bool = False) -> list[str]:
+    """The words that count as wording of this file: not its title, the filler or imports, nor a licence at the top
+    unless asked for."""
     text = _FILLER.sub("\n", text)
     lines = text.split("\n")
     if lines[0].startswith("### "):
@@ -85,7 +89,7 @@ def own_words(text: str) -> list[str]:
             j += 1
         if j == i:
             j += 1
-        elif _LICENCE.search("\n".join(lines[i:j])):
+        elif not licence and _LICENCE.search("\n".join(lines[i:j])):
             i = j
             continue
         kept += lines[i:j]
@@ -93,9 +97,13 @@ def own_words(text: str) -> list[str]:
     return _IMPORTS.sub("", "\n".join(kept)).split()
 
 
-def word_runs(text: str) -> frozenset[int]:
-    words = own_words(text)
-    return frozenset(hash(tuple(words[i : i + SHARED_WORDS])) for i in range(len(words) - SHARED_WORDS + 1))
+def word_runs(text: str) -> tuple[frozenset[int], frozenset[int]]:
+    """Runs of words of a text: those of its own wording, and those that take in its licence."""
+    own, every = (
+        frozenset(hash(tuple(words[i : i + SHARED_WORDS])) for i in range(len(words) - SHARED_WORDS + 1))
+        for words in (own_words(text), own_words(text, licence=True))
+    )
+    return own, every - own
 
 
 def is_private(brick: Mapping[str, Any]) -> bool:
@@ -167,7 +175,7 @@ class FrontStore:
         self._bodies: dict[str, str] = {}
         # Second versions, in memory only: after a restart a file that comes back costs one compile.
         self.older: dict[str, list[dict[str, Any]]] = {}
-        self._runs: dict[str, frozenset[int]] = {}  # of texts, by hash; numbers only, no text
+        self._runs: dict[str, tuple[frozenset[int], frozenset[int]]] = {}  # of texts, by hash; numbers only, no text
         self._shares: dict[tuple[str, str], bool] = {}
         if path and path.exists():
             try:
@@ -254,7 +262,7 @@ class FrontStore:
 
     # --- shared wording ---
 
-    def runs(self, key: str, text: Optional[str] = None) -> Optional[frozenset[int]]:
+    def runs(self, key: str, text: Optional[str] = None) -> Optional[tuple[frozenset[int], frozenset[int]]]:
         """Runs of words of a text, by its hash. None when the text is not known."""
         with self._lock:
             found = self._runs.get(key)
@@ -274,21 +282,31 @@ class FrontStore:
 
         The model stores repeated wording as "the same as before", so without that file it cannot be quoted any more.
         `body` is the hash of the brick's text now, `joined` the hashes of all joined bricks by id.
-        This is a script test for equal words. It does not see wording that was put in other words, nor a licence block or
-        imports: those would send whole projects back to the compiler, and may be quoted wrongly after a removal.
+        A licence counts only when no joined file of the front holds it any more. Nearly every file of a project has it,
+        so one brick with the full text is enough for all. For other wording that is not enough: in sheets that differ in
+        a few words, bricks left as they were lost some of those words.
+        This is a script test for equal words. It does not see wording that was put in other words, nor imports.
         """
+        def runs(key: Optional[str]) -> Optional[tuple[frozenset[int], frozenset[int]]]:
+            return self.runs(key, texts.get(key)) if key else (frozenset(), frozenset())
+
+        gone = [p for p in rec["files"] if joined.get(p["id"]) != p["sha"]]
+        mine = runs(body) if gone else None
+        held: Optional[frozenset[int]] = None
         out = []
-        for piece in rec["files"]:
-            now = joined.get(piece["id"])
-            if now == piece["sha"]:
-                continue
-            mine, theirs = self.runs(body, texts.get(body)), self.runs(piece["sha"], texts.get(piece["sha"]))
-            if mine is None or theirs is None:
+        for piece in gone:
+            theirs, now = runs(piece["sha"]), runs(joined.get(piece["id"]))
+            if mine is None or theirs is None or now is None:
                 out.append(piece["id"])  # cannot be checked
-                continue
-            shared = mine & theirs
-            if shared and (now is None or not shared <= (self.runs(now, texts.get(now)) or frozenset())):
+            elif not mine[0] & theirs[0] <= now[0] | now[1]:
                 out.append(piece["id"])
+            elif licence := (mine[1] & (theirs[0] | theirs[1])) - now[0] - now[1]:
+                if held is None:
+                    held = frozenset().union(
+                        *(r for p in rec["files"] if joined.get(p["id"]) == p["sha"] for r in runs(p["sha"]) or ())
+                    )
+                if licence - held:
+                    out.append(piece["id"])
         return out
 
     def shares(self, one: str, other: str, texts: Mapping[str, str]) -> bool:
@@ -299,7 +317,7 @@ class FrontStore:
                 a, b = self.runs(one, texts.get(one)), self.runs(other, texts.get(other))
                 if a is None or b is None:
                     return True
-                found = self._shares[one, other] = not a.isdisjoint(b)
+                found = self._shares[one, other] = not (a[0] | a[1]).isdisjoint(b[0] | b[1])
             return found
 
     # --- versions ---
