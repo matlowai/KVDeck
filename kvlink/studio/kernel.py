@@ -177,7 +177,226 @@ STUDIO_SYS_PROMPT = (
     "Ground every answer strictly in the exact files and bricks currently mounted in your context — never fabricate missing code or files."
 )
 
-_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
+_CALL_OPEN, _CALL_CLOSE, _NATIVE_OPEN = "<tool_call>", "</tool_call>", "assistant to="
+_SPECIAL_TOKEN_RE = re.compile(r"<\|([A-Za-z_]{1,32})\|>")
+_NATIVE_HEADER_RE = re.compile(r"(<\|start\|>\s*)?assistant(?:\s+to=([\w.\-]+))?\s*<\|message\|>")
+_MAX_CALLS_PER_REPLY = 8
+_MALFORMED_CALL_NOTE = "(A tool call came through malformed and was not run.)"
+
+
+def _json_object_end(text: str) -> Optional[int]:
+    """Index just past the `{...}` that starts `text`, or None while it is still open."""
+    depth, in_str, esc = 0, False, False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return None
+
+
+class ToolCallStreamFilter:
+    """Split a streamed reply into visible text and tool calls.
+
+    Understands `<tool_call>{...}</tool_call>` and the model's own form
+    `<|start|>assistant to=<tool><|message|>{...}`, with or without the tags, ended by
+    `<|eom|>` or nothing, several per reply, and cut anywhere between stream pieces.
+    Markup inside a Markdown code block or code span is ordinary text.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.malformed = False
+        self._buf = ""
+        self._out = ""
+        self._mode = "text"          # text | call | after
+        self._to: Optional[str] = None
+        self._head = ""              # markup consumed for the call being read
+
+    def feed(self, delta: str) -> str:
+        self._buf += delta
+        start = len(self._out)
+        while self._buf and self._step():
+            pass
+        return self._out[start:]
+
+    def flush(self) -> str:
+        start = len(self._out)
+        buf, self._buf = self._buf, ""
+        if self._mode == "call":
+            if self._to or '"name"' in buf:
+                self.malformed = True
+            else:
+                self._out += self._head + buf
+        elif self._mode == "text" and buf:
+            partial_markup = (
+                buf.startswith("<|")
+                or (len(buf) > 2 and (_CALL_CLOSE.startswith(buf) or _CALL_OPEN.startswith(buf)))
+            )
+            if self._in_code() or not partial_markup:
+                self._out += buf
+        self._mode = "text"
+        return self._out[start:]
+
+    def _in_code(self) -> bool:
+        if len(re.findall(r"(?m)^[ \t]*```", self._out)) % 2:
+            return True
+        return self._out.rsplit("\n", 1)[-1].replace("```", "").count("`") % 2 == 1
+
+    def _take(self, n: int, *, show: bool = False) -> str:
+        piece, self._buf = self._buf[:n], self._buf[n:]
+        if show:
+            self._out += piece
+        return piece
+
+    def _step(self) -> bool:
+        """Consume what can be decided now; False means wait for more text."""
+        if self._mode == "call":
+            return self._step_call()
+        if self._mode == "after":
+            rest = self._buf.lstrip()
+            if _CALL_CLOSE.startswith(rest):
+                if rest != _CALL_CLOSE:
+                    return False
+            if rest.startswith(_CALL_CLOSE):
+                self._buf = rest[len(_CALL_CLOSE):]
+            self._mode = "text"
+            return True
+
+        found = [i for i in (self._buf.find("<"), self._buf.find(_NATIVE_OPEN)) if i >= 0]
+        if not found:
+            keep = next((n for n in range(len(_NATIVE_OPEN) - 1, 0, -1) if self._buf.endswith(_NATIVE_OPEN[:n])), 0)
+            self._take(len(self._buf) - keep, show=True)
+            return False
+        self._take(min(found), show=True)
+        if self._in_code():
+            self._take(1, show=True)
+            return True
+        buf = self._buf
+
+        if buf.startswith(_NATIVE_OPEN):
+            m = _NATIVE_HEADER_RE.match(buf)
+            if m and m.group(2):
+                return self._header(m)
+            if not m and len(buf) < 120 and "\n" not in buf:
+                return False
+            self._take(1, show=True)
+            return True
+        if any(o.startswith(buf) for o in (_CALL_OPEN, _CALL_CLOSE, "<|")):
+            return False
+        if buf.startswith(_CALL_CLOSE):
+            self._take(len(_CALL_CLOSE))
+            return True
+        if buf.startswith(_CALL_OPEN):
+            rest = buf[len(_CALL_OPEN):].lstrip()
+            if not rest or "<|".startswith(rest):
+                return False
+            if rest.startswith("{"):
+                self._head, self._to, self._mode = self._take(len(_CALL_OPEN)), None, "call"
+            elif rest.startswith("<|") or rest.startswith(_NATIVE_OPEN):
+                self._take(len(_CALL_OPEN))
+            else:
+                self._take(1, show=True)
+            return True
+        if buf.startswith("<|"):
+            token = _SPECIAL_TOKEN_RE.match(buf)
+            if not token:
+                if re.fullmatch(r"<\|[A-Za-z_]{0,32}\|?", buf):
+                    return False
+                self._take(1, show=True)
+                return True
+            if token.group(1) == "start":
+                m = _NATIVE_HEADER_RE.match(buf)
+                if m:
+                    return self._header(m)
+                if len(buf) < 160 and "<|message|>" not in buf:
+                    return False
+            self._take(token.end())
+            return True
+        self._take(1, show=True)
+        return True
+
+    def _header(self, m: "re.Match[str]") -> bool:
+        head = self._take(m.end())
+        to = m.group(2)
+        if to and to not in ("final", "all", "user"):
+            self._head, self._to, self._mode = head, to, "call"
+        return True
+
+    def _step_call(self) -> bool:
+        rest = self._buf.lstrip()
+        if not rest or _CALL_OPEN.startswith(rest):
+            return False
+        if rest.startswith(_CALL_OPEN):
+            self._head += self._buf[: len(self._buf) - len(rest) + len(_CALL_OPEN)]
+            self._buf = rest[len(_CALL_OPEN):]
+            return True
+        if not rest.startswith("{"):
+            self._mode = "text"
+            return True
+        end = _json_object_end(rest)
+        if end is None:
+            return False
+        try:
+            obj = json.loads(rest[:end], strict=False)
+        except ValueError:
+            obj = None
+        name, args = None, None
+        if isinstance(obj, dict):
+            if obj.get("name") and ("arguments" in obj or self._to in (None, "tool_call")):
+                name, args = str(obj["name"]), obj.get("arguments")
+            elif self._to not in (None, "tool_call"):
+                name, args = self._to, obj
+        args = {} if args is None else args
+        if name and isinstance(args, dict):
+            if len(self.calls) < _MAX_CALLS_PER_REPLY:
+                self.calls.append({"name": name, "arguments": args})
+            self._buf = rest[end:]
+            self._mode = "after"
+        elif self._to or '"name"' in rest[:end]:
+            self.malformed = True
+            self._buf = rest[end:]
+            self._mode = "after"
+        else:  # `<tool_call>{...}` written as an example, not a call
+            self._out += self._head + self._buf[: len(self._buf) - len(rest) + end]
+            self._buf = rest[end:]
+            self._mode = "text"
+        return True
+
+
+def _describe_tool_args(schema: Any) -> str:
+    """`door?: a|b, ref` — argument names (`?` = optional), with the allowed values where the schema limits them."""
+    out = []
+    required = set((schema or {}).get("required") or ())
+    for name, spec in ((schema or {}).get("properties") or {}).items():
+        values = spec.get("enum") if isinstance(spec, Mapping) else None
+        label = name if name in required else f"{name}?"
+        out.append(f"{label}: {'|'.join(str(v) for v in values)}" if values else label)
+    return ", ".join(out)
+
+
+# What `dispatch_tool_call` runs itself, without a skin, extension or MCP server.
+_CORE_CHAT_TOOLS = frozenset((
+    "catalog.query", "mem.search", "kv.update_memory", "kv.commit_turn", "kv.apply_ids", "kv.mount_subdoc",
+    "book.add_margin_comment", "list_workspace_files", "read_workspace_file", "kv_mount_file",
+    "kv_evict_brick", "kv_switch_lens", "kv_excise_range",
+))
+# The only non-UI tools an incognito turn may run: none of them keeps anything.
+_INCOGNITO_TOOLS = frozenset((
+    "catalog.query", "mem.search", "list_workspace_files", "read_workspace_file",
+    "tools.search", "skills.list", "docs_kb.search",
+))
 
 
 def _content_hash(text: str) -> str:
@@ -460,6 +679,7 @@ class StudioKernel:
         self._pending_edit_context: Optional[dict[str, Any]] = None
         self._last_kvlink_sample: Optional[dict[str, Any]] = None
         self.t3_tombstones: list[str] = []
+        self._chat_ctx = threading.local()
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
         self._pinned_generations: dict[str, dict[str, Any]] = {}
@@ -4622,7 +4842,7 @@ class StudioKernel:
         view: CallerView,
         include_auto_t0: bool = False,
     ) -> list[dict[str, Any]]:
-        """Filter bricks strictly through `CallerView`.
+        """Filter bricks strictly through `CallerView`; an agent sees only its own conversation's tool results.
 
         NEVER exempts `T0` anchor from view-scoping: if `include_auto_t0=True`, rebuilds
         a fresh `T0` Brick-0 anchor strictly from the visible bricks in `view` (honoring
@@ -4638,6 +4858,8 @@ class StudioKernel:
                 if not members or not all(self.is_path_visible_in_view(m, eff_view) for m in members):
                     continue
                 visible_non_auto.append(copy.deepcopy(dict(b)))
+                continue
+            if eff_view.principal == "agent" and self._is_other_threads_brick(b):
                 continue
             rel_file = b.get("file") or b.get("source_file")
             ent = self.graph.get_entity(str(b["id"])) or {
@@ -4655,7 +4877,7 @@ class StudioKernel:
             return ordered
 
         has_manual_t0 = any(b.get("tier") == "T0" and not b.get("auto_generated") for b in ordered)
-        file_bricks = [b for b in ordered if b.get("tier") != "T0" and b.get("content")]
+        file_bricks = [b for b in ordered if b.get("tier") != "T0" and b.get("kind") != "tool_output" and b.get("content")]
         if not has_manual_t0 and len(file_bricks) >= 2:
             anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
             if anchor_text:
@@ -5803,7 +6025,7 @@ class StudioKernel:
             ]
             # Build Brick-0 strictly from bricks visible in eff_view (NEVER unfiltered active_bricks!)
             visible_non_anchor = self.filter_bricks_for_view(non_anchor_bricks, eff_view, include_auto_t0=False)
-            file_bricks = [b for b in visible_non_anchor if b.get("content")]
+            file_bricks = [b for b in visible_non_anchor if b.get("content") and b.get("kind") != "tool_output"]
             existing_t0 = next((b for b in self.active_bricks if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"), None)
 
             # When 0 non-anchor user bricks remain on the active bus, unmount t0_repo_anchor
@@ -6836,6 +7058,7 @@ class StudioKernel:
                     eff_view.principal,
                     eff_view.horizon_rank,
                     eff_view.strip_summaries,
+                    getattr(self._chat_ctx, "thread_id", None),  # each conversation sees its own tool results
                 )
                 pre_fast_key = (pre_rev, *fast_key_prefix, pre_sig)
                 if (
@@ -6864,7 +7087,7 @@ class StudioKernel:
         for b in ordered:
             if b.get("tier") == "T0" and (b.get("auto_generated") or b.get("id") == "t0_repo_anchor"):
                 continue
-            if b["id"] not in safe_ids:
+            if b["id"] not in safe_ids and not self._tool_brick_owner(b):
                 self.guardrails.record_audit("kv_sync_drop", "kernel", b["id"], "deny", "Stripped denied/out-of-view brick before GPU mount")
 
         gpu_bricks: list[dict[str, Any]] = []
@@ -9672,6 +9895,7 @@ class StudioKernel:
                     str(b.get("file") or b["id"])
                     for b in self.active_bricks
                     if b.get("tier") not in ("T0", "W0") and b.get("id") != "t0_repo_anchor" and not b.get("auto_generated")
+                    and not self._is_other_threads_brick(b, tid)
                 ]
                 hot_b = next((b for b in self.active_bricks if b.get("tier") == "T2"), None)
                 thr["mounted_brick_ids"] = mounted_ids
@@ -9770,6 +9994,7 @@ class StudioKernel:
                 "content": txt,
                 "content_hash": _content_hash(txt),
                 "tags": ["ephemeral", "progressive_discovery"],
+                "thread_id": getattr(self._chat_ctx, "thread_id", None),
             }
             self.active_bricks.append(brick)
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
@@ -10914,7 +11139,61 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "turn_paged_out", "turn_id": turn_id, "episode_id": ep_id})
         return {"ok": True, "turn_id": turn_id, "episode_id": ep_id}
 
+    @contextlib.contextmanager
+    def _chat_scope(self, thread_id: str, incognito: Optional[bool] = None) -> Iterator[None]:
+        """Mark this OS thread as working for one conversation. Never hold across a `yield`."""
+        ctx = self._chat_ctx
+        prev = (getattr(ctx, "thread_id", None), getattr(ctx, "incognito", False))
+        ctx.thread_id = thread_id
+        if incognito is not None:
+            ctx.incognito = incognito
+        try:
+            yield
+        finally:
+            ctx.thread_id, ctx.incognito = prev
+
+    def _tool_brick_owner(self, brick: Mapping[str, Any]) -> Optional[str]:
+        """Conversation a stored tool result belongs to; None for everything else (or once pinned)."""
+        if brick.get("kind") != "tool_output" and str(brick.get("tier")) not in ("T3", "T4"):
+            return None
+        ent = self.graph.get_entity(str(brick.get("id"))) or {}
+        if brick.get("pinned") or ent.get("pinned"):
+            return None
+        return brick.get("thread_id") or (ent.get("meta") or {}).get("thread_id")
+
+    def _is_other_threads_brick(self, brick: Mapping[str, Any], thread_id: Optional[str] = None) -> bool:
+        owner = self._tool_brick_owner(brick)
+        return bool(owner) and owner != (thread_id or getattr(self._chat_ctx, "thread_id", None))
+
+    def _is_ui_tool(self, name: str) -> bool:
+        return name in self.webmcp_tools or name.startswith(("cockpit.", "ui."))
+
+    def _is_chat_tool(self, name: str) -> bool:
+        """Can chat run this at all? Asked before any approval, so nobody approves a tool that does not exist."""
+        if name in _CORE_CHAT_TOOLS or name in self.webmcp_tools:
+            return True
+        if self.guardrails.get_webmcp_tier(name) == "deny":
+            return True  # let dispatch refuse and audit it
+        if name.startswith("cockpit."):
+            from kvlink.studio.cockpit_contract import get_cockpit_manifest
+
+            return name in {t["name"] for t in get_cockpit_manifest()["tools"]}
+        reg = getattr(self, "tool_registry", None)
+        return reg is not None and reg.can_dispatch(name)
+
+    def _runs_in_incognito(self, name: str, args: Mapping[str, Any]) -> bool:
+        if name in _INCOGNITO_TOOLS:
+            return True
+        if not self._is_ui_tool(name) or self.guardrails.get_webmcp_tier(name) != "auto":
+            return False
+        if name.startswith("cockpit."):
+            from kvlink.studio.cockpit_contract import resolve_cockpit_action_risk
+
+            return resolve_cockpit_action_risk(name, dict(args))["risk"] != "mutate"
+        return True
+
     def _build_tools_prompt_block(self) -> str:
+        incognito = bool(getattr(self._chat_ctx, "incognito", False))
         lines = [
             "\n### AVAILABLE STUDIO TOOLS (Emit `<tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>` when useful)",
             "Core KV, Catalog & Workspace tools:",
@@ -10929,21 +11208,24 @@ class StudioKernel:
             "- `kv_mount_file(path, tier)` — mount a workspace file onto GPU KV bus (`T1` or `T2`)",
             "- `kv_evict_brick(brick_id)` — evict an exact brick ID from active GPU VRAM to T4 Vault",
         ]
+        if incognito:
+            lines = lines[:2] + [ln for ln in lines[2:] if ln[3:].split("(", 1)[0] in _INCOGNITO_TOOLS]
         with self._lock:
             wmcp = list(self.webmcp_tools.values())
+        if incognito:
+            wmcp = [t for t in wmcp if self._runs_in_incognito(str(t["name"]), {})]
         if wmcp:
-            lines.append("Active Skin WebMCP UI-Piloting tools:")
+            lines.append("Active Skin WebMCP UI-Piloting tools (leave out `?` arguments unless the request calls for them):")
             for t in wmcp:
-                props = list((t.get("inputSchema") or {}).get("properties", {}).keys())
-                lines.append(f"- `{t['name']}({', '.join(props)})` [{t.get('policy_tier', 'confirm')}] — {t.get('description', '')}")
+                lines.append(f"- `{t['name']}({_describe_tool_args(t.get('inputSchema'))})` [{t.get('policy_tier', 'confirm')}] — {t.get('description', '')}")
         reg = getattr(self, "tool_registry", None)
-        if reg is not None:
-            try:
-                dir_txt = str(reg.build_compact_directory().get("directory_text") or "").strip()
-                if dir_txt:
-                    lines.append(dir_txt)
-            except Exception:
-                pass
+        if reg is not None and not incognito:
+            extra = reg.chat_tool_entries()
+            if extra:
+                lines.append("Connected extension and MCP tools:")
+                for e in extra:
+                    lines.append(f"- `{e['name']}({_describe_tool_args(e.get('schema'))})` — {e.get('summary', '')}")
+        lines.append("Only the tools listed above exist here; call no others.")
         lines.append("If no tool is needed, answer directly and concisely.\n")
         return "\n".join(lines)
 
@@ -11068,7 +11350,13 @@ class StudioKernel:
             )
         )
 
-    def compose_chat_context(
+    def compose_chat_context(self, message: str, thread_id: Optional[str] = None, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """`_compose_chat_context` as seen by one conversation (its own tool results, nobody else's)."""
+        tid = thread_id or self.active_thread_id
+        with self._chat_scope(tid):
+            return self._compose_chat_context(message, tid, *args, **kwargs)
+
+    def _compose_chat_context(
         self,
         message: str,
         thread_id: Optional[str] = None,
@@ -11149,6 +11437,8 @@ class StudioKernel:
             else:
                 active_turns = [t for t in (thr.get("turns") or []) if not t.get("paged_out")]
             tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
+        foreign = [eid for eid, ent in self.graph.entities.items() if (ent.meta or {}).get("thread_id") not in (None, tid)]
+        tombstones = [t for t in tombstones if not any(f"({eid})" in t for eid in foreign)]
 
         cur_bricks = self.filter_bricks_for_view(raw_bricks, eff_view, include_auto_t0=True)
         t0_brick = next((b for b in cur_bricks if b.get("tier") == "T0"), None)
@@ -11304,6 +11594,7 @@ class StudioKernel:
         think_acc: list[str] = []
         tool_transcript = ""
         tool_calls_log: list[dict[str, Any]] = []
+        shown_rounds: list[str] = []
         chat_round_timings: list[dict[str, Any]] = []
         t_chat_wall0 = time.perf_counter()
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
@@ -11349,11 +11640,12 @@ class StudioKernel:
                 )
                 if use_native_kv:
                     # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
-                    mount_info = self.sync_kv(
-                        model_id=model_id,
-                        view=chat_view,
-                        skip_mount=adapter_supports_brick_ids,
-                    )
+                    with self._chat_scope(tid, is_ephemeral):
+                        mount_info = self.sync_kv(
+                            model_id=model_id,
+                            view=chat_view,
+                            skip_mount=adapter_supports_brick_ids,
+                        )
                     pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
                     pinned_ckpt = mount_info["checkpoint_id"]
                     with self._lock:
@@ -11394,22 +11686,26 @@ class StudioKernel:
                 })
 
                 gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
-                composed = self.compose_chat_context(
-                    cleaned_msg,
-                    thread_id=tid,
-                    enable_tools=enable_tools,
-                    view=chat_view,
-                    gpu_ids=gpu_ids,
-                    tool_transcript=tool_transcript,
-                    context_mode="kv_os" if use_native_kv else "legacy",
-                    auto_page_turns=eff_auto_page,
-                    soul_preset=soul_preset,
-                    system_prompt_override=system_prompt_override,
-                )
+                with self._chat_scope(tid, is_ephemeral):
+                    composed = self.compose_chat_context(
+                        cleaned_msg,
+                        thread_id=tid,
+                        enable_tools=enable_tools,
+                        view=chat_view,
+                        gpu_ids=gpu_ids,
+                        tool_transcript=tool_transcript,
+                        context_mode="kv_os" if use_native_kv else "legacy",
+                        auto_page_turns=eff_auto_page,
+                        soul_preset=soul_preset,
+                        system_prompt_override=system_prompt_override,
+                    )
+
                 cur_bricks = composed["bricks"]
                 messages = composed["messages"]
 
                 content_acc: list[str] = []
+                call_filter = ToolCallStreamFilter() if enable_tools else None
+                native_calls: list[dict[str, Any]] = []
                 stream_req_id = f"{turn_id}_r{round_idx}"
                 stream_label = cleaned_msg[:48] or turn_id
                 t_stream_start = time.perf_counter()
@@ -11534,8 +11830,14 @@ class StudioKernel:
                                     session_id=session_id,
                                 )
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
-                            content_acc.append(ev["delta"])
-                            yield ("content", {"delta": ev["delta"]})
+                            shown = call_filter.feed(delta_txt) if call_filter else ev["delta"]
+                            if shown:
+                                if not content_acc and shown_rounds:
+                                    yield ("content", {"delta": "\n\n"})
+                                content_acc.append(shown)
+                                yield ("content", {"delta": shown})
+                        elif etype == "tool_calls" and enable_tools:
+                            native_calls.extend(ev.get("tool_calls") or [])
                         elif etype == "done":
                             round_stats = dict(ev)
                             last_stats = round_stats
@@ -11614,21 +11916,43 @@ class StudioKernel:
                 if live_out_sid:
                     self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": "ok"}, session_id=session_id)
 
-                full_content = "".join(content_acc)
-                final_answer = full_content
+                if call_filter is not None:
+                    tail = call_filter.flush()
+                    calls = call_filter.calls + [
+                        {"name": str(c.get("name")), "arguments": dict(c.get("arguments") or {})} for c in native_calls if c.get("name")
+                    ]
+                    calls = list({json.dumps(c, sort_keys=True): c for c in calls}.values())[:_MAX_CALLS_PER_REPLY]
+                    last_round = round_idx + 1 >= eff_max_rounds
+                    if calls and last_round:
+                        tail += "\n\n(Stopped at the tool round limit; the last tool call was not run.)"
+                    elif call_filter.malformed and not calls:
+                        tail += ("\n\n" if content_acc or tail else "") + _MALFORMED_CALL_NOTE
+                    if tail:
+                        content_acc.append(tail)
+                        yield ("content", {"delta": tail})
+                else:
+                    calls, last_round = [], True
 
-                m_tool = _TOOL_CALL_RE.search(full_content) if enable_tools else None
-                if m_tool and round_idx + 1 < eff_max_rounds:
-                    tc = None
-                    try:
-                        tc = json.loads(m_tool.group(1))
-                    except Exception:
-                        tc = None
-                    if isinstance(tc, dict) and tc.get("name"):
+                full_content = "".join(content_acc)
+                if full_content.strip():
+                    shown_rounds.append(full_content)
+                final_answer = full_content if full_content.strip() else "\n\n".join(shown_rounds)
+
+                if calls and not last_round:
+                    for tc in calls:
                         tname = str(tc["name"])
                         targs = dict(tc.get("arguments") or {})
                         yield ("tool_call", {"name": tname, "arguments": targs})
-                        tres = self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
+                        refusal = None
+                        if not self._is_chat_tool(tname):
+                            refusal = ("unknown_tool", f"Unknown tool: {tname}. Use only the tools listed for this chat.")
+                        elif is_ephemeral and not self._runs_in_incognito(tname, targs):
+                            refusal = ("blocked_incognito", f"{tname} keeps state, so it does not run in an incognito turn.")
+                        if refusal:
+                            tres = {"ok": False, "status": refusal[0], "tool_name": tname, "error": refusal[1]}
+                        else:
+                            with self._chat_scope(tid, is_ephemeral):
+                                tres = self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         yield ("tool_result", tres)
 
@@ -11665,8 +11989,8 @@ class StudioKernel:
                         else:
                             t_summary = json.dumps(raw_payload, ensure_ascii=False)
 
-                        if not use_native_kv:
-                            # P0.1: Legacy flat mode appends tool output directly into linear text history (zero T3 bricks!)
+                        # Stored bricks only for a kept turn's own data; anything else lives in this request's prompt.
+                        if not use_native_kv or is_ephemeral or refusal or self._is_ui_tool(tname):
                             tool_transcript += (
                                 f"\n\n### TOOL RESULT: {tname}\nArgs: {json.dumps(targs)}\nResult: {t_summary}\n"
                             )
@@ -11677,7 +12001,8 @@ class StudioKernel:
                             title=f"{tname} output",
                             content=f"### TOOL: {tname}\nArgs: {json.dumps(targs)}\nResult: {t_summary}\n",
                             ttl_turns=ttl,
-                            arguments=targs,
+                            arguments={**targs, "__thread__": tid},
+                            meta={"thread_id": tid},
                         )
                         with self._lock:
                             for sup in superseded:
@@ -11704,6 +12029,7 @@ class StudioKernel:
                                 "ttl_turns": t3_ent["ttl_turns"],
                                 "age_turns": 0,
                                 "tool_name": tname,
+                                "thread_id": tid,
                             })
                             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
                             self.bus_revision += 1
@@ -11717,7 +12043,7 @@ class StudioKernel:
                             f"\n\n[Tool Executed: {tname} -> mounted as T3 brick `{t3_ent['id']}` (ttl={ttl}). "
                             "Use the mounted T3 brick content above to continue answering the user request cleanly.]\n"
                         )
-                        continue
+                    continue
                 break
         finally:
             self.time_machine.end_active_turn_ms(tid)
@@ -11745,7 +12071,7 @@ class StudioKernel:
 
         # Advance Ephemeral T3 TTL at user turn end and evict expired bricks to T4 Vault (KV-OS mode only)
         expired_t3: list[str] = []
-        if use_native_kv:
+        if use_native_kv and not is_ephemeral:
             expired_t3 = self.graph.advance_turn_ttl()
             if expired_t3:
                 with self._lock:
@@ -11780,7 +12106,7 @@ class StudioKernel:
             else (last_stats.get("tok_per_s") or last_stats.get("decode_tps") or 0.0)
         )
         eff_bricks_mounted = (
-            [b["id"] for b in self.active_bricks]
+            [b["id"] for b in self.active_bricks if not self._is_other_threads_brick(b, tid)]
             if use_native_kv
             else []
         )
@@ -11923,6 +12249,8 @@ class StudioKernel:
         view: Optional[CallerView] = None,
     ) -> bool:
         if b.get("tier") == "T0" and (b.get("auto_generated") or b.get("id") == "t0_repo_anchor"):
+            return False
+        if self._is_other_threads_brick(b):
             return False
         base = view if view is not None else CallerView(principal="agent", view_id="swarm")
         if extra_deny:

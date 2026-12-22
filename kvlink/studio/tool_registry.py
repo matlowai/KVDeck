@@ -437,6 +437,21 @@ class StudioToolRegistry:
         names = sorted(e["name"] for e in self.all_tool_entries())
         return hashlib.sha256("|".join(names).encode("utf-8")).hexdigest()[:16]
 
+    def chat_tool_entries(self) -> list[dict[str, Any]]:
+        """Extension and connected MCP tools: what chat can run beyond the kernel's own and the skin's.
+
+        The coding toolbox is left out (chat cannot run it), and so is the discovery directory.
+        """
+        return [e for e in self.all_tool_entries(include_coding=False) if e["group"] in ("extension", "mcp")]
+
+    def can_dispatch(self, name: str) -> bool:
+        """Would `dispatch_unified_tool` run this name?"""
+        if name in _UNIFIED_TOOL_NAMES:
+            return True
+        if self._ext_mgr is not None and (name[4:] if name.startswith("ext.") else name) in self._ext_mgr.tools:
+            return True
+        return name.startswith("mcp.") and any(e["name"] == name for e in self.chat_tool_entries())
+
     def build_compact_directory(self) -> dict[str, Any]:
         """Build a ~140-token T0 Progressive Discovery Directory (0 full MCP/skill schema bloat!)."""
         all_tools = self.all_tool_entries()
@@ -696,6 +711,11 @@ class StudioToolRegistry:
                 return self.mcp_client.call_tool(sid, raw_tool, args)
 
         return None
+
+
+_UNIFIED_TOOL_NAMES = frozenset(
+    [sp["name"] for sp in CORE_DISCOVERY_AND_KVOS_SPECS] + ["docs_kb.search", "kv.scout_blindspots", "spawn_subagent"]
+)
 
 
 def _short_hash(s: str) -> str:
