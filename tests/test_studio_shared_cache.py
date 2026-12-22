@@ -41,6 +41,8 @@ class Registry(HeliosAdapter):
             for key in payload["brick_ids"]:
                 self.rows.pop(key, None)
             return 200, {"remaining": len(self.rows)}
+        if path == "/tokenize":  # a server without a tokenizer
+            return 404, {}
         raise AssertionError(path)
 
 

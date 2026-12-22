@@ -72,6 +72,8 @@ class _OfflineHeliosRegistry(HeliosAdapter):
                     self.rows[key] = self.vault.pop(key)
                     reloaded.append(key)
             return 200, {"reloaded": reloaded}
+        if path == "/tokenize":  # a server without a tokenizer
+            return 404, {}
         raise AssertionError(f"Unexpected endpoint: {path}")
 
     def stream_completion(self, **kwargs: Any):

@@ -1373,6 +1373,17 @@ class ServerBusyError(RuntimeError):
         super().__init__("The model server's memory is full at the moment. Nothing is lost. Please try again in a few seconds.")
 
 
+# The server's /tokenize reads these tags as one special token each, but compiling a brick reads them as plain text.
+# For counting, each is written with a word that takes as many tokens; `whole_pages` checks that it does.
+_TAG_WORDS = {
+    "think": ("think", "thing"),
+    "tool_call": ("_call", "_cell"),
+    "tool_response": ("_response", "_request"),
+    **{t: ("tts", "ttr") for t in ("tts_pad", "tts_text_bos", "tts_text_eod", "tts_text_bos_single")},
+}
+_TAG_RE = re.compile(rf"(</?)({'|'.join(_TAG_WORDS)})(>)")
+
+
 class _ReaderPlan:
     """Pin candidate handles until a Studio kernel publishes or abandons its plan."""
 
@@ -1427,6 +1438,8 @@ class HeliosAdapter:
         self._readers: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
         self._plans: set[_ReaderPlan] = set()
         self._managed: set[str] = set()
+        self.fits_pages: Optional[bool] = None  # whether the server has a tokenizer; None: not known yet
+        self._page_fits: dict[tuple[str, Optional[str]], str] = {}
         self._reloaded: set[str] = set()
         self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
@@ -1579,6 +1592,67 @@ class HeliosAdapter:
                 return e.code, {"error": raw}
         except Exception as e:
             return 503, {"error": str(e)}
+
+    def _count_tokens(self, **what: Any) -> Optional[list[int]]:
+        """Token ids from the server's tokenizer; None when it has none. Fails when it worked before and is away now."""
+        if self.fits_pages is False:
+            return None
+        model = {} if self._last_model_id in ("", "unknown") else {"model": self._last_model_id}
+        st, res = self._post("/tokenize", {**model, **what}, timeout=30)
+        ids = res.get("tokens") if st == 200 and isinstance(res, dict) else None
+        if isinstance(ids, list) and ids:
+            self.fits_pages = True
+            return ids
+        if self.fits_pages:
+            raise RuntimeError(f"Helios /tokenize failed ({st}): {res}")
+        if st in (200, 400, 404, 405, 422, 501):
+            self.fits_pages = False  # this server has no such route; do not ask again
+        return None
+
+    def whole_pages(self, text: str, system_prompt: Optional[str] = None) -> str:
+        """The text, ended by a comment line that makes it fill whole pages of 64 tokens.
+
+        The server fills up what is not whole by itself, in front of a brick and at its end. Its filler can stick to the
+        title of the next file, and a filled-up front never matches text that was read before, so it is read again.
+        `system_prompt` is given for slot 0, which stands behind the opening of the chat. Unchanged without a tokenizer.
+        """
+        key = (sha12(text) + str(len(text)), None if system_prompt is None else sha12(system_prompt))
+        with self._cache_lock:
+            if key in self._page_fits:
+                return self._page_fits[key]
+        fitted = self._fit_pages(text, system_prompt)
+        if self.fits_pages is not None:
+            with self._cache_lock:
+                if len(self._page_fits) >= 4096:
+                    self._page_fits.clear()
+                self._page_fits[key] = fitted
+        return fitted
+
+    def _fit_pages(self, text: str, system_prompt: Optional[str]) -> str:
+        plain = _TAG_RE.sub(lambda m: m[1] + m[2].replace(*_TAG_WORDS[m[2]]) + m[3], text)
+        for tag in {m[2] for m in _TAG_RE.finditer(text)}:
+            a, b = (self._count_tokens(prompt=w) for w in _TAG_WORDS[tag])
+            if a is None or b is None or len(a) != len(b):
+                return text
+        before = 0
+        if system_prompt is not None:
+            chat = [{"role": "system", "content": system_prompt}, {"role": "user", "content": "hello"}]
+            ids, hello = self._count_tokens(messages=chat, add_generation_prompt=True), self._count_tokens(prompt="hello")
+            if ids is None or hello is None or hello[0] not in ids:
+                return text
+            before = len(ids) - 1 - ids[::-1].index(hello[0])
+        ids = self._count_tokens(prompt=plain)
+        if ids is None or (len(ids) + before) % 64 == 0:
+            return text
+        end = "" if text.endswith("\n") else "\n"
+        missing = -(len(ids) + before) % 64
+        for n in (missing - 2, missing + 62, missing - 1, missing - 3, missing + 61, missing + 63):  # "#", n words, newline
+            line = f"{end}#{' x' * n}\n"
+            if n >= 0:
+                ids = self._count_tokens(prompt=plain + line)
+                if ids is not None and (len(ids) + before) % 64 == 0:
+                    return text + line
+        return text
 
     def _post(self, path: str, payload: dict[str, Any], timeout: int = 180) -> tuple[int, dict[str, Any]]:
         for pause in (*BUSY_PAUSES, None):

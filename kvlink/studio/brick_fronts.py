@@ -76,13 +76,22 @@ def holds(rec: Mapping[str, Any], brick_id: str, files: Iterable[str] = ()) -> b
 
 
 def make_front(
-    slot0: Mapping[str, Any], files: Sequence[Mapping[str, Any]], body: str, texts: Mapping[str, str]
+    slot0: Mapping[str, Any],
+    files: Sequence[Mapping[str, Any]],
+    body: str,
+    texts: Mapping[str, str],
+    top: Optional[Callable[[str], str]] = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Front text and its record. A piece is {id, file, kind, owner, tags, members, sha}; `texts` maps sha to text."""
+    """Front text and its record. A piece is {id, file, kind, owner, tags, members, sha}; `texts` maps sha to text.
+
+    `top` ends slot 0 on a whole page. How much that takes depends on the system prompt, so the record keeps slot 0
+    without it and only notes that all pieces of this front end on whole pages.
+    """
     rec = {"recipe": RECIPE, "slot0": dict(slot0), "files": [dict(p) for p in files], "body": sha(body), "changes": 0}
-    text = RECIPES[RECIPE](texts[slot0["sha"]], [texts[p["sha"]] for p in files], body)
-    rec["front"] = sha(text)
-    return text, rec
+    first, rest = texts[slot0["sha"]], [texts[p["sha"]] for p in files]
+    rec["front"] = sha(RECIPES[RECIPE](first, rest, body))
+    rec["pages"] = top is not None
+    return RECIPES[RECIPE](top(first) if top else first, rest, body), rec
 
 
 def fronts_for_texts(slot0: str, bodies: Sequence[str]) -> list[str]:
@@ -196,9 +205,14 @@ class FrontStore:
 
     # --- fronts ---
 
-    def rebuild(self, rec: Mapping[str, Any], body: str) -> Optional[tuple[str, dict[str, Any]]]:
-        """The exact front again, for the same or an edited body; None when a piece is gone or the recipe is another one."""
-        if rec["recipe"] != RECIPE:
+    def rebuild(
+        self, rec: Mapping[str, Any], body: str, top: Optional[Callable[[str], str]] = None
+    ) -> Optional[tuple[str, dict[str, Any]]]:
+        """The exact front again, for the same or an edited body.
+
+        None when a piece is gone, the recipe is another one, or the pieces were not made to fill whole pages as now.
+        """
+        if rec["recipe"] != RECIPE or bool(rec.get("pages")) != (top is not None):
             return None
         texts = [self.text(p["sha"]) for p in (rec["slot0"], *rec["files"])]
         if any(t is None for t in texts):
@@ -206,7 +220,8 @@ class FrontStore:
         text = RECIPES[RECIPE](texts[0], texts[1:], body)  # type: ignore[arg-type]
         if rec["body"] == sha(body) and rec["front"] != sha(text):
             return None
-        return text, {**copy.deepcopy(dict(rec)), "front": sha(text), "body": sha(body)}
+        new = {**copy.deepcopy(dict(rec)), "front": sha(text), "body": sha(body)}
+        return (RECIPES[RECIPE](top(texts[0]), texts[1:], body) if top else text), new  # type: ignore[arg-type]
 
     def publish(self, recs: Mapping[str, Mapping[str, Any]], texts: Mapping[str, str], bodies: Mapping[str, str]) -> None:
         """Remember the fronts of the bricks that were just joined, and count edits to files that stand in a front.

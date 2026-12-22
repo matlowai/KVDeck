@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import (
     parse_file_ast,
@@ -6136,6 +6136,22 @@ class StudioKernel:
     # Fronts: what a brick is compiled behind (recipes and storage in brick_fronts.py)
     # ------------------------------------------------------------------
 
+    def _whole_pages(self, text: str, system_prompt: Optional[str] = None) -> str:
+        """Text for a brick: harmless to the chat format and, if the server can count tokens, filling whole pages.
+
+        Every brick and every front must get its texts from here, or the same file has different tokens in the two.
+        """
+        text = _sanitize_brick_body_text(text)
+        fit = getattr(self.adapter, "whole_pages", None)
+        return fit(text, system_prompt) if fit else text
+
+    def _slot0_fitter(self, system_prompt: str) -> Optional[Callable[[str], str]]:
+        """Ends slot 0 on a whole page behind this system prompt; None when the server cannot count tokens."""
+        self._whole_pages("hello\n")  # finds out whether it can
+        if not getattr(self.adapter, "fits_pages", None):
+            return None
+        return lambda text: self._whole_pages(text, system_prompt)
+
     def _map_visible(self, text: str, view: CallerView) -> bool:
         names = bf.names_in_map(text)
         return bool(names) and all(self.is_path_visible_in_view(name, view) for name in names)
@@ -6169,6 +6185,7 @@ class StudioKernel:
         *,
         remember: bool,
         joined_before: Sequence[str] = (),
+        system_prompt: str = STUDIO_SYS_PROMPT,
     ) -> tuple[dict[str, tuple[str, dict[str, Any]]], dict[str, str]]:
         """Front text and record for every brick that is joined for this caller, plus the texts of the pieces.
 
@@ -6202,6 +6219,7 @@ class StudioKernel:
                 return False
             return visible(p)
 
+        top = self._slot0_fitter(system_prompt)
         slot0_text = _sanitize_brick_body_text(slot0_text)
         own_slot0 = t0_brick is not None and not self._is_auto_anchor(t0_brick)
         if own_slot0:
@@ -6211,7 +6229,7 @@ class StudioKernel:
             slot0 = piece({"id": bf.PRIMER_ID if known else bf.MAP_ID, "kind": "anchor"}, slot0_text)
         if not visible(slot0):
             slot0 = piece({"id": bf.PRIMER_ID, "kind": "anchor"}, _sanitize_brick_body_text(get_canonical_primer().text))
-        body = {str(b["id"]): _sanitize_brick_body_text(_format_brick_body(b)) for b in bricks}
+        body = {str(b["id"]): self._whole_pages(_format_brick_body(b)) for b in bricks}
         pieces = {str(b["id"]): piece(b, body[str(b["id"])]) for b in bricks}
         shared = [b for b in bricks if not bf.is_private(b)]
         shared_ids = {str(b["id"]) for b in shared}
@@ -6230,14 +6248,14 @@ class StudioKernel:
                 return  # no shared brick is ever compiled behind a private one, so the private one has to follow
             if not all(may_stand_before(p, b) for p in (rec["slot0"], *rec["files"])):
                 return
-            built = self._fronts.rebuild(rec, body[bid])
+            built = self._fronts.rebuild(rec, body[bid], top)
             if built is not None:
                 plan[bid] = built
 
         def fresh(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
             bid = str(b["id"])
             before = [pieces[str(o["id"])] for o in bricks if str(o["id"]) in plan and str(o["id"]) != bid]
-            return bf.make_front(slot0, [p for p in before if may_stand_before(p, b)], body[bid], texts)
+            return bf.make_front(slot0, [p for p in before if may_stand_before(p, b)], body[bid], texts, top)
 
         if remember:
             for b in bricks:
@@ -7298,7 +7316,7 @@ class StudioKernel:
             raise
         new_id = res["brick"]["id"]
         own = self._fronts.recs.get(new_id)
-        if own is None or own["body"] != bf.sha(_sanitize_brick_body_text(_format_brick_body(res["brick"]))):
+        if own is None or own["body"] != bf.sha(self._whole_pages(_format_brick_body(res["brick"]))):
             self._fronts.inherit(new_id, old_id)
         with self._lock:
             new = next(b for b in self.active_bricks if b["id"] == new_id)
@@ -7566,13 +7584,17 @@ class StudioKernel:
             prev_mounted_ids = list(self._last_mounted_brick_ids)
             pending_edit_ctx = self._pending_edit_context
             self._pending_edit_context = None
+            if system_prompt is not None and str(system_prompt).strip():
+                self._default_brick_system_prompt = str(system_prompt)
+            eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
 
         user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
         fronts: dict[str, tuple[str, dict[str, Any]]] = {}
         front_texts: dict[str, str] = {}
         if holds_kv:
             fronts, front_texts = self._plan_fronts(
-                user_bricks, stable_primer, t0_gpu_brick, eff_view, remember=not is_narrowed_view, joined_before=prev_mounted_ids
+                user_bricks, stable_primer, t0_gpu_brick, eff_view,
+                remember=not is_narrowed_view, joined_before=prev_mounted_ids, system_prompt=eff_sys_prompt,
             )
 
         def _do_extract_and_mount(retry: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
@@ -7583,16 +7605,12 @@ class StudioKernel:
             uncached_indices: list[int] = []
             page_cursor = 0
             for slot_idx, b in enumerate(gpu_bricks):
-                body = _format_brick_body(b)
+                body = self._whole_pages(_format_brick_body(b), eff_sys_prompt if b.get("tier") == "T0" else None)
                 with self._lock:
                     is_patch_pending = b["id"] in self._pending_patch_ids
                     if is_patch_pending:
                         self._pending_patch_ids.discard(b["id"])
                 eff_primer = None if b.get("tier") == "T0" else fronts[str(b["id"])][0] if fronts else stable_primer
-                with self._lock:
-                    if system_prompt is not None and str(system_prompt).strip():
-                        self._default_brick_system_prompt = str(system_prompt)
-                    eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
                 cur_key = (
                     _content_hash(body),
                     "root" if not eff_primer else _content_hash(eff_primer),
@@ -11237,9 +11255,9 @@ class StudioKernel:
                     try:
                         scout_primer = self._stable_calibration_primer()
                         scout_bodies = [
-                            _sanitize_brick_body_text(f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}\n") for d in scout_docs
+                            self._whole_pages(f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}\n") for d in scout_docs
                         ]
-                        for d, s_body, s_front in zip(scout_docs, scout_bodies, bf.fronts_for_texts(scout_primer, scout_bodies)):
+                        for d, s_body, s_front in zip(scout_docs, scout_bodies, bf.fronts_for_texts(self._whole_pages(scout_primer, STUDIO_SYS_PROMPT), scout_bodies)):
                             sbid = f"scout_{_content_hash(d['path'] + d['content'])[:12]}"
                             ex = self.adapter.extract_brick(
                                 brick_id=sbid,
@@ -11434,8 +11452,8 @@ class StudioKernel:
                 if supports_kv and ctx_docs:
                     try:
                         sub_primer = self._stable_calibration_primer()
-                        sub_bodies = [_sanitize_brick_body_text(f"### FILE: {d['path']}\n{d['content'][:10000]}\n") for d in ctx_docs]
-                        for d, s_body, s_front in zip(ctx_docs, sub_bodies, bf.fronts_for_texts(sub_primer, sub_bodies)):
+                        sub_bodies = [self._whole_pages(f"### FILE: {d['path']}\n{d['content'][:10000]}\n") for d in ctx_docs]
+                        for d, s_body, s_front in zip(ctx_docs, sub_bodies, bf.fronts_for_texts(self._whole_pages(sub_primer, STUDIO_SYS_PROMPT), sub_bodies)):
                             sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
                             ex = self.adapter.extract_brick(
                                 brick_id=sbid,
@@ -13329,7 +13347,7 @@ class StudioKernel:
                     helios_ids: list[str] = []
                     extracted_slots: list[tuple[str, int, bool, bool]] = []
                     for mb in mount_list:
-                        body = _format_brick_body(mb)
+                        body = self._whole_pages(_format_brick_body(mb), STUDIO_SYS_PROMPT if mb.get("tier") == "T0" else None)
                         t_ex = time.perf_counter()
                         info = self.adapter.extract_brick(
                             brick_id=mb["id"],
