@@ -20,6 +20,7 @@ import {
 } from "../api.js";
 import { renderNeuralXrayStripHtml, shouldShowNeuralXray } from "./neural_xray.js";
 import { renderVoicePipelinePill } from "./pipeline_topology.js";
+import { pickGreeting } from "./voice_greetings.js";
 import { createTakeRecorder } from "./voice_takes.js";
 import { createVoicePerformer, createVoiceRack } from "./voice_rack.js";
 import {
@@ -367,7 +368,9 @@ export function createVoiceStageController({
     const mode = state.voiceGreetingMode || DEFAULT_VOICE_GREETING_MODE;
     if (mode === "off") return false;
     state.voiceGreetingSent = true;
-    const text = String(state.voiceGreetingText || DEFAULT_VOICE_GREETING_TEXT).trim() || DEFAULT_VOICE_GREETING_TEXT;
+    // A greeting typed in Settings wins. Otherwise the character picks one of his own.
+    const typed = String(state.voiceGreetingText || "").trim();
+    const text = typed && typed !== DEFAULT_VOICE_GREETING_TEXT ? typed : pickGreeting(avatarHost?.current() || "orb");
     ensureAudioReceiver().getAec()?.setCalibrationGreetingActive(true);
     try {
       state.audioWs.send(JSON.stringify({ type: "voice_greeting", mode, text }));

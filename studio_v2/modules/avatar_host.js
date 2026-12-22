@@ -43,5 +43,5 @@ export function createAvatarHost({ orb, bar, getVoice, rack = null }) {
     if (current === "penguin") bar.append(button("Change outfit", false, () => { const n = OUTFITS[(OUTFITS.indexOf(read(KEY + ".outfit", "scarf")) + 1) % OUTFITS.length]; write(KEY + ".outfit", n); face?.setOutfit?.(n); face?.play?.("hop"); }, "Scarf, crown, goggles or none"));
     if (rack) bar.append(button("Voice character", rack.isOpen(), () => { rack.toggle(); paintBar(); }, "Sliders for how he sounds"));
   }
-  return { show, stop, play: (trick) => face?.play?.(trick) };
+  return { show, stop, current: () => current, play: (trick) => face?.play?.(trick) };
 }
