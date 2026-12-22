@@ -72,7 +72,7 @@ With setting names of their own, Inkling's bricks under the old law got 83 of 96
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - When a file in front is taken out, a look-alike file behind it can no longer be quoted word for word. KVDeck Studio now compiles such bricks again. [Before and after](journey/how-a-perfect-law-fell.md#when-a-file-leaves).
 - Files are compiled one after another.
-- A brick carries traces of the files that were in front of it. KVDeck Studio therefore never puts a hidden file in front, and "forget" compiles every loaded brick again that was compiled behind the forgotten file.
+- A brick carries traces of the files that were in front of it. KVDeck Studio therefore never puts a hidden file in front, and "forget" compiles every loaded brick again that was compiled behind the forgotten file. The recorded history on your own disk still keeps copies of files that were loaded when a question was asked.
 
 **On whole projects** (Flask, `django/core`, pytest, image-to-3dlab, files swapped in from RAM, thinking on, one run each): new rule 439 of 480, normal reading 441, old rule 351. [Details](journey/real-codebases.md).
 

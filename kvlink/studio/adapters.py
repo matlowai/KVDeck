@@ -1439,7 +1439,7 @@ class HeliosAdapter:
         self._plans: set[_ReaderPlan] = set()
         self._managed: set[str] = set()
         self.fits_pages: Optional[bool] = None  # whether the server has a tokenizer; None: not known yet
-        self._page_fits: dict[tuple[str, Optional[str]], str] = {}
+        self._page_fits: dict[tuple[str, Optional[str]], str] = {}  # hash of a text -> what is added at its end, never the text
         self._reloaded: set[str] = set()
         self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
@@ -1619,13 +1619,13 @@ class HeliosAdapter:
         key = (sha12(text) + str(len(text)), None if system_prompt is None else sha12(system_prompt))
         with self._cache_lock:
             if key in self._page_fits:
-                return self._page_fits[key]
+                return text + self._page_fits[key]
         fitted = self._fit_pages(text, system_prompt)
         if self.fits_pages is not None:
             with self._cache_lock:
                 if len(self._page_fits) >= 4096:
                     self._page_fits.clear()
-                self._page_fits[key] = fitted
+                self._page_fits[key] = fitted[len(text) :]  # so a forgotten file leaves nothing here
         return fitted
 
     def _fit_pages(self, text: str, system_prompt: Optional[str]) -> str:

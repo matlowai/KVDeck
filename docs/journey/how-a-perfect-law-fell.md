@@ -98,6 +98,7 @@ KVDeck Studio compiles each new file behind the files that are already loaded. A
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - Files are compiled one after another. Since December 22 the files in front are read once, and not again for every brick: 45,820 tokens instead of 232,929 for eight real files.
 - A brick carries traces of the files that stood in front of it. When you ask Studio to forget a file, it compiles the bricks behind that file again.
+- **"Forget" does not reach the history yet.** For its "what changed since then" view, Studio keeps a full copy of every file that was loaded when you asked a question. The copy lies in a database on your own disk and stays after "forget". Undo can also bring back the text from before an edit. If a password was in a file, change the password.
 
 On [four whole projects](real-codebases.md) the new rule answered 439 of 480 questions, normal reading 441, the old law 351. The next idea is [a much shorter front](echo-chain.md).
 
