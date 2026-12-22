@@ -6,7 +6,7 @@
 |---|---|
 | Date | December 22, 2026 |
 | Model | Qwen4-35B-A3B, thinking on |
-| Engine | [Our Flare fork](https://github.com/matlowai/hyperflare-inference), one RTX PRO 6000 Blackwell card, build of December 18 |
+| Engine | [Our Flare fork](https://github.com/matlowai/hyperflare-inference), one RTX PRO 6000 Blackwell card, build of December 18. Flask was repeated on the newest code, `main` at [`3cde48d7`](https://github.com/matlowai/hyperflare-inference/commit/3cde48d7): new rule 105, normal reading 106 of 120 |
 | Sizes | Projects of 65,000 to 201,000 tokens, of which 24,000 tokens of files were loaded at a time |
 | Runs | One run per project: 8 sessions with 15 questions each, 120 questions |
 
@@ -55,7 +55,7 @@ No way of reading ever gave the value from before an edit, or a value from a rem
 - **It drove the engine directly**, not the KVDeck Studio page.
 - Flask, Django and pytest are well known, so the model may remember some answers. image-to-3dlab is from 2026 and little known.
 - It is one model with thinking on. Thinking off is weaker, see [the open questions](kv-cache-as-ram.md#what-we-cannot-say).
-- Projects full of near-identical files come next, as a separate stress test.
+- Projects full of look-alike files are a separate stress test, still running. So far: model files of Transformers 113 against 113 for normal reading (old rule 76), a second set 111 against 112, of 120 each.
 
 ## And the speed?
 
