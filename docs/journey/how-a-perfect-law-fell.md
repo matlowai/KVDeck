@@ -96,8 +96,10 @@ These are two different faults. A neutral first page does not save the old law: 
 KVDeck Studio compiles each new file behind the files that are already loaded. After an edit, only that file is compiled again. The price:
 
 - A brick belongs to its workspace. It cannot simply be reused in another project.
-- Files are compiled one after another.
+- Files are compiled one after another. Since December 22 the files in front are read once, and not again for every brick: 45,820 tokens instead of 232,929 for eight real files.
 - A brick carries traces of the files that stood in front of it. When you ask Studio to forget a file, it compiles the bricks behind that file again.
+
+On [four whole projects](real-codebases.md) the new rule answered 439 of 480 questions, normal reading 441, the old law 351. The next idea is [a much shorter front](echo-chain.md).
 
 The terminal program, the `kvdeckd` daemon and the file watcher still use the old way.
 

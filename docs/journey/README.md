@@ -38,7 +38,9 @@ But a second face of the fault does not need look-alikes. Files that share almos
 
 So we wrote 15 rules for testing memory bricks. If you build something like this, start with that page. It may be the most useful thing we have.
 
-→ [How to test memory bricks](how-to-test-memory-bricks.md)
+Then we took four whole projects as they are: Flask, Django's core, pytest and a small 3D tool. Files were edited, removed, and swapped in and out of ordinary RAM. **The new rule, which you will meet in chapter 5, answered 439 of 480 questions, normal reading 441, and the old law 351.** (Qwen4-35B-A3B, thinking on, one run per project.) The old law failed on ordinary code too, most of all when a question compared several files.
+
+→ [How to test memory bricks](how-to-test-memory-bricks.md) · [Bricks on real codebases](real-codebases.md)
 
 ## 4. A look inside
 
@@ -56,7 +58,7 @@ Muse Glimmer 1.5 30B and Inkling 2 Mini show the same fault. The same repair bri
 
 → [Other models](other-models.md)
 
-There is a limit that we have to state plainly. Suppose a file that stood in front is taken out later. Can the bricks behind it still quote wording that they shared with it? **No, not if the files look alike.** Of 12 paragraphs from look-alike sheets, none came back word for word, and normal reading got all 14 of its own. Real library files did not suffer: 24 of 24. We are working on a repair.
+There is a limit that we have to state plainly. Suppose a file that stood in front is taken out later. Can the bricks behind it still quote wording that they shared with it? **No, not if the files look alike.** Of 12 paragraphs from look-alike sheets, none came back word for word, and normal reading got all 14 of its own. Real library files did not suffer: 24 of 24. Real files that are nearly identical did: 23 of 32, against 29 of 32. A repair is being tested.
 
 ## 6. The helpful sheet that did not help
 
@@ -70,7 +72,11 @@ We had been handing the model a table of contents, and it took some files for en
 
 Quite a lot. One tiny made-up file in front of each brick. A mathematical correction of the stored values. A gate that points the model to the right file: perfect in the first tests with thinking off, but only 15 of 32 in each of two later tests with thinking on. One recipe made the model think for more than 200,000 tokens about a sheet of house rules.
 
-The most promising idea compiles a brick behind made-up files and then takes them away. Facts come back nearly perfect. But the newest result says that the model then cannot *quote* wording that also stood in the files we took away. **That work is still running. It is open, and we do not call it a win.**
+The most promising idea compiles a brick behind made-up files and then takes them away. Facts come back nearly perfect. But the newest result says that the model then cannot *quote* wording that also stood in the files we took away. And with several alike files it stumbles over questions that go through all of them.
+
+What replaced it is simpler. Show a new brick only the *title* of each earlier file, and the lines that look like its own. We call it the echo chain. In the first tests it does as well as the full new rule, with a fraction of the text in front. **It is work in progress and not in KVDeck yet.**
+
+→ [The echo chain](echo-chain.md)
 
 → [What did not work](what-did-not-work.md)
 
@@ -80,7 +86,7 @@ The most promising idea compiles a brick behind made-up files and then takes the
 
 A KV cache can work a little like RAM: load a piece, move it, take it out. But loading is not enough. When programmers build a program from parts, a *linker* makes sure that every part knows where the others are. Bricks need one too. **We had built a loader and called it a linker.**
 
-Today the repair costs us something. A brick belongs to its workspace, and you cannot simply carry it to another project. Bricks that know nothing of each other and still answer as well as normal reading are the goal, and we are not there.
+Today the repair costs us something. A brick belongs to its workspace, and you cannot simply carry it to another project. We wanted bricks that know nothing of each other. By now we think that they must know a little, and we are finding out how little.
 
 → [KV cache as RAM: what is open, and earlier work by others](kv-cache-as-ram.md)
 
