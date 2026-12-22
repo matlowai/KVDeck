@@ -140,3 +140,10 @@ def test_the_pages_send_the_first_line_with_its_indentation(page: str) -> None:
     source = (Path(__file__).resolve().parents[1] / page).read_text(encoding="utf-8")
     line = next(li for li in source.split("\n") if re.match(r"\s*const msg = String\((explicitMsg|input)", li))
     assert ".trim()" not in line and ".trimEnd()" in line
+
+
+@pytest.mark.parametrize("page", ["studio/shell.js", "studio_v2/app.js"])
+def test_the_pages_say_when_a_file_could_not_be_loaded(page: str) -> None:
+    source = (Path(__file__).resolve().parents[1] / page).read_text(encoding="utf-8")
+    part = source[source.index("inline_commands"):][:500]
+    assert "a.ok" in part and "a.error" in part and ("failed" in part or "Could not load" in part)

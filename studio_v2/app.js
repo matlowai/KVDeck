@@ -543,7 +543,10 @@ async function streamAssistantReply(msg, assistantTurn) {
       },
       {
         onEvent(evName, payload) {
-          if (evName === "think" && payload.delta) {
+          if (evName === "inline_commands") {
+            const failed = (payload.actions || []).filter((a) => !a.ok);
+            if (failed.length) showToast(failed.map((a) => `${a.cmd === "mount" ? "Could not load" : `/${a.cmd} failed:`} ${a.target}${a.error ? ` (${a.error})` : ""}`).join("; "), true);
+          } else if (evName === "think" && payload.delta) {
             assistantTurn.think += String(payload.delta);
             renderChatMessages();
           } else if (evName === "content" && payload.delta) {

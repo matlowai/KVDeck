@@ -2430,7 +2430,7 @@ async function sendChatMessage(explicitMsg = null) {
       {
         inline_commands(d) {
           const acts = d.actions || [];
-          showBreadcrumb(`Inline commands: ${acts.map((a) => `${a.cmd}:${a.target}`).join(", ")}`);
+          showBreadcrumb(`Inline commands: ${acts.map((a) => `${a.cmd}:${a.target}${a.ok ? "" : ` failed (${a.error || "no reason given"})`}`).join(", ")}`);
           const kqlAct = acts.find((a) => a.cmd === "kql");
           if (kqlAct) {
             if (kqlAct.ok) {
