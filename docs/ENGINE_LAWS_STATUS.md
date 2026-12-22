@@ -70,6 +70,7 @@ With setting names of their own, Inkling's bricks under the old law got 83 of 96
 
 **The new rule:** compile a new file behind the files that are already loaded. Later it can be moved, taken out and put back without compiling it again. After an edit, only that file is compiled. What this costs:
 - A brick belongs to its workspace. It cannot simply be reused in another project.
+- When a file in front is taken out, a look-alike file behind it can no longer be quoted word for word: 0 of 12 paragraphs, normal reading 14 of 14. Real library files were not hit: 24 of 24. A repair is in work.
 - Files are compiled one after another.
 - A brick carries traces of the files that were in front of it. KVDeck Studio therefore never puts a hidden file in front, and "forget" compiles every loaded brick again that was compiled behind the forgotten file.
 

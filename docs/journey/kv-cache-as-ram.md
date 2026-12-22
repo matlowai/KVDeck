@@ -36,7 +36,7 @@ Compiling each file behind the files already loaded is a simple form of linking.
 | Can a brick be compiled alone and used with any neighbours? | **Open.** Our best try gets facts nearly perfect and [fails at quoting](what-did-not-work.md#still-running-made-up-files-that-are-taken-away) |
 | Does a workspace larger than the card work, with bricks swapped in from ordinary RAM, and are the answers still right? | **Open.** The test is planned and not run |
 | What happens with larger files? | **Open.** The new rule was tried up to 6,528 tokens per file, most other tests used 1,024 or fewer |
-| What happens when the *first* file of a workspace is removed? | **Partly open.** Values were right after removals. Whether the bricks behind it can still quote wording they shared with it is being tested now |
+| What happens when the *first* file of a workspace is removed? | **A known fault.** Values were right after removals. But a brick cannot quote wording that it shared with the removed file: 0 of 12 paragraphs on look-alike sheets of 256 tokens, 24 of 24 passages on real library files of 1,024 tokens (Qwen4, thinking on). A repair is in work |
 | How good are bricks on ordinary codebases, taken as they are? | **Open.** Most tests so far used made-up or [targeted files](how-to-test-memory-bricks.md#how-often-does-this-happen-in-real-projects) |
 | Other models? | **Open** for Gemma 4, Qwen2.5 and Llama 3. [Muse still mixes up file order](other-models.md) |
 | The other nine laws? | **Open.** [None has been tested again](../ENGINE_LAWS_STATUS.md) with look-alike files |

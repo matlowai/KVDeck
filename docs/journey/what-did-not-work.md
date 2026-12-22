@@ -98,6 +98,6 @@ That looks like victory. Then we asked the model to *copy* a passage word for wo
 
 The facts are there and the wording is gone. The model gives the gist and makes up the wording.
 
-Our guess: when a brick has already seen the same words in front of it, it stores something like "same as before". Take "before" away, and the note points at nothing. If that is right, the new rule may have the same problem when the first file is removed. That test is running now.
+Our guess: when a brick has already seen the same words in front of it, it stores something like "same as before". Take "before" away, and the note points at nothing. The new rule has the same problem. We compiled four look-alike sheets one behind the other and then left out the first two: 0 of 12 paragraphs were copied right, against 14 of 14 with normal reading. With all four in place it copied 20 of 20. Real library files kept their wording, 24 of 24.
 
 These are small numbers from a test that is still running. We give no verdict yet.
