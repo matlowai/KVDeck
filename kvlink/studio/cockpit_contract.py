@@ -152,7 +152,10 @@ def _build_tool_definitions() -> tuple[dict[str, Any], ...]:
         },
         {
             "name": "cockpit.focus_view",
-            "description": "Switch Cockpit presentation mode or focus a scoped item without closing Voice.",
+            "description": (
+                "Open one of KVDeck's own panels for the user, or focus a scoped item. Use it when asked to open or show one. "
+                "door: code = code editor, canvas = 3D bus, arena = live compare, kb = tools and packs, mission_control, chat."
+            ),
             "risk": "read_ui",
             "default_tier": "auto",
             "inputSchema": _obj({

@@ -67,7 +67,7 @@ const state = {
   policyMode: "kv_os",
   ephemeralMode: false,
   codingAgentMode: false,
-  enableToolsMode: false,
+  enableToolsMode: true,
   activeAgentRun: null,
   displayFilters: getDisplayFilters(),
   theme: "obsidian-dark",
