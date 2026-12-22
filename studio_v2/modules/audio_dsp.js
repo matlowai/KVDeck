@@ -148,6 +148,7 @@ export function createEpochSafeAudioReceiver({
   let speakerUnlocked = false;
   let nextPlayTime = 0;
   let replaying = false;
+  let preview = null;
   const activeSources = new Set();
   let speakerRms = 0;
   let speakerEndMs = 0;
@@ -241,19 +242,44 @@ export function createEpochSafeAudioReceiver({
     if (tail?.samples.length && !interrupted) playToSpeaker(tail.samples, tail.sampleRate, tail.epoch);
   }
 
-  /** Play the last reply again with whatever the character sounds like now. */
+  /**
+   * Say the last reply again, made a little ahead of the ear so a moving slider is heard within a fraction of a
+   * second. Asked again while it plays, it carries on and then says the line once more from the start.
+   */
   function replayLast() {
     const last = character?.last();
     if (!last || character.busy()) return false; // never cut off a reply that is still arriving
+    if (preview) { preview.again = true; return true; }
     flushSpeakerOutput();
-    replaying = true;
-    for (const piece of character.perform(last)) playToSpeaker(piece, last.sampleRate, activeEpoch);
-    replaying = false;
+    preview = { pieces: character.perform(last), again: false, timer: 0 };
     onPlayPcm(new Float32Array(1), { sampleRate: last.sampleRate, epoch: activeEpoch, sessionId: activeSessionId });
+    pumpPreview(last);
     return true;
+  }
+  function pumpPreview(last) {
+    const mine = preview;
+    const ahead = () => (speakerCtx ? nextPlayTime - speakerCtx.currentTime : 0);
+    replaying = true;
+    while (ahead() < 0.18) {
+      const { value, done } = mine.pieces.next();
+      if (done) {
+        if (!mine.again) { preview = null; break; }
+        mine.again = false;
+        mine.pieces = character.perform(last);
+      } else if (value.length) playToSpeaker(value, last.sampleRate, activeEpoch);
+      if (!speakerCtx) break;
+    }
+    replaying = false;
+    // The speaker has no "nearly empty" event, so look again well before the 180 ms run out.
+    if (preview === mine) mine.timer = setTimeout(() => pumpPreview(last), 50);
+  }
+  function stopPreview() {
+    if (preview) clearTimeout(preview.timer);
+    preview = null;
   }
 
   function flushSpeakerOutput() {
+    stopPreview();
     takeRecorder?.finish("interrupted");
     character?.stop();
     for (const src of activeSources) {
@@ -443,6 +469,7 @@ export function createEpochSafeAudioReceiver({
       if (!pcm.length) return { accepted: false, reason: "empty_pcm" };
       playedChunks += 1;
       const sr = meta.sampleRate || defaultSampleRate;
+      stopPreview();
       playToSpeaker(character ? character.process(pcm, { sampleRate: sr, epoch: ep }) : pcm, sr, ep);
       onPlayPcm(pcm, { sampleRate: sr, epoch: ep, sessionId: activeSessionId });
       return { accepted: true, samplesCount: pcm.length, epoch: ep };

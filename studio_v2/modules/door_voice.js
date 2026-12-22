@@ -64,7 +64,8 @@ export function createVoiceStageController({
   let lastAecBadgeText = "";
 
   let avatarHost = null;
-  const performer = createVoicePerformer({ onAct: (trick) => avatarHost?.play(trick) });
+  let voiceRack = null;
+  const performer = createVoicePerformer({ onAct: (trick, kind) => { avatarHost?.play(trick); voiceRack?.flash(kind); } });
   let takes = null;
   let takeSource = null;
   async function startTakes() {
@@ -82,7 +83,7 @@ export function createVoiceStageController({
         const r = state.audioReceiver;
         return r ? { active: r.getSpeakerState().speakerActive, level: r.getOutputLevel() } : null;
       },
-      rack: createVoiceRack({ panel: $("voice-rack"), performer, replay: () => state.audioReceiver?.replayLast() }),
+      rack: (voiceRack = createVoiceRack({ panel: $("voice-rack"), performer, replay: () => state.audioReceiver?.replayLast() })),
     });
     avatarHost.show();
   }

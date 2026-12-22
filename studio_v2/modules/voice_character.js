@@ -24,6 +24,10 @@ export const CHARACTER_PRESETS = {
   Feral: { pitch: 3, size: 0.3, pacing: 1, life: 0.8, squawk: 1, beak: 0.55 },
 };
 
+/** How each character sounds until someone changes it. The plain orb keeps the plain voice. */
+export const CHARACTER_DEFAULTS = { penguin: "Little penguin", archmage: "Old archmage" };
+export const defaultCharacter = (who) => CHARACTER_PRESETS[CHARACTER_DEFAULTS[who]] || NATURAL;
+
 export function cleanCharacter(p = {}) {
   return Object.fromEntries(CHARACTER_CONTROLS.map(({ id, min, max }) => {
     const v = Number(p?.[id]);
@@ -91,9 +95,23 @@ export class VoiceCharacter {
     this.frames = []; this.marks = []; this.iMark = 0;
     this.ta = 0; this.ts = 0; this.sent = 0; this.beat = 0; this.done = false;
     this.peak = 0.03; this.quiet = true; this.quietFor = 1; this.talkFor = 0; this.phrasePeak = 0.03; this.usualHz = 0;
-    this.speed = 1; this.pause = 1; this.act = null; this.rest = 0; this.wander = [this.rnd() * 6.3, this.rnd() * 6.3, this.rnd() * 6.3];
-    this.hold = null; this.env = 0; this.hp = 0; this.noiseLast = 0; this.beak = null; this.beakFor = -1;
-    this.working = false; this.events = [];
+    this.speed = 1; this.pause = 1; this.act = null; this.acted = false; this.rest = 0; this.wander = [this.rnd() * 6.3, this.rnd() * 6.3, this.rnd() * 6.3];
+    this.hold = null; this.lastVoiced = null; this.env = 0; this.hp = 0; this.noiseLast = 0; this.beak = null; this.beakFor = -1;
+    this.working = false; this.events = []; this.seed = seed; this.chances = 0; this.poked = false;
+  }
+
+  /** Squawk now, even in a pause once he has said something. For someone who is moving the slider. */
+  poke() { this.poked = true; }
+
+  /** Luck that belongs to a place in the sound. Turning Squawk up adds squawks and keeps the ones there were. */
+  #luck(n) { return randomFrom(this.seed * 7919 + this.iMark * 31 + n)(); }
+
+  /** Starts and endings of phrases. One of the first two always squawks, so even a short line shows the slider. */
+  #edge(odds) {
+    const { squawk } = this.p;
+    this.chances += 1;
+    if (!squawk) return false;
+    return this.#luck(1) < odds * squawk || (this.chances === 2 && !this.acted) || (this.chances === 1 && this.#luck(2) < 0.5);
   }
 
   process(input) {
@@ -186,8 +204,9 @@ export class VoiceCharacter {
   }
 
   #start(type, seconds) {
+    seconds *= 0.7 + 0.8 * this.p.squawk; this.acted = true;
     this.act = { type, from: this.ts, len: seconds * this.rate };
-    this.rest = this.ts + this.rate * (seconds + 1.6 - 1.1 * this.p.squawk);
+    this.rest = this.ts + this.rate * (seconds + 1.4 - 1.1 * this.p.squawk);
     this.events.push({ type, at: Math.round(this.ts) });
   }
 
@@ -196,8 +215,15 @@ export class VoiceCharacter {
     while (marks.length) {
       while (this.iMark + 1 < marks.length && Math.abs(marks[this.iMark + 1].t - this.ta) <= Math.abs(marks[this.iMark].t - this.ta)) this.iMark += 1;
       if (!this.hold && (last ? this.ta >= this.x.end : this.iMark + 1 >= marks.length)) return;
+      // A held sound ends here, before a beat is chosen: a step measured from the held one would skip real speech.
+      if (this.hold && this.ts >= this.hold.until) { this.hold = null; this.act = null; continue; }
       const m = this.hold?.mark || marks[this.iMark], sec = m.period / rate;
 
+      if (this.poked && !this.act && !this.hold && this.lastVoiced && !(m.voiced && m.rms > 0.07 * this.peak)) {
+        this.poked = false; this.#start("squeak", 0.1);
+        this.hold = { mark: this.lastVoiced, until: this.ts + this.act.len };
+        continue;
+      }
       // Where are we in the phrase?
       this.peak = Math.max(this.peak * 0.9995, m.rms);
       const silent = m.rms < Math.max(0.004, 0.07 * this.peak), free = this.ts >= this.rest && !this.hold;
@@ -205,8 +231,8 @@ export class VoiceCharacter {
       if (silent) {
         if (!this.quiet && this.quietFor > 0.04) {
           this.quiet = true; this.pause = 1 + p.pacing * (rnd() * 1.3 - 0.35);
-          if (free && this.talkFor > 0.35 && this.lastVoiced && rnd() < 0.65 * p.squawk) {
-            this.#start("squeak", 0.08 + 0.07 * rnd());
+          if (free && this.talkFor > 0.35 && this.lastVoiced && this.#edge(0.8)) {
+            this.#start("squeak", 0.08 + 0.07 * this.#luck(3));
             this.hold = { mark: this.lastVoiced, until: this.ts + this.act.len };
             continue;
           }
@@ -216,7 +242,7 @@ export class VoiceCharacter {
       } else {
         if (this.quiet && m.voiced) {
           this.quiet = false; this.phrasePeak = m.rms;
-          if (free && this.quietFor > 0.12 && rnd() < 0.4 * p.squawk) this.#start(rnd() < 0.6 ? "chirp" : "crack", 0.07 + 0.06 * rnd());
+          if (free && this.quietFor > 0.12 && this.#edge(0.7)) this.#start(this.#luck(4) < 0.6 ? "chirp" : "crack", 0.07 + 0.06 * this.#luck(5));
         }
         this.quietFor = 0; this.talkFor += sec; this.phrasePeak = Math.max(this.phrasePeak * 0.999, m.rms);
         ending = m.voiced && this.talkFor > 0.4 && m.rms < 0.45 * this.phrasePeak;
@@ -224,9 +250,11 @@ export class VoiceCharacter {
       if (m.voiced && !silent) {
         const hz = rate / m.period;
         this.usualHz = this.usualHz ? this.usualHz + 0.01 * (hz - this.usualHz) : hz;
-        if (this.ts >= this.rest && !this.hold) {
-          if (hz > 1.22 * this.usualHz && m.rms > 0.5 * this.phrasePeak && rnd() < 0.05 * p.squawk) this.#start(rnd() < 0.5 ? "crack" : "chirp", 0.06 + 0.08 * rnd());
-          else if (ending && rnd() < 0.05 * p.squawk) this.#start(rnd() < 0.6 ? "rasp" : "crack", 0.1 + 0.1 * rnd());
+        if (this.poked && !this.act && !this.hold) {
+          this.poked = false; this.#start(rnd() < 0.5 ? "chirp" : "crack", 0.1);
+        } else if (this.ts >= this.rest && !this.hold) {
+          if (hz > 1.22 * this.usualHz && m.rms > 0.5 * this.phrasePeak && this.#luck(6) < 0.08 * p.squawk) this.#start(this.#luck(7) < 0.5 ? "crack" : "chirp", 0.06 + 0.08 * this.#luck(8));
+          else if (ending && this.#luck(9) < 0.08 * p.squawk) this.#start(this.#luck(10) < 0.6 ? "rasp" : "crack", 0.1 + 0.1 * this.#luck(11));
         }
         if (!this.hold) this.lastVoiced = m;
       }
@@ -242,14 +270,13 @@ export class VoiceCharacter {
       if (this.act) {
         const u = (this.ts - this.act.from) / this.act.len, edge = Math.max(0, Math.min(1, u * 6, (1 - u) * 6));
         if (u >= 1) { this.act = null; this.hold = null; } else {
-          const k = 0.55 + 0.45 * p.squawk;
+          const k = 0.3 + 0.8 * p.squawk;
           if (this.act.type === "crack") { lift = 1 + 0.75 * k * edge; body = 1 + 0.08 * edge; }
           if (this.act.type === "chirp") { lift = 1 + 1.0 * k * Math.sin(Math.PI * u); body = 1 + 0.12 * edge; }
           if (this.act.type === "rasp") rough = Math.max(rough, 0.8 * k * edge);
           if (this.act.type === "squeak") { lift = 1.15 + 1.1 * k * u; body = 1.15; loud = 0.8 * (1 - u) ** 0.7; }
         }
       }
-      if (this.hold && this.ts >= this.hold.until) { this.hold = null; this.act = null; continue; }
       this.beat += 1;
       const wob = p.life * (0.022 * Math.sin(2.9 * T + w[2]) + 0.012 * Math.sin(34 * T) + 0.012 * (rnd() * 2 - 1)) + 0.05 * rough * (rnd() * 2 - 1);
       const pitch = m.voiced ? 2 ** (p.pitch / 12) * lift * (1 + wob) : 1, read = 2 ** (0.42 * p.size) * body;

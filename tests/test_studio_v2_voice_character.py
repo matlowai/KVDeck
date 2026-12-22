@@ -43,11 +43,37 @@ const heard = [], due = [], perf = R.createVoicePerformer({ onAct: (k) => heard.
 perf.setSettings(wild);
 const live = []; for (let i = 0; i < x.length; i += 3840) live.push(...perf.process(x.slice(i, i + 3840), { sampleRate: rate, epoch: 2 }));
 const busy = perf.busy(); live.push(...perf.finish().samples);
-const again = perf.perform(perf.last()).flatMap((p) => [...p]);
+const again = [...perf.perform(perf.last())].flatMap((p) => [...p]);
 perf.scheduled({ inMs: 0, samples: again.length, sampleRate: rate });
 due.forEach((f) => f());
 
-console.log(JSON.stringify({
+const acts = (squawk) => run({ squawk }).events.length, counts = [0, 0.1, 0.3, 0.5, 0.7, 0.9, 1].map(acts);
+// Moved in the middle of a line: the rest of the line changes at once.
+const mid = new E.VoiceCharacter(); mid.set({ ...E.NATURAL, squawk: 0.2 }); mid.reset(3); mid.process(x.slice(0, 30000)); mid.takeEvents(); mid.poke(); mid.process(x.slice(30000, 42000));
+const poked = mid.takeEvents().length;
+
+// Someone playing with every slider while he talks: no crash, no bad sample, and none of the speech is skipped.
+let state = 5, broken = "", ahead = 0;
+const dice = () => (state = (state * 16807) % 2147483647) / 2147483647;
+for (let n = 1; n <= 25 && !broken; n += 1) {
+  const c = new E.VoiceCharacter(); let p = { ...E.NATURAL, squawk: 1 }; c.set(p); c.reset(n);
+  try {
+    for (let i = 0; i < x.length; i += 1440) {
+      if (dice() < 0.25) { const k = E.CHARACTER_CONTROLS[Math.floor(dice() * 6)]; p = { ...p, [k.id]: dice() < 0.3 ? 0 : k.min + dice() * (k.max - k.min) }; c.set(p); if (dice() < 0.6) c.poke(); }
+      if (!c.process(x.slice(i, i + 1440)).every(Number.isFinite)) broken = "bad sample";
+      ahead = Math.max(ahead, c.ta - c.x.end);
+    }
+    c.flush();
+  } catch (e) { broken = String(e); }
+}
+
+const box = { "kvdeck.voiceCharacter.archmage": JSON.stringify({ pitch: 2 }) };
+globalThis.localStorage = { getItem: (k) => box[k] ?? null, setItem: (k, v) => { box[k] = v; }, removeItem: (k) => { delete box[k]; } };
+const used = {}, probe = { setSettings: (p) => { used.now = p; } }, rack = R.createVoiceRack({ panel: null, performer: probe, replay: () => true });
+const start = Object.fromEntries(["penguin", "archmage", "orb"].map((who) => { rack.setBird(who); return [who, used.now]; }));
+const defaults = { penguin: JSON.stringify(start.penguin) === JSON.stringify(E.CHARACTER_PRESETS["Little penguin"]), archmage: JSON.stringify(start.archmage) === JSON.stringify(E.CHARACTER_PRESETS["Old archmage"]), orb: E.isNatural(start.orb), kept: JSON.parse(box["kvdeck.voiceCharacter.saved"])["Earlier mix (archmage)"].pitch };
+
+console.log(JSON.stringify({ counts, poked, broken, ahead, defaults,
   natural_untouched: same(natural.y, x), slicing_changes_nothing: same(a.y, b.y), finite: a.y.every(Number.isFinite), peak: Math.max(...a.y.map(Math.abs)),
   events: a.events.length, hz: hz(x), hz_up: hz(run({ pitch: 4 }).y), hz_size: hz(run({ size: 0.6 }).y), loud: rms(run({ pitch: 4, size: 0.4 }).y) / rms(x),
   length: a.y.length / x.length, plain_length: run({ beak: 0.5 }).y.length / x.length,
@@ -87,6 +113,20 @@ class VoiceCharacterTests(unittest.TestCase):
     def test_settings_are_kept_within_range(self):
         self.assertTrue(self.r["presets_ok"])
         self.assertEqual((self.r["clean"]["pitch"], self.r["clean"]["size"], self.r["clean"]["life"]), (8, 0, 0))
+
+    def test_squawk_is_heard_at_every_setting_and_more_when_turned_up(self):
+        counts = self.r["counts"]
+        self.assertEqual(counts[0], 0)
+        self.assertTrue(all(n > 0 for n in counts[1:]), counts)
+        self.assertGreater(counts[-1], counts[1])
+        self.assertGreater(self.r["poked"], 0)
+
+    def test_playing_with_the_sliders_never_breaks_or_skips(self):
+        self.assertEqual(self.r["broken"], "")
+        self.assertLessEqual(self.r["ahead"], 0)
+
+    def test_each_character_starts_with_his_own_voice_and_old_settings_are_kept(self):
+        self.assertEqual(self.r["defaults"], {"penguin": True, "archmage": True, "orb": True, "kept": 2})
 
     def test_replay_repeats_the_performance_and_moves_the_bird(self):
         self.assertTrue(self.r["replay_same"])
