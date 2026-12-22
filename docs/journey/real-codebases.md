@@ -55,7 +55,21 @@ No way of reading ever gave the value from before an edit, or a value from a rem
 - **It drove the engine directly**, not the KVDeck Studio page.
 - Flask, Django and pytest are well known, so the model may remember some answers. image-to-3dlab is from 2026 and little known.
 - It is one model with thinking on. Thinking off is weaker, see [the open questions](kv-cache-as-ram.md#what-we-cannot-say).
-- Projects full of look-alike files are a separate stress test, still running. So far: model files of Transformers 113 against 113 for normal reading (old rule 76), a second set 111 against 112, of 120 each.
+- These four projects have few near-identical files. For those, see the stress test below.
+
+## The stress test: projects full of look-alikes
+
+The same kind of sessions, on three sets of about 100,000 tokens in which most files have near twins. 120 questions each, one run.
+
+| Set | New rule | Normal reading | Old rule |
+|---|---|---|---|
+| Model settings from Transformers | 113 | 113 | 76 |
+| Items of the game Space Station 14 | 111 | 112 | not finished |
+| Robot settings from Isaac Lab | **107** | **113** | not run |
+
+**The Isaac Lab set is where the new rule slips.** Eight questions were right only with normal reading, two only with bricks. Some of the eight took a value from a twin file, some said that a loaded file was not there. The model also thought almost three times as long. Ten differing answers in one run are not enough to be sure, so we are repeating it.
+
+Copies of a passage were right 72 of 72 times with bricks and 70 of 72 times with normal reading, over all three sets.
 
 ## And the speed?
 
