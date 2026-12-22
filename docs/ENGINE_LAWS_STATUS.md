@@ -37,13 +37,22 @@ Reorder test, 8 files, about 2k tokens in all, 24 questions, two runs: old law 1
 
 **Why we missed it:** the December test ran each scene once, and every value had a name of its own. Repeated eight times per scene, it gives 19 of 24, against 24 of 24 for normal reading.
 
-**It is not only Qwen4.** Inkling 2 Mini, which has no recurrent layers, shows the same fault. First small run: four files of 2,048 tokens that share a setting name, 32 values, thinking off:
+**It is not only Qwen4.** Inkling 2 Mini, which has no recurrent layers, and Muse Glimmer 1.5 30B show the same fault. Four files of 2,048 tokens that share a setting name, thinking off, values right for the files that are loaded:
 
-| Joined | Old law | New rule | Normal reading |
-|---|---|---|---|
-| Same order | 5 / 32 | 32 / 32 | 32 / 32 |
-| New order | 11 / 32 | 32 / 32 | 32 / 32 |
-| Edited, one file removed, new order | 19 / 32 | 32 / 32 | 32 / 32 |
+| Model | Joined | Old law | New rule | Normal reading |
+|---|---|---|---|---|
+| Inkling, 24 sets | Same order | 30 / 96 | 96 / 96 | 96 / 96 |
+| | New order | 34 / 96 | 96 / 96 | 96 / 96 |
+| | Edited, one file removed, new order | 33 / 72 | 72 / 72 | 72 / 72 |
+| Muse, 8 sets | Same order | 6 / 32 | 32 / 32 | 32 / 32 |
+| | New order | 3 / 32 | 32 / 32 | 32 / 32 |
+| | Edited, one file removed, new order | 6 / 24 | 24 / 24 | 24 / 24 |
+
+Muse ran in our own PyTorch test engine with its 4-bit weights, not in KVDeck. One run per model.
+
+**Still wrong on Muse:** the file order. After a new order, bricks under the new rule got the first and last file right in 2 of 8 cases, normal reading in 8 of 8. In all 6 cases with a wrong first file, Muse named the file that was compiled first.
+
+With setting names of their own, Inkling's bricks under the old law got 83 of 96. Questions like that hide most of the fault.
 
 **What is not to blame:** moving a brick. The position shift was exact wherever we compared it. In our tests most of the damage sat in the stored values, which a position shift does not touch.
 
@@ -69,8 +78,8 @@ Reorder test, 8 files, about 2k tokens in all, 24 questions, two runs: old law 1
 | 7 Nothing extra for one file | Open | Open | Open | Open | Open |
 | 8 Most relevant file last | Open | Open | Open | Open | Open |
 | 9 Only name what is loaded | Open | Open | Open | Open | Open |
-| 10 Same text in front of every brick | **Wrong** | Never tried | **Wrong**, first run | Possibly wrong, open | Possibly wrong, open |
+| 10 Same text in front of every brick | **Wrong** | **Wrong**, small run | **Wrong** | Possibly wrong, open | Possibly wrong, open |
 
-Order: Muse and Inkling first, then Gemma 4. Qwen2.5 and Llama 3 come last. Bricks have never run on Muse, so there every law is untested, not only open.
+Order: Muse and Inkling first, then Gemma 4. Qwen2.5 and Llama 3 come last. On Muse only law 10 has been tried so far.
 
 Each check needs files that share names, several runs, edits, removals and a new order, and normal reading of the same text beside it.
