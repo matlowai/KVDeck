@@ -54,7 +54,9 @@ Muse ran in our own PyTorch test engine with its 4-bit weights, not in KVDeck. O
 
 With setting names of their own, Inkling's bricks under the old law got 83 of 96. Questions like that hide most of the fault.
 
-**What is not to blame:** moving a brick. The position shift was exact wherever we compared it. In our tests most of the damage sat in the stored values, which a position shift does not touch.
+**What is not to blame:** moving a brick. The position shift was exact wherever we compared it.
+
+**What goes wrong, first look inside Qwen4:** a brick keeps its content, but the model loses track of which file each line belongs to. The loss sits in the stored keys and values together. Putting back the good ones for only the file's title line and the line that is asked about brought 32 of 96 right answers up to 96 of 96. (Four files of 320 tokens with the same setting name, first answer token only, PyTorch.)
 
 **The new rule:** compile a new file behind the files that are already loaded. Later it can be moved, taken out and put back without compiling it again. After an edit, only that file is compiled. What this costs:
 - A brick belongs to its workspace. It cannot simply be reused in another project.
