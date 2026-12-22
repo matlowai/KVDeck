@@ -106,6 +106,7 @@
   .desk-panel[hidden], .desk-shade[hidden] { display: none; }
   .desk-panel-head { position: sticky; top: -20px; z-index: 1; display: flex; align-items: center; gap: 12px; margin: -20px -24px 0; padding: 14px 24px; background: var(--rail); border-bottom: 1px solid var(--border); }
   .desk-panel-head [data-close] { margin-left: auto; }
+  .desk-listening { align-items: center; margin-top: 10px; }
   .desk-panel .desk-card { padding: 16px; }
   .desk-panel h3 { font-size: 15px; }
   .desk-panel .desk-ask { font-size: 17px; }

@@ -56,6 +56,14 @@ out.kid_after_parent = tree.live.map((r) => r.agent.id).join().includes("top,kid
 out.ended = tree.ended.map(row).sort();
 out.filtered = V.agentTree(agents, { harness: "codex" }).live.map(row);
 
+// Writing to a session.
+const talk = (x, more) => V.panelHtml({ type: "agent", id: x.id }, snap({ agents: [x, a("boss")] }), ui(more));
+out.talk = { open: talk(a("s", { listening: true })).includes("wakes up when you send"), away: talk(a("s")).includes("waits until it looks"), ended: talk(a("s", { state: "ended" })).includes("desk-talk"),
+  helper: talk(a("s", { parent_id: "boss" })).includes("desk-talk"), evil: talk(a("s"), { drafts: new Map([["say:s", { text: `</textarea>${typed}` }]]) }).includes("<img"),
+  not_a_lost_answer: V.needsHtml(snap(), ui({ drafts: new Map([["say:s", { text: "half a message" }]]) })).includes("half a message"),
+  header: V.listeningHtml(snap({ agents: [a("s", { listening: true, title: evil }), a("quiet")] })).match(/<button/g).length,
+  read: talk(a("s"), { detail: { id: "s", status: "ready", data: { messages: [{ role: "agent", text: "older", utc: at(3) }, { role: "agent", text: "newest", utc: at(1) }], said: [{ text: "from me", sent_utc: at(2), read_utc: at(2) }] } } }).match(/newest|from me|\bolder|, read/g).join() };
+
 // What can be answered.
 const card = (x, more) => V.questionCard(x, snap({ agents: [a("a1", { folder: "/made/up/garden" })], threads: [t("t1")] }), ui(more));
 const controls = (h) => (h.match(/data-(pick|draft|send)=/g) || []).length;
@@ -77,7 +85,7 @@ globalThis.window = { addEventListener() {} };
 globalThis.location = { pathname: "/v2/", search: "", hash: "#desk" };
 globalThis.history = { state: null, pushState(s, _, url) { this.state = s; location.hash = url.slice(url.indexOf("#")); }, replaceState() {} };
 function page(answers) {
-  const names = ["main", "title", "summary", "checked", "notice", "needs", "threads", "agents", "shade", "panel", "say"].map(part);
+  const names = ["main", "title", "summary", "checked", "listening", "notice", "needs", "threads", "agents", "shade", "panel", "say"].map(part);
   const box = {}, calls = [], root = { ...part("root"), querySelectorAll: (s) => (s === "[data-desk]" ? names : []) };
   const store = { getItem: (k) => box[k] ?? null, setItem: (k, v) => { box[k] = v; } };
   const request = async (path, init) => { calls.push([path, init?.body]); return answers(path, init); };
@@ -177,6 +185,9 @@ class DeskPageTests(unittest.TestCase):
         self.assertEqual(self.r["found"], [0, True])
         self.assertEqual(self.r["unknown_kind"], 0)
         self.assertTrue(self.r["approval_never_sent"])
+
+    def test_writing_to_a_session(self):
+        self.assertEqual(self.r["talk"], {"open": True, "away": True, "ended": False, "helper": False, "evil": False, "not_a_lost_answer": False, "header": 1, "read": "newest,, read,from me,older"})
 
     def test_draft_survives(self):
         self.assertEqual(self.r["draft_kept"], [True, True, True])

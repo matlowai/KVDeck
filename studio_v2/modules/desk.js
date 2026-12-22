@@ -3,7 +3,7 @@
  * It reads again when it is opened, when the tab is shown, after an answer, and when refresh() is called. No timer.
  */
 import { requestJson } from "./api_client.js";
-import { ENDED_SHOWN, agentsHtml, canAnswer, clean, makeHash, needsHtml, omissionText, openQuestions, panelHtml, parseHash, summary, threadsHtml } from "./desk_view.js";
+import { ENDED_SHOWN, SAY, agentsHtml, canAnswer, clean, listeningHtml, makeHash, needsHtml, omissionText, openQuestions, panelHtml, parseHash, summary, threadsHtml } from "./desk_view.js";
 import { escapeHtml } from "./utils.js";
 
 export const DRAFTS_KEY = "kvdeck_v2_desk_drafts";
@@ -33,6 +33,7 @@ const SKELETON = `<div class="desk-main" data-desk="main"><div class="page-shell
   <header class="desk-head"><h1 class="desk-eyebrow" tabindex="-1" data-desk="title">Desk</h1>
     <p class="desk-summary" data-desk="summary">Looking at your agents…</p>
     <div class="desk-bar"><span class="desk-quiet" data-desk="checked"></span><button type="button" class="btn btn-sm" data-refresh="1" data-k="refresh">Refresh</button></div>
+    <div data-desk="listening"></div>
     <div data-desk="notice"></div></header>
   <section data-desk="needs" aria-labelledby="desk-needs-title"></section>
   <section data-desk="threads" aria-labelledby="desk-threads-title"></section>
@@ -76,6 +77,7 @@ export function createDeskController({
     ui.now = now();
     if (snap) {
       el.summary.textContent = summary(snap, ui.now);
+      put("listening", listeningHtml(snap));
       put("needs", needsHtml(snap, ui));
       put("threads", threadsHtml(snap, ui));
       put("agents", agentsHtml(snap, ui));
@@ -148,7 +150,30 @@ export function createDeskController({
     else ui.drafts.delete(id);
     try { store.setItem(DRAFTS_KEY, JSON.stringify([...ui.drafts])); } catch { /* the draft still lives in this page */ }
   }
+  /** Write to one session. */
+  async function tell(key) {
+    const draft = ui.drafts.get(key), text = draft?.text.trim(), agentId = key.slice(SAY.length);
+    if (!text || ui.busy.has(key)) return;
+    ui.busy.add(key);
+    ui.errors.delete(key);
+    draw();
+    try {
+      const got = await request("/api/desk/say", { method: "POST", body: { agent_id: agentId, text } });
+      if (!got || got.ok !== true) throw Object.assign(new Error("The server did not confirm the message."), { status: 200, payload: got });
+      saveDraft(key, { option: "", text: "" });
+      drawn.delete("panel"); // the box must empty too
+      say("Sent.");
+    } catch (err) {
+      const why = clean(err?.payload?.error) || clean(err?.message);
+      ui.errors.set(key, err?.status ? `Not sent: ${why} Your words are still here.` : `The connection failed, so this may or may not have arrived. Refresh before you send it again. (${why})`);
+    }
+    ui.busy.delete(key);
+    draw();
+    byKey("panel:talk")?.focus();
+    await refresh();
+  }
   async function send(id) {
+    if (id.startsWith(SAY)) return tell(id);
     const q = snap?.questions.find((x) => x?.id === id), draft = ui.drafts.get(id);
     if (!canAnswer(q) || !draft || ui.busy.has(id)) return;
     const option = (Array.isArray(q.options) ? q.options : []).find((o) => o && o.id === draft.option), text = draft.text.trim();
@@ -233,6 +258,11 @@ export function createDeskController({
     if (key === "ended") draw();
   }
   function onKey(ev) {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.target.dataset?.draft?.startsWith(SAY)) {
+      ev.preventDefault();
+      tell(ev.target.dataset.draft);
+      return;
+    }
     if (ev.key !== "Escape" || !visible || !route.type || ev.defaultPrevented || ev.isComposing) return;
     if (document.activeElement !== document.body && !root.contains(document.activeElement)) return;
     ev.preventDefault();

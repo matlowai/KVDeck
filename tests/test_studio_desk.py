@@ -488,7 +488,7 @@ def test_snapshot_shape_and_refused_approval(served, monkeypatch):
     assert set(snap["questions"][0]) == {"id", "thread_id", "agent_id", "asked_utc", "text", "options", "recommended", "why", "blocks", "kind",
                                          "evidence", "status", "answer", "source"}
     assert set(snap["agents"][0]) == {"id", "harness", "session_id", "parent_id", "title", "folder", "state", "doing", "last_text", "last_utc",
-                                      "thread_id", "model"}
+                                      "thread_id", "model", "listening", "unread", "talking"}
     assert _http(base + "agent?id=claude:nobody", token=token)[0] == 404
     assert _http(base + "answer", token=token, body={"id": ["x"], "text": 5})[0] == 400
     assert _tool_questions("x", 1.0, {"questions": ["bad", {"question": "ok?", "options": "no"}]})[0]["text"] == "ok?"
@@ -642,3 +642,61 @@ def test_watcher_sleeps_when_nobody_listens(world, monkeypatch):
 
 def test_the_page_listens_for_the_event():
     assert '"desk_changed"' in (REPO_ROOT / "studio_v2" / "modules" / "api_client.js").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- the operator writes to a session
+
+def test_a_message_wakes_the_session_once(world):
+    me = "claude:" + SID % 1
+    desk = Desk()
+    assert not desk.listening(me)
+    p = subprocess.Popen([sys.executable, "-m", "kvlink.studio.desk", "listen", "--agent", me], cwd=REPO_ROOT, text=True, stdout=subprocess.PIPE)
+    assert _until(lambda: desk.listening(me))
+    desk.say("claude:" + SID % 2, "for somebody else")
+    time.sleep(0.3)
+    assert p.poll() is None
+    desk.say(me, "Try the blue one\nfirst")
+    out, _ = p.communicate(timeout=20)
+    assert p.returncode == 0 and "Try the blue one\nfirst" in out and "somebody else" not in out and "not permission" in out
+    assert not desk.listening(me) and desk.hear(me) == [] and desk.said(me)[0]["read_utc"]
+    desk.say(me, "sent while it was away")
+    assert [m["text"] for m in desk.listen(me, 5)] == ["sent while it was away"]
+    p = subprocess.Popen([sys.executable, "-m", "kvlink.studio.desk", "listen", "--agent", me], cwd=REPO_ROOT)
+    assert _until(lambda: desk.listening(me))
+    p.kill()
+    p.wait()
+    assert not desk.listening(me)
+
+
+def test_message_limits(world):
+    desk = Desk()
+    for text in ("", "   ", 5, "x" * 4001):
+        with pytest.raises(desk_mod.DeskError):
+            desk.say("claude:x", text)
+    assert SECRET not in desk.say("claude:x", f"use {SECRET}")["text"]
+    for _ in range(desk_mod.MAX_UNREAD - 1):
+        desk.say("claude:x", "hello")
+    with pytest.raises(desk_mod.DeskError):
+        desk.say("claude:x", "one too many")
+
+
+def test_only_a_person_can_write_and_only_to_an_open_session(served, world, monkeypatch):
+    base, token = served
+    monkeypatch.setenv("KVDECK_DESK", "1")
+    monkeypatch.setattr(desk_mod.HarnessBridge, "__init__", _bridge_with(world, desk_mod.HarnessBridge.__init__))
+    world.session(2, [_claude_row("user", "go", 100), _say("Ready.", 90)], live="idle")
+    me, body = "claude:" + SID % 2, {"agent_id": "claude:" + SID % 2, "text": "Hello there"}
+    assert _http(base + "say", body=body)[0] == 403
+    assert _http(base + "say", token=token, body={**body, "actor": "agent"})[0] == 403
+    assert _http(base + "say", token=token, body={**body, "agent_id": "claude:nobody"})[0] == 404
+    code, r = _http(base + "say", token=token, body={**body, "agent_id": "claude:" + SID % 1})
+    assert code == 409 and r["code"] == "SESSION_CLOSED"
+    assert _http(base + "say", token=token, body=body)[0] == 200
+    r = _http(base + "agent?id=" + me, token=token)[1]
+    assert [(m["text"], m["read_utc"]) for m in r["said"]] == [("Hello there", None)]
+    a = _by_id(_http(base + "snapshot", token=token)[1])[me]
+    assert (a["unread"], a["talking"], a["listening"]) == (1, True, False)
+
+
+def _bridge_with(world, real):
+    return lambda self, **more: real(self, **{"process_list": lambda: world.procs, **more})

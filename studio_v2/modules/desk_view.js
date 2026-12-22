@@ -253,7 +253,7 @@ export function needsHtml(snap, ui) {
   const receipts = [...(ui.receipts || new Map())];
   const sent = receipts.map(([id, r]) => receiptCard(r, id, "list")).join("");
   const waiting = questions.filter((q) => !ui.receipts?.has(q.id));
-  const left = [...(ui.drafts || new Map())].filter(([id, d]) => !ids.has(id) && !ui.receipts?.has(id) && clean(d.text))
+  const left = [...(ui.drafts || new Map())].filter(([id, d]) => !id.startsWith(SAY) && !ids.has(id) && !ui.receipts?.has(id) && clean(d.text))
     .map(([id, d]) => `<article class="desk-card"><p class="desk-meta">${badge("rest", "Question closed")}</p>
       <p class="desk-asked">${esc(d.question, 600)}</p><p>It is no longer open. Your unsent words are kept here.</p><p class="desk-words desk-sent">${escapeHtml(d.text)}</p>
       <div class="desk-send"><button type="button" class="btn" data-copy="${escapeHtml(d.text)}">Copy my words</button>
@@ -310,6 +310,29 @@ export function agentsHtml(snap, ui) {
       ${ended.length > shown.length ? `<button type="button" class="btn" data-more="1" data-k="ended:more">Show more</button>` : ""}` : "") : ""}`;
 }
 
+/** Drafts of messages share the store with drafts of answers, under this prefix. */
+export const SAY = "say:";
+export const canTalk = (a) => Boolean(a && !a.parent_id && a.state !== "ended" && !clean(a.id).startsWith("log:"));
+
+/** Sessions that wake up when the operator writes. */
+export function listeningHtml(snap) {
+  const ready = rows(snap.agents).filter((a) => a.listening && canTalk(a));
+  return ready.length ? `<p class="desk-meta desk-listening"><span>Listening to you now:</span>${ready.map((a) =>
+    `<button type="button" class="btn btn-sm" data-open="agent" data-id="${escapeHtml(a.id)}" data-k="${escapeHtml(`talk:${a.id}`)}">Talk to ${esc(agentName(a), 60)}</button>`).join("")}</p>` : "";
+}
+
+function talkHtml(a, ui) {
+  if (!canTalk(a)) return a.parent_id ? `<p class="desk-quiet">A helper only hears the session that started it.</p>` : "";
+  const key = SAY + a.id, id = escapeHtml(key), draft = ui.drafts?.get(key), busy = ui.busy?.has(key), error = ui.errors?.get(key);
+  const how = a.listening ? "It is listening and wakes up when you send." : "It is not listening right now. Your message waits until it looks.";
+  return `<label class="desk-label" for="desk-talk">Write to this session</label>
+    <textarea id="desk-talk" class="textarea desk-text" rows="3" maxlength="4000" data-draft="${id}" data-k="panel:talk" placeholder="Enter sends, Shift+Enter starts a new line"${busy ? " readonly" : ""}>
+${escapeHtml(draft?.text || "")}</textarea>
+    ${error ? `<p class="desk-warn" role="alert">${esc(error)}</p>` : ""}
+    <div class="desk-send"><button type="button" class="btn btn-primary" data-send="${id}" data-k="panel:tell"${busy || !clean(draft?.text) ? " disabled" : ""}>${busy ? "Sending…" : "Send"}</button>
+    <span class="desk-quiet">${how} Direction only: pushes, deletes and spending still need your yes in its terminal.</span></div>`;
+}
+
 const part = (title, body) => `<section><h3>${title}</h3>${body}</section>`;
 const explain = `<div class="desk-explain"><button type="button" class="btn" disabled aria-describedby="desk-explain-why">Explain this</button>
   <span id="desk-explain-why" class="desk-quiet">Not ready yet. A model on this computer will do this later.</span></div>`;
@@ -319,11 +342,13 @@ const codes = (pairs) => `<details class="desk-fold" data-fold="codes"><summary>
 function messagesHtml(detail, agent, now) {
   if (detail?.status === "error") return `<p class="desk-warn">The messages could not be read: ${esc(detail.error, 300)}</p>${clean(agent.last_text) ? `<p class="desk-words">${prose(agent.last_text)}</p>` : ""}`;
   if (detail?.status !== "ready") return `<p class="desk-quiet">Reading the last messages…</p>`;
-  const messages = list(detail.data?.messages).filter((m) => m && typeof m === "object" && clean(m.text)).reverse();
+  const said = list(detail.data?.said).filter((m) => m && typeof m === "object").map((m) => ({ role: "desk", text: m.text, utc: m.sent_utc, read: Boolean(m.read_utc) }));
+  const messages = [...list(detail.data?.messages), ...said].filter((m) => m && typeof m === "object" && clean(m.text))
+    .sort((a, b) => (timeOf(a.utc) || 0) - (timeOf(b.utc) || 0)).reverse();
   if (!messages.length) return `<p class="desk-quiet">No messages were found for this session.</p>`;
   return `<p class="desk-quiet">Newest first.${detail.data.cut ? " Older ones are not shown." : ""}</p><ol class="desk-messages">${messages.map((m) => {
-    const you = ["user", "operator", "human"].includes(m.role);
-    return `<li class="${you ? "is-you" : ""}"><span class="desk-label">${you ? "To the agent" : "Agent"}${age(m.utc, now) ? `, ${ago(m.utc, now)}` : ""}</span><p class="desk-words">${prose(m.text, 6000)}</p></li>`;
+    const desk = m.role === "desk", you = desk || ["user", "operator", "human"].includes(m.role);
+    return `<li class="${you ? "is-you" : ""}"><span class="desk-label">${desk ? `You, from the Desk, ${m.read ? "read" : "not read yet"}` : you ? "To the agent" : "Agent"}${age(m.utc, now) ? `, ${ago(m.utc, now)}` : ""}</span><p class="desk-words">${prose(m.text, 6000)}</p></li>`;
   }).join("")}</ol>`;
 }
 
@@ -349,6 +374,7 @@ export function panelHtml(route, snap, ui) {
     const asked = openQuestions(snap.questions).filter((q) => q.agent_id === item.id);
     return `${head(item.parent_id ? "Helper" : "Agent", esc(agentName(item), 300))}<p class="desk-meta">${agentBadge(item)}<span>${harnessName(item)}, last heard ${ago(item.last_utc, now)}</span></p>
       <dl>${fact("Doing", plain(item.doing))}${fact("Model", item.model)}</dl>
+      ${talkHtml(item, ui)}
       ${thread || parent ? `<p class="desk-meta">${thread ? `<span>Thread:</span>${open("panel", "thread", thread.id, esc(thread.title, 160))}` : ""}${parent ? `<span>Started by:</span>${open("panel", "agent", parent.id, esc(agentName(parent), 120))}` : ""}</p>` : ""}${explain}
       ${asked.length ? part("Questions for you", `<ul class="desk-past">${questions(asked)}</ul>`) : ""}
       ${part("Last messages", messagesHtml(ui.detail?.id === item.id ? ui.detail : null, item, now))}

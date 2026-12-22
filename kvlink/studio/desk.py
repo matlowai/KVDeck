@@ -2,11 +2,12 @@
 
     python3 -m kvlink.studio.desk ask "Which site first?" --option "a|Site A|Starts today" --option "b|Site B" --recommend a
     python3 -m kvlink.studio.desk wait q-0123456789ab
+    python3 -m kvlink.studio.desk listen            # sleep until the operator writes to this session
     python3 -m kvlink.studio.desk list
     python3 -m kvlink.studio.desk withdraw q-0123456789ab
     python3 -m kvlink.studio.desk thread my-thread --title "..." --goal "..." --state moving
 
-An answer is direction, not permission. Every agent here runs as the same Linux user, so no file can
+An answer or a message is direction, not permission. Every agent here runs as the same Linux user, so no file can
 prove that a yes came from the operator. Questions of kind "approval" are therefore never answered here.
 """
 from __future__ import annotations
@@ -37,6 +38,7 @@ NOT_PERMISSION = ("This is direction, not permission. It does not allow you to p
                   "For any of those, ask the operator in your own terminal.")
 KINDS = ("direction", "approval")
 THREAD_STATES = ("moving", "waiting", "parked", "done")
+MAX_UNREAD = 20
 SHOWN_CLOSED = 50   # answered and withdrawn questions in a snapshot; all of them stay in the file
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}")
 
@@ -97,9 +99,10 @@ class Desk:
         except (OSError, ValueError) as e:
             # Never start again from empty: that would throw away the operator's answers.
             raise DeskError("DESK_UNREADABLE", f"{self.file} cannot be read ({type(e).__name__}); it was left as it is", 500) from e
-        if not isinstance(data, dict) or not all(isinstance(data.get(k, {}), dict) for k in ("questions", "threads", "seen")):
+        if not isinstance(data, dict) or not all(isinstance(data.get(k, {}), dict) for k in ("questions", "threads", "seen", "messages")):
             raise DeskError("DESK_UNREADABLE", f"{self.file} has an unknown form; it was left as it is", 500)
-        return {"version": 1, "questions": data.get("questions", {}), "threads": data.get("threads", {}), "seen": data.get("seen", {})}
+        return {"version": 1, "questions": data.get("questions", {}), "threads": data.get("threads", {}), "seen": data.get("seen", {}),
+                "messages": data.get("messages", {})}
 
     @contextlib.contextmanager
     def change(self) -> Iterator[dict[str, Any]]:
@@ -194,15 +197,21 @@ class Desk:
 
     def wait(self, qid: str, timeout: Optional[float] = None) -> Optional[dict[str, Any]]:
         """Sleep until the question is closed. None when the time ran out."""
-        self.question(qid)
+        def closed() -> Optional[dict[str, Any]]:
+            q = self.question(qid)
+            return q if q["status"] != "open" else None
+        return self._until(closed, timeout)
+
+    def _until(self, look: Any, timeout: Optional[float]) -> Any:
+        self._folder()
         end = time.monotonic() + timeout if timeout else None
         notices = Notices()
         told = notices.add(str(self.dir))  # before the first look, so nothing slips in between
         try:
             while True:
-                q = self.question(qid)
-                if q["status"] != "open":
-                    return q
+                found = look()
+                if found:
+                    return found
                 left = None if end is None else end - time.monotonic()
                 if left is not None and left <= 0:
                     return None
@@ -212,6 +221,65 @@ class Desk:
                     notices.read()
         finally:
             notices.close()
+
+    # -- messages from the operator to one session
+
+    def say(self, agent_id: Any, text: Any) -> dict[str, Any]:
+        aid = _id(agent_id, "agent")
+        if not aid:
+            raise DeskError("BAD_FIELD", "a message needs an agent")
+        with self.change() as d:
+            if sum(m["agent_id"] == aid and not m["read_utc"] for m in d["messages"].values()) >= MAX_UNREAD:
+                raise DeskError("TOO_MANY", f"{MAX_UNREAD} messages already wait for this session, which has not read them", 409)
+            m = {"id": "m-" + secrets.token_hex(6), "agent_id": aid, "text": _text(text, "message", 4000, needed=True),
+                 "sent_utc": now(), "read_utc": None}
+            d["messages"][m["id"]] = m
+        return m
+
+    def said(self, agent_id: str) -> list[dict[str, Any]]:
+        return [m for m in self.read()["messages"].values() if m["agent_id"] == agent_id][-40:]
+
+    def hear(self, agent_id: str) -> list[dict[str, Any]]:
+        """The messages this session has not read. Each is handed out once."""
+        if all(m["read_utc"] or m["agent_id"] != agent_id for m in self.read()["messages"].values()):
+            return []
+        with self.change() as d:
+            new = [m for m in d["messages"].values() if m["agent_id"] == agent_id and not m["read_utc"]]
+            for m in new:
+                m["read_utc"] = now()
+        return new
+
+    def _ear(self, agent_id: str) -> Path:
+        return self.dir / "listening" / hashlib.sha256(agent_id.encode()).hexdigest()[:32]
+
+    def listen(self, agent_id: Any, timeout: Optional[float] = None) -> list[dict[str, Any]]:
+        """Sleep until the operator writes. While it sleeps it holds a lock, which ends with the process however it ends."""
+        aid = _id(agent_id, "agent")
+        if not aid:
+            raise DeskError("BAD_FIELD", "say which session listens: --agent claude:<session id>")
+        self._folder()
+        ear = self._ear(aid)
+        ear.parent.mkdir(exist_ok=True, mode=0o700)
+        fd = os.open(ear, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            os.pwrite(fd, b"1", 0)  # a change the page is told about; closing the file is the other one
+            return self._until(lambda: self.hear(aid), timeout) or []
+        finally:
+            os.close(fd)
+
+    def listening(self, agent_id: str) -> bool:
+        try:
+            fd = os.open(self._ear(agent_id), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
 
     # -- threads
 
@@ -427,7 +495,8 @@ class Watcher:
 
     def _mark(self) -> str:
         s = self._look()
-        seen = [[(a["id"], a["state"], a["title"], a["thread_id"]) for a in sorted(s["agents"], key=lambda a: a["id"])],
+        # Words count only for sessions the operator is talking to; the others would ring all day.
+        seen = [[(a["id"], a["state"], a["title"], a["thread_id"], a["listening"], a["unread"], a["last_text"] if a["talking"] else "") for a in sorted(s["agents"], key=lambda a: a["id"])],
                 [(q["id"], q["status"], q["thread_id"]) for q in s["questions"]], sorted(s["threads"], key=lambda t: t["id"])]
         return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()
 
@@ -444,6 +513,7 @@ class Watcher:
             fresh = False
             wanted, pids = self._bridge.watch()
             wanted[str(desk_dir())] = r"desk\.json"
+            wanted[str(desk_dir() / "listening")] = "[0-9a-f]{32}"
             if os.environ.get("KVDECK_DESK_THREADS"):
                 path = Path(os.environ["KVDECK_DESK_THREADS"]).expanduser()
                 wanted[str(path.parent)] = re.escape(path.name) + "|" + wanted.get(str(path.parent), "(?!)")
@@ -473,6 +543,7 @@ class Watcher:
 
         try:
             Desk()._folder()
+            (desk_dir() / "listening").mkdir(exist_ok=True, mode=0o700)
             last = None
             while True:
                 try:
@@ -526,12 +597,21 @@ def is_on() -> bool:
 def snapshot(bridge: HarnessBridge, desk: Desk) -> dict[str, Any]:
     seen = bridge.snapshot()
     notes = list(seen["omissions"])
+    sent: list[dict[str, Any]] = []
     try:
-        asked = sorted(desk.read()["questions"].values(), key=lambda q: q["asked_utc"], reverse=True)
+        store = desk.read()
+        asked = sorted(store["questions"].values(), key=lambda q: q["asked_utc"], reverse=True)
+        sent = list(store["messages"].values())
         threads = desk.threads(notes)
     except (DeskError, OSError) as e:
         asked, threads = [], []
         notes.append(f"Desk store: {clean(e, 300)}")
+    day_ago = iso(time.time() - 86400) or ""
+    for a in seen["agents"]:
+        mine = [m for m in sent if m["agent_id"] == a["id"]]
+        a["listening"] = desk.listening(a["id"])
+        a["unread"] = sum(not m["read_utc"] for m in mine)
+        a["talking"] = any(m["sent_utc"] >= day_ago for m in mine)
     closed = [q for q in asked if q["status"] != "open"]
     if len(closed) > SHOWN_CLOSED:
         notes.append(f"Desk: {len(closed) - SHOWN_CLOSED} older closed questions are not shown")
@@ -545,7 +625,7 @@ def snapshot(bridge: HarnessBridge, desk: Desk) -> dict[str, Any]:
 
 
 class DeskApi:
-    """The three routes. The server has already checked that a person is asking."""
+    """The four routes. The server has already checked that a person is asking."""
 
     def __init__(self) -> None:
         self._bridge: Optional[HarnessBridge] = None
@@ -582,11 +662,24 @@ class DeskApi:
                 return 200, seen
             if (method, path) == ("GET", "/api/desk/agent"):
                 found = bridge.agent((query.get("id") or [""])[0])
+                if found:
+                    found["said"] = Desk().said(found["agent"]["id"])
                 return (200, {"ok": True, **found}) if found else (
                     404, {"ok": False, "code": "NO_SUCH_AGENT", "error": "No agent with that id is in the current list"})
             if (method, path) == ("POST", "/api/desk/answer"):
                 body = body if isinstance(body, dict) else {}
                 return 200, {"ok": True, "question": Desk().answer(body.get("id"), body.get("option_id"), body.get("text"))}
+            if (method, path) == ("POST", "/api/desk/say"):
+                body = body if isinstance(body, dict) else {}
+                aid = body.get("agent_id")
+                found = bridge.agent(aid) if isinstance(aid, str) else None
+                if not found:
+                    return 404, {"ok": False, "code": "NO_SUCH_AGENT", "error": "No agent with that id is in the current list"}
+                if found["agent"]["parent_id"]:
+                    raise DeskError("ASK_THE_PARENT", "A helper only hears the session that started it. Write to that one.", 409)
+                if found["agent"]["state"] == "ended":
+                    raise DeskError("SESSION_CLOSED", "This session is closed. Open it again to talk to it.", 409)
+                return 200, {"ok": True, "message": Desk().say(aid, body.get("text"))}
             return 404, {"ok": False, "code": "NOT_FOUND", "error": "No such Desk route"}
         except DeskError as e:
             return e.status, {"ok": False, "code": e.code, "error": str(e)}
@@ -640,6 +733,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     q.add_argument("--wait", action="store_true", help="then sleep until it is answered")
     q = s.add_parser("wait", help="sleep until a question is answered (exit 3: time ran out, 4: withdrawn)")
     q.add_argument("id"); q.add_argument("--timeout", type=float)
+    q = s.add_parser("listen", help="sleep until the operator writes to this session on the Desk (exit 3: time ran out)")
+    q.add_argument("--agent", default=_me()); q.add_argument("--timeout", type=float)
     q = s.add_parser("list", help="open questions"); q.add_argument("--all", action="store_true"); q.add_argument("--json", action="store_true")
     q = s.add_parser("withdraw", help="take a question back"); q.add_argument("id")
     q = s.add_parser("thread", help="create or change a thread; without fields, show it")
@@ -671,6 +766,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                 return 3
             print(show(done))
             return 0 if done["status"] == "answered" else 4
+        if a.cmd == "listen":
+            heard = desk.listen(a.agent, a.timeout)
+            if not heard:
+                print("nothing yet", file=sys.stderr)
+                return 3
+            for m in heard:
+                print(f"Written on the operator's KVDeck Desk to this session ({m['sent_utc']}):\n{m['text']}\n")
+            print(NOT_PERMISSION + "\nReply in this session as usual: the Desk shows what you write here. Then run listen again.")
+            return 0
         if a.cmd == "list":
             rows = [q for q in desk.read()["questions"].values() if a.all or q["status"] == "open"]
             print(json.dumps(rows, ensure_ascii=False, indent=1) if a.json else "\n\n".join(map(show, rows)) or "no open questions")
