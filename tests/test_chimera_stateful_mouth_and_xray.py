@@ -23,6 +23,7 @@ import asyncio
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -539,16 +540,18 @@ class TestDirectAudioSessionStatefulMouthAndXray(unittest.TestCase):
                 mouth = DualMouthAdapter(mode="moss_realtime", live_mouth_stream_client=client)
                 ear = PluggableEarBridge(ear_http_url=ear_url, include_xray=False)
 
+                reply = "Hey! Your neural link is ready, so say anything you like and I will answer."
+
                 async def _streaming_brain(turn_ctx: dict[str, Any]) -> dict[str, Any]:
                     on_text = turn_ctx["on_text_delta"]
-                    for chunk in ("Hey! ", "Your ", "neural ", "link ", "is ", "ready."):
+                    for chunk in re.findall(r"\S+\s*", reply):
                         await on_text(chunk)
                         await asyncio.sleep(0.005)
                     return {
                         "ok": True,
                         "brain_mode": "live_neural",
                         "provider_id": "test-brain",
-                        "content": "Hey! Your neural link is ready.",
+                        "content": reply,
                         "token_ids": [1, 2, 3, 4],
                     }
 
@@ -587,7 +590,9 @@ class TestDirectAudioSessionStatefulMouthAndXray(unittest.TestCase):
                 finish_calls = [c for c in st.mouth_stream_calls if c["action"] == "finish"]
                 self.assertEqual(len(open_calls), 1)
                 self.assertGreaterEqual(len(push_calls), 2)
-                self.assertEqual(push_calls[0]["text_delta"], "Hey! ")
+                # The voice gets its first 12 words together, then the rest as it is written.
+                self.assertEqual(len(push_calls[0]["text_delta"].split()), 12)
+                self.assertEqual(open_calls[0]["prefill_text_len"], 12)
                 self.assertEqual(len(finish_calls), 1)
                 self.assertEqual(len(st.mouth_speak_calls), 0)
 

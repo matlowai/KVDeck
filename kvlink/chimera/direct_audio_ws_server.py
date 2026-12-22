@@ -51,6 +51,7 @@ import urllib.error
 import urllib.request
 import uuid
 
+from kvlink.chimera import voice_takes
 from kvlink.chimera.abi import DEFAULT_BRAIN_MAX_TOKENS
 from kvlink.chimera.flare_audio_bridge import (
     DEFAULT_DETACHED_SAD_GATE_ENABLED,
@@ -88,6 +89,7 @@ from kvlink.chimera.spoken_normalizer import (
     split_think_and_say,
 )
 from kvlink.chimera.streaming_tts import (
+    MOSS_PREFILL_TOKENS,
     IncrementalSpeechDeltaBuffer,
     StatefulMouthStreamClient,
     StatefulMouthTurnHandle,
@@ -102,6 +104,11 @@ ATOMIC_WS_SAMPLE_RATE = 16_000
 ATOMIC_WS_FRAME_MS = 20
 ATOMIC_WS_FRAME_SAMPLES = (ATOMIC_WS_SAMPLE_RATE * ATOMIC_WS_FRAME_MS) // 1000  # 320 samples
 ATOMIC_WS_FRAME_BYTES = ATOMIC_WS_FRAME_SAMPLES * 2  # 640 bytes PCM16 LE mono
+REFLEX_BLOCK_BYTES = 2_560  # 80 ms at 16 kHz
+MAX_REMEMBERED_TURNS = 12
+MAX_REMEMBERED_AUDIO_TOKENS = 1_500  # about two minutes of the user's speech
+SPOKEN_WORDS_PER_S = 2.7
+
 
 QWEN4_GDN_RECURRENT_LAYERS = 30
 VALID_DUAL_MOUTH_MODES: tuple[str, ...] = ("moss_realtime", "h3_32x32")
@@ -761,6 +768,8 @@ class DualMouthTurnStream:
         style_cue: Optional[str] = None,
     ) -> None:
         self._adapter = adapter
+        self._opening = ""  # first words, held until there are enough
+        self._prefill = MOSS_PREFILL_TOKENS
         self._chunk_delay_s = float(chunk_delay_s)
         self._style_cue = style_cue
         self._handle: Optional[StatefulMouthTurnHandle] = None
@@ -777,6 +786,22 @@ class DualMouthTurnStream:
         if self._handle is not None:
             return self._handle.mode
         return self._adapter.streaming_protocol
+
+    def _hold_opening(self, text_delta: str, *, last: bool) -> Optional[str]:
+        """Keep the first words until the voice has enough text to start well. Returns text to send now.
+
+        MOSS-TTS-Realtime wants 12 text tokens before its first sound. A word is at least one token.
+        A shorter reply starts with the words it has.
+        """
+        if self._handle is not None:
+            return text_delta
+        self._opening += text_delta
+        words = sum(any(c.isalnum() for c in w) for w in self._opening.split())
+        if words < MOSS_PREFILL_TOKENS and not last:
+            return None
+        self._prefill = max(1, min(MOSS_PREFILL_TOKENS, words))
+        text, self._opening = self._opening, ""
+        return text
 
     async def _ensure_open(self) -> StatefulMouthTurnHandle:
         if self._handle is not None:
@@ -795,6 +820,7 @@ class DualMouthTurnStream:
             sample_rate=24_000,
             mouth_mode=self._adapter.mode,
             style_cue=self._style_cue,
+            **({} if self._prefill == MOSS_PREFILL_TOKENS else {"prefill_text_len": self._prefill}),
         )
         return self._handle
 
@@ -834,6 +860,9 @@ class DualMouthTurnStream:
     async def push_delta(self, text_delta: str):
         if self._aborted or self._finished or not str(text_delta or "").strip():
             return
+        text_delta = self._hold_opening(str(text_delta), last=False)
+        if text_delta is None:
+            return
         handle = await self._ensure_open()
         if self._aborted:
             return
@@ -846,12 +875,26 @@ class DualMouthTurnStream:
             return
         self._finished = True
         if self._handle is None:
+            text_delta = self._hold_opening(str(text_delta or ""), last=True)
             if not text_delta or not str(text_delta).strip():
                 return
             await self._ensure_open()
         handle = self._handle
         if handle is None or self._aborted:
             return
+        if getattr(handle, "can_step", False):
+            if text_delta and str(text_delta).strip():
+                async for item in self._yield_sliced_pcm(await asyncio.to_thread(handle.push_delta, str(text_delta))):
+                    yield item
+                text_delta = None
+            for _ in range(200):
+                if self._aborted:
+                    return
+                pieces, ended = await asyncio.to_thread(handle.next_piece)
+                async for item in self._yield_sliced_pcm(pieces):
+                    yield item
+                if ended:
+                    break
         raw_chunks = await asyncio.to_thread(handle.finish, text_delta)
         async for item in self._yield_sliced_pcm(raw_chunks):
             yield item
@@ -1247,6 +1290,12 @@ class DirectAudioSkydiveSession:
         # 4-channel state
         self._utterance_pcm = bytearray()
         self._pre_roll_pcm: deque[bytes] = deque(maxlen=15)  # 300 ms @ 20 ms ticks
+        self._reflex_block = bytearray()  # sound waiting for the next listening check
+        self._playing_until: float = 0.0  # when the sound already sent will have finished playing
+        self._first_sound_at: Optional[float] = None
+        self._take: Optional[dict[str, Any]] = None  # the reply being recorded, when recording is on
+        self._thinking_ahead_pcm: Optional[bytes] = None  # recording of a turn started at a pause
+        self._conversation: deque[dict[str, Any]] = deque(maxlen=MAX_REMEMBERED_TURNS)
         self._capturing_speech: bool = False
         self._capture_silence_ticks: int = 0
         self._ptt_active: bool = False
@@ -1386,6 +1435,7 @@ class DirectAudioSkydiveSession:
             ),
             "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
             "include_xray": bool(self.include_xray),
+            "record_takes": voice_takes.recording_on(),
             "greeting_mode": self.default_greeting_mode,
             "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
@@ -1538,6 +1588,51 @@ class DirectAudioSkydiveSession:
     # Channel 1: `listen` (20 ms Atomic PCM -> Dynamic Tick -> Duplex-JEPA)
     # ------------------------------------------------------------------
 
+    @property
+    def is_audible(self) -> bool:
+        """True while the listener can still hear him. Sound is sent faster than it plays."""
+        return self._is_speaking or time.monotonic() < self._playing_until
+
+    def _save_take(self, _task: Any = None) -> None:
+        take, self._take = self._take, None
+        if take is None:
+            return
+        text = self._in_flight_reply_text
+
+        def write() -> None:
+            try:
+                voice_takes.save_sent(session_id=self.session_id, rate=24_000, text=text, **take)
+            except (OSError, ValueError) as exc:
+                print(f"[voice takes] not saved: {exc}", flush=True)
+
+        threading.Thread(target=write, name="voice_take", daemon=True).start()
+
+    def _begin_speaking(self) -> None:
+        if not self._is_speaking:
+            self._is_speaking = True
+            self.mouth.mute_gate.reset()
+
+    def _can_take_turn_back(self) -> bool:
+        task = self._active_turn_task
+        return bool(
+            self._thinking_ahead_pcm and self._first_sound_at is None and task is not None and not task.done()
+        )
+
+    def _remember(self, payload: Any, reply: str) -> None:
+        if isinstance(payload, Mapping) and payload.get("precomputed_embeddings_b64") and str(reply).strip():
+            self._conversation.append({"payload": dict(payload), "reply": str(reply).strip()})
+
+    def _recall(self) -> list[dict[str, Any]]:
+        """Earlier turns to send along, oldest first, newest kept when they do not all fit."""
+        out: list[dict[str, Any]] = []
+        room = MAX_REMEMBERED_AUDIO_TOKENS
+        for turn in reversed(self._conversation):
+            room -= int(turn["payload"].get("num_tokens") or 0)
+            if room < 0:
+                break
+            out.append(turn)
+        return out[::-1]
+
     async def ingest_pcm_frame(
         self,
         pcm16_bytes: bytes,
@@ -1548,6 +1643,15 @@ class DirectAudioSkydiveSession:
         ticks = self.accumulator.push_atomic_frame(pcm16_bytes)
         if not ticks:
             return []
+
+        # The live listener is asked once per 80 ms of sound. Asking every 20 ms fell behind real time.
+        if self.reflex_hook.reflex_http_url and duplex_probs_override is None and not self._ptt_active:
+            for tick_pcm in ticks:
+                self._reflex_block.extend(tick_pcm)
+            if len(self._reflex_block) < REFLEX_BLOCK_BYTES:
+                return []
+            ticks = [bytes(self._reflex_block)]
+            self._reflex_block.clear()
 
         decisions_out: list[dict[str, Any]] = []
         for tick_pcm in ticks:
@@ -1569,13 +1673,13 @@ class DirectAudioSkydiveSession:
                 decision = await asyncio.to_thread(
                     self.reflex_hook.evaluate_frame,
                     tick_pcm,
-                    is_chimera_speaking=self._is_speaking,
+                    is_chimera_speaking=self.is_audible,
                     probs=None,
                 )
             else:
                 decision = self.reflex_hook.evaluate_frame(
                     tick_pcm,
-                    is_chimera_speaking=self._is_speaking,
+                    is_chimera_speaking=self.is_audible,
                     probs=duplex_probs_override,
                 )
             self._last_duplex_decision = decision
@@ -1592,7 +1696,7 @@ class DirectAudioSkydiveSession:
                     del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
             elif duplex_probs_override is not None:
                 self._utterance_pcm.extend(tick_pcm)
-            elif not self._is_speaking:
+            elif not self.is_audible:
                 if decision.in_speech is not None:
                     live_active = bool(decision.in_speech or decision.sad_confirmed_speech)
                     if live_active:
@@ -1600,6 +1704,11 @@ class DirectAudioSkydiveSession:
                         if not self._capturing_speech:
                             self._capturing_speech = True
                             self._utterance_pcm.clear()
+                            if self._can_take_turn_back():
+                                # It was only a pause. Drop the reply being prepared and keep listening.
+                                earlier = self._thinking_ahead_pcm or b""
+                                await self.handle_barge_in(reason="still_talking")
+                                self._utterance_pcm.extend(earlier)
                             for pre_chunk in self._pre_roll_pcm:
                                 self._utterance_pcm.extend(pre_chunk)
                             self._pre_roll_pcm.clear()
@@ -1647,11 +1756,15 @@ class DirectAudioSkydiveSession:
                     else:
                         self._pre_roll_pcm.append(tick_pcm)
             else:
+                # He is talking. Keep the last moments, so the first words of an interruption are not lost.
                 self._capturing_speech = False
                 self._capture_silence_ticks = 0
-                self._pre_roll_pcm.clear()
-            # Engage 24 ms non-destructive mute gate on <BACKCHANNEL> / <IDLE>
-            self.mouth.set_reflex_state(decision.label)
+                self._pre_roll_pcm.append(tick_pcm)
+            # Engage 24 ms non-destructive mute gate on <BACKCHANNEL> / <IDLE>, but never on a reply in progress.
+            # Those labels are normal while the user listens, and muting on them blanked most of his voice.
+            # A real interruption stops the reply through handle_barge_in instead.
+            if not self.is_audible:
+                self.mouth.set_reflex_state(decision.label)
             dec_dict = decision.to_dict()
             decisions_out.append(dec_dict)
 
@@ -1669,7 +1782,7 @@ class DirectAudioSkydiveSession:
                     "mute_gate": self.mouth.mute_gate.status(),
                     "effective_hz": sad_dec.effective_hz,
                     "sad_speech_prob": sad_dec.sad_speech_prob,
-                    "is_speaking": self._is_speaking,
+                    "is_speaking": self.is_audible,
                     "epoch": self._epoch,
                     "active_shm_spans": self.shm_writer.active_count(session_id=self.session_id),
                     "snapshot_epoch": self.rollback_manager.active_gdn_epoch,
@@ -1683,7 +1796,7 @@ class DirectAudioSkydiveSession:
                     reason=f"duplex_jepa_{self.reflex_hook.version}_barge_in",
                     barge_probs=decision.probs,
                 )
-            elif decision.should_trigger_brain and not self._is_speaking and not self._ptt_active:
+            elif decision.should_trigger_brain and not self.is_audible and not self._ptt_active:
                 turn_in_flight = (
                     self._active_turn_task is not None and not self._active_turn_task.done()
                 )
@@ -1722,11 +1835,15 @@ class DirectAudioSkydiveSession:
 
         self._turn_counter += 1
         turn_id = self._turn_counter
+        self._first_sound_at = None
+        self._thinking_ahead_pcm = None if (from_ptt or pcm16_override is not None) else pcm_data
         task = asyncio.create_task(
             self._run_think_and_speak_turn(turn_id=turn_id, pcm16_data=pcm_data, from_ptt=bool(from_ptt)),
             name=f"turn_{self.session_id}_{turn_id}",
         )
         self._active_turn_task = task
+        if voice_takes.recording_on():
+            task.add_done_callback(self._save_take)
         if wait_for_completion:
             try:
                 await task
@@ -1792,9 +1909,20 @@ class DirectAudioSkydiveSession:
         snap_handle: Optional[PreTurnSnapshotHandle] = None
         turn_xray_tokens: Optional[list[dict[str, Any]]] = None
         turn_xray_meta: Optional[dict[str, Any]] = None
+        turn_ctx: dict[str, Any] = {}
 
         async def _emit_mouth_pcm(pcm_chunk: bytes, meta: Mapping[str, Any]) -> None:
-            self._in_flight_audio_emitted_s += (len(pcm_chunk) / 2.0) / 24_000.0
+            seconds = (len(pcm_chunk) / 2.0) / 24_000.0
+            self._in_flight_audio_emitted_s += seconds
+            now = time.monotonic()
+            if self._first_sound_at is None:
+                self._first_sound_at = now
+            self._playing_until = max(now, self._playing_until) + seconds
+            if voice_takes.recording_on():
+                if self._take is None:
+                    handle = active_turn_stream._handle if active_turn_stream is not None else None
+                    self._take = {"epoch": turn_epoch, "turn_id": turn_id, "pieces": [], "seed": getattr(handle, "seed", None)}
+                self._take["pieces"].append((now, bytes(pcm_chunk)))
             await self._emit_json(
                 {
                     "type": "speak_chunk",
@@ -1822,7 +1950,7 @@ class DirectAudioSkydiveSession:
                             break
                         if not str(piece).strip():
                             continue
-                        self._is_speaking = True
+                        self._begin_speaking()
                         async for pcm_chunk, meta in active_turn_stream.push_delta(str(piece)):
                             if turn_epoch != self._epoch or cancel_event.is_set():
                                 await active_turn_stream.abort(reason="barge_in")
@@ -1830,7 +1958,7 @@ class DirectAudioSkydiveSession:
                             emitted += 1
                             await _emit_mouth_pcm(pcm_chunk, meta)
                     if turn_epoch == self._epoch and not cancel_event.is_set():
-                        self._is_speaking = True
+                        self._begin_speaking()
                         async for pcm_chunk, meta in active_turn_stream.finish():
                             if turn_epoch != self._epoch or cancel_event.is_set():
                                 await active_turn_stream.abort(reason="barge_in")
@@ -1849,7 +1977,7 @@ class DirectAudioSkydiveSession:
                         clean_sent = str(sent).strip()
                         if not clean_sent:
                             continue
-                        self._is_speaking = True
+                        self._begin_speaking()
                         async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
                             clean_sent,
                             chunk_delay_s=self.chunk_delay_s,
@@ -2069,6 +2197,7 @@ class DirectAudioSkydiveSession:
                     "on_text_delta": _on_text_delta,
                     "cancel_event": cancel_event,
                     "from_ptt": bool(from_ptt),
+                    "conversation": self._recall(),
                 }
                 if self._brain_turn_fn is not None:
                     brain_reply = await self._brain_turn_fn(turn_ctx)
@@ -2258,11 +2387,19 @@ class DirectAudioSkydiveSession:
                 summary["xray_tokens"] = turn_xray_tokens
                 summary["xray_meta"] = turn_xray_meta or {}
             self.turn_history.append(summary)
+            if self._first_sound_at is not None:
+                self._remember(turn_ctx.get("heard_payload"), say_text)
             self._delivered_tool_results.extend(boundary_tools)
             boundary_committed = True
             await self._emit_json(summary)
             return summary
         except asyncio.CancelledError:
+            if self._first_sound_at is not None:
+                # Interrupted: remember only about as much as was heard.
+                heard_s = max(0.0, min(time.monotonic(), self._playing_until) - self._first_sound_at)
+                words = (full_text or self._in_flight_reply_text).split()
+                kept = words[: int(heard_s * SPOKEN_WORDS_PER_S)]
+                self._remember(turn_ctx.get("heard_payload"), " ".join(kept) + ("..." if len(kept) < len(words) else ""))
             await _cancel_tts()
             raise
         except Exception as exc:
@@ -2313,6 +2450,14 @@ class DirectAudioSkydiveSession:
         reply_text = self._in_flight_reply_text
         gen_tokens = list(self._in_flight_gen_tokens)
         cut_s = self._in_flight_audio_emitted_s
+        turn_done = self._active_turn_task is None or self._active_turn_task.done()
+        if turn_done and time.monotonic() < self._playing_until and self._conversation and self._first_sound_at is not None:
+            # All of it was sent but only part was played: shorten what he remembers saying.
+            last = self._conversation[-1]
+            words = str(last["reply"]).split()
+            kept = words[: int((time.monotonic() - self._first_sound_at) * SPOKEN_WORDS_PER_S)]
+            if len(kept) < len(words):
+                last["reply"] = " ".join(kept) + "..."
 
         # Advance monotonic epoch immediately so any trailing audio chunks are dropped cleanly
         self._epoch = max(self._epoch + 1, int(requested_epoch or 0))
@@ -2331,6 +2476,8 @@ class DirectAudioSkydiveSession:
             except Exception:
                 pass
         self._is_speaking = False
+        self._playing_until = 0.0
+        self._thinking_ahead_pcm = None
 
         # Codex Astra P0.10: scope SHM cleanup STRICTLY to this session_id (never free foreign sessions!)
         shm_cleanup = self.shm_writer.cleanup_session(
@@ -2565,7 +2712,7 @@ class DirectAudioSkydiveSession:
             return resp
 
         if mtype == "ptt_start":
-            if self._is_speaking or (self._active_turn_task is not None and not self._active_turn_task.done()):
+            if self.is_audible or (self._active_turn_task is not None and not self._active_turn_task.done()):
                 await self.handle_barge_in(reason="ptt_start_barge_in")
             self._ptt_active = True
             self._capturing_speech = True
@@ -2708,7 +2855,7 @@ class DirectAudioSkydiveSession:
                 }
             )
             chunks_emitted = 0
-            self._is_speaking = True
+            self._begin_speaking()
             try:
                 async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
                     spoken,
@@ -2790,7 +2937,7 @@ class DirectAudioSkydiveSession:
                 }
             )
             chunks_emitted = 0
-            self._is_speaking = True
+            self._begin_speaking()
             try:
                 async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
                     spoken,

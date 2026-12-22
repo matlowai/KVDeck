@@ -551,6 +551,14 @@ def build_flare_qwen4_direct_audio_request(
     return target_url, payload
 
 
+def _platoear_data_url(payload: Mapping[str, Any]) -> str:
+    parts = [f"num_tokens={int(payload['num_tokens'])}", f"hidden_size={int(payload['hidden_size'])}"]
+    digest = str(payload.get("hash_feature_digest") or "").strip()
+    if digest:
+        parts.append(f"sha256={digest}")
+    return f"data:application/x-platoear-bf16;{';'.join(parts)};base64,{str(payload['precomputed_embeddings_b64']).strip()}"
+
+
 def build_igor_direct_audio_request(
     precomputed_payload: Mapping[str, Any],
     *,
@@ -562,6 +570,7 @@ def build_igor_direct_audio_request(
     recent_tombstones: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
     voice_reasoning_effort: str = DEFAULT_VOICE_REASONING_EFFORT,
     allow_no_reply: bool = True,
+    conversation: Sequence[Mapping[str, Any]] = (),
     stream: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Build a genuine SGLang Direct Neural Audio request (`precomputed_embeddings_b64` + `<|patch|>`).
@@ -572,6 +581,9 @@ def build_igor_direct_audio_request(
       - Muse-Glimmer native `Reasoning strength: {8|32|256|512}.` + `<|start|>assistant` suffix so
         `to=self<|message|>...<|eom|>` thinking and `to=user<|message|>...<|eot|>` speech split cleanly.
       - Outbound URL is restricted to loopback or private LAN.
+
+    `conversation` holds earlier turns, oldest first: `{"payload": <what the ear returned>, "reply": <what was
+    said back>}`. The model hears those recordings again, so it remembers without a transcript.
     """
     raw_url = str(igor_audio_url or "").strip().rstrip("/")
     if not raw_url or not _is_allowed_local_endpoint(raw_url):
@@ -591,14 +603,13 @@ def build_igor_direct_audio_request(
     thinking_enabled = effort != "off"
     reasoning_strength = VOICE_REASONING_EFFORT_STRENGTH[effort]
 
-    digest = str(precomputed_payload.get("hash_feature_digest") or "").strip()
-    precomp_b64 = str(precomputed_payload["precomputed_embeddings_b64"]).strip()
-    url_parts = [f"num_tokens={num_tokens}", f"hidden_size={hidden_size}"]
-    if digest:
-        url_parts.append(f"sha256={digest}")
     # RFC-2397 data URL accepted natively by SGLang's strict `/generate` image_data schema
     # and decoded directly by `MuseGlimmerDirectAudioOverlayMixin` on Igor :18820.
-    platoear_data_url = f"data:application/x-platoear-bf16;{';'.join(url_parts)};base64,{precomp_b64}"
+    platoear_data_url = _platoear_data_url(precomputed_payload)
+    earlier = [t for t in conversation if int((t.get("payload") or {}).get("hidden_size") or 0) == hidden_size]
+    audio_urls = [_platoear_data_url(t["payload"]) for t in earlier] + [platoear_data_url]
+    # A reply is plain text. Strip anything that looks like one of the model's own markers.
+    replies = [re.sub(r"<\|[^|>]*\|>", "", str(t.get("reply") or "")).strip() for t in earlier]
 
     is_muse = any(tok in str(brain_model or "").lower() for tok in ("muse-glimmer", "muse_glimmer", "glimmer", "igor"))
     req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
@@ -629,9 +640,10 @@ def build_igor_direct_audio_request(
             "max_tokens": eff_max,
             "messages": [
                 {"role": "system", "content": sys_prompt},
+                *(m for r in replies for m in ({"role": "user", "content": "<|patch|>"}, {"role": "assistant", "content": r})),
                 {"role": "user", "content": "<|patch|>"},
             ],
-            "image_data": [platoear_data_url],
+            "image_data": audio_urls,
             "temperature": 1.0,
             "top_p": 0.95,
             "top_k": top_k,
@@ -648,7 +660,10 @@ def build_igor_direct_audio_request(
     )
     prompt_text = (
         f"<|begin_of_text|><|start|>system<|message|>{sys_prompt}<|eot|>"
-        f"<|start|>user<|message|><|patch|><|eot|>"
+        + "".join(
+            f"<|start|>user<|message|><|patch|><|eot|><|start|>assistant to=user<|message|>{r}<|eot|>" for r in replies
+        )
+        + f"<|start|>user<|message|><|patch|><|eot|>"
         f"{assistant_suffix}"
     )
     sampling_params: dict[str, Any] = {
@@ -661,7 +676,7 @@ def build_igor_direct_audio_request(
         sampling_params["skip_special_tokens"] = False
     return target_url, {
         "text": prompt_text,
-        "image_data": [platoear_data_url],
+        "image_data": audio_urls,
         "sampling_params": sampling_params,
         "return_logprob": False,
         "stream": bool(stream),
@@ -2182,8 +2197,13 @@ class ChimeraDaemon:
                             recent_tombstones=recent_tombs,
                             voice_reasoning_effort=eff_reasoning,
                             allow_no_reply=not bool(turn_ctx.get("from_ptt", False)),
+                            conversation=turn_ctx.get("conversation") or (),
                             stream=True,
                         )
+                        turn_ctx["heard_payload"] = {
+                            k: precomp.get(k)
+                            for k in ("precomputed_embeddings_b64", "num_tokens", "hidden_size", "hash_feature_digest")
+                        }
                         route_tag = "platoear_to_igor_sglang_precomputed"
                         brain_pid = f"sglang-igor-direct-audio:{cur_model}"
                         logged_model = cur_model

@@ -8,6 +8,8 @@ export const SOFT_LIMIT_CEILING = 0.89;
 export const DEFAULT_ECHO_TAIL_MS = 180;
 export const DBFS_FLOOR = -54;
 
+const PLAYBACK_HEAD_START_S = 0.15;
+
 export function softLimitSample(sample, ceiling = SOFT_LIMIT_CEILING) {
   const x = Number.isFinite(sample) ? Number(sample) : 0;
   const c = Math.max(0.1, Math.min(0.99, Number(ceiling) || SOFT_LIMIT_CEILING));
@@ -120,6 +122,7 @@ export function createEpochSafeAudioReceiver({
   echoTailMs = DEFAULT_ECHO_TAIL_MS,
   enableSpeakerOutput = false,
   adaptiveAec = undefined,
+  takeRecorder = null,
   onPlayPcm = () => {},
   onStopPlayback = () => {},
 } = {}) {
@@ -135,6 +138,8 @@ export function createEpochSafeAudioReceiver({
 
   let speakerCtx = null;
   let speakerCompressor = null;
+  let speakerMeter = null;
+  let meterBuf = null;
   let speakerMediaDest = null;
   let speakerAudioEl = null;
   let aec3ReferenceRouted = false;
@@ -173,11 +178,19 @@ export function createEpochSafeAudioReceiver({
       speakerCompressor.release.value = 0.15;
       speakerCompressor.connect(speakerCtx.destination);
     }
+    if (typeof speakerCtx.createAnalyser === "function") {
+      speakerMeter = speakerCtx.createAnalyser();
+      speakerMeter.fftSize = 1024;
+      speakerMeter.smoothingTimeConstant = 0;
+      meterBuf = new Float32Array(speakerMeter.fftSize);
+      speakerCompressor?.connect(speakerMeter);
+    }
+    if (takeRecorder && speakerCompressor) takeRecorder.attach(speakerCtx, speakerCompressor).catch(() => {});
     aec3ReferenceRouted = false;
     return speakerCtx;
   }
 
-  function playToSpeaker(samples, sampleRate) {
+  function playToSpeaker(samples, sampleRate, epoch = activeEpoch) {
     const nowMs = Date.now();
     const chunkMs = (samples.length / Math.max(1, sampleRate)) * 1000;
     speakerRms = computeRms(samples);
@@ -196,13 +209,17 @@ export function createEpochSafeAudioReceiver({
       src.buffer = buf;
       const targetNode = speakerCompressor || ctx.destination;
       src.connect(targetNode);
-      const startAt = Math.max(ctx.currentTime, nextPlayTime);
+      // When starting, or after running dry, wait a moment so a late piece does not cause a stutter.
+      const ranDry = nextPlayTime <= ctx.currentTime;
+      const startAt = ranDry ? ctx.currentTime + PLAYBACK_HEAD_START_S : nextPlayTime;
+      takeRecorder?.piece({ sessionId: activeSessionId, epoch, startAt, seconds: buf.duration, ranDry });
       activeSources.add(src);
       src.onended = () => {
         activeSources.delete(src);
         if (activeSources.size === 0) {
           lastSpeakerActiveMs = Date.now();
           speakerRms = 0;
+          takeRecorder?.idle();
         }
       };
       src.start(startAt);
@@ -213,6 +230,7 @@ export function createEpochSafeAudioReceiver({
   }
 
   function flushSpeakerOutput() {
+    takeRecorder?.finish("interrupted");
     for (const src of activeSources) {
       try {
         src.stop();
@@ -246,6 +264,7 @@ export function createEpochSafeAudioReceiver({
     }
     speakerMediaDest = null;
     speakerCompressor = null;
+    speakerMeter = null;
     aec3ReferenceRouted = false;
     if (speakerCtx) {
       try {
@@ -304,6 +323,13 @@ export function createEpochSafeAudioReceiver({
     return { accepted: true, samplesCount: pcm.length, epoch: activeEpoch };
   }
 
+  /** Loudness of what is coming out of the speaker right now, 0 to 1. Drives the character's mouth. */
+  function getOutputLevel() {
+    if (!speakerMeter || activeSources.size === 0) return 0;
+    speakerMeter.getFloatTimeDomainData(meterBuf);
+    return Math.min(1, computeRms(meterBuf) * 5);
+  }
+
   function getSpeakerState(nowMs = Date.now()) {
     const speakerActive = activeSources.size > 0 || nowMs < speakerEndMs;
     const inEchoTail =
@@ -322,6 +348,7 @@ export function createEpochSafeAudioReceiver({
   }
 
   return {
+    getOutputLevel,
     handleJson(msg) {
       if (!msg || typeof msg !== "object") return;
       const t = String(msg.type || "");
@@ -357,7 +384,8 @@ export function createEpochSafeAudioReceiver({
         aec?.setCalibrationGreetingActive(false);
       } else if (t === "barge_in_flush" || msg.yield_decision === "<BARGE_IN_FLUSH>") {
         const evEpoch = typeof msg.epoch === "number" ? Math.trunc(msg.epoch) : activeEpoch + 1;
-        activeEpoch = Math.max(activeEpoch + 1, evEpoch);
+        // The server numbers its next reply evEpoch + 1. Counting our own step as well dropped that whole reply.
+        activeEpoch = Math.max(activeEpoch, evEpoch);
         minAcceptedEpoch = Math.max(minAcceptedEpoch, activeEpoch + 1);
         interrupted = true;
         pendingMeta = null;
@@ -388,7 +416,7 @@ export function createEpochSafeAudioReceiver({
       if (!pcm.length) return { accepted: false, reason: "empty_pcm" };
       playedChunks += 1;
       const sr = meta.sampleRate || defaultSampleRate;
-      playToSpeaker(pcm, sr);
+      playToSpeaker(pcm, sr, ep);
       onPlayPcm(pcm, { sampleRate: sr, epoch: ep, sessionId: activeSessionId });
       return { accepted: true, samplesCount: pcm.length, epoch: ep };
     },

@@ -376,12 +376,15 @@ class TestTable201SadAndMuteGate(unittest.TestCase):
         async def _run() -> None:
             mouth = DualMouthAdapter(mode="moss_realtime")
             sess = DirectAudioSkydiveSession(mouth_adapter=mouth)
-            sess._is_speaking = True
             frame = _make_20ms_pcm16()
-            await sess.ingest_pcm_frame(
-                frame,
-                duplex_probs_override={"idle": 0.02, "wait": 0.05, "yield_speak": 0.03, "backchannel": 0.85, "barge_in": 0.05},
-            )
+            probs = {"idle": 0.02, "wait": 0.05, "yield_speak": 0.03, "backchannel": 0.85, "barge_in": 0.05}
+            # A listener who murmurs must not silence a reply in progress.
+            sess._begin_speaking()
+            await sess.ingest_pcm_frame(frame, duplex_probs_override=probs)
+            self.assertFalse(sess.mouth.mute_gate.muted)
+            sess._is_speaking = False
+            idle = {"idle": 0.85, "wait": 0.05, "yield_speak": 0.03, "backchannel": 0.02, "barge_in": 0.05}
+            await sess.ingest_pcm_frame(frame, duplex_probs_override=idle)
             self.assertTrue(sess.mouth.mute_gate.muted)
             last_ev = sess.emitted_json_events[-1]
             self.assertEqual(last_ev["type"], "duplex_telemetry")

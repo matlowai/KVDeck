@@ -33,6 +33,7 @@ from kvlink.chimera import (
     enable_tcp_nodelay,
     serve_rfc6455_direct_audio_connection,
 )
+from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
@@ -3560,6 +3561,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_CHIMERA_BARGE_IN"})
+            return
+
+        if path == "/api/studio/chimera/voice_take":
+            if not voice_takes.recording_on():
+                self.send_json(404, {"ok": False, "error": "voice recording is off", "code": "VOICE_RECORDING_OFF"})
+                return
+            try:
+                self.send_json(200, voice_takes.save_played(body))
+            except (ValueError, TypeError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_VOICE_TAKE"})
             return
 
         if path == "/api/studio/chimera/config":

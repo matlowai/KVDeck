@@ -49,6 +49,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from kvlink.chimera.local_http import LocalJsonClient
 from kvlink.chimera.abi import (
     DEFAULT_BRAIN_MAX_TOKENS,
     HARD_MIN_BRAIN_MAX_TOKENS,
@@ -1845,15 +1846,10 @@ class PluggableEarBridge:
             if eff_xray:
                 req_body["include_xray"] = True
                 req_body["xray_top_k"] = max(1, min(5, int(xray_top_k)))
-            payload = json.dumps(req_body).encode("utf-8")
-            req = urllib.request.Request(
-                self.ear_http_url,
-                data=payload,
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
-                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            client = getattr(self, "_ear_client", None)
+            if client is None or client.url != self.ear_http_url:
+                client = self._ear_client = LocalJsonClient(self.ear_http_url, timeout_s=30.0)
+            body = client.post(req_body)
             if "precomputed_embeddings_b64" in body:
                 b64_str = str(body["precomputed_embeddings_b64"])
                 raw_b = base64.b64decode(b64_str.encode("ascii"), validate=True)
@@ -2162,6 +2158,7 @@ class DuplexJepaReflexHook:
         self.reflex_http_url: Optional[str] = str(reflex_http_url).strip() or None if reflex_http_url is not None else None
         self._session_id: str = str(session_id or "default")
         self._http_timeout_s: float = max(0.05, float(http_timeout_s))
+        self._http_client: Optional[LocalJsonClient] = None
         self.retconshear = retconshear or RetconShearB10Ledger()
         self._history: list[dict[str, Any]] = []
         # Stateful CPU fallback speech->silence endpointing counters
@@ -2186,23 +2183,15 @@ class DuplexJepaReflexHook:
         if not self.reflex_http_url:
             return None
         try:
-            body = json.dumps(
-                {
-                    "pcm16_b64": base64.b64encode(pcm16_bytes).decode("ascii"),
-                    "sample_rate": 16_000,
-                    "is_speaking": bool(is_chimera_speaking),
-                    "session_id": self._session_id,
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(
-                self.reflex_http_url,
-                data=body,
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=self._http_timeout_s) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-            parsed = json.loads(raw) if raw.strip() else {}
+            body = {
+                "pcm16_b64": base64.b64encode(pcm16_bytes).decode("ascii"),
+                "sample_rate": 16_000,
+                "is_speaking": bool(is_chimera_speaking),
+                "session_id": self._session_id,
+            }
+            if self._http_client is None or self._http_client.url != self.reflex_http_url:
+                self._http_client = LocalJsonClient(self.reflex_http_url, timeout_s=self._http_timeout_s)
+            parsed = self._http_client.post(body)
             return parsed if isinstance(parsed, dict) else None
         except Exception:
             return None

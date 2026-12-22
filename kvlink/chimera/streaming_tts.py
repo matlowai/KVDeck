@@ -24,6 +24,7 @@ from dataclasses import dataclass, field, replace
 import io
 import json
 import re
+import secrets
 import socket
 import struct
 import threading
@@ -33,6 +34,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+
+from kvlink.chimera.local_http import LocalJsonClient
 
 from kvlink.chimera.abi import CancellationToken
 from kvlink.chimera.prosody_dsp import (
@@ -586,6 +589,14 @@ def _decode_mouth_response_pcm16(resp: Mapping[str, Any]) -> list[bytes]:
 
 
 def _default_post_json(url: str, payload: Mapping[str, Any], timeout_s: float) -> tuple[int, dict[str, Any]]:
+    if str(url).startswith("http://"):
+        # A fresh connection each time, so an interruption never waits behind a running request.
+        client = LocalJsonClient(url, timeout_s=timeout_s)
+        try:
+            status, reply = client.exchange(payload)
+        finally:
+            client.close()
+        return status, reply if isinstance(reply, dict) else {"raw": reply}
     req = urllib.request.Request(
         url,
         data=json.dumps(dict(payload), ensure_ascii=False).encode("utf-8"),
@@ -604,6 +615,11 @@ def _default_post_json(url: str, payload: Mapping[str, Any], timeout_s: float) -
         except Exception:
             parsed = {"ok": False, "error": raw}
         return int(exc.code), parsed if isinstance(parsed, dict) else {"ok": False, "error": raw}
+
+
+MOSS_TEXT_PAD = "<|text_pad|>"
+MOSS_PREFILL_TOKENS = 12
+STEADY_CHUNK_FRAMES = 4
 
 
 class StatefulMouthTurnHandle:
@@ -647,6 +663,7 @@ class StatefulMouthTurnHandle:
         self.aborted: bool = False
         self.pushed_chunks: int = 0
         self.audio_chunks_received: int = 0
+        self.seed: Optional[int] = None
         self.ttfa_ms: Optional[float] = None
         self._fallback_buf: str = ""
         self._lock = threading.Lock()
@@ -712,6 +729,39 @@ class StatefulMouthTurnHandle:
             if self.aborted:
                 return []
         return out
+
+    @property
+    def can_step(self) -> bool:
+        """The rest of the speech can be fetched piece by piece (MOSS-TTS-Realtime streams only)."""
+        return self.mode == "stateful_stream" and "moss_tts_realtime" in self.provider_id
+
+    def next_piece(self) -> tuple[list[bytes], bool]:
+        """After the last word: make the next 0.32 s of sound. Returns (sound, whether he has finished).
+
+        `finish` makes everything that is left before it answers, which was a silence of 2 to 3 seconds.
+        The model's own padding token moves it on in small steps instead, exactly as `finish` does inside.
+        """
+        with self._lock:
+            if self.closed or self.aborted:
+                return [], True
+        status, resp = self._client._post(
+            self._client.stream_url,
+            {
+                "action": "push",
+                "stream_id": self.stream_id,
+                "text_delta": MOSS_TEXT_PAD * STEADY_CHUNK_FRAMES,
+                "normalize_text": False,
+                "sample_rate": self.sample_rate,
+            },
+        )
+        with self._lock:
+            if self.aborted:
+                return [], True
+        if status >= 400 or not resp.get("ok", True):
+            raise RuntimeError(f"POST /v1/mouth/stream push failed (HTTP {status}): {resp}")
+        chunks = _decode_mouth_response_pcm16(resp)
+        self.audio_chunks_received += len(chunks)
+        return chunks, bool(resp.get("stopped")) or not resp.get("frames_added")
 
     def finish(self, text_delta: Optional[str] = None) -> list[bytes]:
         tail = ""
@@ -870,10 +920,12 @@ class StatefulMouthStreamClient:
         sample_rate: int = DEFAULT_DSP_SAMPLE_RATE,
         mouth_mode: str = "moss_realtime",
         style_cue: Optional[str] = None,
-        temperature: float = 0.55,
-        prefill_text_len: int = 6,
+        # MOSS-TTS-Realtime's own defaults: temperature 0.8, and 12 text tokens before the first sound.
+        temperature: float = 0.8,
+        prefill_text_len: int = MOSS_PREFILL_TOKENS,
+        # 0.32 s pieces. With 8 frames (0.64 s) the second piece came after the first had finished playing.
         first_chunk_frames: int = 4,
-        steady_chunk_frames: int = 8,
+        steady_chunk_frames: int = STEADY_CHUNK_FRAMES,
         max_frames: Optional[int] = None,
     ) -> StatefulMouthTurnHandle:
         scales = {str(k): float(v) for k, v in (steering_scales or {}).items()}
@@ -899,6 +951,8 @@ class StatefulMouthStreamClient:
                 "prefill_text_len": int(prefill_text_len),
                 "first_chunk_frames": int(first_chunk_frames),
                 "steady_chunk_frames": int(steady_chunk_frames),
+                # Chosen here, not on the voice service, so a good take can be made again.
+                "seed": secrets.randbelow(2**31 - 1),
             }
             if style_cue:
                 open_body["style_cue"] = str(style_cue)
@@ -919,7 +973,7 @@ class StatefulMouthStreamClient:
                 with self._lock:
                     self._stream_supported = True
                     self._stream_probe_retry_after = None
-                return StatefulMouthTurnHandle(
+                handle = StatefulMouthTurnHandle(
                     client=self,
                     mode="stateful_stream",
                     stream_id=str(resp["stream_id"]),
@@ -931,6 +985,8 @@ class StatefulMouthStreamClient:
                     temperature=float(temperature),
                     max_frames=int(max_frames) if max_frames is not None else None,
                 )
+                handle.seed = open_body["seed"]
+                return handle
             else:
                 raise RuntimeError(f"POST /v1/mouth/stream open failed (HTTP {status}): {resp}")
 

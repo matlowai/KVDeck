@@ -4,6 +4,7 @@
  * Manages Direct Neural Audio WS, 16 kHz / 20 ms mic capture, 3-mode Echo Guard,
  * epoch-safe speaker playback, Test Voice Output, and the calm 3-slot Pipeline Pill.
  */
+import { createAvatarHost } from "./avatar_host.js";
 import {
   DBFS_FLOOR,
   DEFAULT_ECHO_TAIL_MS,
@@ -19,6 +20,7 @@ import {
 } from "../api.js";
 import { renderNeuralXrayStripHtml, shouldShowNeuralXray } from "./neural_xray.js";
 import { renderVoicePipelinePill } from "./pipeline_topology.js";
+import { createTakeRecorder } from "./voice_takes.js";
 import {
   DEFAULT_VOICE_GREETING_MODE,
   DEFAULT_VOICE_GREETING_TEXT,
@@ -59,12 +61,41 @@ export function createVoiceStageController({
   let lastAecUiSyncMs = 0;
   let lastAecBadgeText = "";
 
+  let avatarHost = null;
+  let takes = null;
+  let takeSource = null;
+  async function startTakes() {
+    if (!state.recordTakes || !takeSource) return;
+    takes ||= createTakeRecorder({ send: (take) => api.saveVoiceTake(take) });
+    await takes.attach(...takeSource);
+  }
+  function showAvatar() {
+    const orb = $("voice-orb");
+    if (!orb) return;
+    avatarHost ||= createAvatarHost({
+      orb,
+      bar: $("voice-avatar-bar"),
+      getVoice: () => {
+        const r = state.audioReceiver;
+        return r ? { active: r.getSpeakerState().speakerActive, level: r.getOutputLevel() } : null;
+      },
+    });
+    avatarHost.show();
+  }
+
   function ensureAudioReceiver() {
     if (state.audioReceiver) return state.audioReceiver;
     state.audioReceiver = createEpochSafeAudioReceiver({
       defaultSampleRate: 24000,
       echoTailMs: DEFAULT_ECHO_TAIL_MS,
       enableSpeakerOutput: true,
+      takeRecorder: {
+        // Only when the server says it is recording takes (KVLINK_RECORD_VOICE=1).
+        attach: (ctx, node) => { takeSource = [ctx, node]; return startTakes(); },
+        piece: (p) => takes?.piece(p),
+        idle: () => takes?.idle(),
+        finish: (why) => takes?.finish(why),
+      },
       onPlayPcm() {
         state.voiceOrbState = "speaking";
         renderVoiceStage();
@@ -423,6 +454,7 @@ export function createVoiceStageController({
     $("chat-stage")?.classList.add("is-hidden");
     $("voice-stage")?.classList.remove("is-hidden");
     $("voice-stage")?.setAttribute("aria-hidden", "false");
+    showAvatar();
     $("mode-btn-chat")?.classList.remove("is-active");
     $("mode-btn-voice")?.classList.add("is-active");
     renderVoiceStage();
@@ -459,6 +491,8 @@ export function createVoiceStageController({
           if (t === "tool_event" && msg.status === "completed" && msg.tool_name?.startsWith("cockpit.")) {
             onCockpitEvent?.(msg);
           } else if (t === "session_ready") {
+            state.recordTakes = msg.record_takes === true;
+            startTakes().catch(() => {});
             state.voiceSessionReady = msg;
             if (!state.chimeraStatus) state.chimeraStatus = {};
             if (msg.per_organ_modes) state.chimeraStatus.per_organ_modes = msg.per_organ_modes;
@@ -703,6 +737,7 @@ export function createVoiceStageController({
     $("voice-settings-popover")?.classList.add("is-hidden");
     $("voice-stage")?.classList.add("is-hidden");
     $("voice-stage")?.setAttribute("aria-hidden", "true");
+    avatarHost?.stop();
     $("chat-stage")?.classList.remove("is-hidden");
     $("mode-btn-chat")?.classList.add("is-active");
     $("mode-btn-voice")?.classList.remove("is-active");

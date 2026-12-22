@@ -217,6 +217,10 @@ export const api = {
     return requestJson("/api/studio/chimera/barge_in", { method: "POST", body: { reason } });
   },
 
+  saveVoiceTake(take) {
+    return requestJson("/api/studio/chimera/voice_take", { method: "POST", body: take });
+  },
+
   testChimeraMouth(text = "KVDeck voice output and echo cancellation are online.") {
     return requestJson("/api/studio/chimera/test_mouth", { method: "POST", body: { text } });
   },
