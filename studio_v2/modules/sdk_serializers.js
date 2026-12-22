@@ -6,10 +6,10 @@
  * drop horizon restrictions, project IDs, or lane parameters.
  */
 
-import { buildHeaders } from "./api_client.js";
+import { authFetch, buildHeaders } from "./api_client.js";
 
 export async function streamPostSse(url, body, handlers) {
-  const resp = await fetch(url, {
+  const resp = await authFetch(url, {
     method: "POST",
     headers: buildHeaders(true),
     body: JSON.stringify(body || {}),

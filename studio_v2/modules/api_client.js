@@ -5,6 +5,8 @@
  * and deletes it from `window` so third-party skins/scripts cannot inspect it.
  */
 
+import { RELOAD_TEXT, createSessionRecovery } from "./session_recovery.js";
+
 export const DEFAULT_MAX_TOKENS = 262144;
 export const MIN_THINKING_MAX_TOKENS = 65536;
 
@@ -47,9 +49,49 @@ export function buildHeaders(hasJsonBody = false) {
   return headers;
 }
 
+const session = createSessionRecovery({
+  getToken: getHumanToken,
+  setToken: (token) => {
+    _capturedHumanToken = token;
+  },
+});
+
+/** For callers that learn of a restart some other way, such as a closed voice socket. */
+export function renewSession(sent = getHumanToken()) {
+  return session.renew(sent);
+}
+
+async function tokenRefused(resp, isRead) {
+  if (resp.status !== 403) return false;
+  const body = await resp.clone().json().catch(() => null);
+  // The server checks the token before a write does anything, so only that refusal is safe to resend.
+  if (body?.code === "HUMAN_AUTH_OR_CSRF_FAILED" && String(body.error).includes("X-Studio-Human-Token")) return true;
+  // A read's refusal does not say why. renewSession() tells: a real refusal leaves the token unchanged.
+  return isRead && body?.code === "HUMAN_PRINCIPAL_REQUIRED";
+}
+
+/** fetch() with the human token; after a server restart it gets the new one and resends once. */
+export async function authFetch(url, init = {}) {
+  const send = (token) =>
+    fetch(url, { ...init, headers: { ...init.headers, ...(token ? { "X-Studio-Human-Token": token } : {}) } });
+  const isRead = (init.method || "GET").toUpperCase() === "GET";
+  const sent = getHumanToken();
+  const resp = await send(sent);
+  if (!(await tokenRefused(resp, isRead))) return resp;
+  if (await session.renew(sent)) {
+    const again = await send(getHumanToken());
+    if (!isRead && (await tokenRefused(again, isRead))) session.showReloadNotice();
+    return again;
+  }
+  if (session.isDead()) {
+    return new Response(JSON.stringify({ error: RELOAD_TEXT, code: "STUDIO_RELOAD_REQUIRED" }), { status: 403 });
+  }
+  return resp;
+}
+
 export async function requestJson(path, { method = "GET", body = undefined } = {}) {
   const hasBody = body !== undefined;
-  const resp = await fetch(path, {
+  const resp = await authFetch(path, {
     method,
     headers: buildHeaders(hasBody),
     body: hasBody ? JSON.stringify(body) : undefined,
@@ -551,7 +593,7 @@ export const api = {
     if (backendUrlOverride) body.backend_url_override = backendUrlOverride;
     if (laneId) body.lane_id = laneId;
 
-    const resp = await fetch("/api/studio/chat", {
+    const resp = await authFetch("/api/studio/chat", {
       method: "POST",
       headers: buildHeaders(true),
       body: JSON.stringify(body),
@@ -606,13 +648,11 @@ export const api = {
   },
 
   subscribeEvents({ afterCursor = 0, sessionId = null, onEvent = () => {}, onStatus = () => {} } = {}) {
-    const params = new URLSearchParams();
-    const token = getHumanToken();
-    if (token) params.set("token", token);
-    if (afterCursor > 0) params.set("after_cursor", String(afterCursor));
-    if (sessionId) params.set("session_id", String(sessionId));
-    const url = `/api/studio/events${params.toString() ? `?${params.toString()}` : ""}`;
-    const es = new EventSource(url);
+    let es = null;
+    let sent = "";
+    let broken = false;
+    let closed = false;
+    let lastCursor = afterCursor;
 
     const handleRaw = (evName, rawEv) => {
       let data = {};
@@ -621,11 +661,15 @@ export const api = {
       } catch {
         data = {};
       }
+      if (typeof data.cursor === "number") lastCursor = data.cursor;
+      // The stream is not refused for an old token, it is opened with less access.
+      if (evName === "connected" && sent && data.principal && data.principal !== "human") {
+        session.renew(sent).then(() => {
+          if (session.isDead()) es.close();
+        });
+      }
       onEvent(evName, data, rawEv.lastEventId || null);
     };
-
-    es.onopen = () => onStatus("open");
-    es.onerror = () => onStatus("error");
 
     const knownEvents = [
       "connected",
@@ -652,10 +696,54 @@ export const api = {
       "done",
       "state.resync_required",
     ];
-    for (const evName of knownEvents) {
-      es.addEventListener(evName, (ev) => handleRaw(evName, ev));
-    }
-    es.onmessage = (ev) => handleRaw("message", ev);
-    return es;
+    const open = (cursor) => {
+      const params = new URLSearchParams();
+      sent = getHumanToken();
+      if (sent) params.set("token", sent);
+      if (cursor > 0) params.set("after_cursor", String(cursor));
+      if (sessionId) params.set("session_id", String(sessionId));
+      es = new EventSource(`/api/studio/events${params.toString() ? `?${params.toString()}` : ""}`);
+      es.onopen = () => {
+        broken = false;
+        onStatus("open");
+      };
+      es.onerror = () => {
+        broken = true;
+        onStatus("error");
+      };
+      for (const evName of knownEvents) {
+        es.addEventListener(evName, (ev) => handleRaw(evName, ev));
+      }
+      es.onmessage = (ev) => handleRaw("message", ev);
+    };
+
+    // A new token means a new server: its cursors start over, and the page must read its state again.
+    const stopListening = session.onRenewed(() => {
+      es.close();
+      lastCursor = 0;
+      open(0);
+      onEvent("state_sync", {}, null);
+    });
+
+    // Some browsers stop retrying a stream; coming back to the tab checks it.
+    const wake = async () => {
+      if (!broken || globalThis.document?.visibilityState !== "visible") return;
+      if (await session.renew(sent)) return;
+      if (!closed && !session.isDead() && es.readyState === 2) open(lastCursor);
+    };
+    globalThis.document?.addEventListener?.("visibilitychange", wake);
+
+    open(afterCursor);
+    return {
+      close() {
+        closed = true;
+        stopListening();
+        globalThis.document?.removeEventListener?.("visibilitychange", wake);
+        es.close();
+      },
+      get readyState() {
+        return es.readyState;
+      },
+    };
   },
 };

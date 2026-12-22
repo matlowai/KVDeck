@@ -13,6 +13,7 @@ Hardened Localhost Security Boundary:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import mimetypes
@@ -150,6 +151,16 @@ def _validate_core_fs_path(raw_path: str, *, field_name: str = "path") -> str:
         if resolved_str == prefix or resolved_str.startswith(prefix + "/"):
             raise ValueError(f"Access to restricted path is forbidden in {field_name}")
     return cleaned
+
+
+def _page_build_stamp(page_root: Path, workspace_root: Path) -> str:
+    """Changes with the page's code or the workspace, so a page left open knows it has to reload."""
+    digest = hashlib.sha256(str(workspace_root).encode("utf-8"))
+    for path in sorted(page_root.rglob("*")):
+        if path.suffix in (".js", ".css", ".html") and path.is_file():
+            digest.update(path.relative_to(page_root).as_posix().encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
 
 
 def _reject_subpath_traversal(payload: dict[str, Any]) -> None:
@@ -2147,6 +2158,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if rel_v2 == "index.html":
                 html = target.read_text(encoding="utf-8")
                 token_script = (
+                    f'<meta name="kvdeck-build" content="{_page_build_stamp(v2_root, self.kernel.workspace_root)}">'
                     f"<script>"
                     f"window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};"
                     f"</script>"
