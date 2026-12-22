@@ -154,10 +154,12 @@ export const api = {
     return requestJson("/api/studio/memory/sleep_consolidate", { method: "POST", body: payload });
   },
 
-  listFiles(prefix = "", { includeHashes = false, limit = null } = {}) {
+  /** Git-ignored files are left out unless asked for; they can still be mounted by path. */
+  listFiles(prefix = "", { includeHashes = false, includeIgnored = false, limit = null } = {}) {
     const qs = new URLSearchParams();
     if (prefix) qs.set("prefix", prefix);
     if (!includeHashes) qs.set("include_hashes", "0");
+    if (!includeIgnored) qs.set("include_ignored", "0");
     if (limit != null && Number(limit) > 0) qs.set("limit", String(Number(limit)));
     const q = qs.toString();
     return requestJson(`/api/studio/files${q ? `?${q}` : ""}`);

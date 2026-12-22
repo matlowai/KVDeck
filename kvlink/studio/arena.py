@@ -508,7 +508,7 @@ class ArenaEngine:
             toks = estimate_tokens(txt)
             brick = self.kernel._find_brick_by_path(rel_posix)
             residency = (
-                "VRAM_ACTIVE"
+                str(brick.get("residency") or "TEXT_ONLY")
                 if brick is not None
                 else ("RAM_WARM" if any(v.get("file") == rel_posix and v.get("residency") == "RAM_WARM" for v in self.kernel.vault_bricks.values()) else "INDEXED")
             )
@@ -567,7 +567,7 @@ class ArenaEngine:
                     "file": b.get("file"),
                     "tier": b.get("tier", "T1"),
                     "tokens": int(b.get("tokens") or 0),
-                    "residency": b.get("residency") or "VRAM_ACTIVE",
+                    "residency": b.get("residency") or "TEXT_ONLY",
                     "source": b.get("last_mount_source") or "vram_hit",
                     "reload_ms": b.get("last_reload_ms"),
                 }

@@ -8,6 +8,17 @@ import {
   renderWorldInfoInspectorHtml,
 } from "./memory_viz_bridge.js";
 import { downloadJson, escapeHtml, fmtNum, shortHash, showToast } from "./utils.js";
+import { workspaceFileOptionsHtml } from "./workspace_files.js";
+
+/** Pin and Evict for one brick. The automatic T0 map has neither: it is rebuilt from the mounted files. */
+export function brickActionsHtml(b) {
+  if (b.evictable === false) return `<span class="muted-xs">Automatic · rebuilt from the mounted files</span>`;
+  const id = escapeHtml(b.id);
+  const pinned = Boolean(b.pinned);
+  return `
+                  <button type="button" class="btn btn-ghost btn-sm" data-brick-pin="${id}" data-pinned="${pinned ? "0" : "1"}">${pinned ? "Unpin" : "Pin"}</button>
+                  <button type="button" class="btn btn-danger-ghost btn-sm" data-brick-evict="${id}">Evict</button>`;
+}
 
 export function createMemoryLabController({ state, onRefreshLight, onRefreshCore, timeline }) {
   const $ = (id) => document.getElementById(id);
@@ -64,7 +75,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
         list.innerHTML = bricks
           .map((b) => {
             const pinned = Boolean(b.pinned);
-            const residency = nativeLive ? b.residency || "VRAM_ACTIVE" : "TEXT_ONLY";
+            const residency = nativeLive ? b.residency || "TEXT_ONLY" : "TEXT_ONLY";
             return `
               <div class="brick-item">
                 <div class="brick-head">
@@ -79,8 +90,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
                   <span>${escapeHtml(fmtNum(b.pages || 1))} pg</span>
                 </div>
                 <div class="brick-actions">
-                  <button type="button" class="btn btn-ghost btn-sm" data-brick-pin="${escapeHtml(b.id)}" data-pinned="${pinned ? "0" : "1"}">${pinned ? "Unpin" : "Pin"}</button>
-                  <button type="button" class="btn btn-danger-ghost btn-sm" data-brick-evict="${escapeHtml(b.id)}">Evict</button>
+                  ${brickActionsHtml(b)}
                 </div>
               </div>
             `;
@@ -93,14 +103,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
     if (mountSel) {
       const prev = mountSel.value;
       const files = state.files || [];
-      mountSel.innerHTML = files.length
-        ? files
-            .map((f) => {
-              const p = typeof f === "string" ? f : f.path;
-              return `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`;
-            })
-            .join("")
-        : `<option value="">No workspace files</option>`;
+      mountSel.innerHTML = workspaceFileOptionsHtml(files, state.filesStatus);
       if (prev && files.some((f) => (typeof f === "string" ? f : f.path) === prev)) {
         mountSel.value = prev;
       }
@@ -301,8 +304,9 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
       const tier = $("mount-tier-select")?.value || "T1";
       if (!file) return;
       try {
-        await api.mountFile(file, tier);
-        showToast(`Mounted ${file} (${tier})`);
+        const res = await api.mountFile(file, tier);
+        const restored = Number(res?.restored_excised_chars) || 0;
+        showToast(`Mounted ${file} (${tier})${restored ? ` · ${fmtNum(restored)} cut characters are back` : ""}`);
         await onRefreshLight();
         await onRefreshCore();
       } catch (err) {

@@ -16,6 +16,7 @@ import {
   pickRandomSlotFlip,
 } from "./arena_elo.js";
 import { downloadJson, escapeHtml, shortHash, showToast } from "./utils.js";
+import { workspaceFilesEmptyText } from "./workspace_files.js";
 
 function makeRoundId() {
   return `arena_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -262,7 +263,7 @@ export function createArenaCompareController({ state, onRefreshCore }) {
     if (!host) return;
     const files = (state.files || []).slice(0, 12);
     if (!files.length) {
-      host.innerHTML = `<span class="muted-xs">No workspace files detected</span>`;
+      host.innerHTML = `<span class="muted-xs">${workspaceFilesEmptyText(state.filesStatus)}</span>`;
       return;
     }
     host.innerHTML = files

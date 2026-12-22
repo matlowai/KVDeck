@@ -23,6 +23,7 @@ import os
 import queue
 import re
 import secrets
+import subprocess
 import tempfile
 import threading
 import time
@@ -53,6 +54,7 @@ from kvlink.studio.adapters import (
     OpenAIFallbackAdapter,
     enforce_thinking_max_tokens,
     extract_cached_tokens,
+    infer_backend_capability,
     validate_dpo_scale,
     validate_loop_breaker_mode,
     validate_loop_detector_profile,
@@ -71,6 +73,7 @@ from kvlink.studio.auto_router import (
 )
 from kvlink.studio.brick_mount_guard import (
     REASON_BACKEND_REJECTED,
+    REASON_INTEGRITY_MISMATCH,
     TABLE191_POLICY_ID,
     FailClosedBrickMountGuard,
     compute_keyed_2r_mac,
@@ -133,6 +136,7 @@ from kvlink.studio.portable_api import (
     normalize_event_kind,
 )
 from kvlink.studio.primers import (
+    CANONICAL_DOMAIN_PRIMERS,
     get_canonical_primer,
     list_canonical_primers,
     recommend_canonical_primer_for_files,
@@ -449,6 +453,7 @@ class StudioKernel:
         self._coding_symbol_anchor = False
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._pending_patch_ids: set[str] = set()
+        self._brick_rev_ledger: dict[str, tuple[int, Optional[str]]] = {}  # brick id -> (highest rev, its text hash)
         self._last_mounted_brick_ids: list[str] = []
         self._last_sync_fast_key: Optional[tuple[Any, ...]] = None
         self._last_sync_fast_res: Optional[dict[str, Any]] = None
@@ -1052,6 +1057,8 @@ class StudioKernel:
         kvb3_idx_k_contiguous: Optional[bool] = None
         kvb3_n_tokens: Optional[int] = None
         kvb3_payload_hash_hex: Optional[str] = None
+        kvb3_identity: Optional[dict[str, Any]] = None
+        kvb3_model_id: Optional[str] = None
         resolved_keyed_2r_mac: Optional[str] = str(keyed_2r_mac or "").strip().lower() or None
         index_state = "manifest_pinned"
         clean_kvb3 = str(kvb3_path or "").strip()
@@ -1079,6 +1086,22 @@ class StudioKernel:
                         f"Table 191 fail-closed reject: KVB3 artifact contains zero-filled QSA section "
                         f"(kind={sec.kind}, layer={sec.layer})"
                     )
+            # KV computed after one primer is wrong after another, so the file's stamp has to match the pack's primer.
+            stamp = brick.superblock.primer_hash
+            if stamp != primer.primer_hash:
+                stamped = next((p for p in CANONICAL_DOMAIN_PRIMERS.values() if p.primer_hash == stamp), None)
+                if stamped is None or (raw_pid and raw_pid.lower() != "auto"):
+                    raise ValueError(
+                        f"KVB3 file was built with primer {stamped.primer_id if stamped else stamp.hex()}, "
+                        f"but this library uses {primer.primer_id} ({primer.primer_hash_hex})"
+                    )
+                primer = stamped
+            kvb3_identity = {
+                "model_arch_id": brick.superblock.model_arch_id.hex(),
+                "params_hash": brick.superblock.params_hash.hex(),
+                "encoding_id": int(brick.superblock.encoding_id),
+            }
+            kvb3_model_id = self._live_native_model_id()
             idx_range = find_contiguous_idx_k_range(brick)
             verified_kvb3_path = str(kp)
             kvb3_verified = True
@@ -1115,6 +1138,8 @@ class StudioKernel:
             "kvb3_idx_k_contiguous": kvb3_idx_k_contiguous,
             "kvb3_n_tokens": kvb3_n_tokens,
             "kvb3_payload_hash_hex": kvb3_payload_hash_hex,
+            "kvb3_identity": kvb3_identity,
+            "kvb3_model_id": kvb3_model_id,
             "keyed_2r_mac": resolved_keyed_2r_mac,
             "est_kvb3_bytes": stats["est_kvb3_bytes"],
             "est_kvb3_mib": stats["est_kvb3_mib"],
@@ -1272,6 +1297,13 @@ class StudioKernel:
             )
         return res.to_dict()
 
+    def _live_native_model_id(self) -> Optional[str]:
+        """Name of the running model when the backend holds KV; None when that is unknown or does not matter."""
+        if not self._adapter_holds_kv():
+            return None
+        health = self.adapter.health()
+        return str(health.get("model_id") or "") or None if health.get("live") else None
+
     def mount_pinned_library(self, pack_id: str, *, keyed_2r_key: Optional[str] = None) -> dict[str, Any]:
         """Mount a pinned read-only library pack onto the active KV bus (Table 191 fail-closed on invalid `.kvb3`)."""
         pid = str(pack_id or "").strip()
@@ -1285,6 +1317,9 @@ class StudioKernel:
             pack_kvb3_path = pack.get("kvb3_path")
             pack_kvb3_verified = bool(pack.get("kvb3_verified", False))
             pack_keyed_2r_mac = pack.get("keyed_2r_mac")
+            pack_identity = dict(pack.get("kvb3_identity") or {})
+            pack_payload_hash = str(pack.get("kvb3_payload_hash_hex") or "")
+            pack_model_id = str(pack.get("kvb3_model_id") or "")
             prev_active = copy.deepcopy(self.active_bricks)
             prev_vault = copy.deepcopy(self.vault_bricks)
             prev_lens = self.active_lens_id
@@ -1298,9 +1333,18 @@ class StudioKernel:
                 kv_handle={"pack_id": pid, "path": str(pack_kvb3_path)},
                 gdn_handle={"pack_id": pid, "recurrent_layers": 30},
             )
+            from kvlink.kvb_format import KvbIdentity
+
+            # Check against what was pinned. Packs pinned before identities were recorded still get primer and payload.
             verify_res = self.brick_mount_guard.verify_and_mount(
                 kvb3_brick_id,
                 kvb_path=str(pack_kvb3_path),
+                expected_identity=KvbIdentity(
+                    model_arch_id=bytes.fromhex(pack_identity["model_arch_id"]) if pack_identity else None,
+                    params_hash=bytes.fromhex(pack_identity["params_hash"]) if pack_identity else None,
+                    encoding_id=int(pack_identity["encoding_id"]) if pack_identity else None,
+                    primer_hash=bytes.fromhex(pack_primer_hash) if pack_primer_hash else None,
+                ),
                 keyed_2r_expected_mac=str(pack_keyed_2r_mac) if pack_keyed_2r_mac else None,
                 keyed_2r_key=keyed_2r_key,
                 require_keyed_2r=bool(pack_keyed_2r_mac),
@@ -1312,6 +1356,17 @@ class StudioKernel:
                     reason_code=verify_res.reason_code or REASON_BACKEND_REJECTED,
                     error=verify_res.error or "KVB3 artifact failed Table 191 verification",
                 )
+            live_model = self._live_native_model_id() if pack_model_id else None
+            mismatch = ""
+            if pack_payload_hash and verify_res.payload_sha256 != pack_payload_hash:
+                mismatch = "KVB3 file no longer holds the content that was pinned"
+            elif live_model and live_model != pack_model_id:
+                mismatch = f"KVB3 library was pinned for model {pack_model_id!r}, but {live_model!r} is running; pin it again"
+            if mismatch:
+                return self._unmount_invalid_brick_fail_closed(
+                    brick_id=kvb3_brick_id, pack_id=pid, reason_code=REASON_INTEGRITY_MISMATCH, error=mismatch
+                )
+            pack_kvb3_verified = True  # just checked, so an earlier refusal does not stick
 
         # Try Helios P0-3 direct Stripped KVB3 registration when a verified .kvb3 artifact is attached
         kvb3_reg: Optional[dict[str, Any]] = None
@@ -1486,7 +1541,7 @@ class StudioKernel:
             for b in self.active_bricks:
                 rel = b.get("file") or b.get("source_file")
                 if rel:
-                    mounted_map[str(rel)] = "VRAM_ACTIVE" if b["id"] in self.brick_page_map else "MOUNTED_T1"
+                    mounted_map[str(rel)] = "VRAM_ACTIVE" if b.get("residency") == "VRAM_ACTIVE" else "MOUNTED_T1"
             staged_paths = set(self.headroom_staged.keys())
 
         for rel in sorted(pinned_files):
@@ -2503,7 +2558,7 @@ class StudioKernel:
                 "pages": pages,
                 "token_start": tok_cursor,
                 "token_end": tok_cursor + toks,
-                "residency": str(b.get("residency") or "VRAM_ACTIVE"),
+                "residency": str(b.get("residency") or "TEXT_ONLY"),
                 "status": status,
             })
             tok_cursor += toks
@@ -4556,6 +4611,11 @@ class StudioKernel:
                 return False
         return True
 
+    @staticmethod
+    def _is_auto_anchor(b: Mapping[str, Any]) -> bool:
+        """The T0 map the kernel builds itself. It is rebuilt from the mounted files, so evicting it means nothing."""
+        return b.get("id") == "t0_repo_anchor" or bool(b.get("tier") == "T0" and b.get("auto_generated"))
+
     def filter_bricks_for_view(
         self,
         bricks: Sequence[Mapping[str, Any]],
@@ -4599,6 +4659,10 @@ class StudioKernel:
         if not has_manual_t0 and len(file_bricks) >= 2:
             anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
             if anchor_text:
+                # Same text as the mounted anchor: report that brick, with its synced token and page counts.
+                live_t0 = next((b for b in bricks if self._is_auto_anchor(b) and b.get("content") == anchor_text), None)
+                if live_t0 is not None and eff_view.horizon_rank is None and not eff_view.strip_summaries:
+                    return [copy.deepcopy(dict(live_t0))] + ordered
                 t0_id = (
                     "t0_repo_anchor"
                     if (eff_view.horizon_rank is None and not eff_view.strip_summaries)
@@ -4625,6 +4689,19 @@ class StudioKernel:
     # Guardrail-Filtered Filesystem Operations (Zero Existence Oracle)
     # ------------------------------------------------------------------
 
+    def _git_ignored_paths(self) -> frozenset[str]:
+        """Files and whole folders Git ignores here. Empty when this is not a usable Git checkout."""
+        try:
+            out = subprocess.run(
+                ["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+                cwd=self.workspace_root, capture_output=True, timeout=5, check=True,
+                env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            ).stdout.decode("utf-8", errors="surrogateescape")
+        except (OSError, subprocess.SubprocessError):
+            return frozenset()
+        paths = frozenset(p.rstrip("/") for p in out.split("\0") if p)
+        return frozenset() if paths & {"", "."} else paths  # the workspace itself is ignored: hide nothing
+
     def list_files(
         self,
         prefix: str = "",
@@ -4633,8 +4710,10 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         max_file_bytes: Optional[int] = None,
         include_hashes: bool = True,
+        include_ignored: bool = True,
     ) -> list[dict[str, Any]]:
         eff_view = self.resolve_view(view, actor=actor)
+        ignored = frozenset() if include_ignored else self._git_ignored_paths()
         pref = prefix.strip().lstrip("/").lower()
         results: list[dict[str, Any]] = []
         hash_cache: dict[str, tuple[int, int, str]] = getattr(self, "_file_hash_cache", None)
@@ -4651,6 +4730,8 @@ class StudioKernel:
                     rel_d = dp.relative_to(self.workspace_root).as_posix()
                 except ValueError:
                     continue
+                if rel_d in ignored:
+                    continue
                 mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel_d)
                 if resolved is None or mode == "deny":
                     continue
@@ -4663,7 +4744,7 @@ class StudioKernel:
                     rel = p.relative_to(self.workspace_root).as_posix()
                 except ValueError:
                     continue
-                if pref and pref not in rel.lower():
+                if rel in ignored or (pref and pref not in rel.lower()):
                     continue
                 if not self.is_path_visible_in_view(rel, eff_view):
                     continue
@@ -5398,7 +5479,7 @@ class StudioKernel:
                             "page_start", "page_end", "pages_provenance", "tokens_provenance"):
                     updated.pop(key, None)
                 updated.update(
-                    content=body, content_hash=_content_hash(body), rev=int(old.get("rev", 1)) + 1,
+                    content=body, content_hash=_content_hash(body), rev=self._brick_rev_for(old["id"], body, old),
                     tokens=max(64, estimate_tokens(body)), residency="TEXT_ONLY", excised_ranges=[],
                 )
                 self.active_bricks[self.active_bricks.index(old)] = updated
@@ -5466,9 +5547,9 @@ class StudioKernel:
                     preserve_slot is True
                     or (preserve_slot is None and existing.get("tier") == "T1" and has_back_bricks)
                 )
+                existing["rev"] = self._brick_rev_for(old_id, content, existing)
                 existing["content"] = content
                 existing["content_hash"] = _content_hash(content)
-                existing["rev"] = int(existing.get("rev", 1)) + 1
                 existing["tokens"] = max(64, estimate_tokens(content))
                 existing["excised_ranges"] = []
                 self.vault_bricks.pop(old_id, None)
@@ -5495,7 +5576,7 @@ class StudioKernel:
                 "file": rel_posix,
                 "tier": "T2",
                 "kind": "file",
-                "rev": 1,
+                "rev": self._brick_rev_for(eid, content, self.vault_bricks.get(eid)),
                 "pinned": False,
                 "tokens": max(64, estimate_tokens(content)),
                 "content": content,
@@ -5714,6 +5795,7 @@ class StudioKernel:
 
     def _ensure_t0_anchor_if_needed(self, view: Optional[CallerView] = None) -> None:
         eff_view = self.resolve_view(view, actor="agent")
+        holds_kv = self._adapter_holds_kv()
         with self._lock:
             non_anchor_bricks = [
                 b for b in self.active_bricks
@@ -5730,17 +5812,17 @@ class StudioKernel:
                 self._immutable_t0_by_view.clear()
                 if existing_t0:
                     if existing_t0.get("id") == "t0_repo_anchor" or existing_t0.get("auto_generated"):
-                        existing_t0["residency"] = "VRAM_WARM" if existing_t0.get("helios_brick_id") else "TEXT_ONLY"
+                        existing_t0["residency"] = "VRAM_WARM" if holds_kv and existing_t0.get("helios_brick_id") else "TEXT_ONLY"
                         self.active_bricks = [b for b in self.active_bricks if b["id"] != existing_t0["id"]]
                         self.brick_page_map.pop(existing_t0["id"], None)
                     else:
-                        existing_t0["residency"] = "VRAM_WARM"
+                        existing_t0["residency"] = "VRAM_WARM" if holds_kv else "TEXT_ONLY"
                         self.brick_page_map.pop(existing_t0["id"], None)
                 return
 
             if len(file_bricks) < 2:
                 if existing_t0 and (existing_t0.get("auto_generated") or existing_t0.get("id") == "t0_repo_anchor"):
-                    existing_t0["residency"] = "VRAM_WARM" if existing_t0.get("helios_brick_id") else "TEXT_ONLY"
+                    existing_t0["residency"] = "VRAM_WARM" if holds_kv and existing_t0.get("helios_brick_id") else "TEXT_ONLY"
                     self.active_bricks = [b for b in self.active_bricks if b["id"] != existing_t0["id"]]
                     self.brick_page_map.pop(existing_t0["id"], None)
                 return
@@ -5811,14 +5893,16 @@ class StudioKernel:
             vault = self.filter_bricks_for_view(list(self.vault_bricks.values()), eff_view, include_auto_t0=False)
         ram_warm = [b for b in vault if b.get("residency") in ("RAM_WARM", "NVME_COLD")]
         lines = ["### LIVE KV-GRAPHRAG OS MEMORY TABLE"]
-        if active:
-            vram_items = [
+        def _items(bricks: Sequence[Mapping[str, Any]]) -> str:
+            return "; ".join(
                 f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('tier', 'T1')})"
-                for b in active
-            ]
-            lines.append("VRAM_ACTIVE: " + "; ".join(vram_items))
-        else:
-            lines.append("VRAM_ACTIVE: (none)")
+                for b in bricks
+            )
+
+        lines.append("VRAM_ACTIVE: " + (_items([b for b in active if b.get("residency") == "VRAM_ACTIVE"]) or "(none)"))
+        as_text = [b for b in active if b.get("residency") != "VRAM_ACTIVE"]
+        if as_text:
+            lines.append("TEXT_ONLY (mounted, sent as prompt text): " + _items(as_text))
         if ram_warm:
             rw_items = [
                 f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
@@ -5856,7 +5940,7 @@ class StudioKernel:
                 "kind": "working_memory",
                 "rev": diff["revision"],
                 "pinned": True,
-                "residency": "VRAM_ACTIVE" if prev_hid else "TEXT_ONLY",
+                "residency": "VRAM_ACTIVE" if prev_hid and self._adapter_holds_kv() else "TEXT_ONLY",
                 "tokens": max(64, toks),
                 "content": md,
                 "content_hash": _content_hash(md),
@@ -5925,7 +6009,7 @@ class StudioKernel:
                 "kind": "working_memory",
                 "rev": diff["revision"],
                 "pinned": True,
-                "residency": "VRAM_ACTIVE" if prev_hid else "TEXT_ONLY",
+                "residency": "VRAM_ACTIVE" if prev_hid and self._adapter_holds_kv() else "TEXT_ONLY",
                 "tokens": max(64, toks),
                 "content": md,
                 "content_hash": _content_hash(md),
@@ -5980,6 +6064,32 @@ class StudioKernel:
         self.emit("memory_diff", diff)
         self.emit("state_sync", {"reason": "turn_committed", "revision": diff["revision"], "turn_index": turn_index})
         return diff
+
+    def _adapter_holds_kv(self) -> bool:
+        """True only when the backend stores KV pages. A text backend replays mounted files as prompt text."""
+        declared = getattr(self.adapter, "supports_kv_bricks", None)
+        if declared is not None:
+            return bool(declared)
+        return infer_backend_capability(self.adapter).native_kv_bricks
+
+    def _brick_rev_for(self, brick_id: str, content: str, prior: Optional[Mapping[str, Any]] = None) -> int:
+        """Revision for `content` in `brick_id`: kept when the text is unchanged, otherwise a number never used before.
+
+        The ledger outlives eviction and undo, so an old revision can never match newer text. Call under `_lock`.
+        """
+        chash = _content_hash(content)
+        rev, seen = self._brick_rev_ledger.get(brick_id, (0, None))
+        if prior is not None:
+            prior_rev, prior_hash = int(prior.get("rev") or 1), _content_hash(str(prior.get("content") or ""))
+            if prior_rev >= rev:
+                rev, seen = prior_rev, prior_hash
+            if prior_hash == chash:
+                self._brick_rev_ledger[brick_id] = (rev, seen)
+                return prior_rev
+        if seen != chash:
+            rev += 1
+        self._brick_rev_ledger[brick_id] = (rev, chash)
+        return rev
 
     def _order_bricks_by_laws(self, bricks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Enforce T0 first, W0 Working Memory right after T0, T1 & T3 middle, T2 Hot Dock LAST (Engine Law #8)."""
@@ -6044,7 +6154,15 @@ class StudioKernel:
                     if b.get("tier") == "T2":
                         b["tier"] = "T1"
             existing = next((b for b in self.active_bricks if b["id"] == ent["id"] or b.get("file") == rel_posix), None)
+            prior = existing or self.vault_bricks.get(ent["id"])
+            new_rev = self._brick_rev_for(existing["id"] if existing else ent["id"], brick_text, prior)
+            # Mounting reads the file again, so earlier cuts come back. Say so instead of hiding it.
+            restored_chars = 0
+            if prior and _content_hash(str(prior.get("content") or "")) != _content_hash(brick_text):
+                restored_chars = sum(int(r.get("chars") or 0) for r in prior.get("excised_ranges") or [])
             if existing:
+                existing["rev"] = new_rev
+                existing["excised_ranges"] = []
                 existing["tier"] = tier
                 existing["content"] = brick_text
                 existing["content_hash"] = _content_hash(brick_text)
@@ -6066,7 +6184,7 @@ class StudioKernel:
                     "tier": tier,
                     "kind": "file",
                     "residency": "TEXT_ONLY",
-                    "rev": 1,
+                    "rev": new_rev,
                     "pinned": False,
                     "tokens": max(64, estimate_tokens(brick_text)),
                     "content": brick_text,
@@ -6138,7 +6256,13 @@ class StudioKernel:
             with self._lock:
                 self.last_bus_mutation = copy.deepcopy(mount_receipt)
         self.emit("state_sync", {"reason": "kv_mount", "brick_id": brick["id"], "bus_revision": self.bus_revision})
-        return {"ok": True, "brick": brick, "sync": sync_res, "mid_bus_receipt": mount_receipt}
+        return {
+            "ok": True,
+            "brick": brick,
+            "sync": sync_res,
+            "mid_bus_receipt": mount_receipt,
+            "restored_excised_chars": restored_chars,
+        }
 
     @staticmethod
     def _extract_json_slice(doc: Any, slice_key: str) -> tuple[Any, str]:
@@ -6291,7 +6415,9 @@ class StudioKernel:
                 "tier": tier,
                 "kind": "subdoc",
                 "residency": "TEXT_ONLY",
-                "rev": 1,
+                "rev": self._brick_rev_for(
+                    sub_id, content, next((b for b in self.active_bricks if b["id"] == sub_id), self.vault_bricks.get(sub_id))
+                ),
                 "pinned": False,
                 "tokens": max(64, estimate_tokens(content)),
                 "content": content,
@@ -6410,7 +6536,7 @@ class StudioKernel:
                 "tier": eff_tier,
                 "kind": ent.get("kind", "note"),
                 "residency": "TEXT_ONLY",
-                "rev": 1,
+                "rev": self._brick_rev_for(ent["id"], content, next((b for b in self.active_bricks if b["id"] == ent["id"]), None)),
                 "pinned": bool(ent.get("pinned", False)),
                 "tokens": max(64, estimate_tokens(content)),
                 "content": content,
@@ -6435,12 +6561,17 @@ class StudioKernel:
         exact_only: bool = False,
     ) -> dict[str, Any]:
         needle = brick_id_or_name.strip().lower()
+
+        def _may_evict(b: Mapping[str, Any]) -> bool:
+            # Agents never evict T0. A person may take back a file they put there.
+            return b.get("tier") != "T0" or (actor == "human" and not self._is_auto_anchor(b))
+
         with self._lock:
             # Prefer exact match on id, file, or title first
             target = next(
                 (
                     b for b in self.active_bricks
-                    if b.get("tier") != "T0"
+                    if _may_evict(b)
                     and (
                         b["id"].lower() == needle
                         or str(b.get("file") or "").lower() == needle
@@ -6453,7 +6584,7 @@ class StudioKernel:
                 target = next(
                     (
                         b for b in self.active_bricks
-                        if b.get("tier") != "T0"
+                        if _may_evict(b)
                         and (
                             (needle and needle in b["id"].lower())
                             or (needle and needle in str(b.get("title") or "").lower())
@@ -6593,8 +6724,10 @@ class StudioKernel:
             )
             removed = content[s:e]
             marker = f"\n[... EXCISED {len(removed)} chars from KV ...]\n"
-            target["content"] = content[:s] + marker + content[e:]
-            target["rev"] = cur_rev + 1
+            cut = content[:s] + marker + content[e:]
+            target["rev"] = self._brick_rev_for(brick_id, cut, target)
+            target["content"] = cut
+            target["content_hash"] = _content_hash(cut)
             target["tokens"] = max(64, estimate_tokens(target["content"]))
             target.setdefault("excised_ranges", []).append({"start": s, "end": e, "chars": len(removed)})
             self._pending_patch_ids.add(brick_id)
@@ -6663,6 +6796,8 @@ class StudioKernel:
         plan: Optional[_ReaderPlan],
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        holds_kv = self._adapter_holds_kv()
+        mounted_residency = "VRAM_ACTIVE" if holds_kv else "TEXT_ONLY"
         is_narrowed_view = view is not None and (view.horizon_rank is not None or view.strip_summaries)
         eff_view = self.resolve_view(view, actor="agent")
 
@@ -6753,7 +6888,7 @@ class StudioKernel:
                 self._active_brick_keys.clear()
                 self.brick_page_map = {}
                 for b in self.active_bricks:
-                    if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
+                    if holds_kv and (b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"):
                         b["residency"] = "VRAM_WARM"
                     else:
                         b["residency"] = "TEXT_ONLY"
@@ -6920,7 +7055,7 @@ class StudioKernel:
                     "title": b.get("title", b["id"]),
                     "file": b.get("file"),
                     "tier": b.get("tier", "T1"),
-                    "residency": "VRAM_ACTIVE",
+                    "residency": mounted_residency,
                     "helios_brick_id": new_hid,
                     "tokens": int(info["tokens"]),
                     "pages": int(info["pages"]),
@@ -7067,7 +7202,7 @@ class StudioKernel:
                         b["page_start"] = pm["page_start"]
                         b["page_end"] = pm["page_end"]
                         b["helios_brick_id"] = pm["helios_brick_id"]
-                        b["residency"] = "VRAM_ACTIVE"
+                        b["residency"] = mounted_residency
                     else:
                         b["residency"] = "TEXT_ONLY"
                 self.brick_page_map = page_map
@@ -7076,7 +7211,8 @@ class StudioKernel:
             view_cache_hit = bool(mount_res.get("view_cache_hit", False))
             cached_brick_tokens = sum(int(m["tokens"]) for m in brick_meta if m.get("cached"))
             reused_page_tokens = shared_pages_reused * 64
-            avoided_this_mount = max(cached_brick_tokens, reused_page_tokens)
+            # A text backend's "cached" only means the text was seen before; the model still reads all of it.
+            avoided_this_mount = max(cached_brick_tokens, reused_page_tokens) if holds_kv else 0
 
             mount_summary = {
                 "bus_revision": snap_rev,
@@ -9485,7 +9621,7 @@ class StudioKernel:
                     "full_content_hash": str(b.get("full_content_hash") or b.get("content_hash") or _content_hash(txt)),
                     "sliced": bool(b.get("sliced")),
                     "slice_meta": copy.deepcopy(b.get("slice_meta")),
-                    "residency": "VRAM_ACTIVE" if b["id"] in self.brick_page_map else str(b.get("residency") or "TEXT_ONLY"),
+                    "residency": str(b.get("residency") or "TEXT_ONLY"),
                     "helios_brick_id": self._active_helios_ids.get(b["id"]),
                     "rev": int(b.get("rev") or 1),
                     "pinned": bool(b.get("pinned")),
@@ -13685,7 +13821,7 @@ class StudioKernel:
             filtered_active = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=True)
             filtered_vault = self.filter_bricks_for_view(list(self.vault_bricks.values()), eff_view, include_auto_t0=False)
             bricks_pub = [
-                _pub_brick(b, "VRAM_ACTIVE" if b["id"] in self.brick_page_map else "TEXT_ONLY")
+                {**_pub_brick(b, "TEXT_ONLY"), "evictable": not self._is_auto_anchor(b)}
                 for b in filtered_active
             ]
             vault_pub = [

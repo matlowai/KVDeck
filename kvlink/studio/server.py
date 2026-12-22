@@ -1223,6 +1223,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     limit=limit,
                     view=view,
                     include_hashes=include_hashes,
+                    include_ignored=(qs.get("include_ignored") or [""])[0].strip().lower() not in ("0", "false", "no"),
                 ),
             })
             return

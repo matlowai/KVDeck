@@ -5144,6 +5144,8 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
         calls: dict[str, list[Any]] = {"offload": [], "reload": [], "mount": [], "compile": []}
 
         class _MockHeliosFastPathAdapter(OpenAIFallbackAdapter):
+            supports_kv_bricks = True
+
             def health(self) -> dict[str, Any]:
                 return {"live": True, "adapter": "helios", "model_id": "qwen4-test", "kv_bricks_supported": True}
 
@@ -5900,6 +5902,7 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             )
             st_dir = Path(td) / "_state"
             ad = OpenAIFallbackAdapter()
+            ad.supports_kv_bricks = True  # stands in for a backend that stores KV
             recorded: list[tuple[str, Optional[str], str]] = []
             orig_extract = ad.extract_brick
 

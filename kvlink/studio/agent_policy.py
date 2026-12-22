@@ -1565,6 +1565,7 @@ class KVOSPolicy:
         mem_table_lines: list[str] = ["### LIVE KV-OS MEMORY TABLE"]
         vram_entries: list[str] = []
         micro_entries: list[str] = []
+        text_entries: list[str] = []
         for b in mounted_bricks:
             if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
                 continue
@@ -1577,11 +1578,15 @@ class KVOSPolicy:
             else:
                 lbl = str(b.get("file") or b.get("title") or b["id"])
                 tier_lbl = f"{b.get('tier', 'T1')} &mut" if lbl in self._mut_borrows else str(b.get("tier", "T1"))
-            if b["id"] in gpu_ids:
+            if not supports_kv:
+                text_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
+            elif b["id"] in gpu_ids:
                 vram_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
             else:
                 micro_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t, inline)")
         mem_table_lines.append("VRAM_ACTIVE (hot working set in KV prefix): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
+        if text_entries:
+            mem_table_lines.append("TEXT_ONLY (mounted; read_file returns the text): " + "; ".join(text_entries))
         if micro_entries:
             mem_table_lines.append("INLINE_MICRO_BRICKS (<900B): " + "; ".join(micro_entries))
         ram_warm = [

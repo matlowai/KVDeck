@@ -1581,7 +1581,7 @@ class StudioCatalog:
             }
             return self.guardrails.is_entity_visible(ent_check, actor="agent", extra_deny_tags=extra_deny_tags)
 
-        # 1. Active mounted bricks (`VRAM_ACTIVE`)
+        # 1. Active mounted bricks (`VRAM_ACTIVE`, or `TEXT_ONLY` on a text backend)
         for b in active_bricks:
             if not _is_brick_allowed(b):
                 continue
@@ -1591,7 +1591,7 @@ class StudioCatalog:
             toks = int(b.get("tokens") or 0)
             pages = int(b.get("pages") or (max(1, (toks + 63) // 64) if toks > 0 else 0))
             vram_b = int(b.get("vram_bytes") or (pages * KV_BYTES_PER_PAGE))
-            residency = str(b.get("residency") or "VRAM_ACTIVE")
+            residency = str(b.get("residency") or "TEXT_ONLY")
             rows_to_write[bid] = {
                 "id": bid,
                 "kind": str(b.get("kind") or "file"),

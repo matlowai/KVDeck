@@ -46,6 +46,7 @@ import {
   resolveVoiceOrbPresentation,
   showToast,
 } from "./modules/utils.js";
+import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 
 // Back-compat re-exports for existing unit tests & consumers
 export {
@@ -93,6 +94,7 @@ const state = {
   canonicalCore: null,
   presets: [],
   files: [],
+  filesStatus: "loading",
   chimeraStatus: null,
   events: [],
   latestCursor: 0,
@@ -322,15 +324,7 @@ function renderSidebarLists() {
 
   const quickSel = $("quick-mount-select");
   if (quickSel) {
-    const files = state.files || [];
-    quickSel.innerHTML = files.length
-      ? files
-          .map((f) => {
-            const p = typeof f === "string" ? f : f.path;
-            return `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`;
-          })
-          .join("")
-      : `<option value="">No workspace files</option>`;
+    quickSel.innerHTML = workspaceFileOptionsHtml(state.files, state.filesStatus);
   }
 }
 
@@ -1047,6 +1041,7 @@ async function bootstrap() {
   api.listFiles("", { includeHashes: false })
     .then((filesRes) => {
       state.files = filesRes?.files || [];
+      state.filesStatus = "ready";
       if (state.files.length && state.compareSelectedFiles.size === 0) {
         const firstPath = typeof state.files[0] === "string" ? state.files[0] : state.files[0].path;
         if (firstPath) state.compareSelectedFiles.add(firstPath);
@@ -1058,7 +1053,12 @@ async function bootstrap() {
         slashComposer?.handleInput();
       }
     })
-    .catch(() => {});
+    .catch(() => {
+      state.filesStatus = "error";
+      renderSidebarLists();
+      memoryLab?.renderSlotRibbon();
+      arenaCompare?.renderAll();
+    });
 
   api.getOverview()
     .then((overviewSnap) => {

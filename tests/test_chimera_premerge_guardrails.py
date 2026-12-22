@@ -82,6 +82,7 @@ from kvlink.studio.brick_mount_guard import (
 )
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
+from kvlink.studio.primers import get_canonical_primer
 from kvlink.studio.server import StudioHTTPServer
 
 
@@ -121,7 +122,7 @@ def _build_valid_kvb3(
         n_tokens=n_tokens,
         encoding_id=1,
         model_arch_id=b"\x11" * 16,
-        primer_hash=b"\x22" * 16,
+        primer_hash=get_canonical_primer("canon:code_py:v1").primer_hash,
         params_hash=b"\x33" * 16,
     )
 

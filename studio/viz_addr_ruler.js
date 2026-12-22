@@ -40,6 +40,21 @@ function fmtFillBarHtml(fillPct, zoneCls) {
   `;
 }
 
+/** Page ranges a zone really covers. Zones can be split, so first-to-last would claim another zone's pages. */
+function zoneRangeText(items) {
+  const spans = items
+    .filter((it) => Number(it.pages || 0) > 0)
+    .map((it) => [Number(it.page_start), Number(it.page_end)])
+    .sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged.map(([start, end]) => `[${start}..${end})`).join(" + ");
+}
+
 function buildFallbackZones(state) {
   const pageTokens = Number(state?.vramMap?.kv_page_tokens || 64) || 64;
   const bricks = Array.isArray(state?.activeBricks) ? state.activeBricks : [];
@@ -171,7 +186,7 @@ export function renderVirtualAddressRuler(hostEl, state, opts = {}) {
           synced: it.synced !== false,
         });
         const tip = `${it.title} (${zMeta.short}) · [${it.page_start}..${it.page_end}) (${pCount}p) · ${fmtNum(it.tokens)}/${fmtNum(it.slab_capacity_tokens)}t · ΔL==0 fill ${fillPct.toFixed(1)}% (${slackPct.toFixed(1)}% slack)`;
-        blocks.push(`
+        blocks.push([Number(it.page_start), `
           <button
             type="button"
             class="addr-ruler-seg ${zMeta.cls} ${it.kind === "decode_tail" ? "is-decode-tail" : ""}"
@@ -182,10 +197,11 @@ export function renderVirtualAddressRuler(hostEl, state, opts = {}) {
             <span class="addr-seg-label">${widthPct >= 9 ? escHtml(`[${it.page_start}..${it.page_end})`) : ""}</span>
             <span class="addr-seg-fill-meter" style="width:${fillPct.toFixed(1)}%"></span>
           </button>
-        `);
+        `]);
       }
     }
-    trackHtml = `<div class="addr-ruler-track" role="group" aria-label="4-Zone Virtual KV Address Space">${blocks.join("")}</div>`;
+    blocks.sort((a, b) => a[0] - b[0]); // address order, not zone order
+    trackHtml = `<div class="addr-ruler-track" role="group" aria-label="4-Zone Virtual KV Address Space">${blocks.map((b) => b[1]).join("")}</div>`;
   }
 
   const zoneCardsHtml = zones
@@ -195,7 +211,7 @@ export function renderVirtualAddressRuler(hostEl, state, opts = {}) {
       const tokens = Number(z.tokens || 0);
       const fillPct = Number(z.fill_pct || 0);
       const slackPct = Number(z.slack_pct || 0);
-      const rangeStr = pages > 0 ? `[${z.page_start}..${z.page_end})` : "empty";
+      const rangeStr = pages > 0 ? zoneRangeText(z.items || []) || `[${z.page_start}..${z.page_end})` : "empty";
       const idx = registerSeg({
         zone: z.zone,
         zoneName: z.name || zMeta.short,
@@ -206,6 +222,7 @@ export function renderVirtualAddressRuler(hostEl, state, opts = {}) {
         tier: zMeta.short,
         pageStart: z.page_start,
         pageEnd: z.page_end,
+        rangeText: rangeStr,
         pages,
         tokens,
         slabCap: Number(z.slab_capacity_tokens || pages * pageTokens),
@@ -242,7 +259,7 @@ export function renderVirtualAddressRuler(hostEl, state, opts = {}) {
       <span class="addr-readout-main">
         <span class="addr-zone-dot ${escHtml(seg.cls)}"></span>
         <strong>${escHtml(seg.title)}</strong>
-        <span class="badge">[${escHtml(seg.pageStart)}..${escHtml(seg.pageEnd)}) · ${escHtml(fmtNum(seg.pages))}p</span>
+        <span class="badge">${escHtml(seg.rangeText || `[${seg.pageStart}..${seg.pageEnd})`)} · ${escHtml(fmtNum(seg.pages))}p</span>
         <span>${escHtml(fmtNum(seg.tokens))} / ${escHtml(fmtNum(seg.slabCap))}t</span>
       </span>
       <span class="addr-readout-fill">

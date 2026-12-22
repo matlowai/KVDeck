@@ -10,9 +10,28 @@ export function resolveWorkspaceFileTierLabel(file) {
   return file?.mounted ? "Mounted" : "—";
 }
 
+/** Why a file list is empty: still loading, failed, or really empty. `status` is loading | error | ready. */
+export function workspaceFilesEmptyText(status = "ready") {
+  if (status === "loading") return "Loading workspace files…";
+  if (status === "error") return "Could not load workspace files";
+  return "No workspace files";
+}
+
+/** `<option>` list for a workspace file picker. */
+export function workspaceFileOptionsHtml(files, status = "ready") {
+  if (!files?.length) return `<option value="">${workspaceFilesEmptyText(status)}</option>`;
+  return files
+    .map((f) => {
+      const p = escapeHtml(typeof f === "string" ? f : f.path);
+      return `<option value="${p}">${p}</option>`;
+    })
+    .join("");
+}
+
 export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
   const $ = (id) => document.getElementById(id);
   let filesCache = [];
+  let filesStatus = "loading";
   let activeFilePath = null;
 
   function render(filterText = "") {
@@ -24,7 +43,8 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
       return !needle || p.toLowerCase().includes(needle);
     });
     if (!items.length) {
-      listEl.innerHTML = `<div class="muted-xs" style="padding:10px;">No matching files.</div>`;
+      const why = filesCache.length ? "No matching files." : workspaceFilesEmptyText(filesStatus);
+      listEl.innerHTML = `<div class="muted-xs" style="padding:10px;">${why}</div>`;
       return;
     }
     listEl.innerHTML = items
@@ -50,11 +70,17 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
     const narrow = typeof window !== "undefined" && window.innerWidth <= 768;
     drawer.classList.toggle("is-hidden", !showForIde || narrow);
     if (!showForIde) return;
+    if (!filesCache.length) {
+      filesStatus = "loading";
+      render();
+    }
     try {
       const res = await api.listFiles();
       filesCache = Array.isArray(res?.files) ? res.files : [];
+      filesStatus = "ready";
     } catch {
       filesCache = [];
+      filesStatus = "error";
     }
     render($("workspace-files-filter")?.value || "");
   }

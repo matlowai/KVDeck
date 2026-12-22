@@ -1,0 +1,229 @@
+/* KVDeck Studio v2 — 4-Zone Page Ruler. The component is /viz_addr_ruler.js, shared with v1. */
+@layer components {
+  .addr-ruler-card {
+    margin-bottom: 10px;
+  }
+  .addr-ruler-readout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .addr-readout-main,
+  .addr-readout-fill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+  }
+  .addr-ruler-empty {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px dashed var(--border);
+    font-size: 11px;
+    margin-bottom: 8px;
+  }
+  .addr-ruler-track {
+    display: flex;
+    width: 100%;
+    height: 26px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--hover-bg);
+    border: 1px solid var(--border);
+    margin-bottom: 8px;
+    gap: 1px;
+  }
+  .addr-ruler-seg {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    border: none;
+    padding: 0 4px;
+    height: 100%;
+    min-width: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    transition: filter 0.12s, transform 0.12s;
+  }
+  .addr-ruler-seg:hover,
+  .addr-ruler-seg:focus-visible {
+    filter: brightness(1.12);
+    outline: 1px solid var(--text);
+    outline-offset: -1px;
+  }
+  .addr-ruler-seg.addr-z0 {
+    background: color-mix(in srgb, var(--t0) 32%, var(--surface));
+    border-bottom: 2px solid var(--t0);
+  }
+  .addr-ruler-seg.addr-z1 {
+    background: color-mix(in srgb, var(--t1) 28%, var(--surface));
+    border-bottom: 2px solid var(--t1);
+  }
+  .addr-ruler-seg.addr-z2 {
+    background: color-mix(in srgb, var(--warn) 30%, var(--surface));
+    border-bottom: 2px solid var(--warn);
+  }
+  .addr-ruler-seg.addr-z3 {
+    background: color-mix(in srgb, var(--t2) 28%, var(--surface));
+    border-bottom: 2px solid var(--t2);
+  }
+  .addr-ruler-seg.is-decode-tail {
+    background: repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--t2) 32%, var(--surface)),
+      color-mix(in srgb, var(--t2) 32%, var(--surface)) 4px,
+      color-mix(in srgb, var(--accent) 22%, var(--surface)) 4px,
+      color-mix(in srgb, var(--accent) 22%, var(--surface)) 8px
+    );
+  }
+  .addr-seg-label {
+    position: relative;
+    z-index: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .addr-seg-fill-meter {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    background: var(--accent);
+    opacity: 0.9;
+    pointer-events: none;
+  }
+  .addr-ruler-seg.addr-z0 .addr-seg-fill-meter { background: var(--t0); }
+  .addr-ruler-seg.addr-z1 .addr-seg-fill-meter { background: var(--t1); }
+  .addr-ruler-seg.addr-z2 .addr-seg-fill-meter { background: var(--warn); }
+  .addr-ruler-seg.addr-z3 .addr-seg-fill-meter { background: var(--t2); }
+
+  .addr-zone-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 6px;
+  }
+  .addr-zone-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 10.5px;
+    cursor: default;
+  }
+  .addr-zone-card:hover {
+    border-color: var(--border-strong);
+    background: var(--hover-bg);
+  }
+  .addr-zone-card.is-empty {
+    opacity: 0.7;
+  }
+  .addr-zone-top {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .addr-zone-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--accent);
+  }
+  .addr-zone-dot.addr-z0 { background: var(--t0); }
+  .addr-zone-dot.addr-z1 { background: var(--t1); }
+  .addr-zone-dot.addr-z2 { background: var(--warn); }
+  .addr-zone-dot.addr-z3 { background: var(--t2); }
+
+  .addr-zone-name {
+    font-size: 10.5px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .addr-zone-range {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .addr-zone-stats {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-dim);
+  }
+  .addr-fill-track {
+    display: inline-block;
+    width: 100%;
+    min-width: 56px;
+    max-width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--hover-bg);
+    overflow: hidden;
+  }
+  .addr-readout-fill .addr-fill-track {
+    width: 72px;
+  }
+  .addr-fill-used {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+  }
+  .addr-fill-used.addr-z0 { background: var(--t0); }
+  .addr-fill-used.addr-z1 { background: var(--t1); }
+  .addr-fill-used.addr-z2 { background: var(--warn); }
+  .addr-fill-used.addr-z3 { background: var(--t2); }
+
+  #memory-addr-ruler-host .section-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-1);
+  }
+  #memory-addr-ruler-host .hover-readout {
+    min-height: 20px;
+  }
+  #memory-addr-ruler-host .muted-label {
+    font-size: 11px;
+    color: var(--text-2);
+  }
+  #memory-addr-ruler-host .badge {
+    padding: 1px 7px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-2);
+  }
+  #memory-addr-ruler-host .badge-emerald { color: var(--emerald-hi); border-color: var(--emerald-bd); }
+  #memory-addr-ruler-host .badge-warn { color: var(--amber); border-color: var(--amber-bd); }
+}
