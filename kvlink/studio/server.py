@@ -52,6 +52,7 @@ from kvlink.studio.cockpit_contract import build_cockpit_error, get_cockpit_mani
 from kvlink.studio.cockpit_actions import CockpitActions, voice_session
 from kvlink.studio.cockpit_media import CockpitMediaManager, stream_verified_media_to_handler
 from kvlink.studio.cockpit_ops import CockpitOperationError
+from kvlink.studio.desk import DeskApi
 from kvlink.studio.mission_control_plugin import (
     MissionControlPluginRegistry,
     build_default_mission_control_registry,
@@ -316,6 +317,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
                 etm_seed_path=eff_etm_seed,
             )
         self.cockpit_media = CockpitMediaManager()
+        self.desk = DeskApi()
         self.cockpit_actions = CockpitActions(kernel, self.mission_control)
         kernel.cockpit_actions = self.cockpit_actions
         if hasattr(kernel, "register_backbone_audio_url_overrides"):
@@ -1023,6 +1025,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.send_response(405)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _handle_desk(self, method: str, path: str, qs: dict[str, list[str]], body: Any = None) -> None:
+        """Private coding sessions: a person, on this computer, and never an agent."""
+        if isinstance(body, dict) and str(body.get("actor") or "").strip().lower() == "agent":
+            qs = {**qs, "actor": ["agent"]}
+        if self._require_scoped_auth(qs, scope="desk") is None:
+            return
+        if not self._is_loopback_client():
+            self.send_json(403, {"ok": False, "error": "The Desk is only shown on the computer it runs on", "code": "LOOPBACK_REQUIRED"})
+            return
+        self.send_json(*self.server.desk.handle(method, path, qs, body))
 
     def _handle_mission_control_media(self, qs: dict[str, list[str]], *, head_only: bool = False) -> None:
         # Never accept reusable human tokens in media URLs!
@@ -1943,6 +1956,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "filename": f"{sid}_lab_notes.md", "markdown": md})
             return
 
+        if path.startswith("/api/desk/"):
+            self._handle_desk("GET", path, qs)
+            return
+
         if path == "/api/mission_control/snapshot":
             view = self._require_scoped_auth(qs, scope="mission_control.snapshot")
             if view is None:
@@ -2054,6 +2071,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         # Subscribe BEFORE replay so zero live events are dropped across the replay boundary!
         q = self.kernel.subscribe_events(session_id=session_id)
         last_sent_cursor = int(after_cursor) if after_cursor is not None else 0
+        if eff_view.principal == "human" and self._is_loopback_client():
+            self.server.desk.listen(q)
         try:
             self._send_sse("connected", {
                 "skinId": self.kernel.active_skin_id,
@@ -2113,6 +2132,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            self.server.desk.leave(q)
             self.kernel.unsubscribe_events(q, session_id=session_id)
 
     def _is_iframe_skin_rel_path(self, rel: str, target: Path) -> bool:
@@ -2933,6 +2953,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 elif res.get("code") == "RESULT_ALREADY_RESOLVED":
                     st_code = 409
             self.send_json(st_code, res)
+            return
+
+        if path.startswith("/api/desk/"):
+            self._handle_desk("POST", path, qs, body)
             return
 
         if path == "/api/mission_control/cockpit/prepare":

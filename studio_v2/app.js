@@ -15,6 +15,7 @@ import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
 import { createKvCoreWizardController } from "./modules/kvcore_wizard.js";
 import { createLayoutModesController } from "./modules/layout_modes.js";
 import { createMissionControlController } from "./modules/mission_control.js";
+import { createDeskController } from "./modules/desk.js";
 import { createOverviewHudController } from "./modules/overview_hud.js";
 import { createRightSplitStageController } from "./modules/right_split_stage.js";
 import { createThreadMenuController } from "./modules/thread_menu.js";
@@ -147,6 +148,7 @@ let skinHost = null;
 let webmcp = null;
 let guardrailsCtrl = null;
 let missionControlCtrl = null;
+let deskCtrl = null;
 let slashComposer = null;
 let tutorialsCtrl = null;
 let cmdPalette = null;
@@ -768,6 +770,7 @@ function switchDoor(door) {
   }
   if (state.activeDoor === "mission-control" && door !== "mission-control") missionControlCtrl?.close();
   if (window.innerWidth <= 768) setSidebarCollapsed(true);
+  if (door !== "desk") deskCtrl?.hide();
   if (door !== state.activeDoor) skinHost?.timeline.close();
   if (door !== "chat" && state.voiceModeActive) voiceStage?.exitVoiceMode();
   if (door !== "workspace" && skinHost?.getActiveWorkspaceId()) {
@@ -798,6 +801,8 @@ function switchDoor(door) {
     guardrailsCtrl?.refresh();
   } else if (door === "mission-control") {
     missionControlCtrl?.refresh();
+  } else if (door === "desk") {
+    deskCtrl?.show();
   }
 }
 
@@ -945,6 +950,7 @@ function startSse() {
       }
     },
     onEvent(evName, payload) {
+      if (evName === "desk_changed") deskCtrl?.refresh();
       if (typeof payload.cursor === "number") {
         state.latestCursor = Math.max(state.latestCursor, payload.cursor);
         state.events.push({
@@ -1306,6 +1312,14 @@ function wireEvents() {
     onRefreshLight: refreshLightState,
   });
 
+  deskCtrl = createDeskController({
+    onOpen: () => switchDoor("desk"),
+    onCount(n) {
+      $("desk-badge").textContent = String(n);
+      $("desk-badge").classList.toggle("is-hidden", n === 0);
+    },
+  });
+
   tutorialsCtrl = createTutorialEngineController({
     onSwitchDoor: switchDoor,
     onOpenWorkspace: (wsId) => openWorkspace(wsId),
@@ -1411,6 +1425,7 @@ function wireEvents() {
   threadMenu.wire();
   cloudProvidersUi.wire();
   appearancePrefs.wire();
+  deskCtrl.wire();
 
   let restoreSidebar = false;
   let wasMobileViewport = typeof window !== "undefined" && window.innerWidth <= 768;
@@ -1438,6 +1453,7 @@ function wireEvents() {
   $("nav-memory")?.addEventListener("click", () => switchDoor("memory"));
   $("nav-compare")?.addEventListener("click", () => switchDoor("compare"));
   $("nav-mission-control")?.addEventListener("click", () => switchDoor("mission-control"));
+  $("nav-desk")?.addEventListener("click", () => switchDoor("desk"));
   $("btn-mode-chat")?.addEventListener("click", () => switchDoor("chat"));
   $("btn-mode-code")?.addEventListener("click", () => openWorkspace("code_ide"));
   $("btn-memory-open-graph")?.addEventListener("click", () => openWorkspace("graph_explorer"));

@@ -693,6 +693,7 @@ export const api = {
       "timeline_span_start",
       "timeline_span_end",
       "loop_telemetry",
+      "desk_changed",
       "done",
       "state.resync_required",
     ];
