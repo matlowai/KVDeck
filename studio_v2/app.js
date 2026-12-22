@@ -1,7 +1,7 @@
 /**
  * KVDeck Studio v2 — Thin Multi-Door Bootstrapper & Door 1 Chat Controller
  */
-import { DBFS_FLOOR, DEFAULT_MAX_TOKENS, api } from "./api.js";
+import { DBFS_FLOOR, DEFAULT_MAX_TOKENS, api, connectDirectAudioWs } from "./api.js";
 import { createA11yAndWatchdogController } from "./modules/a11y_voice.js";
 import { createAppearanceAndPrefsController } from "./modules/appearance_and_prefs.js";
 import { createArenaCompareController } from "./modules/arena_compare.js";
@@ -46,6 +46,7 @@ import {
   resolveVoiceOrbPresentation,
   showToast,
 } from "./modules/utils.js";
+import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 
 // Back-compat re-exports for existing unit tests & consumers
@@ -349,7 +350,8 @@ function renderChatMessages() {
     .map((t, idx) => {
       const actionBar = renderMessageActionBarHtml(t, idx);
       if (t.role === "user") {
-        return `<div class="msg-row is-user"><div class="msg-user-bubble">${escapeHtml(t.content)}</div>${actionBar}</div>`;
+        const bubble = t.voice ? renderVoiceBubbleHtml(t, idx) : `<div class="msg-user-bubble">${escapeHtml(t.content)}</div>`;
+        return `<div class="msg-row is-user">${bubble}${actionBar}</div>`;
       }
       const thinkBlock = t.think
         ? `<details class="msg-think"><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
@@ -409,13 +411,20 @@ function renderWorkspaceChatFeed() {
   feed.scrollTop = feed.scrollHeight;
 }
 
+const voiceRecordings = createVoiceRecordings({
+  connect: (handlers) => connectDirectAudioWs(handlers),
+  render: () => renderChatMessages(),
+  voiceSocket: () => state.audioWs,
+});
+
 function appendCompletedVoiceTurnToChat(msg) {
   const say = String(msg?.say || msg?.text || "").trim();
   if (!say) return;
   const turnKey = `${msg.session_id || "voice"}:${msg.turn_id ?? Date.now()}`;
   if (state.appendedVoiceTurnIds.has(turnKey)) return;
   state.appendedVoiceTurnIds.add(turnKey);
-  state.chatTurns.push({ role: "user", content: "[Direct Neural Audio turn]", localOnly: true });
+  const spoken = makeVoiceTurn(msg);
+  state.chatTurns.push(spoken);
   state.chatTurns.push({
     role: "assistant",
     content: say,
@@ -425,6 +434,7 @@ function appendCompletedVoiceTurnToChat(msg) {
     receipt: { context_mode: "direct_audio", max_tokens: msg.max_tokens || DEFAULT_MAX_TOKENS },
   });
   renderChatMessages();
+  voiceRecordings.follow(spoken);
 }
 
 async function handleSlashDispatch({ cmd, arg }) {
@@ -1079,6 +1089,11 @@ async function bootstrap() {
 }
 
 function wireEvents() {
+  $("chat-messages")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-voice-examine]");
+    const turn = btn && state.chatTurns[Number(btn.dataset.voiceExamine)];
+    if (turn?.voice) voiceRecordings.open(turn);
+  });
   voiceStage = createVoiceStageController({
     cockpitClient,
     onCockpitEvent: (event) => missionControlCtrl?.toolEvent(event),

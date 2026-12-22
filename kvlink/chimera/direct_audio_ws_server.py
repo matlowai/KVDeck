@@ -35,15 +35,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections import deque
+from array import array
+import copy
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
+import secrets
 import socket
 import struct
+import sys
 import threading
 import time
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
@@ -1140,6 +1145,135 @@ class AsyncToolRequest:
     submitted_at_s: float = field(default_factory=time.time)
 
 
+# What the brain can be asked about a kept recording. The first is the line the ear was trained and tested with.
+RECORDING_PROMPTS = {
+    "verbatim": "Repeat the spoken sentence verbatim.",
+    "describe": "Describe the sound in this recording.",
+    # Without the first part he tends to answer what was said in the recording instead of the question.
+    "ask": "Question about the audio clip you just heard (do not answer the clip itself): {question}",
+}
+RECORDING_MESSAGES = ("examine", "decode", "examine_raw")
+KEPT_RECORDINGS = 12
+
+
+class RecordingShelf:
+    """The last few recordings of each voice session, in memory, readable only with that session's key.
+
+    They outlive the socket, because the page closes it when you leave voice mode and reads the chat afterwards.
+    """
+
+    def __init__(self, *, turns: int = KEPT_RECORDINGS, sessions: int = 8) -> None:
+        self.turns = int(turns)
+        self.sessions = int(sessions)
+        self._lock = threading.Lock()
+        self._held: OrderedDict[str, tuple[str, OrderedDict[int, dict[str, Any]]]] = OrderedDict()
+
+    def add(self, session_id: str, key: str, turn_id: int, record: dict[str, Any]) -> None:
+        with self._lock:
+            held = self._held.get(session_id)
+            if held is None or held[0] != key:
+                held = self._held[session_id] = (key, OrderedDict())
+            self._held.move_to_end(session_id)
+            held[1][int(turn_id)] = record
+            while len(held[1]) > self.turns:
+                held[1].popitem(last=False)
+            while len(self._held) > self.sessions:
+                self._held.popitem(last=False)
+
+    def get(self, session_id: Any, key: Any, turn_id: Any) -> Optional[dict[str, Any]]:
+        with self._lock:
+            held = self._held.get(str(session_id or ""))
+            if held is None or not secrets.compare_digest(held[0].encode(), str(key or "").encode()):
+                return None
+            try:
+                return held[1].get(int(turn_id))
+            except (TypeError, ValueError):
+                return None
+
+
+def _voiced_span(samples: Sequence[int], rate: int) -> tuple[float, float]:
+    """Where the sound is, in seconds. The ear trims quiet ends the same way (about 220 ms kept each side)."""
+    total = len(samples) / float(rate)
+    win = rate // 50
+    levels = [
+        math.sqrt(sum(v * v for v in samples[i : i + win]) / win) / 32768.0
+        for i in range(0, len(samples) - win + 1, win)
+    ]
+    if len(samples) <= int(0.45 * rate) or len(levels) < 4:
+        return 0.0, total
+    floor = max(0.008, 0.12 * max(levels))
+    active = [i for i, v in enumerate(levels) if v >= floor]
+    if not active:
+        return 0.0, total
+    return max(0, active[0] - 11) * 0.02, min(len(levels), active[-1] + 12) * 0.02
+
+
+def describe_recording_slots(record: Mapping[str, Any], seen: Mapping[str, Any], *, rate: int = 16_000) -> dict[str, Any]:
+    """Join the ear's per-slot X-ray with what the brain was given and with the sound itself.
+
+    Times are approximate: speech slots are spread evenly over the voiced part. Loudness comes from the sound.
+    """
+    heard = record["payload"]
+    tokens = [t for t in (seen.get("xray_tokens") or []) if isinstance(t, Mapping)]
+    width = int(heard.get("hidden_size") or 0) * 2
+    heard_n = int(heard.get("num_tokens") or 0)
+    # The brain may be given the recording without the 8 prosody slots that follow the start marker.
+    stripped = len(tokens) - heard_n == 8
+    same = False
+    try:
+        again = base64.b64decode(str(seen.get("precomputed_embeddings_b64") or ""))
+        if stripped:
+            again = again[:width] + again[9 * width :]
+        same = bool(again) and again == base64.b64decode(str(heard.get("precomputed_embeddings_b64") or ""))
+    except ValueError:
+        pass
+
+    samples = array("h", record["pcm16"][: len(record["pcm16"]) // 2 * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    start, end = _voiced_span(samples, rate)
+    speech = [i for i, t in enumerate(tokens) if t.get("slot_type") in ("speech", "pause")]
+    step = (end - start) / len(speech) if speech else 0.0
+    slots = []
+    for i, tok in enumerate(tokens):
+        slot: dict[str, Any] = {
+            "idx": int(tok.get("idx", i)),
+            "slot_type": str(tok.get("slot_type") or "speech"),
+            "label": str(tok.get("label") or ""),
+            "heard": not (stripped and 1 <= i <= 8),
+            "time_s": None,
+            "loudness_dbfs": None,
+            "neighbors": [
+                {"token": str(n.get("token", "")), "cosine": n.get("cosine")}
+                for n in list(tok.get("top_neighbors") or [])[:5]
+            ],
+        }
+        if i in speech and step > 0:
+            at = start + speech.index(i) * step
+            piece = samples[int(at * rate) : int((at + step) * rate)]
+            level = math.sqrt(sum(v * v for v in piece) / len(piece)) / 32768.0 if piece else 0.0
+            slot["time_s"] = round(at, 2)
+            slot["loudness_dbfs"] = round(20.0 * math.log10(level + 1e-6), 1)
+        slots.append(slot)
+    meta = seen.get("xray_meta") if isinstance(seen.get("xray_meta"), Mapping) else {}
+    return {
+        "slots": slots,
+        "vocab_loaded": bool(meta.get("vocab_loaded")),
+        "same_as_heard": same,
+        "facts": {
+            "num_tokens": heard_n,
+            "ear_tokens": len(tokens) or heard_n,
+            "hidden_size": width // 2,
+            "dtype": "bfloat16",
+            "bytes": heard_n * width,
+            "seconds": round(len(samples) / float(rate), 2),
+            "speech_slots_per_s": round(1.0 / step, 2) if step > 0 else None,
+            "ear_rate_hz": seen.get("effective_hz"),
+            "hash": str(heard.get("hash_feature_digest") or "")[:16],
+        },
+    }
+
+
 class DirectAudioSkydiveSession:
     """4-Channel Non-Blocking Async Session (`listen` / `think` / `tool_exec` / `speak`).
 
@@ -1186,6 +1320,8 @@ class DirectAudioSkydiveSession:
         max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS,
         chunk_delay_s: float = 0.005,
         strict_atomic_ws_frames: bool = False,
+        recording_fn: Optional[Callable[[dict[str, Any]], Awaitable[str]]] = None,
+        recording_shelf: Optional[RecordingShelf] = None,
     ) -> None:
         validate_standing_max_tokens(max_tokens)
         self.session_id = str(session_id or f"skydive_{uuid.uuid4().hex[:10]}")
@@ -1316,6 +1452,12 @@ class DirectAudioSkydiveSession:
         self._in_flight_tools: dict[str, AsyncToolRequest] = {}
         self._completed_tool_results: deque[dict[str, Any]] = deque()
         self._delivered_tool_results: list[dict[str, Any]] = []
+
+        # Kept recordings: asking the brain about them runs beside the turns, never in their way
+        self._recording_fn = recording_fn
+        self.recording_shelf = recording_shelf or RecordingShelf()
+        self._recording_key = secrets.token_urlsafe(24)
+        self._recording_tasks: dict[asyncio.Task[Any], threading.Event] = {}
 
         # Event logs for telemetry & testing
         self.emitted_json_events: list[dict[str, Any]] = []
@@ -1612,6 +1754,38 @@ class DirectAudioSkydiveSession:
         if not self._is_speaking:
             self._is_speaking = True
             self.mouth.mute_gate.reset()
+
+    def _open_voice_stream(self) -> DualMouthTurnStream:
+        """The one way he starts speaking. Replies, the greeting and the speaker test all sound the same."""
+        return self.mouth.open_turn_stream(chunk_delay_s=self.chunk_delay_s)
+
+    async def _say_line(self, text: str, stale: Callable[[], bool]):
+        """Speak a line he did not have to think about, yielding `(pcm, meta)` until `stale()` says stop."""
+        if not self.mouth.supports_stateful_stream:  # a voice service that can only speak whole lines
+            async for item in self.mouth.stream_speech_chunks(text, chunk_delay_s=self.chunk_delay_s):
+                if stale():
+                    return
+                yield item
+            return
+        stream = self._open_voice_stream()
+        finished = False
+        try:
+            buffer = IncrementalSpeechDeltaBuffer()
+            for piece in [*buffer.push(text), *buffer.flush()]:
+                async for item in stream.push_delta(piece):
+                    if stale():
+                        return
+                    yield item
+                if stale():
+                    return
+            async for item in stream.finish():
+                if stale():
+                    return
+                yield item
+            finished = True
+        finally:
+            if not finished:
+                await stream.abort(reason="barge_in")
 
     def _can_take_turn_back(self) -> bool:
         task = self._active_turn_task
@@ -1941,7 +2115,7 @@ class DirectAudioSkydiveSession:
             emitted = 0
             try:
                 if use_stateful_mouth:
-                    active_turn_stream = self.mouth.open_turn_stream(chunk_delay_s=self.chunk_delay_s)
+                    active_turn_stream = self._open_voice_stream()
                     while True:
                         piece = await tts_queue.get()
                         if piece is None:
@@ -2387,12 +2561,20 @@ class DirectAudioSkydiveSession:
             if turn_xray_tokens is not None:
                 summary["xray_tokens"] = turn_xray_tokens
                 summary["xray_meta"] = turn_xray_meta or {}
+            record = None
+            if self._recording_fn is not None and turn_ctx.get("heard_payload") and say_text.strip():
+                record = {"payload": dict(turn_ctx["heard_payload"]), "pcm16": bytes(pcm16_data), "heard": None}
+                self.recording_shelf.add(self.session_id, self._recording_key, turn_id, record)
+                summary["recording"] = {"key": self._recording_key, "seconds": round(len(pcm16_data) / 32_000.0, 1)}
             self.turn_history.append(summary)
             if self._first_sound_at is not None:
                 self._remember(turn_ctx.get("heard_payload"), say_text)
             self._delivered_tool_results.extend(boundary_tools)
             boundary_committed = True
             await self._emit_json(summary)
+            if record is not None:
+                # Only now: the reply is written and spoken, so this cannot slow it.
+                self._spawn_recording_task(lambda cancel: self._write_down(turn_id, record, cancel))
             return summary
         except asyncio.CancelledError:
             if self._first_sound_at is not None:
@@ -2540,8 +2722,112 @@ class DirectAudioSkydiveSession:
     # JSON Control Plane (`config`, `barge_in`, `organ_swap`, `dial_update`, `tool_event`, `snapshot_status`)
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Kept recordings: what he heard, and a closer look
+    # ------------------------------------------------------------------
+
+    def _spawn_recording_task(self, job: Callable[[threading.Event], Awaitable[None]]) -> None:
+        if self._closed:
+            return
+        cancel = threading.Event()
+        task = asyncio.create_task(job(cancel))
+        self._recording_tasks[task] = cancel
+        task.add_done_callback(lambda done: self._recording_tasks.pop(done, None))
+
+    async def _ask_about(
+        self, record: Mapping[str, Any], mode: str, turn_id: int, cancel: threading.Event, question: str = ""
+    ) -> str:
+        if self._recording_fn is None:
+            raise RuntimeError("No Direct Neural Audio brain is attached.")
+        text = await self._recording_fn(
+            {
+                "payload": record["payload"],
+                "instruction": RECORDING_PROMPTS[mode].replace("{question}", question),
+                "greedy": mode == "verbatim",
+                "cancel_event": cancel,
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+            }
+        )
+        text = re.sub(r"<\|[^|>]*\|>", "", str(text or "")).strip()
+        if not text or text.strip("[]<>").upper() == "NO_REPLY":
+            raise RuntimeError("The brain gave no words back.")
+        return text
+
+    async def _write_down(self, turn_id: int, record: dict[str, Any], cancel: threading.Event) -> None:
+        event = {"type": "heard_text", "session_id": self.session_id, "turn_id": turn_id, "ok": False, "text": ""}
+        try:
+            record["heard"] = await self._ask_about(record, "verbatim", turn_id, cancel)
+            event.update(ok=True, text=record["heard"])
+        except Exception as exc:
+            print(f"[recordings] turn {turn_id} not written down: {exc}", flush=True)
+        await self._emit_json(event)
+
+    async def _examine(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Run the ear once more over the same sound, this time asking what is in each slot."""
+        if record.get("report") is None:
+            ear = copy.copy(self.ear_bridge)  # its own result fields and connection: a turn may be using the other
+            ear._ear_client = None
+
+            def look() -> dict[str, Any]:
+                t0 = time.perf_counter()
+                ear.project_pcm16_to_bf16(record["pcm16"], include_xray=True, xray_top_k=5)
+                report = describe_recording_slots(record, ear.last_precomputed_payload or {})
+                report["xray_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+                return report
+
+            record["report"] = await asyncio.to_thread(look)
+        return record["report"]
+
+    async def _answer_recording_message(self, mtype: str, msg: Mapping[str, Any], cancel: threading.Event) -> None:
+        turn_id = msg.get("turn_id")
+        reply: dict[str, Any] = {
+            "type": {"examine": "examine_report", "decode": "decode_result", "examine_raw": "examine_raw"}[mtype],
+            "turn_id": turn_id,
+            "request_id": msg.get("request_id"),
+            "ok": False,
+        }
+        record = self.recording_shelf.get(msg.get("session_id"), msg.get("key"), turn_id)
+        try:
+            if record is None:
+                raise LookupError(f"That recording is no longer kept (the last {KEPT_RECORDINGS} turns are).")
+            if mtype == "examine_raw":
+                payload = record["payload"]
+                reply.update(
+                    ok=True,
+                    data_b64=payload["precomputed_embeddings_b64"],
+                    num_tokens=payload.get("num_tokens"),
+                    hidden_size=payload.get("hidden_size"),
+                )
+                if self._send_json_fn is not None and not self._closed:
+                    await self._send_json_fn(reply)  # too large for the event log
+                return
+            if mtype == "decode":
+                mode = str(msg.get("mode") or "")
+                question = re.sub(r"<\|[^|>]*\|>", "", str(msg.get("question") or "")).strip()[:2000]
+                if mode not in RECORDING_PROMPTS or (mode == "ask" and not question):
+                    raise ValueError("Ask a question, or pick a known way to decode.")
+                reply["mode"] = mode
+                t0 = time.perf_counter()
+                reply["text"] = await self._ask_about(record, mode, int(turn_id), cancel, question)
+                reply["ms"] = round((time.perf_counter() - t0) * 1000.0)
+                if mode == "verbatim":
+                    record["heard"] = reply["text"]
+                reply["ok"] = True
+            else:
+                reply["heard"] = record.get("heard")
+                reply.update(await self._examine(record))
+                reply["ok"] = True
+        except Exception as exc:
+            reply["error"] = str(exc)
+        await self._emit_json(reply)
+
     async def handle_control_message(self, msg: Mapping[str, Any]) -> dict[str, Any]:
         mtype = str(msg.get("type") or "").strip().lower()
+
+        if mtype in RECORDING_MESSAGES:
+            self._spawn_recording_task(lambda cancel: self._answer_recording_message(mtype, dict(msg), cancel))
+            return {"type": f"{mtype}_ack"}
 
         if mtype in ("hello", "config"):
             if msg.get("mouth_mode") or msg.get("mouth_engine"):
@@ -2858,12 +3144,7 @@ class DirectAudioSkydiveSession:
             chunks_emitted = 0
             self._begin_speaking()
             try:
-                async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
-                    spoken,
-                    chunk_delay_s=self.chunk_delay_s,
-                ):
-                    if greet_epoch != self._epoch:
-                        break
+                async for pcm_chunk, meta in self._say_line(spoken, lambda: greet_epoch != self._epoch):
                     chunks_emitted += 1
                     await self._emit_json(
                         {
@@ -2940,12 +3221,7 @@ class DirectAudioSkydiveSession:
             chunks_emitted = 0
             self._begin_speaking()
             try:
-                async for pcm_chunk, meta in self.mouth.stream_speech_chunks(
-                    spoken,
-                    chunk_delay_s=self.chunk_delay_s,
-                ):
-                    if test_epoch != self._epoch:
-                        break
+                async for pcm_chunk, meta in self._say_line(spoken, lambda: test_epoch != self._epoch):
                     chunks_emitted += 1
                     await self._emit_json(
                         {
@@ -3089,6 +3365,9 @@ class DirectAudioSkydiveSession:
     async def close(self) -> None:
         """Abrupt-disconnect & `CancelledError`-safe teardown guaranteeing 0 leaked `/dev/shm` segments for THIS session."""
         self._closed = True
+        for task, cancel in list(self._recording_tasks.items()):
+            cancel.set()  # stops reading the brain's answer
+            task.cancel()
         try:
             if self._active_turn_task is not None and not self._active_turn_task.done():
                 self._active_turn_task.cancel()

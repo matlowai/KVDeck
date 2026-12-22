@@ -84,6 +84,8 @@ def boundary(tmp_path):
             if self.path == "/v1/ear/project":
                 self.send_body({"ok": True, "num_tokens": 4, "hidden_size": 6656,
                                 "precomputed_embeddings_b64": base64.b64encode(bytes(4*6656*2)).decode()})
+            elif self.path == "/generate" and "Repeat the spoken sentence" in json.dumps(body):
+                self.send_body({"text": "Words he heard.", "output_ids": [9]})  # writing the turn down, after it
             elif self.path == "/generate":
                 data = responses.get_nowait()
                 if isinstance(data, list):
@@ -197,6 +199,7 @@ def test_structured_audio_to_kernel_to_browser_and_pending_gate(boundary, tmp_pa
             assert spoken and all("PRIVATE" not in text and "cockpit." not in text for text in spoken)
             path = tmp_path / "state/chimera_direct_audio_audit.jsonl"
             log = [json.loads(line) for line in path.read_text().splitlines()]
+            log = [row for row in log if row.get("route") != "recording_question"]
             assert log[0]["raw_content"] == plain and log[0]["token_ids"] == [41,42]
             assert [json.loads(line) for line in log[1]["tool_wire"]] == fragments
             assert log[1]["token_ids"] == [51,52] and log[3]["raw_response"]["choices"]

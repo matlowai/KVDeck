@@ -1041,11 +1041,14 @@ class TestPlatoEarToIgorDirectAudioAndFailClosed(unittest.TestCase):
 
                     asyncio.run(_ws_live_igor())
                     self.assertEqual(len(mock_hits["ear"]), 1)
-                    self.assertEqual(len(mock_hits["igor"]), 1)
+                    # The turn is also written down afterwards, which is a second request.
+                    replies = [b for b in mock_hits["igor"] if "Repeat the spoken sentence" not in json.dumps(b)]
+                    self.assertEqual(len(replies), 1)
                     igor_img = mock_hits["igor"][0]["image_data"][0]
                     self.assertTrue(isinstance(igor_img, str) and igor_img.endswith(f";base64,{precomp_b64}"))
                     self.assertEqual(len(mock_hits["text_brain"]), 0)
-                    self.assertEqual(len(srv.chimera._direct_audio_audit_log), 1)
+                    audited = [e for e in srv.chimera._direct_audio_audit_log if e["route"] != "recording_question"]
+                    self.assertEqual(len(audited), 1)
                     self.assertIn(
                         "<think>Internal reasoning over direct neural audio.</think>",
                         srv.chimera._direct_audio_audit_log[0]["raw_content"],

@@ -224,3 +224,43 @@
   .mode-pill:hover { color: var(--text-1); }
   .mode-pill.is-active { background: var(--surface-2); color: var(--text-1); }
 }
+
+/* Spoken turns and the Examine panel */
+@layer doors {
+  .msg-user-bubble.is-voice { display: flex; align-items: center; gap: 10px; white-space: normal; }
+  .msg-user-bubble.is-pending .voice-text, .msg-user-bubble.is-failed .voice-text { color: var(--text-3); }
+  .voice-mic { flex: none; color: var(--text-3); }
+  .voice-body { display: flex; flex-direction: column; min-width: 0; }
+  .voice-caption { font-size: 11px; color: var(--text-3); }
+  .voice-text { white-space: pre-wrap; }
+  .voice-examine-btn, .voice-examine button {
+    flex: none; font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer;
+    border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-2);
+  }
+  .voice-examine button:disabled { opacity: 0.45; cursor: default; }
+  .voice-examine {
+    width: min(880px, 94vw); max-height: 88vh; margin: auto; padding: 18px 22px; overflow: auto;
+    border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); color: var(--text-1); font-size: 13.5px;
+  }
+  .voice-examine::backdrop { background: rgb(0 0 0 / 55%); }
+  .voice-examine header { display: flex; justify-content: space-between; align-items: center; }
+  .voice-examine h2 { font-size: 17px; margin: 0; }
+  .voice-examine h3 { font-size: 13px; margin: 16px 0 6px; color: var(--text-2); }
+  .voice-heard { margin: 0; font-size: 15px; white-space: pre-wrap; }
+  .voice-note { margin: 6px 0; font-size: 12px; color: var(--text-3); }
+  .voice-ways, .voice-ask { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .voice-ask input {
+    flex: 1 1 260px; font: inherit; padding: 5px 9px; color: var(--text-1);
+    border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+  }
+  .voice-answers { list-style: none; margin: 0; padding: 0; }
+  .voice-answers li { margin: 6px 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface); }
+  .voice-answers p { margin: 3px 0 0; white-space: pre-wrap; word-break: break-word; }
+  .voice-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; margin: 0 0 8px; }
+  .voice-facts dt { font-size: 11px; color: var(--text-3); }
+  .voice-facts dd { margin: 0; font-family: var(--font-mono); font-size: 12px; }
+  .voice-slots { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 12px; }
+  .voice-slots th, .voice-slots td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .voice-slots tr.is-left-out { color: var(--text-3); }
+  .voice-near { display: inline-block; margin-right: 10px; white-space: pre; }
+}

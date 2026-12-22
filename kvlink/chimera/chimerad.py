@@ -35,6 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+import zlib
 
 from kvlink.chimera.abi import (
     CancellationRegistry,
@@ -79,6 +80,7 @@ from kvlink.chimera.direct_audio_ws_server import (
     DirectAudioSkydiveSession,
     DualMouthAdapter,
     DualMouthTurnStream,
+    RecordingShelf,
     RetconRollbackManager,
     VALID_VOICE_GREETING_MODES,
     normalize_mouth_mode,
@@ -683,6 +685,71 @@ def build_igor_direct_audio_request(
     }
 
 
+def build_igor_recording_request(
+    precomputed_payload: Mapping[str, Any],
+    instruction: str,
+    *,
+    igor_audio_url: str,
+    brain_model: str = "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+    max_tokens: int = DEFAULT_BRAIN_MAX_TOKENS,
+    available_ctx: Optional[int] = None,
+    greedy: bool = False,
+) -> tuple[str, dict[str, Any]]:
+    """Ask the brain something about one recording it has already heard, Thinking: Off.
+
+    The layout is the one the ear was trained and tested with: the sound, then the instruction on the next line,
+    no system prompt. `greedy` is how the word errors were measured.
+    """
+    raw_url = str(igor_audio_url or "").strip().rstrip("/")
+    if not raw_url or not _is_allowed_local_endpoint(raw_url):
+        raise ValueError(f"igor_audio_url must target loopback or private LAN, got {igor_audio_url!r}")
+    instruction = re.sub(r"<\|[^|>]*\|>", "", str(instruction or "")).strip()
+    if not instruction:
+        raise ValueError("instruction must not be empty")
+    is_muse = _is_muse_glimmer_brain(brain_model)
+    req_max = max(HARD_MIN_BRAIN_MAX_TOKENS, int(max_tokens))
+    if available_ctx is not None and int(available_ctx) > 0:
+        eff_max = min(req_max, max(HARD_MIN_BRAIN_MAX_TOKENS, int(available_ctx)))
+    else:
+        eff_max = min(req_max, 120_000) if is_muse else req_max
+    audio_urls = [_platoear_data_url(precomputed_payload)]
+    temperature = 0.0 if greedy else 1.0
+    top_k = 64 if is_muse else 20
+    if raw_url.endswith("/chat/completions"):
+        return raw_url, {
+            "model": str(brain_model),
+            "max_tokens": eff_max,
+            "messages": [{"role": "user", "content": f"<|patch|>\n{instruction}"}],
+            "image_data": audio_urls,
+            "temperature": temperature,
+            "top_p": 0.95,
+            "top_k": top_k,
+            "stream": True,
+        }
+    sampling_params: dict[str, Any] = {
+        "max_new_tokens": eff_max,
+        "temperature": temperature,
+        "top_p": 0.95,
+        "top_k": top_k,
+    }
+    if is_muse:
+        sampling_params["skip_special_tokens"] = False
+    return raw_url if raw_url.endswith("/generate") else f"{raw_url}/generate", {
+        "text": f"<|begin_of_text|><|start|>user<|message|><|patch|>\n{instruction}<|eot|>"
+        "<|start|>assistant to=user<|message|>",
+        "image_data": audio_urls,
+        "sampling_params": sampling_params,
+        "return_logprob": False,
+        "stream": True,
+    }
+
+
+def _going_round_in_circles(text: str) -> bool:
+    """True when the last 4,000 characters are nearly all repetition. Greedy decoding can do that without end."""
+    tail = text[-4000:].encode("utf-8")
+    return len(text) >= 4000 and len(zlib.compress(tail, 9)) < 0.12 * len(tail)
+
+
 def build_voice_greeting_llm_request(
     *,
     target_base_url: str,
@@ -1205,6 +1272,7 @@ class ChimeraDaemon:
             retconshear=self.retconshear,
         )
         self._direct_audio_audit_log: list[dict[str, Any]] = []
+        self._recording_shelf = RecordingShelf()  # recent recordings of each voice session, in memory only
         self._onset_guard_enabled = bool(onset_guard_enabled)
         self.onset_guard = OnsetBreathChimeGuard()
         self.steerspeech_clamp = SteerSpeechCH3v3DialClamp()
@@ -2053,6 +2121,7 @@ class ChimeraDaemon:
 
             eff_brain_fn = brain_turn_fn
             eff_brain_mode = per_organ["brain"]
+            eff_recording_fn = None
             has_flare_qwen4 = bool(
                 self.endpoints.qwen4_audio_url
                 or (self._flare_audio_enabled and self._flare_audio_url)
@@ -2302,6 +2371,61 @@ class ChimeraDaemon:
 
                 eff_brain_fn = _direct_neural_audio_brain_turn
                 eff_brain_mode = "live_neural"
+
+                async def _ask_about_recording(ask: dict[str, Any]) -> str:
+                    with self._lock:
+                        model = str(self.endpoints.brain_model or brain_model_cfg)
+                        url = str(self.endpoints.igor_audio_url or "").strip() or igor_url_cfg
+                    cancel_ev = ask["cancel_event"]
+                    target_url, req_body = build_igor_recording_request(
+                        ask["payload"],
+                        ask["instruction"],
+                        igor_audio_url=url or self._catalog_igor_audio_url or "",
+                        brain_model=model,
+                        max_tokens=self.endpoints.max_tokens,
+                        available_ctx=self._estimate_available_ctx(audio_tokens=int(ask["payload"]["num_tokens"])),
+                        greedy=bool(ask.get("greedy")),
+                    )
+
+                    def _run() -> str:
+                        written: list[str] = []
+                        looping = False
+
+                        def _watch(thought: str, said: str) -> None:
+                            nonlocal looping
+                            written.append(thought + said)
+                            if len(written) % 64 == 0 and _going_round_in_circles("".join(written)):
+                                looping = True
+                                cancel_ev.set()
+
+                        res = _http_post_sse_or_json(
+                            target_url, req_body, timeout_s=req_timeout, on_delta=_watch,
+                            cancel_event=cancel_ev, direct_answer_mode=True,
+                        )
+                        # Recorded here, in the worker, so a cancelled request still leaves what it produced.
+                        self._record_direct_audio_audit(
+                            {
+                                "session_id": ask.get("session_id"),
+                                "turn_id": ask.get("turn_id"),
+                                "route": "recording_question",
+                                "target_url": target_url,
+                                "model": model,
+                                "instruction": ask["instruction"],
+                                "cancelled": cancel_ev.is_set(),
+                                "stopped_looping": looping,
+                                "audio_hash_feature_digest": ask["payload"].get("hash_feature_digest"),
+                                "raw_content": str(res.get("raw_content") or ""),
+                                "token_ids": list(res.get("token_ids") or ()),
+                                "raw_response": res.get("raw_response") or {},
+                            }
+                        )
+                        if looping or _going_round_in_circles(str(res.get("raw_content") or "")):
+                            raise RuntimeError("The answer went round in circles, so it was stopped.")
+                        return split_think_and_say(str(res.get("raw_content") or ""))[1]
+
+                    return await asyncio.to_thread(_run)
+
+                eff_recording_fn = _ask_about_recording
             elif self.mode == "live":
                 # Hard Rule #8: NEVER send fake placeholder text to a text-only HTTP brain!
                 async def _direct_audio_offline_brain_turn(_turn_ctx: dict[str, Any]) -> dict[str, Any]:
@@ -2462,6 +2586,8 @@ class ChimeraDaemon:
                 tool_mode=eff_tool_mode,
                 audit_dir=self._flare_audit_dir,
                 max_tokens=self.endpoints.max_tokens,
+                recording_fn=eff_recording_fn,
+                recording_shelf=self._recording_shelf,
             )
 
     def register_ws_session(self, session: DirectAudioSkydiveSession) -> None:
@@ -3950,6 +4076,7 @@ __all__ = [
     "encode_qwen4_text_tokens",
     "build_flare_qwen4_direct_audio_request",
     "build_igor_direct_audio_request",
+    "build_igor_recording_request",
     "normalize_voice_reasoning_effort",
     "VALID_VOICE_GREETING_MODES",
     "DEFAULT_VOICE_GREETING_MODE",
