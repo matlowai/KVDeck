@@ -14,7 +14,7 @@
 
 **The code is public too:** [`experiments/echo_chain/`](../../experiments/echo_chain/), a single Python file with its tests. KVDeck does not use it yet.
 
-**In short, so far:** as right as normal reading, on ordinary projects and on look-alikes, where our present rule slips.
+**In short, so far:** nearly as right as normal reading, on ordinary projects and on look-alikes, where our present rule slips. Over all our tests of December 22 with the same questions for all (2,179 questions, 287 sets, many of them made to be hard): echo chain 97.8%, present rule 92.0%, normal reading 98.5%. We tuned the recipe on these sets, so they flatter it. A test on 24 sets that it has never seen is running. The questions, and what would prove us wrong, were written down first.
 
 **This page shows work while it happens.** It runs on our test engine only, and it may still hit a wall. If it does, we will write that here.
 
