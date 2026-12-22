@@ -1436,6 +1436,7 @@ class DirectAudioSkydiveSession:
             "mouth_ready": bool(self.mouth.execution_mode == "live_neural"),
             "include_xray": bool(self.include_xray),
             "record_takes": voice_takes.recording_on(),
+            "accepts_playback_left": True,
             "greeting_mode": self.default_greeting_mode,
             "greeting_text": self.default_greeting_text,
             "per_organ_modes": dict(self.per_organ_modes),
@@ -2994,6 +2995,13 @@ class DirectAudioSkydiveSession:
             }
             await self._emit_json(resp)
             return resp
+
+        if mtype == "playback_left":
+            # The page may play a reply slower or later than it was sent. Only it knows when he is really done.
+            left_s = float(msg.get("ms") or 0.0) / 1000.0
+            if math.isfinite(left_s) and int(msg.get("epoch") or 0) >= self._epoch:
+                self._playing_until = time.monotonic() + min(120.0, max(0.0, left_s))
+            return {"type": "playback_left_ack"}
 
         if mtype == "ping":
             resp = {"type": "pong", "ts": round(time.time(), 4)}

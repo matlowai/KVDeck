@@ -21,6 +21,7 @@ import {
 import { renderNeuralXrayStripHtml, shouldShowNeuralXray } from "./neural_xray.js";
 import { renderVoicePipelinePill } from "./pipeline_topology.js";
 import { createTakeRecorder } from "./voice_takes.js";
+import { createVoicePerformer, createVoiceRack } from "./voice_rack.js";
 import {
   DEFAULT_VOICE_GREETING_MODE,
   DEFAULT_VOICE_GREETING_TEXT,
@@ -62,6 +63,7 @@ export function createVoiceStageController({
   let lastAecBadgeText = "";
 
   let avatarHost = null;
+  const performer = createVoicePerformer({ onAct: (trick) => avatarHost?.play(trick) });
   let takes = null;
   let takeSource = null;
   async function startTakes() {
@@ -79,6 +81,7 @@ export function createVoiceStageController({
         const r = state.audioReceiver;
         return r ? { active: r.getSpeakerState().speakerActive, level: r.getOutputLevel() } : null;
       },
+      rack: createVoiceRack({ panel: $("voice-rack"), performer, replay: () => state.audioReceiver?.replayLast() }),
     });
     avatarHost.show();
   }
@@ -89,6 +92,12 @@ export function createVoiceStageController({
       defaultSampleRate: 24000,
       echoTailMs: DEFAULT_ECHO_TAIL_MS,
       enableSpeakerOutput: true,
+      character: performer,
+      onPlaybackLeft: (ms, epoch) => {
+        if (state.voiceSessionReady?.accepts_playback_left && state.audioWs?.readyState === 1) {
+          state.audioWs.send(JSON.stringify({ type: "playback_left", ms, epoch }));
+        }
+      },
       takeRecorder: {
         // Only when the server says it is recording takes (KVLINK_RECORD_VOICE=1).
         attach: (ctx, node) => { takeSource = [ctx, node]; return startTakes(); },

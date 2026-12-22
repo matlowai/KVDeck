@@ -186,5 +186,18 @@ class ConversationMemoryTests(unittest.TestCase):
         assert short._hold_opening("sure.", last=True) == "Yes, sure." and short._prefill == 2
 
 
+    def test_the_page_can_say_how_long_he_will_still_be_heard(self):
+        import asyncio
+
+        s = bare_session()
+        s._epoch = 4
+        asyncio.run(s.handle_control_message({"type": "playback_left", "ms": 5000, "epoch": 4}))
+        assert s.is_audible
+        asyncio.run(s.handle_control_message({"type": "playback_left", "ms": 0, "epoch": 4}))
+        assert not s.is_audible
+        asyncio.run(s.handle_control_message({"type": "playback_left", "ms": 5000, "epoch": 3}))
+        assert not s.is_audible  # an interrupted reply
+
+
 if __name__ == "__main__":
     unittest.main()

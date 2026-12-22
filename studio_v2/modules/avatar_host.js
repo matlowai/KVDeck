@@ -17,7 +17,7 @@ export function avatarState(orbClass, speakerActive) {
   return ["check", "listening", "thinking", "muted"].includes(s) ? s : s === "recording" || s === "ptt" ? "listening" : "check";
 }
 
-export function createAvatarHost({ orb, bar, getVoice }) {
+export function createAvatarHost({ orb, bar, getVoice, rack = null }) {
   let face = null, raf = 0, token = 0, current = "", box = null;
   const tick = () => {
     if (!face) return;
@@ -28,7 +28,7 @@ export function createAvatarHost({ orb, bar, getVoice }) {
   };
   const stop = () => { cancelAnimationFrame(raf); token += 1; face?.destroy(); face = null; box?.remove(); box = null; orb.removeAttribute("data-avatar"); };
   async function show(id = read(KEY, "penguin")) {
-    const a = AVATARS.find((x) => x.id === id) || AVATARS[0]; stop(); current = a.id; const mine = token; paintBar();
+    const a = AVATARS.find((x) => x.id === id) || AVATARS[0]; stop(); current = a.id; const mine = token; rack?.setBird(a.id); paintBar();
     if (!a.load) return;
     try {
       const mount = await a.load(); if (mine !== token) return;
@@ -41,6 +41,7 @@ export function createAvatarHost({ orb, bar, getVoice }) {
     if (!bar) return;
     bar.replaceChildren(...AVATARS.map((a) => button(a.label, a.id === current, () => { write(KEY, a.id); show(a.id); })));
     if (current === "penguin") bar.append(button("Change outfit", false, () => { const n = OUTFITS[(OUTFITS.indexOf(read(KEY + ".outfit", "scarf")) + 1) % OUTFITS.length]; write(KEY + ".outfit", n); face?.setOutfit?.(n); face?.play?.("hop"); }, "Scarf, crown, goggles or none"));
+    if (rack) bar.append(button("Voice character", rack.isOpen(), () => { rack.toggle(); paintBar(); }, "Sliders for how he sounds"));
   }
-  return { show, stop };
+  return { show, stop, play: (trick) => face?.play?.(trick) };
 }

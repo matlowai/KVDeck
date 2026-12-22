@@ -123,6 +123,8 @@ export function createEpochSafeAudioReceiver({
   enableSpeakerOutput = false,
   adaptiveAec = undefined,
   takeRecorder = null,
+  character = null,
+  onPlaybackLeft = () => {},
   onPlayPcm = () => {},
   onStopPlayback = () => {},
 } = {}) {
@@ -145,6 +147,7 @@ export function createEpochSafeAudioReceiver({
   let aec3ReferenceRouted = false;
   let speakerUnlocked = false;
   let nextPlayTime = 0;
+  let replaying = false;
   const activeSources = new Set();
   let speakerRms = 0;
   let speakerEndMs = 0;
@@ -191,6 +194,7 @@ export function createEpochSafeAudioReceiver({
   }
 
   function playToSpeaker(samples, sampleRate, epoch = activeEpoch) {
+    if (!samples.length) return;
     const nowMs = Date.now();
     const chunkMs = (samples.length / Math.max(1, sampleRate)) * 1000;
     speakerRms = computeRms(samples);
@@ -212,7 +216,7 @@ export function createEpochSafeAudioReceiver({
       // When starting, or after running dry, wait a moment so a late piece does not cause a stutter.
       const ranDry = nextPlayTime <= ctx.currentTime;
       const startAt = ranDry ? ctx.currentTime + PLAYBACK_HEAD_START_S : nextPlayTime;
-      takeRecorder?.piece({ sessionId: activeSessionId, epoch, startAt, seconds: buf.duration, ranDry });
+      if (!replaying) takeRecorder?.piece({ sessionId: activeSessionId, epoch, startAt, seconds: buf.duration, ranDry });
       activeSources.add(src);
       src.onended = () => {
         activeSources.delete(src);
@@ -224,13 +228,34 @@ export function createEpochSafeAudioReceiver({
       };
       src.start(startAt);
       nextPlayTime = startAt + buf.duration;
+      character?.scheduled?.({ inMs: Math.max(0, (startAt - ctx.currentTime) * 1000), samples: samples.length, sampleRate });
+      onPlaybackLeft(Math.round((nextPlayTime - ctx.currentTime) * 1000), epoch);
     } catch {
       // Fallback cleanly in headless environments
     }
   }
 
+  /** The character keeps back the last few hundredths of a second until it knows the reply is over. */
+  function finishCharacter() {
+    const tail = character?.finish();
+    if (tail?.samples.length && !interrupted) playToSpeaker(tail.samples, tail.sampleRate, tail.epoch);
+  }
+
+  /** Play the last reply again with whatever the character sounds like now. */
+  function replayLast() {
+    const last = character?.last();
+    if (!last || character.busy()) return false; // never cut off a reply that is still arriving
+    flushSpeakerOutput();
+    replaying = true;
+    for (const piece of character.perform(last)) playToSpeaker(piece, last.sampleRate, activeEpoch);
+    replaying = false;
+    onPlayPcm(new Float32Array(1), { sampleRate: last.sampleRate, epoch: activeEpoch, sessionId: activeSessionId });
+    return true;
+  }
+
   function flushSpeakerOutput() {
     takeRecorder?.finish("interrupted");
+    character?.stop();
     for (const src of activeSources) {
       try {
         src.stop();
@@ -355,6 +380,7 @@ export function createEpochSafeAudioReceiver({
       if (msg.provider_receipt && typeof msg.provider_receipt === "object") {
         latestProviderReceipt = msg.provider_receipt;
       }
+      if (t === "turn_complete" || t === "test_mouth_ack") finishCharacter();
       if (t === "session_ready" || t === "config_ack") {
         if (msg.session_id) activeSessionId = String(msg.session_id);
         if (typeof msg.epoch === "number") activeEpoch = Math.max(activeEpoch, Math.trunc(msg.epoch));
@@ -379,6 +405,7 @@ export function createEpochSafeAudioReceiver({
           aec?.setCalibrationGreetingActive(true);
         }
       } else if (t === "voice_greeting_ack") {
+        finishCharacter();
         aec?.setCalibrationGreetingActive(false);
       } else if (t === "thinking" && !msg.is_calibration_greeting) {
         aec?.setCalibrationGreetingActive(false);
@@ -416,7 +443,7 @@ export function createEpochSafeAudioReceiver({
       if (!pcm.length) return { accepted: false, reason: "empty_pcm" };
       playedChunks += 1;
       const sr = meta.sampleRate || defaultSampleRate;
-      playToSpeaker(pcm, sr, ep);
+      playToSpeaker(character ? character.process(pcm, { sampleRate: sr, epoch: ep }) : pcm, sr, ep);
       onPlayPcm(pcm, { sampleRate: sr, epoch: ep, sessionId: activeSessionId });
       return { accepted: true, samplesCount: pcm.length, epoch: ep };
     },
@@ -437,6 +464,7 @@ export function createEpochSafeAudioReceiver({
     },
 
     flushSpeakerOutput,
+    replayLast,
     disposeSpeakerOutput,
     unlockSpeaker,
     playBase64Pcm16,
