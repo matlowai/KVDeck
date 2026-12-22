@@ -70,6 +70,28 @@ The longest one was about a sheet of house rules. We stopped it by hand after 20
 
 Changing only the file name and keeping all values was worse: none of the 3 finished answers was right, and the others were still thinking when we stopped them.
 
+## Several decks at once
+
+The idea: split the bricks into small decks with no look-alikes together, ask all decks at the same time, let a script join the answers, and let a normal read of everything confirm them. An early answer, and then a safe one.
+
+It works, but one deck is faster. Model files from Transformers, thinking on, one question at a time, questions about the whole set such as "which file has the largest", "how many files", "list all". 12 questions per size, one run:
+
+| | Right, 100,000 tokens in 73 files | Typical time | Right, 200,000 tokens in 143 files | Typical time |
+|---|---|---|---|---|
+| **One deck** | 11 of 12 | 1.0 s | 12 of 12 | 1.3 s |
+| Normal reading, already in the cache | 12 of 12 | 0.9 s | 12 of 12 | 1.4 s |
+| 7 decks at once, joined by a script | 12 of 12 | 4.2 s | 12 of 12 | 4.2 s |
+| The same, confirmed by the full read | 12 of 12 | 7.4 s | 11 of 12 | 13.0 s |
+| Normal reading, first time | 12 of 12 | 5.2 s | 12 of 12 | 9.7 s |
+
+On ordinary questions (52, about 95,000 tokens, new files) one deck and seven even decks had all of them right, like normal reading, and decks without look-alikes had 51.
+
+The reason is simple. Several decks solve a problem that [the new rule](how-a-perfect-law-fell.md) already solved: look-alikes in one deck. What is left is the price. A question waits for the slowest deck, and the decks together write about five times as much.
+
+Bricks have to be compiled first: 6.7 seconds for one deck of 100,000 tokens, 16.1 seconds for 200,000. That is not in the table.
+
+**What we keep is the check.** We planted 14 wrong answers, and a quick second look by the full read let none of them through. It also refused 5 of 21 right ones, which costs time. It could stand in front of actions that must not go wrong.
+
 ## The filler that spoiled a morning
 
 Our engine stores memory in pages of 64 tokens. When the text in front of a brick does not end on a full page, the engine adds filler. Our made-up files did not end on a full page. So a crumb of filler stuck to the title line of the next file, and the model took the whole file for a comment.
