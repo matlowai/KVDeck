@@ -25,7 +25,7 @@ Compiling each file behind the files already loaded is a simple form of linking.
 
 ## What we can say today
 
-- Joining stored files can answer as well as normal reading in our tests, if each file was compiled behind the ones before it and the first page [says nothing misleading about the files](how-a-perfect-law-fell.md#the-second-fault-our-own-map).
+- Joining stored files answered as well as normal reading in most of our tests of facts (comparison questions such as "which file has the largest value?" are not tested yet), if each file was compiled behind the ones before it and the first page [says nothing misleading about the files](how-a-perfect-law-fell.md#the-second-fault-our-own-map).
 - After an edit, only the changed file is compiled.
 - Law 10, "the same text in front of every brick", is wrong on three models.
 
@@ -43,11 +43,24 @@ Compiling each file behind the files already loaded is a simple form of linking.
 
 ## Earlier work by others
 
-> **To do: this section is not finished.** We have not yet checked whether other people have already described this fault or this repair. We do not claim to be first with either.
+**Others described the main fault, and the main idea of our repair, before we wrote this page.** We searched on December 22, 2026 and read the papers below. We may have missed some, and we do not claim to be first with anything here.
 
-Joining stored pieces of a KV cache is not our idea alone. These papers were already known to us, and we name them elsewhere in this repository:
+*The fault.* Peng and colleagues joined passages that were stored separately. The model often gave an answer from a similar passage, and usually lost more when the other passages were of the same kind. ATTUNER found that one stored document stays readable, and that trouble starts when the model must work with several.
 
-- Yang et al., *KVLink: Accelerating Large Language Models via Efficient KV Cache Reuse*, [arXiv:2502.16002](https://arxiv.org/abs/2502.16002). They train the model for it. We [compared with it](../SCOREBOARD.md) in December.
-- EPIC, [arXiv:2410.15332](https://arxiv.org/abs/2410.15332), and CacheBlend (EuroSys '25). Both read part of the text again when they join pieces. [Our comparison](../STAGE35A_PRIOR_ART_AND_SCALING.md) used our own versions of them, and their authors have not checked those.
+*The repair.* Storing a piece with its neighbours in front is known as "warm" reuse. Cache-Craft did it in 2025. Kamera and AKV also keep such pieces after earlier ones are removed, and only shift their positions.
 
-Still to be read with this question in mind: do they describe pieces that lose track of their document? Do they compile a piece behind its neighbours? If you know a paper that belongs here, please [open an issue](https://github.com/matlowai/KVDeck/issues).
+*Company that is thrown away.* EPIC used four dummy tokens, FusionRAG similar passages, and SurroKV one fixed text. Peng and colleagues also tried text of the same kind. It helped, sometimes only a little, and mostly fell well short of normal reading.
+
+*A warning for us.* In the Boxoffice test, a stored piece can remember that it was "the largest so far". With other neighbours that is wrong, and one method fell from 0.98 to 0.00. These pages report no test of such comparison questions.
+
+| What we saw | Described before? |
+|---|---|
+| Look-alike files get mixed up | Yes: [Peng et al.](https://arxiv.org/abs/2611.06397), [ATTUNER](https://arxiv.org/abs/2609.36722) |
+| "Only one file is loaded" | We did not find it |
+| Compile behind neighbours, then move or remove | Yes, in parts: [Cache-Craft](https://arxiv.org/abs/2502.15734), [Kamera](https://arxiv.org/abs/2606.23581), [AKV](https://arxiv.org/abs/2610.28577) |
+| Company in front, then dropped | Yes: [EPIC](https://arxiv.org/abs/2410.15332), [FusionRAG](https://arxiv.org/abs/2601.12904), [SurroKV](https://arxiv.org/abs/2612.32638) |
+| Facts return, exact quoting is lost | We did not find it |
+| A file list makes a loaded file look absent | We did not find it |
+| Easy tests hide the fault | Yes, in related forms: [Boxoffice](https://arxiv.org/abs/2609.31415), [Kamera](https://arxiv.org/abs/2606.23581) |
+
+"We did not find it" does not mean that nobody did it. The picture of compiling and linking is not ours either: EPIC uses it too. If you know a paper that belongs here, please [open an issue](https://github.com/matlowai/KVDeck/issues).

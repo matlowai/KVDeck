@@ -30,7 +30,7 @@ No gain at all.
 
 ## One library for everything
 
-Next we tried five realistic sample files, the same for every kind of brick. On shuffled code files that gave 41 of 64, and the old way got 43 on the same questions. Made-up files that looked like the test files gave 64. The company has to match. In the PyTorch test, three code modules in front hardly helped a brick of JSON settings.
+Next we tried five realistic sample files, the same for every kind of brick. On shuffled code files that gave 41 of 64, and the old way got 43 on the same questions. Made-up files that looked like the test files gave 64. On our files, the company had to match. In the PyTorch test, three code modules in front hardly helped a brick of JSON settings.
 
 ## Correcting the stored values
 

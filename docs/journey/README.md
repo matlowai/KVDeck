@@ -76,6 +76,8 @@ The most promising idea compiles a brick behind made-up files and then takes the
 
 ## 8. What it means
 
+**We were not the first to see this.** Other groups described the mix-up of similar texts, and repairs close to ours, before we did. [Who did what](kv-cache-as-ram.md#earlier-work-by-others).
+
 A KV cache can work a little like RAM: load a piece, move it, take it out. But loading is not enough. When programmers build a program from parts, a *linker* makes sure that every part knows where the others are. Bricks need one too. **We had built a loader and called it a linker.**
 
 Today the repair costs us something. A brick belongs to its workspace, and you cannot simply carry it to another project. Bricks that know nothing of each other and still answer as well as normal reading are the goal, and we are not there.
