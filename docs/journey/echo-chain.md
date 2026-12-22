@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 16:01 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 17:01 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Seven whole projects of 60,000 to 200,000 tokens, 24,000 loaded at a time. Smaller sets of mostly 7 files |
@@ -59,6 +59,8 @@ The same 120 questions per project for all three, files swapped in from RAM and 
 On ordinary code all three are the same. On look-alikes the echo chain was right 27 times where the new rule was wrong, and wrong 3 times where that was right. Nearly all of that comes from Isaac Lab. Against normal reading it is 8 to 7.
 
 It also read less. Over a whole session on the four ordinary projects, compiling, edits and questions together, the model read 1.86 million tokens with the echo chain, 2.57 million with the new rule, and 10.5 million with normal reading that starts afresh for every question.
+
+**The present version, once more on all seven.** Its fronts differ from version 4 in about 1 of 100 lines. One run each, the same questions, all seven projects together, of 840: present version 774, version 4 779, new rule 771, normal reading 779. Question by question it was right 8 times where normal reading was wrong, and wrong 13 times where that was right. That is within chance (sign test p = 0.38), but it is not a gain either.
 
 (Flask with the new rule is the repeat on our newest engine. The first run had 104, that is why [the page on real codebases](real-codebases.md) says 439.)
 
@@ -130,6 +132,6 @@ The echo chain now goes around this: wording that two files share is not shown t
 - Questions about what is *not* in a file, with the present version.
 - Old values in the echo of look-alike files, with more sets.
 - Can a brick be carried into another project, with other neighbours?
-- The present version on the whole projects. Other models. Thinking off.
+- Other models. Thinking off.
 
 One trap we fell into: marking the left-out lines with "..." made the model call the *real* files truncated. A blank line works better.
