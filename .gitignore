@@ -38,3 +38,14 @@ venv/
 *.log
 *.tmp
 tmp/
+
+# Private working notes: hand-overs, agent-to-agent reviews and session notes never belong in this public repo
+*.private.md
+HANDOFF*.md
+SESSION_NOTE*.md
+LOOKBACK_*.md
+answer_*.md
+docs/pilot/
+docs/rsi_plan/
+agents_live/
+.lab_ops/
