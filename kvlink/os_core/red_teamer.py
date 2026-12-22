@@ -1,9 +1,10 @@
 """Blind Clean-Room `/check` Config & Diff Red-Teamer (`Table 202` + Ritual #4).
 
 Enforces strict anti-sycophancy clean-room verification before accepting any config or diff:
-  1. **Zero Writer-Reasoning Leakage (Ritual #4):** Hard-strips ALL `<think>...</think>`,
-     unclosed `<think>` tails, `reasoning_content`, and narrative justification prose from
-     both `spec` and `diff_or_config` BEFORE sending anything to the verifier.
+  1. **Less Writer-Reasoning Leakage (Ritual #4):** Drops `reasoning_content` fields and the
+     reasoning that stands before a patch (`crosscheck.strip_patch_wrapper`). Nothing from the
+     first patch header on, and nothing inside a source or config file, is removed; reasoning
+     written there reaches the verifier.
   2. **B4 Spec-Sandwiching:** Pins the acceptance/config `spec` BEFORE the artifact AND
      repeats a crisp Spec-Verification Checklist AFTER the artifact to prevent diff-anchor
      spec amnesia.
@@ -39,9 +40,12 @@ from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX
 
 from .backend_discovery import compute_effective_max_tokens, query_max_model_len
 from .crosscheck import (
+    _artifact_text,
+    _defuse_markers,
     _extract_spec_checklist_items,
+    _reply_body,
     has_writer_reasoning,
-    strip_writer_reasoning,
+    strip_patch_wrapper,
 )
 
 RedTeamVerdict = Literal["PASS", "WARN", "FAIL"]
@@ -90,9 +94,6 @@ RED_TEAM_SYSTEM_PROMPT: str = (
     "Respond strictly with JSON matching the schema: "
     "{verdict: 'PASS'|'WARN'|'FAIL', findings: [{severity, line_or_key, issue, fix}]}."
 )
-
-_THINK_PAIRED_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
-_THINK_CLOSE_RE = re.compile(r"</think>", re.IGNORECASE)
 
 # Local static audit patterns (for offline deterministic fallback)
 _MAX_TOKENS_ASSIGN_RE = re.compile(
@@ -208,21 +209,12 @@ class RedTeamReport:
 
 
 def _extract_artifact_text(diff_or_config: str | Mapping[str, Any]) -> tuple[str, bool]:
-    had_reasoning = has_writer_reasoning(diff_or_config)
+    text = _artifact_text(
+        diff_or_config, ("diff_or_config", "diff", "patch", "config", "content", "artifact", "text")
+    )
     if isinstance(diff_or_config, Mapping):
-        clean_map = strip_writer_reasoning(diff_or_config)
-        raw_text = ""
-        for field_name in ("diff_or_config", "diff", "patch", "config", "content", "artifact", "text"):
-            val = clean_map.get(field_name)
-            if isinstance(val, str) and val.strip():
-                raw_text = val
-                break
-        if not raw_text:
-            raw_text = json.dumps(clean_map, indent=2, sort_keys=True, ensure_ascii=False)
-        sanitized = strip_writer_reasoning(raw_text)
-    else:
-        sanitized = strip_writer_reasoning(str(diff_or_config or ""))
-    return sanitized, had_reasoning
+        return text, has_writer_reasoning(diff_or_config)
+    return text, text != str(diff_or_config or "")
 
 
 def build_blind_red_team_prompt(
@@ -235,8 +227,8 @@ def build_blind_red_team_prompt(
     """Build a Ritual #4 blind clean-room spec-sandwiched red-team prompt.
 
     Guarantees:
-      - ALL writer `<think>` blocks, `reasoning_content`, and narrative justifications are
-        hard-stripped before prompt assembly.
+      - `reasoning_content` fields and writer reasoning before a patch are stripped; nothing
+        a patch tool would read is.
       - The `spec` appears BEFORE the artifact AND a repeated Spec-Verification Checklist
         appears AFTER the artifact (B4 anti-amnesia sandwich).
     """
@@ -247,16 +239,11 @@ def build_blind_red_team_prompt(
         )
 
     spec_had_reasoning = has_writer_reasoning(spec)
-    sanitized_spec = strip_writer_reasoning(str(spec or ""))
+    sanitized_spec = strip_patch_wrapper(str(spec or "")).strip()
     sanitized_artifact, artifact_had_reasoning = _extract_artifact_text(diff_or_config)
 
-    # Extra defense-in-depth pass in case nested tags remained
-    if has_writer_reasoning(sanitized_spec):
-        sanitized_spec = strip_writer_reasoning(sanitized_spec)
-    if has_writer_reasoning(sanitized_artifact):
-        sanitized_artifact = strip_writer_reasoning(sanitized_artifact)
-
-    clean_room_ok = (not has_writer_reasoning(sanitized_spec)) and (not has_writer_reasoning(sanitized_artifact))
+    # Nothing left to strip around the artifact. Tags inside it are its own content.
+    clean_room_ok = strip_patch_wrapper(sanitized_artifact) == sanitized_artifact
     checklist = _extract_spec_checklist_items(sanitized_spec)
     checklist_lines = "\n".join(
         f"  {idx}. [ ] Verify against spec: {item}" for idx, item in enumerate(checklist, start=1)
@@ -286,7 +273,7 @@ def build_blind_red_team_prompt(
     )
 
     return SandwichedRedTeamPrompt(
-        prompt=prompt,
+        prompt=_defuse_markers(prompt),
         system_prompt=RED_TEAM_SYSTEM_PROMPT,
         sanitized_spec=sanitized_spec,
         sanitized_artifact=sanitized_artifact,
@@ -304,31 +291,24 @@ def parse_red_team_json(raw_text: str) -> tuple[bool, RedTeamVerdict, tuple[RedT
     if not text:
         return False, "FAIL", (), "Empty red-team verifier response"
 
-    body = _THINK_PAIRED_RE.sub("", text)
-    if _THINK_CLOSE_RE.search(body):
-        matches = list(_THINK_CLOSE_RE.finditer(body))
-        body = body[matches[-1].end() :]
-    body = body.strip()
-    if body.startswith("```"):
-        body = re.sub(r"^```(?:json)?\s*", "", body, flags=re.IGNORECASE)
-        body = re.sub(r"\s*```$", "", body)
-        body = body.strip()
-
-    obj: Optional[dict[str, Any]] = None
-    try:
-        parsed = json.loads(body)
-        if isinstance(parsed, dict):
-            obj = parsed
-    except Exception:
-        start = body.find("{")
-        end = body.rfind("}")
-        if start != -1 and end > start:
+    def _loads(body: str) -> Optional[dict[str, Any]]:
+        start, end = body.find("{"), body.rfind("}")
+        for candidate in (body, body[start : end + 1] if 0 <= start < end else ""):
             try:
-                parsed = json.loads(body[start : end + 1])
-                if isinstance(parsed, dict):
-                    obj = parsed
+                parsed = json.loads(candidate)
             except Exception:
-                obj = None
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+        return None
+
+    # Try the reply as it stands first: findings may quote think tags from the patch.
+    try:
+        obj = json.loads(text)
+    except Exception:
+        obj = None
+    if not isinstance(obj, dict):
+        obj = _loads(_reply_body(text))
 
     if obj is None:
         return False, "FAIL", (), "Failed to parse JSON object from red-team verifier response"
@@ -663,13 +643,17 @@ def run_blind_red_team_check(
         )
 
     content = ""
+    finish_reason = None
     choices = resp_obj.get("choices")
     if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+        finish_reason = choices[0].get("finish_reason")
         msg = choices[0].get("message")
         if isinstance(msg, Mapping):
             content = str(msg.get("content") or "")
 
     parse_ok, verdict, findings, parse_err = parse_red_team_json(content)
+    if finish_reason == "length":
+        parse_ok, parse_err = False, "reply cut off at the token limit; not checked"
     if not parse_ok:
         return RedTeamReport(
             ok=False,

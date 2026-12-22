@@ -851,7 +851,8 @@ class TestSprint1BlindRedTeamer(unittest.TestCase):
         self.assertTrue(prompt_obj.clean_room_verified)
         self.assertNotIn(secret_thought, prompt_obj.prompt)
         self.assertNotIn("<think>", prompt_obj.prompt.lower())
-        self.assertNotIn("makes benchmarks finish faster", prompt_obj.prompt)
+        # A note after the patch is shown: nothing from the first header on is removed.
+        self.assertIn("makes benchmarks finish faster", prompt_obj.prompt)
 
         # Verify B4 spec-sandwiching: spec appears BEFORE diff AND checklist appears AFTER diff
         idx_spec_before = prompt_obj.prompt.index("=== PINNED SPECIFICATION (BEFORE ARTIFACT) ===")
