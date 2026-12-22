@@ -28,12 +28,12 @@ def lines(text):
 
 
 def test_first_file_stands_alone():
-    assert E.shown([], MAIL) == [] and E.echo("TOP\n", [], MAIL) == "TOP\n" and E.by_reference([], MAIL) == []
+    assert E.shown([], MAIL) == [] and E.echo("TOP\n", [], MAIL) == "TOP\n" and E.by_reference({}, MAIL) == []
 
 
 def test_title_and_lines_that_look_alike():
     (front,) = E.shown([MAIL], AREA)
-    assert E.by_reference([MAIL], AREA) == [] and lines(front)[0] == "### FILE: app/mail.py"
+    assert E.by_reference({1: MAIL}, AREA) == [] and lines(front)[0] == "### FILE: app/mail.py"
     assert "import os" in front and 'BUILD_LABEL = "AB-11111"' in front and "    size: int = 12" in front
     assert "smtplib.SMTP" not in front and "sendmail" not in front and "Sends letters" not in front and "x x" not in front
 
@@ -92,9 +92,26 @@ def test_the_nearest_twin_goes_first():
     assert exact in E.shown([exact, *others], twin("new", "AB-9"))
 
 
+SHEET = "Greet people within a minute, even when the queue is long. A guest who is unhappy can have the money back within {} days when they bring the receipt with the date on it."
+
+
+def sheet(name, days, hour):
+    return f"### FILE: rules/{name}.md\n# House rules\n\n{SHEET.format(days)}\n\nMusic is allowed until {hour} in the evening, and it should be quiet enough that two people can talk without leaning in.\n\nThe last order is taken at half past five.\n"
+
+
+def test_sheets_with_the_same_paragraphs_are_near_twins():
+    a, b = sheet("blue", 30, "nine"), sheet("amber", 60, "eleven")
+    assert E.shown([a], b) == [a] and E.shown([MAIL], b) != [MAIL]
+    same = references("ab", [a, b])
+    assert E.repairs({"a": a, "b": b}, same) == [] and E.repairs({"b": b}, same) == ["b"]
+    assert E.repairs({"a": a.replace(" 30 ", " 45 "), "b": b}, same) == []  # words that the two never shared
+    assert E.repairs({"a": a.replace("leaning in", "shouting"), "b": b}, same) == ["b"]  # words inside a long line that both had
+    assert E.repairs({"a": a.replace("The last order is taken", "No order is taken"), "b": b}, same) == ["b"]
+
+
 def test_without_twins_nothing_stands_whole():
     files = [twin(f"n{i}", f"AB-{i}") for i in range(3)]
-    assert E.by_reference(files[:2], files[2], twins=0) == []
+    assert E.by_reference(dict(enumerate(files[:2])), files[2], twins=0) == []
     assert [lines(s) for s in E.shown(files[:2], files[2], twins=0)] == [[f"### FILE: settings_n{i}.py", f'TAG = "AB-{i}"'] for i in range(2)]
 
 
@@ -104,7 +121,7 @@ def test_without_twins_nothing_stands_whole():
 def test_every_look_alike_shows_the_lines_that_differ():
     files = [conf(f"n{i}", 80 + i) for i in range(7)]
     front = E.shown(files[:6], files[6])
-    assert E.by_reference(files[:6], files[6]) == []
+    assert E.by_reference(dict(enumerate(files[:6])), files[6]) == []
     assert all(s.startswith(f"### FILE: conf/n{i}.json\n") and f'"port": {80 + i},' in s and f'"region": "n{i}"' in s for i, s in enumerate(front))
 
 
@@ -168,7 +185,7 @@ def test_a_look_alike_also_shows_what_the_new_file_lacks():
 
 
 def references(names, files):
-    return {name: E.by_reference(files[:k], files[k]) for k, name in enumerate(names)}
+    return {name: E.by_reference(dict(zip(names, files[:k])), files[k]) for k, name in enumerate(names)}
 
 
 def without(names, files, gone):
@@ -177,9 +194,9 @@ def without(names, files, gone):
 
 def test_what_a_brick_holds_only_as_same_as_before():
     a, b = twin("a", "AB-1"), twin("b", "AB-2")
-    mine = b.split("\n")[1:]
-    assert E.by_reference([], b) == [] and E.by_reference([MAIL], AREA) == []
-    assert [(mine[i], mine[j]) for i, j in E.by_reference([a], b)] == [("def step_0(value):", "    return value + 11")]
+    mine = [line for line in b.split("\n")[1:] if line.strip()]
+    assert E.by_reference({}, b) == [] and E.by_reference({1: MAIL}, AREA) == []
+    assert [(mine[i], mine[j], who) for i, j, who in E.by_reference({"a": a}, b)] == [("def step_0(value):", "    return value + 11", ["a"])]
 
 
 def test_repairs_after_a_removal():
@@ -192,7 +209,7 @@ def test_repairs_after_a_removal():
 
 def test_after_the_repair_nothing_is_left_to_do():
     files, names = [twin(f"n{i}", f"AB-{i}") for i in range(5)], list("abcde")
-    same = references(names, files) | {"b": E.by_reference([], files[1])}
+    same = references(names, files) | {"b": E.by_reference({}, files[1])}
     assert E.repairs(without(names, files, "a"), same) == []
 
 
@@ -201,8 +218,17 @@ def test_an_edited_twin():
     same = references("ab", [a, b])
     new = a.replace("value + 5\n", "value * 50\n")
     assert E.repairs({"a": new, "b": b}, same) == ["b"]
-    assert E.repairs({"a": new, "b": b}, same | {"b": E.by_reference([new], b)}) == []
+    assert E.repairs({"a": new, "b": b}, same | {"b": E.by_reference({"a": new}, b)}) == []
     assert E.repairs({"a": a.replace("AB-1", "AB-7"), "b": b}, same) == []  # a line the two never shared
+    assert E.repairs({"b": b, "a": new}, same | {"a": E.by_reference({"b": b}, new)}) == ["b"]  # an edited file moves to the end
+
+
+def test_an_edited_file_also_sees_the_later_ones():
+    first, others = conf("a", 1).replace('"workers": 4', '"workers": 9'), [conf("b", 2), conf("c", 3)]
+    front = E.echo("TOP\n", [], first, later=others)
+    assert front.startswith("TOP\n### FILE: conf/b.json\n") and front.count('"workers": 4') == 2
+    assert E.echo("TOP\n", others[:1], first, later=others[1:]) == front
+    assert E.echo("TOP\n", [], twin("a", "AB-1"), later=[twin("b", "AB-2")]) == "TOP\n"  # a later near twin is not shown
 
 
 def test_a_line_that_only_the_second_version_shared():
@@ -212,6 +238,19 @@ def test_a_line_that_only_the_second_version_shared():
     assert E.repairs({"1": one, "3": three}, same) == ["3"]
     assert E.repairs({"1": one, "2": two.replace("value * 50", "value / 9"), "3": three}, same) == ["3"]
     assert E.repairs({"2": two, "3": three}, same) == ["2"] and E.repairs({"1": one, "2": two}, same) == []
+
+
+def test_an_edit_that_another_twin_still_has():
+    files, names = [twin(f"v{i}", f"AB-{i}") for i in range(4)], list("abcd")
+    same = references(names, files)
+    new = files[0].replace("value + 5\n", "value * 50\n")
+    now = dict(zip(names, files)) | {"a": new}
+    assert E.repairs(now, same) == ["b", "c", "d"]  # c and d would still say that a has the old line
+    after = references(names, [new, *files[1:]])
+    assert E.repairs(now, after) == [] and E.repairs(without(names, files, "c"), same) == []
+    last = dict(zip("bcda", [*files[1:], new]))
+    assert E.repairs(last, same | {"a": E.by_reference(dict(zip("bcd", files[1:])), new)}) == ["b", "c", "d"]
+    assert E.repairs(last, references("bcda", list(last.values()))) == []
 
 
 def test_a_passage_whose_lines_stand_elsewhere():
@@ -224,20 +263,21 @@ def test_a_brick_of_the_chain():
     a, b, c = conf("a", 1), conf("b", 2).replace("}\n", '  "x": 1,\n  "y": 2,\n  "z": 3\n}\n'), MAIL
     both = '\ndef shared(value):\n    value = value.strip()\n    return value.lower()\n'
     one, two = NOTES + both, AREA + both
-    same = {"n": [], "c": E.by_reference([NOTES], c, chain=True), "t": E.by_reference([one, c], two, chain=True)}
-    mine = two.split("\n")[1:]
-    assert same["c"] == [] and [mine[i : j + 1] for i, j in same["t"]] == [both.strip("\n").split("\n")]
+    same = {"n": [], "c": E.by_reference({"n": NOTES}, c, chain=True), "t": E.by_reference({"n": one, "c": c}, two, chain=True)}
+    mine = E._File(two).pieces
+    assert same["c"] == [] and [(mine[i : j + 1], who) for i, j, who in same["t"]] == [([line.strip() for line in both.strip("\n").split("\n")], ["n"])]
     assert E.repairs({"n": one, "c": c, "t": two}, same) == [] and E.repairs({"c": c, "t": two}, same) == ["t"]
     assert E.repairs({"n": NOTES, "c": c, "t": two}, same) == ["t"]
-    assert E.by_reference([a], b) == [] and E.by_reference([twin("a", "AB-1")], twin("b", "AB-2"), chain=True) == E.by_reference([twin("a", "AB-1")], twin("b", "AB-2"))
+    old, new = {"a": twin("a", "AB-1")}, twin("b", "AB-2")
+    assert E.by_reference({"a": a}, b) == [] and E.by_reference(old, new, chain=True) == E.by_reference(old, new)
 
 
 def test_two_passages_that_overlap():
     say = lambda *numbers: "".join(f"call_number_{i}(alpha, beta, {i})\n" for i in numbers)
     one, two = "### FILE: 1.py\n" + say(1, 2, 3, 90, 91), "### FILE: 2.py\n" + say(3, 4, 5, 80, 81)
     new = "### FILE: 3.py\n" + say(1, 2, 3, 4, 5, 70, 71)
-    same = {"3": E.by_reference([one, two], new, chain=True)}
-    assert same["3"] == [(0, 2), (2, 4)] and E.repairs({"1": one, "2": two, "3": new}, same) == []
+    same = {"3": E.by_reference({"1": one, "2": two}, new, chain=True)}
+    assert same["3"] == [(0, 2, ["1"]), (2, 4, ["2"])] and E.repairs({"1": one, "2": two, "3": new}, same) == []
     assert E.repairs({"1": one, "3": new}, same) == ["3"] and E.repairs({"2": two, "3": new}, same) == ["3"]
 
 
@@ -245,7 +285,7 @@ def test_repairs_of_two_joined_decks():
     one, two = [twin(f"n{i}", f"AB-{i}") for i in range(3)], [twin(f"m{i}", f"CD-{i}") for i in range(3)]
     same = references("abc", one) | references("xyz", two)
     assert E.repairs(dict(zip("abcxyz", one + two)), same) == ["x"]
-    assert E.repairs(dict(zip("abcxyz", one + two)), same | {"x": E.by_reference(one, two[0])}) == []
+    assert E.repairs(dict(zip("abcxyz", one + two)), same | {"x": E.by_reference(dict(zip("abc", one)), two[0])}) == []
 
 
 def test_look_alikes_that_are_no_twins_need_no_repair():

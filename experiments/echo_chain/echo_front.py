@@ -1,13 +1,21 @@
-"""The echo recipe, version 8: what a file is read behind while it is compiled into a brick.
+"""The echo recipe, version 10: what a file is read behind while it is compiled into a brick.
 
-What changed since version 7: nothing in what a file is shown, the fronts are the same text for text. Only the rule for
-near twins that must be compiled again is exact now. Version 7 asked whether one of the files that a brick had read whole
-is still mounted. That is not enough: when the third version of a file kept lines that came with the second one, and the
-second one is edited or taken out, the third holds these lines only as "same as before", and nobody holds them in full.
-Version 7 did not see it, because the first version was still there, and the reader then copied the line of the first
-version. Now by_reference() says which passages a brick holds only as "same as before", store that list with the brick
-instead of stood_whole(); and repairs() asks for each passage whether a mounted file before the brick still has it. Give
-it the texts as they are now, so an edited file counts with its new text.
+What changed since version 8, and why (version 9 lived for ten minutes; it lacked the last sentence of point 2):
+
+  1. After an edit, repairs() also names every later near twin that has read the changed passage in the edited file, even
+     when another file still holds that passage. Reason: such a brick still says "the first file has this line too". In
+     tests with three versions of a file, the first one edited, the third was then quoted with the new line of the first.
+     For this, by_reference() now also gives the names of the files a passage was read in, and takes names.
+  2. echo() has a new argument, later: when a file is edited, it is also shown the files that were compiled after it, by
+     contrast lines only. Reason: a file that stood first had read nothing, so its changed line was never read next to the
+     same line of the others; one import line, changed in the first of eight configs, was then mostly quoted as it stands
+     in the other seven. The file keeps its place in the order. Near twins among the later files are left out: shown by
+     their old lines, they made the reader swap the two files; they read this one whole when they are compiled again.
+  3. A long line is compared clause by clause. So sheets of rules that share most of their sentences are near twins now:
+     they stand in front whole, and repairs() watches them. Reason: shown only by the words that differ, they were read
+     right, but in some answers only after 8,000 to 34,000 tokens of thinking.
+
+All other files are shown the same lines as in versions 7 and 8, text for text.
 
 A line is found again in a joined memory, and a walk through all files works, only if the line has read the same KIND of
 line in the files before it. The chain gives it that by reading every earlier file in full. Here a new file is shown, of
@@ -26,10 +34,13 @@ What a file has read before, its brick keeps only as "same as before", and that 
 So a passage that both files share word for word is not shown, and of a long line only the words around what differs.
 
 Near twins, files that are the same but for a few lines, are the exception. They get mixed up when neither has read the
-other. So a new file is shown its near twins whole, up to three, and the bricks must be watched: every line that a brick
-holds only as "same as before" must stand in a mounted file before it. repairs() names the bricks to compile again after
-a file was removed or edited, and when two decks are joined. Where nothing can be compiled again, use twins=0: all copies
-stay possible, but the model thinks much longer about near twins, sometimes without an end.
+other. So a new file is shown its near twins whole, up to three, and the bricks must be watched: a passage that a brick
+holds only as "same as before" must stand in a mounted file before it, and still in every file it was read in. repairs()
+names the bricks to compile again after a file was removed or edited, and when two decks are joined. Where nothing can be
+compiled again, use twins=0: all copies stay possible, but the model thinks much longer about near twins, sometimes
+without an end.
+
+A front is made from the texts of other files, never from their bricks, so bricks can be compiled in any order.
 
 Plain text in, plain text out: no model, no tokenizer, nothing invented. Files that come later never matter.
 Left-out lines are replaced by a blank line on purpose. A mark such as "..." makes the model call the real files truncated.
@@ -110,6 +121,13 @@ def _pairs(line: str) -> set[tuple[str, str]]:
     return set(zip(words, words[1:])) if len(words) > 5 else set()
 
 
+def _cut(line: str) -> list[str]:
+    """The line, or, if it is long, its clauses: two sheets of rules share most of a paragraph, but not all of it."""
+    if len(line.split()) <= LONG:
+        return [line.strip()]
+    return [piece for piece in re.split(r"(?<=[.,;:!?]) +", line.strip()) if _says(piece)]
+
+
 class _File:
     """Title, lines and closing line of a file, and what is needed to compare it."""
 
@@ -127,6 +145,9 @@ class _File:
         self.kinds = set(self.kind.values()) - {None}
         words = [self.lines[i].strip() for i in self.telling]
         self.rows = [tuple(words[n : n + SHARED]) for n in range(len(words) - SHARED + 1)]
+        self.pieces = [piece for i in self.telling for piece in _cut(self.lines[i])]  # what is compared for near twins
+        self.said = set(self.pieces)
+        self.threes = {tuple(self.pieces[n : n + SHARED]) for n in range(len(self.pieces) - SHARED + 1)}
         self.pairs = {i: p for i in self.telling if (p := _pairs(self.lines[i]))}
         self.where: dict[tuple[str, str], list[int]] = defaultdict(list)
         for i, pairs in self.pairs.items():
@@ -166,9 +187,9 @@ def _compare(old: _File, new: _File) -> tuple[set[int], dict[int, str | None], f
 
 
 def _equal(one: _File, two: _File) -> float:
-    """The share of lines that stand word for word in the other file too, from the side where it is smaller."""
-    a, b = ({file.lines[i].strip() for i in file.telling} for file in (one, two))
-    return len(a & b) / max(len(a), len(b)) if a and b else 0.0
+    """The share of lines, and of clauses of long lines, that stand word for word in the other file too, from the side
+    where it is smaller."""
+    return len(one.said & two.said) / max(len(one.said), len(two.said)) if one.said and two.said else 0.0
 
 
 def _short(line: str, other: str | None) -> list[str]:
@@ -256,31 +277,34 @@ def shown(earlier: Sequence[str], this_file: str, twins: int = TWINS) -> list[st
     return _shown([_File(text) for text in earlier], _File(this_file), twins)[0]
 
 
-def by_reference(earlier: Sequence[str], this_file: str, twins: int = TWINS, chain: bool = False) -> list[tuple[int, int]]:
-    """The passages of this file (numbers of their first and last line) that it has read in a file that stood whole in
-    front of it. The brick keeps them only as "same as before". Store this list with the brick, repairs() asks for it.
+def by_reference(
+    earlier: Mapping[Hashable, str], this_file: str, twins: int = TWINS, chain: bool = False
+) -> list[tuple[int, int, list[Hashable]]]:
+    """The passages of this file that it has read in files that stood whole in front of it, and the names of these files.
+    The brick keeps such a passage only as "same as before", and it knows that these files have it too. Store this list
+    with the brick, repairs() asks for it. The numbers are those of the first and the last line of the passage, counted
+    without lines that say nothing; a long line counts clause by clause. earlier: body by name.
 
     chain=True: for a brick of the chain, which has read every earlier file whole. There a passage counts when it has at
-    least three equal lines in a row, a single line only when it is long or when the other file is a near twin."""
-    files, new = [_File(text) for text in earlier], _File(this_file)
-    whole = [i for i, old in enumerate(files) if _equal(old, new) >= TWIN] if chain else _shown(files, new, twins)[1]
-    rows = {row for old in (files if chain else [files[i] for i in whole]) for row in old.rows}
-    read = {line.strip() for i in whole for line in files[i].lines}
+    least three equal lines in a row, a single line only when the other file is a near twin."""
+    files, new = {name: _File(text) for name, text in earlier.items()}, _File(this_file)
     if chain:
-        read.update(line.strip() for old in files for line in old.lines if len(line.split()) > LONG)
-    out: list[tuple[int, int]] = []
-    last = -1  # the last row that belongs to the passage at the end of the list
-    for n, row in enumerate(new.rows):
-        if row in rows:
-            end = new.telling[n + SHARED - 1]
-            if out and last == n - 1:
-                out[-1] = (out[-1][0], end)
-            else:
-                out.append((new.telling[n], end))
+        near = [name for name, old in files.items() if _equal(old, new) >= TWIN]
+    else:
+        near = [list(files)[i] for i in _shown(list(files.values()), new, twins)[1]]
+    out: list[tuple[int, int, list[Hashable]]] = []
+    last = -1  # the last three lines that belong to the passage at the end of the list
+    for n in range(len(new.pieces) - SHARED + 1):
+        three = tuple(new.pieces[n : n + SHARED])
+        if who := [name for name in (files if chain else near) if three in files[name].threes]:
+            first = out.pop()[0] if out and last == n - 1 and out[-1][2] == who else n
+            out.append((first, n + SHARED - 1, who))
             last = n
-    inside = {i for first, end in out for i in range(first, end + 1)}
-    single = [(i, i) for i in new.telling if i not in inside and new.lines[i].strip() in read]
-    return sorted(out + single)
+    inside = {i for first, end, _ in out for i in range(first, end + 1)}
+    for i, piece in enumerate(new.pieces):
+        if i not in inside and (who := [name for name in near if piece in files[name].said]):
+            out.append((i, i, who))
+    return sorted(out, key=lambda passage: passage[:2])
 
 
 def fronts_of(files: Sequence[str], twins: int = TWINS) -> list[list[str]]:
@@ -295,49 +319,53 @@ def echo(
     this_file: str,
     whole_pages: Callable[[str], str] = lambda text: text,
     twins: int = TWINS,
+    later: Sequence[str] = (),
 ) -> str:
     """The text a file is compiled behind. whole_pages ends a text on a whole page, as it does for real files; without it
-    the engine glues its own filler to the title of the brick. slot0 must end on a whole page already."""
-    return slot0 + "".join(whole_pages(text) for text in shown(files_in_front, this_file, twins))
+    the engine glues its own filler to the title of the brick. slot0 must end on a whole page already. later: only when a
+    file is compiled again after an edit, the files that come after it, as they are now."""
+    new = _File(this_file)
+    others = [text for text in later if _equal(_File(text), new) < TWIN]
+    return slot0 + "".join(map(whole_pages, shown(files_in_front, this_file, twins) + shown(others, this_file, 0)))
 
 
-def repairs(mounted: Mapping[Hashable, str], reference: Mapping[Hashable, Collection[tuple[int, int]]]) -> list[Hashable]:
+def _held(passage: Sequence[str], files: Sequence[_File]) -> bool:
+    """Does this passage stand in these files? Of three lines or more, every three in a row must stand in one of them."""
+    if len(passage) < SHARED:
+        return all(any(piece in file.said for file in files) for piece in passage)
+    threes = (tuple(passage[n : n + SHARED]) for n in range(len(passage) - SHARED + 1))
+    return all(any(three in file.threes for file in files) for three in threes)
+
+
+def repairs(
+    mounted: Mapping[Hashable, str], reference: Mapping[Hashable, Collection[tuple[int, int, Collection[Hashable]]]]
+) -> list[Hashable]:
     """Which bricks have to be compiled again, each behind the mounted files that come before it. Ask after a file was
     removed or edited, and when two decks are joined.
 
-    mounted: body by file as it is now, in the order in which the files were compiled. reference: by_reference() of every
-    brick, as it was when that brick was compiled. A brick is named when a passage that it holds only as "same as before"
-    stands in no mounted file before it any more, or when it has never read the near twin before it. Of bricks made with
-    echo() only near twins are ever named."""
-    again: list[Hashable] = []
+    mounted: body by name as it is now, in the order in which the files were compiled first. reference: by_reference() of
+    every brick, as it was when that brick was compiled. A brick is named
+
+      - when a passage that it holds only as "same as before" stands in no mounted file before it any more,
+      - when a file in which it has read this passage was edited and has it no longer: the brick would still say that
+        this file has it,
+      - when it has never read the near twin before it.
+
+    Of bricks made with echo() only near twins are ever named."""
+    files = {name: _File(text) for name, text in mounted.items()}
     before: list[_File] = []
-    lines: set[str] = set()
-    rows: set[tuple[str, ...]] = set()
-    for name, text in mounted.items():
-        this, same = _File(text), list(reference.get(name, ()))
-        if any(not _stands(this, first, last, lines, rows) for first, last in same) or any(
-            _equal(old, this) >= TWIN and not _has_read(old, this, same) for old in before
+    again: list[Hashable] = []
+    for name, this in files.items():
+        same = [(this.pieces[first : last + 1], who) for first, last, who in reference.get(name, ())]
+        read = {piece for passage, _ in same for piece in passage}
+        if (
+            any(not _held(passage, before) for passage, _ in same)
+            or any(not _held(passage, [files[old]]) for passage, who in same for old in who if old in files)
+            or any(_equal(old, this) >= TWIN and 2 * len(read & old.said) < len(this.said & old.said) for old in before)
         ):
             again.append(name)
         before.append(this)
-        lines.update(line.strip() for line in this.lines)
-        rows.update(this.rows)
     return again
-
-
-def _stands(this: _File, first: int, last: int, lines: set[str], rows: set[tuple[str, ...]]) -> bool:
-    """Does this passage stand in one of the files with these lines and rows of lines?"""
-    words = [this.lines[i].strip() for i in this.telling if first <= i <= last]
-    if len(words) < SHARED:
-        return lines.issuperset(words)
-    return all(tuple(words[n : n + SHARED]) in rows for n in range(len(words) - SHARED + 1))
-
-
-def _has_read(old: _File, this: _File, same: Collection[tuple[int, int]]) -> bool:
-    """Has this file read most of what it has in common with the old one?"""
-    there = {line.strip() for line in old.lines}
-    common = [i for i in this.telling if this.lines[i].strip() in there]
-    return 2 * sum(any(first <= i <= last for first, last in same) for i in common) >= len(common)
 
 
 def left_in_front(files_in_front: Sequence[str], this_file: str, twins: int = TWINS) -> dict[int, list[str]]:

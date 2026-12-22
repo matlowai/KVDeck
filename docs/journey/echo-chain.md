@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 17:01 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 18:19 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Seven whole projects of 60,000 to 200,000 tokens, 24,000 loaded at a time. Smaller sets of mostly 7 files |
@@ -14,7 +14,7 @@
 
 **The code is public too:** [`experiments/echo_chain/`](../../experiments/echo_chain/), a single Python file with its tests. KVDeck does not use it yet.
 
-**In short, so far:** nearly as right as normal reading, on ordinary projects and on look-alikes, where our present rule slips. Over all our tests of December 22 with the same questions for all (2,179 questions, 287 sets, many of them made to be hard): echo chain 97.8%, present rule 92.0%, normal reading 98.5%. We tuned the recipe on these sets, so they flatter it. A test on 24 sets that it has never seen is running. The questions, and what would prove us wrong, were written down first.
+**In short, so far:** on files that it had never seen, the echo chain was *not* better than our present rule, and 1.7 points behind normal reading. On our own sets it had looked much better. [The test](#on-files-it-had-never-seen).
 
 **This page shows work while it happens.** It runs on our test engine only, and it may still hit a wall. If it does, we will write that here.
 
@@ -38,7 +38,30 @@ A passage of three or more equal lines stays out, so that the brick keeps the wo
 
 **Near twins are the exception.** When seven of ten lines are equal, up to three such files stand in front whole. If one of them leaves later, one brick is compiled again.
 
-We changed the recipe several times on December 22. The public code is version 8. The whole projects ran with version 4, which does not have the exception yet. In those seven projects no two files are that much alike.
+We changed the recipe several times on December 22. The public code is version 10. The whole projects ran with version 4, which does not have the exception yet. In those seven projects no two files are that much alike.
+
+## On files it had never seen
+
+We changed the recipe ten times on December 22, mostly after looking at its misses on our own test sets. So version 10 had to take a test it could not have learned for: 24 sets from projects that no version was tuned on, among them ComfyUI, LMCache, OpenShell, C headers, system settings and Rust packages. The 422 questions, the right answers and what would prove us wrong were written down before the first answer. Thinking on, one run, points out of 482:
+
+| | Points | Echo chain, version 10 | New rule, exact repairs | New rule | Normal reading |
+|---|---|---|---|---|---|
+| Facts, what is not there, one value of every file | 220 | 220 | 220 | 220 | 219 |
+| Which files hold this line | 48 | 41 | 42 | 44 | 43 |
+| Copies, all files loaded | 72 | 70 | 70 | 71 | 70 |
+| Copies, half of the files taken out | 48 | 45 | 45 | 43 | 45 |
+| Copies after an edit | 94 | 82 | 83 | 81 | 89 |
+| **All** | **482** | **458 (95.0%)** | **460 (95.4%)** | **459 (95.2%)** | **466 (96.7%)** |
+
+Against normal reading the echo chain was better 11 times and worse 19 times (sign test p = 0.20). Against the new rule it was 15 to 16.
+
+**What we had claimed before does not carry over.** Our own sets were mostly near twins and rule sheets, where the new rule breaks. In ordinary files it breaks rarely. The tables below are right, but they show the hard cases, not the usual ones.
+
+**One of our own conditions failed.** We had written that two or more questions lost to normal reading, on copies after half of the files were taken out, would refute "the repairs are enough". It lost three. It also won three.
+
+**A weak spot of every brick recipe here:** quoting a file that was just edited, when other files still have the old wording. Right were 37 of 48 with the echo chain, 39 and 40 with the new rule, 45 with normal reading. Our own edit tests had missed it, because they changed words into words that do not exist.
+
+What we expect now: our present rule for the first load, with exact repairs, and echoes only for what comes later. That is being tested.
 
 ## On whole projects
 
@@ -66,7 +89,7 @@ It also read less. Over a whole session on the four ordinary projects, compiling
 
 ## On near twins
 
-Files that are the same but for a few lines. Only questions that all three got. The new rule stands here without [Studio's repair](how-a-perfect-law-fell.md#when-a-file-leaves).
+From here on: our own, hard sets. Files that are the same but for a few lines. Only questions that all three got. The new rule stands here without [Studio's repair](how-a-perfect-law-fell.md#when-a-file-leaves).
 
 | Near twins | Questions | Echo chain | New rule | Normal reading |
 |---|---|---|---|---|
