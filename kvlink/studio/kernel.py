@@ -7531,7 +7531,21 @@ class StudioKernel:
             files += [p for i, p in may.items() if i not in have and bid not in bf.front_ids(plan[i][1])]
             return bf.make_front(slot0, files, body[bid], texts, top)
 
+        def settle() -> None:
+            """Compile the broken bricks again: only `again` while others may wait, else all of them."""
+            for _ in bricks:
+                for b in bricks:
+                    bid = str(b["id"])
+                    if bid in broken and (waiting is None or bid == again):
+                        place(bid, repaired(b))
+                        broken.remove(bid)
+                if repair and bf.REPAIR_STRANGERS:
+                    broken.extend(strangers())  # pairs with a brick just placed: before, they had to wait for it
+                if waiting is not None or not broken:
+                    break  # else all are compiled now, for an agent's lane: once more for the pairs just found
+
         broken: list[str] = []
+        late: list[str] = []
         spare = {v[:2] for v in self._spares.values()}
         if remember:
             for b in bricks:
@@ -7543,18 +7557,7 @@ class StudioKernel:
                 broken += strangers()
             if again in plan and again not in broken and self._fronts.has_old_lines(plan[str(again)][1], self._fronts.present(joined), texts):
                 broken.append(str(again))  # its turn, see repair_old_lines; until then the front it has is good enough
-            for _ in bricks:
-                for b in bricks:
-                    bid = str(b["id"])
-                    if bid in broken and (waiting is None or bid == again):
-                        place(bid, repaired(b))
-                        broken.remove(bid)
-                if repair and bf.REPAIR_STRANGERS:
-                    broken += strangers()  # pairs with a brick just placed: before, they had to wait for it
-                if waiting is not None or not broken:
-                    break  # else all are compiled now, for an agent's lane: once more for the pairs just found
-            if waiting is not None:
-                waiting[:] = broken
+            settle()
             if bf.REPAIR_SAME_FRONT:
                 was = set(joined_before)
                 for b in shared:
@@ -7565,11 +7568,17 @@ class StudioKernel:
                         o != bid and o in plan and plan[o][1]["front"] == plan[bid][1]["front"] for o in shared_ids
                     ):
                         place(bid, fresh(b))
+                        late.append(bid)
             for bid, front in hidden:
                 self._fronts.drop_version(bid, front)
         for b in (*shared, *(b for b in bricks if bf.is_private(b))):
             if str(b["id"]) not in plan:
                 place(str(b["id"]), fresh(b))
+                late.append(str(b["id"]))
+        if repair and bf.REPAIR_STRANGERS and late:
+            settle()  # a brick placed last leaves out those that lean on it, and they may never have read it
+        if waiting is not None:
+            waiting[:] = broken
         return plan, texts
 
     def _joined_still_visible(self, view: CallerView, joined: Sequence[str]) -> bool:

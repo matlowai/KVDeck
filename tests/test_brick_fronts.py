@@ -688,6 +688,28 @@ def test_random_selections_of_look_alike_files(tmp_path: Path, monkeypatch: pyte
             k.close()
 
 
+def test_a_brick_that_takes_its_place_last_is_checked_too(alike: StudioKernel) -> None:
+    """Found by the test above (seed 792731). While hazel was repaired, both versions of elm would have closed a circle. So elm
+    got a new front after the search for strangers, and two pairs stayed unread until the next change."""
+    k = alike
+    text = lambda n, rev=0: "\n".join([f"# {n}\n", *(f"{n}_{i} = {i + rev}" for i in range(60)), *(f"mode_{i} = {i}" for i in range(40))])  # noqa: E731
+    for n in NAMES:
+        (k.workspace_root / f"{n}.md").write_text(text(n), encoding="utf-8")
+    for want in ("elm hazel cedar", "fir hazel ash elm birch", "cedar hazel elm", "ash elm birch", "birch elm cedar fir ash",
+                 "fir cedar hazel birch ash", "cedar fir ash hazel elm", "elm ash cedar hazel", "cedar elm hazel ash birch"):
+        on, vault = {b["file"][:-3]: b["id"] for b in files(k)}, {b["file"][:-3]: i for i, b in k.vault_bricks.items() if b.get("file")}
+        for n in sorted(on.keys() - set(want.split())):
+            k.evict_brick(on[n])
+        for n in want.split():
+            if n not in on:
+                k.mount_entity(vault[n], tier="T1") if n in vault else k.mount_file(f"{n}.md")
+        k.sync_kv()
+        repair_all(k)
+        assert unread_pairs(k) == [], want
+        if want.startswith("fir cedar"):
+            k.write_file("hazel.md", text("hazel", 1), actor="human")
+
+
 def test_no_hidden_file_comes_into_a_front_that_way(alike: StudioKernel) -> None:
     k = alike
     ids = two_selections(k, 60)
