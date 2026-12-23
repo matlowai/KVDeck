@@ -580,6 +580,14 @@ class SessionScope:
         }
 
 
+class ForgottenMeanwhile(RuntimeError):
+    """Something was forgotten or cut while bricks were compiled. They may hold it, so none of them is used."""
+
+    def __init__(self, compiled: list[str]) -> None:
+        super().__init__("A file was forgotten or cut while bricks were compiled")
+        self.compiled = compiled
+
+
 class StudioKernel:
     """Headless KVDeck Studio OS Kernel."""
 
@@ -7636,6 +7644,7 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         skip_mount: bool = False,
         system_prompt: Optional[str] = None,
+        tries: int = 4,  # so often it starts again because a file was forgotten while it ran
     ) -> dict[str, Any]:
         adapter = self.adapter
         narrowed = view is not None and (view.horizon_rank is not None or view.strip_summaries)
@@ -7652,6 +7661,16 @@ class StudioKernel:
                         *self._parked_handles(plan), *self._spare_handles(plan)
                     ]
             return result
+        except ForgottenMeanwhile as e:
+            for bid in e.compiled:
+                try:
+                    adapter.evict_brick(bid)
+                except Exception:
+                    pass
+            if tries <= 1 or (override_bricks is not None and narrowed):
+                raise
+            tries -= 1
+            override_bricks = None  # they are on the bus by now, without what was forgotten
         except ServerBusyError:
             with self._lock:
                 parked, self._parked = {*self._parked.values(), *self._spares}, {}
@@ -7663,7 +7682,7 @@ class StudioKernel:
         finally:
             if plan is not None:
                 plan.adapter.finish_plan(plan, self, published)
-        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
+        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries)
 
     def _sync_kv(
         self,
@@ -7675,6 +7694,7 @@ class StudioKernel:
         plan: Optional[_ReaderPlan],
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        forgotten = self._fronts.forgotten  # before anything is read
         holds_kv = self._adapter_holds_kv()
         mounted_residency = "VRAM_ACTIVE" if holds_kv else "TEXT_ONLY"
         is_narrowed_view = view is not None and (view.horizon_rank is not None or view.strip_summaries)
@@ -8081,6 +8101,8 @@ class StudioKernel:
         # Evict any orphan bricks that were previously tracked on the GPU bus but are no longer active
         new_active_ids = {m["id"] for m in brick_meta}
         with self._lock:
+            if self._fronts.forgotten != forgotten and not plan:
+                raise ForgottenMeanwhile([m["id"] for m in brick_meta if not m.get("cached")])
             if plan and (self.bus_revision != snap_rev or self.adapter is not plan.adapter):
                 raise RuntimeError("Studio bus changed while extracting the Helios plan")
             if not is_narrowed_view:
@@ -8214,6 +8236,8 @@ class StudioKernel:
             })
         if fast_key_prefix is not None:
             with self._lock:
+                if self.bus_revision != snap_rev or self._fronts.forgotten != forgotten:
+                    return res  # something has changed since the bricks were read: not kept for the next question
                 post_sig = tuple(
                     (
                         b["id"],

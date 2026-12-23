@@ -195,6 +195,7 @@ class FrontStore:
         self.recs: dict[str, dict[str, Any]] = {}
         self.threads: dict[str, dict[str, dict[str, Any]]] = {}
         self._bodies: dict[str, str] = {}
+        self.forgotten = 0  # how often something was forgotten; fronts planned before the last time may not be published
         # Second versions, in memory only: after a restart a file that comes back costs one compile.
         self.older: dict[str, list[dict[str, Any]]] = {}
         self._runs: dict[str, tuple[frozenset[int], frozenset[int]]] = {}  # of texts, by hash; numbers only, no text
@@ -518,6 +519,7 @@ class FrontStore:
         """
         files = [f for f in files if f]
         with self._lock:
+            self.forgotten += 1
             hit = [i for i, rec in self.recs.items() if holds(rec, brick_id, files)]
             for i in hit:
                 del self.recs[i]
