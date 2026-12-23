@@ -42,6 +42,7 @@ from kvlink.join_table import (
     estimate_tokens,
 )
 from kvlink.studio import brick_fronts as bf
+from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
 from kvlink.typed_text import as_typed, take_out_files
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
@@ -172,11 +173,6 @@ MAX_SUBDOC_READ_BYTES: Optional[int] = None
 MAX_SUBDOC_OUTPUT_CHARS: Optional[int] = None
 VALID_COMMENT_CATEGORIES: tuple[str, ...] = ("continuity", "voice", "pacing", "spoiler", "author")
 
-ALLOWED_TEXT_EXTS: set[str] = {
-    ".py", ".md", ".markdown", ".txt", ".json", ".toml", ".yaml", ".yml",
-    ".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".html", ".htm",
-    ".rs", ".sh", ".cu", ".cuh", ".cpp", ".c", ".h", ".hpp", ".sql", ".svg",
-}
 SKIP_DIRS: set[str] = {".git", "__pycache__", "node_modules", ".venv", ".kvstudio", "dist", "build"}
 
 STUDIO_SYS_PROMPT = (
@@ -1234,7 +1230,7 @@ class StudioKernel:
                     rel_parts = child.relative_to(self.workspace_root).parts
                     if any(part in (".git", "node_modules", "__pycache__", ".venv", "venv") for part in rel_parts):
                         continue
-                    if child.suffix.lower() not in ALLOWED_TEXT_EXTS:
+                    if child.suffix.lower() not in TEXT_ENDINGS:
                         continue
                     rel = child.relative_to(self.workspace_root).as_posix()
                     if rel not in seen:
@@ -5219,6 +5215,8 @@ class StudioKernel:
 
             for fn in sorted(files):
                 p = Path(root) / fn
+                if p.suffix.lower() not in TEXT_ENDINGS and fn not in TEXT_NAMES:
+                    continue  # asked first: the rules below take far longer
                 try:
                     rel = p.relative_to(self.workspace_root).as_posix()
                 except ValueError:
@@ -5228,8 +5226,6 @@ class StudioKernel:
                 if not self.is_path_visible_in_view(rel, eff_view):
                     continue
                 mode, _, _, _ = self.guardrails.evaluate_path_mode(rel)
-                if p.suffix.lower() not in ALLOWED_TEXT_EXTS and fn not in ("Makefile", "Dockerfile", "LICENSE"):
-                    continue
                 try:
                     st_res = p.stat()
                     sz = st_res.st_size
@@ -6379,7 +6375,7 @@ class StudioKernel:
             for p in entries:
                 if len(pairs) >= max_files:
                     break
-                if not p.is_file() or p.suffix.lower() not in ALLOWED_TEXT_EXTS:
+                if not p.is_file() or p.suffix.lower() not in TEXT_ENDINGS:
                     continue
                 try:
                     rel = p.relative_to(self.workspace_root).as_posix()

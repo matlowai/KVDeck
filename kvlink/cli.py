@@ -43,13 +43,8 @@ from .kvb_format import (
     read_kvb1,
     read_kvb3,
 )
+from .text_files import TEXT_ENDINGS
 
-# Exact match with kvlink.studio.kernel.ALLOWED_TEXT_EXTS
-ALLOWED_TEXT_EXTS: frozenset[str] = frozenset({
-    ".py", ".md", ".markdown", ".txt", ".json", ".toml", ".yaml", ".yml",
-    ".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".html", ".htm",
-    ".rs", ".sh", ".cu", ".cuh", ".cpp", ".c", ".h", ".hpp", ".sql", ".svg",
-})
 _IGNORED_DIR_NAMES: frozenset[str] = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv"})
 
 
@@ -110,7 +105,7 @@ def expand_and_hash_library_paths(
                 rel_parts = child.relative_to(ws_root).parts
                 if any(part in _IGNORED_DIR_NAMES for part in rel_parts):
                     continue
-                if child.suffix.lower() not in ALLOWED_TEXT_EXTS:
+                if child.suffix.lower() not in TEXT_ENDINGS:
                     continue
                 rel = child.relative_to(ws_root).as_posix()
                 if rel not in seen:

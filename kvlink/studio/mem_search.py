@@ -45,7 +45,8 @@ _CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+")
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}")
 _NOISE_EXTS: Set[str] = {"py", "rs", "js", "ts", "md", "json", "txt", "yaml", "yml", "toml", "css", "html", "cpp", "hpp", "cu"}
 
-_MORE_EXTS: Set[str] = {"tsx", "jsx", "mjs", "go", "java", "h", "cc", "c", "pyi", "sh", "sql"}
+_MORE_EXTS: Set[str] = {"tsx", "jsx", "mjs", "go", "java", "h", "cc", "c", "pyi", "sh", "sql",
+                        "cjs", "mts", "cts", "cxx", "hxx", "hh", "kt", "kts", "cs", "rb", "php", "swift", "scala", "lua", "dart", "vue", "svelte", "rst", "mdx"}
 _CODE_NAME_RE = re.compile(r"[A-Za-z0-9]_|_[A-Za-z0-9]|[a-z][A-Z]|[A-Z]{2}[a-z]")
 
 _PY_SYM_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
