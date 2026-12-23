@@ -1,6 +1,6 @@
 # How a perfect law fell
 
-*"KVDeck" in the tables of this page means KVDeck Studio. On December 23 we noticed that `kvdeck chat` and `kvdeckd` still use the old rule; the repair is being built.*
+*"KVDeck" in the tables of this page means KVDeck Studio. On December 23 we noticed that `kvdeck chat` and `kvdeckd` still use the old rule; the repair is being built. With seven or more files loaded, the runs also mixed the files' recurrent states in another way than Studio's ordinary chat does: [what that means](real-codebases.md).*
 
 **Law 10 told us to compile every brick behind the same opening text, and it passed 12 checks out of 12. Harder questions showed that the same opening is not enough: a brick that has not seen other files of its kind can be hidden by them.**
 

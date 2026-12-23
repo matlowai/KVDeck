@@ -4,6 +4,16 @@
 
 **"KVDeck" on this page means KVDeck Studio.** The terminal program `kvdeck chat` and the `kvdeckd` daemon still use the old rule, the one with 351 of 480 below. We only noticed on December 23 that these pages did not say so. The repair is being built.
 
+**With seven or more files loaded, our runs mixed the files' recurrent states in another way than most of KVDeck does.** This model keeps a small running memory for each file, and KVDeck blends them into one. Our test program always used one mix, `decay_blend`, as Studio's agent does. Studio's ordinary chat and `kvdeck chat` switch to another one, `jepa_gdn_ortho_sym_norm`, from eight bricks on: seven files and the opening text. All KVDeck versions on these pages were tested with the same mix, so comparing them with each other is fair. On December 23 we asked the same questions with both mixes, on the same stored files:
+
+| Files loaded | `decay_blend`, as in our runs | The other mix |
+|---|---|---|
+| 8 | 393 of 560 | 374 of 560 |
+| 16 | 385 of 560 | 389 of 560 |
+| **Together** | **778 of 1,120** | **763 of 1,120** |
+
+That is 1.3 points, with a 95% range from -0.5 to +3.3, so we cannot say for certain that one is better. Many of these questions had more than one valid answer, so the scores only serve to compare the two.
+
 **The first run, earlier the same day:** on four whole projects, with files swapped in and out of ordinary RAM and edited along the way, bricks under the new rule answered 439 of 480 questions. Normal reading answered 441. The old rule answered 351.
 
 | | |

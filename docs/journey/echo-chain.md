@@ -10,6 +10,8 @@
 | Sizes | Seven whole projects of 60,000 to 200,000 tokens, 24,000 loaded at a time. Smaller sets of mostly 7 files |
 | Runs | One run over several sets. Where a count is small, the number of sets is given |
 
+*Added on December 23:* With seven or more files loaded, the runs also mixed the files' recurrent states in another way than Studio's ordinary chat does: [what that means](real-codebases.md).
+
 [Back to the short story](README.md)
 
 **The code is public too:** [`experiments/echo_chain/`](../../experiments/echo_chain/), a single Python file with its tests. KVDeck does not use it yet.
