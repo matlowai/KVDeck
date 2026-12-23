@@ -31,6 +31,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -273,6 +274,7 @@ def canonical_args_sha256(arguments: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+@lru_cache(maxsize=4096)  # depends on the text of the pattern alone; asked thousands of times per question
 def _compile_glob(pattern: str) -> re.Pattern[str]:
     """Compile a POSIX glob pattern supporting `**`, `*`, `?` to a regex."""
     pat = pattern.strip().replace("\\", "/")
