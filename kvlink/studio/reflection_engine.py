@@ -35,6 +35,8 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Sequence
 
+from kvlink.studio import line_ends
+
 if TYPE_CHECKING:
     from kvlink.studio.config_registry import RuntimeConfigStore
     from kvlink.studio.hippocampal_index import HippocampalIndex
@@ -1267,9 +1269,10 @@ class SessionReflectionEngine:
         if persist_lessons and eff_lessons_path is not None and lessons_delta:
             eff_lessons_path.parent.mkdir(parents=True, exist_ok=True)
             if eff_lessons_path.is_file():
-                prior = eff_lessons_path.read_text(encoding="utf-8")
+                old = eff_lessons_path.read_bytes()
+                prior = line_ends.plain(line_ends.text_of(old))
                 sep = "" if (not prior or prior.endswith("\n\n")) else ("\n" if prior.endswith("\n") else "\n\n")
-                eff_lessons_path.write_text(prior + sep + lessons_delta, encoding="utf-8")
+                eff_lessons_path.write_bytes(line_ends.as_before(old, prior + sep + lessons_delta))
             else:
                 eff_lessons_path.write_text(
                     "# KVBrain Lessons Learned\n\n" + lessons_delta,

@@ -164,7 +164,7 @@ def test_wave_e2_tiered_secret_store_keyring_stdin_and_encrypted_file_0600(tmp_p
     # Tampering with ciphertext must fail HMAC verification
     env = encrypt_vault_payload({"openrouter": fb_secret}, b"master_key_test")
     tampered = dict(env)
-    tampered["ciphertext"] = "A" + env["ciphertext"][1:]
+    tampered["ciphertext"] = ("B" if env["ciphertext"][0] == "A" else "A") + env["ciphertext"][1:]
     with pytest.raises(ValueError, match="HMAC"):
         decrypt_vault_payload(tampered, b"master_key_test")
 

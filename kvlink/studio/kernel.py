@@ -85,6 +85,7 @@ from kvlink.studio.brick_mount_guard import (
 )
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
+from kvlink.studio import line_ends
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
@@ -401,6 +402,13 @@ _INCOGNITO_TOOLS = frozenset((
     "catalog.query", "mem.search", "list_workspace_files", "read_workspace_file",
     "tools.search", "skills.list", "docs_kb.search",
 ))
+
+
+def _same_version(expected: str, text: Optional[str]) -> bool:
+    """Whether a caller means this text (None: no file). An editor or a model may have it with plain line ends."""
+    if text is None:
+        return not expected
+    return expected in (_content_hash(text), _content_hash(line_ends.plain(text)))
 
 
 def _content_hash(text: str) -> str:
@@ -4398,15 +4406,15 @@ class StudioKernel:
 
         if kind == "file_write":
             rel = rev["path"]
-            prev_content = rev["previous_content"]
+            prev_bytes = rev["previous_bytes"]
             resolved, rel_posix, _ = self.guardrails.check_file_access(rel, op="write", actor="human")
-            if prev_content is None:
+            if prev_bytes is None:
                 if resolved.exists():
                     resolved.unlink()
             else:
                 resolved.parent.mkdir(parents=True, exist_ok=True)
-                resolved.write_text(prev_content, encoding="utf-8")
-                self._refresh_mounted_file_brick(rel_posix, prev_content, promote_hot=True)
+                resolved.write_bytes(prev_bytes)
+                self._refresh_mounted_file_brick(rel_posix, line_ends.text_of(prev_bytes), promote_hot=True)
             with self._lock:
                 self._file_revisions[rel_posix] = self._file_revisions.get(rel_posix, 1) + 1
                 self.bus_revision += 1
@@ -4458,15 +4466,16 @@ class StudioKernel:
             evict_ids: list[str] = []
             for item in restored_files:
                 rel = str(item["path"])
-                prev_content = item.get("previous_content")
+                prev_bytes = item.get("previous_bytes")
                 resolved, rel_posix, _ = self.guardrails.check_file_access(rel, op="write", actor="human")
-                if prev_content is None:
+                if prev_bytes is None:
                     if resolved.exists():
                         resolved.unlink()
                 else:
                     resolved.parent.mkdir(parents=True, exist_ok=True)
                     tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
-                    tmp.write_text(prev_content, encoding="utf-8")
+                    tmp.write_bytes(prev_bytes)
+                    prev_content = line_ends.text_of(prev_bytes)
                     os.replace(tmp, resolved)
                     ent = self.graph.ensure_file_entity(rel_posix, content=prev_content)
                     brick = self._refresh_mounted_file_brick(
@@ -4488,7 +4497,7 @@ class StudioKernel:
             self._try_sync_kv_nonfatal()
         elif kind == "file_split":
             p1_rel = str(rev["part1_path"])
-            p1_prev = str(rev["part1_previous_content"])
+            p1_prev = line_ends.text_of(rev["part1_previous_bytes"])
             p2_rel = str(rev["part2_path"])
             p2_eid = str(rev.get("part2_entity_id") or "")
             res1, rel1, _ = self.guardrails.check_file_access(p1_rel, op="write", actor="human")
@@ -4497,7 +4506,7 @@ class StudioKernel:
             # Restore Part 1 exact bytes
             res1.parent.mkdir(parents=True, exist_ok=True)
             tmp1 = res1.with_name(res1.name + ".kvstudio.tmp")
-            tmp1.write_text(p1_prev, encoding="utf-8")
+            tmp1.write_bytes(rev["part1_previous_bytes"])
             os.replace(tmp1, res1)
 
             # Remove Part 2 from disk
@@ -5144,7 +5153,8 @@ class StudioKernel:
             approval_granted=approval_granted,
         )
         with self._lock:
-            prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+            prev_bytes = resolved.read_bytes() if resolved.exists() else None
+            prev_content = line_ends.text_of(prev_bytes) if prev_bytes is not None else None
             current_hash = _content_hash(prev_content) if prev_content is not None else None
             cur_rev = self._file_revisions.get(rel_posix, 1)
             if expected_revision is not None and int(expected_revision) != cur_rev:
@@ -5154,7 +5164,7 @@ class StudioKernel:
                     cur_rev,
                     current_hash=current_hash,
                 )
-            if expected_hash is not None and str(expected_hash) != (current_hash or ""):
+            if expected_hash is not None and not _same_version(str(expected_hash), prev_content):
                 raise RevisionConflictError(
                     rel_posix,
                     str(expected_hash),
@@ -5163,10 +5173,12 @@ class StudioKernel:
                     current_hash=current_hash,
                     conflicts=[{"path": rel_posix, "expected_hash": str(expected_hash), "current_hash": current_hash}],
                 )
+            new_bytes = line_ends.as_before(prev_bytes, content)
+            content = line_ends.text_of(new_bytes)
             resolved.parent.mkdir(parents=True, exist_ok=True)
             tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
             try:
-                tmp.write_text(content, encoding="utf-8")
+                tmp.write_bytes(new_bytes)
                 os.replace(tmp, resolved)
             finally:
                 if tmp.exists():
@@ -5182,7 +5194,7 @@ class StudioKernel:
         self._push_undo(
             "file_write",
             f"Saved {rel_posix}",
-            {"path": rel_posix, "previous_content": prev_content},
+            {"path": rel_posix, "previous_bytes": prev_bytes},
         )
 
         new_hash = _content_hash(content)
@@ -5326,9 +5338,12 @@ class StudioKernel:
                     raise ValueError(f"Duplicate path in commit_files batch: {rel_posix}")
                 seen_paths.add(rel_posix)
 
-                prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+                prev_bytes = resolved.read_bytes() if resolved.exists() else None
+                prev_content = line_ends.text_of(prev_bytes) if prev_bytes is not None else None
                 cur_hash = _content_hash(prev_content) if prev_content is not None else None
-                if exp_hash is not None and str(exp_hash) != (cur_hash or ""):
+                new_bytes = line_ends.as_before(prev_bytes, new_content)
+                new_content = line_ends.text_of(new_bytes)
+                if exp_hash is not None and not _same_version(str(exp_hash), prev_content):
                     conflicts.append({
                         "path": rel_posix,
                         "expected_hash": str(exp_hash),
@@ -5338,7 +5353,8 @@ class StudioKernel:
                     "resolved": resolved,
                     "rel_posix": rel_posix,
                     "mode": mode,
-                    "prev_content": prev_content,
+                    "prev_bytes": prev_bytes,
+                    "new_bytes": new_bytes,
                     "cur_hash": cur_hash,
                     "new_content": new_content,
                     "new_hash": _content_hash(new_content),
@@ -5363,7 +5379,7 @@ class StudioKernel:
 
             for entry in prepared:
                 rel_posix = entry["rel_posix"]
-                if entry["prev_content"] is not None and entry["cur_hash"] == entry["new_hash"]:
+                if entry["prev_bytes"] == entry["new_bytes"]:
                     skipped_noop.append(rel_posix)
                     continue
                 resolved = entry["resolved"]
@@ -5373,7 +5389,7 @@ class StudioKernel:
                 resolved.parent.mkdir(parents=True, exist_ok=True)
                 tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
                 try:
-                    tmp.write_text(new_content, encoding="utf-8")
+                    tmp.write_bytes(entry["new_bytes"])
                     os.replace(tmp, resolved)
                 finally:
                     if tmp.exists():
@@ -5395,7 +5411,7 @@ class StudioKernel:
 
                 undo_files.append({
                     "path": rel_posix,
-                    "previous_content": entry["prev_content"],
+                    "previous_bytes": entry["prev_bytes"],
                 })
                 committed.append({
                     "path": rel_posix,
@@ -5548,9 +5564,10 @@ class StudioKernel:
             raise ValueError(f"Target split path already exists: {rel_posix2}")
 
         with self._lock:
-            orig_text = resolved1.read_text(encoding="utf-8", errors="replace")
-            cur_hash = _content_hash(orig_text)
-            if expected_hash is not None and str(expected_hash) != cur_hash:
+            orig_bytes = resolved1.read_bytes()
+            cur_hash = _content_hash(line_ends.text_of(orig_bytes))
+            orig_text = line_ends.plain(line_ends.text_of(orig_bytes))  # `split_offset` counts a line end as one character
+            if expected_hash is not None and not _same_version(str(expected_hash), line_ends.text_of(orig_bytes)):
                 raise RevisionConflictError(
                     rel_posix1,
                     str(expected_hash),
@@ -5604,15 +5621,18 @@ class StudioKernel:
             if part2_text and not part2_text.endswith("\n"):
                 part2_text += "\n"
 
+            part1_bytes, part2_bytes = line_ends.as_before(orig_bytes, part1_text), line_ends.as_before(orig_bytes, part2_text, mark=False)
+            part1_text, part2_text = line_ends.text_of(part1_bytes), line_ends.text_of(part2_bytes)
+
             # Atomically write Part 1 and Part 2
             resolved1.parent.mkdir(parents=True, exist_ok=True)
             tmp1 = resolved1.with_name(resolved1.name + ".kvstudio.tmp")
-            tmp1.write_text(part1_text, encoding="utf-8")
+            tmp1.write_bytes(part1_bytes)
             os.replace(tmp1, resolved1)
 
             resolved2.parent.mkdir(parents=True, exist_ok=True)
             tmp2 = resolved2.with_name(resolved2.name + ".kvstudio.tmp")
-            tmp2.write_text(part2_text, encoding="utf-8")
+            tmp2.write_bytes(part2_bytes)
             os.replace(tmp2, resolved2)
 
             ent1 = self.graph.ensure_file_entity(rel_posix1, content=part1_text)
@@ -5661,7 +5681,7 @@ class StudioKernel:
                 f"Split {rel_posix1} -> {rel_posix2}",
                 {
                     "part1_path": rel_posix1,
-                    "part1_previous_content": orig_text,
+                    "part1_previous_bytes": orig_bytes,
                     "part2_path": rel_posix2,
                     "part2_entity_id": ent2["id"],
                     "previous_parent_edges": saved_parent_edges,
