@@ -23,25 +23,17 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kvlink import git_safe
+
 
 def _run_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None, env_extra: dict[str, str] | None = None) -> bytes:
-    env = dict(os.environ)
-    if env_extra:
-        env.update(env_extra)
-    proc = subprocess.run(
-        ["git", "-C", str(repo)] + args,
-        input=input_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-        check=True,
-    )
+    proc = git_safe.run(repo, *args, data=input_bytes, env=env_extra, timeout=60)
+    proc.check_returncode()
     return proc.stdout
 
 

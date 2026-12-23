@@ -42,7 +42,7 @@ pip install torch transformers accelerate
 
 # Boots KVDeck Studio on http://127.0.0.1:8765 using ungated Qwen2.5-3B-Instruct
 # Switch between "Archmage Dark" and "Sage Light" themes in the top bar!
-python3 -m kvlink.studio.server \
+kvlink-studio \
   --adapter transformers \
   --model Qwen/Qwen2.5-3B-Instruct \
   --port 8765
@@ -103,7 +103,7 @@ Reproduces the exact **`0:07–0:52`** 8-agent concurrency & single-file edit bl
 ```bash
 # 1. Start your Helios SM120 FP8 server with --max-concurrency 8 on :8010
 #    (or connect KVDeck Studio to it via:
-#     python3 -m kvlink.studio.server --adapter helios --backend http://127.0.0.1:8010 --port 8765)
+#     kvlink-studio --adapter helios --backend http://127.0.0.1:8010 --port 8765)
 
 # 2. Run all 3 arms back-to-back on the IDENTICAL running engine (stock_arrival, stock_steelman, kvlink):
 python3 experiments/python/bench_fleet_blast_radius.py \

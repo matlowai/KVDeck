@@ -74,8 +74,10 @@ kvdeck pack disable <pack_name>
 
 ```bash
 # for llama.cpp, Ollama or vLLM; leave both flags out for Helios / Flare on :8010
-python -m kvlink.studio.server --adapter openai --backend http://127.0.0.1:8080
+kvlink-studio --adapter openai --backend http://127.0.0.1:8080
 ```
+
+Use the installed commands (`kvlink-studio`, `kvdeck`) or `python -P -m ...`. Without `-P`, Python also loads modules from the folder you stand in, so a project from somewhere else could run its own code.
 
 Open `http://127.0.0.1:8770` for the chat-first Studio UI with:
 * Live `.kvcore/` Soul & Episodic Memory Sidebar + 60-Second Setup Wizard (`POST /api/studio/wizard/compile_kvcore`)
@@ -108,10 +110,10 @@ When you have a Blackwell / RTX GPU running `flare-h7-chimera-audio` (`:18091`) 
 
 ```bash
 # 100% CPU smoke test first (verifies wiring and prints JSON):
-python -m kvlink.chimera.launch_chimera_studio --dry-run
+python -P -m kvlink.chimera.launch_chimera_studio --dry-run
 
 # Live 20 ms Direct Neural Audio duplex server (:8780):
-python -m kvlink.chimera.launch_chimera_studio \
+python -P -m kvlink.chimera.launch_chimera_studio \
   --host 127.0.0.1 \
   --port 8780 \
   --flare-url http://127.0.0.1:18091 \

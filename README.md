@@ -160,7 +160,7 @@ Click the topbar sparkline pill anytime to inspect separate-scale task history g
 
 ### 4. KVB3 `O_DIRECT` Bandwidth Waterfall (Scales With Your SSD — up to `22.75 GB/s` on 2× Gen5 RAID-0) & Manual Read-Only Pinned Library Manifests
 
-Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift → Query Tail = TTFT` waterfalls in both the Topbar Performance Meter and `KV Inspector` (backed by our shipped Phase 0 cold `O_DIRECT` C++ loader — streaming as fast as your SSD can rip, measured up to `22.75 GB/s` on a `2× Gen5 NVMe RAID-0` host — plus `python3 -m kvlink kvb` CLI and `POST /v1/kv/register_kvb3` binary `.kvb3` registration across both `llama.cpp` and Helios), and manage **pinned read-only library manifests** (stdlibs, reference docs, world bibles) with `source_sha256` drift checks and T1 mounting (up to 24 source files, **`0 B` active SSD spill** with Auto Active Spill hard **`OFF`**).
+Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift → Query Tail = TTFT` waterfalls in both the Topbar Performance Meter and `KV Inspector` (backed by our shipped Phase 0 cold `O_DIRECT` C++ loader — streaming as fast as your SSD can rip, measured up to `22.75 GB/s` on a `2× Gen5 NVMe RAID-0` host — plus `kvlink kvb` CLI and `POST /v1/kv/register_kvb3` binary `.kvb3` registration across both `llama.cpp` and Helios), and manage **pinned read-only library manifests** (stdlibs, reference docs, world bibles) with `source_sha256` drift checks and T1 mounting (up to 24 source files, **`0 B` active SSD spill** with Auto Active Spill hard **`OFF`**).
 
 ![KVDeck Studio KV Inspector showing KVB3 O_DIRECT 22.75 GB/s waterfall on 2x Gen5 RAID-0, Auto Active Spill OFF, and Manual Pinned Read-Only KVB3 Libraries](docs/assets/studio_sage_kvb3_pinned_libraries.png)
 
@@ -372,13 +372,14 @@ python3 tests/test_kvlink_unit.py
 ```bash
 pip install -e ".[transformers]"   # torch and friends: a large download
 # Studio on a standard HF model (Olmicro NoPE, Inkling RelPos, Qwen, Llama, Gemma); the model is downloaded on first use
-python3 -m kvlink.studio.server \
+# (use the installed command: `python -m` also loads modules from the folder you stand in, so a foreign project could run code)
+kvlink-studio \
   --host 127.0.0.1 --port 8770 \
   --adapter transformers \
   --model Qwen/Qwen2.5-3B-Instruct
 ```
 
-Or launch the interactive KV-block-native Agent OS REPL (`python3 -m kvlink.os_core`; it needs `--backend` and `--adapter openai` for a plain OpenAI-compatible server).
+Or launch the interactive KV-block-native Agent OS REPL (`kvdeck`; it needs `--backend` and `--adapter openai` for a plain OpenAI-compatible server).
 
 ### 3. Build the Reference `llama.cpp` Daemon (Optional `sm_120a` CUDA K-Shift Fast-Path)
 
@@ -399,7 +400,7 @@ See [`backends/llama_cpp/`](backends/llama_cpp/) for the dual-context daemon (`k
 Needs the daemon from step 3 and a GGUF model.
 
 ```bash
-python3 -m kvlink.server --host 127.0.0.1 --port 18095 --model /path/to/model.gguf
+kvlink-server --host 127.0.0.1 --port 18095 --model /path/to/model.gguf
 ```
 
 Exposes `POST /v1/chat/completions`, `/kvlink/resident/{open,open_dir,sync_dir,patch,step}`, and `/kvlink/workspace/*`.

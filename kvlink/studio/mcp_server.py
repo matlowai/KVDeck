@@ -14,7 +14,7 @@ share exact kernel state with the Studio HTTP API:
   9. `kvdeck_core_diff(bundle_dir_a, bundle_dir_b)`
 
 Run via stdio:
-    python3 -m kvlink.studio.mcp_server --workspace /path/to/KVLink
+    python3 -P -m kvlink.studio.mcp_server --workspace /path/to/KVLink
 """
 from __future__ import annotations
 

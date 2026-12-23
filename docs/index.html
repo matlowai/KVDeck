@@ -4564,7 +4564,7 @@
           <div class="road-card">
             <div class="road-kicker">Tier-3 Storage &middot; KVB3 Format &middot; Hard SSD = OFF Default</div>
             <h3>KVB3 Direct Loader (22.75 GB/s Cold Shipped) &amp; Gated Tier-3 Paging</h3>
-            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default; Helios <code>kvlink-phase3-v071</code> (<code>6cedfd33</code>) ships <code>POST /v1/kv/register_kvb3</code> (<code>P0-3</code> direct <code>O_DIRECT</code> <code>.kvb3</code> registration) and stripped RAM Warm offload/reload, wired straight into Studio &amp; <code>python3 -m kvlink library</code> (<code>0 B</code> active SSD spill). Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
+            <p>Phase 0 shipped: pre-faulted aligned slabs + <code>O_DIRECT</code> parallel <code>pread</code> hit <strong><code>22.75 GB/s</code> cold</strong> (<code>15.80 GB/s</code> with SSE4.2 CRC32C, <code>13.9&times;</code> faster than cold KVB1; <a href="https://github.com/matlowai/KVDeck/blob/main/experiments/results/phase0_kvb_io_bench_receipt.json">receipt</a>) with fail-closed KVB3 identity/CRC32C headers (<code>kvlink/kvb_format.py</code>). <strong>Two-policy SSD endurance split:</strong> automatic active-session KV spill stays hard <code>OFF</code> by default; Helios <code>kvlink-phase3-v071</code> (<code>6cedfd33</code>) ships <code>POST /v1/kv/register_kvb3</code> (<code>P0-3</code> direct <code>O_DIRECT</code> <code>.kvb3</code> registration) and stripped RAM Warm offload/reload, wired straight into Studio &amp; <code>kvlink library</code> (<code>0 B</code> active SSD spill). Tier-3 decode paging keeps <code>64 B/tok/layer</code> QSA indexer keys in VRAM (<code>640 MB</code>/1M tok across 10 layers) and stays gated behind QSA selection trace replay.</p>
             <a class="issue-link" href="https://github.com/matlowai/KVDeck/issues/5">Issue #5 &rarr;</a>
           </div>
           <div class="road-card">
@@ -4600,7 +4600,7 @@ python3 -m unittest discover -s tests -p "test_*.py"  # pure-stdlib zero-depende
 python3 tests/test_kvlink_unit.py                     # 13/13 standalone core runtime &amp; KVB3 tests
 
 # Launch KVDeck Studio against a live KVDeck / Helios backend (http://127.0.0.1:8770)
-python3 -m kvlink.studio.server \
+kvlink-studio \
   --backend http://127.0.0.1:8010 \
   --workspace .
 

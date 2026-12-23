@@ -34,6 +34,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
+from kvlink import git_safe
 from kvlink.paths import owner_only, without_dot_slash
 from kvlink.join_table import (
     parse_file_ast,
@@ -5141,11 +5142,9 @@ class StudioKernel:
     def _git_ignored_paths(self) -> frozenset[str]:
         """Files and whole folders Git ignores here. Empty when this is not a usable Git checkout."""
         try:
-            out = subprocess.run(
-                ["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
-                cwd=self.workspace_root, capture_output=True, timeout=5, check=True,
-                env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-            ).stdout.decode("utf-8", errors="surrogateescape")
+            got = git_safe.run(self.workspace_root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", timeout=5)
+            got.check_returncode()
+            out = got.stdout.decode("utf-8", errors="surrogateescape")
         except (OSError, subprocess.SubprocessError):
             return frozenset()
         paths = frozenset(p.rstrip("/") for p in out.split("\0") if p)

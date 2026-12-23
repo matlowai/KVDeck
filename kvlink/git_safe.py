@@ -1,0 +1,142 @@
+"""The one place that calls Git.
+
+Git answers here as in the user's own terminal, with one difference: the settings that come with a project never name a
+program. Git lists all settings with their origin; what the project itself sets and is not on the list below is set
+back for this one call, to the user's own value if there is one. What the user has set for all projects always counts.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional
+
+COMMANDS = frozenset({
+    "add", "cat-file", "commit", "diff", "hash-object", "ls-files", "ls-tree", "read-tree", "rev-parse", "show", "status", "update-index", "write-tree",
+})
+# Settings that name no program. Names as Git lists them: section and last part in small letters.
+HARMLESS = re.compile(
+    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|autocrlf|eol|safecrlf|quotepath|worktree|excludesfile"
+    r"|attributesfile|abbrev|whitespace|longpaths|sparsecheckout|sparsecheckoutcone|untrackedcache|preloadindex|trustctime|checkstat|compression|loosecompression"
+    r"|bigfilethreshold|sharedrepository|commentchar|commentstring|protecthfs|protectntfs|checkroundtripencoding|splitindex|commitgraph|multipackindex|fscache|hidedotfiles)"
+    r"|extensions\.[^.]+|include\.path|includeif\..+\.path|url\..+\.(insteadof|pushinsteadof)|http\.([^.]+|.+\.[^.]+)|user\.(name|email|signingkey|useconfigonly)"
+    r"|remote\..+\.(url|pushurl|fetch|push|tagopt|prune|prunetags|mirror|promisor|partialclonefilter|skipdefaultupdate|skipfetchall|gh-resolved|followremotehead)"
+    r"|gc\.(auto|autodetach|autopacklimit|logexpiry|packrefs|pruneexpire|worktreepruneexpire|reflogexpire|reflogexpireunreachable|bigpackthreshold|aggressivedepth|aggressivewindow|writecommitgraph|cruftpacks)"
+    r"|branch\..+|submodule\..+\.(url|active|branch|ignore|update|fetchrecursesubmodules|path|shallow)|submodule\.(active|recurse|fetchjobs|propagatebranches)"
+    r"|(status|color|advice|pull|push|fetch|rebase|rerere|pack|index|feature|maintenance|init|log|merge|i18n|column)\.[^.]+|color\..+"
+    r"|diff\.(renames|renamelimit|algorithm|context|interhunkcontext|noprefix|mnemonicprefix|srcprefix|dstprefix|ignoresubmodules|submodule|statgraphwidth|statnamewidth|indentheuristic"
+    r"|wordregex|colormoved|colormovedws|orderfile|suppressblankempty|autorefreshindex|wserrorhighlight|relative|dirstat|tool|guitool)"
+    r"|diff\..+\.(xfuncname|funcname|binary|wordregex|algorithm|cachetextconv)|filter\..+\.required"
+    r"|lfs\.(repositoryformatversion|url|pushurl|fetchexclude|fetchinclude|locksverify|allowincompletepush)|lfs\..+\.(access|locksverify)"
+)
+# Programs that we know by name, in exactly the words that their own setup writes into a project.
+KNOWN = re.compile(
+    r"filter\.lfs\.(clean|smudge|process)\n(git-lfs (clean|smudge)( --skip)? -- %f|git-lfs filter-process( --skip)?)"
+    r'|filter\.git-crypt(-[\w-]+)?\.(clean|smudge)\n"?git-crypt"? (clean|smudge)( --key-name=[\w-]+)?|diff\.git-crypt(-[\w-]+)?\.textconv\n"?git-crypt"? diff( --key-name=[\w-]+)?'
+    r"|filter\.nbstripout\.(clean|smudge)\n(nbstripout|cat)|diff\.ipynb\.textconv\nnbstripout -t"
+)
+KEEP_S = 2.0  # one look at a project asks Git several times; the settings are read once for all of them
+_kept: dict[tuple[object, ...], tuple[float, Any]] = {}
+ON_OR_OFF = ("", "true", "yes", "on", "1", "false", "no", "off", "0")
+
+
+def _path() -> str:
+    """The user's PATH without empty and relative entries: those would find programs in the folder that is opened."""
+    return os.pathsep.join(p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if os.path.isabs(p))
+
+
+def _env(more: Optional[Mapping[str, str]] = None) -> dict[str, str]:
+    # A look never goes to the network, not even for an object that a partial clone lacks. The second name is for Git before 2.45.
+    return {**os.environ, "PATH": _path(), "GIT_OPTIONAL_LOCKS": "0", **(more or {}), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+
+
+def _program() -> str:
+    found = shutil.which("git", path=_path())
+    if found is None:
+        raise FileNotFoundError("Git is not installed")
+    return found
+
+
+def _once(read: Callable[..., Any]) -> Callable[..., Any]:
+    def kept(folder: Path | str, env: Mapping[str, str]) -> Any:
+        key = (read.__name__, str(folder), *sorted((k, v) for k, v in env.items() if k.startswith(("GIT_", "XDG_")) or k in ("HOME", "PATH")))
+        now = time.monotonic()
+        if key not in _kept or now - _kept[key][0] > KEEP_S:
+            for old in [k for k, (at, _) in list(_kept.items()) if now - at > KEEP_S]:
+                _kept.pop(old, None)
+            _kept[key] = (now, read(folder, env))
+        return _kept[key][1] if key in _kept else read(folder, env)
+    return kept
+
+
+@_once
+def _set_back(folder: Path | str, env: Mapping[str, str]) -> list[tuple[str, str]]:
+    """What has to be set differently for this call. `git config` only reads: it starts nothing."""
+    got = subprocess.run([_program(), "config", "--list", "--show-scope", "--null", "--includes"], cwd=folder, env=env, capture_output=True, timeout=5)
+    fields = got.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    users: dict[str, list[str]] = {}
+    projects: list[tuple[str, str]] = []
+    for scope, entry in zip(fields[::2], fields[1::2]):
+        name, _, value = entry.partition("\n")
+        if scope in ("local", "worktree"):
+            projects.append((name, value))
+        else:
+            users.setdefault(name, []).append(value)
+    out: list[tuple[str, str]] = []
+    for name in dict.fromkeys(n for n, v in projects if not HARMLESS.fullmatch(n) and not KNOWN.fullmatch(f"{n}\n{v}") and not (n == "core.fsmonitor" and v.lower() in ON_OR_OFF)):
+        out += [(name, value) for value in ["", *users.get(name, [])]]
+        if name.startswith("filter.") and not users.get(name):
+            out.append((name.rpartition(".")[0] + ".required", "false"))
+    return [*out, ("core.hooksPath", os.devnull)]
+
+
+@_once
+def _inner_projects(folder: Path | str, env: Mapping[str, str]) -> list[Path]:
+    """Folders in the index that are projects of their own (submodules)."""
+    got = subprocess.run([_program(), "ls-files", "-z", "--stage", "--full-name", ":/"], cwd=folder, env=env, capture_output=True, timeout=20)
+    names = [os.fsdecode(line.split(b"\t", 1)[1]) for line in got.stdout.split(b"\0") if line.startswith(b"160000 ")]
+    if not names:
+        return []
+    top = subprocess.run([_program(), "rev-parse", "--show-toplevel"], cwd=folder, env=env, capture_output=True, timeout=5)
+    return [link for name in names if ((link := Path(os.fsdecode(top.stdout.rstrip(b"\n")), name)) / ".git").exists()]
+
+
+def _with(env: dict[str, str], settings: list[tuple[str, str]]) -> dict[str, str]:
+    first = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for i, (name, value) in enumerate(settings, first):
+        env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = name, value
+    env["GIT_CONFIG_COUNT"] = str(first + len(settings))
+    return env
+
+
+def _ordinary(folder: Path, depth: int = 0) -> bool:
+    """Git looks into an inner project with the settings of that one, and what we set back does not reach there."""
+    env = _env()
+    if depth > 8 or len(_set_back(folder, env)) > 1:
+        return False
+    return all(_ordinary(inner, depth + 1) for inner in _inner_projects(folder, _with(env, [("core.hooksPath", os.devnull)])))
+
+
+def run(folder: Path | str, *args: str, data: Optional[bytes] = None, env: Optional[Mapping[str, str]] = None, timeout: float = 10) -> subprocess.CompletedProcess[bytes]:
+    """`git ARGS` in `folder`, whatever `returncode` says."""
+    if args[0] not in COMMANDS:
+        raise ValueError(f"git {args[0]} is not used here")
+    asked = _env(env)
+    changed = _set_back(folder, asked)
+    asked = _with(asked, changed)
+    quiet: list[str] = []
+    if args[0] in ("diff", "show") and any(re.fullmatch(r"diff\.(external|.+\.(textconv|command))", name) for name, _ in changed):
+        quiet = ["--no-ext-diff", "--no-textconv"]
+    if args[0] in ("diff", "status") and not all(map(_ordinary, _inner_projects(folder, asked))):
+        quiet.append("--ignore-submodules=dirty")  # says still whether its commit is another one
+    return subprocess.run([_program(), args[0], *quiet, *args[1:]], cwd=folder, input=data, capture_output=True, timeout=timeout, env=asked)
+
+
+def new(folder: Path | str, message: str, env: Mapping[str, str]) -> None:
+    """Make `folder` a project of its own with all its files in a first commit."""
+    subprocess.run([_program(), "init", "-q"], cwd=folder, env=_env(), capture_output=True, timeout=15)
+    run(folder, "add", "-A", timeout=30)
+    run(folder, "commit", "-q", "-m", message, env=env, timeout=30)

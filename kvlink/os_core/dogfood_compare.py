@@ -508,7 +508,7 @@ def run_dogfood_comparison(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="python3 -m kvlink.os_core.dogfood_compare",
+        prog="python3 -P -m kvlink.os_core.dogfood_compare",
         description="Side-by-side dogfood comparison harness for kvdeck (-p --mode json) vs pi (-p).",
     )
     ap.add_argument("--prompt", default="Fix the bug in calc.py so add(a, b) returns a + b.")

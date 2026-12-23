@@ -28,7 +28,7 @@ kvdeck pi --workspace . --backend auto --dry-run
 ```bash
 # 1. Start the local KVDeck brain daemon (binds strictly to 127.0.0.1:18740)
 kvdeckd --workspace . --backend auto
-# (or: python3 -m kvlink.os_core.kvdeckd --workspace . --backend http://127.0.0.1:18091)
+# (or: kvdeckd --workspace . --backend http://127.0.0.1:18091)
 
 # 2. Launch pi 1.9.0 with the KVDeck extension (or point KVDECKD_URL at another port)
 pi -e ./pi_extension

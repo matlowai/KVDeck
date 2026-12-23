@@ -1,4 +1,4 @@
-"""Module entrypoint for `python3 -m kvlink.os_core`."""
+"""Module entrypoint for `kvdeck`."""
 from .cli import main
 
 if __name__ == "__main__":

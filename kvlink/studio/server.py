@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVDeck Studio HTTP + SSE Server (`python3 -m kvlink.studio.server`).
+"""KVDeck Studio HTTP + SSE Server (`kvlink-studio`).
 
 Hardened Localhost Security Boundary:
   - Validates `Host` header against localhost / 127.0.0.1 / [::1] on EVERY request

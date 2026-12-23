@@ -80,7 +80,7 @@ python3 hf_space/launch.py --list-presets
 KVLINK_PRESET=olmicro-275m-cpu PORT=8770 KVLINK_HOST=127.0.0.1 python3 hf_space/launch.py
 
 # Or launch directly via kvlink.studio.server:
-python3 -m kvlink.studio.server \
+kvlink-studio \
   --host 127.0.0.1 --port 8770 \
   --adapter transformers \
   --model allenai/olmicro-810m-base \

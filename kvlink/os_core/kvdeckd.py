@@ -20,7 +20,6 @@ import http.client
 import json
 import os
 import signal
-import subprocess
 import sys
 import tempfile
 import threading
@@ -31,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink import git_safe
 from kvlink.keystone_kvb import (
     DEFAULT_GDN_DAMPING_GAMMA,
     DEFAULT_KEYSTONE_BALANCE,
@@ -1599,24 +1599,12 @@ class KVDeckDaemon:
 
     def _read_workspace_git_diff(self) -> tuple[str, str]:
         """Collect current unstaged (or staged) git diff inside workspace_root safely."""
-        run_env = dict(os.environ)
-        run_env["OMP_NUM_THREADS"] = "8"
-        run_env["OPENBLAS_NUM_THREADS"] = "8"
-        run_env["MKL_NUM_THREADS"] = "8"
-        ws = str(self.runtime.workspace_root)
-        for git_args, label in ((["git", "diff"], "git_diff"), (["git", "diff", "--cached"], "git_diff_cached")):
+        for git_args, label in ((["diff"], "git_diff"), (["diff", "--cached"], "git_diff_cached")):
             try:
-                proc = subprocess.run(
-                    git_args,
-                    cwd=ws,
-                    env=run_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=5.0,
-                    check=False,
-                )
-                if proc.returncode == 0 and proc.stdout.strip():
-                    return proc.stdout[:65_536], label
+                proc = git_safe.run(self.runtime.workspace_root, *git_args, timeout=5.0)
+                text = proc.stdout.decode("utf-8", errors="replace")
+                if proc.returncode == 0 and text.strip():
+                    return text[:65_536], label
             except Exception:
                 continue
         return "", "git_diff"
@@ -2254,7 +2242,7 @@ class KVDeckDaemon:
 
 def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python3 -m kvlink.os_core.kvdeckd",
+        prog="kvdeckd",
         description="Local KVDeck Brain Daemon (`kvdeckd`) for thin pi / editor extensions.",
     )
     parser.add_argument("--host", default=DEFAULT_KVDECKD_HOST, help="Loopback host (default: 127.0.0.1)")

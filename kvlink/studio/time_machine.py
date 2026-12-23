@@ -15,8 +15,8 @@ import difflib
 import hashlib
 import json
 import os
+import re
 import sqlite3
-import subprocess
 import tempfile
 import threading
 import time
@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from kvlink import git_safe
 from kvlink.paths import owner_only, without_dot_slash
 
 try:
@@ -65,32 +66,10 @@ def capture_workspace_tree_oid(workspace_root: Path, rel_paths: Sequence[str] = 
         return None
     try:
         with tempfile.TemporaryDirectory(prefix="kvlink_tm_idx_") as td:
-            idx_path = Path(td) / "index"
-            env = {
-                **os.environ,
-                "GIT_INDEX_FILE": str(idx_path),
-                "OMP_NUM_THREADS": "1",
-            }
+            env = {"GIT_INDEX_FILE": str(Path(td) / "index"), "OMP_NUM_THREADS": "1"}
             # Seed temporary index from HEAD if present, then stage tracked/specified paths cleanly.
-            head_chk = subprocess.run(
-                ["git", "rev-parse", "--verify", "HEAD"],
-                cwd=str(workspace_root),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=3,
-            )
-            if head_chk.returncode == 0:
-                subprocess.run(
-                    ["git", "read-tree", "HEAD"],
-                    cwd=str(workspace_root),
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=3,
-                )
+            if git_safe.run(workspace_root, "rev-parse", "--verify", "HEAD", env=env, timeout=3).returncode == 0:
+                git_safe.run(workspace_root, "read-tree", "HEAD", env=env, timeout=3)
             # Hash any explicitly mounted/modified files into the temporary index without touching real index.
             valid_paths = []
             for rp in rel_paths:
@@ -101,26 +80,10 @@ def capture_workspace_tree_oid(workspace_root: Path, rel_paths: Sequence[str] = 
                 if fp.is_file():
                     valid_paths.append(clean)
             if valid_paths:
-                subprocess.run(
-                    ["git", "add", "--", *valid_paths[:200]],
-                    cwd=str(workspace_root),
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=4,
-                )
-            wt = subprocess.run(
-                ["git", "write-tree"],
-                cwd=str(workspace_root),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=3,
-            )
+                git_safe.run(workspace_root, "add", "--", *valid_paths[:200], env=env, timeout=4)
+            wt = git_safe.run(workspace_root, "write-tree", env=env, timeout=3)
             if wt.returncode == 0:
-                oid = wt.stdout.strip()
+                oid = wt.stdout.decode().strip()
                 if len(oid) >= 7:
                     return oid
     except Exception:
@@ -130,22 +93,15 @@ def capture_workspace_tree_oid(workspace_root: Path, rel_paths: Sequence[str] = 
 
 def read_file_at_tree_oid(workspace_root: Path, tree_oid: str, rel_path: str) -> Optional[str]:
     """Read historical file text from `.git/objects` at `tree_oid` without touching disk."""
-    if not tree_oid or not rel_path:
+    if not re.fullmatch(r"[0-9a-f]{7,64}", str(tree_oid or "")) or not rel_path:
         return None
     if not (workspace_root / ".git").exists():
         return None
     clean = without_dot_slash(str(rel_path).strip())
     try:
-        res = subprocess.run(
-            ["git", "show", f"{tree_oid}:{clean}"],
-            cwd=str(workspace_root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=3,
-        )
+        res = git_safe.run(workspace_root, "show", f"{tree_oid}:{clean}", timeout=3)
         if res.returncode == 0:
-            return res.stdout
+            return res.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     except Exception:
         return None
     return None

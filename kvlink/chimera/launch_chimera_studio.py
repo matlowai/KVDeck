@@ -1,4 +1,4 @@
-"""1-Command Unified Direct Neural Audio Chimera Studio Launcher (`python -m kvlink.chimera.launch_chimera_studio`).
+"""1-Command Unified Direct Neural Audio Chimera Studio Launcher (`python -P -m kvlink.chimera.launch_chimera_studio`).
 
 Connects all Chimera Direct Neural Audio organs into one validated voice stack:
   - BRAIN  : `flare-h7-chimera-audio` (`http://127.0.0.1:18091`, BF16 SHM `audio_embeds_spans`,
@@ -220,7 +220,7 @@ def run_chimera_studio_dry_run(cfg: ChimeraStudioLaunchConfig) -> dict[str, Any]
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="python -m kvlink.chimera.launch_chimera_studio",
+        prog="python -P -m kvlink.chimera.launch_chimera_studio",
         description="Unified Direct Neural Audio Chimera Studio Launcher (20 ms atomic WS + PlatoEar + Duplex-JEPA + Dual-Mouth)",
     )
     ap.add_argument("--dry-run", action="store_true", help="Run 100%% CPU Direct Neural Audio smoke test and print JSON")

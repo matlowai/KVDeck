@@ -1,6 +1,6 @@
 """Native KVLink Studio Layer-0 Adapter for the `llama.cpp` KVLink HTTP Server.
 
-Connects KVLink Studio (`StudioKernel`) directly to `python3 -m kvlink.server`
+Connects KVLink Studio (`StudioKernel`) directly to `kvlink-server`
 with full Flare-parity capabilities:
   - Native modular KVBricks (`/v1/kv/{bricks,extract,mount,patch,evict,offload,reload,register_kvb3}`)
   - Real OpenAI SSE streaming (`/v1/chat/completions` with `stream: true`)

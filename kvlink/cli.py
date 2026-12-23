@@ -1,4 +1,4 @@
-"""KVDeck CLI (`python3 -m kvlink`) for Pinned Read-Only KVB3 Libraries & KVB Containers.
+"""KVDeck CLI (`kvlink`) for Pinned Read-Only KVB3 Libraries & KVB Containers.
 
 Provides 100% manifest parity with KVDeck Studio's Pinned Read-Only Library manifest manager
 (`<state_dir>/pinned_libraries_<ws_sha>.json`, `index_state="manifest_pinned"`, live `source_sha256` drift
@@ -6,15 +6,15 @@ checks, Auto Active Spill = OFF, plus direct `/v1/kv/register_kvb3` binary regis
 and fail-closed binary `.kvb3` inspection, CRC32C/identity verification, and `kvb1 -> kvb3` conversion.
 
 Usage:
-    python3 -m kvlink library list     [--workspace PATH] [--state-dir PATH] [--json]
-    python3 -m kvlink library pin      --name NAME --paths P1 [P2 ...] --confirm-one-time-write [...]
-    python3 -m kvlink library verify   [PACK_ID] [--kvb PATH] [--model-id ...] [--json]
-    python3 -m kvlink library register --brick-id ID --kvb PATH [--backend URL] [...]
-    python3 -m kvlink library unpin    PACK_ID [--workspace PATH] [--state-dir PATH] [--json]
+    kvlink library list     [--workspace PATH] [--state-dir PATH] [--json]
+    kvlink library pin      --name NAME --paths P1 [P2 ...] --confirm-one-time-write [...]
+    kvlink library verify   [PACK_ID] [--kvb PATH] [--model-id ...] [--json]
+    kvlink library register --brick-id ID --kvb PATH [--backend URL] [...]
+    kvlink library unpin    PACK_ID [--workspace PATH] [--state-dir PATH] [--json]
 
-    python3 -m kvlink kvb inspect    PATH [--json]
-    python3 -m kvlink kvb verify     PATH [--model-id ...] [--primer-hash ...] [--params-hash ...] [--json]
-    python3 -m kvlink kvb convert    SRC_KVB1 DST_KVB3 [--model-id ...] [--primer-hash ...] [--json]
+    kvlink kvb inspect    PATH [--json]
+    kvlink kvb verify     PATH [--model-id ...] [--primer-hash ...] [--params-hash ...] [--json]
+    kvlink kvb convert    SRC_KVB1 DST_KVB3 [--model-id ...] [--primer-hash ...] [--json]
 """
 from __future__ import annotations
 
@@ -532,7 +532,7 @@ def _cmd_library_register(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python3 -m kvlink", description="KVDeck KVB3 & Pinned Library CLI")
+    parser = argparse.ArgumentParser(prog="kvlink", description="KVDeck KVB3 & Pinned Library CLI")
     sub = parser.add_subparsers(dest="group", required=True)
 
     # --- library ---

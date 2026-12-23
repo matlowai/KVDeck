@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from kvlink import git_safe
+
 MAX_DIFF_BYTES = 262_144
 MAX_UNTRACKED_DIFF_LINES = 600
 GIT_TIMEOUT_S = 5.0
@@ -58,20 +60,9 @@ def resolve_safe_workspace_path(workspace_root: Path, rel_path: str) -> tuple[st
 
 
 def _run_git(workspace_root: Path, args: list[str]) -> tuple[int, str, str]:
-    env = dict(os.environ)
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    env.setdefault("LC_ALL", "C")
     try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=str(workspace_root),
-            capture_output=True,
-            text=True,
-            timeout=GIT_TIMEOUT_S,
-            env=env,
-            check=False,
-        )
-        return proc.returncode, proc.stdout, proc.stderr
+        proc = git_safe.run(workspace_root, *args, timeout=GIT_TIMEOUT_S)
+        return proc.returncode, proc.stdout.decode("utf-8", errors="replace"), proc.stderr.decode("utf-8", errors="replace")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 127, "", str(exc)
 
@@ -228,7 +219,9 @@ def get_git_file_diff(
     if is_tracked:
         rc_head, _, _ = _run_git(root, ["rev-parse", "--verify", "HEAD"])
         if rc_head == 0:
-            _, diff_text, _ = _run_git(root, ["diff", "HEAD", "--", clean_rel])
+            rc_diff, diff_text, why = _run_git(root, ["diff", "HEAD", "--", clean_rel])
+            if rc_diff and "lazy fetching disabled" in why:
+                diff_text = "The last committed version of this file is not on this computer, because this is a partial clone. So there is nothing to compare with.\n"
         if not diff_text:
             _, diff_text, _ = _run_git(root, ["diff", "--", clean_rel])
         if not diff_text:

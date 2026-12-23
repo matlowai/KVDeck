@@ -1,4 +1,4 @@
-"""1-Command Unified Direct Neural Audio — PlatoEar (MOSS-0.6B → Qwen4-35B) Chimera Launcher (`python -m kvlink.chimera.launch_platoear`).
+"""1-Command Unified Direct Neural Audio — PlatoEar (MOSS-0.6B → Qwen4-35B) Chimera Launcher (`python -P -m kvlink.chimera.launch_platoear`).
 
 Connects all organs into a single validated Direct Neural Audio (`PlatoEar (MOSS-0.6B → Qwen4-35B)`) voice stack:
   - BRAIN  : `flare-h7-chimera-audio` (`http://127.0.0.1:18091`, BF16 SHM `audio_embeds_spans`,
@@ -384,7 +384,7 @@ def _push_config_to_studio(studio_url: str, cfg: PlatoEarLaunchConfig) -> dict[s
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="python -m kvlink.chimera.launch_platoear",
+        prog="python -P -m kvlink.chimera.launch_platoear",
         description="1-Command Unified Direct Neural Audio (PlatoEar: MOSS-0.6B -> Qwen4-35B) Chimera Launcher",
     )
     ap.add_argument("--dry-run", action="store_true", help="Run 100%% CPU end-to-end smoke test and print JSON receipt")

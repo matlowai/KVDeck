@@ -214,7 +214,7 @@ Instead of forcing prose through Python's `ast` parser (which drops `#` Markdown
 
 ### 7.1 Single Entry Point + Shared View Primitives (`studio-sdk.js` v1)
 
-Every skin exports **one** standard entry point (`export function mount(sdk) { ... return { unmount() {} }; }`) and ships with `studio/sdk.d.ts`, `studio/SKIN_CONTRACT.md`, `studio/skins/_template/`, and `python3 -m kvlink.studio.validate_skin <skin_dir>`.
+Every skin exports **one** standard entry point (`export function mount(sdk) { ... return { unmount() {} }; }`) and ships with `studio/sdk.d.ts`, `studio/SKIN_CONTRACT.md`, `studio/skins/_template/`, and `python3 -P -m kvlink.studio.validate_skin <skin_dir>`.
 
 To make one-shot agent skin authoring effortless, `sdk.ui` provides reusable built-in primitives (with KV gutter & selection bindings built in):
 - `sdk.ui.tree(container, { query, onSelect })` — hierarchical binder/file tree with live `T0/T1/T2/T4` indicators and guardrail lock icons.

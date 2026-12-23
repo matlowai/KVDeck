@@ -43,7 +43,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 5. Open the Left Rail **MCP** tab — the **WebMCP Status Pill** will display **`● Native WebMCP Active`** with the exact mirrored tool count.
 
 ### Fallback & External MCP Clients
-- When the Chrome flag is off, Studio stays 100% functional via its built-in **Local Bridge Mode** and exposes the identical tool catalog over **Streamable HTTP (`POST /api/studio/mcp`)** and **Stdio (`python3 -m kvlink.studio.mcp_bridge`)**.
+- When the Chrome flag is off, Studio stays 100% functional via its built-in **Local Bridge Mode** and exposes the identical tool catalog over **Streamable HTTP (`POST /api/studio/mcp`)** and **Stdio (`python3 -P -m kvlink.studio.mcp_bridge`)**.
 - **Split Authority:** `kvlink-kb-mcp` is read-only by default; workspace mutations require opt-in `kvlink-workspace-mcp`, honor Layer-1 Guardrails, support `if_revision`, `propose`, and `dry_run`, and enforce `Idempotency-Key` deduplication.
 
 ---

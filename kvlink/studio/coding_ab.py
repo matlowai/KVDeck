@@ -17,13 +17,13 @@ import os
 import queue
 import re
 import shutil
-import subprocess
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
+from kvlink import git_safe
 from kvlink.paths import owner_only
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.agent_policy import (
@@ -152,21 +152,12 @@ def safe_clone_project_dir(
 
     # Initialize a standalone baseline git repo in the scratch clone so live `git diff --stat` works!
     try:
-        env = {
-            **os.environ,
+        git_safe.new(dst, "baseline: cloned for Coding A/B", {
             "GIT_AUTHOR_NAME": "KVDeck Studio A/B",
             "GIT_AUTHOR_EMAIL": "ab@kvlink.local",
             "GIT_COMMITTER_NAME": "KVDeck Studio A/B",
             "GIT_COMMITTER_EMAIL": "ab@kvlink.local",
-        }
-        subprocess.run(["git", "-C", str(dst), "init", "-q"], check=False, timeout=15, env=env)
-        subprocess.run(["git", "-C", str(dst), "add", "-A"], check=False, timeout=30, env=env)
-        subprocess.run(
-            ["git", "-C", str(dst), "commit", "-q", "-m", "baseline: cloned for Coding A/B"],
-            check=False,
-            timeout=30,
-            env=env,
-        )
+        })
     except Exception:
         pass
     return dst
@@ -177,28 +168,18 @@ def git_diff_snapshot(project_dir: Optional[Path]) -> dict[str, Any]:
     if project_dir is None or not project_dir.exists():
         return {"available": False, "changed_files": [], "diff_stat": ""}
     try:
-        st = subprocess.run(
-            ["git", "-C", str(project_dir), "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-        )
+        st = git_safe.run(project_dir, "status", "--porcelain", timeout=8)
         if st.returncode != 0:
             return {"available": False, "changed_files": [], "diff_stat": ""}
         changed: list[str] = []
-        for line in st.stdout.splitlines():
+        for line in st.stdout.decode("utf-8", errors="replace").splitlines():
             if len(line) >= 4:
                 changed.append(line[3:].strip())
-        ds = subprocess.run(
-            ["git", "-C", str(project_dir), "diff", "--stat"],
-            capture_output=True,
-            text=True,
-            timeout=8,
-        )
+        ds = git_safe.run(project_dir, "diff", "--stat", timeout=8)
         return {
             "available": True,
             "changed_files": changed[:40],
-            "diff_stat": (ds.stdout or "").strip()[:1800],
+            "diff_stat": ds.stdout.decode("utf-8", errors="replace").strip()[:1800],
         }
     except Exception:
         return {"available": False, "changed_files": [], "diff_stat": ""}

@@ -1,11 +1,11 @@
 """The Desk: questions agents ask the operator, the answers, and the threads of work.
 
-    python3 -m kvlink.studio.desk ask "Which site first?" --option "a|Site A|Starts today" --option "b|Site B" --recommend a
-    python3 -m kvlink.studio.desk wait q-0123456789ab
-    python3 -m kvlink.studio.desk listen            # sleep until the operator writes to this session
-    python3 -m kvlink.studio.desk list
-    python3 -m kvlink.studio.desk withdraw q-0123456789ab
-    python3 -m kvlink.studio.desk thread my-thread --title "..." --goal "..." --state moving
+    python3 -P -m kvlink.studio.desk ask "Which site first?" --option "a|Site A|Starts today" --option "b|Site B" --recommend a
+    python3 -P -m kvlink.studio.desk wait q-0123456789ab
+    python3 -P -m kvlink.studio.desk listen            # sleep until the operator writes to this session
+    python3 -P -m kvlink.studio.desk list
+    python3 -P -m kvlink.studio.desk withdraw q-0123456789ab
+    python3 -P -m kvlink.studio.desk thread my-thread --title "..." --goal "..." --state moving
 
 An answer or a message is direction, not permission. Every agent here runs as the same Linux user, so no file can
 prove that a yes came from the operator. Questions of kind "approval" are therefore never answered here.
@@ -722,7 +722,7 @@ def show(q: dict[str, Any]) -> str:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    p = argparse.ArgumentParser(prog="python3 -m kvlink.studio.desk", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="python3 -P -m kvlink.studio.desk", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_subparsers(dest="cmd", required=True)
     q = s.add_parser("ask", help="ask the operator something; prints the question's id")
     q.add_argument("text", help="the question ('-' reads it from standard input)")

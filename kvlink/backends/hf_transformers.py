@@ -3,7 +3,7 @@
 Implements the full 13-method `KVBackendAdapter` Protocol from `kvlink.studio.adapters` so
 any Hugging Face causal LM (Olmicro 2.7B NoPE, Inkling 2 Mini RelPos, Qwen, Llama, Gemma,
 Mistral, etc.) plugs straight into:
-  - KVLink Studio (`python3 -m kvlink.studio.server --adapter transformers --model <id>`)
+  - KVLink Studio (`kvlink-studio --adapter transformers --model <id>`)
   - Public Hugging Face Spaces (T4 / L4 / A10G / ZeroGPU — zero SM120 Blackwell requirement)
   - Interactive Mid-Bus Yoink Jupyter / Colab notebooks
   - Rapid PyTorch R&D (Stage 33D/33E/33F seam healing & variable-loop prototyping)

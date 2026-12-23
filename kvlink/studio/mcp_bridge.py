@@ -13,8 +13,8 @@ split authority:
     leases (`use_page` claim/release).
 
 Run as stdio MCP server:
-    python3 -m kvlink.studio.mcp_bridge --workspace /path/to/repo --mode kb
-    python3 -m kvlink.studio.mcp_bridge --workspace /path/to/repo --mode workspace
+    python3 -P -m kvlink.studio.mcp_bridge --workspace /path/to/repo --mode kb
+    python3 -P -m kvlink.studio.mcp_bridge --workspace /path/to/repo --mode workspace
 """
 from __future__ import annotations
 
@@ -628,7 +628,7 @@ class StudioMCPBridge:
 
 
 def run_stdio_mcp_server(*, workspace: Path, allow_workspace: bool = False) -> int:
-    """Stdio JSON-RPC 2.0 MCP entrypoint (`python3 -m kvlink.studio.mcp_bridge`)."""
+    """Stdio JSON-RPC 2.0 MCP entrypoint (`python3 -P -m kvlink.studio.mcp_bridge`)."""
     from kvlink.studio.adapters import OpenAIFallbackAdapter
     from kvlink.studio.kernel import StudioKernel
 

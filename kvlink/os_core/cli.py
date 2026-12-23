@@ -1,4 +1,4 @@
-"""Minimalist Pi-class Unix / Headless / RPC terminal CLI for `kvlink.os_core` (`python3 -m kvlink.os_core`)."""
+"""Minimalist Pi-class Unix / Headless / RPC terminal CLI for `kvlink.os_core` (`kvdeck`)."""
 from __future__ import annotations
 
 import argparse
@@ -782,6 +782,7 @@ def run_pi_launcher(
 
     daemon_cmd = [
         sys.executable,
+        "-P",  # no modules from the folder we stand in
         "-m",
         "kvlink.os_core.kvdeckd",
         "--workspace",
@@ -810,6 +811,8 @@ def run_pi_launcher(
 
         if not args.dry_run and not daemon_running:
             spawn_env = dict(os.environ)
+            home = str(Path(__file__).resolve().parents[2])  # found also when it is not installed
+            spawn_env["PYTHONPATH"] = os.pathsep.join([home, *filter(None, [spawn_env.get("PYTHONPATH")])])
             spawn_env.setdefault("OMP_NUM_THREADS", "8")
             spawn_env.setdefault("OPENBLAS_NUM_THREADS", "8")
             spawn_env.setdefault("MKL_NUM_THREADS", "8")
