@@ -605,6 +605,98 @@ def test_a_single_line_does_not_count_between_files_that_are_not_alike(alike: St
     assert k._front_waiting == []
 
 
+FIRST_SEED = int(os.environ.get("KVDECK_TEST_SEED") or random.SystemRandom().randrange(10**6))
+ORDERS = int(os.environ.get("KVDECK_TEST_ORDERS") or 16)
+
+
+def two_selections(k: StudioKernel, share: int) -> list[str]:
+    """Ash and birch are loaded first, cedar and elm after they are gone, then all four. `share` of 100 lines are the same."""
+    for n in ("ash", "birch", "cedar", "elm"):
+        lines = [f"{n}_{i} = {i}" for i in range(100 - share)] + [f"mode_{i} = {i}" for i in range(share)]
+        (k.workspace_root / f"{n}.md").write_text(f"# {n}\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    first = add(k, "ash", "birch")
+    for i in first:
+        k.evict_brick(i)
+    second = add(k, "cedar", "elm")
+    for i in first:
+        k.mount_entity(i, tier="T1")
+    k.sync_kv()
+    return [*first, *second]
+
+
+def unread_pairs(k: StudioKernel, among=None) -> list[tuple[str, str]]:
+    ids = [b["id"] for b in files(k) if among is None or b["id"] in among]
+    knows = {i: bf.front_ids(k._fronts.recs[i]) for i in ids}
+    return [(a, b) for n, b in enumerate(ids) for a in ids[:n] if a not in knows[b] and b not in knows[a]]
+
+
+def test_look_alike_files_from_two_selections_read_each_other(alike: StudioKernel) -> None:
+    k = alike
+    two_selections(k, 60)
+    assert k._front_waiting and unread_pairs(k)  # until that is done they go along as text
+    done = repair_all(k)
+    assert len(done) <= 3 and unread_pairs(k) == [] and k._front_waiting == [] and repair_all(k) == []
+
+
+def test_files_that_are_not_alike_cost_nothing(alike: StudioKernel) -> None:
+    k = alike
+    two_selections(k, 2)
+    assert k._front_waiting == [] and unread_pairs(k)
+
+
+@pytest.mark.parametrize("block", range(4))
+def test_random_selections_of_look_alike_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: int) -> None:
+    """Whatever is loaded, in whatever order: after the repairs no two alike files are strangers, and the work ends."""
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 600.0)
+    monkeypatch.setattr(bf, "MAX_REPAIRS", 99)
+    for seed in range(FIRST_SEED + block, FIRST_SEED + ORDERS, 4):
+        rng, k = random.Random(seed), make(tmp_path / f"s{seed}")
+        print(f"KVDECK_TEST_SEED={seed}")
+        code = lambda n, rev: f"# {n}\n\n" + "\n".join([f"{n}_{i} = {i + rev}" for i in range(60)] + [f"mode_{i} = {i}" for i in range(40)]) + "\n"
+        rev = dict.fromkeys(NAMES, 0)
+        for n in NAMES:
+            (k.workspace_root / f"{n}.md").write_text(code(n, 0), encoding="utf-8")
+        k.srv = on_page_server(k, monkeypatch)
+        try:
+            for _ in range(12):
+                on, vault = {b["file"][:-3]: b["id"] for b in files(k)}, {b["file"][:-3]: i for i, b in k.vault_bricks.items() if b.get("file")}
+                if on and rng.random() < 0.25:
+                    rev[n := rng.choice(sorted(on))] += 1
+                    k.write_file(f"{n}.md", code(n, rev[n]), actor="human")
+                else:
+                    want = rng.sample(NAMES, rng.randint(2, 5))
+                    for n in set(on) - set(want):
+                        k.evict_brick(on[n])
+                    for n in want:
+                        if n not in on:
+                            k.mount_entity(vault[n], tier="T1") if n in vault else k.mount_file(f"{n}.md")
+                k.sync_kv()
+                # An agent's lane plans everything at once, without a list of bricks that wait: nothing may be left over there.
+                t0, on = next(b for b in k.active_bricks if b["tier"] == "T0"), files(k)
+                plan, texts = k._plan_fronts(on, t0["content"], t0, k.resolve_view(), remember=True)
+                body = {i: rec["body"] for i, (_, rec) in plan.items()}
+                for n, b in enumerate(on):
+                    for a in on[:n]:
+                        one, two = a["id"], b["id"]
+                        met = one in bf.front_ids(plan[two][1]) or two in bf.front_ids(plan[one][1])
+                        assert met or not k._fronts.alike(body[one], body[two], texts), seed
+                assert len(repair_all(k)) <= 12
+                fronts = [k._fronts.recs[b["id"]]["front"] for b in files(k)]
+                assert unread_pairs(k) == [] and k._front_waiting == [] and len(fronts) == len(set(fronts)), seed
+        finally:
+            k.close()
+
+
+def test_no_hidden_file_comes_into_a_front_that_way(alike: StudioKernel) -> None:
+    k = alike
+    ids = two_selections(k, 60)
+    deny(k, "ash")
+    k.sync_kv()
+    repair_all(k)
+    assert not re.search(r"MARK-ash|ash_3 = 3", held(k, k._active_helios_ids.values()))
+    assert all(ids[0] not in bf.front_ids(k._fronts.recs[i]) for i in ids[1:] if i in k._active_helios_ids)
+
+
 def test_two_bricks_never_lean_on_each_other(alike: StudioKernel) -> None:
     k = alike
     a, b, c, d = add(k, "ash", "birch", "cedar", "elm")
@@ -782,8 +874,9 @@ def test_second_versions_make_room_first(alike: StudioKernel, monkeypatch: pytes
     monkeypatch.setattr(k.adapter, "extract_brick", extract)
     k.mount_file("fir.md")
     assert k._spares == {} and k._parked == {} and len(k.srv.held) == 4
-    assert compiles(k, lambda: k.mount_entity(a, tier="T1")) >= 1 and k._front_waiting == []
-    assert not (behind(k, "ash") == behind(k, "birch"))
+    assert compiles(k, lambda: k.mount_entity(a, tier="T1")) >= 1
+    repair_all(k)
+    assert k._front_waiting == [] and not (behind(k, "ash") == behind(k, "birch"))
 
 
 # --- Everything in random order -------------------------------------------------------------------
@@ -885,8 +978,6 @@ def test_random_sequences_keep_the_rules(tmp_path: Path, block: int) -> None:
             k.close()
 
 
-FIRST_SEED = int(os.environ.get("KVDECK_TEST_SEED") or random.SystemRandom().randrange(10**6))
-ORDERS = int(os.environ.get("KVDECK_TEST_ORDERS") or 16)
 
 
 @pytest.mark.parametrize("block", range(4))
@@ -904,7 +995,8 @@ def test_random_sequences_with_shared_wording(tmp_path: Path, monkeypatch: pytes
         rng, k = random.Random(seed), make(tmp_path / str(seed))
         print(f"KVDECK_TEST_SEED={seed}")  # pytest shows it when anything below fails
         rev, hidden, forgotten, log = dict.fromkeys(NAMES, 0), set(), set(), []
-        write = lambda n: sheet(n, rev[n], " Then ".join(p for p in parts if rng.random() < 0.7))
+        much_alike = "".join(f"\nmode_{i} = {i}" for i in range(40)) + "\n"  # four of the six files have these lines
+        write = lambda n: sheet(n, rev[n], " Then ".join(p for p in parts if rng.random() < 0.7)) + much_alike * (n in NAMES[:4])
         for n in NAMES:
             (k.workspace_root / f"{n}.md").write_text(write(n), encoding="utf-8")
         srv = k.srv = on_page_server(k, monkeypatch)
@@ -963,6 +1055,8 @@ def test_random_sequences_with_shared_wording(tmp_path: Path, monkeypatch: pytes
                 if k._front_waiting:
                     continue
                 assert not has_loop(leaning(k)), where
+                for one, two in unread_pairs(k, now):
+                    assert not k._fronts.alike(now[one], now[two], texts), where
                 fronts = [k._fronts.recs[i]["front"] for i in now]
                 assert len(fronts) == len(set(fronts)), where
         finally:

@@ -6308,13 +6308,44 @@ class StudioKernel:
                 good = [v for v in good if v[1]["front"] not in taken] or [v for v in good if v[1]["front"] == now]
                 if not good:
                     return  # the same front as another brick: they would hide each other
-                # On the server already first, then the one that knows most of the joined files, then the one in use.
+                # On the server already first, then the one with the fewest strangers, then the one that knows most of the
+                # joined files, then the one in use.
                 good.sort(key=lambda v: (
-                    v[1]["front"] != now and (bid, v[1]["front"]) not in spare, -len(bf.front_ids(v[1]) & set(joined))
+                    v[1]["front"] != now and (bid, v[1]["front"]) not in spare, unread(bid, v[1]),
+                    -len(bf.front_ids(v[1]) & set(joined)),
                 ))
             if not good:
                 broken.append(bid)
             place(bid, (good or found)[0])
+
+        def unread(bid: str, rec: Mapping[str, Any]) -> int:
+            """How many joined files much like this one it never read in this version, nor they it."""
+            if not bf.REPAIR_STRANGERS or bid not in shared_ids:
+                return 0
+            return sum(
+                o != bid and o not in bf.front_ids(rec) and bid not in bf.front_ids((plan.get(o) or (0, self._fronts.recs.get(o)))[1] or {"files": ()})
+                and self._fronts.alike(joined[o], joined[bid], texts) for o in shared_ids
+            )
+
+        def strangers() -> list[str]:
+            """Bricks to compile again because they never read a file that is much like theirs, nor that file them.
+
+            That happens when files come back that were loaded at different times. The later one of the two goes behind
+            the earlier one, or the other way round where the earlier one leans on it.
+            """
+            found: list[str] = []
+            knows = {str(b["id"]): bf.front_ids(plan[str(b["id"])][1]) for b in shared if str(b["id"]) in plan}
+            for n, b in enumerate(shared):
+                for a in shared[:n]:
+                    one, two = str(a["id"]), str(b["id"])
+                    if {one, two} & {*broken, *found} or not {one, two} <= knows.keys() or one in knows[two] or two in knows[one]:
+                        continue
+                    if self._fronts.alike(joined[one], joined[two], texts):
+                        if one not in behind(two) and may_stand_before(pieces[one], b):
+                            found.append(two)
+                        elif two not in behind(one) and may_stand_before(pieces[two], a):
+                            found.append(one)
+            return found
 
         def fresh(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
             """Behind all joined bricks that have a front, but never two bricks each behind the wording of the other."""
@@ -6350,11 +6381,18 @@ class StudioKernel:
             for b in bricks:  # those with a choice of versions, once the others have their places
                 if str(b["id"]) not in plan:
                     keep(b, choose=True)
-            for b in bricks:
-                bid = str(b["id"])
-                if bid in broken and (waiting is None or bid == again):
-                    place(bid, repaired(b))
-                    broken.remove(bid)
+            if repair and bf.REPAIR_STRANGERS:
+                broken += strangers()
+            for _ in bricks:
+                for b in bricks:
+                    bid = str(b["id"])
+                    if bid in broken and (waiting is None or bid == again):
+                        place(bid, repaired(b))
+                        broken.remove(bid)
+                if repair and bf.REPAIR_STRANGERS:
+                    broken += strangers()  # pairs with a brick just placed: before, they had to wait for it
+                if waiting is not None or not broken:
+                    break  # else all are compiled now, for an agent's lane: once more for the pairs just found
             if waiting is not None:
                 waiting[:] = broken
             if bf.REPAIR_SAME_FRONT:

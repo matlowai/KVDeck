@@ -28,6 +28,8 @@ IDLE_SECONDS = 20.0
 # From this share of their lines on, two files are alike, and one edited line that both had sends the later one back to the
 # compiler. Asked in decks of real files: the old line was quoted between files with a fifth to a third of their lines in common.
 ALIKE = 1 / 5
+REPAIR_STRANGERS = True  # two files that are much alike and never read each other: the later one is compiled again
+STRANGERS_ALIKE = 1 / 20  # much alike: with so many equal lines, and up from 7 in 100, answers mixed the two up or missed one
 REPAIR_SHARED = True  # a brick is compiled again when a file that shares wording with it has left; False: it stays as it is
 SHARED_WORDS = 16  # so many equal words in a row count as shared wording; harm was measured from 24 on
 KEEP_VERSIONS = 2  # versions of one brick, each behind another front; the first one is found again when a file comes back
@@ -192,6 +194,7 @@ class FrontStore:
         self._runs: dict[str, tuple[frozenset[int], frozenset[int]]] = {}  # of texts, by hash; numbers only, no text
         self._lines: dict[str, frozenset[int]] = {}
         self._shares: dict[tuple[str, str], bool] = {}
+        self._alike: dict[tuple[str, str], bool] = {}
         if path and path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -300,7 +303,7 @@ class FrontStore:
                 text = self.text(key) if text is None else text
                 if text is None:
                     return None
-                if len(self._lines) >= 256:
+                if len(self._lines) >= 1024:
                     self._lines.clear()
                 found = self._lines[key] = all_lines(text)
             return found
@@ -347,6 +350,20 @@ class FrontStore:
                 elif (one & old) - new and len(one & old) >= ALIKE * max(len(one), len(old)):
                     out.append(piece["id"])
         return out
+
+    def alike(self, one: str, other: str, texts: Mapping[str, str]) -> bool:
+        """Whether two texts, by hash, have so many lines in common that a reader mixes them up. Unknown texts do not count."""
+        pair = (one, other) if one < other else (other, one)
+        with self._lock:
+            found = self._alike.get(pair)
+            if found is None:
+                a, b = self.lines(one, texts.get(one)), self.lines(other, texts.get(other))
+                if a is None or b is None:
+                    return False
+                if len(self._alike) >= 65536:
+                    self._alike.clear()
+                found = self._alike[pair] = bool(a and b) and len(a & b) >= STRANGERS_ALIKE * max(len(a), len(b))
+            return found
 
     def shares(self, one: str, other: str, texts: Mapping[str, str]) -> bool:
         """Whether two texts, by hash, have wording in common. Unknown texts count as sharing."""
@@ -508,6 +525,7 @@ class FrontStore:
             self._runs.clear()
             self._lines.clear()
             self._shares.clear()
+            self._alike.clear()
             for rows in self.threads.values():
                 for i in [i for i, rec in rows.items() if i == brick_id or holds(rec, brick_id, files)]:
                     del rows[i]

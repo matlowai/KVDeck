@@ -75,7 +75,7 @@ That is why the main number should come from ordinary code, and why targeted cas
 
 - **Take a test you could not have learned for.** Our newest recipe beat the old rule 159 to 30 on our own sets. On files that no version had been tuned on, it was 15 to 16. Write down the questions, the right answers and what would prove you wrong before the first answer. Then change nothing.
 - **Take edits from real history.** Our script put real words where they made no sense. The model took such lines for damage and gave the usual wording back. We thought we had found a fault in our bricks. With real commits it was gone, and another, more dangerous one showed up: a file that nobody had edited was quoted with the *new* wording.
-- **Load files at different times.** All our tests with changes began with every file loaded in one go. Look-alike files that were loaded in turns had never read each other, and [answers mixed them up](how-a-perfect-law-fell.md#open-fault-look-alike-files-that-never-met).
+- **Load files at different times.** All our tests with changes began with every file loaded in one go. Look-alike files that were loaded in turns had never read each other, and [answers in one project mixed them up](how-a-perfect-law-fell.md#files-that-never-met).
 - **When a rival does badly, look for a fault before you claim a win.** CacheBlend got 413 of 560 where we got 508. With one attention mask repaired [it got 508 too](cacheblend.md).
 
 ## A small stress test to start with

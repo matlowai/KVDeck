@@ -166,24 +166,24 @@ For files that share less, only longer shared passages count. In our tests the o
 
 **What it does not cover:** import lines after a removal, and reworded text.
 
-## Open fault: look-alike files that never met
+## Files that never met
 
-*Found on December 22, 2026, numbers of 20:18 EST. The repair is being tested and is not in KVDeck yet.*
+*Found and repaired on December 22, 2026.*
 
-Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. For ordinary files we see almost no harm. For look-alike files there is a lot:
+Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. In ordinary files we saw almost no harm. In one project of look-alike settings files there was a lot:
 
-| Real, unedited look-alike files, 15 sets from three projects | Compiled in one go | Loaded in two selections | Files as plain text |
-|---|---|---|---|
-| Copies, the two files never met | 46 of 48 | **34 of 48** | 48 of 48 |
-| Values, the two files never met | 32 of 35 | **28 of 35** | 34 of 35 |
-| Same sets, the two files did meet | 17 of 17 | 16 of 17 | 16 of 17 |
-| Files with only 3 to 15% of their lines in common, never met | 39 of 40 | 36 of 40 | 39 of 40 |
+| Right, questions between two files that never met | Before | With the repair | Compiled in one go | Files as plain text |
+|---|---|---|---|---|
+| **Isaac Lab settings** | **30 of 56** | **52 of 56** | 53 of 56 | 51 of 56 |
+| Transformers configs | 49 of 52 | 51 of 52 | 51 of 52 | 49 of 52 |
+| Space Station 14 | 54 of 58 | 56 of 58 | 56 of 58 | 56 of 58 |
+| All three, only 3 to 15% of their lines in common | 73 of 80 | 75 of 80 | 76 of 80 | 77 of 80 |
 
-Qwen4 in Studio, thinking on, one run. In the first two rows, files compiled in one go were right 18 times where the two selections were wrong, and the other way round twice. After half of the sets it had looked worse still, 15 to 0.
+Real, unedited files, Qwen4 in Studio, thinking on, every question asked with two seeds. In the first three rows the files have at least 15% of their lines in common. In Isaac Lab the model gave the other file's value, or said that a loaded file was not there. The small differences in the other projects may be chance. We do not know why Isaac Lab is hit so hard. Its files are mostly the same names with other values.
 
-The model gives the other file's value, or says that a loaded file is not there.
+**The repair:** when two loaded files have at least a twentieth of their lines in common and neither has read the other, the later one is read again behind the earlier one. That limit is a cautious choice. The evidence below 15% is thin.
 
-**Until the repair is out:** load look-alike files (settings files, variants of one module) one after the other and leave them in, or use plain text for them. Files that you load and leave in are not affected.
+**What it costs:** a few more files are read again after a swap, in ordinary projects almost none. In Space Station the first word right after a swap came after 2.3 seconds in place of 0.9, and what was not ready went along as text. With files that were taken out and put back, 200 of 204 answers were right with the repair, 193 before and 198 with plain text (one run).
 
 ## What we took from it
 
