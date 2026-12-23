@@ -46,6 +46,7 @@ source_views.py:resolve_python_view
 # The person at the page sees it, or it is written, counted, hashed, compared or only looked at for tags and names.
 PERSON_OR_WRITING = """
 kernel.py:StudioKernel.read_changed_files
+kernel.py:StudioKernel._follow_renamed.look
 kernel.py:StudioKernel._agent_hid
 arena.py:ArenaEngine.capture_index_snapshot
 cockpit_actions.py:CockpitActions._apply

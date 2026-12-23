@@ -1205,6 +1205,12 @@ class GuardrailsEngine:
             patterns = tuple(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)
         return fits_any(rel_posix, patterns)
 
+    def is_locked_by_name(self, rel_posix: str) -> bool:
+        """Whether the person locked this one file, not a folder or a pattern that it was in."""
+        with self._lock:
+            self._look_again()
+            return plain_path(rel_posix) in (self._policy.get("locked_paths") or [])
+
     def is_locked_path(self, rel_posix: str) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")

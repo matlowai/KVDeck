@@ -4870,6 +4870,8 @@ class StudioKernel:
 
     def index_file(self, rel_posix: str, content: str) -> dict[str, Any]:
         """The file in the graph, with its headings, names and imports as far as a model may read them."""
+        with contextlib.suppress(OSError):
+            self._follow_renamed({rel_posix: os.stat(self.workspace_root / rel_posix)}, {rel_posix: content} if content else {})
         name = self._cut_path(rel_posix)
         if not self._cuts.touches(name):
             return self.graph.ensure_file_entity(rel_posix, content=content)
@@ -5464,9 +5466,10 @@ class StudioKernel:
                     ent_id = found_ent.id
                     if graph_ent is None:
                         graph_ent = found_ent.to_dict()
-                    ov_ent = self.guardrails.get_rank_override(ent_id)
-                    if ov_ent is not None:
-                        return ov_ent
+                    for name in (ent_id, *found_ent.also):
+                        ov_ent = self.guardrails.get_rank_override(name)
+                        if ov_ent is not None:
+                            return ov_ent
 
         # 2. Ordered `contains(order)` position in graph
         if ent_id:
@@ -5511,12 +5514,12 @@ class StudioKernel:
             extra_deny.update(str(t) for t in extra_deny_tags if str(t))
         with self.guardrails._lock:
             denied_tags = {plain_tag(t) for t in (*self.guardrails.denied_tags(), *extra_deny)} - {""}
-        if not denied_tags:
-            return False, ""
         uri = f"file://{rel_posix}"
         with self.graph._lock:
             for ent in self.graph.entities.values():
                 if ent.uri == uri:
+                    if any(self.guardrails.is_locked_by_name(p) for p in ent.also):
+                        return True, "The file was locked under the name that it had before"
                     hit = sorted({plain_tag(t) for t in (ent.tags or [])} & denied_tags)
                     if hit:
                         return True, f"Entity carries denied tag(s): {', '.join(hit)}"
@@ -5804,6 +5807,7 @@ class StudioKernel:
         ignored = frozenset() if include_ignored else self._git_ignored_paths()
         pref = prefix.strip().lstrip("/").lower()
         results: list[dict[str, Any]] = []
+        there: dict[str, os.stat_result] = {}
         hash_cache: dict[str, tuple[tuple[int, ...], str]] = getattr(self, "_file_hash_cache", None)
         if hash_cache is None:
             hash_cache = {}
@@ -5846,6 +5850,7 @@ class StudioKernel:
                     stamp = (st_res.st_mtime_ns, st_res.st_ctime_ns, sz, st_res.st_ino)
                 except OSError:
                     continue
+                there[rel] = st_res
                 if max_file_bytes is not None and max_file_bytes > 0 and sz > max_file_bytes:
                     continue
                 brick = self._find_brick_by_path(rel)
@@ -5882,7 +5887,67 @@ class StudioKernel:
                 })
                 if limit is not None and limit > 0 and len(results) >= limit:
                     return results
+        if eff_view.principal == "human" and self._follow_renamed(there):
+            for row in results:
+                if brick := self._find_brick_by_path(row["path"]):
+                    row.update(kv_tier=brick["tier"], brick_id=brick["id"])
         return results
+
+    def _follow_renamed(self, there: Mapping[str, os.stat_result], texts: Mapping[str, str] = {}) -> dict[str, str]:
+        """Files that Studio knows and that another program gave one of these paths: whatever Studio keeps for them goes along.
+        Nothing is asked. Returns {old path: new path}."""
+        def look(path: str) -> Optional[str]:
+            try:
+                return self.guardrails.safe_read_text(path, actor="human", max_bytes=None)[0]
+            except (OSError, AccessDeniedByGuardrail):
+                return None
+
+        moved = []
+        with self._lock:
+            for old, new in self.graph.renamed_to(there, look, texts).items():
+                had_cuts = self._cut_path(old) in self._cuts.paths()
+                taken_out = [b for b in self.vault_bricks.values() if b.get("file") == old]
+                if old not in self._away:
+                    self._take_over(old, None)
+                eid = self.graph.move_file(old, new)
+                if eid is None:
+                    continue
+                moved.append({"id": eid, "from": old, "to": new})
+                self._move_comments(old, new)
+                self._file_revisions[new] = self._file_revisions.pop(old, 1) + 1
+                if not had_cuts or self._cuts.touches(self._cut_path(new)):  # else what was cut out would be loaded again
+                    self._move_bricks(old, new, taken_out)
+        if moved:
+            self.emit("state_sync", {"reason": "files_renamed", "paths": [m["to"] for m in moved], "renamed": moved, "bus_revision": self.bus_revision})
+        return {m["from"]: m["to"] for m in moved}
+
+    def _move_bricks(self, old: str, new: str, taken_out: Sequence[dict[str, Any]]) -> None:
+        """The bricks of a renamed file keep their numbers and places. They are made again, since a brick names its file."""
+        def rename(b: dict[str, Any]) -> None:
+            for key in ("file", "source_file"):
+                if b.get(key) == old:
+                    b[key] = new
+            if str(b.get("title") or "").startswith(Path(old).name):
+                b["title"] = Path(new).name + b["title"][len(Path(old).name) :]
+            if old in (b.get("members") or []):
+                b["members"] = [new if m == old else m for m in b["members"]]
+                for key in ("member_contents", "member_hashes"):
+                    b[key] = {new if m == old else m: v for m, v in (b.get(key) or {}).items()}
+            for key in ("helios_brick_id", "last_mount_source", "pages", "page_start", "page_end"):
+                b.pop(key, None)
+            b["residency"] = "TEXT_ONLY"
+
+        for b in taken_out:
+            rename(b)
+            self.vault_bricks.setdefault(str(b["id"]), b)
+        if old in self._away:
+            self._away[new] = self._away.pop(old)
+            for b, _ in self._away[new]:
+                rename(b)
+            if self._bring_back(new):
+                self.emit("notice", {"text": f"{old} is {new} now, and stays on the deck", "quiet": True})
+        if taken_out:
+            self._save_persisted_vault()
 
     def read_file(
         self,
@@ -6571,6 +6636,13 @@ class StudioKernel:
         Another editor, Git or a command may have changed a loaded file. As long as time, size and number of a file are
         those of the last look, nothing is read. A new text is taken over as if it had been saved in Studio.
         """
+        with self._lock:
+            left = any(
+                not (self.workspace_root / f).exists() for b in self.active_bricks
+                if b.get("ttl_turns") is None and b.get("kind") in ("file", "subdoc", "crate") for f in _files_of(b)
+            )
+        if left:
+            self.list_files(actor="human", include_hashes=False)  # perhaps it has another name
         with self._lock:
             loaded: dict[str, list[tuple[Any, Any]]] = {}
             for b in (*self.active_bricks, *self.vault_bricks.values()):
@@ -8025,6 +8097,11 @@ class StudioKernel:
             if eff_view.principal == "agent":
                 raise FileNotFoundError("File not found")
             raise
+        if not resolved.exists() and (now := self.graph.path_now(rel_posix)):  # a conversation remembers its files by path
+            try:
+                resolved, rel_posix, _ = self.guardrails.check_file_access(now, op="mount", actor=eff_view.principal)
+            except AccessDeniedByGuardrail:
+                raise FileNotFoundError("File not found" if eff_view.principal == "agent" else f"File not found: {rel_posix}") from None
         if not resolved.exists() or not resolved.is_file():
             raise FileNotFoundError("File not found" if eff_view.principal == "agent" else f"File not found: {rel_posix}")
         try:
@@ -10653,6 +10730,10 @@ class StudioKernel:
                             ent["content"] = self.as_model_reads(name, str(ent["content"]))
                         except cuts.CutUnclear:
                             ent["content"] = ""
+        for ent in visible_entities.values():  # `seen` is for Studio only, and a path from before may lie in a hidden folder
+            ent.pop("seen", None)
+            if eff_view.principal == "agent":
+                ent.pop("also", None)
         visible_ids = set(visible_entities.keys())
         visible_edges = [
             copy.deepcopy(e)
@@ -10920,6 +11001,24 @@ class StudioKernel:
         tmp = fp.with_name(f".{fp.name}.{uuid.uuid4().hex[:6]}.tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, fp)
+
+    def _move_comments(self, old: str, new: str) -> None:
+        a, b = self._comment_sidecar_path(old), self._comment_sidecar_path(new)
+
+        def rename(items: Sequence[Any]) -> list[dict[str, Any]]:
+            return [{**c, "path": new} for c in items if isinstance(c, Mapping)]
+
+        with self._comments_lock:
+            mine = self._read_sidecar_comments_unlocked(a)
+            if mine:
+                self._write_sidecar_comments_unlocked(b, new, self._read_sidecar_comments_unlocked(b) + rename(mine))
+                a.unlink(missing_ok=True)
+        with self._lock:
+            for data in (ev["revert"] for ev in self.undo_stack if ev["kind"] == "comment_update"):
+                if data.get("sidecar_path") == str(a):
+                    data["sidecar_path"] = str(b)
+                    if was := data.get("previous_payload"):
+                        data["previous_payload"] = {**was, "path": new, "comments": rename(was.get("comments") or [])}
 
     def list_comments(
         self,

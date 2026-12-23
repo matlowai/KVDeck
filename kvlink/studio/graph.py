@@ -25,10 +25,11 @@ import unicodedata
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
+from kvlink.studio import renames
 
 
 # ---------------------------------------------------------------------------
@@ -290,9 +291,14 @@ class Entity:
     tombstone: Optional[str] = None
     created_at: float = field(default_factory=lambda: round(time.time(), 3))
     updated_at: float = field(default_factory=lambda: round(time.time(), 3))
+    also: list[str] = field(default_factory=list)  # paths that this file had before
+    seen: Optional[dict[str, Any]] = None  # to know the file again under another path, see renames.py
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        for key in ("also", "seen"):
+            if not d[key]:
+                del d[key]
         if not d["title"]:
             d["title"] = self.id
         return d
@@ -315,6 +321,8 @@ class Entity:
             tombstone=data.get("tombstone"),
             created_at=float(data.get("created_at") or round(time.time(), 3)),
             updated_at=float(data.get("updated_at") or round(time.time(), 3)),
+            also=[str(p) for p in data.get("also") or []],
+            seen=data.get("seen") if isinstance(data.get("seen"), dict) else None,
         )
 
 
@@ -458,6 +466,7 @@ class NamedSheets:
         self._names: dict[str, set[tuple[str, ...]]] = {}  # sheet -> what it is called: file, title, first heading
         self._called: dict[tuple[str, ...], set[str]] = {}
         self._first: dict[str, set[str]] = {}
+        self._once: dict[tuple[str, ...], set[str]] = {}  # file names that a sheet had before
 
     def add(self, eid: str, rel: str, ent: "Entity") -> None:
         if not rel.lower().startswith(self.FOLDERS) or Path(rel).suffix.lower() not in MarkdownProseIndexer.MD_EXTS:
@@ -472,6 +481,8 @@ class NamedSheets:
         for words in self._names[eid]:
             self._called.setdefault(words, set()).add(eid)
             self._first.setdefault(words[0], set()).add(eid)
+        for old in ent.also:
+            self._once.setdefault(_words(Path(old).stem), set()).add(eid)
 
     def __contains__(self, eid: str) -> bool:
         return eid in self._paths
@@ -492,7 +503,7 @@ class NamedSheets:
         one = self._only(self._first.get(asked[0], ()))
         if one and all(n[: len(asked)] == asked[: len(n)] for n in self._names[one] if n[0] == asked[0]):
             return one
-        return None
+        return self._only(self._once.get(asked, ()))
 
 
 def _still_there(value: Any, shown: str) -> Any:
@@ -651,6 +662,8 @@ class StudioGraph:
             prev = self.entities.get(ent.id)
             if prev:
                 ent.created_at = prev.created_at
+                if prev.uri == ent.uri:
+                    ent.also, ent.seen = prev.also, prev.seen
             ent.updated_at = now
             self.entities[ent.id] = ent
             if ent.uri.startswith("file://"):
@@ -750,6 +763,7 @@ class StudioGraph:
         stem_counts: dict[str, list[str]] = {}
         file_eids: set[str] = set()
         sheets = NamedSheets(self.workspace_root)
+        once: dict[str, set[str]] = {}  # paths and names that files had before
 
         for eid, ent in self.entities.items():
             if not ent.uri.startswith("file://"):
@@ -776,6 +790,9 @@ class StudioGraph:
             stem_counts.setdefault(p.stem.lower(), []).append(eid)
 
             sheets.add(eid, rel, ent)
+            for old in map(Path, ent.also):
+                for name in (old.as_posix(), old.with_suffix("").as_posix(), old.name, old.stem):
+                    once.setdefault(name.lower(), set()).add(eid)
 
         unique_stem_to_eid: dict[str, Optional[str]] = {
             st: (eids[0] if len(set(eids)) == 1 else None) for st, eids in stem_counts.items()
@@ -877,7 +894,12 @@ class StudioGraph:
             elif isinstance(raw_deps, str) and raw_deps.strip():
                 dep_entries = [x.strip() for x in raw_deps.split(",") if x.strip()]
 
-            said += [(eid, tid, "depends_on") for tid in (_resolve_dep_target(rel, r) for r in dep_entries) if tid and tid != eid]
+            for ref in dep_entries:
+                tid = _resolve_dep_target(rel, ref)
+                if tid is None and len(before := once.get(without_dot_slash(ref).lower(), ())) == 1:
+                    tid = next(iter(before))
+                if tid and tid != eid:
+                    said.append((eid, tid, "depends_on"))
 
         wanted = set(said)
         mutated = False
@@ -916,6 +938,7 @@ class StudioGraph:
         """`shown`: what is left of `content` after cuts. Names and headings that do not stand in it are not kept."""
         uri = f"file://{rel_posix}"
         indexed = self.indexers.index_document(rel_posix, content) if content is not None else {}
+        seen = renames.seen_now(self.workspace_root / rel_posix, content if shown is None else None) if indexed else None
         if indexed and shown is not None:
             indexed = {**indexed, "meta": {k: _still_there(v, shown) for k, v in (indexed.get("meta") or {}).items()}}
         with self._lock:
@@ -923,6 +946,7 @@ class StudioGraph:
                 if ent.uri == uri:
                     changed = False
                     if indexed:
+                        ent.seen = seen
                         idx_meta = indexed.get("meta") or {}
                         if indexed.get("indexer") == "markdown_prose":  # what the head no longer says
                             for k in (*MarkdownProseIndexer.HEAD_KEYS, "depends_on"):
@@ -960,12 +984,68 @@ class StudioGraph:
                 tags=list(indexed.get("tags") or []),
                 pinned=False,
                 meta=merged_meta,
+                seen=seen,
             )
             self.entities[eid] = ent
             self._sync_derived_file_edges_locked(changed_eid=eid if indexed else None)
             if self.auto_persist:
                 self.save_graph()
             return ent.to_dict()
+
+    def renamed_to(
+        self, there: Mapping[str, os.stat_result], look: Callable[[str], Optional[str]], texts: Mapping[str, str] = {},
+    ) -> dict[str, str]:
+        """Which files of the graph have one of these paths now: {old path: new path}. A path that the graph has is not new.
+        `texts`: of files that were read already."""
+        new, known = dict(there), []
+        uris = {f"file://{p}" for p in there}
+        numbers, sizes = {st.st_ino for st in there.values()}, {st.st_size for st in there.values()}
+        marks = {p: renames.text_mark(t) for p, t in texts.items()}
+        all_marks = set(marks.values()) if len(marks) == len(there) else None
+        with self._lock:  # every file that is new to Studio comes through here, so this only picks out what can fit
+            for e in self.entities.values():
+                if e.uri in uris:
+                    new.pop(e.uri[7:], None)
+                elif (s := e.seen) and (
+                    s["entry"][1] in numbers or (s.get("mark") in all_marks if all_marks is not None else s["size"] in sizes)
+                ):
+                    known.append(e)
+        if not new or not known:
+            return {}
+
+        def text_and_names(path: str) -> Optional[tuple[str, dict[str, Any]]]:
+            text = texts[path] if path in texts else look(path)
+            return None if text is None else (text, self.indexers.index_document(path, text).get("meta") or {})
+
+        return renames.find(
+            ((e.uri[7:], e.seen, e.meta) for e in known), new,
+            lambda p: p not in there and not os.path.lexists(self.workspace_root / p), text_and_names,
+            marks,
+        )
+
+    def move_file(self, old: str, new: str) -> Optional[str]:
+        """The file `old` is `new` from now on. Its id stays, and with it links, order and load lists. Returns the id."""
+        with self._lock:
+            ent = next((e for e in self.entities.values() if e.kind == "file" and e.uri == f"file://{old}"), None)
+            if ent is None or any(e.uri == f"file://{new}" for e in self.entities.values()):
+                return None
+            for e in self.entities.values():
+                if e.uri == f"file://{old}":  # the file, and parts of it
+                    e.uri = f"file://{new}"
+                    if e.title.startswith(Path(old).name):
+                        e.title = Path(new).name + e.title[len(Path(old).name) :]
+            ent.also = [*(p for p in ent.also if p not in (old, new)), old]
+            ent.meta.update(path=new, ext=Path(new).suffix.lower())
+            self._sync_derived_file_edges_locked()
+            if self.auto_persist:
+                self.save_graph()
+            return ent.id
+
+    def path_now(self, rel_posix: str) -> Optional[str]:
+        """Where the file is that had this path before."""
+        with self._lock:
+            now = [e.uri[7:] for e in self.entities.values() if rel_posix in e.also]
+        return now[0] if len(now) == 1 else None
 
     def get_entity(self, entity_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
