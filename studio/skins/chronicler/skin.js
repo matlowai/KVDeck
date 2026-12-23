@@ -910,10 +910,12 @@ export async function mount(sdk, container, ctx) {
           <div class="scriv-toolbar-right">
             <span id="scriv-outliner-lint" class="scriv-pill scriv-pill-warn scriv-hidden"></span>
             <span id="scriv-outliner-stats" class="scriv-pill">0 scenes</span>
+            <button id="scriv-checks-run" class="btn btn-xs scriv-hidden" title="Run the checks of this project">Checks</button>
             <button id="scriv-outliner-refresh" class="btn btn-xs">↻ Refresh</button>
           </div>
         </div>
         <div class="scriv-scroll-pane">
+          <div id="scriv-checks-host"></div>
           <div id="scriv-outliner-host" class="scriv-outliner-wrap"></div>
         </div>
       </div>
@@ -3795,6 +3797,45 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     outlinerGroupByFolder = !outlinerGroupByFolder;
     renderOutliner();
   });
+  // The checks of `.kvstudio/class.json`. Without one there is no button.
+  const checksBtn = container.querySelector("#scriv-checks-run");
+  sdk.checks?.list?.()
+    .then((r) => checksBtn?.classList.toggle("scriv-hidden", !r?.checks?.length && !r?.damage))
+    .catch(() => {});
+  async function runChecks() {
+    const host = container.querySelector("#scriv-checks-host");
+    try {
+      const res = await sdk.checks.run();
+      const rows = (res.findings || []).map((f) => `
+        <tr>
+          <td>${escHtml(f.check)}</td>
+          <td><button class="btn btn-xs scriv-check-open" data-path="${escHtml(f.path)}">${escHtml(f.path)}</button></td>
+          <td>${escHtml(f.text)}</td>
+          <td>${[["real", "Real"], ["wanted", "On purpose"], ["false alarm", "False alarm"]].map(([a, label]) =>
+            `<button class="btn btn-xs scriv-check-answer" data-mark="${escHtml(f.mark)}" data-answer="${a}">${label}</button>`).join(" ")}</td>
+        </tr>`);
+      host.innerHTML = `
+        ${res.damage ? `<div class="scriv-pill scriv-pill-warn">${escHtml(res.damage)}</div>` : ""}
+        ${rows.length ? `<div class="scriv-outliner-wrap"><table class="scriv-outliner-table"><thead><tr><th>Check</th><th>File</th><th>Found</th><th>Your answer</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`
+          : `<div class="scriv-doc-path">The checks found nothing new.</div>`}`;
+      host.querySelectorAll(".scriv-check-open").forEach((btn) => btn.addEventListener("click", () => {
+        proseMode = "single";
+        sdk.ui.openTab("binder");
+        openScene(btn.dataset.path);
+      }));
+      host.querySelectorAll(".scriv-check-answer").forEach((btn) => btn.addEventListener("click", async () => {
+        try {
+          await sdk.checks.answer(btn.dataset.mark, btn.dataset.answer);
+        } catch (err) {
+          setStatus(`Not saved: ${err.message}`);
+        }
+        await runChecks();
+      }));
+    } catch (err) {
+      setStatus(`The checks did not run: ${err.message}`);
+    }
+  }
+  checksBtn?.addEventListener("click", runChecks);
   container.querySelector("#scriv-outliner-refresh")?.addEventListener("click", () => scanManuscriptWorkspace(true));
 
   // Inline Typeset Preview controls

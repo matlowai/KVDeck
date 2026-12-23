@@ -239,6 +239,12 @@ export function createSkinSdkShim({
           },
         }),
     },
+    checks: {
+      list: () => requestJson("/api/studio/checks"),
+      run: () => requestJson("/api/studio/checks/run", { method: "POST", body: {} }),
+      answer: (mark, answer, text = "") => requestJson("/api/studio/checks/answer", { method: "POST", body: { mark, answer, text } }),
+    },
+
     comments: {
       list: (path = null, opts = {}) => {
         const p = new URLSearchParams();

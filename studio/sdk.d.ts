@@ -349,6 +349,11 @@ export interface KVStudioSDK {
       forkThread?: boolean;
     }): Promise<Record<string, unknown>>;
   };
+  checks: {
+    list(): Promise<{ checks: string[]; damage: string }>;
+    run(): Promise<{ checks: string[]; damage: string; findings: ProjectFinding[] }>;
+    answer(mark: string, answer: "real" | "wanted" | "false alarm", text?: string): Promise<Record<string, unknown>>;
+  };
   webmcp: {
     registerTool(spec: WebMCPToolRegistration, skinId?: string | null): void;
     clearSkinTools(skinId: string): void;
@@ -371,4 +376,14 @@ export interface SkinModule {
     container: HTMLElement,
     context: { manifest: SkinManifest; activeTabId: string }
   ): Promise<{ unmount(): void }> | { unmount(): void };
+}
+
+/** One place that a check of `.kvstudio/class.json` found. */
+export interface ProjectFinding {
+  check: string;
+  form: "unknown" | "missing" | "alone" | "early";
+  path: string;
+  text: string;
+  quote: string;
+  mark: string;
 }

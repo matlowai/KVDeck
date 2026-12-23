@@ -47,6 +47,7 @@ source_views.py:resolve_python_view
 PERSON_OR_WRITING = """
 kernel.py:StudioKernel.read_changed_files
 kernel.py:StudioKernel._follow_renamed.look
+kernel.py:StudioKernel.check_project
 kernel.py:StudioKernel._agent_hid
 arena.py:ArenaEngine.capture_index_snapshot
 cockpit_actions.py:CockpitActions._apply
@@ -112,6 +113,7 @@ desk.py:Desk.threads
 docs_kb.py:CompanionKBIndex._read_kb_text
 docs_kb.py:CompanionKBIndex.get_llms_txt
 graph.py:StudioGraph._load
+project_class.py:ProjectClass.now
 guardrails.py:GuardrailsEngine._keep_damaged_file
 guardrails.py:GuardrailsEngine._read_rules
 file_tags.py:HeadReader.tags

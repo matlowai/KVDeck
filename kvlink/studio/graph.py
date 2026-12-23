@@ -17,6 +17,7 @@ import copy
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -30,6 +31,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protoco
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
 from kvlink.studio import renames
+from kvlink.studio.project_class import SHEETS, Check, ProjectClass
 
 
 # ---------------------------------------------------------------------------
@@ -458,10 +460,9 @@ def _words(name: str) -> tuple[str, ...]:
 class NamedSheets:
     """Which sheet of a person or place a name in a scene means. No answer is better than a wrong one."""
 
-    FOLDERS = ("lore/", "characters/", "cast/", "locations/", "places/", "world/")
-
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, folders: tuple[str, ...] = SHEETS) -> None:
         self._root = root
+        self._folders = folders
         self._paths: dict[str, str] = {}
         self._names: dict[str, set[tuple[str, ...]]] = {}  # sheet -> what it is called: file, title, first heading
         self._called: dict[tuple[str, ...], set[str]] = {}
@@ -469,7 +470,7 @@ class NamedSheets:
         self._once: dict[tuple[str, ...], set[str]] = {}  # file names that a sheet had before
 
     def add(self, eid: str, rel: str, ent: "Entity") -> None:
-        if not rel.lower().startswith(self.FOLDERS) or Path(rel).suffix.lower() not in MarkdownProseIndexer.MD_EXTS:
+        if not rel.lower().startswith(self._folders) or Path(rel).suffix.lower() not in MarkdownProseIndexer.MD_EXTS:
             return
         called = [Path(rel).stem]
         if ent.title and ent.title != Path(rel).name:
@@ -534,6 +535,9 @@ class StudioGraph:
         self.indexers = indexers or IndexerRegistry()
         self._lock = threading.RLock()
         self._waits = threading.local()  # see saving_can_wait
+        self.project_class = ProjectClass(self.kvstudio_dir / "class.json")
+        self._links_later: Optional[set[str]] = None  # see many_files
+        self._nobody: list[tuple[str, str, str]] = []  # file, field and a name in it that fits no file
         self.entities: dict[str, Entity] = {}
         self.edges: list[Edge] = []
         self.lenses: dict[str, ContextLens] = {}
@@ -600,7 +604,23 @@ class StudioGraph:
         finally:
             self._waits.failed = None
 
+    @contextlib.contextmanager
+    def many_files(self) -> Iterator[None]:
+        """Files that are read in here get their links together, and the graph is written once, at the end."""
+        with self._lock:
+            self._links_later = set()
+        try:
+            yield
+        finally:
+            with self._lock:
+                changed, self._links_later = self._links_later, None
+                if self._sync_derived_file_edges_locked(changed) or changed:
+                    if self.auto_persist:
+                        self.save_graph()
+
     def save_graph(self) -> None:
+        if self._links_later is not None:
+            return
         try:
             self._write_graph()
         except OSError as e:
@@ -749,12 +769,21 @@ class StudioGraph:
                     targets.append(tid)
         return targets
 
-    def _sync_derived_file_edges_locked(self, changed_eid: Optional[str] = None) -> bool:
-        """Synchronize `imports` edges for code, `appears_in` edges for lore, and `depends_on` edges.
+    def _value_of(self, ent: Entity, field: str) -> Any:
+        """What the head of the file says there."""
+        return ent.meta[field] if field in ent.meta else (ent.meta.get("fields") or {}).get(field)
+
+    def _sync_derived_file_edges_locked(self, changed: Iterable[str] = ()) -> bool:
+        """Synchronize `imports` edges for code, and the links that the fields in the head of a file make (project_class.py).
 
         A link made by a rule goes when no text says it any more. A link made by a person stays. For a link from an older
         graph file nobody knows who made it: it goes when the file that should say it is read again and does not.
         """
+        if self._links_later is not None:
+            self._links_later.update(changed)
+            return False
+        changed = set(changed)
+        rules = self.project_class.now()
         path_to_eid: dict[str, str] = {}
         path_low_to_eid: dict[str, str] = {}
         name_dir_to_eid: dict[tuple[str, str], str] = {}
@@ -762,7 +791,7 @@ class StudioGraph:
         stem_dir_to_eid: dict[tuple[str, str], str] = {}
         stem_counts: dict[str, list[str]] = {}
         file_eids: set[str] = set()
-        sheets = NamedSheets(self.workspace_root)
+        sheets = {r.folders: NamedSheets(self.workspace_root, r.folders) for r in rules.links if r.folders}
         once: dict[str, set[str]] = {}  # paths and names that files had before
 
         for eid, ent in self.entities.items():
@@ -789,7 +818,8 @@ class StudioGraph:
             stem_counts.setdefault(p.stem, []).append(eid)
             stem_counts.setdefault(p.stem.lower(), []).append(eid)
 
-            sheets.add(eid, rel, ent)
+            for named in sheets.values():
+                named.add(eid, rel, ent)
             for old in map(Path, ent.also):
                 for name in (old.as_posix(), old.with_suffix("").as_posix(), old.name, old.stem):
                     once.setdefault(name.lower(), set()).add(eid)
@@ -855,6 +885,7 @@ class StudioGraph:
 
         said: list[tuple[str, str, str]] = []  # what the texts say now
         read: set[str] = set()  # the files whose text is known
+        nobody: list[tuple[str, str, str]] = []
 
         for eid, ent in self.entities.items():
             if not ent.uri.startswith("file://"):
@@ -863,7 +894,7 @@ class StudioGraph:
 
             # 1. Code `imports` edges
             raw_imports = ent.meta.get("imports")
-            if eid == changed_eid or isinstance(raw_imports, list) or "word_count" in ent.meta:
+            if eid in changed or isinstance(raw_imports, list) or "word_count" in ent.meta:
                 read.add(eid)
             if isinstance(raw_imports, list):
                 said += [
@@ -874,53 +905,48 @@ class StudioGraph:
                     if tid != eid
                 ]
 
-            # 2. Markdown prose `appears_in` edges (lore/character -> scene)
-            if Path(rel).suffix.lower() in MarkdownProseIndexer.MD_EXTS:
-                names_ref: list[str] = []
-                if ent.meta.get("pov"):
-                    names_ref.append(str(ent.meta["pov"]))
-                chars = ent.meta.get("characters")
-                if isinstance(chars, list):
-                    names_ref.extend(str(c) for c in chars)
-                if ent.meta.get("location"):
-                    names_ref.append(str(ent.meta["location"]))
-                said += [(sheet, eid, "appears_in") for sheet in map(sheets.find, names_ref) if sheet and sheet != eid]
+            # 2. What the head says
+            for rule in rules.links:
+                for name in rule.names(self._value_of(ent, rule.field)):
+                    if rule.folders:
+                        tid = sheets[rule.folders].find(name)
+                    else:
+                        tid = _resolve_dep_target(rel, name)
+                        if tid is None and len(before := once.get(without_dot_slash(name).lower(), ())) == 1:
+                            tid = next(iter(before))
+                    if tid is None:
+                        nobody.append((eid, rule.field, name))
+                    elif tid != eid:
+                        said.append((tid, eid, rule.kind) if rule.from_target else (eid, tid, rule.kind))
 
-            # 3. Structural `depends_on` edges (frontmatter `depends_on` -> target file:// entity)
-            raw_deps = ent.meta.get("depends_on")
-            dep_entries: list[str] = []
-            if isinstance(raw_deps, list):
-                dep_entries = [str(x).strip() for x in raw_deps if str(x).strip()]
-            elif isinstance(raw_deps, str) and raw_deps.strip():
-                dep_entries = [x.strip() for x in raw_deps.split(",") if x.strip()]
-
-            for ref in dep_entries:
-                tid = _resolve_dep_target(rel, ref)
-                if tid is None and len(before := once.get(without_dot_slash(ref).lower(), ())) == 1:
-                    tid = next(iter(before))
-                if tid and tid != eid:
-                    said.append((eid, tid, "depends_on"))
-
+        self._nobody = nobody
         wanted = set(said)
+        its_sheets: dict[str, list[NamedSheets]] = {}
+        for rule in rules.links:
+            if rule.from_target and rule.folders:
+                its_sheets.setdefault(rule.kind, []).append(sheets[rule.folders])
         mutated = False
         kept: list[Edge] = []
         have: set[tuple[str, str, str]] = set()
         for e in self.edges:
             key = (e.from_id, e.to_id, e.rel)
-            if e.rel in ("imports", "appears_in", "depends_on") and e.made_by != "person":
-                says_it = e.to_id if e.rel == "appears_in" else e.from_id
+            if e.rel != "contains" and e.made_by == "rule" and e.rel not in rules.kinds and not rules.damage:
+                mutated = True  # no rule makes this kind any more
+                continue
+            if e.rel in rules.kinds and e.made_by != "person":
+                says_it = e.to_id if rules.kinds[e.rel] else e.from_id
                 if key in wanted:
                     mutated = mutated or e.made_by != "rule"
                     e.made_by = "rule"
                 elif (says_it in read) if e.made_by == "rule" else (
-                    says_it == changed_eid and (e.rel != "appears_in" or e.from_id in sheets)
+                    says_it in changed and (e.rel not in its_sheets or any(e.from_id in named for named in its_sheets[e.rel]))
                 ):
                     mutated = True
                     continue
             kept.append(e)
             have.add(key)
         for a, b, rel in said:
-            if (a, b, rel) in have or (rel == "appears_in" and (b, a, rel) in have):
+            if (a, b, rel) in have or (rules.kinds[rel] and (b, a, rel) in have):
                 continue
             kept.append(Edge(from_id=a, to_id=b, rel=rel, made_by="rule"))
             have.add((a, b, rel))
@@ -937,8 +963,16 @@ class StudioGraph:
     ) -> dict[str, Any]:
         """`shown`: what is left of `content` after cuts. Names and headings that do not stand in it are not kept."""
         uri = f"file://{rel_posix}"
+        rules = self.project_class.now()
         indexed = self.indexers.index_document(rel_posix, content) if content is not None else {}
         seen = renames.seen_now(self.workspace_root / rel_posix, content if shown is None else None) if indexed else None
+        if seen and rules.mark:
+            seen["rules"] = rules.mark
+        head = indexed.get("frontmatter") or {}
+        meta_now = indexed.get("meta") or {}
+        more = {k: head[k] for k in sorted(rules.fields) if k in head and k not in meta_now}
+        if more:
+            indexed["meta"] = {**meta_now, "fields": more if shown is None else {k: _still_there(v, shown) for k, v in more.items()}}
         if indexed and shown is not None:
             indexed = {**indexed, "meta": {k: _still_there(v, shown) for k, v in (indexed.get("meta") or {}).items()}}
         with self._lock:
@@ -951,6 +985,8 @@ class StudioGraph:
                         if indexed.get("indexer") == "markdown_prose":  # what the head no longer says
                             for k in (*MarkdownProseIndexer.HEAD_KEYS, "depends_on"):
                                 ent.meta.pop(k, None)
+                            if not rules.damage:
+                                ent.meta.pop("fields", None)
                         ent.meta.update(idx_meta)
                         indexed_tags = list(indexed.get("tags") or [])
                         for tg in indexed_tags:
@@ -962,7 +998,7 @@ class StudioGraph:
                             ent.tags = [t for t in ent.tags if t != "spoiler_locked"]
                         ent.updated_at = round(time.time(), 3)
                         changed = True
-                    if self._sync_derived_file_edges_locked(changed_eid=ent.id if indexed else None):
+                    if self._sync_derived_file_edges_locked([ent.id] if indexed else ()):
                         changed = True
                     if changed and self.auto_persist:
                         self.save_graph()
@@ -987,7 +1023,7 @@ class StudioGraph:
                 seen=seen,
             )
             self.entities[eid] = ent
-            self._sync_derived_file_edges_locked(changed_eid=eid if indexed else None)
+            self._sync_derived_file_edges_locked([eid] if indexed else ())
             if self.auto_persist:
                 self.save_graph()
             return ent.to_dict()
@@ -1022,6 +1058,76 @@ class StudioGraph:
             lambda p: p not in there and not os.path.lexists(self.workspace_root / p), text_and_names,
             marks,
         )
+
+    def not_read(self, there: Mapping[str, os.stat_result]) -> list[str]:
+        """Which of these files the graph does not have as they are now, for the rules of today."""
+        mark = self.project_class.now().mark
+        with self._lock:
+            seen = {e.uri[7:]: e.seen or {} for e in self.entities.values() if e.kind == "file" and e.uri.startswith("file://")}
+        return [
+            p for p, st in there.items()
+            if (s := seen.get(p, {})).get("at") != st.st_ctime_ns or s.get("size") != st.st_size or s.get("rules", "") != mark
+        ]
+
+    def findings(self) -> list[dict[str, Any]]:
+        """What the checks of the project find in the graph as it is. `text` is for the person and may name other files; `note`
+        and `quote` say only what stands in the file itself."""
+        with self._lock:
+            self._sync_derived_file_edges_locked()
+            rules = self.project_class.now()
+            files = {eid: (e.uri[7:], e) for eid, e in self.entities.items() if e.kind == "file" and e.uri.startswith("file://")}
+            out: list[dict[str, Any]] = []
+
+            def found(check: Check, eid: str, text: str, note: str, quote: str = "", *what: Any) -> None:
+                key = json.dumps([check.form, check.about, check.other, quote, what], ensure_ascii=False)
+                out.append({
+                    "check": check.name, "form": check.form, "path": files[eid][0], "text": text, "note": note, "quote": quote,
+                    "mark": hashlib.sha256(f"{eid} {check.name} {key}".encode()).hexdigest()[:16],
+                })
+
+            def number(eid: str) -> Optional[float]:
+                try:
+                    n = float(str(self._value_of(files[eid][1], rules.order)).strip())
+                except ValueError:
+                    return None
+                return n if math.isfinite(n) else None
+
+            for check in rules.checks:
+                covered = [eid for eid, (rel, _) in files.items() if check.covers(rel)]
+                if check.form == "unknown":
+                    for eid, name in dict.fromkeys((e, n) for e, f, n in self._nobody if f == check.about):
+                        if eid in files and check.covers(files[eid][0]):
+                            said = f'"{name}" fits no file, or more than one'
+                            found(check, eid, said, said, name)
+                elif check.form == "missing":
+                    for eid in covered:
+                        ent = files[eid][1]
+                        value = self._value_of(ent, check.about)
+                        cut = value is not None and "mark" not in (ent.seen or {})  # it is there, and a cut hides it
+                        if "word_count" in ent.meta and value in (None, "", []) and not cut:
+                            found(check, eid, f'No "{check.about}" in its head', f'No "{check.about}" in its head')
+                elif check.form == "alone":
+                    linked: set[str] = set()
+                    for e in self.edges:
+                        if e.rel == check.about and e.from_id in files and e.to_id in files:
+                            if check.fits_other(files[e.to_id][0]):
+                                linked.add(e.from_id)
+                            if check.fits_other(files[e.from_id][0]):
+                                linked.add(e.to_id)
+                    with_whom = f" with a file in {' or '.join(check.other)}" if check.other else ""
+                    for eid in covered:
+                        if eid not in linked:
+                            found(check, eid, f'No link "{check.about}"{with_whom}', f'No link "{check.about}"{with_whom}')
+                else:
+                    for e in self.edges:
+                        a, b = (e.to_id, e.from_id) if rules.kinds.get(e.rel) else (e.from_id, e.to_id)  # a needs b
+                        if e.rel != check.about or a not in files or b not in files or not check.covers(files[a][0]):
+                            continue
+                        x, y = number(a), number(b)
+                        if x is not None and y is not None and x < y:
+                            found(check, a, f"Stands at {x:g}, but needs {files[b][0]}, which stands at {y:g}",
+                                  f'Stands before what it needs ("{check.about}")', "", x, y, b)
+            return sorted(out, key=lambda f: (f["check"], f["path"], f["quote"]))
 
     def move_file(self, old: str, new: str) -> Optional[str]:
         """The file `old` is `new` from now on. Its id stays, and with it links, order and load lists. Returns the id."""

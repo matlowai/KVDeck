@@ -742,6 +742,7 @@ class StudioKernel:
         self.pinned_libraries_path = self.state_dir / f"pinned_libraries_{ws_sha}.json"
         self.comments_dir = self.state_dir / "comments"
         self._comments_lock = threading.RLock()
+        self._check_lock = threading.Lock()
         self._docs_kb: Optional[CompanionKBIndex] = None
         self._mcp_bridge: Optional[StudioMCPBridge] = None
         from kvlink.studio.pipeline_topology import (
@@ -4872,6 +4873,9 @@ class StudioKernel:
         """The file in the graph, with its headings, names and imports as far as a model may read them."""
         with contextlib.suppress(OSError):
             self._follow_renamed({rel_posix: os.stat(self.workspace_root / rel_posix)}, {rel_posix: content} if content else {})
+        return self._index_file(rel_posix, content)
+
+    def _index_file(self, rel_posix: str, content: str) -> dict[str, Any]:
         name = self._cut_path(rel_posix)
         if not self._cuts.touches(name):
             return self.graph.ensure_file_entity(rel_posix, content=content)
@@ -5892,6 +5896,45 @@ class StudioKernel:
                 if brick := self._find_brick_by_path(row["path"]):
                     row.update(kv_tier=brick["tier"], brick_id=brick["id"])
         return results
+
+    def check_project(self) -> dict[str, Any]:
+        """What the checks in `.kvstudio/class.json` find now, without what the person has answered. For the person only."""
+        rules = self.graph.project_class.now()
+        out = {"checks": [c.name for c in rules.checks], "damage": rules.damage, "findings": []}
+        if not rules.checks:
+            return out
+        with self._check_lock:
+            code = any(c.about == "imports" for c in rules.checks)
+            there = {}
+            for row in self.list_files(actor="human", include_hashes=False):
+                if row["path"].lower().endswith((*MarkdownProseIndexer.MD_EXTS, *((".py",) if code else ()))):
+                    with contextlib.suppress(OSError):
+                        there[row["path"]] = os.stat(self.workspace_root / row["path"])
+            with self.graph.many_files():
+                for path in self.graph.not_read(there):
+                    try:
+                        text = self.guardrails.safe_read_text(path, actor="human", max_bytes=None)[0]
+                    except (OSError, AccessDeniedByGuardrail):
+                        continue
+                    self._index_file(path, text)
+            answered = {(c.get("check") or {}).get("mark") for c in self.list_comments(actor="human")}
+            out["findings"] = [f for f in self.graph.findings() if f["path"] in there and f["mark"] not in answered]
+        return out
+
+    ANSWERS = ("real", "wanted", "false alarm")
+
+    def answer_finding(self, mark: str, answer: str, text: str = "") -> dict[str, Any]:
+        """The person's answer becomes a note at the file: open if the fault is real, else resolved. While the same words stand
+        there the finding does not come back. Taking the note out brings it back."""
+        if answer not in self.ANSWERS:
+            raise ValueError(f"An answer is one of {', '.join(self.ANSWERS)}")
+        f = next((f for f in self.check_project()["findings"] if f["mark"] == mark), None)
+        if f is None:
+            raise KeyError("This finding is not there any more")
+        said = f"{f['check']}: {f['note']}" + (f". {text.strip()}" if text.strip() else "")
+        return self.add_comment(
+            f["path"], said, quote=f["quote"], category="continuity", actor="human", check={"name": f["check"], "mark": mark, "answer": answer},
+        )
 
     def _follow_renamed(self, there: Mapping[str, os.stat_result], texts: Mapping[str, str] = {}) -> dict[str, str]:
         """Files that Studio knows and that another program gave one of these paths: whatever Studio keeps for them goes along.
@@ -11060,7 +11103,10 @@ class StudioKernel:
                 c_rank = _coerce_int_rank(c.get("clearance_rank"))
                 if c_rank is None or c_rank > eff_view.horizon_rank:
                     continue
-            visible.append(copy.deepcopy(c))
+            c = copy.deepcopy(c)
+            if eff_view.principal == "agent" and isinstance(c.get("check"), dict):
+                c["check"].pop("mark", None)  # made of the places of other files too
+            visible.append(c)
         visible.sort(key=lambda x: (float(x.get("created_at") or 0.0), str(x.get("id") or "")))
         return visible
 
@@ -11076,6 +11122,7 @@ class StudioKernel:
         author: Optional[str] = None,
         view: Optional[CallerView] = None,
         actor: str = "agent",
+        check: Optional[Mapping[str, str]] = None,
     ) -> dict[str, Any]:
         """Add a margin comment to a scene sidecar; `clearance_rank` strictly inherits `CallerView.horizon_rank`."""
         eff_view = self.resolve_view(view, actor=actor)
@@ -11122,9 +11169,11 @@ class StudioKernel:
             "author": str(author or eff_view.view_id or eff_view.principal)[:80],
             "clearance_rank": eff_view.horizon_rank,
             "view_id": eff_view.view_id,
-            "resolved": False,
+            "resolved": check is not None and check["answer"] != "real",
             "created_at": round(time.time(), 3),
         }
+        if check is not None:
+            comment["check"] = dict(check)
 
         fp = self._comment_sidecar_path(rel_posix)
         with self._comments_lock:

@@ -1384,6 +1384,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if path == "/api/studio/checks":
+            if self._resolve_caller_view(qs).principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            rules = self.kernel.graph.project_class.now()
+            self.send_json(200, {"ok": True, "checks": [c.name for c in rules.checks], "damage": rules.damage})
+            return
+
         if path == "/api/studio/catalog/coverage":
             view = self._resolve_caller_view(qs)
             self.kernel.refresh_catalog(include_engine_bricks=False)
@@ -2657,6 +2665,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e)})
             except Exception as e:
                 self.send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/checks/run" or path == "/api/studio/checks/answer":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                if path.endswith("/run"):
+                    self.send_json(200, {"ok": True, **self.kernel.check_project()})
+                else:
+                    note = self.kernel.answer_finding(str(body.get("mark") or ""), str(body.get("answer") or ""), str(body.get("text") or ""))
+                    self.send_json(200, {"ok": True, "comment": note})
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e.args[0])})
+            except (ValueError, OSError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/comments/resolve":

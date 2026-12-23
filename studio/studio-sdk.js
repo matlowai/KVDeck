@@ -273,6 +273,12 @@ export function createStudioSDK() {
         }),
     },
 
+    checks: {
+      list: () => apiFetch("/api/studio/checks"),
+      run: () => apiFetch("/api/studio/checks/run", { method: "POST", body: {} }),
+      answer: (mark, answer, text = "") => apiFetch("/api/studio/checks/answer", { method: "POST", body: { mark, answer, text } }),
+    },
+
     comments: {
       list: (path = null, opts = {}) => {
         const params = new URLSearchParams();
