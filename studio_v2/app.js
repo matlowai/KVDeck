@@ -48,6 +48,7 @@ import {
   showToast,
 } from "./modules/utils.js";
 import { createNotices } from "./modules/notices.js";
+import { requestJson } from "./modules/api_client.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 
@@ -895,8 +896,13 @@ async function changeThread(threadId = null, projectId = null) {
 const notices = createNotices();
 /** Notices name files that are hidden, so they are taken out of the state before skins get it. */
 function takeNotices(studioState) {
-  notices.setStanding(studioState?.notices);
+  const buttons = (studioState?.notice_buttons || []).map((b) => ({
+    ...b,
+    run: () => requestJson(b.call, { method: "PUT", body: {} }).then(() => refreshLightState()),
+  }));
+  notices.setStanding(studioState?.notices, buttons);
   if (studioState) delete studioState.notices;
+  if (studioState) delete studioState.notice_buttons;
   return studioState;
 }
 

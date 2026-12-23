@@ -654,8 +654,9 @@ EVENT_WORDS = frozenset({
     "reason", "schema", "event_id", "kind", "session_id", "turn_id", "thread_id", "category", "provenance", "mode", "context_mode",
     "loop_breaker_mode", "tier", "action", "content_hash", "skinId", "skin_id", "status", "phase", "call_id", "owner_id", "run_id",
     "span_id", "live_span_id", "frame_id", "agent_id", "lane_kind", "track", "core_id", "old_soul_id", "new_soul_id",
-    "old_core_sha256", "new_core_sha256", "from_residency",
+    "old_core_sha256", "new_core_sha256", "from_residency", "checkpoint_id",
 })
+STEP_LABEL = re.compile(r"(<think>|Reply) R\d+ \(streaming…\)|🔭 Scouting \d+ unmounted file\(s\)…")  # written by Studio, without any name
 
 
 class StudioKernel:
@@ -708,8 +709,9 @@ class StudioKernel:
         self.state_dir_notice = ""
         mode = stat.S_IMODE(self.state_dir.stat().st_mode)
         kept = not self.auto_persist or owner_only(self.state_dir / f"timemachine_{ws_sha}.db")
-        if state_dir_is_new:
+        if state_dir_is_new or self.state_dir == default_home_state.resolve(strict=False) and mode & 0o077:  # nobody else keeps anything in there
             kept = owner_only(self.state_dir, 0o700) and kept
+            mode = 0o700
         if not kept:
             self.state_dir_notice = (
                 f"The disk of {self.state_dir} does not keep who may read a file. Studio keeps texts of your files there, "
@@ -802,6 +804,7 @@ class StudioKernel:
         self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
         self._joined_bodies: dict[str, str] = {}
         self._forgotten_titles: dict[str, str] = {}
+        self._hidden_by_agent: dict[str, str] = {}  # file -> the text with a hiding tag that an agent wrote
         self._told_not_forgotten: set[str] = set()  # the person knows that something is left, and hears when it is gone
         self._not_forgotten: dict[str, str] = {}  # brick versions that the model server still holds after a Forget -> title
         self._parked: dict[str, str] = {}  # taken-out bricks still on the model server, oldest first: id -> handle
@@ -4979,6 +4982,13 @@ class StudioKernel:
         eff_view = view if view is not None and view.principal == "agent" else self.model_view(view=view)
         return self.is_path_visible_in_view(rel_path, eff_view, content=content)
 
+    def hidden_by_the_person(self, rel_path: str, view: CallerView) -> bool:
+        """Whether a rule, lock or tag of the person hides this file, or the horizon does. Our own list of usual names does not count."""
+        if self.guardrails.hidden_by_own_rule(rel_path) or self._is_file_tag_denied_for_agent(rel_path, extra_deny_tags=view.extra_deny_tags)[0]:
+            return True
+        rank = self.resolve_item_rank(rel_posix=rel_path) if view.horizon_rank is not None else None
+        return view.horizon_rank is not None and (rank is None or rank > view.horizon_rank)
+
     def read_for_model(self, rel_path: str, view: Optional[CallerView] = None, max_bytes: Optional[int] = None) -> tuple[str, str]:
         """Text and name of a file for a model. A hidden file is not found."""
         text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_path, actor="agent", max_bytes=max_bytes)
@@ -5007,15 +5017,29 @@ class StudioKernel:
             names.update(f for b in self.active_bricks if b["id"] in joined for f in _files_of(b))
             if view.horizon_rank is None and not view.strip_summaries:  # else the fronts were made for this view, from `files`
                 names.update(f for i in joined for p in (self._fronts.recs.get(i) or {}).get("files", ()) for f in _files_of(p))
-        return sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved))
+        return sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved) and not self._agent_hid(f))
+
+    def written_by_agent(self, rel_posix: str, content: str) -> None:
+        """An agent has written this text. If a tag in it hides the file, nobody took anything away from the agent."""
+        if tags_of(content, rel_posix) & {plain_tag(t) for t in self.guardrails.denied_tags()}:
+            self._hidden_by_agent[rel_posix] = _content_hash(content)
+        else:
+            self._hidden_by_agent.pop(rel_posix, None)
+
+    def _agent_hid(self, rel_posix: str) -> bool:
+        """The only thing that hides this file is a tag in a text that an agent wrote, and the file is still that text."""
+        if rel_posix not in self._hidden_by_agent or self.guardrails.is_locked_path(rel_posix) or self.guardrails.evaluate_path_mode(rel_posix)[0] == "deny":
+            return False
+        try:
+            return _content_hash(self.guardrails.safe_read_text(rel_posix, actor="human", max_bytes=None)[0]) == self._hidden_by_agent[rel_posix]
+        except (OSError, AccessDeniedByGuardrail):
+            return False
 
     def send_to_model(
         self, adapter: Any, view: CallerView, files: Collection[str], joined: Collection[str] = (),
         moved: Collection[str] = (), **kwargs: Any,
     ) -> Iterator[dict[str, Any]]:
         """`adapter.stream_completion`, unless a file in the request was hidden while it was put together. Then nothing leaves."""
-        if damage := self.guardrails.damage():
-            raise RuntimeError(f"Nothing was sent. {damage}. Repair the file, or save the rules in Studio again.")
         if hidden := self.hidden_since(view, files, joined, moved):
             raise RuntimeError(f"Nothing was sent: of the files whose text is in this request, {len(hidden)} were hidden from models meanwhile. Ask again.")
         yield from adapter.stream_completion(**kwargs)
@@ -5354,6 +5378,8 @@ class StudioKernel:
         )
 
         new_hash = _content_hash(content)
+        if actor == "agent":
+            self.written_by_agent(rel_posix, content)
         ent = self.graph.ensure_file_entity(rel_posix, content=content)
         if defer_brick_refresh:
             brick = None
@@ -6900,7 +6926,8 @@ class StudioKernel:
                 self.time_machine.save_thread(thr)
         except Exception as e:  # goes on with the rest: the more is gone the better
             left.append(f"the saved conversations ({e})")
-        refused = {i for i in (brick_id, *parked) if self._drop_on_server(i)}
+        answers = {i: self._drop_on_server(i) for i in (brick_id, *parked)}
+        refused = {i for i, why in answers.items() if why}
         if not self._save_persisted_vault():
             left.append(f"the list of taken-out files ({self.vault_path})")
         sync_res = self._try_sync_kv_nonfatal()
@@ -6909,7 +6936,7 @@ class StudioKernel:
             in_use = {h for i, h in (*self._active_helios_ids.items(), *self._parked.items()) if i not in hit}
         if isinstance(self.adapter, HeliosAdapter):
             for i in here:  # versions that swarm lanes made: nobody holds them, and the file may stand in their fronts
-                self._drop_on_server(i)
+                answers[i] = self._drop_on_server(i)
             with self.adapter._cache_lock:  # what is still there, whatever the answers were
                 there = {h: key[0] for h, key in self.adapter._id_to_key.items() if h in before}
             refused = {h for h, i in there.items() if i == brick_id or i in here and h not in in_use}
@@ -6920,7 +6947,8 @@ class StudioKernel:
         with self._lock:
             self._forgotten_titles[brick_id] = title
             self._not_forgotten.update(dict.fromkeys(refused, brick_id))
-        return self._forget_result(brick_id, again, sync_res, left)
+        busy = bool(refused) and not left and set(answers.values()) <= {"", "in use"}
+        return self._forget_result(brick_id, again, sync_res, left, busy=busy)
 
     def _drop_on_server(self, handle: str, exact: bool = False) -> str:
         """Why the model server still holds this ("in use": a request needs it), or nothing. A text server holds nothing."""
@@ -6944,6 +6972,8 @@ class StudioKernel:
                 with self._lock:
                     self._not_forgotten.pop(handle, None)
             elif why != "in use":
+                with self._lock:
+                    self._told_not_forgotten.add(waiting[handle])
                 break  # the server does not answer: do not wait for it once per version
         with self._lock:
             done = (set(waiting.values()) - set(self._not_forgotten.values())) & self._told_not_forgotten
@@ -6951,15 +6981,18 @@ class StudioKernel:
         for brick_id in done:
             self.emit("notice", {"text": f"{self._forgotten_titles.get(brick_id, brick_id)} is forgotten on the model server too.", "brick_id": brick_id})
 
-    def _forget_result(self, brick_id: str, again: list[str], sync_res: dict[str, Any], left: list[str]) -> dict[str, Any]:
+    def _forget_result(self, brick_id: str, again: list[str], sync_res: dict[str, Any], left: list[str], busy: bool = False) -> dict[str, Any]:
         with self._lock:
             title = self._forgotten_titles.get(brick_id, brick_id)
-            if versions := sum(b == brick_id for b in self._not_forgotten.values()):
+            if busy:  # an answer that is being written needs it; it goes with the next question
+                pass
+            elif versions := sum(b == brick_id for b in self._not_forgotten.values()):
                 self._told_not_forgotten.add(brick_id)
                 left = [*left, f"{versions} version(s) on the model server, which are tried again with every question"]
         res = {
             "ok": not left, "forgotten": title, "read_again": again, "sync": sync_res, "left": left,
             "stays": "Recorded turns keep the text of files that were loaded when a question was asked.",
+            **({"soon": "The model server lets go of the text when the answer that is being written has ended."} if busy else {}),
         }
         if left:
             res["error"] = f"{title} is out of the deck but not fully forgotten. Its text may still be in: {'; '.join(left)}."
@@ -7349,6 +7382,9 @@ class StudioKernel:
                 f"To hide it, put three lines at the very top: --- / tags: [{tag}] / ---"
             )
             self.emit("notice", {"text": notice, "file": rel_posix})
+        elif eff_view.principal == "human" and not self.model_may_see(rel_posix, content=text):
+            notice = f"{rel_posix} is on the deck, but a rule, lock or tag hides it, so the model does not get it."
+            self.emit("notice", {"text": notice, "file": rel_posix, "quiet": True})
         return self._numbers_only({
             "ok": True,
             **({"notice": notice} if notice else {}),
@@ -7810,7 +7846,7 @@ class StudioKernel:
             if v is None or isinstance(v, (bool, int, float)) or k in words:
                 out[k] = v
             elif isinstance(v, str):
-                out[k] = v if seen(v) else "[redacted]"
+                out[k] = v if k == "label" and STEP_LABEL.fullmatch(v) or seen(v) else "[redacted]"
             elif isinstance(v, (list, tuple)):
                 out[k] = [x for x in v if isinstance(x, str) and seen(x)]
             elif isinstance(v, Mapping):
@@ -12094,7 +12130,8 @@ class StudioKernel:
         A model reads the files, so it gets what a model of this conversation may see, also when a person pressed the button.
         """
         t0 = time.perf_counter()
-        tid = str(thread_id or self.active_thread_id)
+        # A name that never was a conversation is the caller's own. One that was deleted is refused.
+        tid = str(thread_id if thread_id in self.threads or self._is_gone(thread_id) else self.active_thread_id)
         eff_view = self.model_view(tid, view)
         with self._lock:
             thr = self.threads.get(tid) or {}
@@ -12365,7 +12402,8 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Run a bounded transient subagent sharing 1x VRAM bricks and log it onto the DAW `subagents` track."""
         t0 = time.perf_counter()
-        tid = str(thread_id or self.active_thread_id)
+        # A name that never was a conversation is the caller's own. One that was deleted is refused.
+        tid = str(thread_id if thread_id in self.threads or self._is_gone(thread_id) else self.active_thread_id)
         eff_view = self.model_view(tid, view)
         clean_role = str(role or "Subagent")[:48]
         clean_task = str(task or "").strip()
@@ -15596,12 +15634,17 @@ class StudioKernel:
     # Hydrated State Snapshot
     # ------------------------------------------------------------------
 
+    def notice_buttons(self) -> list[dict[str, str]]:
+        """Lines with one button each: what it says, and the address that it calls."""
+        text = self.guardrails.looser_on_disk()
+        return [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
+
     def standing_notices(self) -> list[str]:
         """What the person has to know as long as it holds. Not for models: it can name hidden files."""
         with self._lock:
             waiting = sorted({self._forgotten_titles.get(i, i) for i in self._not_forgotten.values()} if self._told_not_forgotten else ())
         return [text for text in (
-            self.guardrails.damage(), self.state_dir_notice,
+            self.guardrails.damage(), self.guardrails.odd_words(),
             f"The model server still holds the text of {', '.join(waiting)}. Studio tries again with every question." if waiting else "",
         ) if text]
 
@@ -15753,6 +15796,7 @@ class StudioKernel:
             "pendingApprovals": approvals_pub,
             "undoStack": undo_pub,
             "notices": [] if is_agent else self.standing_notices(),
+            "notice_buttons": [] if is_agent else self.notice_buttons(),
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,
             "lastSwarmGantt": swarm_gantt_pub,

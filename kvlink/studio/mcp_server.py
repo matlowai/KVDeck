@@ -319,11 +319,15 @@ class KVDeckMemoryMCPServer:
         self.actor = str(actor or "agent")
 
     def _place_for_cores(self, wanted: Any) -> str:
-        """Agents save cores in the state folder of Studio, or in a folder in there. Nowhere else."""
+        """Agents save cores in the state folder of Studio or in the project, where they write files anyway. Nowhere else."""
         home = (Path(self.kernel.state_dir) / "cores").resolve()
         place = (home / str(wanted or "")).resolve()
-        if not place.is_relative_to(home):
-            raise ValueError(f"An agent can save cores only in {home}. Leave save_dir out, or name a folder in there.")
+        if place.is_relative_to(home):
+            return str(place)
+        root = self.kernel.workspace_root.resolve()
+        mode = self.kernel.guardrails.evaluate_path_mode(place.relative_to(root).as_posix())[0] if place.is_relative_to(root) and place != root else "deny"
+        if mode == "deny" or self.kernel.guardrails.is_locked_path(place.relative_to(root).as_posix()):
+            raise ValueError(f"An agent can save cores only in {home} or in what it may see of the project. Leave save_dir out, or name a folder there.")
         return str(place)
 
     @staticmethod

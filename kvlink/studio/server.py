@@ -2463,6 +2463,20 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e), "code": "IMMUTABLE_HORIZON"})
             return
 
+        if path == "/api/studio/guardrails/use_file":
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.kernel.guardrails.take_over_files()
+            except ValueError as e:
+                self.send_json(409, {"ok": False, "error": str(e), "code": "BAD_RULES"})
+                return
+            self.kernel.emit("state_sync", {"reason": "guardrails_updated"})
+            self.send_json(200, {"ok": True})
+            return
+
         if path == "/api/studio/guardrails":
             policy = body.get("policy") if isinstance(body.get("policy"), dict) else body
             try:
@@ -4430,13 +4444,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 scout_paths = [str(x).strip() for x in raw_sp if str(x).strip()]
             else:
                 scout_paths = []
-            res = self.kernel.run_blindspot_scout(
-                task=str(body.get("task") or ""),
-                scout_paths=scout_paths,
-                query=str(body.get("query") or ""),
-                thread_id=body.get("thread_id"),
-                actor="human",
-            )
+            try:
+                res = self.kernel.run_blindspot_scout(
+                    task=str(body.get("task") or ""),
+                    scout_paths=scout_paths,
+                    query=str(body.get("query") or ""),
+                    thread_id=body.get("thread_id"),
+                    actor="human",
+                )
+            except RuntimeError as e:
+                self.send_json(409, {"ok": False, "error": str(e)})
+                return
             self.send_json(200, res)
             return
 
@@ -4481,14 +4499,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            res = self.kernel.run_transient_subagent(
-                role=str(body.get("role") or "Codebase Scout"),
-                task=str(body.get("task") or ""),
-                paths=list(body.get("paths") or []),
-                read_only=bool(body.get("read_only", True)),
-                thread_id=body.get("thread_id"),
-                actor="human",
-            )
+            try:
+                res = self.kernel.run_transient_subagent(
+                    role=str(body.get("role") or "Codebase Scout"),
+                    task=str(body.get("task") or ""),
+                    paths=list(body.get("paths") or []),
+                    read_only=bool(body.get("read_only", True)),
+                    thread_id=body.get("thread_id"),
+                    actor="human",
+                )
+            except RuntimeError as e:
+                self.send_json(409, {"ok": False, "error": str(e)})
+                return
             self.send_json(200 if res.get("ok") else 400, res)
             return
 

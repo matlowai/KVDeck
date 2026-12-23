@@ -6,13 +6,18 @@
  */
 
 export function outsideSkin(request, postState) {
-  const asAgent = (path, body) => request(`${path}?actor=agent`, body ? { method: "POST", body } : {});
+  const asAgent = (path, body) => request(`${path}${path.includes("?") ? "&" : "?"}actor=agent`, body ? { method: "POST", body } : {});
   const readState = () => asAgent("/api/studio/state");
   let reading = false;
   let again = false;
 
   return {
     readState,
+
+    /** The path if a model may see this file, else null. */
+    visiblePath: (path) => path
+      ? asAgent(`/api/studio/file?path=${encodeURIComponent(path)}`).then(() => path, () => null)
+      : Promise.resolve(null),
 
     /** Something changed. Many changes in a row are read once more at the end, not once each. */
     async stateChanged() {

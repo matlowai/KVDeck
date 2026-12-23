@@ -61,10 +61,10 @@ def test_a_request_still_uses_it(k: StudioKernel, monkeypatch: pytest.MonkeyPatc
     with ad._reader_lock:
         ad._readers[reader] = set(held(k))
     res = k.forget_brick(k.ids["ash"])
-    assert not res["ok"] and held(k) and set(held(k)) <= set(k._not_forgotten)
+    assert res["ok"] and "soon" in res and held(k) and set(held(k)) <= set(k._not_forgotten)
     ad.release_reader(reader)
     k.sync_kv()
-    assert not held(k) and not k._not_forgotten and len(said) == 2
+    assert not held(k) and not k._not_forgotten and not said  # it went as promised, so there is nothing to tell
 
 
 def test_the_file_is_loaded_again_before_the_rest_is_gone(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:

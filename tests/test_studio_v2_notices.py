@@ -82,12 +82,12 @@ def test_the_page_listens_and_skins_do_not() -> None:
 
 def test_what_holds_is_in_the_state_of_the_person_only(k: StudioKernel) -> None:
     assert k.get_state()["notices"] == []
-    k.state_dir_notice = "others may look"
+    k.state_dir_notice = "others may look"  # said at the start, not on every page
     write_rules(k, "{")
     k._told_not_forgotten.add("x")
     k._not_forgotten["h"], k._forgotten_titles["x"] = "x", "one.md"
     texts = k.get_state()["notices"]
-    assert len(texts) == 3 and "damaged" in texts[0] and texts[1] == "others may look" and "one.md" in texts[2]
+    assert len(texts) == 2 and "cannot be read" in texts[0] and "one.md" in texts[1]
     assert k.get_state(actor="agent")["notices"] == [] and k.get_state(view=CallerView(principal="agent", view_id="a"))["notices"] == []
     assert k.get_state(view=CallerView(principal="human", view_id="h", horizon_rank=2))["notices"] == []
 

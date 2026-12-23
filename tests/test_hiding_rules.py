@@ -114,9 +114,10 @@ BROKEN = ['{"locked_paths": ["one.md"]', "", "[]", '{"locked_paths": 5}', '{"rul
 @pytest.mark.parametrize("text", BROKEN)
 @pytest.mark.parametrize("which", ["folder", "floor"])
 @pytest.mark.parametrize("when", ["at the start", "later"])
-def test_broken_rules_refuse(tmp_path: Path, k: StudioKernel, text: str, which: str, when: str) -> None:
+def test_broken_rules_open_nothing(tmp_path: Path, k: StudioKernel, text: str, which: str, when: str) -> None:
     path = k.guardrails.policy_path if which == "folder" else k.guardrails.floor_path
     path.parent.mkdir(exist_ok=True)
+    rule(k, locked_paths=["two.md"])
     if when == "at the start":
         path.write_text(text)
         g = GuardrailsEngine(k.workspace_root, audit_path=tmp_path / "b.jsonl", floor_path=k.guardrails.floor_path)
@@ -124,13 +125,16 @@ def test_broken_rules_refuse(tmp_path: Path, k: StudioKernel, text: str, which: 
     else:
         path.write_text(text)
     assert str(path) in k.guardrails.damage() and k.guardrails.get_summary()["damage"]
-    assert not k.model_may_see("one.md") and not k.list_files(actor="agent")
-    with pytest.raises(AccessDeniedByGuardrail, match="damaged"):
-        k.read_for_model("one.md")
+    assert not k.model_may_see("two.md")
+    if when == "at the start":  # nobody knows what they hide
+        assert not k.model_may_see("one.md") and not k.list_files(actor="agent")
+        with pytest.raises(AccessDeniedByGuardrail, match="damaged"):
+            k.read_for_model("one.md")
+    else:  # those from before go on
+        assert k.model_may_see("one.md")
     assert k.read_file("one.md", actor="human")["content"]  # the person goes on
-    with pytest.raises(RuntimeError, match="Nothing was sent.*damaged"):
-        list(k.stream_chat("hello"))
-    assert not k.adapter.asked
+    list(k.stream_chat("hello"))
+    assert len(k.adapter.asked) == 1 and "two.md" not in k.adapter.asked[0]
     if which == "folder" and when == "later":
         rule(k, locked_paths=["two.md"])  # saved in Studio: whole again
     else:

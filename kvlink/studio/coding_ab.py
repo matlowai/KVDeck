@@ -17,6 +17,7 @@ import os
 import queue
 import re
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -113,8 +114,8 @@ def safe_clone_project_dir(
 ) -> Path:
     """Create a standalone plain copy of `src_dir` (ZERO `git worktree`, fast bounded copy).
 
-    An agent works in the copy and may run commands there. So files that are hidden from agents (`keep` says no) are not
-    copied, and the `rules` of the project go along.
+    An agent works in the copy and may run commands there. So files that `keep` refuses are not copied, and the `rules` of
+    the project go along: what they hide stays hidden from the file tools in the copy too.
     """
     src = validate_project_dir(str(src_dir))
     dst_root.mkdir(parents=True, exist_ok=True)
@@ -560,8 +561,15 @@ class CodingABCoordinator:
     def _copy_for_agents(self, src: Path, label: str) -> Path:
         k = self._get_kernel_for_dir(src)
         view = k.model_view()
+        try:
+            listed = git_safe.run(src, "ls-files", "-z", timeout=20)
+            tracked = set(os.fsdecode(listed.stdout).split("\0")) if listed.returncode == 0 else set()
+        except (OSError, subprocess.SubprocessError):
+            tracked = set()
+        # Without `.env.example` or a test certificate the project's own tests fail. Git gives them to everybody anyway.
         return safe_clone_project_dir(
-            src, self._sandboxes_dir, label, keep=lambda rel: k.model_may_see(rel, view), rules=k.guardrails.get_policy(),
+            src, self._sandboxes_dir, label, rules=k.guardrails.get_policy(),
+            keep=lambda rel: k.model_may_see(rel, view) or rel in tracked and not k.hidden_by_the_person(rel, view),
         )
 
     def clone_dir_a_to_b(self, label: str = "pi_sandbox") -> dict[str, Any]:

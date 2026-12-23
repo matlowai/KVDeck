@@ -1499,14 +1499,18 @@ export function createStudioSDK() {
           postToIframe({ type: "tab_changed", tabId: currentTabId });
         });
         const unsubOpen = sdk.ui.onLocal("open_file", ({ path }) => {
-          if (!portTransferred || !path || outside) return; // the file can be a hidden one
-          postToIframe({ type: "open_file", path });
+          if (!portTransferred || !path) return;
+          const tell = (p) => p && postToIframe({ type: "open_file", path: p });
+          if (outside) outside.then((o) => o.visiblePath(path)).then(tell, () => {});
+          else tell(path);
         });
 
         iframe.addEventListener("load", async () => {
           if (unmounted || portTransferred) return;
           portTransferred = true;
           const firstState = outside ? await outside.then((o) => o.readState()).catch(() => ({})) : state;
+          const opened = opts.activeFilePath || null;
+          const firstFile = outside ? await outside.then((o) => o.visiblePath(opened)).catch(() => null) : opened;
           if (unmounted) return;
           let initA11y = {};
           try {
@@ -1520,7 +1524,7 @@ export function createStudioSDK() {
                 theme: getCurrentTheme(),
                 a11y: initA11y,
                 activeTabId: currentTabId,
-                activeFilePath: outside ? null : opts.activeFilePath || null,
+                activeFilePath: firstFile,
                 state: sanitizeStateForIframe(firstState),
               },
               "*",

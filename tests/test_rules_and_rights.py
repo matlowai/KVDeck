@@ -127,8 +127,9 @@ def test_every_change_by_hand_that_allows_less_counts_at_once(k: StudioKernel) -
     assert k.model_may_see("free.md")
 
 
-def test_a_damaged_file_that_is_deleted_repairs_nothing(k: StudioKernel) -> None:
+def test_a_damaged_file_that_is_deleted_repairs_nothing(k: StudioKernel, tmp_path: Path) -> None:
     write_rules(k, "{")
+    k.guardrails = type(k.guardrails)(k.workspace_root, audit_path=tmp_path / "b.jsonl", floor_path=k.guardrails.floor_path)  # never read
     assert k.guardrails.damage()
     k.guardrails.policy_path.unlink()
     assert "is gone now" in k.guardrails.damage() and not k.model_may_see("one.md")
@@ -160,9 +161,10 @@ BAD = {
 
 @pytest.mark.parametrize("what", BAD)
 def test_a_lock_that_is_not_understood_is_named(k: StudioKernel, what: str) -> None:
+    rule(k, locked_paths=["two.md"])
     write_rules(k, json.dumps(BAD[what]))
-    said = k.guardrails.damage()
-    assert not k.model_may_see("one.md") and any(name in said for name in ("locked_paths", "deny_tags"))
+    said = k.guardrails.damage() + k.guardrails.odd_words()
+    assert not k.model_may_see("two.md") and any(name in said for name in ("locked_paths", "deny_tags"))
     with pytest.raises(ValueError):
         k.guardrails._normalize_workspace_policy(BAD[what])
 

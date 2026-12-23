@@ -792,6 +792,7 @@ class CodingToolbox:
             expected_hash=expected_hash,
             defer_brick_refresh=self.defer_brick_refresh,
         )
+        self.kernel.written_by_agent(rel_posix, updated)
         new_digest = compute_file_digest(rel_posix, updated)
         delta = classify_file_change(prev_digest, new_digest)
         changed_syms = list((delta.get("symbol_changes") or {}).keys())
@@ -870,6 +871,7 @@ class CodingToolbox:
             expected_hash=expected_hash,
             defer_brick_refresh=self.defer_brick_refresh,
         )
+        self.kernel.written_by_agent(rel_posix, content)
         new_digest = compute_file_digest(rel_posix, content)
         classification = "CREATED" if prev_digest is None else classify_file_change(prev_digest, new_digest)["classification"]
         self.file_digests[rel_posix] = new_digest

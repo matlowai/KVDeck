@@ -49,12 +49,22 @@ export function createNotices(doc = globalThis.document) {
         render();
       };
       row.append(text, button);
+      if (notice.button) {
+        const act = doc.createElement("button");
+        act.type = "button";
+        act.textContent = notice.button.button;
+        act.onclick = () => {
+          act.disabled = true;
+          Promise.resolve(notice.button.run()).catch(() => { act.disabled = false; });
+        };
+        row.append(act);
+      }
       return row;
     }));
     if (at < 0) return;
     // The keyboard was on a button here. It stays with the same notice, or goes on to the next one.
     const same = shown.findIndex((n) => n.text === words);
-    box.children[same >= 0 ? same : Math.min(at, shown.length - 1)].lastChild.focus();
+    box.children[same >= 0 ? same : Math.min(at, shown.length - 1)].children[1].focus(); // Close, not the button that does something
   }
 
   /**
@@ -71,10 +81,12 @@ export function createNotices(doc = globalThis.document) {
   }
 
   /** What holds at the moment, from the state. It goes by itself when it does not hold any more. */
-  function setStanding(texts) {
+  function setStanding(texts, buttons = []) {
+    const withButton = buttons.filter((b) => b?.text && !closed.has(b.text)).map((b) => ({ text: b.text, standing: true, button: b }));
     const now = [...new Set((texts || []).map((t) => String(t || "").trim()).filter(Boolean))];
-    for (const t of closed) if (!now.includes(t)) closed.delete(t);
+    for (const t of closed) if (!now.includes(t) && !buttons.some((b) => b?.text === t)) closed.delete(t);
     const next = [
+      ...withButton,
       ...now.filter((t) => !closed.has(t)).map((text) => ({ text, standing: true })),
       ...shown.filter((n) => !n.standing && !now.includes(n.text)),
     ];

@@ -141,6 +141,7 @@ AGENT_HIDDEN: tuple[str, ...] = tuple(f"**/{name}" for name in (
 ))
 
 # User-level built-in security floor (workspace policy may ONLY tighten beyond this)
+USUAL_SECRETS = frozenset({".env*", "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key", ".npmrc", "**/.npmrc"})
 DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
     "version": 1,
     "default_file_mode": "rw",
@@ -627,7 +628,10 @@ class GuardrailsEngine:
         )
         self.human_token = secrets.token_urlsafe(32) if human_token is None else str(human_token).strip()
         self._lock = threading.RLock()
-        self._damaged: dict[str, str] = {}  # rules files that cannot be read, with the reason. Until then models see nothing.
+        self._damaged: dict[str, str] = {}  # rules files that cannot be read, with the reason
+        self._odd: dict[str, str] = {}  # rules files with a key that is not known, but looks like one
+        self._accepted: dict[str, dict[str, Any]] = {}  # what stood in each file when its rules were taken over as a whole
+        self._on_disk: dict[str, dict[str, Any]] = {}
         self._read_at: dict[str, Any] = {}
         self._read_well: set[str] = set()  # rules files that this Studio has read, or that did not exist
         self._also: list[tuple[list[dict[str, Any]], str]] = []  # rules and default of files that were written by hand meanwhile
@@ -642,6 +646,7 @@ class GuardrailsEngine:
 
     def _well_read(self) -> None:
         self._read_well |= {str(p) for p in (self.floor_path, self.policy_path)} - set(self._damaged)
+        self._accepted = {n: copy.deepcopy(r) for n, r in self._on_disk.items()}
 
     def _load_floor(self) -> dict[str, Any]:
         return self._as_floor(self._read_rules(self.floor_path))
@@ -699,9 +704,13 @@ class GuardrailsEngine:
         name = str(path)
         self._note_read(path)
         try:
-            rules = _checked(json.loads(path.read_text(encoding="utf-8")))
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            slips = {k: m for k in raw if (m := _meant(k)) and m not in raw} if isinstance(raw, dict) else {}
+            rules = _checked({k: v for k, v in raw.items() if k not in slips} if slips else raw)
+            self._odd[name] = " ".join(f"{path} says {k!r}. That is not known and has no effect. Is it meant to be {m!r}?" for k, m in slips.items())
         except FileNotFoundError:
-            if name in self._damaged:  # what stood in it is not known any more, so taking it away repairs nothing
+            self._odd.pop(name, None)
+            if name in self._damaged and name not in self._read_well:  # what stood in it was never known, so taking it away repairs nothing
                 self._damaged[name] = f"{path} was damaged and is gone now"
                 return None
             rules = None
@@ -710,6 +719,7 @@ class GuardrailsEngine:
             self.record_audit("guardrails_damaged", "kernel", name, "deny", str(why))
             return None
         self._damaged.pop(name, None)
+        self._on_disk[name] = rules or {}
         if rules is not None and (others := sorted(str(k) for k in set(rules) - KNOWN_KEYS if not str(k).startswith("_"))):
             print(f"[kvlink-studio] {path}: not known and without effect: {', '.join(others)}", flush=True)
         return rules
@@ -720,7 +730,48 @@ class GuardrailsEngine:
             self._look_again()
             if not self._damaged:
                 return ""
-            return "The rules for what models may see are damaged, so models see no files. " + "; ".join(self._damaged.values())
+            what = "are damaged, so models see no files" if self._blind() else "cannot be read as they are now, so those from before go on"
+            return f"The rules for what models may see {what}. " + "; ".join(self._damaged.values())
+
+    def _blind(self) -> bool:
+        """A rules file is damaged and was never read since the start: nobody knows what it hides."""
+        return bool(set(self._damaged) - self._read_well)
+
+    def odd_words(self) -> str:
+        with self._lock:
+            return " ".join(filter(None, self._odd.values()))
+
+    def _loosened(self) -> list[str]:
+        """What a rules file hid when it was taken over, and does not hide any more."""
+        out = []
+        for name, before in self._accepted.items():
+            now = self._on_disk.get(name) or {}
+            if name in self._damaged or now == before:
+                continue
+            out += [str(p) for p in before.get("locked_paths") or [] if p not in (now.get("locked_paths") or [])]
+            left = [r.get("pattern") for r in now.get("rules") or [] if r.get("mode") == "deny"]
+            out += [str(r.get("pattern")) for r in before.get("rules") or [] if r.get("mode") == "deny" and r.get("pattern") not in left]
+            out += [f"tag {t}" for t in before.get("deny_tags") or [] if t not in (now.get("deny_tags") or [])]
+        return list(dict.fromkeys(out))
+
+    def looser_on_disk(self) -> str:
+        """One line for the person, who can take it over with a click. A program that writes the file cannot."""
+        with self._lock:
+            self._look_again()
+            gone = self._loosened()
+        return f"The rules file on disk does not hide this any more: {', '.join(gone[:3])}{f' and {len(gone) - 3} more' if len(gone) > 3 else ''}. In Studio it is still hidden." if gone else ""
+
+    def take_over_files(self) -> None:
+        """The rules files count as they are on disk. Callers make sure that it is the person who asks."""
+        with self._lock:
+            self._look_again()
+            if self._damaged:
+                raise ValueError(self.damage())
+            self._floor = self._as_floor(self._on_disk.get(str(self.floor_path)) or None)
+            self._policy = self._normalize_workspace_policy(self._on_disk.get(str(self.policy_path)) or copy.deepcopy(DEFAULT_WORKSPACE_POLICY))
+            self._also, self._hidden = [], None
+            self._accepted = {n: copy.deepcopy(r) for n, r in self._on_disk.items()}
+        self.record_audit("guardrails_update", "human", ".kvstudio/guardrails.json", "allow", "Rules on disk taken over")
 
     def add_hiding(self, raw: Mapping[str, Any]) -> None:
         """What these rules hide is hidden from now on. What they allow does not count."""
@@ -764,6 +815,8 @@ class GuardrailsEngine:
                 continue
             first = str(path) not in self._read_well
             self._read_well.add(str(path))
+            if first or not self._loosened():
+                self._accepted[str(path)] = copy.deepcopy(raw)
             if path == self.floor_path:
                 if first:
                     self._floor = self._as_floor(raw)
@@ -1098,6 +1151,9 @@ class GuardrailsEngine:
             os.replace(tmp, self.policy_path)
             self._note_read(self.policy_path)
             self._damaged.pop(str(self.policy_path), None)
+            self._odd.pop(str(self.policy_path), None)
+            self._on_disk[str(self.policy_path)] = copy.deepcopy(normalized)
+            self._accepted[str(self.policy_path)] = copy.deepcopy(normalized)
         self.record_audit("guardrails_update", "human", ".kvstudio/guardrails.json", "allow", "Policy updated via verified human token")
         return self.get_policy()
 
@@ -1144,7 +1200,7 @@ class GuardrailsEngine:
             return True
         with self._lock:
             self._look_again()
-            if self._damaged:
+            if self._blind():
                 return True
             parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also))
             if self._hidden is None or any(a is not b for a, b in zip(parts, self._hidden_from)) or not self._hidden.still_right():
@@ -1154,6 +1210,22 @@ class GuardrailsEngine:
                 self._hidden = HiddenNames(self.workspace_root, [*(parts[0] or []), *(p for p in denied if p not in FILES_ONLY)])
             hidden = self._hidden
         return norm in hidden
+
+    def hidden_by_own_rule(self, rel_posix: str) -> bool:
+        """Whether something hides this path that the person has written, not one of the patterns for secrets that we ship."""
+        ours = [r for r in (*DEFAULT_USER_SECURITY_FLOOR["rules"], *DEFAULT_WORKSPACE_POLICY["rules"]) if r["pattern"] in USUAL_SECRETS]
+        with self._lock:
+            self._look_again()
+            if self._blind():
+                return True
+            sets = [(self._floor.get("rules") or [], self._floor.get("default_file_mode") or "rw"), (self._policy.get("rules") or [], self._policy.get("default_file_mode") or "ro"), *self._also]
+            locks = list(self._policy.get("locked_paths") or [])
+        own = [([r for r in rules if r not in ours], str(default)) for rules, default in sets]
+        if any(_eval_rule_set_mode([rel_posix], rules, default)[0] == "deny" for rules, default in own):
+            return True
+        denied = [str(r.get("pattern") or "") for rules, _ in own for r in rules if r.get("mode") == "deny"]
+        names = HiddenNames(self.workspace_root, [*locks, *(p for p in denied if p not in FILES_ONLY)])
+        return rel_posix in names
 
     def evaluate_path_mode(self, raw_path: str) -> tuple[str, str, Optional[Path], str]:
         """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor."""
