@@ -63,6 +63,12 @@ import kvlink.studio.hippocampal_index as hidx_mod
 
 
 class TestB10TemporalAnchorPinning(unittest.TestCase):
+    def test_a_file_full_of_numbers_takes_no_minute(self) -> None:
+        """Every number was compared with every one before it: 87 s for this text."""
+        start = time.monotonic()
+        self.assertEqual(extract_temporal_anchors("x = 1\ny = 22\n" * 30_000), extract_temporal_anchors("x = 1\ny = 22\n"))
+        self.assertLess(time.monotonic() - start, 10.0)
+
     def test_extract_temporal_anchors_all_categories_and_no_overlap_noise(self) -> None:
         text = (
             "On 2026-12-17T14:50:34Z (also 2026-12-15), commit 90976ee and "

@@ -17,6 +17,7 @@ Thread-safe (`RLock`), zero GPU/network overhead.
 from __future__ import annotations
 
 import ast
+from bisect import bisect_left
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -220,19 +221,22 @@ def extract_temporal_anchors(text: str | Sequence[str]) -> list[str]:
     for seg in segments:
         if not seg:
             continue
-        occupied: list[tuple[int, int]] = []
+        starts: list[int] = []  # of what is taken already, in order and without overlap; `ends` belongs to it
+        ends: list[int] = []
         hits: list[tuple[int, int, str]] = []
         for pat in _TEMPORAL_ANCHOR_PATTERNS:
             for match in pat.finditer(seg):
                 s, e = match.span()
                 if s >= e:
                     continue
-                if any(not (e <= os_ or s >= oe_) for os_, oe_ in occupied):
+                at = bisect_left(starts, e)  # the last one that starts before the end of this one is the only one it can touch
+                if at and ends[at - 1] > s:
                     continue
                 tok = match.group(0).strip()
                 if not tok:
                     continue
-                occupied.append((s, e))
+                starts.insert(at, s)
+                ends.insert(at, e)
                 hits.append((s, e, tok))
         hits.sort(key=lambda item: (item[0], item[1]))
         for _, _, tok in hits:
