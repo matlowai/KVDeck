@@ -1117,19 +1117,20 @@ class KVDeckTUI:
             if not line:
                 continue
 
-            prompt_to_run = line
-            if line.startswith("/"):
-                res = self.dispatch_slash_command(line)
-                if res.get("action") == "quit":
-                    self._write(f"{res.get('output', 'Goodbye.')}\n")
-                    break
-                if res.get("ok") and res.get("expanded_prompt"):
-                    prompt_to_run = str(res["expanded_prompt"])
-                else:
-                    out_txt = res.get("output") or res.get("error") or str(res)
-                    self._write_sync_frame(f"{out_txt}\n{self.render_status_strip()}\n")
-                    continue
+            with self.runtime.repairs.working():
+                prompt_to_run = line
+                if line.startswith("/"):
+                    res = self.dispatch_slash_command(line)
+                    if res.get("action") == "quit":
+                        self._write(f"{res.get('output', 'Goodbye.')}\n")
+                        break
+                    if res.get("ok") and res.get("expanded_prompt"):
+                        prompt_to_run = str(res["expanded_prompt"])
+                    else:
+                        out_txt = res.get("output") or res.get("error") or str(res)
+                        self._write_sync_frame(f"{out_txt}\n{self.render_status_strip()}\n")
+                        continue
 
-            self.run_turn(prompt_to_run)
-            self._write_sync_frame(f"{self.render_status_strip()}\n")
+                self.run_turn(prompt_to_run)
+                self._write_sync_frame(f"{self.render_status_strip()}\n")
         return 0

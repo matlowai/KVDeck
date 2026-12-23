@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +24,7 @@ import pytest
 
 from kvlink.os_core import KVDeckDaemon, KVOSRuntime
 from kvlink.os_core.cli import main
+from kvlink.studio import brick_fronts as bf
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
@@ -681,4 +683,245 @@ def test_a_text_server_is_not_told_that_something_was_compiled(ws: Path) -> None
     for line in (f"/mount {A}", f"/yoink {A}", f"/mount {B}"):
         rt.handle_slash_command(line)
     assert rt.handle_slash_command(f"/reload-brick {A}")["output"] == f"Reloaded {A} from RAM_WARM -> VRAM"
+    rt.close()
+
+
+# --- repairs while the person reads or types ---
+
+
+def much_alike(name: str, rev: int = 0) -> str:
+    """Settings files with 40 of 100 lines in common, and one line that only this version has."""
+    word = name.split(".")[0]
+    return "\n".join([f"{word}_only_r{rev} = 1", *(f"{word}_{i} = {i}" for i in range(60)), *(f"mode_{i} = {i}" for i in range(40))]) + "\n"
+
+
+@pytest.fixture
+def alike(runtime: Any, ws: Path) -> Any:
+    for n in NAMES:
+        (ws / n).write_text(much_alike(n))
+    return runtime
+
+
+def repair_all(rt: Any) -> int:
+    n = 0
+    while rt.repairs.step() == bf.REPAIR_SECONDS:
+        assert (n := n + 1) < 50
+        check(rt)
+    return n
+
+
+def in_fronts(rt: Any) -> str:
+    return "".join(rt.engine.held[i][0] or "" for i in rt._active_engine_ids())
+
+
+def strangers(rt: Any) -> list[tuple[str, str]]:
+    names = held(rt)
+    return [(a, b) for a in names for b in names if a < b and a not in names[b] and b not in names[a]]
+
+
+def test_a_deleted_line_leaves_the_files_compiled_later(alike: Any) -> None:
+    for n in NAMES:
+        alike.tools.read(n)
+    alike.tools.write(A, much_alike(A, 1))
+    assert "alpha_only_r0" in in_fronts(alike)
+    assert repair_all(alike) == 2 and repair_all(alike) == 0
+    assert "alpha_only_r0" not in in_fronts(alike) and "alpha_only_r1" in in_fronts(alike)
+    assert held(alike) == CHAIN and len(alike.engine.held) == 4  # the replaced bricks are gone from the server
+
+
+def test_look_alikes_that_never_met_read_each_other(alike: Any, ws: Path) -> None:
+    (ws / B).write_text(source(B))
+    (ws / "delta.py").write_text(source("delta.py", 3))
+    for n in (B, A):
+        alike.tools.read(n)
+    alike.yoink_brick(A)
+    for n in ("delta.py", C):
+        alike.tools.read(n)
+    alike.yoink_brick("delta.py")
+    alike.reload_brick(A)  # every file in its front is loaded, but neither it nor gamma.py has read the other
+    assert strangers(alike) == [(A, C)]
+    assert repair_all(alike) == 1 and strangers(alike) == [] and held(alike)[A] == [B, C]
+    ask(alike)
+    assert not alike.engine.refused
+
+
+def test_a_file_that_leaves_takes_no_wording_along(alike: Any) -> None:
+    for n in (A, B):
+        alike.tools.read(n)
+    alike.yoink_brick(A)
+    assert repair_all(alike) == 1 and held(alike) == {B: []}
+    alike.reload_brick(A)
+    check(alike)
+    assert repair_all(alike) == 0 and held(alike) == {B: [], A: [B]}
+
+
+def test_files_that_have_little_in_common_cost_nothing(runtime: Any) -> None:
+    for n in (A, B):
+        runtime.tools.read(n)
+    runtime.yoink_brick(A)
+    runtime.yoink_brick(B)
+    runtime.tools.read(C)
+    runtime.reload_brick(B)
+    assert strangers(runtime) and repair_all(runtime) == 0
+
+
+def test_the_switches_of_the_studio_count_here_too(alike: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(bf, "REPAIR_SHARED", False)
+    test_files_that_have_little_in_common_cost_nothing(alike)
+
+
+def test_a_branch_keeps_the_brick_it_was_saved_with(alike: Any) -> None:
+    for n in (A, B):
+        alike.tools.read(n)
+    alike.tools.write(A, much_alike(A, 1))
+    two, was = alike.bookmark_session("two").node_id, alike._handles[B]
+    assert repair_all(alike) == 1 and alike._handles[B] != was and was in alike.engine.parked
+    alike.switch_session(two)
+    check(alike)
+    assert alike._handles[B] == was
+
+
+def test_no_repair_reads_a_hidden_file(alike: Any, ws: Path) -> None:
+    for n in NAMES:
+        alike.tools.read(n)
+    alike.tools.write(B, much_alike(B, 1))  # gamma.py has to be compiled again
+    (ws / ".kvstudio").mkdir(exist_ok=True)
+    (ws / ".kvstudio/guardrails.json").write_text(json.dumps({"rules": [{"pattern": A, "mode": "deny"}]}))
+    sent = len(alike.engine.extracts)
+    repair_all(alike)
+    assert len(alike.engine.extracts) > sent and not any("alpha_" in str(e) for e in alike.engine.extracts[sent:])
+    # alpha.py itself stays in the chat until it is touched. So beta.py keeps its front: a new one would be that of alpha.py.
+    assert held(alike) == {A: [], B: [A], C: [B]}
+
+
+def test_a_repair_that_is_refused_leaves_the_brick_in_use(alike: Any) -> None:
+    for n in (A, B):
+        alike.tools.read(n)
+    alike.tools.write(A, much_alike(A, 1))
+    alike._pending_notices.clear()
+    was, alike.engine.context = dict(alike._handles), 100
+    assert [alike.repairs.step() for _ in range(5)] == [bf.IDLE_SECONDS] * 3 + [None] * 2
+    assert alike._handles == was and alike._mounted == [A, B] and not alike._pending_notices
+    alike.engine.context = 10**9
+    with alike.repairs.working():
+        pass
+    assert repair_all(alike) == 1
+
+
+def test_files_that_come_and_go_rest(alike: Any) -> None:
+    alike.tools.read(A)
+    alike.tools.read(B)
+    alike.repairs._repairs[B] = [time.monotonic()] * bf.MAX_REPAIRS
+    alike.yoink_brick(A)  # it shares wording with beta.py
+    alike.tools.read(C)
+    assert repair_all(alike) <= 1 and B in alike._mounted and held(alike)[B] == [A]
+    assert bf.REPAIR_WINDOW - 60 < alike.repairs.step() <= bf.REPAIR_WINDOW
+
+
+class Typist:
+    """Types the next line when `ready` says so, as a person who waits for nothing but reads for a while."""
+
+    def __init__(self, *lines: tuple[str, Callable[[], bool]]) -> None:
+        self.lines = list(lines)
+
+    def isatty(self) -> bool:
+        return True
+
+    def readline(self, *a: Any) -> str:
+        if not self.lines:
+            return ""
+        line, ready = self.lines.pop(0)
+        end = time.monotonic() + 20
+        while not ready():
+            assert time.monotonic() < end, f"nothing happened before {line}"
+            time.sleep(0.01)
+        return line + "\n"
+
+
+@pytest.mark.parametrize("how", ["typed", "rpc"])
+def test_the_chat_repairs_while_the_person_reads(ws: Path, serve: Any, monkeypatch: Any, how: str) -> None:
+    engine, url = serve()
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 0.05)
+    for n in NAMES:
+        (ws / n).write_text(much_alike(n))
+    now, repaired = lambda: True, lambda: len(engine.extracts) == 5  # slot 0, three files, and beta.py once more  # noqa: E731
+    lines = [(f"/mount {A}", now), (f"/mount {B}", now), (f"/yoink {A}", now), (f"/yoink {B}", now), (f"/mount {C}", now), (f"/reload-brick {B}", now)]
+    if how == "typed":
+        typist, args = Typist(*lines, ("What is mode_3?", repaired), ("/quit", now)), ["--no-tui"]
+    else:
+        rpc = [(json.dumps({"type": "slash", "command": line}), ready) for line, ready in lines]
+        ask_it = (json.dumps({"type": "prompt", "message": "What is mode_3?"}), repaired)
+        typist, args = Typist(*rpc, ask_it, ("", lambda: bool(engine.chats))), ["--mode", "rpc"]
+    out = io.StringIO()
+    assert main(["chat", "--workspace", str(ws), "--backend", url, "--sidecar", url, "--no-canary", *args], stdin=typist, stdout=out) == 0  # type: ignore[arg-type]
+    assert engine.fronts() == {C: [], B: [C]} and not engine.refused, out.getvalue()
+
+
+def test_nothing_is_repaired_while_work_is_done(alike: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 0.01)
+    monkeypatch.setattr(bf, "OLD_LINES_SECONDS", 0.01)
+    with alike.repairs.working():
+        with alike.repairs.working():
+            for n in NAMES:
+                alike.tools.read(n)
+            alike.tools.write(A, much_alike(A, 1))
+        sent = len(alike.engine.extracts)
+        alike.repairs._when_idle()  # a timer that went off just before the work began
+        time.sleep(0.2)
+        assert len(alike.engine.extracts) == sent
+    end, left = time.monotonic() + 20, True
+    while left:
+        assert time.monotonic() < end
+        time.sleep(0.01)
+        with alike.repairs._lock:
+            left = "alpha_only_r0" in in_fronts(alike)
+    alike.close()
+    assert alike.repairs._timer is None
+
+
+def test_a_text_server_has_nothing_to_repair(ws: Path) -> None:
+    rt = KVOSRuntime(ws, OpenAIFallbackAdapter(base_url="http://127.0.0.1:9", default_model="m"), offline=True)
+    for n in NAMES:
+        rt.tools.read(n)
+    rt.tools.write(A, much_alike(A, 1))
+    assert rt.repairs.step() is None
+    rt.close()
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_any_row_of_steps_ends_repaired(tmp_path: Path, monkeypatch: Any, seed: int) -> None:
+    """After the repairs no two alike files are strangers, no deleted line is left in a front, and the work ends."""
+    monkeypatch.setattr(bf, "MAX_REPAIRS", 10**6)
+    rnd, engine, adapter = random.Random(seed), Engine(), HeliosAdapter(base_url="http://127.0.0.1:9")
+    monkeypatch.setattr(adapter, "_post", engine.post)
+    files = [f"f{i}.py" for i in range(5)]
+    for f in files:
+        (tmp_path / f).write_text(much_alike(f))
+    rt: Any = KVOSRuntime(tmp_path, adapter, offline=True, enable_time_machine=False)
+    rt.engine, marks = engine, []
+    for step in range(60):
+        f = rnd.choice(files)
+        do = rnd.choice(["read", "read", "write", "write", "park", "drop", "reload", "reload", "mark", "switch", "gc"])
+        if do == "read":
+            rt.tools.read(f)
+        elif do == "write":
+            rt.tools.write(f, much_alike(f, step))
+        elif do in ("park", "drop") and f in rt._mounted:
+            rt.yoink_brick(f, keep_in_ram=do == "park")
+        elif do == "reload" and f in rt._handles:
+            rt.reload_brick(f)
+        elif do == "mark":
+            marks.append(rt.bookmark_session(f"m{step}").node_id)
+        elif do == "switch" and marks:
+            rt.switch_session(rnd.choice(marks))
+        elif do == "gc":
+            rt.garbage_collect()
+        check(rt)
+        if rnd.random() < 0.5:
+            before = {n: engine.held[rt._handles[n]][1] for n in rt._mounted}
+            repair_all(rt)
+            assert {n: engine.held[rt._handles[n]][1] for n in rt._mounted} == before and strangers(rt) == [], (seed, step)
+            present = "".join(before.values())
+            old = [m for m in re.findall(r"(f\d)_only_r(\d+)", in_fronts(rt)) if f"{m[0]}.py" in before and f"{m[0]}_only_r{m[1]} =" not in present]
+            assert old == [], (seed, step)
     rt.close()

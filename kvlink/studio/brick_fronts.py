@@ -15,8 +15,9 @@ import os
 import re
 import secrets
 import threading
+import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 EDIT_KEEPS_FRONT = True  # an edited or swapped-in brick uses the front of the brick it replaces, which was read before
 # Two bricks that never read each other, but stand behind different fronts, are left as they are. In 8 decks of ordinary files
@@ -128,6 +129,17 @@ def is_private(brick: Mapping[str, Any]) -> bool:
     return brick.get("tier") == "W0" or brick.get("kind") in ("tool_output", "episode", "working_memory")
 
 
+def piece_of(brick: Mapping[str, Any], text: str, texts: dict[str, str]) -> dict[str, Any]:
+    """A brick as a piece of a front. Its text goes into `texts`."""
+    key = sha(text)
+    texts[key] = text
+    return {
+        "id": str(brick["id"]), "sha": key, "file": brick.get("file") or brick.get("source_file"),
+        "kind": str(brick.get("kind") or "file"), "tier": brick.get("tier"), "owner": brick.get("thread_id"),
+        "tags": list(brick.get("tags") or []), "members": [str(m) for m in brick.get("members") or brick.get("from_files") or []],
+    }
+
+
 def names_in_map(text: str) -> list[str]:
     return re.findall(r"^## (.+)$", text, re.M)
 
@@ -168,6 +180,14 @@ def make_front(
     rec["front"] = sha(RECIPES[RECIPE](first, rest, body))
     rec["pages"] = top is not None
     return RECIPES[RECIPE](top(first) if top else first, rest, body), rec
+
+
+def rest_left(repairs: dict[str, list[float]], brick_id: str) -> float:
+    """Seconds until this brick may be compiled again. Files that come and go all the time must not compile for ever.
+    `repairs`: when each brick was compiled again, by the running clock."""
+    now = time.monotonic()
+    done = repairs[brick_id] = [t for t in repairs.get(brick_id, ()) if now - t < REPAIR_WINDOW]
+    return 0.0 if len(done) < MAX_REPAIRS else done[-MAX_REPAIRS] + REPAIR_WINDOW - now
 
 
 def fronts_for_texts(slot0: str, bodies: Sequence[str]) -> list[str]:
@@ -546,6 +566,238 @@ class FrontStore:
             rec = self.recs.get(old_id)
             if EDIT_KEEPS_FRONT and rec is not None and new_id not in front_ids(rec):
                 self.recs[new_id] = copy_of(rec)
+
+    # --- the plan ---
+
+    def hold(self, recs: Mapping[str, Mapping[str, Any]], texts: Mapping[str, str], others: Mapping[str, str]) -> None:
+        """For a program that keeps the books itself, as `kvdeck chat` does: these are the bricks, texts and parked files now."""
+        with self._lock:
+            self.recs, self._texts, self._others = {i: dict(r) for i, r in recs.items()}, dict(texts), dict(others)
+
+    def plan(
+        self,
+        bricks: Sequence[Mapping[str, Any]],
+        body: Mapping[str, str],
+        slot0: Mapping[str, Any],
+        texts: dict[str, str],
+        *,
+        may_see: Callable[[Mapping[str, Any], str], bool],
+        top: Optional[Callable[[str], str]] = None,
+        remember: bool = True,
+        own_slot0: bool = False,
+        joined_before: Sequence[str] = (),
+        again: Optional[str] = None,
+        waiting: Optional[list[str]] = None,
+        spare: Collection[tuple[str, str]] = (),
+    ) -> dict[str, tuple[str, dict[str, Any]]]:
+        """Front text and record for every one of these bricks. The rule of the studio and of `kvdeck chat`.
+
+        `bricks` are in the order they are joined, without slot 0, `body` their texts by id. `slot0` is the piece that stands
+        first; `texts` holds its text and gets those of all other pieces. `may_see` says whether the reader may see a piece.
+        `own_slot0`: slot 0 is a file that the user put "always first". `spare`: (id, front) of second versions on the server.
+        With `remember`, a brick keeps the front it was compiled behind as long as the reader may see all of it. Otherwise,
+        and for new bricks, the front is made of the bricks that already have one, in order. Every piece is checked.
+
+        A front that holds a file which shares wording with the brick and is not joined now does not fit. Of the versions
+        of a brick, the one that fits with the most joined files is used. Without one the brick keeps what it has, so
+        that nobody waits, and is added to `waiting`; `again` is the one to compile now. No `waiting`: all are compiled.
+        """
+        seen: dict[tuple[str, str], bool] = {}
+        pieces = {str(b["id"]): piece_of(b, body[str(b["id"])], texts) for b in bricks}
+
+        def visible(p: Mapping[str, Any]) -> bool:
+            key = (str(p["id"]), str(p["sha"]))
+            if key not in seen:
+                text = texts[key[1]] if key[1] in texts else self.text(key[1])
+                seen[key] = text is not None and may_see(p, text)
+            return seen[key]
+
+        def may_stand_before(p: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+            """Private text only stands before private text of the same conversation."""
+            if is_private(p) and not (
+                is_private(b) and p.get("tier") != "W0" and p.get("owner") and p["owner"] == b.get("thread_id")
+            ):
+                return False
+            return visible(p)
+
+        shared = [b for b in bricks if not is_private(b)]
+        shared_ids = {str(b["id"]) for b in shared}
+        plan: dict[str, tuple[str, dict[str, Any]]] = {}
+
+        joined = {i: str(p["sha"]) for i, p in pieces.items()}
+        repair = remember and REPAIR_SHARED
+
+        def usable(b: Mapping[str, Any], rec: Mapping[str, Any]) -> Optional[tuple[str, dict[str, Any]]]:
+            bid = str(b["id"])
+            if bid in front_ids(rec) or bid == rec["slot0"]["id"]:
+                return None
+            if rec["body"] != sha(body[bid]) and not EDIT_KEEPS_FRONT:
+                return None
+            if own_slot0 and rec["slot0"]["sha"] != slot0["sha"]:
+                return None  # a file the user put "always first" replaces slot 0 itself
+            if is_private(b) and not shared_ids <= front_ids(rec):
+                return None  # no shared brick is ever compiled behind a private one, so the private one has to follow
+            if not all(may_stand_before(p, b) for p in (rec["slot0"], *rec["files"])):
+                hidden.append((bid, str(rec["front"])))
+                return None
+            return self.rebuild(rec, body[bid], top)
+
+        def place(bid: str, version: tuple[str, dict[str, Any]]) -> None:
+            plan[bid] = version
+            if REPAIR_SHARED:
+                lean[bid] = leans_on(bid, version[1])
+
+        def leans_on(bid: str, rec: Mapping[str, Any]) -> set[str]:
+            return {p["id"] for p in rec["files"] if p["id"] in joined and self.shares(joined[bid], p["sha"], texts)}
+
+        def behind(bid: str, without: Collection[str] = ()) -> set[str]:
+            """This brick and those in the plan that lean on its wording, directly or through another."""
+            found, todo = {bid}, [bid]
+            while todo:
+                on = todo.pop()
+                more = [o for o, needs in lean.items() if on in needs and o not in found and o not in without]
+                found.update(more)
+                todo += more
+            return found
+
+        def loops(bid: str, rec: Mapping[str, Any]) -> bool:
+            """Two bricks that each hold "the same as in the other" could not be quoted, though both are joined."""
+            return bool(leans_on(bid, rec) & behind(bid, without=broken))
+
+        lean: dict[str, set[str]] = {}
+        hidden: list[tuple[str, str]] = []
+
+        def keep(b: Mapping[str, Any], choose: bool = False) -> None:
+            bid = str(b["id"])
+            recs = self.versions(bid) if repair else [r for r in [self.recs.get(bid)] if r]
+            found = [v for v in (usable(b, rec) for rec in recs) if v is not None]
+            if not found:
+                return
+            if not repair:
+                place(bid, found[0])
+                return
+            good = [v for v in found if not self.missing(v[1], joined[bid], joined, texts) and not loops(bid, v[1])]
+            if len(good) > 1 and not choose:
+                return
+            now = (self.recs.get(bid) or {}).get("front")
+            if choose or (good and good[0][1]["front"] != now):
+                taken = {rec["front"] for _, rec in plan.values()}
+                good = [v for v in good if v[1]["front"] not in taken] or [v for v in good if v[1]["front"] == now]
+                if not good:
+                    return  # the same front as another brick: they would hide each other
+                # On the server already first, then the one with the fewest strangers, then the one that knows most of the
+                # joined files, then the one in use.
+                good.sort(key=lambda v: (
+                    v[1]["front"] != now and (bid, v[1]["front"]) not in spare, unread(bid, v[1]),
+                    -len(front_ids(v[1]) & set(joined)),
+                ))
+            if not good:
+                broken.append(bid)
+            place(bid, (good or found)[0])
+
+        def unread(bid: str, rec: Mapping[str, Any]) -> int:
+            """How many joined files much like this one it never read in this version, nor they it."""
+            if not REPAIR_STRANGERS or bid not in shared_ids:
+                return 0
+            return sum(
+                o != bid and o not in front_ids(rec) and bid not in front_ids((plan.get(o) or (0, self.recs.get(o)))[1] or {"files": ()})
+                and self.alike(joined[o], joined[bid], texts) for o in shared_ids
+            )
+
+        def strangers() -> list[str]:
+            """Bricks to compile again because they never read a file that is much like theirs, nor that file them.
+
+            That happens when files come back that were loaded at different times. The later one of the two goes behind
+            the earlier one, or the other way round where the earlier one leans on it.
+            """
+            found: list[str] = []
+            knows = {str(b["id"]): front_ids(plan[str(b["id"])][1]) for b in shared if str(b["id"]) in plan}
+            for n, b in enumerate(shared):
+                for a in shared[:n]:
+                    one, two = str(a["id"]), str(b["id"])
+                    if {one, two} & {*broken, *found} or not {one, two} <= knows.keys() or one in knows[two] or two in knows[one]:
+                        continue
+                    if self.alike(joined[one], joined[two], texts):
+                        if one not in behind(two) and may_stand_before(pieces[one], b):
+                            found.append(two)
+                        elif two not in behind(one) and may_stand_before(pieces[two], a):
+                            found.append(one)
+            return found
+
+        def fresh(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+            """Behind all joined bricks that have a front, but never two bricks each behind the wording of the other."""
+            bid = str(b["id"])
+            later = behind(bid) if REPAIR_SHARED else {bid}
+            before = [pieces[str(o["id"])] for o in bricks if str(o["id"]) in plan and str(o["id"]) not in later]
+            return make_front(slot0, [p for p in before if may_stand_before(p, b)], body[bid], texts, top)
+
+        def repaired(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+            """Behind the bricks that were compiled without knowing this one, or two of them could hide each other.
+
+            The front goes on where another brick ended, if it can: the server has read that text already. Bricks that
+            stand behind this one are left out, so that a repair does not read the whole project again.
+            """
+            bid = str(b["id"])
+            later = behind(bid)
+            may = {i: p for i, p in pieces.items() if i in plan and i not in later and may_stand_before(p, b)}
+            chains = [
+                [pieces[str(p["id"])] for p in plan[i][1]["files"]] + [may[i]] for i in may
+                if plan[i][1]["slot0"]["sha"] == slot0["sha"]
+                and all(p["id"] in may and joined[str(p["id"])] == p["sha"] for p in plan[i][1]["files"])
+            ]
+            files = max(chains, key=lambda c: sum(len(texts[p["sha"]]) for p in c), default=[])
+            have = {str(p["id"]) for p in files}
+            files += [p for i, p in may.items() if i not in have and bid not in front_ids(plan[i][1])]
+            return make_front(slot0, files, body[bid], texts, top)
+
+        def settle() -> None:
+            """Compile the broken bricks again: only `again` while others may wait, else all of them."""
+            for _ in bricks:
+                for b in bricks:
+                    bid = str(b["id"])
+                    if bid in broken and (waiting is None or bid == again):
+                        place(bid, repaired(b))
+                        broken.remove(bid)
+                if repair and REPAIR_STRANGERS:
+                    broken.extend(strangers())  # pairs with a brick just placed: before, they had to wait for it
+                if waiting is not None or not broken:
+                    break  # else all are compiled now, for an agent's lane: once more for the pairs just found
+
+        broken: list[str] = []
+        late: list[str] = []
+        if remember:
+            for b in bricks:
+                keep(b)
+            for b in bricks:  # those with a choice of versions, once the others have their places
+                if str(b["id"]) not in plan:
+                    keep(b, choose=True)
+            if repair and REPAIR_STRANGERS:
+                broken += strangers()
+            if again in plan and again not in broken and self.has_old_lines(plan[str(again)][1], self.present(joined), texts):
+                broken.append(str(again))  # its turn, see repair_old_lines; until then the front it has is good enough
+            settle()
+            if REPAIR_SAME_FRONT:
+                was = set(joined_before)
+                for b in shared:
+                    bid = str(b["id"])
+                    # Only a brick that is new here, or that took up an older front of its own. The others are joined already.
+                    now = (self.recs.get(bid) or {}).get("front")
+                    if bid in plan and (bid not in was or plan[bid][1]["front"] != now) and any(
+                        o != bid and o in plan and plan[o][1]["front"] == plan[bid][1]["front"] for o in shared_ids
+                    ):
+                        place(bid, fresh(b))
+                        late.append(bid)
+            for bid, front in hidden:
+                self.drop_version(bid, front)
+        for b in (*shared, *(b for b in bricks if is_private(b))):
+            if str(b["id"]) not in plan:
+                place(str(b["id"]), fresh(b))
+                late.append(str(b["id"]))
+        if repair and REPAIR_STRANGERS and late:
+            settle()  # a brick placed last leaves out those that lean on it, and they may never have read it
+        if waiting is not None:
+            waiting[:] = broken
+        return plan
 
     # --- conversations ---
 

@@ -90,6 +90,7 @@ from .discovery import (
 )
 from .extensions import ExtensionManager, GateDecision
 from .mcp_experts import MCPToolExpertRegistry
+from .quiet_repair import QuietRepair
 from .session_tree import SessionNode, SessionTree
 from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError
 from .watcher import ConstitutionalWatcher, WatchReport
@@ -126,6 +127,7 @@ class _Compiled(NamedTuple):
     body: str
     content: str  # the file's text, without title and filler
     cuts: int  # `CutList.version` when it was made
+    slot0: str  # the text before the files
 
     def stands_behind(self, rel_path: str) -> bool:
         return any(lid == rel_path for lid, _ in self.front)
@@ -289,6 +291,7 @@ class KVOSRuntime:
         self._stripped_handles: set[str] = set()  # engine handles parked without their recurrent state
         self._following = False
         self._compiled: dict[str, _Compiled] = {}  # engine_handle -> its text and what it was compiled behind
+        self.repairs = QuietRepair(self)
         self.last_not_loaded: list[str] = []  # after a switch or a fork: one line for each file that could not be compiled
         self._mounted: list[str] = []  # ordered logical IDs active in VRAM (excluding t0)
         self._ram_warm: set[str] = set()  # logical IDs offloaded in Host CPU RAM
@@ -487,6 +490,7 @@ class KVOSRuntime:
 
     def close(self) -> None:
         """Evict mounted KV-native bricks (best-effort) and release internal resources cleanly."""
+        self.repairs.close()
         try:
             self.evict_mounted_bricks()
         except Exception:
@@ -934,25 +938,63 @@ class KVOSRuntime:
         body = self.bridge.whole_pages(_brick_body(rel_path, content))
         front = self._front_for(rel_path)
         try:
-            info = (self.adapter.patch_brick if replace else self.adapter.extract_brick)(
-                rel_path,
-                body,
-                system_prompt=self.system_prompt,
-                primer_text=RECIPES[RECIPE](self._t0_text, [text for _, text in front], body),
-                model_id=self.bridge.resolve_model_id(self.adapter),
-            )
+            return self._compile_behind(rel_path, body, content, front, replace=replace)
         except RuntimeError as exc:
             if rel_path in self._mounted:  # its brick is gone or has an old text
                 self.yoink_brick(rel_path, keep_in_ram=False)
             raise FileNotLoaded(rel_path, exc, alone=not front) from exc
+
+    def _compile_behind(self, rel_path: str, body: str, content: str, front: tuple[tuple[str, str], ...], *, replace: bool = False) -> dict[str, Any]:
+        """Compile this text behind slot 0 and these files, given as (name, text), and note how the brick was made."""
+        info = (self.adapter.patch_brick if replace else self.adapter.extract_brick)(
+            rel_path,
+            body,
+            system_prompt=self.system_prompt,
+            primer_text=RECIPES[RECIPE](self._t0_text, [text for _, text in front], body),
+            model_id=self.bridge.resolve_model_id(self.adapter),
+        )
         handle = str(info["helios_brick_id"])
         if not info.get("cached"):
             self._stripped_handles.discard(handle)
         elif handle in self._ram_handles:  # the very brick that was parked
             self.adapter.reload_bricks([handle])
         self._compiled = {h: made for h, made in self._compiled.items() if h in self._handle_to_logical}
-        self._compiled[handle] = _Compiled(front, body, content, self.tools.cuts.look())
+        self._compiled[handle] = _Compiled(front, body, content, self.tools.cuts.look(), self._t0_text)
         return info
+
+    def compile_again(self, rel_path: str, front: tuple[tuple[str, str], ...], *, cuts: int) -> None:
+        """Compile a loaded file as it is behind another front. If that fails the brick it has stays in use.
+        `cuts` is the version of the cut list for which its text and the front were checked."""
+        old = self._handles[rel_path]
+        made = self._compiled[old]
+        info = self._compile_behind(rel_path, made.body, made.content, front)
+        new = str(info["helios_brick_id"])
+        self._compiled[new] = self._compiled[new]._replace(cuts=cuts)
+        if new != old:
+            self._let_go(rel_path, old)
+        self._handles[rel_path] = new
+        self._handle_to_logical[new] = rel_path
+        self._handle_tokens[new] = int(info.get("tokens") or estimate_tokens(made.content))
+        self._vram_handles.add(new)
+        self._ram_handles.discard(new)
+        self._last_join_table = ""
+        self._sync_bus_view()
+
+    def _let_go(self, rel_path: str, old_handle: str) -> None:
+        """A loaded file has a newer brick: park the old one if a saved branch needs it, or else drop it."""
+        if old_handle not in self._vram_handles:
+            return
+        if self.session_tree.is_handle_referenced(old_handle):
+            is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
+            strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
+            self._park_handles([old_handle], strip=strip)
+            self._vram_handles.discard(old_handle)
+            self._ram_handles.add(old_handle)
+        elif not self._has_any_referenced_handle_for(rel_path):
+            self._evict_exact_handle_safe(old_handle)
+            self._vram_handles.discard(old_handle)
+            self._handle_tokens.pop(old_handle, None)
+            self._handle_to_logical.pop(old_handle, None)
 
     def _park_handles(self, handles: list[str], *, strip: bool) -> dict[str, Any]:
         """Move bricks to host RAM and remember which of them lost their recurrent state."""
@@ -1080,19 +1122,8 @@ class KVOSRuntime:
             new_handle = str(info["helios_brick_id"])
             toks = int(info.get("tokens") or estimate_tokens(content))
 
-            if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
-                if self.session_tree.is_handle_referenced(old_handle):
-                    is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
-                    strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
-                    self._park_handles([old_handle], strip=strip)
-                    self._vram_handles.discard(old_handle)
-                    self._ram_handles.add(old_handle)
-                else:
-                    if not self._has_any_referenced_handle_for(rel_path):
-                        self._evict_exact_handle_safe(old_handle)
-                        self._vram_handles.discard(old_handle)
-                        self._handle_tokens.pop(old_handle, None)
-                        self._handle_to_logical.pop(old_handle, None)
+            if old_handle and old_handle != new_handle:
+                self._let_go(rel_path, old_handle)
 
         # Seed unified AST-CoW + HippocampalIndex baseline
         ast_sha = self.cow_tracker.seed_source(rel_path, content, brick_id=rel_path)

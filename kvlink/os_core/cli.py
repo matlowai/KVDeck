@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence, TextIO
+from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
@@ -542,15 +542,21 @@ def run_rpc_loop(
                     "error": err_msg,
                 })
 
-        th = threading.Thread(target=_worker, name="kvdeck-rpc-turn", daemon=True)
+        def _busy_worker() -> None:
+            with os_rt.repairs.working():
+                _worker()
+
+        th = threading.Thread(target=_busy_worker, name="kvdeck-rpc-turn", daemon=True)
         with worker_lock:
             active_worker["thread"] = th
         th.start()
 
-    while True:
-        raw_line = in_s.readline()
-        if not raw_line:
-            break
+    def _lines() -> Iterator[str]:
+        while raw_line := in_s.readline():
+            with os_rt.repairs.working():  # until the next line is asked for
+                yield raw_line
+
+    for raw_line in _lines():
         line = raw_line.rstrip("\r\n").strip()
         if not line:
             continue

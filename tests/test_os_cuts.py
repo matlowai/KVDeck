@@ -146,6 +146,23 @@ def test_it_stays_out_whatever_way_the_file_comes(ws: Path, start: Any, way: str
     assert "hunter2" not in said and "hunter2" not in "".join(rt._file_sources.values())
 
 
+def test_a_quiet_repair_waits_until_the_cut_is_followed(ws: Path, start: Any) -> None:
+    for i, name in enumerate(("one.py", "two.py", "three.py")):
+        (ws / name).write_text("".join(f"mode_{n} = {n}\n" for n in range(40)) + f"only_{i} = 'word {i}'\n")
+    rt = start(ws)
+    for name in ("one.py", "two.py", "three.py"):
+        rt.tools.read(name)
+    rt.tools.write("two.py", (ws / "two.py").read_text() + "x = 1\n")
+    rt.tools.write("two.py", (ws / "two.py").read_text().replace("only_1", "other_1"))  # three.py holds a line that is gone
+    cut_in_the_studio(ws, "one.py", what="only_0 = 'word 0'\n")  # while the chat runs
+    sent = len(rt.engine.extracts)
+    assert rt.repairs.step() is None and len(rt.engine.extracts) == sent
+    rt.follow_cuts()  # as before every question
+    while rt.repairs.step() is not None:
+        pass
+    assert len(rt.engine.extracts) > sent and "only_0" not in str(rt.engine.extracts[sent:]) and "other_1" in str(rt.engine.held[rt._handles["three.py"]][0])
+
+
 def test_nothing_is_compiled_twice_for_a_cut(ws: Path, start: Any) -> None:
     rt = start(ws)
     d = daemon(rt)
