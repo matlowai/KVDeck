@@ -187,7 +187,7 @@ Real, unedited files, Qwen4 in Studio, thinking on, every question asked with tw
 
 **The repair:** when two loaded files have at least a twentieth of their lines in common and neither has read the other, the later one is read again behind the earlier one. That limit is a cautious choice. The evidence below 15% is thin.
 
-**What all repairs together cost** when the files change before *every* question, with 5 to 7 files loaded (counted without a model): in Flask, pytest and Django fewer than one brick in two questions is compiled again. In image-to-3dlab it is about 2 per question, in Space Station 3, in Transformers and Isaac Lab 4.
+**What all repairs together cost** when the files change before *every* question, with 5 to 7 bricks loaded, where small files share a brick (counted without a model): in Flask, pytest and Django fewer than one brick in two questions is compiled again. In image-to-3dlab it is about 2 per question, in Space Station 3, in Transformers and Isaac Lab 4.
 
 What that means in seconds, *measured* on December 22 in whole sessions with real files, 30 questions per project, about 22,000 tokens loaded, one question at a time. It is the time from the change of files to the first word, with all repairs inside. The other graphics card was busy during the test:
 
