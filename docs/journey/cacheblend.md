@@ -1,6 +1,6 @@
 # Our bricks and LMCache's CacheBlend
 
-**On the same model and the same engine, bricks answered 508 of 560 questions. LMCache's public CacheBlend, set up as its documentation shows, answered 413. Normal reading answered 529. But with a repair of ours to its attention mask, CacheBlend answers 508 as well. So the gap comes from a fault in that release. It says nothing against the idea of CacheBlend.**
+**On the same model and the same engine, bricks answered 508 of 560 questions. LMCache's public CacheBlend, set up as its documentation shows, answered 413. Normal reading answered 529. But with a repair of ours to its attention mask, CacheBlend answers 508 as well. So the gap comes from how the public code masks the text that it reads again. Others reported that problem before us. It says nothing against the idea of CacheBlend.**
 
 | | |
 |---|---|
@@ -35,9 +35,19 @@ We had decided before the test to count "which value is the largest" apart, beca
 
 Bricks against CacheBlend as documented: better on 102 questions, worse on 7, ahead in all 20 sets. Against the repaired version: better on 13, worse on 13.
 
-## What is wrong in that release
+## What goes wrong, and who found it first
 
-A token that is read again should see only the text before it. In LMCache 0.3.10 the tokens that are read again are lined up with the *end* of the text, so early ones can also see what comes after them. The "sparse" option is meant to prevent this. In `lmcache/v1/compute/attention/metadata.py` the line that would switch its mask on is commented out (line 53), so the mask is planned and never used. A second fault in the same file changes the list of chosen tokens in place (line 74). LMCache repaired that one in May 2026.
+A token that is read again should see only the text before it. In LMCache 0.3.10 the tokens that are read again are lined up with the *end* of the text, so early ones can also see what comes after them.
+
+**This was known, and we did not find it first.** We learned that only after our test:
+
+- A user asked about this mask in the authors' research code in February 2025 ([CacheBlend #21](https://github.com/YaoJiayi/CacheBlend/issues/21)).
+- In LMCache it came up in July 2025 ([#1152](https://github.com/LMCache/LMCache/issues/1152)). There the author calls the simple mask a trade-off that costs some accuracy, acceptable with few pieces of text. An exact one needs other attention code.
+- In October 2026 it was reported precisely, with measurements ([#5596](https://github.com/LMCache/LMCache/issues/5596)). That report was open when we looked on December 23.
+
+**What we can add** is what it costs on our questions, 95 of 560 answers, and one detail. LMCache has a "sparse" option that is meant to use a better mask. In `lmcache/v1/compute/attention/metadata.py` the line that would switch that mask on is commented out (line 53), so it is planned and never used. We found no reason for it, and nobody who mentions it. Switching the line on may not be enough: that mask works in blocks of 32 tokens. Our repair uses the exact place of every token.
+
+A second fault in the same file changes the list of chosen tokens in place (line 74). That one was [repaired in November 2026](https://github.com/LMCache/LMCache_inprocess/pull/7), in the new home of this code. *Corrected on December 23: this page used to give May 2026, and did not name the earlier reports.*
 
 We checked our repair by reading *all* tokens again. That must give the same as normal reading. On one set of 20 questions the repaired version got 17, like normal reading. The released sparse option got 0 of 16, and the last four did not finish in time.
 
@@ -45,7 +55,7 @@ We checked our repair by reading *all* tokens again. That must give the same as 
 
 - **It is no win for our way of storing.** With the mask repaired, both are equal here. Reading 15% again neither helped nor hurt.
 - **Both have the same weak spot.** With the files in a new order, bricks got 149 of 180, the repaired CacheBlend 148, normal reading 171. In the stored order and after a file was taken out, all three were level.
-- One small model with thinking off, one run, one release of LMCache. The authors' own research code was not tested.
+- One small model with thinking off, one run, one release of LMCache. The authors' own research code was not tested. From reading it, it uses the same simple mask.
 - The separator from the documentation breaks on Qwen3's tokenizer, so we used another one.
 
 ## Time
