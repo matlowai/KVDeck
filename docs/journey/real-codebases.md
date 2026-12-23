@@ -2,7 +2,9 @@
 
 **KVDeck as it is now, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. Details in [the newest run](#the-newest-run-kvdeck-as-it-is-now).
 
-**The first run, earlier the same day:** on four whole projects, with files swapped in and out of ordinary RAM and edited along the way, bricks under the new rule answered 439 of 480 questions. Normal reading answered 441. The old rule answered 351.**
+**"KVDeck" on this page means KVDeck Studio.** The terminal program `kvdeck chat` and the `kvdeckd` daemon still use the old rule, the one with 351 of 480 below. We only noticed on December 23 that these pages did not say so. The repair is being built.
+
+**The first run, earlier the same day:** on four whole projects, with files swapped in and out of ordinary RAM and edited along the way, bricks under the new rule answered 439 of 480 questions. Normal reading answered 441. The old rule answered 351.
 
 | | |
 |---|---|

@@ -31,6 +31,8 @@ kvlink-studio --adapter openai --backend http://127.0.0.1:8080 --workspace .   #
 
 `--no-tools` above stops the model from reading, editing or running anything; without it `kvdeck chat` can do all three in the current folder. More commands: [Quickstart](docs/QUICKSTART_PI_AND_CHIMERA.md).
 
+**Known fault:** when `kvdeck chat` or `kvdeckd` keeps files as memory bricks, each file is still compiled on its own, so files of the same kind can hide each other. Studio compiles them one behind the other and does not have this fault. We are repairing it. Until then use Studio when several similar files are loaded. [The numbers](docs/journey/real-codebases.md).
+
 [![Open In Colab — Mid-Bus Yoink](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_midbus_yoink_playground.ipynb)
 [![Technical Report & Videos](https://img.shields.io/badge/Live_Showcase_%26_Videos-matlowai.github.io%2FKVDeck-2563eb?logo=githubpages)](https://matlowai.github.io/KVDeck/)
 [![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(38pp)-059669?logo=adobeacrobatreader)](docs/papers/kvdeck_technical_report_preview.pdf)
@@ -48,7 +50,7 @@ We compile each file into a **memory brick**, a stored piece of the model's KV c
 - [How to test memory bricks](docs/journey/how-to-test-memory-bricks.md): 15 rules, useful for any system that reuses a KV cache
 - [Inside a brick](docs/journey/inside-a-brick.md): the content stays, the file's name gets lost
 - [Other models](docs/journey/other-models.md): Muse and Inkling show the same fault
-- [Bricks on real codebases](docs/journey/real-codebases.md): seven whole projects, files swapped in from RAM and edited. KVDeck now 996 of 1,080, normal reading 1,008
+- [Bricks on real codebases](docs/journey/real-codebases.md): seven whole projects, files swapped in from RAM and edited. KVDeck Studio 996 of 1,080, normal reading 1,008. `kvdeck chat` still loads files by the older, weaker rule
 - [The echo chain](docs/journey/echo-chain.md): how little a brick must know of its neighbours (work in progress)
 - [Our bricks and LMCache's CacheBlend](docs/journey/cacheblend.md): 508 and 413 of 560, normal reading 529. With a known problem of its mask repaired, CacheBlend gets 508 too
 - [What did not work](docs/journey/what-did-not-work.md)
