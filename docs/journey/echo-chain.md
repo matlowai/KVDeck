@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | Interim results of December 22, 2026, 18:19 EST. **Work in progress, not in KVDeck yet** |
+| Date | Interim results of December 22, 2026, 19:52 EST. **Work in progress, not in KVDeck yet** |
 | Model | Qwen4-35B-A3B, thinking on |
 | Engine | Our Flare fork |
 | Sizes | Seven whole projects of 60,000 to 200,000 tokens, 24,000 loaded at a time. Smaller sets of mostly 7 files |
@@ -14,7 +14,7 @@
 
 **The code is public too:** [`experiments/echo_chain/`](../../experiments/echo_chain/), a single Python file with its tests. KVDeck does not use it yet.
 
-**In short, so far:** on files that it had never seen, the echo chain was *not* better than our present rule, and 1.7 points behind normal reading. On our own sets it had looked much better. [The test](#on-files-it-had-never-seen).
+**In short, so far:** on files that it had never seen, the echo chain got 95.2%, normal reading 96.3%. A simpler way did better: our present rule with *exact repairs*, 96.1%. On our own sets the echo chain had looked much better than it is. [The test](#on-files-it-had-never-seen).
 
 **This page shows work while it happens.** It runs on our test engine only, and it may still hit a wall. If it does, we will write that here.
 
@@ -53,13 +53,24 @@ We changed the recipe ten times on December 22, mostly after looking at its miss
 | Copies after an edit | 94 | 82 | 83 | 81 | 89 |
 | **All** | **482** | **458 (95.0%)** | **460 (95.4%)** | **459 (95.2%)** | **466 (96.7%)** |
 
-Against normal reading the echo chain was better 11 times and worse 19 times (sign test p = 0.20). Against the new rule it was 15 to 16.
+That was the registered run. Then we asked everything twice more with other random seeds:
+
+| Points of 482 | Run 1 | Run 2 | Run 3 | Together |
+|---|---|---|---|---|
+| Normal reading | 466 | 463 | 463 | 96.3% |
+| **New rule, exact repairs** | 460 | 465 | 464 | **96.1%** |
+| Echo chain, version 10 | 458 | 456 | 462 | 95.2% |
+| New rule, as KVDeck had it that afternoon | 459 | 452 | 450 | 94.1% |
+
+*Exact repairs* means: read a file again only when something it holds as "the same as in that file" is no longer true. Question by question it was better than normal reading 29 times and worse 32 times (sign test p = 0.80). The rule of that afternoon was better 24 times and worse 39 times (p = 0.08). It lost mainly with four versions of one file loaded, 447 against 473 of 492. There exact repairs got 473 as well. With files that are not alike, exact repairs got 375 of 393, the rule of that afternoon 380 and normal reading 382.
+
+In the first run alone: against normal reading the echo chain was better 11 times and worse 19 times (sign test p = 0.20). Against the new rule it was 15 to 16.
 
 **What we had claimed before does not carry over.** Our own sets were mostly near twins and rule sheets, where the new rule breaks. In ordinary files it breaks rarely. The tables below are right, but they show the hard cases, not the usual ones.
 
 **One of our own conditions failed.** We had written that two or more questions lost to normal reading, on copies after half of the files were taken out, would refute "the repairs are enough". It lost three. It also won three.
 
-**A weak spot of every brick recipe here:** quoting a file that was just edited, when other files still have the old wording. Right were 37 of 48 with the echo chain, 39 and 40 with the new rule, 45 with normal reading. Our own edit tests had missed it, because they changed words into words that do not exist. *Later the same day:* part of this may come from the test. Its edits put real words where they made no sense, and in a first trial with real commits the old wording did not come back. A larger test is running.
+**A weak spot of every brick recipe here:** quoting a file that was just edited, when other files still have the old wording. Right were 37 of 48 with the echo chain, 39 and 40 with the new rule, 45 with normal reading. Over all three runs the gap was smaller: 119 of 144 with the echo chain, 116 with the new rule, 124 with exact repairs, 128 with normal reading. Our own edit tests had missed it, because they changed words into words that do not exist. *Later the same day:* part of this may come from the test. Its edits put real words where they made no sense, and in a first trial with real commits the old wording did not come back. A larger test is running.
 
 What we expect now: our present rule for the first load, with exact repairs, and echoes only for what comes later. That is being tested.
 

@@ -16,7 +16,7 @@ front = echo(slot0, [text_of_a, text_of_b], text_of_c)
 
 `slot0` is your fixed opening text. It has to end on a whole page of 64 tokens. Give `whole_pages=` a function that fills a text up to a whole page, or the engine glues its own filler to the next title.
 
-**Is it better than what KVDeck does today?** Not on ordinary files. On 24 sets that it had never seen it got 95.0%, KVDeck's present rule 95.2%, normal reading 96.7%. It helps with near twins and rule sheets.
+**Is it better than what KVDeck does today?** Not on ordinary files. On 24 sets that it had never seen, asked three times, it got 95.2%, KVDeck's rule of December 22 94.1%, that rule with exact repairs 96.1%, normal reading 96.3%. It helps with near twins and rule sheets.
 
 **After an edit:** compile the file at its old place with `echo(slot0, files_before, new_text, later=files_after)`. The file then sees how the others write the lines that changed.
 
