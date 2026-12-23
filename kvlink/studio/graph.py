@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import functools
 import hashlib
 import json
 import math
@@ -22,7 +21,6 @@ import os
 import re
 import threading
 import time
-import unicodedata
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -31,7 +29,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protoco
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
 from kvlink.studio import renames
-from kvlink.studio.project_class import SHEETS, Check, ProjectClass
+from kvlink.studio.link_tables import Entities, LinkTables, Table
+from kvlink.studio.project_class import Check, ProjectClass, Rules
 
 
 # ---------------------------------------------------------------------------
@@ -452,61 +451,6 @@ def make_book_manuscript_lens(
     )
 
 
-@functools.lru_cache(maxsize=8192)  # a save looks at every name in the project
-def _words(name: str) -> tuple[str, ...]:
-    return tuple(re.findall(r"[^\W_]+(?:['\u2019][^\W_]+)*", unicodedata.normalize("NFC", name).lower()))
-
-
-class NamedSheets:
-    """Which sheet of a person or place a name in a scene means. No answer is better than a wrong one."""
-
-    def __init__(self, root: Path, folders: tuple[str, ...] = SHEETS) -> None:
-        self._root = root
-        self._folders = folders
-        self._paths: dict[str, str] = {}
-        self._names: dict[str, set[tuple[str, ...]]] = {}  # sheet -> what it is called: file, title, first heading
-        self._called: dict[tuple[str, ...], set[str]] = {}
-        self._first: dict[str, set[str]] = {}
-        self._once: dict[tuple[str, ...], set[str]] = {}  # file names that a sheet had before
-
-    def add(self, eid: str, rel: str, ent: "Entity") -> None:
-        if not rel.lower().startswith(self._folders) or Path(rel).suffix.lower() not in MarkdownProseIndexer.MD_EXTS:
-            return
-        called = [Path(rel).stem]
-        if ent.title and ent.title != Path(rel).name:
-            called.append(ent.title)
-        for heading in (ent.meta.get("headings") or [])[:1]:
-            called.append(re.split(r"[:;,(|]|\s[-\u2013\u2014]\s", str(heading).lstrip("# "))[0])  # "Mara Vance (pilot)"
-        self._paths[eid] = rel
-        self._names[eid] = {w for w in map(_words, called) if w}
-        for words in self._names[eid]:
-            self._called.setdefault(words, set()).add(eid)
-            self._first.setdefault(words[0], set()).add(eid)
-        for old in ent.also:
-            self._once.setdefault(_words(Path(old).stem), set()).add(eid)
-
-    def __contains__(self, eid: str) -> bool:
-        return eid in self._paths
-
-    def _only(self, found: Iterable[str]) -> Optional[str]:
-        found = list(found)
-        if len(found) > 1:  # a sheet renamed outside Studio is still in the graph under its old name
-            found = [e for e in found if (self._root / self._paths[e]).is_file()]
-        return found[0] if len(found) == 1 else None
-
-    def find(self, name: str) -> Optional[str]:
-        asked = _words(name)
-        if not asked:
-            return None
-        if asked in self._called:
-            return self._only(self._called[asked])
-        # "Mara Vance" may mean the sheet mara.md, but not if another sheet begins with Mara or this one is of Mara Stone
-        one = self._only(self._first.get(asked[0], ()))
-        if one and all(n[: len(asked)] == asked[: len(n)] for n in self._names[one] if n[0] == asked[0]):
-            return one
-        return self._only(self._once.get(asked, ()))
-
-
 def _still_there(value: Any, shown: str) -> Any:
     """The parts of a value that stand in this text. Numbers and yes/no say nothing about a passage."""
     if isinstance(value, str):
@@ -537,8 +481,12 @@ class StudioGraph:
         self._waits = threading.local()  # see saving_can_wait
         self.project_class = ProjectClass(self.kvstudio_dir / "class.json")
         self._links_later: Optional[set[str]] = None  # see many_files
-        self._nobody: list[tuple[str, str, str]] = []  # file, field and a name in it that fits no file
-        self.entities: dict[str, Entity] = {}
+        self._tables: Optional[LinkTables] = None  # what the texts say; made anew when the rules of the project change
+        self._tables_for: Optional[Rules] = None
+        self._edges_known: tuple[Optional[list[Edge]], int] = (None, 0)  # the list as the last look left it
+        self._edge_keys: set[tuple[str, str, str]] = set()
+        self._edges_by_file: dict[str, list[Edge]] = {}  # the links that a text may say, under the file that says it
+        self.entities: dict[str, Entity] = Entities()
         self.edges: list[Edge] = []
         self.lenses: dict[str, ContextLens] = {}
         self._active_t3_ids: set[str] = set()
@@ -696,9 +644,9 @@ class StudioGraph:
         self,
         src_rel: str,
         raw_imports: Sequence[str],
-        path_to_eid: dict[str, str],
-        stem_dir_to_eid: dict[tuple[str, str], str],
-        unique_stem_to_eid: dict[str, Optional[str]],
+        path_to_eid: Table,
+        stem_dir_to_eid: Table,
+        unique_stem_to_eid: Table,
     ) -> list[str]:
         """Resolve parsed import specs to existing workspace file entity IDs."""
         src_parent = Path(src_rel).parent.as_posix()
@@ -782,177 +730,155 @@ class StudioGraph:
         if self._links_later is not None:
             self._links_later.update(changed)
             return False
-        changed = set(changed)
-        rules = self.project_class.now()
-        path_to_eid: dict[str, str] = {}
-        path_low_to_eid: dict[str, str] = {}
-        name_dir_to_eid: dict[tuple[str, str], str] = {}
-        name_counts: dict[str, list[str]] = {}
-        stem_dir_to_eid: dict[tuple[str, str], str] = {}
-        stem_counts: dict[str, list[str]] = {}
-        file_eids: set[str] = set()
-        sheets = {r.folders: NamedSheets(self.workspace_root, r.folders) for r in rules.links if r.folders}
-        once: dict[str, set[str]] = {}  # paths and names that files had before
+        tables = self._up_to_date()
+        rules, changed = self._tables_for, set(changed)
+        looked_at = tables.look_again() | changed
+        known, length = self._edges_known
+        everything = known is not self.edges or length != len(self.edges)  # somebody else changed them, or it is the first time
+        if everything:
+            self._edge_keys, self._edges_by_file = set(), {}
+            edges: Iterable[Edge] = self.edges
+        else:
+            edges = [e for eid in looked_at for e in self._edges_by_file.get(eid, ())]
 
-        for eid, ent in self.entities.items():
-            if not ent.uri.startswith("file://"):
-                continue
-            file_eids.add(eid)
-            rel = ent.uri[7:].lstrip("/")
-            p = Path(rel)
-            no_ext = p.with_suffix("").as_posix()
-            path_to_eid[rel] = eid
-            path_to_eid[no_ext] = eid
-            path_low_to_eid[rel.lower()] = eid
-            path_low_to_eid[no_ext.lower()] = eid
-            if p.name == "__init__.py" and p.parent.as_posix() not in ("", "."):
-                path_to_eid[p.parent.as_posix()] = eid
-                path_low_to_eid[p.parent.as_posix().lower()] = eid
-            parent_str = "" if p.parent.as_posix() in ("", ".") else p.parent.as_posix()
-            name_dir_to_eid[(parent_str, p.name)] = eid
-            name_dir_to_eid[(parent_str.lower(), p.name.lower())] = eid
-            name_counts.setdefault(p.name, []).append(eid)
-            name_counts.setdefault(p.name.lower(), []).append(eid)
-            stem_dir_to_eid[(parent_str, p.stem)] = eid
-            stem_dir_to_eid[(parent_str.lower(), p.stem.lower())] = eid
-            stem_counts.setdefault(p.stem, []).append(eid)
-            stem_counts.setdefault(p.stem.lower(), []).append(eid)
+        def is_said(e: Edge, says_it: str) -> bool:
+            return (e.from_id, e.to_id, e.rel) in tables.said.get(says_it, ())
 
-            for named in sheets.values():
-                named.add(eid, rel, ent)
-            for old in map(Path, ent.also):
-                for name in (old.as_posix(), old.with_suffix("").as_posix(), old.name, old.stem):
-                    once.setdefault(name.lower(), set()).add(eid)
+        def was_read(eid: str) -> bool:
+            meta = self.entities[eid].meta if tables.is_file(eid) else {}
+            return tables.is_file(eid) and (eid in changed or isinstance(meta.get("imports"), list) or "word_count" in meta)
 
-        unique_stem_to_eid: dict[str, Optional[str]] = {
-            st: (eids[0] if len(set(eids)) == 1 else None) for st, eids in stem_counts.items()
-        }
-        unique_name_to_eid: dict[str, Optional[str]] = {
-            nm: (eids[0] if len(set(eids)) == 1 else None) for nm, eids in name_counts.items()
-        }
+        def may_be_of(e: Edge) -> bool:
+            its = [tables.sheets[r.folders] for r in rules.links if r.kind == e.rel and r.from_target and r.folders]
+            return not its or any(e.from_id in named for named in its)
 
-        def _resolve_dep_target(src_rel: str, raw_ref: str) -> Optional[str]:
-            ref = str(raw_ref or "").strip()
-            if not ref:
-                return None
-            if ref.startswith("file://"):
-                ref = ref[7:]
-            ref = without_dot_slash(ref).strip("/").replace("\\", "/")
-            if not ref:
-                return None
-            # Direct entity ID match (file:// entities only)
-            if ref in file_eids:
-                return ref
-            src_parent = Path(src_rel).parent.as_posix()
-            if src_parent == ".":
-                src_parent = ""
-            # Exact relative path or path without extension
-            if ref in path_to_eid:
-                return path_to_eid[ref]
-            ref_low = ref.lower()
-            if ref_low in path_low_to_eid:
-                return path_low_to_eid[ref_low]
-            rp = Path(ref)
-            ref_no_ext = rp.with_suffix("").as_posix() if rp.suffix else ref
-            if ref_no_ext in path_to_eid:
-                return path_to_eid[ref_no_ext]
-            if ref_no_ext.lower() in path_low_to_eid:
-                return path_low_to_eid[ref_no_ext.lower()]
-            # Relative to source parent directory
-            if src_parent:
-                joined = f"{src_parent}/{ref}"
-                if joined in path_to_eid:
-                    return path_to_eid[joined]
-                if joined.lower() in path_low_to_eid:
-                    return path_low_to_eid[joined.lower()]
-            # Filename match (same directory preferred, then unique filename)
-            tid = (
-                name_dir_to_eid.get((src_parent, rp.name))
-                or name_dir_to_eid.get((src_parent.lower(), rp.name.lower()))
-                or unique_name_to_eid.get(rp.name)
-                or unique_name_to_eid.get(rp.name.lower())
-            )
-            if tid:
-                return tid
-            # Filename stem match (same directory preferred, then unique stem)
-            tid = (
-                stem_dir_to_eid.get((src_parent, rp.stem))
-                or stem_dir_to_eid.get((src_parent.lower(), rp.stem.lower()))
-                or unique_stem_to_eid.get(rp.stem)
-                or unique_stem_to_eid.get(rp.stem.lower())
-            )
-            return tid
-
-        said: list[tuple[str, str, str]] = []  # what the texts say now
-        read: set[str] = set()  # the files whose text is known
-        nobody: list[tuple[str, str, str]] = []
-
-        for eid, ent in self.entities.items():
-            if not ent.uri.startswith("file://"):
-                continue
-            rel = ent.uri[7:].lstrip("/")
-
-            # 1. Code `imports` edges
-            raw_imports = ent.meta.get("imports")
-            if eid in changed or isinstance(raw_imports, list) or "word_count" in ent.meta:
-                read.add(eid)
-            if isinstance(raw_imports, list):
-                said += [
-                    (eid, tid, "imports")
-                    for tid in self._resolve_import_targets_locked(
-                        rel, raw_imports, path_to_eid, stem_dir_to_eid, unique_stem_to_eid
-                    )
-                    if tid != eid
-                ]
-
-            # 2. What the head says
-            for rule in rules.links:
-                for name in rule.names(self._value_of(ent, rule.field)):
-                    if rule.folders:
-                        tid = sheets[rule.folders].find(name)
-                    else:
-                        tid = _resolve_dep_target(rel, name)
-                        if tid is None and len(before := once.get(without_dot_slash(name).lower(), ())) == 1:
-                            tid = next(iter(before))
-                    if tid is None:
-                        nobody.append((eid, rule.field, name))
-                    elif tid != eid:
-                        said.append((tid, eid, rule.kind) if rule.from_target else (eid, tid, rule.kind))
-
-        self._nobody = nobody
-        wanted = set(said)
-        its_sheets: dict[str, list[NamedSheets]] = {}
-        for rule in rules.links:
-            if rule.from_target and rule.folders:
-                its_sheets.setdefault(rule.kind, []).append(sheets[rule.folders])
         mutated = False
-        kept: list[Edge] = []
-        have: set[tuple[str, str, str]] = set()
-        for e in self.edges:
-            key = (e.from_id, e.to_id, e.rel)
+        gone: list[Edge] = []
+        for e in edges:
             if e.rel != "contains" and e.made_by == "rule" and e.rel not in rules.kinds and not rules.damage:
-                mutated = True  # no rule makes this kind any more
+                gone.append(e)  # no rule makes this kind any more
                 continue
-            if e.rel in rules.kinds and e.made_by != "person":
+            if e.rel in rules.kinds:
                 says_it = e.to_id if rules.kinds[e.rel] else e.from_id
-                if key in wanted:
+                if e.made_by == "person":
+                    pass
+                elif is_said(e, says_it):
                     mutated = mutated or e.made_by != "rule"
                     e.made_by = "rule"
-                elif (says_it in read) if e.made_by == "rule" else (
-                    says_it in changed and (e.rel not in its_sheets or any(e.from_id in named for named in its_sheets[e.rel]))
-                ):
-                    mutated = True
+                elif was_read(says_it) if e.made_by == "rule" else (says_it in changed and may_be_of(e)):
+                    gone.append(e)
                     continue
-            kept.append(e)
-            have.add(key)
-        for a, b, rel in said:
-            if (a, b, rel) in have or (rules.kinds[rel] and (b, a, rel) in have):
-                continue
-            kept.append(Edge(from_id=a, to_id=b, rel=rel, made_by="rule"))
-            have.add((a, b, rel))
+                if everything:
+                    self._edges_by_file.setdefault(says_it, []).append(e)
+            if everything:
+                self._edge_keys.add((e.from_id, e.to_id, e.rel))
+        may_say = set(tables.said) if everything else set(looked_at)
+        if gone:
             mutated = True
-        self.edges = kept
+            ids = {id(e) for e in gone}
+            self.edges = [e for e in self.edges if id(e) not in ids]
+            if not everything:
+                for e in gone:
+                    says_it = e.to_id if rules.kinds[e.rel] else e.from_id
+                    left = [x for x in self._edges_by_file[says_it] if x is not e]
+                    self._edges_by_file[says_it] = left
+                    key = (e.from_id, e.to_id, e.rel)
+                    if not any((x.from_id, x.to_id, x.rel) == key for x in left):
+                        self._edge_keys.discard(key)
+                    may_say.add(e.from_id if rules.kinds[e.rel] else e.to_id)  # the same link the other way round may come back
+        for eid in sorted((i for i in may_say if i in tables.said), key=self.entities.place.__getitem__):
+            for a, b, rel in tables.said[eid]:
+                if (a, b, rel) in self._edge_keys or (rules.kinds[rel] and (b, a, rel) in self._edge_keys):
+                    continue
+                edge = Edge(from_id=a, to_id=b, rel=rel, made_by="rule")
+                self.edges.append(edge)
+                self._edge_keys.add((a, b, rel))
+                self._edges_by_file.setdefault(eid, []).append(edge)
+                mutated = True
+        self._edges_known = (self.edges, len(self.edges))
         return mutated
+
+    def _up_to_date(self) -> LinkTables:
+        rules = self.project_class.now()
+        if self._tables is None or self._tables_for is not rules:
+            self._tables = LinkTables(self.entities, self.workspace_root, {r.folders: None for r in rules.links if r.folders}, self._what_it_says)
+            self._tables_for = rules
+            self._edges_known = (None, 0)
+        self._tables.refresh()
+        return self._tables
+
+    def _what_it_says(self, tables: LinkTables, ent: Entity) -> tuple[list[tuple[str, str, str]], list[tuple[str, str]]]:
+        """The links that the text of this file makes, and the names in it that fit no file."""
+        eid, rel = ent.id, ent.uri[7:].lstrip("/")
+        said: list[tuple[str, str, str]] = []
+        nobody: list[tuple[str, str]] = []
+        raw_imports = ent.meta.get("imports")
+        if isinstance(raw_imports, list):
+            found = self._resolve_import_targets_locked(rel, raw_imports, tables.path, tables.stem_dir, tables.one_stem)
+            said += [(eid, tid, "imports") for tid in found if tid != eid]
+        for rule in self._tables_for.links:
+            for name in rule.names(self._value_of(ent, rule.field)):
+                if rule.folders:
+                    tid = tables.sheets[rule.folders].find(name)
+                else:
+                    tid = self._resolve_path(tables, rel, name) or tables.before.get(without_dot_slash(name).lower())
+                if tid is None:
+                    nobody.append((rule.field, name))
+                elif tid != eid:
+                    said.append((tid, eid, rule.kind) if rule.from_target else (eid, tid, rule.kind))
+        return said, nobody
+
+    def _resolve_path(self, tables: LinkTables, src_rel: str, raw_ref: str) -> Optional[str]:
+        ref = str(raw_ref or "").strip()
+        if not ref:
+            return None
+        if ref.startswith("file://"):
+            ref = ref[7:]
+        ref = without_dot_slash(ref).strip("/").replace("\\", "/")
+        if not ref:
+            return None
+        # Direct entity ID match (file:// entities only)
+        if tables.is_file(ref):
+            return ref
+        src_parent = Path(src_rel).parent.as_posix()
+        if src_parent == ".":
+            src_parent = ""
+        # Exact relative path or path without extension
+        if ref in tables.path:
+            return tables.path[ref]
+        ref_low = ref.lower()
+        if ref_low in tables.path_low:
+            return tables.path_low[ref_low]
+        rp = Path(ref)
+        ref_no_ext = rp.with_suffix("").as_posix() if rp.suffix else ref
+        if ref_no_ext in tables.path:
+            return tables.path[ref_no_ext]
+        if ref_no_ext.lower() in tables.path_low:
+            return tables.path_low[ref_no_ext.lower()]
+        # Relative to source parent directory
+        if src_parent:
+            joined = f"{src_parent}/{ref}"
+            if joined in tables.path:
+                return tables.path[joined]
+            if joined.lower() in tables.path_low:
+                return tables.path_low[joined.lower()]
+        # Filename match (same directory preferred, then unique filename)
+        tid = (
+            tables.name_dir.get((src_parent, rp.name))
+            or tables.name_dir.get((src_parent.lower(), rp.name.lower()))
+            or tables.one_name.get(rp.name)
+            or tables.one_name.get(rp.name.lower())
+        )
+        if tid:
+            return tid
+        # Filename stem match (same directory preferred, then unique stem)
+        tid = (
+            tables.stem_dir.get((src_parent, rp.stem))
+            or tables.stem_dir.get((src_parent.lower(), rp.stem.lower()))
+            or tables.one_stem.get(rp.stem)
+            or tables.one_stem.get(rp.stem.lower())
+        )
+        return tid
 
     def ensure_file_entity(
         self,
@@ -976,10 +902,11 @@ class StudioGraph:
         if indexed and shown is not None:
             indexed = {**indexed, "meta": {k: _still_there(v, shown) for k, v in (indexed.get("meta") or {}).items()}}
         with self._lock:
-            for ent in self.entities.values():
+            for ent in self._up_to_date().entries.under([("uri", uri)])[:1]:
                 if ent.uri == uri:
                     changed = False
                     if indexed:
+                        self.entities.touch(ent.id)
                         ent.seen = seen
                         idx_meta = indexed.get("meta") or {}
                         if indexed.get("indexer") == "markdown_prose":  # what the head no longer says
@@ -1033,19 +960,15 @@ class StudioGraph:
     ) -> dict[str, str]:
         """Which files of the graph have one of these paths now: {old path: new path}. A path that the graph has is not new.
         `texts`: of files that were read already."""
-        new, known = dict(there), []
-        uris = {f"file://{p}" for p in there}
-        numbers, sizes = {st.st_ino for st in there.values()}, {st.st_size for st in there.values()}
+        new = dict(there)
         marks = {p: renames.text_mark(t) for p, t in texts.items()}
-        all_marks = set(marks.values()) if len(marks) == len(there) else None
         with self._lock:  # every file that is new to Studio comes through here, so this only picks out what can fit
-            for e in self.entities.values():
-                if e.uri in uris:
-                    new.pop(e.uri[7:], None)
-                elif (s := e.seen) and (
-                    s["entry"][1] in numbers or (s.get("mark") in all_marks if all_marks is not None else s["size"] in sizes)
-                ):
-                    known.append(e)
+            entries = self._up_to_date().entries
+            for e in entries.under(("uri", f"file://{p}") for p in there):
+                new.pop(e.uri[7:], None)
+            keys = [("number", st.st_ino) for st in new.values()]
+            keys += [("mark", marks[p]) if p in marks else ("size", st.st_size) for p, st in new.items()]
+            known = [e for e in entries.under(keys) if e.seen and e.uri[7:] not in there]
         if not new or not known:
             return {}
 
@@ -1095,8 +1018,8 @@ class StudioGraph:
             for check in rules.checks:
                 covered = [eid for eid, (rel, _) in files.items() if check.covers(rel)]
                 if check.form == "unknown":
-                    for eid, name in dict.fromkeys((e, n) for e, f, n in self._nobody if f == check.about):
-                        if eid in files and check.covers(files[eid][0]):
+                    for eid, name in dict.fromkeys((e, n) for e in files for f, n in self._tables.nobody.get(e, ()) if f == check.about):
+                        if check.covers(files[eid][0]):
                             said = f'"{name}" fits no file, or more than one'
                             found(check, eid, said, said, name)
                 elif check.form == "missing":
@@ -1142,6 +1065,9 @@ class StudioGraph:
                         e.title = Path(new).name + e.title[len(Path(old).name) :]
             ent.also = [*(p for p in ent.also if p not in (old, new)), old]
             ent.meta.update(path=new, ext=Path(new).suffix.lower())
+            for e in self.entities.values():
+                if e.uri == f"file://{new}":
+                    self.entities.touch(e.id)
             self._sync_derived_file_edges_locked()
             if self.auto_persist:
                 self.save_graph()

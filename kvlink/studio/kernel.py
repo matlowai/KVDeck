@@ -8510,6 +8510,7 @@ class StudioKernel:
                     else:
                         ent.content, ent.title = new["content"], new["title"]
                         ent.meta.update({k: new[k] for k in ("slice_label", "file_range", "file_hash") if k in new})
+                        self.graph.entities.touch(ent.id)
                     changed = True
                 if changed and self.graph.auto_persist:
                     self.graph.save_graph()
