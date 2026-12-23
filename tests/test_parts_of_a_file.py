@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from kvlink.studio import adapters
+from kvlink.studio import adapters, cuts
+from kvlink.studio.cuts import marker
 from kvlink.studio.kernel import StudioKernel
 
 from test_brick_fronts import FrontAdapter
@@ -48,6 +49,10 @@ def k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     kernel = StudioKernel(ws, adapter=Model(), state_dir=tmp_path / "state")
     yield kernel
     kernel.close()
+
+
+def bricks_of(k) -> list[dict]:
+    return [b for b in k.active_bricks if b.get("file") == "a.md"]
 
 
 def bricks(k) -> list[tuple[str, str]]:
@@ -151,7 +156,7 @@ def test_an_edit_that_leaves_a_part_as_it_was_compiles_only_the_file(k) -> None:
 def test_loading_the_file_takes_the_place_of_a_part_and_is_the_file_then(k) -> None:
     p = part(k)
     whole(k)
-    assert bricks(k) == [("file", TEXT)] and k.active_bricks[-1]["id"] == p and "slice_label" not in k.active_bricks[-1]
+    assert bricks(k) == [("file", TEXT)] and k.active_bricks[-1]["id"] != p and "slice_label" not in k.active_bricks[-1]
     part(k, 10, 90)
     whole(k)
     assert sorted(kind for kind, _ in bricks(k)) == ["file", "subdoc"]
@@ -172,6 +177,8 @@ def c(k):
 
 def cut(k, i: str) -> str:
     b = next(b for b in k.active_bricks if b["id"] == i)
+    if SECRET not in b["content"]:  # cut out of the file already
+        return i
     at = b["content"].index(SECRET)
     assert k.excise_brick_range(i, at, at + len(SECRET))["ok"]
     return i
@@ -203,52 +210,79 @@ def test_a_cut_brick_that_is_out_stays_as_it_is_when_only_the_rest_of_the_file_c
 
 
 @pytest.mark.parametrize("which", ["file", "part"])
-def test_a_cut_brick_whose_text_changed_leaves_and_says_so(c, which: str) -> None:
+def test_a_cut_brick_that_is_out_is_made_from_the_file_when_it_comes_back(c, which: str) -> None:
     i = out(c, cut(c, whole(c) if which == "file" else part(c, 0, 700)))
-    edit(c, "a line above\n" + LATER)
-    with pytest.raises(KeyError, match="has changed since you cut"):
+    new = "a line above\n" + LATER
+    edit(c, new)
+    back(c, i)
+    want = new.replace(SECRET, marker(len(SECRET)))
+    assert [text for _, text in bricks(c)] == [want if which == "file" else f"### BRICK: a.md [chars:0..700]\n{want[:700]}\n"]
+    assert SECRET not in repr(c.vault_bricks) and SECRET not in sent(c)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_cut_that_is_on_no_list_is_not_written_over(c, changed: bool) -> None:
+    """The list was damaged when it was made, so only the brick has it."""
+    c._cuts_made = True
+    c._cuts.look(again=True)
+    assert c._cuts.damage
+    with pytest.raises(cuts.CutUnclear):
+        whole(c)
+    assert c.decide_cut("a.md", c.list_cuts()["waiting"][0]["seen_hash"], "load_anyway")["loaded"]
+    i = out(c, cut(c, bricks_of(c)[0]["id"]))
+    c.start_cuts_afresh(True)
+    edit(c, "a line above\n" + LATER if changed else WITH)
+    if changed:
+        with pytest.raises(KeyError, match="has changed since you cut"):
+            back(c, i)
+        c._save_persisted_vault()
+        c.vault_bricks = {}
+        c._load_persisted_vault()  # as after a restart
+        with pytest.raises(KeyError, match="has changed since you cut"):
+            back(c, i)
+    else:
         back(c, i)
-    c._save_persisted_vault()
-    c.vault_bricks = {}
-    c._load_persisted_vault()  # as after a restart
-    with pytest.raises(KeyError, match="has changed since you cut"):
-        back(c, i)
+        assert "EXCISED" in repr(bricks(c))
     assert SECRET not in repr(c.vault_bricks) and SECRET not in repr(bricks(c)) and SECRET not in sent(c)
-    whole(c)  # asked for by name: then it is loaded, as before
-    assert [text for _, text in bricks(c)] == ["a line above\n" + LATER]
 
 
 def test_a_loaded_part_with_a_cut_beside_the_file(c) -> None:
     whole(c)
     p = cut(c, part(c, 0, 700))
-    edit(c)
-    assert "EXCISED" in dict((b["id"], b["content"]) for b in c.active_bricks)[p]
-    edit(c, "a line above\n" + LATER)
-    assert p not in {b["id"] for b in c.active_bricks} and SECRET not in repr(c.vault_bricks)
-    with pytest.raises(KeyError, match="has changed since you cut"):
-        back(c, p)
+    for text in (LATER, "a line above\n" + LATER):
+        edit(c, text)
+        assert "EXCISED" in {b["id"]: b["content"] for b in c.active_bricks}[p] and SECRET not in sent(c)
+
+
+def test_the_rows_that_must_stay_as_they_were(c) -> None:
+    w = out(c, cut(c, whole(c)))
+    back(c, w)
+    p = part(c, 0, 700)
+    part(c, 1500, 2500)
+    assert SECRET not in repr(bricks(c))
+    back(c, out(c, p))
+    assert SECRET not in repr(bricks(c)) and SECRET not in sent(c)
 
 
 FAR = (1500, 2500)  # a part without the secret
-TODAY = pytest.mark.xfail(strict=True, reason="loading or editing the file reads it whole again; the list of cuts will change that")
 ROWS = {
-    "part cut, edit": (lambda c: (cut(c, part(c, 0, 700)), edit(c)), TODAY),
-    "two parts, first cut, edit": (lambda c: (p := part(c, 0, 700), part(c, *FAR), cut(c, p), edit(c)), TODAY),
-    "two parts, second cut, edit": (lambda c: (part(c, *FAR), cut(c, part(c, 0, 700)), edit(c)), TODAY),
-    "file and cut part, edit": (lambda c: (whole(c), cut(c, part(c, 0, 700)), edit(c)), TODAY),
-    "file cut, out, back": (lambda c: back(c, out(c, cut(c, whole(c)))), ()),
-    "file cut, out, edit, back": (lambda c: (w := out(c, cut(c, whole(c))), edit(c), back(c, w)), ()),
-    "part cut, out, back": (lambda c: back(c, out(c, cut(c, part(c, 0, 700)))), ()),
-    "part cut, out, edit, back": (lambda c: (p := out(c, cut(c, part(c, 0, 700))), edit(c), back(c, p)), ()),
-    "both cut, another part loaded": (lambda c: (w := whole(c), p := part(c, 0, 700), cut(c, w), cut(c, p), part(c, *FAR)), ()),
-    "cut part out, file loaded and cut, part back": (lambda c: (p := out(c, cut(c, part(c, 0, 700))), cut(c, whole(c)), back(c, p)), ()),
+    "part cut, edit": (lambda c: (cut(c, part(c, 0, 700)), edit(c))),
+    "two parts, first cut, edit": (lambda c: (p := part(c, 0, 700), part(c, *FAR), cut(c, p), edit(c))),
+    "two parts, second cut, edit": (lambda c: (part(c, *FAR), cut(c, part(c, 0, 700)), edit(c))),
+    "file and cut part, edit": (lambda c: (whole(c), cut(c, part(c, 0, 700)), edit(c))),
+    "file cut, out, back": (lambda c: back(c, out(c, cut(c, whole(c))))),
+    "file cut, out, edit, back": (lambda c: (w := out(c, cut(c, whole(c))), edit(c), back(c, w))),
+    "part cut, out, back": (lambda c: back(c, out(c, cut(c, part(c, 0, 700))))),
+    "part cut, out, edit, back": (lambda c: (p := out(c, cut(c, part(c, 0, 700))), edit(c), back(c, p))),
+    "both cut, another part loaded": (lambda c: (w := whole(c), p := part(c, 0, 700), cut(c, w), cut(c, p), part(c, *FAR))),
+    "cut part out, file loaded and cut, part back": (lambda c: (p := out(c, cut(c, part(c, 0, 700))), cut(c, whole(c)), back(c, p))),
 }
 
 
-@pytest.mark.parametrize("row", [pytest.param(name, marks=mark) for name, (_, mark) in ROWS.items()])
+@pytest.mark.parametrize("row", ROWS)
 def test_cut_text_comes_back_nowhere_it_did_not_before(c, row: str) -> None:
     try:
-        ROWS[row][0](c)
+        ROWS[row](c)
     except KeyError as e:
         assert "has changed since you cut" in str(e)
     assert SECRET not in repr(bricks(c)) and SECRET not in sent(c)

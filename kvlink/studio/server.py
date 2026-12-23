@@ -41,6 +41,7 @@ from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
+from kvlink.studio.cuts import CutPartRefused, CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.kernel import RevisionConflictError, StudioKernel
 from kvlink.studio.memory_core import (
@@ -1101,6 +1102,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     # GET Routes (Host-validated on EVERY request)
     # ------------------------------------------------------------------
 
+    def _send_cut_question(self, e: CutUnclear, view: CallerView) -> None:
+        """Nothing was loaded. The person gets the question, an agent only learns that there is one."""
+        if view.principal != "human":
+            self.send_json(409, {"ok": False, "error": "This file is not loaded. The person has to decide.", "code": "CUT_UNCLEAR"})
+        elif isinstance(e, CutPartRefused):
+            self.send_json(409, {"ok": False, "error": str(e), "code": "CUT_PART_REFUSED", "file": e.path})
+        else:
+            name = self.kernel._cut_path(e.path) if not e.path.startswith("note:") else e.path
+            self.send_json(409, {"ok": False, "error": str(e), "code": "CUT_UNCLEAR", "file": e.path, "question": self.kernel.cut_question(name)})
+
     def do_GET(self) -> None:
         if not self._require_valid_host():
             return
@@ -1290,6 +1301,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "active_lens_id": self.kernel.active_lens_id,
                 "lenses": self.kernel.list_lenses_for_view(view=view),
             })
+            return
+
+        if path == "/api/studio/kv/cuts":
+            if self._resolve_caller_view(qs).principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, self.kernel.list_cuts())
             return
 
         if path == "/api/studio/snapshots":
@@ -2786,6 +2804,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         view=view,
                     )
                 self.send_json(200, res)
+            except CutUnclear as e:
+                self._send_cut_question(e, view)
             except AccessDeniedByGuardrail as e:
                 if view.principal == "agent":
                     self.send_json(404, {"ok": False, "error": "File not found"})
@@ -2854,6 +2874,31 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200 if res["ok"] else 502 if "left" in res else 404, res)
             return
 
+        if path.startswith("/api/studio/kv/cuts/"):
+            act = path.rsplit("/", 1)[1]
+            try:
+                if act == "put_back":
+                    res = self.kernel.put_cut_back([str(i) for i in body.get("cut_ids") or []], actor=view.principal)
+                elif act == "decide":
+                    res = self.kernel.decide_cut(
+                        str(body.get("path") or ""), str(body.get("seen_hash") or ""), str(body.get("choice") or ""),
+                        body.get("start"), body.get("end"), actor=view.principal, cut=str(body.get("cut") or ""),
+                    )
+                elif act == "start_afresh":
+                    res = self.kernel.start_cuts_afresh(body.get("confirm") is True, actor=view.principal)
+                else:
+                    res = {"ok": False, "error": "Not found", "code": "NO_SUCH_CUT"}
+            except CutUnclear as e:
+                self._send_cut_question(e, view)
+                return
+            except (AccessDeniedByGuardrail, FileNotFoundError, KeyError) as e:
+                res = {"ok": False, "error": str(e), "code": "NO_SUCH_CUT"}
+            except (OSError, RuntimeError, TypeError, ValueError) as e:
+                res = {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"}
+            code = {"HUMAN_PRINCIPAL_REQUIRED": 403, "NO_SUCH_CUT": 404, "NOTHING_MARKED": 400}.get(str(res.get("code")), 409)
+            self.send_json(200 if res["ok"] else code, res)
+            return
+
         if path == "/api/studio/kv/excise":
             try:
                 exp_rev, text, seen = body.get("expected_revision"), body.get("text"), body.get("seen_hash")
@@ -2866,14 +2911,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     return
                 if text is not None:
                     seen = hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()[:16]
-                if seen is None and (needs := self.kernel.cut_needs_text(str(body.get("brick_id") or ""), start, end, view.principal)):
+                if seen is None and (needs := self.kernel.cut_needs_text(str(body.get("brick_id") or ""), start, end, view.principal, exp_rev)):
                     self.send_json(409, needs)
                     return
                 res = self.kernel.excise_brick_range(
                     str(body.get("brick_id") or ""),
                     int(body.get("start_char", 0)),
                     int(body.get("end_char", 0)),
-                    actor="human",
+                    actor=view.principal,
                     expected_revision=int(exp_rev) if exp_rev is not None else None,
                     seen_hash=str(seen) if seen is not None else None,
                 )
@@ -3009,6 +3054,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     actor="human",
                 )
                 self.send_json(200, res)
+            except CutUnclear as e:
+                self._send_cut_question(e, view)
             except AccessDeniedByGuardrail as e:
                 self.send_json(403, {"ok": False, "error": str(e)})
             except (FileNotFoundError, KeyError) as e:
@@ -3117,7 +3164,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/undo":
-            res = self.kernel.undo_event(event_id=body.get("event_id"))
+            res = self.kernel.undo_event(event_id=body.get("event_id"), actor=view.principal)
             self.send_json(200, res)
             return
 
@@ -3266,6 +3313,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     actor=view.principal,
                 )
                 self.send_json(200, res)
+            except CutUnclear as e:
+                self._send_cut_question(e, view)
             except FileNotFoundError as e:
                 self.send_json(404, {"ok": False, "error": str(e), "code": "FILE_NOT_FOUND"})
             except (ValueError, TypeError) as e:

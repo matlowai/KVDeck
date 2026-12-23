@@ -25,6 +25,16 @@ def plain(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def place_of(text: str, offset: int) -> int:
+    """Where in this text a place is that was counted in `plain(text)`."""
+    ahead = 0
+    for m in re.finditer("\r\n", text):
+        if m.start() - ahead >= offset:
+            break
+        ahead += 1
+    return offset + ahead
+
+
 def from_editor(text: str, place: int, unit: str = "characters") -> Optional[int]:
     """Where in this text a place is that an editor gave. None: there is no such place.
 
@@ -40,12 +50,7 @@ def from_editor(text: str, place: int, unit: str = "characters") -> Optional[int
             return None
     if place > len(shown):
         return None
-    ahead = 0
-    for m in re.finditer("\r\n", text):
-        if m.start() - ahead >= place:
-            break
-        ahead += 1
-    return place + ahead
+    return place_of(text, place)
 
 
 def _lines(data: bytes) -> list[tuple[bytes, bytes]]:

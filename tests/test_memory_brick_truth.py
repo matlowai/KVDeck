@@ -114,13 +114,17 @@ def test_native_adapter_still_reports_vram(tmp_path: Path) -> None:
 def test_remount_after_excise_is_a_new_revision(tmp_path: Path, evict_first: bool) -> None:
     k = make_kernel(tmp_path)
     bid = mount_all(k)["b"]
-    cut = k.excise_brick_range(bid, 0, 200)["revision"]
+    done = k.excise_brick_range(bid, 0, 200)
+    cut, gone = done["revision"], (k.workspace_root / "pkg/b.py").read_text(encoding="utf-8")[:200]
     if evict_first:
         k.evict_brick(bid)
+    res = k.mount_file("pkg/b.py")  # what was cut out stays out until the person takes the cut back
+    assert res["brick"]["rev"] == cut and gone not in res["brick"]["content"]
+    assert res["cuts_kept"]["count"] >= 1 and res["restored_excised_chars"] == 0
+    k.put_cut_back(done["cut_ids"])
     res = k.mount_file("pkg/b.py")
-    assert res["brick"]["rev"] > cut
+    assert res["brick"]["rev"] > cut and gone in res["brick"]["content"]
     assert res["brick"]["excised_ranges"] == []
-    assert res["restored_excised_chars"] == 200
     for stale in (1, cut):
         with pytest.raises(RevisionConflictError):
             k.excise_brick_range(bid, 0, 50, expected_revision=stale)

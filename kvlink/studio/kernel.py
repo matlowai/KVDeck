@@ -22,6 +22,7 @@ import inspect
 import itertools
 import json
 import os
+import sys
 import queue
 import re
 import secrets
@@ -42,6 +43,7 @@ from kvlink.join_table import (
     estimate_tokens,
 )
 from kvlink.studio import brick_fronts as bf
+from kvlink.studio import cuts
 from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
 from kvlink.typed_text import as_typed, take_out_files
 from kvlink.studio.adapters import (
@@ -592,6 +594,14 @@ class SessionScope:
         }
 
 
+MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden, forgotten or cut meanwhile
+CUT_NOTICE = (
+    "Studio leaves this text out from now on. It is still in the file: search and the file tools of agents, commands that a coding run "
+    "starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can read it there. Earlier answers keep it. "
+    "So a cut does not protect against a command that prints the file. If a model must never see this text, take it out of the file."
+)
+
+
 class CutAndChanged(KeyError):
     """A brick with a cut is not put back, because its file has changed. The person loads the file again."""
 
@@ -603,7 +613,6 @@ def _some(names: Sequence[str]) -> str:
     return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "") + ":"
 
 
-MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden meanwhile
 
 
 NOTHING_TO_SEE = -(2**62)  # no file has a place before this horizon
@@ -797,6 +806,12 @@ class StudioKernel:
         self._coding_symbol_anchor = False
         self._immutable_t0_by_view: dict[tuple[Any, ...], str] = {}
         self._fronts = bf.FrontStore(self.state_dir / f"fronts_{ws_sha}.json" if auto_persist else None)
+        self._cuts_of_a_copy = False  # this folder is a copy for a comparison; its cuts are those of the folder it was copied from
+        self._cuts_made = False  # the file of saved sets remembers it, so that a list of cuts that is gone is noticed
+        self._cuts = cuts.CutList(self.state_dir / "cuts" if auto_persist else None, f"cuts_{ws_sha}", lambda: self._cuts_made)
+        self._cuts_seen: tuple[int, set[str]] = (self._cuts.version, set(self._cuts.ids()))
+        self._cuts_held: dict[str, tuple[int, int, int]] = {}  # brick -> version of the list and text (hash, length) that fit
+        self.cut_waiting: dict[str, dict[str, Any]] = {}  # files that are not loaded because a cut does not fit, and why
         self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
         self._joined_bodies: dict[str, str] = {}
         self._forgotten_titles: dict[str, str] = {}
@@ -1067,6 +1082,7 @@ class StudioKernel:
         """False: the file on disk is still the one from before."""
         if not self.auto_persist:
             return True
+        self._hold_vault()
         with self._lock:
             payload = {
                 "version": 2,
@@ -1135,6 +1151,8 @@ class StudioKernel:
                 loaded.append(copy.deepcopy(snap))
             with self._lock:
                 self.snapshots = loaded
+                self._cuts_made = bool(isinstance(raw, dict) and raw.get("cuts_made"))
+                self._cuts.look(again=True)
         except Exception:
             pass
 
@@ -1147,6 +1165,7 @@ class StudioKernel:
                 "workspace": str(self.workspace_root),
                 "updated_at": round(time.time(), 3),
                 "snapshots": copy.deepcopy(self.snapshots),
+                **({"cuts_made": True} if self._cuts_made else {}),
             }
         try:
             self.snapshots_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3258,7 +3277,7 @@ class StudioKernel:
                     ent = {"id": f"file:{rel}", "uri": f"file://{rel}", "tags": []}
                     if not self.guardrails.is_entity_visible(ent, actor="agent") or not self.model_may_see(rel):
                         raise FileNotFoundError(f"File not found: {raw_input}")
-                resolved_text = cand_path.read_text(encoding="utf-8", errors="replace")
+                resolved_text = self.as_model_reads(rel, cuts.on_disk(cand_path))
                 source_kind = "path"
 
         if query_nope_k is not None and getattr(self.hippocampal_index, "_sigreg_projector", None) is None:
@@ -4491,7 +4510,7 @@ class StudioKernel:
         self.emit("undo_event", {"event": {k: v for k, v in ev.items() if k != "revert"}})
         return ev
 
-    def undo_event(self, event_id: Optional[str] = None) -> dict[str, Any]:
+    def undo_event(self, event_id: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
         with self._lock:
             if event_id:
                 target = next((e for e in reversed(self.undo_stack) if e["id"] == event_id and not e["reverted"]), None)
@@ -4501,6 +4520,16 @@ class StudioKernel:
                 return {"ok": False, "error": "No undoable event found"}
             rev = target["revert"]
             kind = target["kind"]
+            if kind == "kv_excise":
+                if actor != "human":
+                    return dict(self._ONLY_THE_PERSON)
+                if rev.get("cut_ids"):
+                    if self._cuts.look() is not None and self._cuts.damage:
+                        return {"ok": False, "error": f"The cut cannot be taken back now: {self._cuts.damage}", "code": "NOT_POSSIBLE"}
+                    if not set(rev["cut_ids"]) & set(self._cuts.ids()):
+                        return {"ok": False, "error": "This cut is not on the list any more, or it went along with its file to another place. "
+                                "Take it back in the list of cuts.", "code": "NO_SUCH_CUT"}
+                    self._cuts.drop(rev["cut_ids"])
 
         if kind == "file_write":
             rel = rev["path"]
@@ -4600,6 +4629,16 @@ class StudioKernel:
             p2_eid = str(rev.get("part2_entity_id") or "")
             res1, rel1, _ = self.guardrails.check_file_access(p1_rel, op="write", actor="human")
             res2, rel2, _ = self.guardrails.check_file_access(p2_rel, op="write", actor="human")
+
+            # Every cut of the two halves goes along, also one that was made after the split.
+            name1, name2 = self._cut_path(rel1), self._cut_path(rel2)
+            if self._cuts.touches(name1) or self._cuts.touches(name2):
+                now1, now2 = (cuts.on_disk(p) if p.is_file() else "" for p in (res1, res2))
+                at, begin, to = rev["pieces"]
+                self._cuts.rehome({name1: p1_prev, name2: ""}, [
+                    (name1, now1, {name1: (0, at, 0) if _content_hash(now1) == rev["part1_hash"] else (0, 0, 0)}, {}),
+                    (name2, now2, {name1: (to, to + len(p1_prev) - begin, begin) if _content_hash(now2) == rev["part2_hash"] else (0, 0, 0)}, {}),
+                ])
 
             # Restore Part 1 exact bytes
             res1.parent.mkdir(parents=True, exist_ok=True)
@@ -4783,6 +4822,434 @@ class StudioKernel:
         with self.graph._lock:
             lens = self.graph.lenses.get(self.active_lens_id)
             return [str(t) for t in lens.extra_deny_tags] if lens else []
+
+    # ------------------------------------------------------------------
+    # File text for a model. Everything that puts a file of the workspace in front of a model asks here, so that a rule
+    # about what a model may read has one place. tests/test_text_for_model.py lists every other place that reads files.
+    # ------------------------------------------------------------------
+
+    def text_for_model(self, rel_path: str, *, actor: str = "agent", max_bytes: Optional[int] = None) -> tuple[str, str, str, bool]:
+        """Text, path, mode and whether it was clipped, as `guardrails.safe_read_text`, after `as_model_reads`."""
+        path = self._cut_path(rel_path)
+        if max_bytes is None or not self._cuts.touches(path):
+            text, rel_posix, mode, clipped = self.guardrails.safe_read_text(rel_path, actor=actor, max_bytes=max_bytes)
+            return self.as_model_reads(rel_posix, text), rel_posix, mode, clipped
+        # A cut counts in the whole file. So read all of it, cut, and clip last.
+        text, rel_posix, mode, _ = self.guardrails.safe_read_text(rel_path, actor=actor, max_bytes=None)
+        raw = self.as_model_reads(rel_posix, text).encode("utf-8", errors="replace")
+        return raw[:max_bytes].decode("utf-8", errors="replace"), rel_posix, mode, len(raw) > max_bytes
+
+    def as_model_reads(self, rel_posix: str, text: str) -> str:
+        """The text of this file as a model may read it: without what the person cut out. `text` is the whole file.
+
+        Raises CutUnclear when a cut in it does not fit any more. Then the file is not loaded and the person is asked.
+        """
+        return self._after_cuts(self._cut_path(rel_posix), text).text
+
+    # ------------------------------------------------------------------
+    # Cuts: text that the person took out of a file (the list and the rule are in cuts.py)
+    # ------------------------------------------------------------------
+
+    def _cut_path(self, rel_path: str) -> str:
+        """The one name under which cuts of a file are kept, whatever way it is written."""
+        try:
+            path = self.guardrails.canonicalize_path(str(rel_path))[1]
+        except AccessDeniedByGuardrail:
+            path = str(rel_path)
+        return path.lower() if os.path.normcase("A") == "a" or sys.platform == "darwin" else path
+
+    def _after_cuts(self, name: str, text: str) -> cuts.AfterCuts:
+        try:
+            after = self._cuts.apply(name, text)
+        except cuts.CutUnclear as e:
+            self.cut_waiting[name] = {"reason": e.reason, "found": e.found, "seen_hash": _content_hash(text)}
+            raise
+        self.cut_waiting.pop(name, None)
+        return after
+
+    def _cut_names(self, brick: Mapping[str, Any]) -> list[str]:
+        """The files a brick is made of, or the note it is. Empty: nothing in it can be cut for good."""
+        if self._is_auto_anchor(brick) or brick.get("tier") == "W0" or brick.get("ttl_turns") is not None or brick.get("kind") == "tool_output":
+            return []
+        if brick.get("kind") == "crate":
+            return [self._cut_path(m) for m in brick.get("members") or []]
+        file = brick.get("file") or brick.get("source_file")
+        if file:
+            return [self._cut_path(str(file))]
+        ent = self.graph.get_entity(str(brick.get("entity_id") or brick.get("id")))
+        return [f"note:{ent['id']}"] if ent and ent.get("content") and ent.get("ttl_turns") is None and ent.get("kind") != "tool_output" else []
+
+    def _whole_text(self, name: str) -> str:
+        """The file on disk, or the note in the graph, without any cut applied. For the person and for cutting only."""
+        if name.startswith("note:"):
+            return str((self.graph.get_entity(name[len("note:") :]) or {}).get("content") or "")
+        return self.guardrails.safe_read_text(name, actor="human", max_bytes=None)[0]
+
+    def _look_once(self, name: str, seen: dict[str, tuple[str, cuts.AfterCuts]]) -> tuple[str, cuts.AfterCuts]:
+        """The whole file and what is left of it. `seen` keeps both, so that places are counted in one and the same text:
+        between two looks another window can cut something, or a program can write the file."""
+        if name not in seen:
+            whole = self._whole_text(name)
+            seen[name] = whole, self._after_cuts(name, whole)
+        return seen[name]
+
+    def _made_anew(self, brick: Mapping[str, Any], seen_files: Optional[dict[str, tuple[str, cuts.AfterCuts]]] = None) -> dict[str, Any]:
+        """The text of a brick made from the files on disk, after cuts. Never from the text it has.
+
+        Raises CutUnclear when a cut does not fit, or when it cannot be said which part of the file the brick was.
+        """
+        names, files = self._cut_names(brick), {} if seen_files is None else seen_files
+        if brick.get("kind") == "crate":
+            parts, gaps = {}, []
+            for member, name in zip(brick.get("members") or [], names):
+                after = self._look_once(name, files)[1]
+                parts[member] = after.text
+                gaps += after.gaps
+            body = "\n".join(f"### FILE: {m}\n{t.rstrip()}\n" for m, t in parts.items()) + "\n"
+            return {"content": body, "member_contents": parts, "member_hashes": {m: _content_hash(t) for m, t in parts.items()}, "gaps": gaps}
+        name, (whole, after) = names[0], self._look_once(names[0], files)
+        if brick.get("kind") != "subdoc" and not brick.get("sliced"):
+            return {"content": after.text, "gaps": list(after.gaps)}
+        meta = brick if brick.get("file_range") or brick.get("asked") else (self.graph.get_entity(str(brick.get("id"))) or {}).get("meta") or brick
+        seen = _content_hash(whole)
+        as_loaded = bool(meta.get("file_range")) and meta.get("file_hash") == seen
+        if brick.get("sliced"):
+            if not as_loaded:
+                raise cuts.CutUnclear(name, "this part of the file was put together by other means, and the file has changed since; load it again")
+            a, b = meta["file_range"]
+            return {"content": after.of_file(a, b), "gaps": [g for g in after.gaps if g[0] < b and g[1] > a]}
+        rel, asked, label = str(brick.get("file")), self._asked_part(meta), str(meta.get("slice_label") or brick.get("slice_label"))
+        if as_loaded:
+            a, b = meta["file_range"]
+            body = after.of_file(a, b)
+        else:  # the file has changed since: take what was asked for out of what may be read now
+            try:
+                body, label, _, chars = self._slice_of(rel, after.text, **asked, by_place=bool(after.gaps))
+            except (KeyError, ValueError) as e:
+                raise cuts.CutUnclear(name, "a part of this file that was loaded is not there any more; load it again") from e
+            a, b = after.in_file(*chars) if chars else (0, 0)
+        named: dict[str, Any] = {}
+        if after.gaps and asked["slice_key"] is not None:
+            # The word that was asked for may be what was cut out. So the part gets a name that only says its place.
+            if a == b:
+                raise cuts.CutPartRefused(rel, "something was cut out of this file, so single parts of its JSON cannot be loaded")
+            c0 = len(after.of_file(0, a)) if a else 0
+            c1 = c0 + len(body)
+            label = f"chars:{c0}..{c1}"
+            part_id = slugify_id("subdoc", f"{rel}_{label}")
+            named = {"id": part_id, "entity_id": part_id, "slice_key": label, "asked": {"slice_key": None, "start_char": c0, "end_char": c1}}
+        return {
+            "content": f"### BRICK: {rel} [{label}]\n{body}\n", "gaps": [g for g in after.gaps if g[0] < b and g[1] > a],
+            "slice_label": label, "title": f"{Path(rel).name} [{label}]",
+            **({"file_range": [a, b], "file_hash": seen} if a < b else {}), **named,
+        }
+
+    def _put_anew(self, brick: dict[str, Any], new: dict[str, Any]) -> None:
+        """Give a brick the text that `_made_anew` made. A part can get another number with it."""
+        more = {k: v for k, v in new.items() if k not in ("content", "gaps")}
+        self._new_text(
+            brick, new["content"], excised_ranges=[{"start": x, "end": y, "chars": y - x} for x, y in new["gaps"]], cut_here_only=False,
+            **({"rev": int(brick.get("rev") or 1)} if new["content"] == brick.get("content") else {}), **more,
+        )
+        if brick.get("entity_id") and brick.get("kind") == "subdoc" and self.graph.get_entity(str(brick["entity_id"])) is None:
+            rel = str(brick.get("file"))
+            meta = {k: brick[k] for k in ("slice_key", "slice_label", "asked", "file_range", "file_hash") if k in brick}
+            self.graph.upsert_entity({
+                "id": brick["entity_id"], "kind": "subdoc", "title": brick["title"], "uri": f"file://{rel}", "pinned": False,
+                "tags": list(brick.get("tags") or ["subdoc"]), "meta": {"path": rel, "source_file": rel, **meta}, "content": new["content"],
+            })
+
+    def _vault_anew(self, brick_id: str) -> bool:
+        """Make a taken-out brick anew from the files on disk. If that cannot be done it leaves. Whether it is still there."""
+        b = self.vault_bricks.pop(brick_id)
+        self._parked.pop(brick_id, None)
+        try:
+            self._put_anew(b, self._made_anew(b))
+        except Exception:
+            return False
+        b["residency"] = "TEXT_ONLY"
+        b.pop("helios_brick_id", None)
+        self.vault_bricks[str(b["id"])] = b
+        return True
+
+    def _hold_cuts(self) -> list[str]:
+        """Hold every loaded brick to the list of cuts, whatever brought it here. Returns the files that had to leave.
+
+        A brick of a file with a cut is made anew from the file on disk unless its text is the one that was made last.
+        """
+        left: list[str] = []
+        with self._lock:
+            version, known = self._cuts.look(), self._cuts_seen
+            if version != known[0]:
+                now = self._cuts.ids()
+                self._cuts_seen = version, set(now)
+                if new := {path for i, path in now.items() if i not in known[1]}:  # another Studio on this folder has cut
+                    self._clear_after_cut(new)
+            paths, damaged = self._cuts.paths(), self._cuts.damage is not None
+            for b in list(self.active_bricks) if paths or damaged or any(b.get("excised_ranges") for b in self.active_bricks) else ():
+                bid, text = str(b.get("id")), str(b.get("content") or "")
+                if self._cuts_held.get(bid) == (version, hash(text), len(text)):
+                    continue
+                names = self._cut_names(b)
+                if not names or not (damaged or paths & set(names) or b.get("excised_ranges")):
+                    self._cuts_held[bid] = (version, hash(text), len(text))
+                    continue
+                try:
+                    new = self._made_anew(b)
+                    if b.get("cut_here_only") and not new["gaps"]:  # it is on no list; the brick stays as long as nothing else changed
+                        if not self._same_but_for_cuts(text, new["content"]):
+                            raise cuts.CutUnclear(names[0], "something was cut out of what was loaded, and the file has changed since; load it again")
+                        self._cuts_held[bid] = (version, hash(text), len(text))
+                        continue
+                except Exception as e:  # also a file that is gone or cannot be read: its old text does not stay either
+                    name = getattr(e, "path", None) or names[0]
+                    self.cut_waiting.setdefault(name, {
+                        "reason": getattr(e, "reason", None) or f"its cuts could not be checked ({type(e).__name__})", "found": [], "seen_hash": None,
+                    })
+                    self.active_bricks = [x for x in self.active_bricks if x is not b]
+                    for held in (self._active_helios_ids, self.brick_page_map, self._cuts_held, self._active_brick_keys):
+                        held.pop(bid, None)
+                    self.vault_bricks.pop(bid, None)
+                    self.bus_revision += 1
+                    left.append(name)
+                    continue
+                self._put_anew(b, new)
+                if b["id"] != bid:  # it has another number now; the old one leaves with the next sync
+                    for held in (self.brick_page_map, self._cuts_held, self._active_brick_keys):
+                        held.pop(bid, None)
+                    self._pending_patch_ids.discard(bid)
+                    bid = str(b["id"])
+                    self.active_bricks = [x for x in self.active_bricks if x is b or x["id"] != bid]
+                if b["content"] != text:
+                    self._pending_patch_ids.add(bid)
+                    self.bus_revision += 1
+                self._cuts_held[bid] = (version, hash(b["content"]), len(b["content"]))
+            self._hold_vault()
+        for name in left:
+            self.emit("cut_unclear", {"file": name, "reason": self.cut_waiting[name]["reason"]})
+        return left
+
+    def _hold_vault(self) -> None:
+        """Hold the taken-out bricks to the list of cuts. An undo can bring back one with the text from before the cut."""
+        with self._lock:
+            version, paths = self._cuts.look(), self._cuts.paths()
+            for i, b in list(self.vault_bricks.items()) if paths else ():
+                text = str(b.get("content") or "")
+                if self._cuts_held.get(f"out:{i}") == (version, hash(text), len(text)):
+                    continue
+                if paths & set(self._cut_names(b)) and not b.get("cut_and_changed"):
+                    if not self._vault_anew(i):
+                        continue
+                    i, text = str(b["id"]), str(b["content"])
+                self._cuts_held[f"out:{i}"] = (version, hash(text), len(text))
+
+    def _held_copies(self, bricks: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Copies of bricks that are not on the bus, held to the list of cuts. One that waits is left out."""
+        out = []
+        for b in copy.deepcopy(list(bricks)):
+            if any(self._cuts.touches(n) for n in self._cut_names(b)):
+                try:
+                    b["content"] = self._made_anew(b)["content"]
+                except Exception:
+                    continue
+            out.append(b)
+        return out
+
+    def _clear_after_cut(self, names: set[str], gone_names: Iterable[str] = ()) -> None:
+        """What Studio keeps of these files elsewhere goes: fronts, second versions, taken-out bricks, parts in the graph.
+
+        `gone_names` are names of functions and classes that were cut out. A map that shows one of them is made again.
+        """
+        with self._lock:
+            mine = [b for b in (*self.active_bricks, *self.vault_bricks.values()) if names & set(self._cut_names(b))]
+            ids = {str(b["id"]) for b in mine}
+            files = {str(f) for b in mine for f in (b.get("file"), b.get("source_file"), *(b.get("members") or [])) if f}
+            files |= {str(p["file"]) for recs in (self._fronts.recs, *self._fronts.threads.values()) for rec in recs.values()
+                      for p in rec["files"] if p.get("file") and self._cut_path(str(p["file"])) in names}
+            hit = set(self._fronts.forget("", sorted(names | files)))
+            for i in ids:
+                hit |= set(self._fronts.forget(i))
+            old_map = next((str(b.get("content") or "") for b in self.active_bricks if b.get("id") == bf.MAP_ID), "")
+            if set(gone_names) & set(re.findall(r"\w+", "\n".join([old_map, *self._immutable_t0_by_view.values()]))):
+                self._immutable_t0_by_view.clear()
+                self.active_bricks = [b for b in self.active_bricks if b.get("id") != bf.MAP_ID]
+                hit |= set(self._fronts.forget(bf.MAP_ID)) | {bf.MAP_ID}
+            for i in (ids | hit):
+                self._parked.pop(i, None)
+                self._cuts_held.pop(i, None)
+            for i in ids & set(self.vault_bricks):
+                self._vault_anew(i)
+            with self.graph._lock:
+                for ent in list(self.graph.entities.values()):
+                    if ent.kind != "subdoc" or self._cut_path(ent.uri[len("file://") :]) not in names:
+                        continue
+                    ent.content = ""
+                    if self._asked_part(ent.meta)["slice_key"] is not None:  # its name has the word that was asked for
+                        self.graph.entities.pop(ent.id, None)
+                        self.graph.edges = [e for e in self.graph.edges if ent.id not in (e.from_id, e.to_id)]
+                if self.graph.auto_persist:
+                    self.graph.save_graph()
+            self._last_sync_fast_key = None
+            self._last_sync_fast_res = None  # holds the beginning of every page
+            self.bus_revision += 1
+        there = {i for i in ids | hit if self._drop_on_server(i)}
+        if isinstance(self.adapter, HeliosAdapter):  # those in use now leave with the next sync; `_left_after_cut` looks again
+            with self.adapter._cache_lock:
+                there = {h for h, key in self.adapter._id_to_key.items() if key[0] in ids | hit}
+        with self._lock:
+            for n in names:
+                self._forgotten_titles[f"cut:{n}"] = f"The old text of {n}"
+                self._not_forgotten.update(dict.fromkeys(there, f"cut:{n}"))
+
+    def _left_after_cut(self, name: str) -> str:
+        self._finish_forgetting()
+        with self._lock:
+            if f"cut:{name}" not in self._not_forgotten.values():
+                return ""
+            self._told_not_forgotten.add(f"cut:{name}")
+        return " The model server still holds the text from before the cut, because a request uses it or the server does not answer. Studio tries again with every question."
+
+    def cut_question(self, name: str) -> dict[str, Any]:
+        """What the person is asked about a file that waits. Every cut in `found` is answered on its own, by its number."""
+        w, damage = self.cut_waiting.get(name) or {}, self._cuts.damage
+        whole = "The model will be able to read what you had cut out."
+        choices = {
+            "cut_here": "Mark the place in the file as it is now. The new cut replaces this one.",
+            "load_anyway": f"Load this text of the file without this cut. {whole}",
+            "not_needed": "This cut is no longer needed and leaves the list. The model will be able to read its text.",
+        }
+        return {
+            "file": name, "reason": w.get("reason"), "found": w.get("found") or [], "seen_hash": w.get("seen_hash"), "damage": damage,
+            "choices": {"load_anyway": f"Load this text of the file whole. {whole}"} if damage else choices if w.get("found") else {},
+        }
+
+    def list_cuts(self) -> dict[str, Any]:
+        """All cuts without their text, the files that wait for the person, and what is wrong with the list, if anything."""
+        return {
+            "ok": True, "cuts": [c for p in sorted(self._cuts.paths()) for c in self._cuts.of(p)],
+            "waiting": [self.cut_question(n) for n in sorted(self.cut_waiting)], "damage": self._cuts.damage, "notice": CUT_NOTICE,
+            **({"start_afresh": "All earlier cuts end. The model will be able to read their text."} if self._cuts.damage else {}),
+        }
+
+    _ONLY_THE_PERSON = {"ok": False, "error": "Only the person can decide about cuts", "code": "HUMAN_PRINCIPAL_REQUIRED"}
+
+    def _loaded_with(self, names: Iterable[str]) -> list[dict[str, Any]]:
+        wanted = set(names)
+        return [b for b in self.active_bricks if wanted & set(self._cut_names(b))]
+
+    def put_cut_back(self, cut_ids: Sequence[str], actor: str = "human") -> dict[str, Any]:
+        """Take cuts back. What is loaded is read again now, everything else when it is loaded the next time."""
+        if actor != "human":
+            return dict(self._ONLY_THE_PERSON)
+        known = self._cuts.ids()
+        wanted = [str(i) for i in cut_ids if str(i) in known]
+        if not wanted:
+            return {"ok": False, "error": "There is no such cut", "code": "NO_SUCH_CUT"}
+        files = self._cuts.drop(wanted)
+        now = sorted({n for b in self._loaded_with(files) for n in self._cut_names(b)} & set(files))
+        with self._lock:
+            for name in files:
+                self.cut_waiting.pop(name, None)
+            for b in self._loaded_with(files):
+                b["excised_ranges"] = b.get("excised_ranges") or [{"start": 0, "end": 0, "chars": 0}]  # so that it is made anew
+                self._cuts_held.pop(str(b["id"]), None)
+            for i in [i for i, b in self.vault_bricks.items() if set(files) & set(self._cut_names(b))]:
+                self._vault_anew(i)
+        self._try_sync_kv_nonfatal()
+        return {"ok": True, "taken_back": len(wanted), "read_again_now": now, "read_again_when_loaded": sorted(set(files) - set(now))}
+
+    def decide_cut(
+        self, path: str, seen_hash: str, choice: str, start: Optional[int] = None, end: Optional[int] = None, actor: str = "human",
+        *, cut: str = "",
+    ) -> dict[str, Any]:
+        """The person's answer about one cut that does not fit any more. It counts for the text of the file that was shown.
+
+        `cut` is the number of that cut. The file loads when no other one waits; until then the answer has the next question.
+        """
+        if actor != "human":
+            return dict(self._ONLY_THE_PERSON)
+        name = path if path.startswith("note:") else self._cut_path(path)
+        text = self._whole_text(name)
+        if _content_hash(text) != seen_hash:
+            return {"ok": False, "error": "The file has changed since it was shown", "code": "FILE_CHANGED", "seen_hash": _content_hash(text)}
+        if choice == "cut_here" and self._cuts_of_a_copy:
+            return dict(self._IN_A_COPY)
+        if choice not in ("load_anyway", "cut_here", "not_needed") or (self._cuts.look() is not None and self._cuts.damage and choice != "load_anyway"):
+            return {"ok": False, "error": self._cuts.damage or "Unknown choice", "code": "NOT_POSSIBLE"}
+        if not self._cuts.damage:
+            if self._cuts.ids().get(cut) != name:
+                return {"ok": False, "error": "Say which cut this answer is for. There is none with this number in this file", "code": "NO_SUCH_CUT"}
+            if (self.cut_waiting.get(name) or {}).get("seen_hash") != seen_hash:
+                self._still_waits(name, text)
+            if cut not in {f["id"] for f in (self.cut_waiting.get(name) or {}).get("found") or []}:
+                return {"ok": False, "error": "This cut is not in doubt", "code": "NOT_POSSIBLE"}
+        if choice == "load_anyway":
+            self._cuts.let_in(name, text, cut)
+        elif choice == "not_needed":
+            self._cuts.drop([cut])
+        else:
+            a, b = int(start if start is not None else -1), int(end if end is not None else -1)
+            if not 0 <= a < b <= len(text) or not text[a:b].strip():
+                return {"ok": False, "error": "Mark the text that is to be cut", "code": "NOTHING_MARKED"}
+            try:
+                self._cuts.add(name, text, a, b, by=actor, instead_of=cut)
+            except cuts.CutRefused as e:
+                return {"ok": False, "error": str(e), "code": "CANNOT_BE_CUT"}
+            self._own_cut(name, text)
+        if self._still_waits(name, text):
+            return {"ok": True, "choice": choice, "loaded": False, "brick": None, "question": self.cut_question(name)}
+        res = self.mount_entity(name[len("note:") :]) if name.startswith("note:") else self.mount_file(name)
+        return {"ok": True, "choice": choice, "loaded": True, "brick": res["brick"]}
+
+    def _still_waits(self, name: str, text: str) -> bool:
+        try:
+            self._after_cuts(name, text)
+            return False
+        except cuts.CutUnclear:
+            return True
+
+    def take_over_cuts(self, other: "StudioKernel") -> None:
+        """This folder is a copy of the other Studio's folder. What was cut out of a file there stays out here."""
+        self._cuts_of_a_copy = True
+        self._cuts.adopt(other._cuts)
+        self._cuts_made = self._cuts_made or bool(self._cuts.ids()) or self._cuts.damage is not None
+
+    def start_cuts_afresh(self, confirm: bool = False, actor: str = "human") -> dict[str, Any]:
+        """Way out of a damaged list: all earlier cuts end."""
+        if actor != "human":
+            return dict(self._ONLY_THE_PERSON)
+        if confirm is not True:
+            return {"ok": False, "error": "All earlier cuts end, and the model will be able to read their text", "code": "CONFIRM"}
+        self._cuts_made = False
+        aside = self._cuts.start_afresh()
+        self._save_persisted_snapshots()
+        self.cut_waiting.clear()
+        return {"ok": True, "put_aside": aside}
+
+    @staticmethod
+    def _frontmatter_lines(prefix: str, copied: Mapping[str, Any]) -> list[tuple[int, int]]:
+        """Which stretches of the head of a file hold the entries that were copied into another file, in other words perhaps."""
+        spans, at, on = [], 0, False
+        for line in prefix.splitlines(keepends=True):
+            if key := re.match(r"[\"']?([\w-]+)[\"']?\s*:", line):
+                on = key[1] in copied
+            if on:
+                spans.append((at, at + len(line)))
+            at += len(line)
+        return spans
+
+    def _own_cut(self, name: str, whole: str) -> None:
+        """A cut was just noted here: remember that there are cuts, and clear what was made from the file before."""
+        if not self._cuts_made:
+            self._cuts_made = True
+            self._save_persisted_snapshots()
+        self._cuts_seen = self._cuts.version, set(self._cuts.ids())
+        before = set(self._anchor_symbols(name, whole).splitlines()[1:])
+        try:
+            after = set(self._anchor_symbols(name, self._cuts.apply(name, whole).text).splitlines()[1:])
+        except cuts.CutUnclear:
+            after = set()
+        self._clear_after_cut({name}, before - after)
 
     def _read_frontmatter_head(self, rel_posix: str, content: Optional[str] = None) -> dict[str, Any]:
         ext = Path(rel_posix).suffix.lower()
@@ -4987,8 +5454,11 @@ class StudioKernel:
         return view.horizon_rank is not None and (rank is None or rank > view.horizon_rank)
 
     def read_for_model(self, rel_path: str, view: Optional[CallerView] = None, max_bytes: Optional[int] = None) -> tuple[str, str]:
-        """Text and name of a file for a model. A hidden file is not found."""
-        text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_path, actor="agent", max_bytes=max_bytes)
+        """Text and name of a file for a model, without what the person cut out. A hidden file is not found.
+
+        Raises CutUnclear as `as_model_reads` does.
+        """
+        text, rel_posix, _, _ = self.text_for_model(rel_path, actor="agent", max_bytes=max_bytes)
         if not self.model_may_see(rel_posix, view, content=text):
             raise FileNotFoundError("File not found")
         return text, rel_posix
@@ -5802,19 +6272,40 @@ class StudioKernel:
             if part2_text and not part2_text.endswith("\n"):
                 part2_text += "\n"
 
+            at, begin = body_start + body_split, len(orig_text) - len(part2_body.lstrip("\r\n") or part2_body)
+            to = part2_text.rfind(orig_text[begin:])
             part1_bytes, part2_bytes = line_ends.as_before(orig_bytes, part1_text), line_ends.as_before(orig_bytes, part2_text, mark=False)
             part1_text, part2_text = line_ends.text_of(part1_bytes), line_ends.text_of(part2_bytes)
+
+            # The cuts go along first, in one step. If the files cannot be written after that, they come back.
+            as_is = line_ends.text_of(orig_bytes)
+            copied = [
+                (line_ends.place_of(as_is, a), line_ends.place_of(as_is, b)) for a, b in self._frontmatter_lines(fm_prefix, fm2)
+            ] if fm_prefix and fm else []
+            at, begin, to = line_ends.place_of(as_is, at), line_ends.place_of(as_is, begin), line_ends.place_of(part2_text, to)
+            name1, name2 = self._cut_path(rel_posix1), self._cut_path(rel_posix2)
+            cuts_before: dict[str, list[dict[str, Any]]] = {}
+            if self._cuts.touches(name1):
+                cuts_before = self._cuts.rehome({name1: part1_text, name2: part2_text}, [
+                    (name1, as_is, {name1: (0, at, 0), name2: (begin, len(as_is), to)}, {name2: copied}),
+                ])
 
             # Atomically write Part 1 and Part 2
             resolved1.parent.mkdir(parents=True, exist_ok=True)
             tmp1 = resolved1.with_name(resolved1.name + ".kvstudio.tmp")
-            tmp1.write_bytes(part1_bytes)
-            os.replace(tmp1, resolved1)
-
-            resolved2.parent.mkdir(parents=True, exist_ok=True)
             tmp2 = resolved2.with_name(resolved2.name + ".kvstudio.tmp")
-            tmp2.write_bytes(part2_bytes)
-            os.replace(tmp2, resolved2)
+            try:
+                resolved2.parent.mkdir(parents=True, exist_ok=True)
+                tmp1.write_bytes(part1_bytes)
+                tmp2.write_bytes(part2_bytes)
+                os.replace(tmp2, resolved2)
+                os.replace(tmp1, resolved1)
+            except OSError:
+                tmp1.unlink(missing_ok=True)
+                tmp2.unlink(missing_ok=True)
+                if cuts_before:
+                    self._cuts.put_rows(cuts_before)
+                raise
 
             ent1 = self.graph.ensure_file_entity(rel_posix1, content=part1_text)
             ent2 = self.graph.ensure_file_entity(rel_posix2, content=part2_text)
@@ -5863,6 +6354,9 @@ class StudioKernel:
                 {
                     "part1_path": rel_posix1,
                     "part1_previous_bytes": orig_bytes,
+                    "part1_hash": _content_hash(part1_text),
+                    "part2_hash": _content_hash(part2_text),
+                    "pieces": (at, begin, to),  # so much of the file is part 1; from here on it is part 2, and where in it
                     "part2_path": rel_posix2,
                     "part2_entity_id": ent2["id"],
                     "previous_parent_edges": saved_parent_edges,
@@ -5961,7 +6455,7 @@ class StudioKernel:
                     ]
         lines = [f"{_some(names)} {words}" for names, words in (
             (again, "changed on disk, read again"), (gone, "not on disk now. It comes back by itself when it is there again"), (back, "on disk again, back on the deck"),
-            (cut, "changed on disk. A passage is cut out of it, so the model still has the text from before; load it again to renew it"),
+            (cut, "changed on disk, and the place of a cut cannot be found any more. The model does not get it until you decide"),
         ) if names]
         if again or gone or back:
             self._save_persisted_vault()
@@ -5985,7 +6479,8 @@ class StudioKernel:
         """The file is there again: its bricks take their old places, with the text that it has now."""
         try:
             text = self.guardrails.safe_read_text(name, actor="human", max_bytes=None)[0]
-        except (OSError, AccessDeniedByGuardrail):
+            shown = self.as_model_reads(name, text)
+        except (OSError, AccessDeniedByGuardrail, cuts.CutUnclear):  # of an unclear cut the page asks
             return False
         with self._lock:
             for old, behind in self._away.pop(name, []):
@@ -5995,7 +6490,7 @@ class StudioKernel:
                     members = list(here["members"]) if here else []
                     after = next((members.index(m) for m in order[order.index(name) + 1 :] if m in members), len(members))
                     members.insert(after, name)
-                    texts = {**((here or {}).get("member_contents") or {}), name: text}
+                    texts = {**((here or {}).get("member_contents") or {}), name: shown}
                     body = "\n".join(f"### FILE: {m}\n{texts[m].rstrip()}\n" for m in members) + "\n"
                     crate = here or old
                     self._new_text(
@@ -6011,7 +6506,7 @@ class StudioKernel:
                     self.active_bricks.insert(place, old)
                     self.vault_bricks.pop(str(old["id"]), None)
             self._take_over(name, text)
-            self.graph.ensure_file_entity(name, content=text)
+            self.index_file(name, text)
             self.bus_revision += 1
             self._update_active_lens_membership()
         return True
@@ -6026,6 +6521,23 @@ class StudioKernel:
         """Give the text that a file has on disk now (None: it is gone) to all bricks made of it. Says what came of it."""
         if text is None and not self._put_away(name):
             return ""  # only among the bricks that were taken out; the model does not get those
+        if text is not None and self._cuts.touches(key := self._cut_path(name)):
+            mine = [b for b in (*self.active_bricks, *self.vault_bricks.values()) if key in self._cut_names(b)]
+            before = {str(b["id"]): b.get("content") for b in mine}
+            for i in before:
+                self._cuts_held.pop(i, None)
+                self._cuts_held.pop(f"out:{i}", None)
+            if key in self._hold_cuts():
+                return "cut"
+            now = {str(b["id"]): b.get("content") for b in (*self.active_bricks, *self.vault_bricks.values()) if str(b["id"]) in before}
+            if now == before:
+                return ""
+            self._file_revisions[name] = self._file_revisions.get(name, 1) + 1
+            self.bus_revision += 1
+            self.index_file(name, text)
+            return "again"
+        on_disk = text
+        text = None if text is None else self.as_model_reads(name, text)
         parts, whole = [], False
         for b in (*self.active_bricks, *self.vault_bricks.values()):
             if b.get("kind") == "crate" and name in (b.get("members") or []):
@@ -6033,7 +6545,7 @@ class StudioKernel:
             elif b.get("file") == name and self._is_text_of(b, name) and b.get("kind") != "subdoc":
                 old = b.get("content")
                 if b.get("sliced"):
-                    old = text if text is not None and b.get("full_content_hash") == _content_hash(text) else None
+                    old = text if on_disk is not None and b.get("full_content_hash") == _content_hash(on_disk) else None
             else:
                 parts += [b] if b.get("file") == name and b.get("kind") == "subdoc" else []
                 continue
@@ -6062,8 +6574,8 @@ class StudioKernel:
             self._active_brick_keys.pop(bid, None)
         self._file_revisions[name] = self._file_revisions.get(name, 1) + 1  # an editor that still shows the old text cannot save over it
         self.bus_revision += 1
-        if text is not None:
-            self.graph.ensure_file_entity(name, content=text)
+        if on_disk is not None:
+            self.index_file(name, on_disk)
         return "gone" if text is None else "again"
 
     def _replace_checkpoint_source(
@@ -6130,7 +6642,7 @@ class StudioKernel:
             self.vault_bricks.pop(old["id"], None)
             self._pending_patch_ids.discard(old["id"])
             if group_id is None:
-                self._renew_file_bricks(rel, text, but=str(old["id"]))
+                self._renew_file_bricks(rel, text, but=str(updated["id"]))
             self.bus_revision += 1
             self._update_active_lens_membership()
             return True
@@ -6170,6 +6682,11 @@ class StudioKernel:
         preserve_slot: Optional[bool] = None,
     ) -> Optional[dict[str, Any]]:
         with self._lock:
+            if self._cuts.touches(self._cut_path(rel_posix)):  # never the whole text, not even for a moment
+                try:
+                    content = self.as_model_reads(rel_posix, content)
+                except cuts.CutUnclear:
+                    content = ""  # the brick leaves at the next look
             # Rust &mut exclusive split-out: if `rel_posix` is currently packed inside an immutable
             # `&T` crate brick, split it out cleanly so VRAM never holds stale duplicate copies!
             crates_to_drop: list[str] = []
@@ -6395,13 +6912,17 @@ class StudioKernel:
                 if sz <= 0 or sz > max_file_bytes:
                     continue
                 try:
-                    raw_text = p.read_text(encoding="utf-8", errors="replace")
+                    raw_text = cuts.on_disk(p)
                 except OSError:
                     continue
                 if not self.is_path_visible_in_view(rel, eff_view, content=raw_text):
                     continue
                 seen_paths.add(rel)
-                pairs.append((rel, raw_text))
+                try:
+                    pairs.append((rel, self.as_model_reads(rel, raw_text)))
+                except cuts.CutUnclear:  # it waits for the person and is not in the map; all other files go on
+                    if self._cuts.damage:  # then no file fits, and the page says that; not one question for every file
+                        self.cut_waiting.pop(self._cut_path(rel), None)
         return pairs[:max_files]
 
     def _get_or_build_immutable_t0_text(
@@ -7301,7 +7822,7 @@ class StudioKernel:
         if not resolved.exists() or not resolved.is_file():
             raise FileNotFoundError("File not found" if eff_view.principal == "agent" else f"File not found: {rel_posix}")
         try:
-            text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_posix, actor=eff_view.principal, max_bytes=None)
+            text, rel_posix, _, _ = self.text_for_model(rel_posix, actor=eff_view.principal)
         except AccessDeniedByGuardrail:
             if eff_view.principal == "agent":
                 raise FileNotFoundError("File not found")
@@ -7322,6 +7843,13 @@ class StudioKernel:
         is_sliced = content_override is not None and bool(str(content_override).strip())
         brick_text = str(content_override) if is_sliced else text
         slice_info = copy.deepcopy(dict(slice_meta)) if (is_sliced and isinstance(slice_meta, Mapping)) else None
+        name = self._cut_path(rel_posix)
+        cut_out: list[dict[str, Any]] = []
+        if self._cuts.touches(name):
+            after = self._after_cuts(name, self._whole_text(name))
+            if is_sliced and brick_text not in text:
+                raise cuts.CutUnclear(rel_posix, "this part of the file was put together by other means, and something was cut out of the file")
+            cut_out = [] if is_sliced else after.spans()
 
         with self._lock:
             self._push_undo(
@@ -7333,18 +7861,23 @@ class StudioKernel:
                 for b in self.active_bricks:
                     if b.get("tier") == "T2":
                         b["tier"] = "T1"
+            if not is_sliced and self._cuts.touches(name):  # the text may have been read before a cut that was made since
+                after = self._after_cuts(name, self._whole_text(name))
+                brick_text, cut_out = after.text, after.spans()
             existing = next((b for b in self.active_bricks if b["id"] == ent["id"]), None) or self._brick_for_whole_file(rel_posix)
+            if existing and existing.get("kind") == "subdoc" and self._cuts.touches(name):
+                existing = None  # a part of a file with a cut stays a brick of its own
             prior = existing or self.vault_bricks.get(ent["id"])
             new_rev = self._brick_rev_for(existing["id"] if existing else ent["id"], brick_text, prior)
-            # Mounting reads the file again, so earlier cuts come back. Say so instead of hiding it.
+            # A cut that is not on the list, for example one made while the list was damaged, comes back here. Say so.
             restored_chars = 0
-            if prior and _content_hash(str(prior.get("content") or "")) != _content_hash(brick_text):
+            if prior and not cut_out and _content_hash(str(prior.get("content") or "")) != _content_hash(brick_text):
                 restored_chars = sum(int(r.get("chars") or 0) for r in prior.get("excised_ranges") or [])
             if existing:
                 self._now_the_whole_file(existing, rel_posix)
                 self._new_text(
-                    existing, brick_text, rev=new_rev, excised_ranges=[], tier=tier, full_content_hash=_content_hash(text),
-                    residency="TEXT_ONLY", sliced=is_sliced,
+                    existing, brick_text, rev=new_rev, excised_ranges=cut_out, tier=tier, full_content_hash=_content_hash(text),
+                    residency="TEXT_ONLY", sliced=is_sliced, cut_here_only=False,
                 )
                 if slice_info is not None:
                     existing["slice_meta"] = slice_info
@@ -7368,7 +7901,7 @@ class StudioKernel:
                     "full_content_hash": _content_hash(text),
                     "sliced": is_sliced,
                     "tags": list(ent.get("tags") or []),
-                    "excised_ranges": [],
+                    "excised_ranges": cut_out,
                 }
                 if slice_info is not None:
                     brick["slice_meta"] = slice_info
@@ -7378,6 +7911,12 @@ class StudioKernel:
                 else:
                     self.active_bricks.append(brick)
                 self.vault_bricks.pop(brick["id"], None)
+            brick.pop("file_range", None)
+            if is_sliced and text.count(brick_text) == 1:
+                after = self._cuts.apply(name, self._whole_text(name))
+                at = after.text.find(brick_text)
+                if at >= 0:
+                    brick.update(file_range=list(after.in_file(at, at + len(brick_text))), file_hash=_content_hash(self._whole_text(name)))
             self._renew_file_bricks(rel_posix, text, but=str(brick["id"]))  # the file may have changed outside Studio
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
             self.bus_revision += 1
@@ -7450,6 +7989,7 @@ class StudioKernel:
             "sync": sync_res,
             "mid_bus_receipt": mount_receipt,
             "restored_excised_chars": restored_chars,
+            "cuts_kept": {"count": len(cut_out), "chars": sum(r["chars"] for r in cut_out)},
         }, eff_view.principal)
 
     @staticmethod
@@ -7505,11 +8045,18 @@ class StudioKernel:
 
     def _slice_of(
         self, rel_posix: str, raw_text: str, slice_key: Optional[str], start_char: Optional[int], end_char: Optional[int],
-    ) -> tuple[str, str, bool]:
-        """A part of a file: its text, its label, and whether it was clipped."""
+        by_place: bool = False,
+    ) -> tuple[str, str, bool, Optional[tuple[int, int]]]:
+        """A part of a file: its text, its label, whether it was clipped, and from where to where it goes, if that can be said.
+
+        `by_place`: something was cut out of this file. Then the label says the place and never the word that was asked for.
+        """
+        c0 = c1 = None
         if slice_key is not None and str(slice_key).strip():
             skey = str(slice_key).strip()
             if Path(rel_posix).suffix.lower() == ".json":
+                if by_place:
+                    raise cuts.CutPartRefused(rel_posix, "something was cut out of this file, so single parts of its JSON cannot be loaded")
                 doc = json.loads(raw_text)
                 extracted, resolved_label = self._extract_json_slice(doc, skey)
                 slice_body = json.dumps(extracted, indent=2, ensure_ascii=False)
@@ -7522,7 +8069,7 @@ class StudioKernel:
                 c0 = max(0, idx - 400)
                 c1 = min(len(raw_text), idx + 16_000)
                 slice_body = raw_text[c0:c1]
-                slice_label = f"{skey}@{c0}..{c1}"
+                slice_label = f"chars:{c0}..{c1}" if by_place else f"{skey}@{c0}..{c1}"
         elif start_char is not None or end_char is not None:
             c0 = max(0, int(start_char or 0))
             c1 = min(len(raw_text), int(end_char) if end_char is not None else min(len(raw_text), c0 + 32_000))
@@ -7535,9 +8082,10 @@ class StudioKernel:
 
         clipped = False
         if MAX_SUBDOC_OUTPUT_CHARS is not None and len(slice_body) > MAX_SUBDOC_OUTPUT_CHARS:
+            c1 = c0 + MAX_SUBDOC_OUTPUT_CHARS if c0 is not None else None
             slice_body = slice_body[:MAX_SUBDOC_OUTPUT_CHARS] + f"\n... [subdoc slice clipped at {MAX_SUBDOC_OUTPUT_CHARS:,} chars]\n"
             clipped = True
-        return slice_body, slice_label, clipped
+        return slice_body, slice_label, clipped, None if c0 is None or c1 is None else (c0, c1)
 
     @staticmethod
     def _asked_part(part: Mapping[str, Any]) -> dict[str, Any]:
@@ -7558,20 +8106,33 @@ class StudioKernel:
         the new text, else it leaves, and putting it back says why. Returns the ids of the bricks that left the deck.
         What the server holds of them goes at the next sync.
         """
+        name = self._cut_path(rel_posix)
+        listed = text is not None and self._cuts.touches(name)
         new_parts: dict[str, Optional[dict[str, Any]]] = {}
 
         def part(sub_id: str, asked: Mapping[str, Any]) -> Optional[dict[str, Any]]:
             if sub_id not in new_parts:
                 try:
-                    body, label, _ = self._slice_of(rel_posix, text or "", **asked)
-                    title = f"{Path(rel_posix).name} [{label}]"
-                    new_parts[sub_id] = {"content": f"### BRICK: {rel_posix} [{label}]\n{body}\n", "slice_label": label, "title": title}
+                    body, label, _, chars = self._slice_of(rel_posix, text or "", **asked)
+                    new_parts[sub_id] = {
+                        "content": f"### BRICK: {rel_posix} [{label}]\n{body}\n", "slice_label": label, "title": f"{Path(rel_posix).name} [{label}]",
+                        **({"file_range": list(chars), "file_hash": _content_hash(text or "")} if chars else {}),
+                    }
                 except (KeyError, ValueError):
                     new_parts[sub_id] = None
             return new_parts[sub_id]
 
         def renew(b: dict[str, Any]) -> bool:
-            new: Optional[dict[str, Any]] = {"content": text} if text is not None and not b.get("sliced") else None
+            if listed:  # always from the file on disk, by the list of cuts
+                try:
+                    new = self._made_anew(b)
+                except Exception:
+                    return False
+                if b.get("cut_here_only") and not new["gaps"]:
+                    return self._same_but_for_cuts(str(b.get("content") or ""), new["content"])
+                self._put_anew(b, new)
+                return True
+            new = {"content": text} if text is not None and not b.get("sliced") else None
             if b.get("kind") == "subdoc":
                 ent = self.graph.entities.get(str(b["id"]))  # one that was put back by its number does not know its place itself
                 new = part(str(b["id"]), self._asked_part({**(ent.meta if ent else {}), **b}))
@@ -7579,10 +8140,7 @@ class StudioKernel:
                 return False
             if b.get("excised_ranges"):
                 return self._same_but_for_cuts(str(b.get("content") or ""), new["content"])
-            if new["content"] != b.get("content"):
-                self._new_text(b, new["content"], excised_ranges=[], **{k: v for k, v in new.items() if k != "content"})
-                return True
-            b.update(new)
+            self._put_anew(b, {**new, "gaps": []})
             return True
 
         with self._lock:
@@ -7617,13 +8175,15 @@ class StudioKernel:
                 for ent in list(self.graph.entities.values()):
                     if ent.kind != "subdoc" or ent.uri != f"file://{rel_posix}":
                         continue
-                    new = part(ent.id, self._asked_part(ent.meta))
-                    if new is None:
+                    new = None if listed else part(ent.id, self._asked_part(ent.meta))
+                    if listed and self._asked_part(ent.meta)["slice_key"] is None:
+                        ent.content = ""  # made from the file when it is asked for
+                    elif new is None:
                         self.graph.entities.pop(ent.id, None)
                         self.graph.edges = [e for e in self.graph.edges if ent.id not in (e.from_id, e.to_id)]
                     else:
                         ent.content, ent.title = new["content"], new["title"]
-                        ent.meta["slice_label"] = new["slice_label"]
+                        ent.meta.update({k: new[k] for k in ("slice_label", "file_range", "file_hash") if k in new})
                     changed = True
                 if changed and self.graph.auto_persist:
                     self.graph.save_graph()
@@ -7649,11 +8209,15 @@ class StudioKernel:
         kept = {k: brick[k] for k in ("id", "entity_id", "title", "file", "source_file", "kind", "rev", "pinned", "tags") if k in brick}
         return {**kept, "tier": "T4", "residency": "TEXT_ONLY", "content": "", "tokens": 0, "cut_and_changed": True}
 
-    @staticmethod
-    def _now_the_whole_file(brick: dict[str, Any], rel_posix: str) -> None:
-        """A part that took over the text of the whole file is that file from now on."""
+    def _now_the_whole_file(self, brick: dict[str, Any], rel_posix: str) -> None:
+        """A part that took over the text of the whole file is that file from now on, with the number of the file."""
         if brick.get("kind") == "subdoc":
-            brick.update(kind="file", title=Path(rel_posix).name)
+            number = str(self.graph.ensure_file_entity(rel_posix)["id"])
+            for held in (self.brick_page_map, self._cuts_held, self._active_brick_keys):
+                held.pop(brick["id"], None)
+            self._pending_patch_ids.discard(brick["id"])
+            self.vault_bricks.pop(number, None)
+            brick.update(id=number, entity_id=number, kind="file", title=Path(rel_posix).name)
             for key in ("slice_key", "slice_label", "source_chars", "asked"):
                 brick.pop(key, None)
 
@@ -7671,15 +8235,21 @@ class StudioKernel:
         resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=actor)
         if not resolved.exists() or not resolved.is_file():
             raise FileNotFoundError(f"File not found: {rel_posix}")
-        raw_text, rel_posix, _, _ = self.guardrails.safe_read_text(
-            rel_posix, actor=actor, max_bytes=MAX_SUBDOC_READ_BYTES
-        )
+        raw_text, rel_posix, _, _ = self.text_for_model(rel_posix, actor=actor, max_bytes=MAX_SUBDOC_READ_BYTES)
         if actor == "agent" and not self.model_may_see(rel_posix, view, content=raw_text):
             raise FileNotFoundError("File not found")
         source_size = len(raw_text)
+        name = self._cut_path(rel_posix)
+        whole, after = self._look_once(name, {})
+        by_place = bool(after.gaps)
         asked = {"slice_key": slice_key if str(slice_key or "").strip() else None, "start_char": start_char, "end_char": end_char}
-        slice_body, slice_label, clipped = self._slice_of(rel_posix, raw_text, slice_key, start_char, end_char)
+        slice_body, slice_label, clipped, chars = self._slice_of(rel_posix, raw_text, slice_key, start_char, end_char, by_place)
+        if by_place and chars:
+            slice_key, asked = None, {"slice_key": None, "start_char": chars[0], "end_char": chars[1]}
 
+        place: dict[str, Any] = {}  # which stretch of the file this is, so that a later cut in the file can be applied to it
+        if chars and raw_text == after.text:  # else something was cut or written since; then the part is found by what was asked for
+            place = {"file_range": list(after.in_file(*chars)), "file_hash": _content_hash(whole)}
         sub_id = slugify_id("subdoc", f"{rel_posix}_{slice_label}")
         content = f"### BRICK: {rel_posix} [{slice_label}]\n{slice_body}\n"
 
@@ -7702,6 +8272,7 @@ class StudioKernel:
                 "asked": asked,
                 "source_chars": source_size,
                 "clipped": clipped,
+                **place,
             },
             "content": content,
         }
@@ -7740,6 +8311,7 @@ class StudioKernel:
                 "content": content,
                 "tags": list(ent.get("tags") or []),
                 "excised_ranges": [],
+                **place,
             }
             self.active_bricks = [b for b in self.active_bricks if b["id"] != sub_id] + [brick]
             self.vault_bricks.pop(sub_id, None)
@@ -7772,6 +8344,8 @@ class StudioKernel:
                     if eff_view.principal == "agent":
                         raise FileNotFoundError("File not found")
                     raise AccessDeniedByGuardrail(entity_id, "Hidden in caller view", actor=eff_view.principal, mode="deny")
+                if any(self._cuts.touches(n) for n in self._cut_names(recalled)) and not recalled.get("cut_here_only"):
+                    self._put_anew(recalled, self._made_anew(recalled))
                 self._push_undo("kv_mount", f"Put back {recalled.get('title', entity_id)}", self._bricks_snapshot())
                 self.vault_bricks.pop(entity_id, None)
                 prev_residency = str(recalled.get("residency") or "TEXT_ONLY")
@@ -7837,6 +8411,12 @@ class StudioKernel:
         if uri.startswith("file://") and ent.get("kind") != "subdoc":
             return self.mount_file(uri[len("file://") :], tier=eff_tier, actor=eff_view.principal, view=eff_view)
         content = str(ent.get("content") or "")
+        for n in self._cut_names({"id": ent["id"], "kind": ent.get("kind"), "source_file": (ent.get("meta") or {}).get("source_file"), "ttl_turns": ent.get("ttl_turns")}):
+            if self._cuts.touches(n):
+                part = {"id": ent["id"], "kind": ent.get("kind"), "file": (ent.get("meta") or {}).get("source_file"), "slice_label": (ent.get("meta") or {}).get("slice_label"), "asked": (ent.get("meta") or {}).get("asked")}
+                content = self._made_anew(part)["content"]
+        if not content and ent.get("kind") == "subdoc":
+            raise KeyError("This part was loaded before something was cut out of its file; load the part again")
         with self._lock:
             self._push_undo(
                 "kv_mount",
@@ -8063,13 +8643,13 @@ class StudioKernel:
         """Where something was cut out of a brick: the place of each mark, and how many characters of the file it stands for."""
         return [(m.start(), m.end(), int(m[1])) for m in _MARK.finditer(content)]
 
-    def cut_needs_text(self, brick_id: str, start: int, end: int, actor: str = "human") -> Optional[dict[str, Any]]:
-        """The answer to a cut that does not say what it means, in a brick with a gap: its places may be those from before.
+    def cut_needs_text(self, brick_id: str, start: int, end: int, actor: str = "human", revision: Any = None) -> Optional[dict[str, Any]]:
+        """The answer to a cut that does not say what it means: its places may be those from before another cut or edit.
 
         It shows what stands at the place now, so that nobody sends the same places again without having looked.
         """
         with self._lock:
-            gap = next((b for b in self.active_bricks if b["id"] == brick_id and self._marks(str(b.get("content") or ""))), None)
+            gap = next((b for b in self.active_bricks if b["id"] == brick_id and (revision is None or self._marks(str(b.get("content") or "")))), None)
             if gap is None:
                 return None
             content = str(gap.get("content") or "")
@@ -8078,39 +8658,9 @@ class StudioKernel:
                 now = {}
         return {
             "ok": False, "code": "SAY_WHAT_IS_MEANT", **now,
-            "error": "Nothing was cut: something was cut out of this brick before, so places in it may have moved. Read the brick again first. "
+            "error": "Nothing was cut: places in this brick may have moved since you looked. Read the brick again first. "
                      "Then send the places in it together with the text that is meant (text), or the path of the file instead of the brick.",
         }
-
-    def _place_in_brick(self, brick: Mapping[str, Any], whole: str, start: int, end: int) -> Optional[tuple[int, int]]:
-        """Where a stretch of the file stands in a brick, with the marks it touches. (0, 0): it is not in this brick.
-
-        None: this brick is not what the file on disk gives, apart from what was cut out of it.
-        """
-        content, head, piece, first = str(brick.get("content") or ""), 0, whole, 0
-        if brick.get("kind") == "subdoc":
-            label = re.search(r"(?:^chars:|@)(\d+)\.\.(\d+)$", str(brick.get("slice_label") or ""))
-            if not label or not content.endswith("\n"):
-                return None
-            head, first, piece = content.index("\n") + 1, int(label[1]), whole[int(label[1]) : int(label[2])]
-            content = content[:-1]
-        elif brick.get("kind") != "file":
-            return None
-        a, b = max(start - first, 0), min(end - first, len(piece))
-        at, in_file, place = head, 0, []  # stretches of the brick that hold a part of what was marked
-        for m0, m1, gone in [*((x, y, n) for x, y, n in self._marks(content) if x >= head), (len(content), len(content), 0)]:
-            size = m0 - at
-            if content[at:m0] != piece[in_file : in_file + size]:
-                return None
-            if a < in_file + size and b > in_file:
-                place += [at + max(a - in_file, 0), at + min(b - in_file, size)]
-            in_file += size
-            if a < in_file + gone and b > in_file:
-                place += [m0, m1]
-            in_file, at = in_file + gone, m1
-        if in_file != len(piece):
-            return None
-        return (min(place), max(place)) if place and a < b else (0, 0)
 
     def _new_text(self, brick: dict[str, Any], text: str, **more: Any) -> None:
         """Give a loaded brick another text. Everything is worked out first and set in one step, so that whoever reads the
@@ -8133,52 +8683,55 @@ class StudioKernel:
         self._fronts.forget(target["id"], [target["file"]] if target.get("file") else [])
         return gone
 
-    def _still_in(self, marked: str) -> list[str]:
-        """Loaded bricks in which the same text still stands, because only the marked place is cut."""
-        marked = marked.strip()
-        return [
-            str(b.get("title") or b["id"]) for b in self.active_bricks if len(marked) >= 4 and marked in str(b.get("content") or "")
-        ]
-
     def cut_from_editor(self, path: str, start: int, end: int, text: str, unit: str = "characters", actor: str = "human") -> dict[str, Any]:
-        """Cut a passage that was marked in an editor out of the loaded file, and out of its loaded parts.
+        """Cut a passage that was marked in an editor. It is cut in the file, which does not have to be loaded.
 
         An editor shows the file: without the gaps that a brick has after a cut, and with its own way of counting. So the
         places count in the file, `text` is what was marked, and nothing is cut unless that very text stands there.
         """
+        if self._cuts_of_a_copy:
+            return dict(self._IN_A_COPY)
         rel_posix = self.guardrails.check_file_access(path, op="read", actor=actor)[1]
-        whole = self.guardrails.safe_read_text(rel_posix, actor=actor, max_bytes=None)[0]
-        if not self.is_path_visible_in_view(rel_posix, self.resolve_view(None, actor=actor), content=whole):
-            raise FileNotFoundError(rel_posix)
-        a, b = line_ends.from_editor(whole, start, unit), line_ends.from_editor(whole, end, unit)
-        if a is None or b is None or a >= b or line_ends.plain(whole[a:b]) != line_ends.plain(text):
-            return {"ok": False, "code": "TEXT_CHANGED", "error": "Nothing was cut: the file on disk has another text at this place. "
-                    "Save the file, or open it again, and mark the passage once more."}
-        if not text.strip():
-            return {"ok": False, "code": "NOTHING_MARKED", "error": "Nothing was cut: there are only blanks in the marked passage."}
+        name = self._cut_path(rel_posix)
         with self._lock:
-            mine = [x for x in self.active_bricks if self._is_text_of(x, rel_posix)]
-            places = {str(x["id"]): self._place_in_brick(x, whole, a, b) for x in mine}
-            if not mine:
-                return {"ok": False, "code": "NOT_LOADED", "error": "Nothing was cut: this file is not loaded by itself."}
-            if any(places[str(x["id"])] is None and x.get("kind") != "subdoc" for x in mine):
-                return {"ok": False, "code": "TEXT_CHANGED", "error": "Nothing was cut: what is loaded is not what the file has now. "
-                        "Load the file again, then mark the passage once more."}
-            hit = [(x, *p) for x in mine if (p := places[str(x["id"])]) and p[1]]
-            if not hit:
-                return {"ok": False, "code": "NOT_LOADED", "error": "Nothing was cut: this passage is in no loaded part of the file."}
-            self._push_undo("kv_excise", f"Excised chars {a}..{b} from {rel_posix}", self._bricks_snapshot())
-            for x, s, e in hit:
-                self._cut_out(x, s, e)
-            still = self._still_in(line_ends.plain(text)) or self._still_in(whole[a:b])
-        for x, _, _ in hit:
-            self.adapter.evict_brick(x["id"])
+            whole = self.guardrails.safe_read_text(rel_posix, actor=actor, max_bytes=None)[0]
+            if not self.is_path_visible_in_view(rel_posix, self.resolve_view(None, actor=actor), content=whole):
+                raise FileNotFoundError(rel_posix)
+            a, b = line_ends.from_editor(whole, start, unit), line_ends.from_editor(whole, end, unit)
+            if a is None or b is None or a >= b or line_ends.plain(whole[a:b]) != line_ends.plain(text):
+                return {"ok": False, "code": "TEXT_CHANGED", "error": "Nothing was cut: the file on disk has another text at this place. "
+                        "Save the file, or open it again, and mark the passage once more."}
+            if not text.strip():
+                return {"ok": False, "code": "NOTHING_MARKED", "error": "Nothing was cut: there are only blanks in the marked passage."}
+            undo = self._bricks_snapshot()
+            try:
+                noted = self._cuts.add(name, whole, a, b, by=actor)
+            except cuts.CutRefused as why:
+                return {"ok": False, "error": f"Nothing was cut. {why}", "code": "CANNOT_BE_CUT"}
+            except (OSError, RuntimeError) as why:
+                return {"ok": False, "error": f"Nothing was cut, because the list of cuts cannot be used: {why}", "code": "NOT_POSSIBLE"}
+            self._push_undo("kv_excise", f"Excised chars {a}..{b} from {rel_posix}", {**undo, "cut_ids": [noted["id"]] if noted["new"] else []})
+            loaded = [str(x["id"]) for x in self._loaded_with([name])]
+            late = self._after_noting(name, whole)
+            also = self._also_in(whole[a:b])
+            running = bool(self._pinned_generations)
         sync_res = self._try_sync_kv_nonfatal()
-        self.emit("state_sync", {"reason": "kv_excise", "brick_id": hit[0][0]["id"], "bus_revision": self.bus_revision})
+        late += self._left_after_cut(name)
+        self.emit("state_sync", {"reason": "kv_excise", "file": name, "bus_revision": self.bus_revision})
         return {
-            "ok": True, "brick_ids": [x["id"] for x, _, _ in hit], "removed_chars": b - a, "still_in": still, "sync": sync_res,
-            "notice": f"The same text still stands elsewhere in: {', '.join(still)}." if still else "",
+            "ok": True, "file": name, "brick_ids": loaded, "removed_chars": b - a, "stays_out": True, "cut_ids": [noted["id"]],
+            "copies_cut": noted["copies_cut"], "copies_left": noted["copies_left"], "still_in": also, "question_running": running,
+            "notice": (f"The same text still stands elsewhere in: {', '.join(also)}. " if also else "") + self._copies_in_words(noted) + CUT_NOTICE + late,
+            "sync": sync_res,
         }
+
+    def _after_noting(self, name: str, whole: str, brick_id: str = "") -> str:
+        """The cut is on the list. Clear what was made before it. That the graph cannot be written is told, and stops nothing."""
+        with self.graph.saving_can_wait() as failed:
+            self._own_cut(name, whole)
+            self._cuts_held.pop(brick_id, None)
+            self._hold_cuts()
+        return f" The cut holds, but the file of the graph could not be written ({failed[0]}). Until it can, names of old parts stay in it." if failed else ""
 
     def excise_brick_range(
         self,
@@ -8190,6 +8743,8 @@ class StudioKernel:
         seen_hash: Optional[str] = None,
     ) -> dict[str, Any]:
         """Surgically excise a character/page range with optimistic revision check. `seen_hash`: of the text that is meant."""
+        if self._cuts_of_a_copy:
+            return dict(self._IN_A_COPY)
         with self._lock:
             target = next((b for b in self.active_bricks if b["id"] == brick_id), None)
             if not target:
@@ -8205,24 +8760,119 @@ class StudioKernel:
             if seen_hash is not None and seen_hash != _content_hash(content[s:e]):
                 return {"ok": False, "code": "TEXT_CHANGED", "error": "Nothing was cut: another text stands at this place by now. Look at the brick again."}
 
-            self._push_undo(
-                "kv_excise",
-                f"Excised chars {s}..{e} from {target.get('title', brick_id)}",
-                {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
-            )
-            gone = self._cut_out(target, s, e)
+            if self._is_auto_anchor(target) or target.get("tier") == "W0":
+                return {"ok": False, "error": "Studio writes this brick itself. Change the working memory, or the file, instead.", "code": "NOT_A_FILE"}
+            marked = content[s:e]
+            undo: dict[str, Any] = {**self._bricks_snapshot(), "cut_ids": []}
+            names, noted, whole, late = self._cut_names(target), None, "", ""
+            if names and not marked.strip():
+                return {"ok": False, "error": "There are only blanks in that passage", "code": "NOTHING_MARKED"}
+            if names:
+                try:
+                    name, whole, a, b = self._place_in_file(target, s, e)
+                except cuts.CutUnclear as why:
+                    return {"ok": False, "error": why.reason, "code": "FILE_CHANGED"}
+                except cuts.CutRefused as why:
+                    return {"ok": False, "error": str(why), "code": "CANNOT_BE_CUT"}
+                if not self._marks(marked) and marked != whole[a:b] and "EXCISED" not in marked:
+                    return {"ok": False, "error": "Nothing was cut: this place could not be found in the file. Look at the brick again", "code": "FILE_CHANGED"}
+                try:
+                    noted = self._cuts.add(name, whole, a, b, by=actor)
+                    undo["cut_ids"] = [noted["id"]]
+                    if not noted["new"]:
+                        undo["cut_ids"] = []  # it was on the list already, and taking this one back must not take that one along
+                except cuts.CutRefused as why:
+                    return {"ok": False, "error": str(why), "code": "CANNOT_BE_CUT"}
+                except (OSError, RuntimeError):
+                    pass  # the list is damaged or cannot be written; the answer says so
+            self._push_undo("kv_excise", f"Excised chars {s}..{e} from {target.get('title', brick_id)}", undo)
+            if noted:
+                late = self._after_noting(name, whole, brick_id)
+                target = next((b for b in self.active_bricks if b["id"] == brick_id), target)
+            else:
+                self._cut_out(target, s, e)
+                target["cut_here_only"] = bool(names)  # when the person loads the file again the text is back
+            also = self._also_in(marked)
+            running = bool(self._pinned_generations)
 
         gpu_evict = self.adapter.evict_brick(brick_id)
         sync_res = self._try_sync_kv_nonfatal()
+        late += self._left_after_cut(name) if noted else ""
         self.emit("state_sync", {"reason": "kv_excise", "brick_id": brick_id, "bus_revision": self.bus_revision})
         return {
             "ok": True,
             "brick_id": brick_id,
             "revision": target["rev"],
-            "removed_chars": gone,
+            "removed_chars": e - s,
+            "stays_out": noted is not None,
+            "cut_ids": [noted["id"]] if noted else [],
+            "copies_cut": noted["copies_cut"] if noted else 0,
+            "copies_left": noted["copies_left"] if noted else None,
+            "notice": self._copies_in_words(noted) + CUT_NOTICE + late if noted else (
+                "Cut from this brick only. " + (
+                    "The list of cuts cannot be used, so the text comes back when the file is read again."
+                    if names else "Nothing is remembered: a later brick with the same number is a new text."
+                )
+            ),
+            "same_text_also_in": also,
+            "question_running": running,
             "gpu_evict": gpu_evict,
             "sync": sync_res,
         }
+
+    @staticmethod
+    def _copies_in_words(noted: Mapping[str, Any]) -> str:
+        cut, left = noted["copies_cut"], noted["copies_left"]
+        times = lambda n: "1 more time" if n == 1 else f"{n} more times"  # noqa: E731
+        return (f"The same text stands in this file {times(cut)}, and is cut there too. " if cut else "") + (
+            f"The same characters stand in this file {times(left)}. These copies stay, because the passage is so short. " if left else "")
+
+    _IN_A_COPY = {
+        "ok": False, "error": "This folder is a copy for a comparison. Cut the text in the folder it was copied from; it stays out here too then.",
+        "code": "COPY_OF_A_FOLDER",
+    }
+
+    def _also_in(self, marked: str) -> list[str]:
+        """Loaded bricks that have the same text, for example another file."""
+        marked = marked.strip()
+        return sorted({
+            str(b.get("file") or b.get("title")) for b in self.active_bricks if len(marked) >= cuts.SHORT and marked in str(b.get("content") or "")
+        })
+
+    def _place_in_file(self, brick: Mapping[str, Any], start: int, end: int) -> tuple[str, str, int, int]:
+        """Which stretch of which file this stretch of a brick is: name, whole text of the file, start and end.
+
+        Raises CutUnclear when the brick is not what the file on disk gives now, or when it cannot be said.
+        """
+        names, changed = self._cut_names(brick), "the file has changed since it was loaded; load it again and look"
+        files: dict[str, tuple[str, cuts.AfterCuts]] = {}
+        new = self._made_anew(brick, files)
+        if brick.get("content") != new["content"]:
+            raise cuts.CutUnclear(names[0], changed)
+        if brick.get("kind") == "crate":
+            at = 0
+            for member, name in zip(brick["members"], names):
+                body = str(brick["member_contents"][member])
+                begin = at + len(f"### FILE: {member}\n")
+                stop = begin + len(body.rstrip())
+                if begin <= start and end <= stop:
+                    whole, after = files[name]
+                    return (name, whole, *after.in_file(start - begin, end - begin))
+                at = stop + 2
+            raise cuts.CutUnclear(names[0], "mark text of one file only")
+        name, (whole, after) = names[0], files[names[0]]
+        if brick.get("kind") != "subdoc" and not brick.get("sliced"):
+            return (name, whole, *after.in_file(start, end))
+        if not (new.get("file_range") or brick.get("sliced")):
+            raise cuts.CutRefused("This part is put together from the data of the file, so Studio cannot say where the passage stands in it. "
+                                  "Please load the file itself and cut there")
+        a, b = new.get("file_range") or brick["file_range"]
+        head = 0 if brick.get("sliced") else str(brick["content"]).index("\n") + 1
+        ahead = len(after.of_file(0, a)) if a else 0
+        x, y = max(start - head, 0), min(end - head, len(after.of_file(a, b)))
+        if x >= y:
+            raise cuts.CutUnclear(name, "mark text of the file, not its heading")
+        return (name, whole, *after.in_file(ahead + x, ahead + y))
 
     def _bricks_snapshot(self) -> dict[str, Any]:
         return {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)}
@@ -8407,6 +9057,7 @@ class StudioKernel:
         system_prompt: Optional[str] = None,
         tries: int = 4,  # so often it starts again because a file was forgotten while it ran
     ) -> dict[str, Any]:
+        self._hold_cuts()
         adapter = self.adapter
         narrowed = view is not None and (view.horizon_rank is not None or view.strip_summaries)
         plan = adapter.begin_plan() if isinstance(adapter, HeliosAdapter) and not narrowed else None
@@ -8465,6 +9116,7 @@ class StudioKernel:
             with self._lock:
                 self.active_bricks = copy.deepcopy(override_bricks)
                 self.bus_revision += 1
+                self._hold_cuts()
 
         # A local plan can skip extraction only after checking registry liveness.
         fast_key_prefix: Optional[tuple[Any, ...]] = None
@@ -8519,7 +9171,8 @@ class StudioKernel:
             self._ensure_t0_anchor_if_needed(view=eff_view)
 
         with self._lock:
-            source_bricks = copy.deepcopy(override_bricks) if (override_bricks is not None and is_narrowed_view) else list(self.active_bricks)
+            self._hold_cuts()  # again: another thread may have loaded a text that it had read before a cut
+            source_bricks = self._held_copies(override_bricks) if (override_bricks is not None and is_narrowed_view) else list(self.active_bricks)
             ordered = self._order_bricks_by_laws(source_bricks)
             snap_rev = self.bus_revision
 
@@ -9033,6 +9686,7 @@ class StudioKernel:
 
     def _try_sync_kv_nonfatal(self) -> dict[str, Any]:
         with self._lock:
+            self._hold_cuts()
             if self._defer_kv_sync_depth > 0:
                 return {"ok": True, "deferred": True}
         try:
@@ -9098,7 +9752,7 @@ class StudioKernel:
             if uri.startswith("file://"):
                 rel_file = uri[7:]
                 try:
-                    content, rel_posix, _, _ = self.guardrails.safe_read_text(rel_file, actor=actor, max_bytes=None)
+                    content, rel_posix, _, _ = self.text_for_model(rel_file, actor=actor)
                     rel_file = rel_posix
                 except Exception:
                     return
@@ -9366,6 +10020,7 @@ class StudioKernel:
         seen: set[str] = set()
         skipped_denied: list[str] = []
         skipped_missing: list[str] = []
+        skipped_cut: list[str] = []  # a cut in them does not fit any more; the person is asked
 
         for d in descs:
             bid = d["id"]
@@ -9399,12 +10054,15 @@ class StudioKernel:
             hydrated: Optional[dict[str, Any]] = None
             if rel_file and d.get("kind") != "subdoc":
                 try:
-                    text, rel_posix, _, _ = self.guardrails.safe_read_text(str(rel_file), actor=actor, max_bytes=None)
+                    text, rel_posix, _, _ = self.text_for_model(str(rel_file), actor=actor)
                 except AccessDeniedByGuardrail:
                     skipped_denied.append(str(rel_file))
                     continue
                 except FileNotFoundError:
                     skipped_missing.append(str(rel_file))
+                    continue
+                except cuts.CutUnclear:
+                    skipped_cut.append(str(rel_file))
                     continue
                 if actor == "agent":
                     tag_denied, _ = self._is_file_tag_denied_for_agent(rel_posix, content=text)
@@ -9531,6 +10189,7 @@ class StudioKernel:
             "restored_ids": restored_pub_ids,
             "skipped_denied": skipped_denied,
             "skipped_missing": skipped_missing,
+            "skipped_cut": skipped_cut,
             "evicted_orphans": orphan_ids,
             "undo_event_id": undo_ev["id"],
             "bus_revision": self.bus_revision,
@@ -11247,11 +11906,13 @@ class StudioKernel:
                 meant = args.get("text")
                 res = meant is None and self.cut_needs_text(
                     str(args.get("brick_id") or ""), int(args.get("start_char", 0)), int(args.get("end_char", 0)), eff_view.principal,
+                    args.get("expected_revision"),
                 ) or self.excise_brick_range(
                     str(args.get("brick_id") or ""),
                     int(args.get("start_char", 0)),
                     int(args.get("end_char", 0)),
                     actor=eff_view.principal,
+                    expected_revision=int(args["expected_revision"]) if args.get("expected_revision") is not None else None,
                     seen_hash=_content_hash(str(meant)) if meant is not None else None,
                 )
                 return {"ok": res.get("ok", False), "status": "completed", "tool_name": tool_name, "result": res}
@@ -12727,6 +13388,8 @@ class StudioKernel:
             "- `list_workspace_files(prefix)` — list allowed workspace files",
             "- `read_workspace_file(path)` — read an allowed workspace file",
             "- `kv_mount_file(path, tier)` — mount a workspace file onto GPU KV bus (`T1` or `T2`)",
+            "- `kv_excise_range(brick_id, start_char, end_char, text)` — cut a passage out of a mounted brick; `text` is the passage itself, "
+            "so that a place that has moved cuts nothing",
             "- `kv_evict_brick(brick_id)` — evict an exact brick ID from active GPU VRAM to T4 Vault",
         ]
         if incognito:
@@ -12958,6 +13621,7 @@ class StudioKernel:
 
         eff_auto_page = self.auto_page_turns if auto_page_turns is None else bool(auto_page_turns)
         with self._lock:
+            self._hold_cuts()
             raw_bricks = copy.deepcopy(self.active_bricks)
             thr = self.threads.get(tid) or {}
             if eff_auto_page:
@@ -13186,6 +13850,7 @@ class StudioKernel:
                     session_id=session_id,
                 )
                 for attempt in range(MOST_ATTEMPTS):
+                    before = self._fronts.forgotten
                     files = self.loaded_files(chat_view) | read_files
                     if use_native_kv:
                         # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
@@ -13301,12 +13966,12 @@ class StudioKernel:
                             stream_kwargs["tail_only"] = True
                     except Exception:
                         pass
-                    if not self.hidden_since(chat_view, files, gpu_ids):
-                        break  # nothing was hidden while the question was put together, which can take minutes
+                    if self._fronts.forgotten == before and not self.hidden_since(chat_view, files, gpu_ids):
+                        break  # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
                 else:
                     self.perf.abort_stream(stream_req_id)
                     raise RuntimeError(
-                        f"Nothing was sent: files whose text is in this question were hidden from models meanwhile. Ask again."
+                        "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
                     )
                 round_stats: dict[str, Any] = {}
                 try:

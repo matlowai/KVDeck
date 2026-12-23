@@ -346,6 +346,14 @@ class CodingABCoordinator:
                     pass
         return keys
 
+    @property
+    def _copies_of_this_folder(self) -> set[str]:
+        """What was cut out of a file of this folder stays out in its copies too. Not known: every copy counts."""
+        try:
+            return set(json.loads((self._sandboxes_dir / "copies.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            return {str(p.resolve()) for p in self._sandboxes_dir.iterdir() if p.is_dir()}
+
     def _get_kernel_for_dir(self, dir_path: Path) -> Any:
         resolved = str(dir_path.resolve())
         primary_root = str(Path(self.primary_kernel.workspace_root).resolve())
@@ -354,6 +362,8 @@ class CodingABCoordinator:
         with self._lock:
             existing = self._aux_kernels.get(resolved)
             if existing is not None:
+                if resolved in self._copies_of_this_folder:
+                    existing.take_over_cuts(self.primary_kernel)
                 return existing
             from kvlink.studio.kernel import StudioKernel
             aux = StudioKernel(
@@ -361,6 +371,8 @@ class CodingABCoordinator:
                 adapter=self.primary_kernel.adapter,
                 state_dir=Path(self.primary_kernel.state_dir) / "ab_aux_states" / uuid.uuid4().hex[:8],
             )
+            if resolved in self._copies_of_this_folder:
+                aux.take_over_cuts(self.primary_kernel)
             self._aux_kernels[resolved] = aux
             return aux
 
@@ -567,10 +579,15 @@ class CodingABCoordinator:
         except (OSError, subprocess.SubprocessError):
             tracked = set()
         # Without a test certificate or a folder named `secrets` the project's own tests fail. Git gives them to everybody anyway.
-        return safe_clone_project_dir(
+        copy = safe_clone_project_dir(
             src, self._sandboxes_dir, label, rules=k.guardrails.get_policy(),
             keep=lambda rel: k.model_may_see(rel, view) or rel in tracked and not k.hidden_by_the_person(rel, view),
         )
+        known = self._copies_of_this_folder
+        if str(src.resolve()) in known | {str(Path(self.primary_kernel.workspace_root).resolve())}:
+            known.add(str(copy.resolve()))
+        (self._sandboxes_dir / "copies.json").write_text(json.dumps(sorted(known)), encoding="utf-8")
+        return copy
 
     def clone_dir_a_to_b(self, label: str = "pi_sandbox") -> dict[str, Any]:
         with self._lock:

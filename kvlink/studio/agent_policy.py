@@ -43,6 +43,7 @@ from kvlink.studio.coding_tools import (
     format_head_tail,
     is_ephemeral_scratch_path,
 )
+from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.typed_text import as_typed
 
@@ -1249,9 +1250,7 @@ class KVOSPolicy:
                     if not rel or is_ephemeral_scratch_path(rel):
                         continue
                     try:
-                        text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(
-                            rel, actor="agent", max_bytes=None
-                        )
+                        text, rel_posix, _, _ = self.kernel.text_for_model(rel, actor="agent")
                         existing, in_crate, stored_hash = self._find_mounted_file(rel_posix)
                         if existing is not None and stored_hash == _sha16(text) and not existing.get("sliced"):
                             continue
@@ -1280,6 +1279,11 @@ class KVOSPolicy:
                     except FileNotFoundError:
                         if self.kernel._replace_checkpoint_source(rel, None):
                             flushed.append(rel)
+                    except CutUnclear:
+                        retained_dirty.add(rel)
+                        failed_files.append({
+                            "path": rel, "kind": "cut_unclear", "error": "This file is not loaded. The person has to decide about a cut in it.",
+                        })
                     except AccessDeniedByGuardrail as exc:
                         retained_dirty.add(rel)
                         failed_files.append({
@@ -1787,6 +1791,10 @@ class KVOSPolicy:
                 try:
                     text, _ = self.kernel.read_for_model(rel, view)
                 except (FileNotFoundError, AccessDeniedByGuardrail):
+                    continue
+                except CutUnclear:
+                    snippets.append(f"#### NOT LOADED: {rel}\nThe person cut something out of this file, and the file has changed since. "
+                                    "Do not guess what is in it. The person has to decide in Studio.")
                     continue
                 files.add(rel)
                 snippets.append(f"#### MOUNTED BRICK: {rel}\n{text[:12000]}")

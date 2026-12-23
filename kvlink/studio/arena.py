@@ -684,7 +684,8 @@ class ArenaEngine:
                 finfo = self.kernel.read_file(str(rel), actor="human")
                 if rel not in self.sprawl_pasted_files and self.kernel.model_may_see(finfo["path"], content=finfo["content"]):
                     self.sprawl_pasted_files.add(str(rel))
-                    pasted_file_blocks.append(f"### FILE: {finfo['path']}\n{finfo['content']}\n")
+                    text = self.kernel.text_for_model(finfo["path"], actor="human")[0]
+                    pasted_file_blocks.append(f"### FILE: {finfo['path']}\n{text}\n")
                 mres = self.kernel.mount_file(str(rel), tier="T1", actor="human")
                 mounted_delta.append({
                     "id": mres["brick"]["id"],

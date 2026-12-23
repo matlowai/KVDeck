@@ -1,0 +1,353 @@
+"""Everything that puts a file in front of a model asks `text_for_model` or `as_model_reads`.
+
+The first test reads the source: a new place that reads files fails until somebody says why it may. The others put a rule
+into `as_model_reads` that takes one word out, and look for that word in what a model gets. CPU only.
+"""
+from __future__ import annotations
+
+import ast
+import collections
+import json
+from pathlib import Path
+
+import pytest
+
+import kvlink.studio
+from kvlink.studio import adapters
+from kvlink.studio.arena import ArenaEngine
+from kvlink.studio.kernel import StudioKernel
+
+from test_brick_fronts import FrontAdapter
+
+READS = {"on_disk", "safe_read_text", "read_text", "read_bytes", "open", "fdopen", "read_file", "safe_read_file"}
+
+# Why each place may read files by itself. What stands under MODEL passes the text through `as_model_reads` first.
+MODEL = """
+kernel.py:StudioKernel._bring_back
+kernel.py:StudioKernel._collect_static_anchor_pairs
+kernel.py:StudioKernel.auto_route_document
+kernel.py:StudioKernel.text_for_model
+"""
+# Tools with which an agent searches and reads the folder. They give the file as it is.
+AGENT_TOOLS = """
+coding_tools.py:CodingToolbox._sync_external_mutations
+coding_tools.py:CodingToolbox.edit_file
+coding_tools.py:CodingToolbox._execute
+coding_tools.py:CodingToolbox.grep_code
+coding_tools.py:CodingToolbox.read_file
+coding_tools.py:CodingToolbox.write_file
+kernel.py:StudioKernel._execute_core_tool
+kernel.py:StudioKernel.read_file
+mem_search.py:StudioMemSearchIndex.sync_from_workspace
+server.py:StudioRequestHandler.do_GET
+source_views.py:resolve_python_view
+"""
+# The person at the page sees it, or it is written, counted, hashed, compared or only looked at for tags and names.
+PERSON_OR_WRITING = """
+kernel.py:StudioKernel.read_changed_files
+kernel.py:StudioKernel._agent_hid
+arena.py:ArenaEngine.capture_index_snapshot
+cockpit_actions.py:CockpitActions._apply
+coding_workspace_api.py:_count_file_lines_safe
+coding_workspace_api.py:_scan_skill_dir
+coding_workspace_api.py:get_git_file_diff
+coding_workspace_api.py:scan_project_customizations
+kernel.py:StudioKernel._expand_and_hash_library_paths
+kernel.py:StudioKernel._read_frontmatter_head
+kernel.py:StudioKernel._read_sidecar_comments_unlocked
+kernel.py:StudioKernel._whole_text
+kernel.py:StudioKernel.commit_files
+kernel.py:StudioKernel.inspect_turn_frame._safe_reader
+kernel.py:StudioKernel.list_files
+kernel.py:StudioKernel.resolve_comment
+kernel.py:StudioKernel.split_file
+kernel.py:StudioKernel.write_file
+kernel.py:StudioKernel.undo_event
+kernel.py:StudioKernel.cut_from_editor
+arena.py:ArenaEngine.stream_turn
+portable_api.py:build_immutable_workspace_manifest
+server.py:StudioRequestHandler.do_POST
+time_machine.py:StudioTimeMachineDB.inspect_turn_frame_with_drift
+"""
+# No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
+OWN = """
+adapters.py:_inspect_helios_cgroup
+adapters.py:_parse_cgroup_memory_file
+adapters.py:_read_host_meminfo
+agent_gateway.py:AgentTelemetryLog._load_existing
+agent_gateway.py:AgentTelemetryLog.record
+arena.py:ArenaEngine.list_traces
+arena.py:ArenaEngine.load_trace
+brick_fronts.py:FrontStore.__init__
+brick_fronts.py:FrontStore._claim
+brick_fronts.py:FrontStore._write
+brick_fronts.py:FrontStore.text
+catalog.py:StudioCatalog.refresh_receipts
+cloud_providers.py:CloudProviderManager._load_settings
+cloud_providers.py:TieredSecretStore._get_or_create_master_key
+cloud_providers.py:TieredSecretStore._read_file_vault
+cloud_providers.py:_atomic_write_0600
+cockpit_actions.py:verify_files
+cockpit_media.py:CockpitMediaManager.create_session
+cockpit_media.py:CockpitMediaManager.open_verified_media
+cockpit_ops.py:_probe_local_artifact
+cockpit_telemetry.py:load_sidecar_telemetry
+cockpit_telemetry.py:read_allowlisted_retro_records
+coding_ab.py:CodingABCoordinator._load_latest_session
+config_registry.py:RuntimeConfigStore._load
+cuts.py:CutList._change
+cuts.py:CutList._read
+cuts.py:on_disk
+cuts.py:CutList._same_seal
+coding_ab.py:CodingABCoordinator._copies_of_this_folder
+cuts.py:CutList._write
+desk.py:Desk._write
+desk.py:Desk.change
+desk.py:Desk.listen
+desk.py:Desk.listening
+desk.py:Desk.read
+desk.py:Desk.threads
+docs_kb.py:CompanionKBIndex._read_kb_text
+docs_kb.py:CompanionKBIndex.get_llms_txt
+graph.py:StudioGraph._load
+guardrails.py:GuardrailsEngine._keep_damaged_file
+guardrails.py:GuardrailsEngine._read_rules
+file_tags.py:HeadReader.tags
+guardrails.py:GuardrailsEngine.recent_audit
+guardrails.py:GuardrailsEngine.record_audit
+guardrails.py:GuardrailsEngine.safe_read_text
+hardware.py:_probe_host_ram_gib
+hardware.py:verify_and_install_artifact
+harness_bridge.py:HarnessBridge._agy_history
+harness_bridge.py:HarnessBridge._codex_head
+harness_bridge.py:HarnessBridge._codex_titles
+harness_bridge.py:HarnessBridge._json
+harness_bridge.py:HarnessBridge._plan
+harness_bridge.py:Tail._read
+harness_bridge.py:_read_db
+harness_bridge.py:processes
+kernel.py:StudioKernel._load_persisted_pinned_libraries
+kernel.py:StudioKernel._load_persisted_snapshots
+kernel.py:StudioKernel._load_persisted_vault
+kernel.py:StudioKernel._load_runtime_params
+kernel.py:StudioKernel._read_host_mem_available_gib
+kernel.py:StudioKernel.discover_skins
+mcp_client.py:StudioMCPClientManager._load
+memory_core.py:MemoryCoreStore.list_checkpoints
+memory_core.py:load_checkpoint
+memory_core.py:save_checkpoint
+mission_control_plugin.py:JsonSnapshotProvider.snapshot
+mission_control_plugin.py:LabOpsFileProvider.snapshot
+mission_control_plugin.py:MissionControlPluginRegistry.bridge_action
+mission_control_plugin.py:MissionControlPluginRegistry.get_retro
+mission_control_plugin.py:MissionControlPluginRegistry.queue_action
+mission_control_plugin.py:MissionControlPluginRegistry.rate_media
+mission_control_plugin.py:_queue_writer
+mission_control_plugin.py:_read_decisions_jsonl
+mission_control_plugin.py:append_owner_only_jsonl
+perf.py:_parse_exp_f3_canon_primer_receipt
+perf.py:_parse_phase0_kvb3_io_receipt
+perf.py:_parse_phase4_receipt
+perf.py:_parse_swebench_ttft_receipt
+pi_bridge.py:installed_pi
+pipeline_topology.py:ArenaEloLedger._load_unlocked
+pipeline_topology.py:_read_safetensors_header
+pipeline_topology.py:read_platoear_adapter_metadata
+reflection_engine.py:SessionReflectionEngine.run_session_reflection
+server.py:StudioRequestHandler._serve_static
+server.py:_page_build_stamp
+"""
+# Places that read more than once, with the number, so that one more is noticed too.
+TWICE = {
+    "adapters.py:_inspect_helios_cgroup": 2, "brick_fronts.py:FrontStore._write": 2, "cockpit_telemetry.py:load_sidecar_telemetry": 5,
+    "coding_ab.py:CodingABCoordinator._load_latest_session": 2, "coding_workspace_api.py:scan_project_customizations": 2,
+    "cuts.py:CutList._read": 2, "cuts.py:CutList._write": 2,
+    "desk.py:Desk._write": 2, "graph.py:StudioGraph._load": 2, "guardrails.py:GuardrailsEngine.safe_read_text": 2,
+    "guardrails.py:GuardrailsEngine._keep_damaged_file": 3,
+    "hardware.py:verify_and_install_artifact": 2, "harness_bridge.py:processes": 3, "kernel.py:StudioKernel.discover_skins": 2,
+    "kernel.py:StudioKernel.text_for_model": 2,
+    "memory_core.py:save_checkpoint": 3, "memory_core.py:load_checkpoint": 2,
+    "mission_control_plugin.py:MissionControlPluginRegistry.queue_action": 2, "pipeline_topology.py:read_platoear_adapter_metadata": 2,
+    "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6,
+}
+
+
+def functions(root: Path):
+    """(place, node) of every function, and of the module itself."""
+    for p in sorted(root.rglob("*.py")):
+        todo = [((), ast.parse(p.read_text(encoding="utf-8")))]
+        while todo:
+            where, node = todo.pop()
+            own, inner = [], [node]
+            while inner:
+                for c in ast.iter_child_nodes(inner.pop()):
+                    if isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        todo.append(((*where, c.name), c))
+                    else:
+                        own.append(c)
+                        inner.append(c)
+            yield f"{p.relative_to(root).as_posix()}:{'.'.join(where)}", own
+
+
+def called(nodes) -> collections.Counter:
+    names = [getattr(n.func, "attr", None) or getattr(n.func, "id", None) for n in nodes if isinstance(n, ast.Call)]
+    return collections.Counter(names)
+
+
+def test_every_place_that_reads_files_is_known() -> None:
+    root = Path(kvlink.studio.__file__).parent
+    found, filtered = {}, set()
+    for place, nodes in functions(root):
+        calls = called(nodes)
+        if n := sum(calls[name] for name in READS):
+            found[place] = found.get(place, 0) + n
+        if calls["as_model_reads"]:
+            filtered.add(place)
+    groups = [set(g.split()) for g in (MODEL, AGENT_TOOLS, PERSON_OR_WRITING, OWN)]
+    known = set().union(*groups)
+    assert sum(map(len, groups)) == len(known), "a place stands in two lists"
+    new = sorted(set(found) - known)
+    assert not new, f"reads files: does a model get this text? Then use kernel.text_for_model. If not, add it to a list here: {new}"
+    assert not known - set(found), "these places are gone or have another name"
+    assert {p: n for p, n in found.items() if n > 1} == TWICE
+    assert groups[0] <= filtered
+
+
+# --- With a rule in place -------------------------------------------------------------------------
+
+WORD = "HUNTER-TWO"
+FILE = f"# notes\n\nThe door opens with {WORD} today.\n" + "The ash grows by the river.\n" * 60
+CODE = "def ordinary(x):\n    return x\n\ndef login_HUNTER_TWO():\n    return 1\n" + "".join(f"def f{i}():\n    return {i}\n" for i in range(40))
+
+
+class Model(FrontAdapter):
+    """Keeps what every question carried, with the text of the joined bricks."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[str] = []
+
+    def health(self, *a, **kw):
+        return {"live": True, "reachable": True, "online": True, "ok": True, "model_id": "m"}
+
+    def stream_completion(self, *a, brick_ids=None, **kw):
+        joined = [t for h in brick_ids or self.joined for t in self.made.get(h, ())]
+        self.asked.append(json.dumps(kw.get("messages") or a, default=str) + "\n".join(joined))
+        yield {"type": "content", "delta": "ok"}
+        yield {"type": "done", "finish_reason": "stop"}
+
+
+class TextModel(Model):
+    supports_kv_bricks = False
+
+
+@pytest.fixture()
+def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(adapters, "_nvidia_smi_gpu0", lambda: {
+        "gpu_index": 0, "name": None, "used_mib": None, "total_mib": None, "util_pct": None, "provenance": "unavailable", "error": "",
+    })
+    made = []
+
+    def make(model=Model, rule: bool = True) -> StudioKernel:
+        ws = tmp_path / f"ws{len(made)}"
+        ws.mkdir()
+        (ws / "a.md").write_text(FILE, encoding="utf-8")
+        (ws / "b.md").write_text("The birch grows on the hill.\n" * 60, encoding="utf-8")
+        (ws / "m.py").write_text(CODE, encoding="utf-8")
+        (ws / "n.py").write_text(CODE.replace("HUNTER_TWO", "other"), encoding="utf-8")
+        k = StudioKernel(ws, adapter=model(), state_dir=tmp_path / f"state{len(made)}")
+        if rule:
+            monkeypatch.setattr(k, "as_model_reads", lambda rel, text: text.replace(WORD, "[gap]").replace("HUNTER_TWO", "gap"))
+        made.append(k)
+        return k
+
+    yield make
+    for k in made:
+        k.close()
+
+
+def by_set(k: StudioKernel) -> None:
+    k.mount_file("a.md")
+    snap = k.save_snapshot("s")["snapshot"]["id"]
+    k.evict_brick(next(b["id"] for b in k.active_bricks if b.get("file") == "a.md"))
+    k.vault_bricks.clear()
+    assert k.restore_snapshot(snap)["ok"]
+
+
+def by_lens(k: StudioKernel) -> None:
+    k.mount_file("a.md")
+    k.activate_lens(k.active_lens_id)
+
+
+def by_conversation(k: StudioKernel) -> None:
+    k.mount_file("a.md")
+    home = k.active_thread_id
+    k.create_thread()
+    k.select_thread(home)
+
+
+def by_swap(k: StudioKernel) -> None:
+    k.swap_brick(k.mount_file("b.md")["brick"]["id"], path="a.md")
+
+
+WAYS = {
+    "by name": lambda k: k.mount_file("a.md"),
+    "by the tool of an agent": lambda k: k._execute_core_tool("kv_mount_file", {"path": "a.md"}, "agent"),
+    "a part": lambda k: k.mount_subdoc("a.md", start_char=0, end_char=400),
+    "a part by a word": lambda k: k.mount_subdoc("a.md", slice_key="door"),
+    "a set": by_set,
+    "a lens": by_lens,
+    "another conversation and back": by_conversation,
+    "a swap": by_swap,
+    "scout": lambda k: k.run_blindspot_scout(task="What opens the door?", scout_paths=["a.md"]),
+    "helper agent": lambda k: k.run_transient_subagent(task="What opens the door?", paths=["a.md"]),
+    "compare": lambda k: list(ArenaEngine(k).stream_turn("What opens the door?", mount_files=["a.md"])),
+    "names in the map": lambda k: (k.mount_file("m.py"), k.mount_file("n.py")),
+    "names of files beside it": lambda k: (k.mount_file("n.py"), k.mount_file("b.md")),
+}
+
+
+def what_a_model_gets(k: StudioKernel, way: str) -> str:
+    WAYS[way](k)
+    list(k.stream_chat("What opens the door?", enable_tools=False))
+    return "\n".join([*k.adapter.asked, *(str(b["content"]) for b in k.active_bricks)])
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_a_rule_for_models_holds_on_every_way(start, way: str) -> None:
+    text = what_a_model_gets(start(), way)
+    assert "The ash grows" in text or "ordinary" in text or "n.py" in text
+    assert WORD not in text and "HUNTER_TWO" not in text
+
+
+def test_without_a_rule_the_text_is_there(start) -> None:
+    """So the test above can fail."""
+    k = start(rule=False)
+    assert WORD in what_a_model_gets(k, "by name")
+    assert k.text_for_model("a.md") == k.guardrails.safe_read_text("a.md")
+
+
+@pytest.mark.parametrize("model", [Model, TextModel])
+@pytest.mark.parametrize("rule", [True, False])
+def test_the_opening_of_a_coding_run(start, model, rule: bool) -> None:
+    k = start(model, rule)
+    k.mount_file("a.md")
+    list(k.run_coding_agent_turn("Say hello, use no tool.", max_rounds=1, context_mode="kv_os"))
+    assert k.adapter.asked and (WORD in "".join(k.adapter.asked)) is not rule
+
+
+@pytest.mark.parametrize("model", [Model, TextModel])
+def test_a_file_with_a_cut_can_be_hidden_too(start, monkeypatch: pytest.MonkeyPatch, model) -> None:
+    """Also when the cut is the tag itself: the file is hidden by what is in it, not by what a model would read."""
+    k = start(model)
+    k.mount_file("a.md")
+    k.mount_file("b.md")  # the pretended server would use its last bricks if none were named
+    assert WORD not in k.read_for_model("a.md")[0]
+    (k.workspace_root / "a.md").write_text("---\ntags: [private]\n---\n" + FILE, encoding="utf-8")
+    monkeypatch.setattr(k, "as_model_reads", lambda rel, text: text.replace("tags: [private]", "[gap]"))
+    with pytest.raises(FileNotFoundError):
+        k.read_for_model("a.md")
+    list(k.stream_chat("What opens the door?", enable_tools=False))
+    list(k.run_coding_agent_turn("Say hello, use no tool.", max_rounds=1))
+    k.run_blindspot_scout(task="t", scout_paths=["a.md"])
+    assert "birch" in k.adapter.asked[0] and "The door opens" not in "".join(k.adapter.asked)

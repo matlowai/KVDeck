@@ -1,0 +1,585 @@
+"""Text that the person cut out of a file stays out of every brick that is made from this file.
+
+One list per workspace and its key, in a folder of their own. The list holds keyed hashes, never the text. `CutList.apply`
+is the only place that decides what is left of a file. It always gets the whole file as it is on disk, and it cuts by itself
+only when nothing is in doubt:
+- the passage is there letter for letter,
+- as many times as when it was cut,
+- each time the 40 characters before and after it are as they were (near the start or the end of the file that edge is
+  part of the surroundings),
+- and those 40 characters themselves stand in the file as many times as they did. So a copy of the old block with a new
+  value beside it does not pass for the old place.
+In every other case it raises CutUnclear. Then the file is not loaded, and only the person can decide.
+"""
+from __future__ import annotations
+
+import collections
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+from kvlink.studio import line_ends
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
+SIDE = 40  # so many characters before and after a cut have to be as they were
+SHORT = 8  # a shorter passage is cut only where it was marked, or every "7" in the file would go
+HEAD = 64  # of a longer passage the beginning is compared first
+MOST_CANDIDATES = 400_000
+MOST_PLACES = 200
+
+
+class CutUnclear(Exception):
+    """A cut in this file does not fit any more, so the file is not loaded. `found` says what was found, never the text."""
+
+    def __init__(self, path: str, reason: str, found: Iterable[dict[str, Any]] = ()) -> None:
+        super().__init__(f"{path} is not loaded: {reason}")
+        self.path, self.reason, self.found = path, reason, list(found)
+
+
+class CutRefused(ValueError):
+    """This passage cannot be cut, because Studio could not find it again with certainty."""
+
+
+class CutPartRefused(CutUnclear):
+    """A part that is put together from the file's data cannot be loaded, because something was cut out of the file."""
+
+
+@dataclass(frozen=True)
+class AfterCuts:
+    """What is left of a file, and which parts of the file are missing in it."""
+
+    text: str
+    gaps: tuple[tuple[int, int], ...] = ()
+
+    def spans(self) -> list[dict[str, int]]:
+        """The missing stretches as a brick keeps them."""
+        return [{"start": a, "end": b, "chars": b - a} for a, b in self.gaps]
+
+    def in_file(self, start: int, end: int) -> tuple[int, int]:
+        """A stretch of the text after cuts as a stretch of the file. What touches a mark takes the whole gap along."""
+        marks, shift = [], 0  # shift: how far the file is ahead of the text
+        for x, y in self.gaps:
+            size = len(marker(y - x))
+            marks.append((x - shift, x - shift + size, x, y))
+            shift += (y - x) - size
+
+        def place(char: int) -> tuple[int, int]:
+            """Where one character of the text stands in the file."""
+            ahead = 0
+            for m0, m1, x, y in marks:
+                if char < m0:
+                    break
+                if char < m1:
+                    return x, y
+                ahead = y - m1
+            return char + ahead, char + ahead + 1
+
+        return place(start)[0], place(end - 1)[1]
+
+    def of_file(self, start: int, end: int) -> str:
+        """What is left of this stretch of the file, with whole marks."""
+        ahead, a, b = 0, None, None
+        for x, y in self.gaps:
+            size, at = len(marker(y - x)), x - ahead
+            if a is None and start < y:
+                a = min(start - ahead, at)
+            if b is None and end <= y:
+                b = end - ahead if end <= x else at + size
+            ahead += (y - x) - size
+        return self.text[start - ahead if a is None else a : end - ahead if b is None else b]
+
+
+def on_disk(path: Path) -> str:
+    """The text of a file with its line ends as they are, or a cut in it would not be found again."""
+    return line_ends.text_of(path.read_bytes())
+
+
+def marker(length: int) -> str:
+    return f"\n[... EXCISED {length} chars from KV ...]\n"
+
+
+def merged(spans: Iterable[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((a, b))
+    return tuple(out)
+
+
+def _all(text: str, piece: str) -> list[int]:
+    """Every place where the piece begins, also where two of them overlap."""
+    places, i = [], text.find(piece)
+    while i >= 0:
+        places.append(i)
+        i = text.find(piece, i + 1)
+    return places
+
+
+def _bytes(text: str) -> bytes:
+    return text.encode("utf-8", errors="surrogatepass")
+
+
+class CutList:
+    """The cuts of one workspace. `folder` None: nothing is kept on disk. `expected` tells whether there have been cuts."""
+
+    def __init__(self, folder: Optional[Path], name: str = "cuts", expected: Callable[[], bool] = lambda: False) -> None:
+        self._lock = threading.RLock()
+        self._folder = folder
+        self._path = folder / f"{name}.json" if folder else None
+        self._key_path = folder / f"{name}.key" if folder else None
+        self._expected = expected
+        self._key = b""
+        self._rows: list[dict[str, Any]] = []
+        self._stamp: Any = "never read"
+        self._settled = False  # the list was old enough when it was read, so its time alone tells whether there is a new one
+        self._let_in: set[str] = set()  # while the list is damaged: hashes of (path, text) that the person let in
+        self._taken: set[str] = set()  # numbers of cuts taken over from the folder of which this one is a copy
+        self.version = 0  # grows with every change, also with one by another Studio
+        self.damage: Optional[str] = None
+        self.look()
+
+    # --- on disk ---
+
+    @staticmethod
+    def _stat(p: Path) -> Any:
+        try:
+            st = p.stat()
+            return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+        except FileNotFoundError:
+            return None
+
+    def look(self, again: bool = False) -> int:
+        """Take over what is on disk if it is not what was read last. Returns the version. Anything odd counts as damage."""
+        with self._lock:
+            if not self._path or not self._key_path:
+                return self.version
+            try:
+                now: Any = self._stat(self._path), self._stat(self._key_path)
+                if now == self._stamp and not again and (self._settled or self._same_seal()):
+                    return self.version
+                rows, key = self._read(now)
+                damage = None
+            except ValueError as e:
+                rows, key, damage = [], b"", str(e)
+            except OSError as e:  # may pass: nothing loads now, and the next look reads again
+                rows, key, damage, now = [], b"", f"the list of cuts cannot be read ({type(e).__name__})", "read again"
+            if (rows, key, damage) != (self._rows, self._key, self.damage):
+                self._rows, self._key, self.damage = rows, key, damage
+                self.version += 1
+            self._stamp, self._settled = now, self._is_old(now)
+            return self.version
+
+    @staticmethod
+    def _is_old(stamp: Any) -> bool:
+        """Whether a file written after this look would surely have another time. Clocks of file systems go in steps."""
+        if not isinstance(stamp, tuple):
+            return False
+        return all(t is None or time.time_ns() - max(t[0], t[1]) > 2_000_000_000 for t in stamp)
+
+    def _same_seal(self) -> bool:
+        """Two lists can be written in the same moment, with the same size. Then only what is in them tells."""
+        try:
+            same = self._stat(self._path) is None or json.loads(self._path.read_bytes())["seal"] == self._seal(self._rows, self._key)  # type: ignore[union-attr,arg-type]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        self._settled = same and self._is_old(self._stamp)
+        return same
+
+    def _read(self, there: tuple[Any, Any]) -> tuple[list[dict[str, Any]], bytes]:
+        if there == (None, None):
+            if self._expected():
+                raise ValueError("there have been cuts, but the list of cuts is gone")
+            return [], b""
+        if None in there:
+            raise ValueError("the list of cuts or its key is missing")
+        key, raw = self._key_path.read_bytes(), self._path.read_bytes()  # type: ignore[union-attr]
+        try:
+            data = json.loads(raw)
+            rows = data["cuts"]
+            fits = len(key) == 32 and hmac.compare_digest(str(data["seal"]), self._seal(rows, key))
+        except (ValueError, KeyError, TypeError):
+            fits = False
+        if not fits:
+            raise ValueError("the list of cuts is damaged or does not fit its key")
+        return rows, key
+
+    @staticmethod
+    def _seal(rows: Any, key: bytes) -> str:
+        return hmac.new(key, json.dumps(rows, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _write(target: Path, data: bytes) -> None:
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        try:
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, target)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def _change(self, change: Callable[[list[dict[str, Any]], bytes], Any]) -> Any:
+        """Read, change and write as one step, also between two Studios. `change` works on the rows it gets."""
+        with self._lock:
+            fd = None
+            try:
+                if self._folder:
+                    self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    os.chmod(self._folder, 0o700)
+                    if fcntl is not None:
+                        fd = os.open(self._folder / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+                        fcntl.flock(fd, fcntl.LOCK_EX)
+                self.look()
+                if self.damage:
+                    raise RuntimeError(self.damage)
+                first, key = not self._key, self._key or secrets.token_bytes(32)
+                rows = [dict(r) for r in self._rows]
+                out = change(rows, key)
+                if self._path and self._key_path:
+                    try:
+                        if first:
+                            self._write(self._key_path, key)
+                        payload = {"version": 1, "cuts": rows, "seal": self._seal(rows, key)}
+                        self._write(self._path, json.dumps(payload, ensure_ascii=False).encode())
+                    except OSError:
+                        if first and not self._path.exists():  # as if nothing had been tried, or the key alone would count as damage
+                            self._key_path.unlink(missing_ok=True)
+                        raise
+                    self._stamp, self._settled = (self._stat(self._path), self._stat(self._key_path)), False
+                self._rows, self._key, self.version = rows, key, self.version + 1
+                return out
+            finally:
+                if fd is not None:
+                    os.close(fd)
+
+    def start_afresh(self) -> list[str]:
+        """All cuts end. The old files are put aside under another name. Callers make sure that it is the person who asks."""
+        with self._lock:
+            aside = []
+            for p in (self._path, self._key_path):
+                if p and p.exists():
+                    old = p.with_name(f"{p.name}.old-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}")
+                    os.replace(p, old)
+                    aside.append(old.name)
+            self._rows, self._key, self.damage, self._stamp, self._let_in = [], b"", None, "never read", set()
+            self.version += 1
+            self.look()
+            return aside
+
+    # --- keyed hashes. Without the key none of them tells whether a guess is right. ---
+
+    @staticmethod
+    def _hash(key: bytes, kind: str, text: str) -> str:
+        return hmac.new(key, kind.encode() + b"\0" + _bytes(text), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _probe(key: bytes, two: str) -> int:
+        """One byte, to sort out the places that need not be hashed."""
+        return hashlib.blake2s(_bytes(two), key=key, person=b"probe", digest_size=1).digest()[0]
+
+    def _needle(self, key: bytes, piece: str, often: "collections.Counter[str]") -> dict[str, Any]:
+        """What is kept of a piece of text to find it again: length, keyed hashes, and where its rarest pair of characters is."""
+        if len(piece) < 2:
+            return {"length": len(piece), "hash": self._hash(key, "all", piece)}
+        at = min(range(min(len(piece), HEAD) - 1), key=lambda i: often[piece[i : i + 2]])
+        return {
+            "length": len(piece), "hash": self._hash(key, "all", piece), "head": self._hash(key, "head", piece[:HEAD]),
+            "at": at, "probe": self._probe(key, piece[at : at + 2]),
+        }
+
+    def _find(self, key: bytes, needle: dict[str, Any], text: str, pairs: dict[str, int]) -> list[int]:
+        """Every place where the piece begins, letter for letter. `pairs`: the pairs of characters in the text and their byte."""
+        size, last = needle["length"], len(text) - needle["length"]
+        if last < 0 or size == 0:
+            return []
+        if size == 1:
+            chars = [c for c in set(text) if self._hash(key, "all", c) == needle["hash"]]
+            return [i for i, c in enumerate(text) if c in chars]
+        if not pairs:
+            pairs.update((p, self._probe(key, p)) for p in set(map(str.__add__, text, text[1:])))
+        found, tried, at = [], 0, needle["at"]
+        for pair in [p for p, byte in pairs.items() if byte == needle["probe"]]:
+            i = text.find(pair, at) - at
+            while 0 <= i <= last:
+                tried += 1
+                if tried > MOST_CANDIDATES:
+                    raise ValueError("there are too many places to look at")
+                if size <= HEAD or self._hash(key, "head", text[i : i + HEAD]) == needle["head"]:
+                    if self._hash(key, "all", text[i : i + size]) == needle["hash"]:
+                        found.append(i)
+                i = text.find(pair, i + at + 1) - at
+        return sorted(found)
+
+    def _row(self, key: bytes, path: str, text: str, places: list[int], size: int, by: str, at: float) -> dict[str, Any]:
+        """The row of a cut of `size` characters that stands at these places of this text."""
+        if len(places) > MOST_PLACES:
+            raise CutRefused(f"The passage stands there {len(places)} times. That is too often to keep it out. Take it out of the file itself")
+        often = collections.Counter(map(str.__add__, text, text[1:]))
+        known: dict[str, dict[str, Any]] = {}
+
+        def side(piece: str) -> dict[str, Any]:
+            if piece not in known:
+                known[piece] = {"length": len(piece), "hash": self._hash(key, "all", piece), "count": len(_all(text, piece)) if piece else 0}
+            return known[piece]
+
+        rows = [[side(text[max(0, i - SIDE) : i]), side(text[i + size : i + size + SIDE])] for i in places]
+        return {
+            "id": f"cut_{secrets.token_hex(6)}", "path": path, "by": by, "at": at,
+            **self._needle(key, text[places[0] : places[0] + size], often),
+            "places": sorted(rows, key=json.dumps),
+        }
+
+    def _fits(self, key: bytes, row: dict[str, Any], text: str, pairs: dict[str, int]) -> tuple[list[int], str, list[int]]:
+        """Where to cut, or why not, and where the passage stands."""
+        size = row["length"]
+        at = self._find(key, row, text, pairs)
+        if not at:
+            return [], "a passage that was cut out is not there any more as it was", at
+        if size >= SHORT and len(at) != len(row["places"]):
+            return [], f"a passage that was cut out stands there {len(at)} times, at the cut it was {len(row['places'])}", at
+        hashes: dict[str, str] = {}
+
+        def sides(i: int) -> tuple[Any, ...]:
+            two = text[max(0, i - SIDE) : i], text[i + size : i + size + SIDE]
+            return tuple((len(p), hashes.setdefault(p, self._hash(key, "all", p))) for p in two)
+
+        want = collections.Counter(tuple((s["length"], s["hash"]) for s in place) for place in row["places"])
+        here = [i for i in at if sides(i) in want]
+        if (len(here) != 1) if size < SHORT else (collections.Counter(map(sides, at)) != want):
+            return [], "a passage that was cut out is there, but the text beside it has changed", at
+        beside = {p for i in here for p in (text[max(0, i - SIDE) : i], text[i + size : i + size + SIDE]) if p}
+        count = {s["hash"]: s["count"] for place in row["places"] for s in place}
+        for p in beside:  # these are the characters of then, so they can be counted as they are
+            if len(_all(text, p)) != count[hashes[p]]:
+                return [], "a passage that was cut out is there, but the text beside it stands in the file more or less often than before", at
+        return here, "", at
+
+    # --- the list ---
+
+    def paths(self) -> set[str]:
+        self.look()
+        with self._lock:
+            return {r["path"] for r in self._rows}
+
+    def of(self, path: str) -> list[dict[str, Any]]:
+        """The cuts of a file as the page may show them."""
+        self.look()
+        with self._lock:
+            return [{k: r[k] for k in ("id", "path", "length", "by", "at")} for r in self._rows if r["path"] == path]
+
+    def add(
+        self, path: str, text: str, start: int, end: int, by: str = "human", instead_of: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Note that text[start:end] of this file was cut out. `text` is the whole file. Exact copies go too, unless short.
+
+        Raises CutRefused, and notes nothing, when the cut would not be found again in this very text.
+        """
+        passage = text[start:end]
+        if not passage.strip():
+            raise CutRefused("There is nothing but blanks in that passage")
+        places = _all(text, passage)
+        here = [start] if len(passage) < SHORT else places
+
+        def change(rows: list[dict[str, Any]], key: bytes) -> dict[str, Any]:
+            if instead_of is not None and instead_of not in {r["id"] for r in rows}:
+                raise KeyError(instead_of)
+            row = self._row(key, path, text, here, end - start, by, round(time.time(), 3))
+            try:
+                fits = self._fits(key, row, text, {})[0]
+            except ValueError as e:
+                raise CutRefused(f"Studio could not find this passage again: {e}. Mark more of the text around it") from e
+            if fits != here:
+                raise CutRefused("The same text with the same text around it stands there more than once. Mark more of it")
+            same = [r for r in rows if r["path"] == path and (r["hash"], r["places"]) == (row["hash"], row["places"])]
+            if not same:
+                rows.append(row)
+            rows[:] = [r for r in rows if r["id"] != instead_of or r in same]
+            return {"id": (same[0] if same else row)["id"], "new": not same, "copies_cut": len(here) - 1, "copies_left": len(places) - len(here)}
+        return self._change(change)
+
+    def rehome(
+        self, homes: dict[str, str],
+        pieces: Iterable[tuple[str, str, dict[str, tuple[int, int, int]], dict[str, list[tuple[int, int]]]]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Files were split or put together. Every cut goes along, in one write. Returns the rows as they were, by file.
+
+        `homes`: every file concerned, with its new text (a file that is gone: ""). `pieces`: old file, its text, which
+        stretch of it stands where in which new file: {new file: (from, to, place there)}, and which stretches were taken
+        over into a new file in other words: {new file: [(from, to)]}. Where a cut cannot be followed, the new file asks.
+        """
+        pieces = list(pieces)
+
+        def change(rows: list[dict[str, Any]], key: bytes) -> dict[str, list[dict[str, Any]]]:
+            before = {p: [dict(r) for r in rows if r["path"] == p] for p in homes}
+            now: dict[tuple[str, str], dict[str, Any]] = {}
+
+            def put(new: str, row: dict[str, Any]) -> None:
+                now.setdefault((new, row["hash"] + json.dumps(row["places"])), row)
+
+            def note(r: dict[str, Any], new: str, x: int, passage: str) -> bool:
+                """The passage stands at x in the new file, and wherever else a cut made there now would find it."""
+                text, size = homes[new], len(passage)
+                if text[x : x + size] != passage or not passage.strip():
+                    return not passage.strip()
+                try:
+                    put(new, self._row(key, new, text, [x] if size < SHORT else _all(text, passage), size, r["by"], r["at"]))
+                except CutRefused:
+                    return False
+                return True
+
+            for path, text, stretches, copied in pieces:
+                for r in before.get(path, []):
+                    size = r["length"]
+                    try:
+                        at = self._fits(key, r, text, {})[0]
+                    except ValueError:
+                        at = []
+                    asks = set() if at else set(stretches)
+                    followed = False
+                    for new, (a, b, to) in stretches.items():
+                        for i in at:
+                            x, y = max(i, a), min(i + size, b)
+                            if x < y:
+                                followed = True
+                                if not note(r, new, x - a + to, text[x:y]):
+                                    asks.add(new)
+                            if any(i < d and i + size > c for c, d in copied.get(new, [])):
+                                x = homes[new].find(text[i : i + size])
+                                if size < SHORT or x < 0 or not note(r, new, x, text[i : i + size]):
+                                    asks.add(new)
+                    if at and not followed:  # it stood in what is in none of the new files as it was
+                        for new in stretches:
+                            x = homes[new].find(text[at[0] : at[0] + size])
+                            if size < SHORT or x < 0 or not note(r, new, x, text[at[0] : at[0] + size]):
+                                asks.add(new)
+                    for new in asks:
+                        put(new, {**r, "path": new, "id": f"cut_{secrets.token_hex(6)}"})
+            rows[:] = [r for r in rows if r["path"] not in {path for path, *_ in pieces}] + list(now.values())
+            return before
+        return self._change(change)
+
+    def put_rows(self, rows_by_path: dict[str, list[dict[str, Any]]]) -> None:
+        """These and no others are the cuts of these files."""
+        def change(rows: list[dict[str, Any]], key: bytes) -> None:
+            rows[:] = [r for r in rows if r["path"] not in rows_by_path] + [r for rs in rows_by_path.values() for r in rs]
+        self._change(change)
+
+    def adopt(self, other: "CutList") -> None:
+        """Take over the cuts of another folder of which this one is a copy, also those that came since the last time.
+
+        If the other list is damaged now, what was taken over before still counts. Without that this one counts as damaged.
+        """
+        other.look()
+        with other._lock:
+            rows, key, damage = [dict(r) for r in other._rows], other._key, other.damage
+        with self._lock:
+            if damage:
+                if not self._key:
+                    self._expected = lambda: True
+                    self.look(again=True)
+                return
+            new = [r for r in rows if r["id"] not in self._taken]
+            if not new:
+                return
+            if self._key != key:  # the first time, or all cuts were ended there and new ones made
+                self.start_afresh()
+                if self._folder and self._path and self._key_path:
+                    self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    self._write(self._key_path, key)
+                    self._write(self._path, json.dumps({"version": 1, "cuts": [], "seal": self._seal([], key)}).encode())
+                self._key = key
+            self._change(lambda mine, _: mine.extend(new))
+            self._taken |= {r["id"] for r in new}
+
+    def drop(self, ids: Iterable[str]) -> list[str]:
+        """Take cuts back. Returns their files. Callers make sure that it is the person who asks."""
+        gone = set(ids)
+
+        def change(rows: list[dict[str, Any]], key: bytes) -> list[str]:
+            files = sorted({r["path"] for r in rows if r["id"] in gone})
+            rows[:] = [r for r in rows if r["id"] not in gone]
+            return files
+        return self._change(change) if gone else []
+
+    def touches(self, path: str) -> bool:
+        """Whether this file cannot simply be read: it has cuts, or nobody knows."""
+        return path in self.paths() or self.damage is not None
+
+    def ids(self) -> dict[str, str]:
+        self.look()
+        with self._lock:
+            return {r["id"]: r["path"] for r in self._rows}
+
+    def let_in(self, path: str, text: str, cut: str = "") -> None:
+        """The person saw this text of the file and wants it loaded although this cut does not fit. Only this text, and only
+        this cut: others are asked about on their own. Nothing is looked for here. While the list is damaged: any cut."""
+        self.look()
+        if self.damage:
+            with self._lock:
+                self._let_in.add(hashlib.sha256(_bytes(f"{path}\0{text}")).hexdigest())
+                self.version += 1
+            return
+
+        def change(rows: list[dict[str, Any]], key: bytes) -> None:
+            mine = [r for r in rows if r["path"] == path and r["id"] == cut]
+            if not mine:
+                raise KeyError(cut)
+            mine[0]["allowed"] = self._hash(key, "file", text)
+        self._change(change)
+
+    # --- what is left of a file ---
+
+    def apply(self, path: str, text: str) -> AfterCuts:
+        """The whole file as it is on disk without what was cut out of it. Raises CutUnclear when that is not certain."""
+        self.look()
+        if self.damage:
+            if hashlib.sha256(_bytes(f"{path}\0{text}")).hexdigest() in self._let_in:
+                return AfterCuts(text)
+            raise CutUnclear(path, f"{self.damage}, so nobody knows what was cut out of which file")
+        try:
+            spans, unclear = self._places(path, text)
+        except Exception as e:
+            raise CutUnclear(path, f"looking for what was cut out of it failed ({e or type(e).__name__})") from e
+        if unclear:
+            raise CutUnclear(path, "; ".join(f["what"] for f in unclear), unclear)
+        gaps = merged(spans)
+        out, at = [], 0
+        for a, b in gaps:
+            out += [text[at:a], marker(b - a)]
+            at = b
+        return AfterCuts("".join([*out, text[at:]]), gaps)
+
+    def _places(self, path: str, text: str) -> tuple[list[tuple[int, int]], list[dict[str, Any]]]:
+        """The stretches to cut, and what is known of the cuts that do not fit. Works outside the lock."""
+        with self._lock:
+            rows, key = [r for r in self._rows if r["path"] == path], self._key
+        spans, unclear, pairs = [], [], {}  # type: ignore[var-annotated]
+        whole = self._hash(key, "file", text) if any("allowed" in r for r in rows) else None
+        for r in rows:
+            if whole is not None and r.get("allowed") == whole:
+                continue
+            try:
+                here, what, at = self._fits(key, r, text, pairs)
+            except Exception as e:
+                here, what, at = [], f"looking for a passage that was cut out failed ({e or type(e).__name__})", []
+            if here:
+                spans += [(i, i + r["length"]) for i in here]
+            else:
+                lines = [text.count("\n", 0, i) + 1 for i in at[:20]]
+                unclear.append({"id": r["id"], "what": what, "lines": lines, "by": r["by"], "at": r["at"]})
+        return spans, unclear

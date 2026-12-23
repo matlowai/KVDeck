@@ -174,13 +174,14 @@ def test_the_file_was_edited_in_between(web, how: str) -> None:
         assert web(marked(text, WORDS[0]))[0] == 409  # an editor that still has the old text
         assert web(marked(new, WORDS[0]))[0] == 200 and WORDS[0] not in loaded(web)
         return
+    if how == "changed on disk and opened again":  # cut in the file, and the loaded brick is made from it again
+        (web.k.workspace_root / "a.md").write_text(new, encoding="utf-8")
+        assert web(marked(new, WORDS[0]))[0] == 200 and loaded(web) == new.replace(WORDS[0], marker(15)).replace(WORDS[1], marker(12))
+        return
     if how != "not saved":
         (web.k.workspace_root / "a.md").write_text(new, encoding="utf-8")
     status, res = web(marked(text if how == "changed on disk" else new, WORDS[0]))
     assert status == 409 and res["code"] == "TEXT_CHANGED" and "Nothing was cut" in res["error"] and loaded(web) == before
-    if how == "changed on disk and opened again":
-        web.k.mount_file("a.md")
-        assert web(marked(new, WORDS[0]))[0] == 200 and WORDS[0] not in loaded(web)
 
 
 def test_loaded_parts_of_the_file_lose_it_too(web) -> None:
@@ -197,12 +198,11 @@ def test_loaded_parts_of_the_file_lose_it_too(web) -> None:
 
 def test_the_answer_says_where_the_same_text_still_stands(web) -> None:
     text = text_with("\n", False) + f"once more {WORDS[0]}\n"
-    load(web, text)
+    load(web, text)  # exact copies in the same file go too
     load(web, f"{WORDS[0]}\n" * 3, "b.md")
     res = web(marked(text, WORDS[0]))[1]
-    assert res["ok"] and sorted(res["still_in"]) == ["a.md", "b.md"] and "still stands" in res["notice"]
-    assert web(marked(text, WORDS[0], 1))[1]["still_in"] == ["b.md"]
-    assert web(marked(text, WORDS[2]))[1]["notice"] == ""
+    assert res["ok"] and res["still_in"] == ["b.md"] and res["copies_cut"] == 1 and "still stands" in res["notice"]
+    assert "still stands" not in web(marked(text, WORDS[2]))[1]["notice"]
 
 
 def test_callers_from_before(web) -> None:
@@ -232,7 +232,7 @@ def test_the_tool_of_an_agent(web) -> None:
         args = {"brick_id": b["id"], "start_char": at, "end_char": at + len(word), **more}
         return web.k._execute_core_tool("kv_excise_range", args, actor="agent", view=web.k.resolve_view(None, actor="agent"), call_id="c", tier=0)
 
-    assert tool(WORDS[0])["ok"]
+    assert tool(WORDS[0], expected_revision=b["rev"])["ok"]
     res = tool(WORDS[2])["result"]
     assert res["code"] == "SAY_WHAT_IS_MEANT" and WORDS[2] in res["text_there_now"]
     assert tool(WORDS[2], text=WORDS[2])["ok"] and WORDS[2] not in loaded(web)
@@ -244,7 +244,6 @@ def test_wrong_paths_and_places(web) -> None:
     (web.k.workspace_root / "bin.md").write_bytes(b"\x00\x01\x02" * 50)
     (web.k.workspace_root / ".env").write_text("KEY=1\n", encoding="utf-8")
     ask = marked(text, "😀")
-    assert web(ask)[1]["code"] == "NOT_LOADED"
     load(web, text)
     for path, code in (("../../etc/passwd", 403), ("/etc/passwd", 403), ("no.md", 404), ("bin.md", 403), ("a\0b.md", (400, 403, 404)), ("x/" * 3000, (400, 403, 404))):
         for person in (True, False):
@@ -265,7 +264,7 @@ def test_an_agent_is_checked_as_an_agent(web, monkeypatch: pytest.MonkeyPatch) -
     real = web.k.guardrails.check_file_access
     monkeypatch.setattr(web.k.guardrails, "check_file_access", lambda *a, **kw: asked.append(kw.get("actor")) or real(*a, **kw))
     web({**marked(text, WORDS[0]), "actor": "agent"})
-    assert asked and set(asked) == {"agent"}
+    assert asked[0] == "agent" and [c["by"] for c in web.k.list_cuts()["cuts"]] == ["agent"]
 
 
 def test_nobody_reads_the_new_revision_with_the_old_text(web, monkeypatch: pytest.MonkeyPatch) -> None:

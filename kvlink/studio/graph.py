@@ -12,6 +12,7 @@ Key design invariants:
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -19,9 +20,10 @@ import os
 import re
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Iterable, Iterator, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
@@ -457,6 +459,7 @@ class StudioGraph:
         self.auto_persist = auto_persist
         self.indexers = indexers or IndexerRegistry()
         self._lock = threading.RLock()
+        self._waits = threading.local()  # see saving_can_wait
         self.entities: dict[str, Entity] = {}
         self.edges: list[Edge] = []
         self.lenses: dict[str, ContextLens] = {}
@@ -513,7 +516,26 @@ class StudioGraph:
                     extra_deny_tags=[],
                 )
 
+    @contextlib.contextmanager
+    def saving_can_wait(self) -> Iterator[list[str]]:
+        """In here a graph that cannot be written is no error for this thread. The list has what went wrong."""
+        failed: list[str] = []
+        self._waits.failed = failed
+        try:
+            yield failed
+        finally:
+            self._waits.failed = None
+
     def save_graph(self) -> None:
+        try:
+            self._write_graph()
+        except OSError as e:
+            failed = getattr(self._waits, "failed", None)
+            if failed is None:
+                raise
+            failed.append(e.strerror or type(e).__name__)
+
+    def _write_graph(self) -> None:
         with self._lock:
             self.kvstudio_dir.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -521,7 +543,7 @@ class StudioGraph:
                 "entities": {eid: ent.to_dict() for eid, ent in self.entities.items()},
                 "edges": [e.to_dict() for e in self.edges],
             }
-            tmp = self.graph_path.with_suffix(".json.tmp")
+            tmp = self.graph_path.with_suffix(f".json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")  # another window may write too
             tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.replace(tmp, self.graph_path)
 
