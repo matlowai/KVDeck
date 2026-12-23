@@ -50,7 +50,7 @@ We checked our repair by reading *all* tokens again. That must give the same as 
 
 ## Time
 
-Same engine, 4 sets of ordinary files, about 15,700 tokens, 40 questions per row, middle value.
+Same engine, 4 sets of ordinary files, about 15,700 tokens, 40 questions per row, middle value. The files came in a new order each time, and vLLM's own prefix cache was off for all rows, as in LMCache's example. In the stored order an ordinary prefix cache would make normal reading fast too.
 
 | | First word, one at a time | Answer done | First word, 8 at a time | Answer done |
 |---|---|---|---|---|
