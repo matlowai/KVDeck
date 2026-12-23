@@ -10627,6 +10627,14 @@ class StudioKernel:
             for eid, ent in g_snap["entities"].items()
             if self.is_entity_visible_in_view(ent, eff_view)
         }
+        if eff_view.principal == "agent":  # a note stands here with its text: without what the person cut out of it
+            for ent in visible_entities.values():
+                for name in self._cut_names({**ent, "file": None}) if ent.get("content") else ():
+                    if self._cuts.touches(name):
+                        try:
+                            ent["content"] = self.as_model_reads(name, str(ent["content"]))
+                        except cuts.CutUnclear:
+                            ent["content"] = ""
         visible_ids = set(visible_entities.keys())
         visible_edges = [
             copy.deepcopy(e)
