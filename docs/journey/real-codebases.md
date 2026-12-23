@@ -1,6 +1,8 @@
 # Bricks on real codebases
 
-**On four whole projects, with files swapped in and out of ordinary RAM and edited along the way, bricks under the new rule answered 439 of 480 questions. Normal reading answered 441. The old rule answered 351.**
+**KVDeck as it is now, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. Details in [the newest run](#the-newest-run-kvdeck-as-it-is-now).
+
+**The first run, earlier the same day:** on four whole projects, with files swapped in and out of ordinary RAM and edited along the way, bricks under the new rule answered 439 of 480 questions. Normal reading answered 441. The old rule answered 351.**
 
 | | |
 |---|---|
@@ -11,6 +13,28 @@
 | Runs | One run per project: 8 sessions with 15 questions each, 120 questions |
 
 [Back to the short story](README.md)
+
+## The newest run: KVDeck as it is now
+
+Seven projects, 120 questions each, and Isaac Lab three times with other random seeds. All rows got the same files, swaps, edits and questions. "Now" is KVDeck at [`be839c5`](https://github.com/matlowai/KVDeck/commit/be839c5), with all repairs of December 22. "Before" is the new rule without them.
+
+| Project | KVDeck now | Before | Echo chain | Normal reading |
+|---|---|---|---|---|
+| Flask | 105 | 106 | 105 | 106 |
+| Django, `django/core` | 107 | 108 | 107 | 107 |
+| pytest | 108 | 109 | 108 | 111 |
+| image-to-3dlab | 120 | 120 | 120 | 120 |
+| Space Station 14 | 110 | 111 | 110 | 111 |
+| Transformers settings | 112 | 114 | 113 | 113 |
+| Isaac Lab, of 360 | **334** | **322** | 339 | 340 |
+| **All, of 1,080** | **996** | **990** | **1,002** | **1,008** |
+
+- **The repairs help where they were meant to.** In Isaac Lab KVDeck now was better than before on 18 questions and worse on 6 (sign test p = 0.023). In the other six projects it was better on 2 and worse on 8. That is too few to say more, but it is not a gain.
+- **It is still a little behind normal reading.** Only normal reading was right on 18 questions, only KVDeck on 6 (p = 0.023).
+- **Most of the gap is copied passages.** Of 120, KVDeck now copied 111 without a mistake, normal reading 118. Mostly one line was missing, or there were one or two too many. Seven of the nine mistakes came from files that nobody had edited, but that had been read again behind a file that looks much like them. On all other questions it is 885 against 890 of 960.
+- KVDeck now also thinks less than before: 322 tokens per answer on average, against 651. Normal reading needs 301.
+
+*In progress:* a repaired file that sees only the similar lines of the earlier files, and not the whole files. It may help with both the copies and [the waiting time](how-a-perfect-law-fell.md). We are testing it now.
 
 ## Why this test
 
@@ -50,7 +74,7 @@ No way of reading ever gave the value from before an edit, or a value from a rem
 
 ## What this does not show
 
-- **It is one run per project.** A difference of two answers means nothing.
+- **It is one run per project**, except for Isaac Lab. A difference of two answers in one project means nothing.
 - **It is not a speed test.** Normal reading ran without any cache here. For speed, see below.
 - **It drove the engine directly**, not the KVDeck Studio page.
 - Flask, Django and pytest are well known, so the model may remember some answers. image-to-3dlab is from 2026 and little known.

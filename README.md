@@ -23,7 +23,7 @@ We compile each file into a **memory brick**, a stored piece of the model's KV c
 - [How to test memory bricks](docs/journey/how-to-test-memory-bricks.md): 15 rules, useful for any system that reuses a KV cache
 - [Inside a brick](docs/journey/inside-a-brick.md): the content stays, the file's name gets lost
 - [Other models](docs/journey/other-models.md): Muse and Inkling show the same fault
-- [Bricks on real codebases](docs/journey/real-codebases.md): four whole projects, files swapped in from RAM. New rule 439 of 480, normal reading 441, old rule 351
+- [Bricks on real codebases](docs/journey/real-codebases.md): seven whole projects, files swapped in from RAM and edited. KVDeck now 996 of 1,080, normal reading 1,008
 - [The echo chain](docs/journey/echo-chain.md): how little a brick must know of its neighbours (work in progress)
 - [Our bricks and LMCache's CacheBlend](docs/journey/cacheblend.md): 508 and 413 of 560, normal reading 529. With one fault in that release repaired, CacheBlend gets 508 too
 - [What did not work](docs/journey/what-did-not-work.md)

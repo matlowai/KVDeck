@@ -160,7 +160,9 @@ Eight of the 518 answers per row were still missing. A close version of this rep
 | **KVDeck with the note** | **163** | **313** | **476** |
 | KVDeck now | 136 | 314 | 450 |
 
-On the lists the note was better in 11 of the 21 sets and worse in 1 (sign test p = 0.006). Over all questions it was better in 12 and worse in 4 (p = 0.08). It is rarely needed: among 420 ordinary commits it would apply in 11. It matters when one change runs through many files, such as a renamed import. *The note is not in KVDeck yet.*
+On the lists the note was better in 11 of the 21 sets and worse in 1 (sign test p = 0.006). Over all questions it was better in 12 and worse in 4 (p = 0.08). It is rarely needed: among 420 ordinary commits it would apply in 11. It matters when one change runs through many files, such as a renamed import.
+
+**Then we built it into KVDeck, and there it was not enough.** Same sets plus six control sets, 562 answers through KVDeck itself: 530 right without the note, 544 with it, 555 with plain text. Counted by set of files it was better in 9 and worse in 4 (p = 0.27), and the gain could be anywhere from -0.4 to +6.2 points. On 619 other questions, where it should change nothing, it had 592 right against 596. A change has to be better with nothing worse, so **the note stays out** for now.
 
 For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question then waits its two seconds, and what is not ready goes along as text.
 
