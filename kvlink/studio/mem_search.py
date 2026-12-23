@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from kvlink.paths import owner_only
+from kvlink.paths import owner_only, without_dot_slash
 
 DEFAULT_RRF_K: int = 60
 
@@ -43,6 +43,9 @@ _TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{1,63}")
 _CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+")
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}")
 _NOISE_EXTS: Set[str] = {"py", "rs", "js", "ts", "md", "json", "txt", "yaml", "yml", "toml", "css", "html", "cpp", "hpp", "cu"}
+
+_MORE_EXTS: Set[str] = {"tsx", "jsx", "mjs", "go", "java", "h", "cc", "c", "pyi", "sh", "sql"}
+_CODE_NAME_RE = re.compile(r"[A-Za-z0-9]_|_[A-Za-z0-9]|[a-z][A-Z]|[A-Z]{2}[a-z]")
 
 _PY_SYM_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 _RS_SYM_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -521,6 +524,64 @@ class StudioMemSearchIndex:
                 best_chunk[eid] = dict(r)
         return scores, best_chunk
 
+    def _named_search(
+        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
+    ) -> Tuple[Dict[str, float], Dict[str, Dict[str, Any]]]:
+        """Files that the question means by name: a named path, then `Class.part`, then who defines the name, then who uses it.
+
+        Only names that look like code count, so a question in plain words is ranked as before. How many files hold a name
+        is counted over the files this caller may see.
+        """
+        paths = [without_dot_slash(p.lower()) for p in _PATH_TOKEN_RE.findall(query) if p.rsplit(".", 1)[-1].lower() in _NOISE_EXTS | _MORE_EXTS]
+        rest = _PATH_TOKEN_RE.sub(lambda m: " " if without_dot_slash(m.group(0).lower()) in paths else m.group(0), query)
+        parts = [tuple(re.split(r"\.|::", x)[-2:]) for x in re.findall(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+", rest)]
+        ticked = {w for x in re.findall(r"`([^`\n]+)`", rest) for w in _TOKEN_RE.findall(x)}
+        names = {w for w in _TOKEN_RE.findall(rest) if len(w) > 2 and (w in ticked or _CODE_NAME_RE.search(w))} | {w for x in parts for w in x}
+        if not paths and not names:
+            return {}, {}
+        rows: Dict[str, List[Any]] = {}
+        for r in self._conn.execute(
+            "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks ORDER BY rowid"
+        ):  # the pieces of a file are written in one go, from top to bottom
+            tags = r["tags_json"]
+            if r["brick_entity_id"] in allowed_ids and allow_fn(r["path"], json.loads(tags) if tags and tags != "[]" else []):
+                rows.setdefault(r["brick_entity_id"], []).append(r)
+        points: Dict[str, float] = {}
+        best: Dict[str, Dict[str, Any]] = {}
+
+        def give(eid: str, value: float, chunk: Any) -> None:
+            if value > points.get(eid, 0.0):
+                points[eid], best[eid] = value, dict(chunk)
+
+        uses = {w: [] for w in names}  # type: Dict[str, List[Tuple[str, Dict[str, Any]]]]
+        word = {w: re.compile(rf"(?<!\w){re.escape(w)}(?!\w)") for w in names}
+        for eid, chunks in rows.items():
+            low = chunks[0]["path"].lower()
+            if any(low == q or low.endswith("/" + q) for q in paths):
+                give(eid, 4.0, chunks[0])
+            over: List[Tuple[int, str]] = []  # the classes around a chunk, by indentation
+            for ch in chunks:
+                text, sym = ch["text"], str(ch["symbol"] or "") if ch["kind"] == "symbol" else ""
+                if sym and parts:
+                    first = text[:200]
+                    depth = len(first) - len(first.lstrip())
+                    while over and over[-1][0] >= depth:
+                        over.pop()
+                    if any(b == sym and any(a == n for _, n in over) for a, b in parts):
+                        give(eid, 3.0, ch)
+                    over.append((depth, sym))
+                if sym in names and not any(b == sym for _, b in parts):
+                    give(eid, 2.0, ch)
+                for w in names:
+                    if w in text and len(word[w].findall(text)) > (w == sym):
+                        uses[w].append((eid, ch))
+        for w, found in uses.items():
+            held = {eid for eid, _ in found}
+            if len(held) <= max(4, len(rows) // 20):  # a name that many files hold leads nowhere
+                for eid, ch in found:
+                    give(eid, 1.0 + 0.5 / len(held), ch)
+        return points, best
+
     def _fts_search(
         self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
     ) -> Tuple[Dict[str, float], Dict[str, List[Dict[str, Any]]]]:
@@ -652,7 +713,15 @@ class StudioMemSearchIndex:
         eff_hops = max(0, min(2, int(hops)))
         eff_k = max(1, min(30, int(top_k)))
         w = {"exact": 2.2, "fts5": 1.1, "ppr_graph": 1.0}
-        allow_fn = self._effective_allow(view_allow)
+        ask_once: Dict[Tuple[str, Tuple[str, ...]], bool] = {}  # one answer per file for this one search, not longer
+        ask = self._effective_allow(view_allow)
+
+        def allow_fn(path: str, tags: Sequence[str]) -> bool:
+            key = (path, tuple(tags))
+            if key not in ask_once:
+                ask_once[key] = ask(path, tags)
+            return ask_once[key]
+
         excl = set(exclude_entity_ids or ())
 
         with self._lock:
@@ -684,6 +753,7 @@ class StudioMemSearchIndex:
             ppr_scores = self._ppr_graph_search(ppr_seeds, allowed_ids, hops=eff_hops)
 
             channels = {"exact": exact_scores, "fts5": fts_scores, "ppr_graph": ppr_scores}
+            named, named_chunks = self._named_search(query, allowed_ids, allow_fn)
             rrf_totals: Dict[str, float] = {}
             rrf_parts: Dict[str, Dict[str, float]] = {}
 
@@ -699,12 +769,17 @@ class StudioMemSearchIndex:
                     rrf_totals[eid] = rrf_totals.get(eid, 0.0) + contrib
                     rrf_parts.setdefault(eid, {})[cname] = round(contrib, 5)
 
+            for eid, points in named.items():  # what is asked for by name stands before what only shares words
+                if eid not in excl:
+                    rrf_totals[eid] = rrf_totals.get(eid, 0.0) + points
+                    rrf_parts.setdefault(eid, {})["named"] = round(points, 5)
+
             ranked_eids = sorted(rrf_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:eff_k]
             hits: List[Dict[str, Any]] = []
             for eid, total_score in ranked_eids:
                 b = bricks_map[eid]
                 matched_syms: List[str] = []
-                best_ch = exact_chunks.get(eid) or (fts_chunks.get(eid)[0] if fts_chunks.get(eid) else None)
+                best_ch = named_chunks.get(eid) or exact_chunks.get(eid) or (fts_chunks.get(eid)[0] if fts_chunks.get(eid) else None)
                 for ch in fts_chunks.get(eid, [])[:3]:
                     s = str(ch.get("symbol") or "").strip()
                     if s and s not in matched_syms:
