@@ -48,6 +48,7 @@ import {
   showToast,
 } from "./modules/utils.js";
 import { createNotices } from "./modules/notices.js";
+import { showAwayFiles } from "./modules/away_files.js";
 import { requestJson } from "./modules/api_client.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
@@ -903,6 +904,8 @@ function takeNotices(studioState) {
   notices.setStanding(studioState?.notices, buttons);
   if (studioState) delete studioState.notices;
   if (studioState) delete studioState.notice_buttons;
+  showAwayFiles(studioState?.awayFiles, (file) => api.evictBrick(file).then(() => refreshLightState()).catch((err) => showToast(err.message, true)));
+  if (studioState) delete studioState.awayFiles;
   return studioState;
 }
 

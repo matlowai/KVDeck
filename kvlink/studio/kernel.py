@@ -840,6 +840,7 @@ class StudioKernel:
         # P0.3: Honest stale-bleed evaluation telemetry (None/unmeasured until actually evaluated)
         self._stale_bleed_eval: Optional[dict[str, Any]] = None
         self._looked_at: dict[str, Any] = {}  # loaded file -> its time, size and number at the last look, and the bricks of then
+        self._away: dict[str, list[tuple[dict[str, Any], list[str]]]] = {}  # file that is not on disk now -> its bricks, each with what stood behind it
         self._told_of_cut: dict[str, str] = {}  # file with a cut -> the text on disk that the person was told about
         # P0.7: Per-session isolated event bus, context policy, and cancellation ownership
         self._sessions_lock = threading.RLock()
@@ -5932,6 +5933,10 @@ class StudioKernel:
             for name in [n for n in self._looked_at if n not in loaded]:
                 del self._looked_at[name]
         again, gone, cut = [], [], []
+        with self._lock:
+            for name in {f for b in self.active_bricks for f in _files_of(b)} & set(self._away):
+                del self._away[name]  # the person has loaded it again by hand
+        back = [name for name in list(self._away) if self._bring_back(name)]
         for name, bricks in loaded.items():
             path = self.workspace_root / name
             try:
@@ -5957,18 +5962,72 @@ class StudioKernel:
                         (b["id"], b.get("content_hash")) for b in (*self.active_bricks, *self.vault_bricks.values()) if b["id"] in ids
                     ]
         lines = [f"{_some(names)} {words}" for names, words in (
-            (again, "changed on disk, read again"), (gone, "no longer on disk, taken off the deck"),
+            (again, "changed on disk, read again"), (gone, "not on disk now. It comes back by itself when it is there again"), (back, "on disk again, back on the deck"),
             (cut, "changed on disk. A passage is cut out of it, so the model still has the text from before; load it again to renew it"),
         ) if names]
-        if again or gone:
+        if again or gone or back:
             self._save_persisted_vault()
             self.emit("state_sync", {"reason": "files_changed_on_disk", "bus_revision": self.bus_revision})
         for line in lines:
             self.emit("notice", {"text": line, "quiet": True})
         return lines
 
+    def _put_away(self, name: str) -> bool:
+        """The file is not on disk, perhaps only because another Git branch is open. Remember its bricks and their places."""
+        order = [str(b["id"]) for b in self.active_bricks]
+        mine = [
+            (copy.deepcopy(b), order[i + 1 :]) for i, b in enumerate(self.active_bricks)
+            if name in (b.get("members") or []) or b.get("file") == name and self._is_text_of(b, name)
+        ]
+        if mine:
+            self._away[name] = mine
+        return bool(mine)
+
+    def _bring_back(self, name: str) -> bool:
+        """The file is there again: its bricks take their old places, with the text that it has now."""
+        try:
+            text = self.guardrails.safe_read_text(name, actor="human", max_bytes=None)[0]
+        except (OSError, AccessDeniedByGuardrail):
+            return False
+        with self._lock:
+            for old, behind in self._away.pop(name, []):
+                here = next((b for b in self.active_bricks if b["id"] == old["id"]), None)
+                if old.get("kind") == "crate":
+                    order = list(old["members"])
+                    members = list(here["members"]) if here else []
+                    after = next((members.index(m) for m in order[order.index(name) + 1 :] if m in members), len(members))
+                    members.insert(after, name)
+                    texts = {**((here or {}).get("member_contents") or {}), name: text}
+                    body = "\n".join(f"### FILE: {m}\n{texts[m].rstrip()}\n" for m in members) + "\n"
+                    crate = here or old
+                    self._new_text(
+                        crate, body, members=members, member_contents=texts, member_hashes={m: _content_hash(t) for m, t in texts.items()},
+                        title=f"crate:{old.get('crate_dir') or 'pkg'} ({len(members)} files)",
+                    )
+                    old = crate
+                if here is None:
+                    for key in ("helios_brick_id", "last_mount_source", "pages", "page_start", "page_end"):
+                        old.pop(key, None)
+                    old["residency"] = "TEXT_ONLY"
+                    place = next((i for i, b in enumerate(self.active_bricks) if b["id"] in behind), len(self.active_bricks))
+                    self.active_bricks.insert(place, old)
+                    self.vault_bricks.pop(str(old["id"]), None)
+            self._take_over(name, text)
+            self.graph.ensure_file_entity(name, content=text)
+            self.bus_revision += 1
+            self._update_active_lens_membership()
+        return True
+
+    def away_files(self) -> list[dict[str, Any]]:
+        """For the person: loaded files that are not on disk now, and where they stood."""
+        with self._lock:
+            return [{"file": name, "place": 1 + max(0, len(self.active_bricks) - sum(b["id"] in behind for b in self.active_bricks for behind in [bricks[0][1]]))}
+                    for name, bricks in self._away.items()]
+
     def _take_over(self, name: str, text: Optional[str]) -> str:
         """Give the text that a file has on disk now (None: it is gone) to all bricks made of it. Says what came of it."""
+        if text is None and not self._put_away(name):
+            return ""  # only among the bricks that were taken out; the model does not get those
         parts, whole = [], False
         for b in (*self.active_bricks, *self.vault_bricks.values()):
             if b.get("kind") == "crate" and name in (b.get("members") or []):
@@ -6889,6 +6948,7 @@ class StudioKernel:
             if brick is None or self._is_auto_anchor(brick):
                 return {"ok": False, "error": "That brick is not here"}
             title, rel = str(brick.get("title") or brick_id), brick.get("file") or brick.get("source_file")
+            self._away.pop(str(rel), None)
             refs = {brick_id, *([rel] if rel else [])}
         before = set(self.adapter._id_to_key) if isinstance(self.adapter, HeliosAdapter) else set()  # what is made later is clean
         with self.defer_kv_sync():
@@ -7892,6 +7952,11 @@ class StudioKernel:
                     ),
                     None,
                 )
+            away = next((f for f in self._away if f.lower() == needle), None)
+            if not target and away and actor == "human":  # not on disk now, and it shall not come back
+                del self._away[away]
+                self.bus_revision += 1
+                return {"ok": True, "evicted": away, "bus_revision": self.bus_revision}
             if not target:
                 return {"ok": False, "error": f"Evictable brick not found: {brick_id_or_name}"}
             if target.get("pinned") and actor == "agent":
@@ -15797,6 +15862,7 @@ class StudioKernel:
             "undoStack": undo_pub,
             "notices": [] if is_agent else self.standing_notices(),
             "notice_buttons": [] if is_agent else self.notice_buttons(),
+            "awayFiles": [] if is_agent else self.away_files(),
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,
             "lastSwarmGantt": swarm_gantt_pub,

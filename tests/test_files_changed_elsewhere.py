@@ -66,13 +66,13 @@ def test_same_size_and_time(k: StudioKernel) -> None:
     assert f.stat().st_size == st.st_size and "The larch" in asked(k)
 
 
-def test_a_file_that_is_gone_leaves_the_deck(k: StudioKernel) -> None:
+def test_a_file_that_is_gone_is_not_in_the_question(k: StudioKernel) -> None:
     k.mount_file("a.md")
     k.mount_file("b.md")
     (k.workspace_root / "a.md").unlink()
     text = asked(k)
     assert "The birch" not in text and "The ash" in text and [b["file"] for b in k.active_bricks if b.get("file")] == ["b.md"]
-    assert lines(k) == ["a.md: no longer on disk, taken off the deck"]
+    assert lines(k) == ["a.md: not on disk now. It comes back by itself when it is there again"]
 
 
 def test_nothing_is_read_while_nothing_changes(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
