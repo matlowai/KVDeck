@@ -3637,9 +3637,9 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       return;
     }
     try {
-      await sdk.kv.exciseRange(brick.id, s, e, currentScene.revision);
+      const res = await sdk.kv.exciseMarked(currentScene.path, textarea);
       await sdk.refreshState();
-      setStatus(`Excised chars [${s}, ${e}] from GPU KV brick ${brick.id}`);
+      setStatus(`Excised ${res.removed_chars} chars from GPU KV. ${res.notice}`);
     } catch (err) {
       setStatus(`Excise error: ${err.message}`);
     }

@@ -2827,15 +2827,35 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/kv/excise":
             try:
-                exp_rev = body.get("expected_revision")
+                exp_rev, text, seen = body.get("expected_revision"), body.get("text"), body.get("seen_hash")
+                start, end = int(body.get("start_char", 0)), int(body.get("end_char", 0))
+                if body.get("path"):  # marked in an editor: the places count in the file
+                    res = self.kernel.cut_from_editor(
+                        str(body["path"]), start, end, str(text or ""), unit=str(body.get("unit") or "characters"), actor=view.principal,
+                    )
+                    self.send_json(200 if res["ok"] else 409, res)
+                    return
+                if text is not None:
+                    seen = hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+                if seen is None and (needs := self.kernel.cut_needs_text(str(body.get("brick_id") or ""), start, end, view.principal)):
+                    self.send_json(409, needs)
+                    return
                 res = self.kernel.excise_brick_range(
                     str(body.get("brick_id") or ""),
                     int(body.get("start_char", 0)),
                     int(body.get("end_char", 0)),
                     actor="human",
                     expected_revision=int(exp_rev) if exp_rev is not None else None,
+                    seen_hash=str(seen) if seen is not None else None,
                 )
-                self.send_json(200, res)
+                self.send_json(409 if res.get("code") == "TEXT_CHANGED" else 200, res)
+            except (AccessDeniedByGuardrail, FileNotFoundError) as e:
+                if view.principal == "agent" or isinstance(e, FileNotFoundError):
+                    self.send_json(404, {"ok": False, "error": "File not found"})
+                else:
+                    self.send_json(403, {"ok": False, "error": str(e), "code": "GUARDRAIL_DENIED"})
+            except (TypeError, ValueError) as e:
+                self.send_json(400, {"ok": False, "error": f"Not a place in a text: {e}"})
             except RevisionConflictError as e:
                 self.send_json(409, {"error": str(e), "expected": e.expected, "actual": e.actual, "code": "REVISION_CONFLICT"})
             except Exception as e:

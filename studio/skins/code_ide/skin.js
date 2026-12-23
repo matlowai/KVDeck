@@ -715,8 +715,8 @@ export async function mount(sdk, container, ctx) {
       return;
     }
     try {
-      const res = await sdk.kv.exciseRange(brick.id, start, end, brick.rev);
-      statusLeft.textContent = `✂ Excised ${res.removed_chars} chars from KV (${res.sync?.compose_ms ?? 0}ms)`;
+      const res = await sdk.kv.exciseMarked(currentFile.path, textarea);
+      statusLeft.textContent = `✂ Excised ${res.removed_chars} chars from KV (${res.sync?.compose_ms ?? 0}ms). ${res.notice}`;
       await sdk.refreshState();
     } catch (err) {
       statusLeft.textContent = `Excise failed: ${err.message}`;
@@ -1259,6 +1259,7 @@ export async function mount(sdk, container, ctx) {
             l0: Number(first.line_start),
             l1: Number(first.line_end),
             preview: first.preview || "",
+            textHash: first.text_hash || "",
           };
           renderKVInspector(sdk.getState());
         }
@@ -1292,7 +1293,7 @@ export async function mount(sdk, container, ctx) {
                 const exciseBtn =
                   b.tier !== "T0"
                     ? hasAuthOffsets
-                      ? `<button class="btn btn-xs btn-danger" data-excise-page="${escHtml(b.id)}" data-c0="${selectedPageDetail.c0}" data-c1="${selectedPageDetail.c1}" data-rev="${Number(b.rev)}" data-auth="1">✂ Excise Page</button>`
+                      ? `<button class="btn btn-xs btn-danger" data-excise-page="${escHtml(b.id)}" data-c0="${selectedPageDetail.c0}" data-c1="${selectedPageDetail.c1}" data-rev="${Number(b.rev)}" data-hash="${escHtml(selectedPageDetail.textHash)}" data-auth="1">✂ Excise Page</button>`
                       : `<button class="btn btn-xs" disabled title="Exact authoritative page offsets required before excising">Waiting for page offsets</button>`
                     : "";
                 return `
@@ -1340,6 +1341,7 @@ export async function mount(sdk, container, ctx) {
           l0: Number(cell.dataset.l0),
           l1: Number(cell.dataset.l1),
           preview: sp?.preview || "",
+          textHash: sp?.text_hash || "",
           authoritative: Boolean(sp?.authoritative === true && pageMap[bid]?.page_spans_authoritative === true),
         };
         renderKVInspector(sdk.getState());
@@ -1361,7 +1363,7 @@ export async function mount(sdk, container, ctx) {
           sdk.ui.emitLocal("toast", { message: "Excise Page blocked: waiting for authoritative page offsets" });
           return;
         }
-        await sdk.kv.exciseRange(btn.dataset.excisePage, Number(btn.dataset.c0), Number(btn.dataset.c1), Number(btn.dataset.rev));
+        await sdk.kv.exciseRange(btn.dataset.excisePage, Number(btn.dataset.c0), Number(btn.dataset.c1), Number(btn.dataset.rev), btn.dataset.hash);
         selectedPageDetail = null;
         await sdk.refreshState();
       });

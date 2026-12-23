@@ -404,6 +404,9 @@ _INCOGNITO_TOOLS = frozenset((
 ))
 
 
+_MARK = re.compile(r"\n\[\.\.\. EXCISED (\d+) chars from KV \.\.\.\]\n")  # what stands in a brick where something was cut out
+
+
 def _same_version(expected: str, text: Optional[str]) -> bool:
     """Whether a caller means this text (None: no file). An editor or a model may have it with plain line ends."""
     if text is None:
@@ -519,6 +522,7 @@ def _compute_line_page_spans(content: str, page_start: int, total_pages: int) ->
             "local_page": p_idx,
             "char_start": c0,
             "char_end": c1,
+            "text_hash": _content_hash(content[c0:c1]),
             "line_start": char_to_line(c0),
             "line_end": char_to_line(max(c0, c1 - 1)),
             "preview": preview,
@@ -5858,13 +5862,9 @@ class StudioKernel:
                     rebuilt_body = "\n\n".join(
                         f"### FILE: {m}\n{m_contents.get(m, '')}" for m in new_members
                     ).rstrip() + "\n"
-                    cb["members"] = new_members
-                    cb["member_contents"] = m_contents
-                    cb["member_hashes"] = m_hashes
-                    cb["content"] = rebuilt_body
-                    cb["content_hash"] = _content_hash(rebuilt_body)
-                    cb["tokens"] = max(64, estimate_tokens(rebuilt_body))
-                    cb["rev"] = int(cb.get("rev", 1)) + 1
+                    self._new_text(
+                        cb, rebuilt_body, rev=int(cb.get("rev", 1)) + 1, members=new_members, member_contents=m_contents, member_hashes=m_hashes,
+                    )
                     dir_lbl = str(cb.get("crate_dir") or "pkg")
                     cb["title"] = f"crate:{dir_lbl} ({len(new_members)} files)"
                     self._pending_patch_ids.add(cb["id"])
@@ -5888,11 +5888,7 @@ class StudioKernel:
                     preserve_slot is True
                     or (preserve_slot is None and existing.get("tier") == "T1" and has_back_bricks)
                 )
-                existing["rev"] = self._brick_rev_for(old_id, content, existing)
-                existing["content"] = content
-                existing["content_hash"] = _content_hash(content)
-                existing["tokens"] = max(64, estimate_tokens(content))
-                existing["excised_ranges"] = []
+                self._new_text(existing, content, excised_ranges=[])
                 self.vault_bricks.pop(old_id, None)
                 if promote_hot and not keep_in_place:
                     for other in self.active_bricks:
@@ -6941,15 +6937,10 @@ class StudioKernel:
                 restored_chars = sum(int(r.get("chars") or 0) for r in prior.get("excised_ranges") or [])
             if existing:
                 self._now_the_whole_file(existing, rel_posix)
-                existing["rev"] = new_rev
-                existing["excised_ranges"] = []
-                existing["tier"] = tier
-                existing["content"] = brick_text
-                existing["content_hash"] = _content_hash(brick_text)
-                existing["full_content_hash"] = _content_hash(text)
-                existing["tokens"] = max(64, estimate_tokens(brick_text))
-                existing["residency"] = "TEXT_ONLY"
-                existing["sliced"] = is_sliced
+                self._new_text(
+                    existing, brick_text, rev=new_rev, excised_ranges=[], tier=tier, full_content_hash=_content_hash(text),
+                    residency="TEXT_ONLY", sliced=is_sliced,
+                )
                 if slice_info is not None:
                     existing["slice_meta"] = slice_info
                 else:
@@ -7172,8 +7163,7 @@ class StudioKernel:
             if b.get("excised_ranges"):
                 return self._same_but_for_cuts(str(b.get("content") or ""), new["content"])
             if new["content"] != b.get("content"):
-                b["rev"] = self._brick_rev_for(str(b["id"]), new["content"], b)
-                b.update(new, content_hash=_content_hash(new["content"]), tokens=max(64, estimate_tokens(new["content"])), excised_ranges=[])
+                self._new_text(b, new["content"], excised_ranges=[], **{k: v for k, v in new.items() if k != "content"})
                 return True
             b.update(new)
             return True
@@ -7226,7 +7216,7 @@ class StudioKernel:
     def _same_but_for_cuts(with_cuts: str, text: str) -> bool:
         """Whether a text with cuts is this text, apart from what was cut out. Each mark says how long that was."""
         at = 0
-        pieces = re.split(r"\n\[\.\.\. EXCISED (\d+) chars from KV \.\.\.\]\n", with_cuts)
+        pieces = _MARK.split(with_cuts)
         for n, piece in enumerate(pieces):
             if n % 2:
                 at += int(piece)
@@ -7600,6 +7590,128 @@ class StudioKernel:
         self.emit("kv_evict", {"brick_id": target["id"], "gpu_evict": gpu_evict, "bus_revision": self.bus_revision, "mid_bus_receipt": ev_receipt})
         return {"ok": True, "evicted_id": target["id"], "gpu_evict": gpu_evict, "sync": sync_res, "mid_bus_receipt": ev_receipt}
 
+    @staticmethod
+    def _marks(content: str) -> list[tuple[int, int, int]]:
+        """Where something was cut out of a brick: the place of each mark, and how many characters of the file it stands for."""
+        return [(m.start(), m.end(), int(m[1])) for m in _MARK.finditer(content)]
+
+    def cut_needs_text(self, brick_id: str, start: int, end: int, actor: str = "human") -> Optional[dict[str, Any]]:
+        """The answer to a cut that does not say what it means, in a brick with a gap: its places may be those from before.
+
+        It shows what stands at the place now, so that nobody sends the same places again without having looked.
+        """
+        with self._lock:
+            gap = next((b for b in self.active_bricks if b["id"] == brick_id and self._marks(str(b.get("content") or ""))), None)
+            if gap is None:
+                return None
+            content = str(gap.get("content") or "")
+            now = {"actual": gap.get("rev"), "text_there_now": content[max(0, start - 60) : max(0, min(end, start + 400)) + 60]}
+            if not self.is_entity_visible_in_view(self.graph.get_entity(brick_id) or gap, self.resolve_view(None, actor=actor), content=content):
+                now = {}
+        return {
+            "ok": False, "code": "SAY_WHAT_IS_MEANT", **now,
+            "error": "Nothing was cut: something was cut out of this brick before, so places in it may have moved. Read the brick again first. "
+                     "Then send the places in it together with the text that is meant (text), or the path of the file instead of the brick.",
+        }
+
+    def _place_in_brick(self, brick: Mapping[str, Any], whole: str, start: int, end: int) -> Optional[tuple[int, int]]:
+        """Where a stretch of the file stands in a brick, with the marks it touches. (0, 0): it is not in this brick.
+
+        None: this brick is not what the file on disk gives, apart from what was cut out of it.
+        """
+        content, head, piece, first = str(brick.get("content") or ""), 0, whole, 0
+        if brick.get("kind") == "subdoc":
+            label = re.search(r"(?:^chars:|@)(\d+)\.\.(\d+)$", str(brick.get("slice_label") or ""))
+            if not label or not content.endswith("\n"):
+                return None
+            head, first, piece = content.index("\n") + 1, int(label[1]), whole[int(label[1]) : int(label[2])]
+            content = content[:-1]
+        elif brick.get("kind") != "file":
+            return None
+        a, b = max(start - first, 0), min(end - first, len(piece))
+        at, in_file, place = head, 0, []  # stretches of the brick that hold a part of what was marked
+        for m0, m1, gone in [*((x, y, n) for x, y, n in self._marks(content) if x >= head), (len(content), len(content), 0)]:
+            size = m0 - at
+            if content[at:m0] != piece[in_file : in_file + size]:
+                return None
+            if a < in_file + size and b > in_file:
+                place += [at + max(a - in_file, 0), at + min(b - in_file, size)]
+            in_file += size
+            if a < in_file + gone and b > in_file:
+                place += [m0, m1]
+            in_file, at = in_file + gone, m1
+        if in_file != len(piece):
+            return None
+        return (min(place), max(place)) if place and a < b else (0, 0)
+
+    def _new_text(self, brick: dict[str, Any], text: str, **more: Any) -> None:
+        """Give a loaded brick another text. Everything is worked out first and set in one step, so that whoever reads the
+        brick meanwhile never has the new revision with the old text."""
+        rev = more.pop("rev", None) or self._brick_rev_for(str(brick["id"]), text, brick)
+        new = {"rev": rev, "content": text, "content_hash": _content_hash(text), "tokens": max(64, estimate_tokens(text)), **more}
+        brick.update(new)
+
+    def _cut_out(self, target: dict[str, Any], s: int, e: int) -> int:
+        """Take content[s:e] out of a loaded brick. A mark that is touched goes along whole. Returns how much of the file is gone."""
+        content = str(target.get("content") or "")
+        touched = [(x, y, n) for x, y, n in self._marks(content) if x < e and y > s]
+        s, e = min([s, *(x for x, _, _ in touched)]), max([e, *(y for _, y, _ in touched)])
+        gone = e - s + sum(n - (y - x) for x, y, n in touched)
+        cut = content[:s] + f"\n[... EXCISED {gone} chars from KV ...]\n" + content[e:]
+        self._new_text(target, cut, excised_ranges=[*(target.get("excised_ranges") or []), {"start": s, "end": e, "chars": gone}])
+        self._pending_patch_ids.add(target["id"])
+        self.bus_revision += 1
+        # "The model should not see this" holds for bricks compiled behind the uncut text too.
+        self._fronts.forget(target["id"], [target["file"]] if target.get("file") else [])
+        return gone
+
+    def _still_in(self, marked: str) -> list[str]:
+        """Loaded bricks in which the same text still stands, because only the marked place is cut."""
+        marked = marked.strip()
+        return [
+            str(b.get("title") or b["id"]) for b in self.active_bricks if len(marked) >= 4 and marked in str(b.get("content") or "")
+        ]
+
+    def cut_from_editor(self, path: str, start: int, end: int, text: str, unit: str = "characters", actor: str = "human") -> dict[str, Any]:
+        """Cut a passage that was marked in an editor out of the loaded file, and out of its loaded parts.
+
+        An editor shows the file: without the gaps that a brick has after a cut, and with its own way of counting. So the
+        places count in the file, `text` is what was marked, and nothing is cut unless that very text stands there.
+        """
+        rel_posix = self.guardrails.check_file_access(path, op="read", actor=actor)[1]
+        whole = self.guardrails.safe_read_text(rel_posix, actor=actor, max_bytes=None)[0]
+        if not self.is_path_visible_in_view(rel_posix, self.resolve_view(None, actor=actor), content=whole):
+            raise FileNotFoundError(rel_posix)
+        a, b = line_ends.from_editor(whole, start, unit), line_ends.from_editor(whole, end, unit)
+        if a is None or b is None or a >= b or line_ends.plain(whole[a:b]) != line_ends.plain(text):
+            return {"ok": False, "code": "TEXT_CHANGED", "error": "Nothing was cut: the file on disk has another text at this place. "
+                    "Save the file, or open it again, and mark the passage once more."}
+        if not text.strip():
+            return {"ok": False, "code": "NOTHING_MARKED", "error": "Nothing was cut: there are only blanks in the marked passage."}
+        with self._lock:
+            mine = [x for x in self.active_bricks if self._is_text_of(x, rel_posix)]
+            places = {str(x["id"]): self._place_in_brick(x, whole, a, b) for x in mine}
+            if not mine:
+                return {"ok": False, "code": "NOT_LOADED", "error": "Nothing was cut: this file is not loaded by itself."}
+            if any(places[str(x["id"])] is None and x.get("kind") != "subdoc" for x in mine):
+                return {"ok": False, "code": "TEXT_CHANGED", "error": "Nothing was cut: what is loaded is not what the file has now. "
+                        "Load the file again, then mark the passage once more."}
+            hit = [(x, *p) for x in mine if (p := places[str(x["id"])]) and p[1]]
+            if not hit:
+                return {"ok": False, "code": "NOT_LOADED", "error": "Nothing was cut: this passage is in no loaded part of the file."}
+            self._push_undo("kv_excise", f"Excised chars {a}..{b} from {rel_posix}", self._bricks_snapshot())
+            for x, s, e in hit:
+                self._cut_out(x, s, e)
+            still = self._still_in(line_ends.plain(text)) or self._still_in(whole[a:b])
+        for x, _, _ in hit:
+            self.adapter.evict_brick(x["id"])
+        sync_res = self._try_sync_kv_nonfatal()
+        self.emit("state_sync", {"reason": "kv_excise", "brick_id": hit[0][0]["id"], "bus_revision": self.bus_revision})
+        return {
+            "ok": True, "brick_ids": [x["id"] for x, _, _ in hit], "removed_chars": b - a, "still_in": still, "sync": sync_res,
+            "notice": f"The same text still stands elsewhere in: {', '.join(still)}." if still else "",
+        }
+
     def excise_brick_range(
         self,
         brick_id: str,
@@ -7607,8 +7719,9 @@ class StudioKernel:
         end_char: int,
         actor: str = "human",
         expected_revision: Optional[int] = None,
+        seen_hash: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Surgically excise a character/page range with optimistic revision check."""
+        """Surgically excise a character/page range with optimistic revision check. `seen_hash`: of the text that is meant."""
         with self._lock:
             target = next((b for b in self.active_bricks if b["id"] == brick_id), None)
             if not target:
@@ -7621,24 +7734,15 @@ class StudioKernel:
             e = max(s, min(len(content), int(end_char)))
             if s == e:
                 return {"ok": False, "error": "Empty excision range"}
+            if seen_hash is not None and seen_hash != _content_hash(content[s:e]):
+                return {"ok": False, "code": "TEXT_CHANGED", "error": "Nothing was cut: another text stands at this place by now. Look at the brick again."}
 
             self._push_undo(
                 "kv_excise",
                 f"Excised chars {s}..{e} from {target.get('title', brick_id)}",
                 {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
             )
-            removed = content[s:e]
-            marker = f"\n[... EXCISED {len(removed)} chars from KV ...]\n"
-            cut = content[:s] + marker + content[e:]
-            target["rev"] = self._brick_rev_for(brick_id, cut, target)
-            target["content"] = cut
-            target["content_hash"] = _content_hash(cut)
-            target["tokens"] = max(64, estimate_tokens(target["content"]))
-            target.setdefault("excised_ranges", []).append({"start": s, "end": e, "chars": len(removed)})
-            self._pending_patch_ids.add(brick_id)
-            self.bus_revision += 1
-            # "The model should not see this" holds for bricks compiled behind the uncut text too.
-            self._fronts.forget(brick_id, [target["file"]] if target.get("file") else [])
+            gone = self._cut_out(target, s, e)
 
         gpu_evict = self.adapter.evict_brick(brick_id)
         sync_res = self._try_sync_kv_nonfatal()
@@ -7647,7 +7751,7 @@ class StudioKernel:
             "ok": True,
             "brick_id": brick_id,
             "revision": target["rev"],
-            "removed_chars": len(removed),
+            "removed_chars": gone,
             "gpu_evict": gpu_evict,
             "sync": sync_res,
         }
@@ -10669,11 +10773,15 @@ class StudioKernel:
                 res = self.activate_lens(str(args.get("lens_id") or ""), actor=eff_view.principal)
                 return {"ok": True, "status": "completed", "tool_name": tool_name, "result": {"lens_id": res["lens"]["id"]}}
             if tool_name == "kv_excise_range":
-                res = self.excise_brick_range(
+                meant = args.get("text")
+                res = meant is None and self.cut_needs_text(
+                    str(args.get("brick_id") or ""), int(args.get("start_char", 0)), int(args.get("end_char", 0)), eff_view.principal,
+                ) or self.excise_brick_range(
                     str(args.get("brick_id") or ""),
                     int(args.get("start_char", 0)),
                     int(args.get("end_char", 0)),
                     actor=eff_view.principal,
+                    seen_hash=_content_hash(str(meant)) if meant is not None else None,
                 )
                 return {"ok": res.get("ok", False), "status": "completed", "tool_name": tool_name, "result": res}
         except (AccessDeniedByGuardrail, FileNotFoundError) as e:

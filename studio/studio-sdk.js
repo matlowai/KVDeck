@@ -325,7 +325,10 @@ export function createStudioSDK() {
         }),
       evict: (brickId) =>
         apiFetch("/api/studio/kv/evict", { method: "POST", body: { brick_id: brickId } }),
-      exciseRange: (brickId, startChar, endChar, expectedRevision = null) =>
+      // An editor shows the file, not the brick, which may have gaps: so send path, places and the marked text.
+      exciseMarked: (path, { value, selectionStart: s, selectionEnd: e }) =>
+        apiFetch("/api/studio/kv/excise", { method: "POST", body: { path, start_char: s, end_char: e, unit: "utf16", text: value.slice(s, e) } }),
+      exciseRange: (brickId, startChar, endChar, expectedRevision = null, seenHash = null) =>
         apiFetch("/api/studio/kv/excise", {
           method: "POST",
           body: {
@@ -333,6 +336,7 @@ export function createStudioSDK() {
             start_char: startChar,
             end_char: endChar,
             expected_revision: expectedRevision,
+            seen_hash: seenHash,
           },
         }),
       pin: (brickId, pinned = true) =>

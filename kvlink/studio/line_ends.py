@@ -25,6 +25,29 @@ def plain(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def from_editor(text: str, place: int, unit: str = "characters") -> Optional[int]:
+    """Where in this text a place is that an editor gave. None: there is no such place.
+
+    An editor has one character for every line end. In a browser (`unit` "utf16") an emoji counts as two.
+    """
+    shown = plain(text)
+    if place < 0:
+        return None
+    if unit == "utf16" and not shown.isascii():
+        try:
+            place = len(shown.encode("utf-16-le", "surrogatepass")[: 2 * place].decode("utf-16-le"))
+        except UnicodeDecodeError:  # in the middle of a character
+            return None
+    if place > len(shown):
+        return None
+    ahead = 0
+    for m in re.finditer("\r\n", text):
+        if m.start() - ahead >= place:
+            break
+        ahead += 1
+    return place + ahead
+
+
 def _lines(data: bytes) -> list[tuple[bytes, bytes]]:
     parts = re.split(rb"(\r\n|\r|\n)", data)
     lines = list(zip(parts[::2], [*parts[1::2], b""]))
