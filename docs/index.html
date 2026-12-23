@@ -2263,7 +2263,7 @@
                     <td><strong>1. Cold Compile</strong> (once per file)</td>
                     <td>Full transformer prefill across all 40 layers (compute-bound)</td>
                     <td class="num mono-num" style="white-space: nowrap;">3,780 ms &middot; <code>7.8k tok/s</code></td>
-                    <td class="num mono-num" style="white-space: nowrap;">952–1,090 ms &middot; <code>~28k–31k tok/s</code></td>
+                    <td class="num mono-num" style="white-space: nowrap;">952–1,090 ms &middot; <code>~28k–31k tok/s</code><br /><span style="font-size: 11px; color: var(--ink-muted);">December 6–7; build of December 23: ~24k</span></td>
                   </tr>
                   <tr>
                     <td><strong>2. Warm Link</strong> (after any edit / reorder)</td>
@@ -3182,7 +3182,7 @@
             <div class="charts-two-col">
               <div class="chart-card">
                 <div class="chart-panel-title">Warm Prefill + TTFT Latency (ms, lower is better)</div>
-                <div class="chart-panel-sub">30k-token real repositories &middot; Flare warm GPU link is 0.40–1.22 ms (40.16M tok/s pk, 46.2 ms TTFT C=1)</div>
+                <div class="chart-panel-sub">30k-token real repositories &middot; Flare warm GPU link is 0.40–1.22 ms (40.16M tok/s pk, 46.2 ms TTFT C=1) &middot; every &times; here compares with llama.cpp; against normal reading on Flare itself (952 ms), 46.2 ms is 20.6&times;</div>
                 <!-- Strict 3-zone grid: labels 0..186, bars 194..384 (max 190px), values 392..536 -->
                 <svg viewBox="0 0 540 218" role="img" aria-label="SWE-bench warm prefill latency comparison">
                   <line x1="194" y1="14" x2="194" y2="200" stroke="var(--border-strong)" />
@@ -3333,7 +3333,7 @@
                     <td class="num mono-num val-good">0/24</td>
                     <td class="num mono-num val-accent">16,584 / 9,369</td>
                     <td class="num mono-num val-accent">1.17–1.22 ms (40.16M t/s pk)</td>
-                    <td class="num mono-num val-accent">18.5 s/task (6.0&times; Gold)</td>
+                    <td class="num mono-num val-accent">18.5 s/task (6.0&times; llama.cpp)</td>
                   </tr>
                 </tbody>
               </table>
@@ -3760,7 +3760,7 @@
                     <td class="num mono-num val-good">0/40</td>
                     <td class="num mono-num val-good">1,572 / 28,190</td>
                     <td class="num mono-num val-accent">2.68 ms (21.6–26.8M t/s)</td>
-                    <td class="num mono-num val-accent">126.3 s (5.53&times; Gold)</td>
+                    <td class="num mono-num val-accent">126.3 s (5.53&times; llama.cpp)</td>
                   </tr>
                   <tr>
                     <td>LongBench v2 (12Q)</td>
