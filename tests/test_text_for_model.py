@@ -44,7 +44,9 @@ server.py:StudioRequestHandler.do_GET
 source_views.py:resolve_python_view
 """
 # The person at the page sees it, or it is written, counted, hashed, compared or only looked at for tags and names.
+# `_no_link_in` opens a file without the right to read it (O_PATH) and asks only for its name.
 PERSON_OR_WRITING = """
+guardrails.py:_no_link_in
 kernel.py:StudioKernel.read_changed_files
 kernel.py:StudioKernel._follow_renamed.look
 kernel.py:StudioKernel.check_project

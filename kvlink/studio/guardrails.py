@@ -31,13 +31,14 @@ import sys
 import threading
 import time
 import difflib
+import errno
 import posixpath
 import unicodedata
 import urllib.parse
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled
 
@@ -441,6 +442,7 @@ class HiddenNames:
         self.names: set[str] = set()
         self.globs: list[re.Pattern[str]] = []
         self.files: set[tuple[int, int]] = set()
+        self._named: dict[str, bool] = {}
         self._looked_at = time.time_ns()
         self._looked_in: dict[str, Any] = {}  # folders that were passed on the way: a link made or changed later shows there
         for pattern in dict.fromkeys(patterns):
@@ -484,12 +486,21 @@ class HiddenNames:
     def still_right(self) -> bool:
         return all(self._stamp(folder) == was and (was is None or settled(was[0], self._looked_at)) for folder, was in self._looked_in.items())
 
+    def _by_name(self, rel_posix: str) -> bool:
+        """The part of the answer that nothing on disk can change. New rules make a new object, so it is worked out once."""
+        known = self._named.get(rel_posix)
+        if known is None:
+            parts = plain_path(rel_posix).split("/")
+            names = ["/".join(parts[:n]) for n in range(len(parts), 0, -1)]
+            known = any(name in self.names or any(g.match(name) for g in self.globs) for name in names)
+            if len(self._named) >= 1 << 16:
+                self._named.clear()
+            self._named[rel_posix] = known
+        return known
+
     def __contains__(self, rel_posix: str) -> bool:
-        parts = plain_path(rel_posix).split("/")
-        for n in range(len(parts), 0, -1):
-            name = "/".join(parts[:n])
-            if name in self.names or any(g.match(name) for g in self.globs):
-                return True
+        if self._by_name(rel_posix):
+            return True
         if self.files:
             try:
                 st = os.stat(os.path.join(self.root, rel_posix))
@@ -497,6 +508,26 @@ class HiddenNames:
             except (OSError, ValueError):
                 pass
         return False
+
+
+def _no_link_in(path: str) -> bool:
+    """Whether this is the real path of something that exists, asked of the system anew each time and in one go. `realpath`
+    looks at every folder from the root down, 12 looks for a file that lies deep. False: nobody knows, ask `realpath`.
+
+    The file is not read (O_PATH). The system names what it has opened, and only the same name, letter for letter, counts.
+    """
+    if not hasattr(os, "O_PATH"):
+        return False
+    try:
+        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return False
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}") == path
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 def plain_path(path: str) -> str:
@@ -585,29 +616,32 @@ def _more_restrictive_webmcp_tier(a: str, b: str) -> str:
 
 def _eval_rule_set_mode(candidates: Sequence[str], rules: Sequence[dict[str, Any]], default_mode: str) -> tuple[str, str]:
     """Evaluate a single policy's rules with strict deny-wins precedence."""
-    # Pass 1: Deny ALWAYS wins regardless of rule order
-    for r in rules:
-        if r.get("mode") == "deny":
-            pat = str(r.get("pattern") or "")
-            for rel in candidates:
-                if glob_match(rel, pat):
-                    return "deny", str(r.get("reason") or f"Matched deny rule '{pat}'")
+    rows = tuple((str(r.get("mode") or ""), str(r.get("pattern") or ""), str(r.get("reason") or "")) for r in rules)
+    return _ready_rules(rows, default_mode)(tuple(candidates))
 
-    # Pass 2: Non-deny rules (most restrictive match if multiple, or last specific rule)
-    matched_mode: Optional[str] = None
-    matched_reason = ""
-    for r in rules:
-        mode = str(r.get("mode") or "")
-        if mode not in FILE_MODE_RANK or mode == "deny":
-            continue
-        pat = str(r.get("pattern") or "")
-        for rel in candidates:
-            if glob_match(rel, pat):
-                matched_mode = mode
-                matched_reason = str(r.get("reason") or f"Matched rule '{pat}' ({mode})")
 
-    eff = matched_mode or (default_mode if default_mode in FILE_MODE_RANK else "ro")
-    return eff, matched_reason or f"Default mode ({eff})"
+@lru_cache(maxsize=16)
+def _ready_rules(rows: tuple[tuple[str, str, str], ...], default_mode: str) -> Callable[[tuple[str, ...]], tuple[str, str]]:
+    """The answers of these rules for names. They depend on nothing but the words of the rules, which are compared each time."""
+
+    @lru_cache(maxsize=1 << 14)
+    def answer(candidates: tuple[str, ...]) -> tuple[str, str]:
+        # Pass 1: Deny ALWAYS wins regardless of rule order
+        for mode, pat, reason in rows:
+            if mode == "deny" and any(glob_match(rel, pat) for rel in candidates):
+                return "deny", reason or f"Matched deny rule '{pat}'"
+
+        # Pass 2: Non-deny rules (most restrictive match if multiple, or last specific rule)
+        matched_mode: Optional[str] = None
+        matched_reason = ""
+        for mode, pat, reason in rows:
+            if mode in FILE_MODE_RANK and mode != "deny" and any(glob_match(rel, pat) for rel in candidates):
+                matched_mode, matched_reason = mode, reason or f"Matched rule '{pat}' ({mode})"
+
+        eff = matched_mode or (default_mode if default_mode in FILE_MODE_RANK else "ro")
+        return eff, matched_reason or f"Default mode ({eff})"
+
+    return answer
 
 
 def _eval_webmcp_policy(tool_name: str, wpol: Mapping[str, Any]) -> str:
@@ -1219,6 +1253,17 @@ class GuardrailsEngine:
     # Canonical Path Containment, Symlink/Hardlink Safety & Tighten-Only Eval
     # ------------------------------------------------------------------
 
+    def name_in_project(self, path: str) -> Optional[str]:
+        """The name of this path in the project, "." for the project itself, None if it is not in it. Asked several times for
+        every file in every search. `Path.relative_to` builds every folder above the file each time, which took most of a search."""
+        root = str(self.workspace_root)
+        if path.startswith(root + os.sep):
+            return path[len(root) + 1:].replace(os.sep, "/")
+        try:
+            return Path(path).relative_to(self.workspace_root).as_posix()
+        except ValueError:
+            return None
+
     def canonicalize_path(self, raw_path: str) -> tuple[Path, str, str]:
         """Resolve `raw_path` safely inside `workspace_root` preventing symlink escape."""
         if not raw_path or "\x00" in raw_path:
@@ -1228,22 +1273,27 @@ class GuardrailsEngine:
         if cleaned.startswith("file://"):
             cleaned = cleaned[len("file://") :]
 
-        raw_p = Path(cleaned)
-        candidate = raw_p if raw_p.is_absolute() else (self.workspace_root / cleaned.lstrip("/"))
+        candidate = cleaned if os.path.isabs(cleaned) else os.path.join(str(self.workspace_root), cleaned.lstrip("/"))
 
         # Check lexical path first (catches `..` traversal AND symlink-named secrets)
-        lex_norm = Path(os.path.normpath(str(candidate)))
-        try:
-            lex_rel = lex_norm.relative_to(self.workspace_root).as_posix()
-        except ValueError:
+        plain = os.path.normpath(candidate)
+        lex_rel = self.name_in_project(plain)
+        if lex_rel is None:
             raise AccessDeniedByGuardrail(raw_path, "Path traversal outside workspace root", mode="deny")
 
         # Resolve symlinks (including dangling leaf symlinks) and verify containment
-        resolved = candidate.resolve(strict=False)
-        if not resolved.is_relative_to(self.workspace_root):
+        if plain == candidate and _no_link_in(candidate):
+            return Path(candidate), lex_rel, lex_rel
+        real = os.path.realpath(candidate)
+        try:
+            os.stat(real)
+        except OSError as e:
+            if e.errno == errno.ELOOP:  # links in a circle: as `Path` treats them
+                Path(candidate).resolve(strict=False)
+        res_rel = self.name_in_project(real)
+        if res_rel is None:
             raise AccessDeniedByGuardrail(raw_path, "Symlink or path resolves outside workspace root", mode="deny")
-
-        res_rel = resolved.relative_to(self.workspace_root).as_posix()
+        resolved = Path(real)
         return resolved, res_rel, lex_rel
 
     def is_immutable_path(self, rel_posix: str) -> bool:

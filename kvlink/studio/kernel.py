@@ -1983,6 +1983,8 @@ class StudioKernel:
         )
 
     def _cut_state(self, rel: str) -> int:
+        if self._cuts.empty():  # looked up on disk each time; then no path has to be worked out
+            return 0
         return self._cuts.version + 1 if self.has_cut(rel) else 0
 
     def _text_for_search(self, rel: str, path: Path) -> Optional[str]:
@@ -2007,6 +2009,17 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Run Mythos-hardened Hybrid GraphRAG search (`Exact + 5-arg FTS5 + Hub-Normalized 1-hop PPR`) under `CallerView`."""
         eff_view = self.resolve_view(view, actor="agent")
+        for _ in range(3):
+            since = self.texts_so_far()
+            res = self._mem_search_once(query, eff_view, scope=scope, hops=hops, top_k=top_k, seed_entities=seed_entities)
+            # A file can be hidden or cut while the search runs. Its place and the numbers come from it too, so search again.
+            if self.texts_so_far() == since and all(self.is_path_visible_in_view(str(h["path"]), eff_view) for h in res["hits"]):
+                return res
+        return {**res, "hits": [], "total_candidates": 0}
+
+    def _mem_search_once(
+        self, query: str, eff_view: CallerView, *, scope: str, hops: int, top_k: int, seed_entities: Optional[Sequence[str]],
+    ) -> dict[str, Any]:
         q = str(query or "").strip()
         sync_stats = self._sync_mem_search_index()
 
@@ -2053,6 +2066,7 @@ class StudioKernel:
             top_k=top_k,
             seed_entities=mapped_seeds,
             view_allow=_view_allow,
+            view_asks_all=True,
         )
 
         with self._lock:
@@ -5503,13 +5517,17 @@ class StudioKernel:
 
         `any_chapter`: ask the rules, locks and tags, but not the horizon.
         """
+        return self._mode_in_view(rel_path, view, content, any_chapter) is not None
+
+    def _mode_in_view(self, rel_path: str, view: CallerView, content: Optional[str] = None, any_chapter: bool = False) -> Optional[str]:
+        """What the rules allow with a path that this view may see, None if it may not see it."""
         eff_view = self.resolve_view(view)
         mode, _, resolved, rel_posix = self.guardrails.evaluate_path_mode(rel_path)
         if resolved is None or mode == "deny":
-            return False
+            return None
         if eff_view.principal == "agent":
             if self.guardrails.is_immutable_path(rel_posix) or self.guardrails.is_locked_path(rel_posix):
-                return False
+                return None
         # Text that is mounted can be older than the file: a file that was locked since then is hidden now.
         # So both have to pass, the text that was handed in and the file as it is (None).
         for text in (content, None) if content is not None and resolved.is_file() else (content,):
@@ -5518,12 +5536,12 @@ class StudioKernel:
                     rel_posix, content=text, extra_deny_tags=eff_view.extra_deny_tags
                 )
                 if tag_denied:
-                    return False
+                    return None
             if eff_view.horizon_rank is not None and not any_chapter:
                 rank = self.resolve_item_rank(rel_posix=rel_posix, content=text)
                 if rank is None or rank > eff_view.horizon_rank:
-                    return False
-        return True
+                    return None
+        return mode
 
     # ------------------------------------------------------------------
     # What a model may see. Whoever pressed the button: these are the rules of the conversation that the model works for.
@@ -5783,11 +5801,8 @@ class StudioKernel:
                 if d in SKIP_DIRS:
                     continue
                 dp = Path(root) / d
-                try:
-                    rel_d = dp.relative_to(self.workspace_root).as_posix()
-                except ValueError:
-                    continue
-                if rel_d in ignored:
+                rel_d = self.guardrails.name_in_project(str(dp))
+                if rel_d is None or rel_d in ignored:
                     continue
                 mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel_d)
                 if resolved is None or mode == "deny":
@@ -5799,15 +5814,12 @@ class StudioKernel:
                 p = Path(root) / fn
                 if p.suffix.lower() not in TEXT_ENDINGS and fn not in TEXT_NAMES:
                     continue  # asked first: the rules below take far longer
-                try:
-                    rel = p.relative_to(self.workspace_root).as_posix()
-                except ValueError:
+                rel = self.guardrails.name_in_project(str(p))
+                if rel is None or rel in ignored or (pref and pref not in rel.lower()):
                     continue
-                if rel in ignored or (pref and pref not in rel.lower()):
+                mode = self._mode_in_view(rel, eff_view)
+                if mode is None:
                     continue
-                if not self.is_path_visible_in_view(rel, eff_view):
-                    continue
-                mode, _, _, _ = self.guardrails.evaluate_path_mode(rel)
                 try:
                     looked = time.time_ns()
                     st_res = p.stat()

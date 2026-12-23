@@ -16,9 +16,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -27,6 +29,7 @@ from kvlink.paths import owner_only, without_dot_slash
 from kvlink.studio import code_names
 
 DEFAULT_RRF_K: int = 60
+FEW_NAMES: int = 4  # up to here SQLite finds the files with a name faster than we do with all texts fetched (2,500 files, Dec 23)
 
 EDGE_WEIGHTS: Dict[str, float] = {
     "tests": 1.0,
@@ -152,6 +155,10 @@ def chunk_source_text(
     return chunks
 
 
+def _tags(kept: Optional[str]) -> List[str]:
+    return json.loads(kept) if kept and kept != "[]" else []  # nearly every piece of a file has none
+
+
 class StudioMemSearchIndex:
     """Thread-safe external SQLite Hybrid GraphRAG index (`Exact + 5-arg FTS5 + 1-hop PPR`)."""
 
@@ -248,7 +255,7 @@ class StudioMemSearchIndex:
             purged = 0
             affected: Set[str] = set()
             for r in cur.execute("SELECT chunk_id, fts_rowid, brick_entity_id, path, tags_json FROM chunks").fetchall():
-                tags = json.loads(r["tags_json"] or "[]")
+                tags = _tags(r["tags_json"])
                 if not self._guardrail_allow(r["path"], tags):
                     cur.execute("DELETE FROM chunks_fts WHERE rowid = ?", (r["fts_rowid"],))
                     cur.execute("DELETE FROM chunks WHERE chunk_id = ?", (r["chunk_id"],))
@@ -258,7 +265,7 @@ class StudioMemSearchIndex:
             denied_bricks: List[str] = []
             for b in cur.execute("SELECT entity_id, path, tags_json FROM bricks").fetchall():
                 eid = b["entity_id"]
-                btags = json.loads(b["tags_json"] or "[]")
+                btags = _tags(b["tags_json"])
                 if not self._guardrail_allow(b["path"], btags):
                     denied_bricks.append(eid)
                 elif eid in affected:
@@ -286,8 +293,9 @@ class StudioMemSearchIndex:
         scope: str = "workspace",
         residency: str = "TEXT_ONLY",
         tags: Sequence[str] = (),
+        commit: bool = True,
     ) -> int:
-        """Atomically replace all chunks for a workspace or pinned-library file."""
+        """Atomically replace all chunks for a workspace or pinned-library file. Without `commit` the caller does that soon."""
         tag_list = list(tags)
         if not self._guardrail_allow(rel_path, tag_list):
             self.remove_brick(entity_id)
@@ -342,7 +350,8 @@ class StudioMemSearchIndex:
                     ),
                 )
                 inserted += 1
-            self._conn.commit()
+            if commit:
+                self._conn.commit()
             return inserted
 
     def remove_brick(self, entity_id: str) -> None:
@@ -369,21 +378,34 @@ class StudioMemSearchIndex:
         with self._lock:
             cur = self._conn.cursor()
             present = {r["entity_id"] for r in cur.execute("SELECT entity_id FROM bricks").fetchall()}
-            cur.execute("DELETE FROM graph_edges")
             count = 0
+            wanted: Dict[Tuple[str, str, str], float] = {}
             for src, dst, rel, weight in edges:
                 if src == dst or src not in present or dst not in present:
                     continue
-                w = float(weight) if weight is not None else float(EDGE_WEIGHTS.get(rel, 0.65))
-                cur.execute(
-                    "INSERT OR REPLACE INTO graph_edges(src, dst, rel, weight) VALUES (?, ?, ?, ?)",
-                    (src, dst, rel, w),
-                )
+                wanted.pop((src, dst, rel), None)  # named again: the last one counts, and has its place
+                wanted[(src, dst, rel)] = float(weight) if weight is not None else float(EDGE_WEIGHTS.get(rel, 0.65))
                 count += 1
-            self._conn.commit()
+            rows = [(*key, w) for key, w in wanted.items()]
+            if rows != [tuple(r) for r in cur.execute("SELECT src, dst, rel, weight FROM graph_edges ORDER BY rowid")]:
+                cur.execute("DELETE FROM graph_edges")
+                cur.executemany("INSERT INTO graph_edges(src, dst, rel, weight) VALUES (?, ?, ?, ?)", rows)
+                self._conn.commit()
             return count
 
-    def sync_from_workspace(
+    def _write_out(self) -> None:
+        with self._lock:
+            if self._conn.in_transaction:
+                self._conn.commit()
+
+    def sync_from_workspace(self, workspace_root: Path, rel_files: Sequence[str], **how: Any) -> Dict[str, int]:
+        """See `_sync`. Whatever happens in it, the file of the index is not left locked for others."""
+        try:
+            return self._sync(workspace_root, rel_files, **how)
+        finally:
+            self._write_out()
+
+    def _sync(
         self,
         workspace_root: Path,
         rel_files: Sequence[str],
@@ -408,6 +430,9 @@ class StudioMemSearchIndex:
         reindexed = 0
         py_module_to_eid: Dict[str, str] = {}
 
+        with self._lock:
+            held = {r["entity_id"]: (r["residency"], r["scope"]) for r in self._conn.execute("SELECT entity_id, residency, scope FROM bricks")}
+
         for rel in rel_files:
             eid = f"file:{rel}"
             scope = "libraries" if rel in lib_set else "workspace"
@@ -425,12 +450,12 @@ class StudioMemSearchIndex:
                     py_module_to_eid[mod[:-9]] = eid
                 py_module_to_eid[Path(rel).stem] = eid
 
-            fpath = (workspace_root / rel).resolve(strict=False)
-            if not fpath.is_file():
-                continue
+            fpath = workspace_root / rel
             try:
-                st = fpath.stat()
-            except OSError:
+                st = os.stat(fpath)
+            except (OSError, ValueError):
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue
             if max_file_bytes is not None and max_file_bytes > 0 and st.st_size > max_file_bytes:
                 continue
@@ -440,7 +465,7 @@ class StudioMemSearchIndex:
             res = str(res_map.get(rel) or ("GEN5_READONLY" if scope == "libraries" else "TEXT_ONLY"))
             if self._file_fingerprints.get(rel) != fp:
                 try:
-                    txt = read(rel, fpath)
+                    txt = read(rel, fpath.resolve(strict=False))
                 except OSError:
                     continue
                 if txt is None:
@@ -454,9 +479,12 @@ class StudioMemSearchIndex:
                     scope=scope,
                     residency=res,
                     tags=tags,
+                    commit=False,
                 )
                 self._file_fingerprints[rel] = fp
                 reindexed += 1
+                if reindexed % 100 == 0:  # one by one took half of the first search; all at once would keep others waiting
+                    self._write_out()
                 if rel.endswith(".py"):
                     imps: List[str] = []
                     for ln in txt.splitlines():
@@ -467,7 +495,7 @@ class StudioMemSearchIndex:
                         self._py_imports_cache[eid] = imps
                     else:
                         self._py_imports_cache.pop(eid, None)
-            else:
+            elif held.get(eid, (res, scope)) != (res, scope):
                 with self._lock:
                     self._conn.execute(
                         "UPDATE bricks SET residency = ?, scope = ? WHERE entity_id = ?",
@@ -507,14 +535,14 @@ class StudioMemSearchIndex:
         else:
             rows = cur.execute("SELECT * FROM bricks WHERE scope = ?", (scope,)).fetchall()
         allowed_chunk_bricks: Set[str] = set()
-        for cr in cur.execute("SELECT brick_entity_id, path, tags_json FROM chunks").fetchall():
-            tags = json.loads(cr["tags_json"] or "[]")
+        for cr in cur.execute("SELECT DISTINCT brick_entity_id, path, tags_json FROM chunks").fetchall():
+            tags = _tags(cr["tags_json"])
             if allow_fn(cr["path"], tags):
                 allowed_chunk_bricks.add(cr["brick_entity_id"])
         out: Dict[str, Dict[str, Any]] = {}
         for r in rows:
             eid = r["entity_id"]
-            btags = json.loads(r["tags_json"] or "[]")
+            btags = _tags(r["tags_json"])
             if eid in allowed_chunk_bricks and allow_fn(r["path"], btags):
                 out[eid] = dict(r)
         return out
@@ -529,25 +557,26 @@ class StudioMemSearchIndex:
         cur = self._conn.cursor()
         scores: Dict[str, float] = {}
         best_chunk: Dict[str, Dict[str, Any]] = {}
-        for r in cur.execute(
-            "SELECT chunk_id, brick_entity_id, path, symbol, text, line_start, line_end, tags_json FROM chunks"
-        ).fetchall():
+        # Only the columns that stand before the text: for those behind it SQLite reads the text too, of the whole project.
+        for r in cur.execute("SELECT chunk_id, brick_entity_id, path, symbol FROM chunks").fetchall():
             eid = r["brick_entity_id"]
             if eid not in allowed_ids:
                 continue
-            tags = json.loads(r["tags_json"] or "[]")
-            if not allow_fn(r["path"], tags):
-                continue
-            p_low = r["path"].lower()
             s_low = (r["symbol"] or "").lower()
             sc = 0.0
-            if any(p_low == rp or p_low.endswith("/" + rp) for rp in raw_paths):
-                sc = max(sc, 2.0)
-            if s_low and (s_low in raw_syms or (s_low.split(".")[-1] in raw_syms and "." in s_low)):
+            if raw_paths:
+                p_low = r["path"].lower()
+                if any(p_low == rp or p_low.endswith("/" + rp) for rp in raw_paths):
+                    sc = 2.0
+            if s_low and (s_low in raw_syms or ("." in s_low and s_low.split(".")[-1] in raw_syms)):
                 sc = max(sc, 1.5 if "." in s_low else 1.2)
             if sc > scores.get(eid, 0.0):
-                scores[eid] = sc
-                best_chunk[eid] = dict(r)
+                chunk = cur.execute(
+                    "SELECT chunk_id, brick_entity_id, path, symbol, text, line_start, line_end, tags_json FROM chunks WHERE chunk_id = ?", (r["chunk_id"],)
+                ).fetchone()
+                if allow_fn(chunk["path"], _tags(chunk["tags_json"])):
+                    scores[eid] = sc
+                    best_chunk[eid] = dict(chunk)
         return scores, best_chunk
 
     def _named_search(
@@ -566,11 +595,14 @@ class StudioMemSearchIndex:
         if not paths and not names:
             return {}, {}
         rows: Dict[str, List[Any]] = {}
-        for r in self._conn.execute(
-            "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks ORDER BY rowid"
-        ):  # the pieces of a file are written in one go, from top to bottom
-            tags = r["tags_json"]
-            if r["brick_entity_id"] in allowed_ids and allow_fn(r["path"], json.loads(tags) if tags and tags != "[]" else []):
+        pieces = "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks"
+        if len(names) <= FEW_NAMES:  # files without any of the names or paths can get no point below
+            some = self._files_with(names, paths) & allowed_ids
+            found = (r for eid in some for r in self._conn.execute(f"{pieces} WHERE brick_entity_id = ? ORDER BY rowid", (eid,)).fetchall())
+        else:
+            found = iter(self._conn.execute(f"{pieces} ORDER BY rowid"))
+        for r in found:  # the pieces of a file are written in one go, from top to bottom
+            if r["brick_entity_id"] in allowed_ids and allow_fn(r["path"], _tags(r["tags_json"])):
                 rows.setdefault(r["brick_entity_id"], []).append(r)
         points: Dict[str, float] = {}
         best: Dict[str, Dict[str, Any]] = {}
@@ -606,10 +638,23 @@ class StudioMemSearchIndex:
                         uses[w].append((eid, ch))
         for w, found in uses.items():
             held = {eid for eid, _ in found}
-            if len(held) <= max(4, len(rows) // 20):  # a name that many files hold leads nowhere
+            if len(held) <= max(4, len(allowed_ids) // 20):  # a name that many files hold leads nowhere
                 for eid, ch in found:
                     give(eid, 1.0 + 0.5 / len(held), ch)
         return points, best
+
+    def _files_with(self, names: Set[str], paths: Sequence[str]) -> Set[str]:
+        """The files that hold one of these names, or have one of these paths. SQLite looks, so no text has to be fetched."""
+        out: Set[str] = set()
+        if paths:
+            for r in self._conn.execute("SELECT DISTINCT brick_entity_id, path FROM chunks"):
+                low = r["path"].lower()
+                if any(low == q or low.endswith("/" + q) for q in paths):
+                    out.add(r["brick_entity_id"])
+        if names:
+            holds = " OR ".join(["instr(text, ?)"] * len(names))
+            out.update(r["brick_entity_id"] for r in self._conn.execute(f"SELECT DISTINCT brick_entity_id FROM chunks WHERE {holds}", tuple(names)))
+        return out
 
     @staticmethod
     def _defined_here(chunks: Sequence[Any], names: Set[str], parts: Sequence[Tuple[str, str]], give: Callable[[float, Any], None]) -> None:
@@ -659,7 +704,7 @@ class StudioMemSearchIndex:
             eid = r["brick_entity_id"]
             if eid not in allowed_ids:
                 continue
-            tags = json.loads(r["tags_json"] or "[]")
+            tags = _tags(r["tags_json"])
             if not allow_fn(r["path"], tags):
                 continue
             pos_score = -float(r["rank_score"]) + 1e-6
@@ -752,15 +797,19 @@ class StudioMemSearchIndex:
         seed_entities: Optional[Sequence[str]] = None,
         exclude_entity_ids: Optional[Sequence[str]] = None,
         view_allow: Optional[GuardrailPredicate] = None,
+        view_asks_all: bool = False,
     ) -> Dict[str, Any]:
-        """Run Hybrid GraphRAG RRF (`Exact + 5-arg FTS5 + Hub-Normalized 1-hop PPR`)."""
+        """Run Hybrid GraphRAG RRF (`Exact + 5-arg FTS5 + Hub-Normalized 1-hop PPR`).
+
+        `view_asks_all`: `view_allow` begins with what the filter of the index asks, so that one is not asked before it.
+        """
         t0 = time.perf_counter()
         eff_scope = scope if scope in ("all", "workspace", "libraries") else "all"
         eff_hops = max(0, min(2, int(hops)))
         eff_k = max(1, min(30, int(top_k)))
         w = {"exact": 2.2, "fts5": 1.1, "ppr_graph": 1.0}
         ask_once: Dict[Tuple[str, Tuple[str, ...]], bool] = {}  # one answer per file for this one search, not longer
-        ask = self._effective_allow(view_allow)
+        ask = view_allow if view_asks_all and view_allow is not None else self._effective_allow(view_allow)
 
         def allow_fn(path: str, tags: Sequence[str]) -> bool:
             key = (path, tuple(tags))
