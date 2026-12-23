@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 n=${1:-4}; out=$(mktemp -d); pids=(); bad=0
 find tests -name "test_*.py" | sort > "$out/all"
-xargs grep -lE "assertLess\(.*(_ms|latenc)|assert \w+_ms <" < "$out/all" > "$out/alone"
+xargs grep -lE "assertLess\(.*(_ms|latenc)|assert \w+_ms <|straggler_count" < "$out/all" > "$out/alone"
 grep -vxFf "$out/alone" "$out/all" > "$out/together"
 
 show() {
