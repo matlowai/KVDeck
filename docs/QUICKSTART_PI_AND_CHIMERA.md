@@ -30,7 +30,7 @@ Add `--json` for structured CI output, `--allow-offline` to warn instead of fail
 ### 2. Launch `kvdeck pi` or Fast Interactive `kvdeck chat`
 
 ```bash
-# Attach pi-coding-agent through kvdeckd with auto backend discovery (needs `pi` installed):
+# Attach pi-coding-agent through kvdeckd with auto backend discovery (needs `pi` installed; works with text):
 kvdeck pi --workspace . --backend auto --soul strict_systems_engineer
 
 # Or launch the native inline KVDeckTUI (< 80 ms boot, zero torch):
@@ -90,13 +90,15 @@ Open `http://127.0.0.1:8770` for the chat-first Studio UI with:
 
 ## Tier 1 — Automatic Upgrade on `hyperflare-inference` + `.kvb` Bricks
 
-Start your local `flare` server on `:18091` (the first port probed by `--backend auto`) and run the exact same `kvdeck pi` or `kvdeck chat` command:
+Start your local `flare` server on `:18091` (the first port probed by `--backend auto`) and run the same `kvdeck chat` command:
 
 ```bash
 kvdeck chat --workspace . --backend auto --tier kv_native --sidecar http://127.0.0.1:18820
 ```
 
-`backend_discovery.py` automatically detects `flare_kvb` capabilities (`has_kvb`, `supports_lightning_5m`) and upgrades `kvdeckd` from Tier 0 to persistent `.kvb` bricks, `RetconShear (B10)` tombstones, and `Lightning-5M` without changing your workspace config.
+`backend_discovery.py` automatically detects `flare_kvb` capabilities (`has_kvb`, `supports_lightning_5m`) and upgrades `kvdeck chat` from Tier 0 to persistent `.kvb` bricks, `RetconShear (B10)` tombstones, and `Lightning-5M` without changing your workspace config.
+
+**`kvdeck pi` stays on text, with every server.** Pi keeps the files it reads in its own conversation, and KVDeck adds its notices, checks and `/beam-back`. Stored files are joined in KVDeck Studio and `kvdeck chat`. The line at the bottom of Pi says `TEXT` and how many files KVDeck watches.
 
 Useful `kvdeckd` introspection endpoints (default `127.0.0.1:18740` when launched via `kvdeck pi`):
 * `GET /health` and `GET /v1/kvdeck/status`

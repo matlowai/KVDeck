@@ -2,7 +2,7 @@
 
 **KVDeck as it is now, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. Details in [the newest run](#the-newest-run-kvdeck-as-it-is-now).
 
-The numbers on this page come from Studio's way of loading files. The terminal program `kvdeck chat` and the `kvdeckd` daemon used the old rule until December 23; [now they load files as Studio does](#the-terminal-chat).
+The numbers on this page come from Studio's way of loading files. The terminal program `kvdeck chat` used the old rule until December 23; [now it loads files as Studio does](#the-terminal-chat). In Pi, KVDeck works with text and joins no stored files.
 
 **With seven or more files loaded, our runs mixed the files' recurrent states in another way than most of KVDeck does.** This model keeps a small running memory for each file, and KVDeck blends them into one. Our test program always used one mix, `decay_blend`, as Studio's agent does. Studio's ordinary chat and `kvdeck chat` switch to another one, `jepa_gdn_ortho_sym_norm`, from eight bricks on: seven files and the opening text. All KVDeck versions on these pages were tested with the same mix, so comparing them with each other is fair. On December 23 we asked the same questions with both mixes, on the same stored files:
 

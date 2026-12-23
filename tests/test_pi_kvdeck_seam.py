@@ -13,7 +13,7 @@ Covers (zero GPU, zero external internet):
   7. `POST /v1/kvdeck/soul` (hot-swap preserving 100% of `02_episodic/` & `03_world_mounts/`).
   8. `POST /v1/kvdeck/oracle` (`~10k` surgical briefing + `prove_or_refute` template + `256k` cap).
   9. `POST /v1/kvdeck/flare/v1/chat/completions` (mock upstream Flare proxy verifying JSON + SSE
-     streaming, `max_tokens=262144` enforcement, and `kvlink_view_id`/`compose_mode`/`brick_ids` injection).
+     streaming, `max_tokens=262144` enforcement, and no fields for stored files, which Pi's requests do not join).
   10. Real installed `pi 1.9.0` smoke tests (live `kvdeckd` AND offline-daemon
       graceful degradation -> exit code 0, `kvdeck-flare` / `qwen4-35b-a3b` listed).
 """
@@ -45,6 +45,7 @@ from kvlink.studio.adapters import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PI_EXTENSION_DIR = REPO_ROOT / "pi_extension"
 REAL_PI_BIN = Path(os.environ.get("KVDECK_PI_BIN") or shutil.which("pi") or "pi-not-installed")
+from test_pi_text import what_the_engine_reads
 
 
 def _find_pytest_bin() -> Optional[str]:
@@ -387,10 +388,7 @@ class TestPiKVDeckSeam(unittest.TestCase):
             self.assertIn("strict_systems_engineer", prep["system_prompt"])
             self.assertEqual(len(prep["notices"]), 1)
             self.assertIn("scale: int=2", prep["messages"][-1]["content"])
-            feb = prep["flare_extra_body"]
-            self.assertEqual(feb["max_tokens"], DEFAULT_THINKING_MAX_TOKENS)
-            self.assertTrue(feb["kvlink_view_id"].startswith("kvdeck_view_"))
-            self.assertTrue(len(feb["brick_ids"]) >= 1)
+            self.assertEqual(prep["flare_extra_body"], {"max_tokens": DEFAULT_THINKING_MAX_TOKENS})  # nothing that no engine reads
 
             # 5. POST /v1/kvdeck/flare/v1/chat/completions (JSON + SSE streaming + 256k enforcement + view injection)
             code, chat_json = _http_json(
@@ -398,7 +396,8 @@ class TestPiKVDeckSeam(unittest.TestCase):
                 method="POST",
                 payload={
                     "model": "qwen4-35b-a3b",
-                    "messages": [{"role": "user", "content": "ping"}],
+                    "messages": prep["messages"],
+                    "tools": [{"type": "function", "function": {"name": "read", "parameters": {}}}],
                     "max_tokens": 4096,  # Below 64k floor -> MUST be bumped to 262,144!
                     "stream": False,
                 },
@@ -408,9 +407,11 @@ class TestPiKVDeckSeam(unittest.TestCase):
             self.assertEqual(len(mock_flare.received_payloads), 1)
             upstream_json = mock_flare.received_payloads[0]
             self.assertEqual(upstream_json["max_tokens"], DEFAULT_THINKING_MAX_TOKENS)
-            self.assertEqual(upstream_json["kvlink_view_id"], feb["kvlink_view_id"])
-            self.assertEqual(upstream_json["compose_mode"], feb["compose_mode"])
-            self.assertEqual(upstream_json["brick_ids"], feb["brick_ids"])
+            seen = what_the_engine_reads(upstream_json, {})
+            self.assertEqual(seen["stored"], [])
+            self.assertIn("You are pi.", seen["text"])
+            self.assertIn('"name": "read"', seen["text"])
+            self.assertFalse({"kvlink_view_id", "compose_mode", "brick_ids"} & upstream_json.keys())
 
             # Streaming SSE pass-through
             sse_req = urllib.request.Request(

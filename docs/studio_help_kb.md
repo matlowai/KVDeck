@@ -56,7 +56,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 | `dpo_scale` | `0.00 – 0.60` (default `0.35`) | Gate-1 base-KV isolated query adapter (`baked core` or `live`) |
 | `loop_detector_profile` | `auto`, `pooled_multilang`, `python`, `js-ts`, `rust`, `v1` | `5.25 KiB` per-language over-thinking sensor (`<50 µs` swap) |
 | `loop_breaker_mode` | `off`, `monitor`, `nudge` | Human-only `POST /api/studio/loop-breaker` |
-| `compose_mode` (How loaded files are joined) | `auto` (default), `decay_blend`, `jepa_gdn_ortho_sym_norm` | Kept per workspace, also for `kvdeck chat` and `kvdeckd`; a request with its own mode wins |
+| `compose_mode` (How loaded files are joined) | `auto` (default), `decay_blend`, `jepa_gdn_ortho_sym_norm` | Kept per workspace, also for `kvdeck chat`; a request with its own mode wins |
 | `kvlink-studio-a11y` | `localStorage` JSON | Pre-paint boot + `MessageChannel` sync to sandboxed iframes |
 | `kvlink-studio-voice` | `localStorage` JSON | Mic OFF by default; zero silent cloud fallback |
 

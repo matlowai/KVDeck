@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from kvlink.os_core import kvdeckd
 from kvlink.os_core import KVDeckDaemon, KVOSRuntime
 from kvlink.studio.adapters import COMPOSE_MODES, HeliosAdapter, select_compose_mode_for_k
 from kvlink.studio.agent_policy import CodingAgentRunner
@@ -116,6 +117,12 @@ def at_copy_for_a_comparison(ws: Path, url: str, engine: Any) -> tuple[str, int,
 
 CHATS = [at_chat, at_daemon, at_studio]
 AGENTS = [at_agent, at_copy_for_a_comparison]
+
+
+@pytest.fixture(autouse=True)
+def the_daemon_joins(monkeypatch: Any) -> None:
+    """Pi's requests join no stored files today. Its mode has to be right when that is switched on."""
+    monkeypatch.setattr(kvdeckd, "JOIN_STORED_FILES", True)
 
 
 @pytest.mark.parametrize("setting", [None, DECAY, ORTHO])

@@ -363,7 +363,7 @@ class TestSprint1BackendDiscoveryAndTier0(unittest.TestCase):
                     d0.stop()
                     rt0.close()
 
-                # Automatic Flare KVB upgrade when Flare capabilities detected
+                # Flare is detected, but Pi's requests hold the text of its files and join nothing stored
                 args_fl = parser.parse_args([
                     "--workspace", ws_td,
                     "--port", "0",
@@ -374,7 +374,7 @@ class TestSprint1BackendDiscoveryAndTier0(unittest.TestCase):
                 d1.start()
                 try:
                     st1 = d1.get_status()
-                    self.assertEqual(st1["tier"], "kv_native")
+                    self.assertEqual(st1["tier"], "text_api")
                     self.assertFalse(st1["universal_tier0"])
                     self.assertEqual(st1["backend_kind"], BACKEND_KIND_FLARE_KVB)
 
@@ -388,8 +388,8 @@ class TestSprint1BackendDiscoveryAndTier0(unittest.TestCase):
                     self.assertEqual(len(chat_posts), 1)
                     flare_sent = chat_posts[0]
                     self.assertEqual(flare_sent["max_tokens"], DEFAULT_THINKING_MAX_TOKENS)
-                    self.assertIn("kvlink_view_id", flare_sent)
-                    self.assertIn("compose_mode", flare_sent)
+                    self.assertNotIn("kvlink_view_id", flare_sent)
+                    self.assertNotIn("compose_mode", flare_sent)
                 finally:
                     d1.stop()
                     rt1.close()

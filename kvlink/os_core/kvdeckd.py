@@ -125,6 +125,32 @@ def _extract_text_from_content(content: Any) -> str:
     return str(content or "")
 
 
+# Whether Pi's requests join the stored files (`.kvb`) of the engine. Pi keeps every file that it reads in its own conversation,
+# so today they do not, and then nothing is compiled for them either. Joining needs more than this switch: the engine's own
+# field names (`kvlink_brick_ids`, `kvlink_compose_mode`, `kvlink_tail_only`), Pi's instructions and tools inside the first
+# user message, since the engine leaves the system message out then, and one line in place of every loaded file.
+JOIN_STORED_FILES = False
+
+
+def _entries(l3_text: str) -> list[str]:
+    """The events and scars in the text of plane 2, each with its indented lines, without the headings."""
+    out: list[str] = []
+    for line in l3_text.splitlines():
+        if line.startswith((" ", "\t")) and out:
+            out[-1] += "\n" + line
+        elif line.strip() and not line.startswith(("#", "(no active")):
+            out.append(line)
+    return out
+
+
+_APPENDABLE = ("user", "tool", "toolResult", "custom")
+
+
+def _message_key(msg: Mapping[str, Any]) -> str:
+    """The same for a message in every request. Pi's messages have the time in them, so two with the same words differ."""
+    return hashlib.sha256(json.dumps(msg, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
 def _append_text_to_message_content(content: Any, suffix: str) -> Any:
     if not suffix:
         return content
@@ -269,6 +295,8 @@ class KVDeckDaemon:
         )
         self._touched_paths_since_save: set[str] = set()
         self._not_checked: set[str] = set()
+        self._added: dict[str, tuple[str, list[str]]] = {}  # message -> what was appended to it when it was the last one, and the events in that
+        self._began: dict[str, tuple[str, str]] = {}  # first message -> (concept map, events) as the system prompt has them
         self._hidden_touched: set[str] = set()  # hidden files that Pi has read or written: only the snapshots know them
         self._ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = ephemeral_dir
 
@@ -475,6 +503,7 @@ class KVDeckDaemon:
             return {
                 "ok": True,
                 "tier": summary["tier"],
+                "joins_stored_files": JOIN_STORED_FILES,
                 "soul": summary["soul_id"],
                 "soul_id": summary["soul_id"],
                 "model": summary["model"] or self.default_model,
@@ -546,6 +575,8 @@ class KVDeckDaemon:
     def handle_prepare_turn(self, body: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
             rt = self.runtime
+            if body.get("fields_only"):  # nobody will read the messages, so no notice counts as delivered
+                return {"ok": True, "flare_extra_body": self._fields_for_pi(body.get("max_tokens")), "status": self.get_status()}
             rt.ensure_t0_anchor()
             rt.follow_cuts()
             incoming_messages = body.get("messages")
@@ -605,7 +636,10 @@ class KVDeckDaemon:
                         if user_text:
                             break
 
-            pending_notices = list(rt._pending_notices)
+            pending_notices = [n for n in rt._pending_notices if str(n or "").strip()]
+            begins = next((_message_key(m) for m in messages_in if m.get("role") != "system"), "")
+            frozen = self._began.get(begins)
+            concept_map = frozen[0] if frozen else rt._l3_concept_map
             mem_lines = [
                 "### LIVE KV-OS MEMORY TABLE",
                 f"VRAM_ACTIVE: {', '.join(rt._mounted) if rt._mounted else '(none)'}",
@@ -616,7 +650,7 @@ class KVDeckDaemon:
                 user_prompt=user_text or "(continue)",
                 soul_id=rt.memory_core.soul.soul_id,
                 soul_principles=rt.memory_core.soul.principles,
-                frozen_l3_concept_map=rt._l3_concept_map,
+                frozen_l3_concept_map=concept_map,
                 t0_repo_map=rt._t0_text if rt._t0_text and rt._t0_text not in base_sys else "",
                 l3_events_text=rt.memory_core.history.render_ledger() if rt.memory_core.history.events else "",
                 scars_text=rt._render_scars_text(),
@@ -629,10 +663,11 @@ class KVDeckDaemon:
             )
             rt._last_two_plane_prompt = two_plane
 
-            # Breakpoint 1 (immutable t0) + Breakpoint 2 (append-only L3) form the prefix-safe system prompt.
+            # The system prompt stays as it was at the first request of this conversation. What is new since then is appended.
+            events, added, said = self._append_only(messages_in, two_plane.l3_prefix_text, pending_notices, frozen)
             eff_system_prompt = two_plane.t0_prefix_text
-            if two_plane.l3_prefix_text:
-                eff_system_prompt = f"{eff_system_prompt}\n\n{two_plane.l3_prefix_text}"
+            if events:
+                eff_system_prompt = f"{eff_system_prompt}\n\n{events}"
 
             # Build additive KVDeck sections for pi 1.9.0 structured system.sections mode (preserves 100% T0 prefix hits!)
             kvdeck_sections: dict[str, str] = {}
@@ -641,11 +676,11 @@ class KVDeckDaemon:
                 pt = str(p or "").strip()
                 if pt:
                     soul_parts.append(f"- {pt}")
-            if rt._l3_concept_map:
-                soul_parts.append("### FROZEN L3 CONCEPT MAP\n" + rt._l3_concept_map)
+            if concept_map:
+                soul_parts.append("### FROZEN L3 CONCEPT MAP\n" + concept_map)
             kvdeck_sections["kvdeck_soul"] = "<kvdeck_soul>\n" + "\n".join(soul_parts) + "\n</kvdeck_soul>"
-            if two_plane.l3_prefix_text:
-                kvdeck_sections["kvdeck_l3"] = f"<kvdeck_l3>\n{two_plane.l3_prefix_text}\n</kvdeck_l3>"
+            if events:
+                kvdeck_sections["kvdeck_l3"] = f"<kvdeck_l3>\n{events}\n</kvdeck_l3>"
 
             out_messages: list[dict[str, Any]] = [dict(m) for m in messages_in]
             if out_messages and out_messages[0].get("role") == "system":
@@ -661,27 +696,21 @@ class KVDeckDaemon:
             elif not out_messages:
                 out_messages = list(two_plane.messages)
 
-            # Deliver pending Law #15 declarative AST notices once in the volatile tail (last user turn).
-            if pending_notices:
-                notice_block = "### DECLARATIVE FILE NOTICES\n" + "\n".join(
-                    n.rstrip() for n in pending_notices if str(n or "").strip()
-                )
-                injected = False
-                for idx in range(len(out_messages) - 1, -1, -1):
-                    if out_messages[idx].get("role") == "user":
-                        cur_content = out_messages[idx].get("content")
-                        if notice_block not in _extract_text_from_content(cur_content):
-                            out_messages[idx]["content"] = _append_text_to_message_content(cur_content, notice_block)
-                        injected = True
-                        break
-                if not injected and out_messages:
-                    out_messages.append({"role": "user", "content": notice_block})
+            for add in added:
+                msg = out_messages[add["index"]]
+                msg["content"] = _append_text_to_message_content(msg.get("content"), add["text"])
+            if pending_notices and not messages_in[1 if first_sys else 0:]:
+                if messages_in:  # else they are in what the builder wrote
+                    out_messages.append({"role": "user", "content": "### DECLARATIVE FILE NOTICES\n" + "\n".join(n.rstrip() for n in pending_notices)})
+                said = True
+            if said:
                 rt._last_delivered_notices = list(pending_notices)
                 rt._pending_notices.clear()
 
             has_tool_results = any(m.get("role") == "tool" or m.get("role") == "toolResult" for m in messages_in[-4:])
             self.watchdog.record_prepare_turn(two_plane.t0_prefix_sha256, is_tool_turn=has_tool_results)
-            flare_extra = self._compute_flare_state(requested_max_tokens=body.get("max_tokens"))
+            if begins and frozen is None:
+                self._began[begins] = (concept_map, events)
             return {
                 "ok": True,
                 "system_prompt": eff_system_prompt,
@@ -693,10 +722,48 @@ class KVDeckDaemon:
                 } if structured_sections_mode else None,
                 "messages": out_messages,
                 "notices": pending_notices,
+                "added": added,  # what to append to which of the messages that came in, the same for a message in every request
                 "two_plane": two_plane.to_dict(),
-                "flare_extra_body": flare_extra,
+                "flare_extra_body": self._fields_for_pi(body.get("max_tokens")),
                 "status": self.get_status(),
             }
+
+    def _append_only(
+        self, messages: Sequence[Mapping[str, Any]], events_now: str, notices: Sequence[str], frozen: Optional[tuple[str, str]],
+    ) -> tuple[str, list[dict[str, Any]], bool]:
+        """Keep what a conversation has been told: the engine reads again everything after the first change.
+
+        Returns the events for the system prompt, what to append to which message, and whether the notices are said now. New
+        ones go to the last message, which no request has had yet, and stay there. If Pi shortens or compacts the
+        conversation, or goes to another branch, what stood in messages that are gone is said again if it still holds. A
+        conversation with another beginning gets the events of now in its system prompt.
+        """
+        events = frozen[1] if frozen else events_now
+        before = {i: self._added[key] for i, m in enumerate(messages) if (key := _message_key(m)) in self._added}
+        added = [{"index": i, "text": text} for i, (text, _) in before.items()]
+        last = len(messages) - 1
+        if last < 0 or messages[last].get("role") not in _APPENDABLE or not isinstance(messages[last].get("content"), (str, list)):
+            return events, added, False
+        told, now = [*_entries(events), *(e for _, entries in before.values() for e in entries)], _entries(events_now)
+        known = set(told)
+        news = [e for e in dict.fromkeys(now) if e not in known]
+        over = [f"- no longer holds: {e.splitlines()[0].removeprefix('- ')}" for e in told if e not in now and "no longer holds: " not in e]
+        news += [e for e in dict.fromkeys(over) if e not in known]
+        texts = [_extract_text_from_content(m.get("content")) for m in messages]
+        texts += [a["text"] for a in added]
+        fresh = [n.strip() for n in notices if not any(n.strip() in t for t in texts)]  # the result of an edit has it
+        blocks = [f"{title}\n" + "\n".join(lines) for title, lines in (("### DECLARATIVE FILE NOTICES", fresh), ("### NEW L3 EVENTS", news)) if lines]
+        if blocks:
+            text, entries = before.get(last, ("", []))
+            text = "\n\n".join([*filter(None, [text]), *blocks])
+            self._added[_message_key(messages[last])] = text, [*entries, *news]
+            added = [a for a in added if a["index"] != last] + [{"index": last, "text": text}]
+        return events, added, True
+
+    def _fields_for_pi(self, requested_max_tokens: Any) -> dict[str, Any]:
+        """What Pi puts into its request for the engine."""
+        state = self._compute_flare_state(requested_max_tokens=requested_max_tokens)
+        return state if JOIN_STORED_FILES else {"max_tokens": state["max_tokens"]}
 
     def handle_tool_before(self, body: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -1406,7 +1473,7 @@ class KVDeckDaemon:
                 f"Ctx {status['context_fill_pct']:.1f}% -> {status['wrap_threshold_pct']:.0f}% Wrap | "
                 f"PrefixHit {prefix_hit_str} | Friction {friction_str} | "
                 f"AST-CoW Skips {status['ast_skips']} | "
-                f"Mounted Bricks {status['mounted_bricks_count']} | "
+                f"{'Mounted Bricks' if self.runtime.capability().native_kv_bricks else 'Files Watched'} {status['mounted_bricks_count']} | "
                 f"PatternBuf {pb['count']} | MemAvail {mem_str}"
             )
             return {
@@ -1857,7 +1924,7 @@ class KVDeckDaemon:
 
             # Only inject Flare-specific KVB fields when backend supports KV-native Flare;
             # keep Tier-0 Universal OpenAI-compatible payloads strictly clean!
-            is_kv_native = (
+            is_kv_native = JOIN_STORED_FILES and (
                 self.runtime.tier in (BackendTier.KV_NATIVE, BackendTier.HYBRID)
                 or bool(self.backend_discovery is not None and self.backend_discovery.has_kvb)
             )
@@ -2342,7 +2409,7 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
         "--tier",
         default="auto",
         choices=["auto", "text_api", "hybrid", "kv_native"],
-        help="Backend capability tier override",
+        help="Backend capability tier override. Pi's requests hold the text of its files, so the daemon uses text_api whatever is given here",
     )
     parser.add_argument("--soul", default="strict_systems_engineer", help="Initial .kvcore soul preset")
     parser.add_argument("--core", default=None, help="Optional .kvcore bundle directory")
@@ -2396,6 +2463,7 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
             use_kv_native = False
         else:
             use_kv_native = ":18091" in backend_url
+    use_kv_native = use_kv_native and JOIN_STORED_FILES
 
     if use_kv_native:
         adapter: Any = HeliosAdapter(base_url=backend_url)
@@ -2409,7 +2477,7 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
         )
 
     eff_tier: Optional[BackendTier]
-    if args.tier != "auto":
+    if args.tier != "auto" and (JOIN_STORED_FILES or args.tier == "text_api"):
         eff_tier = BackendTier(args.tier)
     else:
         eff_tier = BackendTier.KV_NATIVE if use_kv_native else BackendTier.TEXT_API

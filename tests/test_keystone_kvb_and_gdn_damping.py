@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from typing import Any, Optional
@@ -802,7 +803,8 @@ class TestAutoRouterAndKvdeckdWiring(unittest.TestCase):
                 self.assertEqual(br2_body["keystone_anchor_brick"], "anchor.py")
                 self.assertEqual(br2_body["gdn_damping_gamma"], 0.5)
 
-                proxy_active = daemon._prepare_flare_proxy_payload({"messages": [{"role": "user", "content": "hi"}]})
+                with mock.patch("kvlink.os_core.kvdeckd.JOIN_STORED_FILES", True):  # Pi's requests do not join them today
+                    proxy_active = daemon._prepare_flare_proxy_payload({"messages": [{"role": "user", "content": "hi"}]})
                 self.assertEqual(proxy_active["keystone_balance"], 2.0)
                 self.assertEqual(proxy_active["keystone_anchor_brick"], "anchor.py")
                 self.assertEqual(proxy_active["gdn_damping_gamma"], 0.5)

@@ -1,6 +1,6 @@
 # How a perfect law fell
 
-*"KVDeck" in the tables of this page means KVDeck Studio. `kvdeck chat` and `kvdeckd` used the old rule until December 23; [now they follow the new one](real-codebases.md#the-terminal-chat). With seven or more files loaded, the runs also mixed the files' recurrent states in another way than Studio's ordinary chat does: [what that means](real-codebases.md).*
+*"KVDeck" in the tables of this page means KVDeck Studio. `kvdeck chat` used the old rule until December 23; [now it follows the new one](real-codebases.md#the-terminal-chat). With seven or more files loaded, the runs also mixed the files' recurrent states in another way than Studio's ordinary chat does: [what that means](real-codebases.md).*
 
 **Law 10 told us to compile every brick behind the same opening text, and it passed 12 checks out of 12. Harder questions showed that the same opening is not enough: a brick that has not seen other files of its kind can be hidden by them.**
 
@@ -104,7 +104,7 @@ KVDeck Studio compiles each new file behind the files that are already loaded. A
 
 On [four whole projects](real-codebases.md) the new rule answered 439 of 480 questions, normal reading 441, the old law 351. The next idea is [a much shorter front](echo-chain.md).
 
-The terminal program, the `kvdeckd` daemon and the file watcher still use the old way.
+The terminal program and the file watcher followed on December 23. The `kvdeckd` daemon for Pi works with text.
 
 ## When a file leaves
 

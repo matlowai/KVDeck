@@ -81,10 +81,10 @@ kvdeckd --workspace /path/to/repo --port 18740 \
 from kvlink.keystone_kvb import KeystoneKVBConfig, assert_bos_in_rest_slice
 
 # A9-Prod config passed over HTTP via POST /v1/kvdeck/mount (and transparent Flare proxy):
-#   POST http://127.0.0.1:18740/v1/kvdeck/prepare_turn   -> Two-plane prompt + brick routing
+#   POST http://127.0.0.1:18740/v1/kvdeck/prepare_turn   -> Two-plane prompt
 #   POST http://127.0.0.1:18740/v1/kvdeck/tool_before    -> FastAST-CoW & pytest memoizer check
 #   POST http://127.0.0.1:18740/v1/kvdeck/tool_after     -> Methylation / tombstone sync
-#   POST http://127.0.0.1:18740/v1/kvdeck/mount          -> Shared .kvb mount + A9-Prod config
+#   POST http://127.0.0.1:18740/v1/kvdeck/mount          -> Files to watch (text; no .kvb is joined yet)
 #   POST http://127.0.0.1:18740/v1/kvdeck/flare/v1/chat/completions  -> OpenAI-compatible proxy
 a9_cfg = KeystoneKVBConfig(
     mode="gated_autoboost", psi_target=0.80, eps_carry=0.05,
@@ -131,7 +131,7 @@ save_checkpoint(core, ".kvcore/bantam_swarm", tag="post_wave_1")
 | Capability | Status | Contract / Seam |
 | --- | --- | --- |
 | Step 1 (`FastASTCoWGuard`, `crosscheck.py`, `.kvcore/` B10, `decide_batch()`, `AutoRouterV2` MRL rescue) | **Live today** (any OpenAI-compatible backend, CPU-only) | Python API + `kvdeckd` HTTP/MCP |
-| Step 2a (C8 shared `.kvb`, `jepa_gdn_ortho_sym_norm`, `A9-Prod` Keystone + `γ_gdn=0.50`, hierarchical **`4.52M`** views) | **Live today** on Flare / `Qwen4` | `kvdeckd` `/v1/kvdeck/*` + `.kvb` |
+| Step 2a (C8 shared `.kvb`, `jepa_gdn_ortho_sym_norm`, `A9-Prod` Keystone + `γ_gdn=0.50`, hierarchical **`4.52M`** views) | **Live today** on Flare / `Qwen4` through Studio's kernel and the Python adapters. **Not yet through `kvdeckd`**, which works with text and joins no stored files | `kvlink.studio` adapters + `.kvb` |
 | Step 2b (Flat single-pass **`5M` Lightning-5M** paging: `5.96 GiB` VRAM, `+0.64%` dual-stream ITL) | **Next** (drops in beneath the exact same `kvdeckd` / `.kvb` seam) | **Zero breaking changes** to BantamFactory |
 | Step 3 (`Obstruction→Pivot` scars, `STC-SHY-30R` firewall, `REALM` reconsolidation) | **Live today** | `.kvcore/` bundle + `kvdeckd` |
 

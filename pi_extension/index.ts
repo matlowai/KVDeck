@@ -13,7 +13,7 @@ const T0_SECTION_KEYS = ["preamble", "tools", "rules", "skills"] as const;
 const VOLATILE_SECTION_KEYS = ["project_context", "docs", "cwd"] as const;
 
 type KVDeckStatus = {
-  ok: boolean; tier: string; soul: string; model: string; core_sha256: string; core_sha256_short?: string;
+  ok: boolean; tier: string; joins_stored_files?: boolean; soul: string; model: string; core_sha256: string; core_sha256_short?: string;
   mounted_bricks: string[]; ast_skips: number; ast_refreshes: number; context_fill_pct: number;
   status_line: string; alert_level?: "GREEN" | "YELLOW" | "RED" | string; available_souls?: string[];
   backend_kind?: string; universal_tier0?: boolean; last_check_verdict?: string | null;
@@ -22,7 +22,7 @@ type KVDeckStatus = {
 type HttpTagged<T> = T & { _httpStatus?: number; error?: string };
 type FlareExtraBody = { kvlink_view_id?: string; brick_ids?: string[]; compose_mode?: string; max_tokens?: number };
 type MemoResult = { exit_code: number; text: string; is_error: boolean; footprint_files?: string[]; cache_key?: string };
-type PrepareResp = { ok: boolean; system_prompt?: string; structured_sections_mode?: boolean; kvdeck_sections?: Record<string, string> | null; notices?: string[]; flare_extra_body?: FlareExtraBody; status?: KVDeckStatus };
+type PrepareResp = { ok: boolean; system_prompt?: string; structured_sections_mode?: boolean; kvdeck_sections?: Record<string, string> | null; notices?: string[]; added?: { index: number; text: string }[]; flare_extra_body?: FlareExtraBody; status?: KVDeckStatus };
 type ToolBeforeResp = { ok: boolean; handled: boolean; result?: MemoResult; status?: KVDeckStatus };
 type ToolAfterResp = { ok: boolean; declarative_notice?: string | null; status?: KVDeckStatus };
 type CompactResp = { ok: boolean; summary: string; core_sha256: string; status?: KVDeckStatus };
@@ -92,7 +92,7 @@ function setBadge(ctx: ExtensionContext, status: KVDeckStatus | null | undefined
   const loopTag = status?.last_loop_rescue ? " loop:RESCUE" : "";
   const label = !status || !status.ok
     ? "[KVDeck offline]"
-    : `KVDeck[${alert} ${status.tier.toUpperCase()} ${status.soul}@${(status.core_sha256_short || status.core_sha256 || "").slice(0, 8)} b:${status.mounted_bricks?.length ?? 0} skip:${status.ast_skips} ctx:${Number(status.context_fill_pct ?? 0).toFixed(1)}%${checkTag}${loopTag}]`;
+    : `KVDeck[${alert} ${status.joins_stored_files ? status.tier.toUpperCase() : "TEXT"} ${status.soul}@${(status.core_sha256_short || status.core_sha256 || "").slice(0, 8)} ${status.joins_stored_files ? "b" : "files"}:${status.mounted_bricks?.length ?? 0} skip:${status.ast_skips} ctx:${Number(status.context_fill_pct ?? 0).toFixed(1)}%${checkTag}${loopTag}]`;
   try { ctx.ui.setStatus(STATUS_KEY, label); } catch {}
 }
 
@@ -185,21 +185,17 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
         updated[0].content = prepared.system_prompt;
       }
     }
-    if (Array.isArray(prepared.notices) && prepared.notices.length > 0) {
-      const noticeBlock = `### DECLARATIVE FILE NOTICES\n${prepared.notices.join("\n")}`;
-      for (let i = updated.length - 1; i >= 0; i--) {
-        if (updated[i]?.role === "user") {
-          const cur = updated[i].content;
-          if (typeof cur === "string") updated[i].content = cur ? `${cur}\n\n${noticeBlock}` : noticeBlock;
-          else if (Array.isArray(cur)) updated[i].content = [...cur, { type: "text", text: `\n\n${noticeBlock}` }];
-          break;
-        }
-      }
+    // Notices and events. The daemon gives the same text for the same message every time, so nothing earlier ever changes.
+    for (const { index, text } of prepared.added ?? []) {
+      const msg = updated[index];
+      if (!msg) continue;
+      if (Array.isArray(msg.content)) msg.content = [...msg.content, { type: "text", text: `\n\n${text}` }];
+      else msg.content = msg.content ? `${msg.content}\n\n${text}` : text;
     }
     return { messages: updated as typeof event.messages };
   });
 
-  // Inject Flare KV view metadata + enforce 256k output allowance on outgoing provider payloads
+  // Add what the daemon wants in the request (nothing about stored files today: Pi works with text) + enforce 256k output allowance on outgoing provider payloads
   pi.on("before_provider_request", async (event, ctx) => {
     if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) return;
     if (ctx.model?.provider !== "kvdeck-flare") return;
@@ -207,10 +203,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     const payload = { ...(event.payload as Record<string, unknown>) };
     if (!lastFlareExtra) {
       const prepared = await kvRequest<PrepareResp>("POST", "/v1/kvdeck/prepare_turn", {
-        messages: Array.isArray(payload.messages) ? payload.messages : [],
-        system_prompt: "",
-        model: typeof payload.model === "string" ? payload.model : ctx.model?.id,
-        user_text: "",
+        fields_only: true,
       }, ctx.signal);
       if (prepared?.ok && prepared.flare_extra_body) {
         lastFlareExtra = prepared.flare_extra_body;
@@ -228,7 +221,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     return payload;
   });
 
-  // Intercept memoizable pytest bash calls & track KV read mounts
+  // Intercept memoizable pytest bash calls & tell the daemon which files Pi knows
   pi.on("tool_call", async (event, ctx) => {
     if (!isToolCallEventType("bash", event) && !isToolCallEventType("read", event)) return;
     const resp = await kvRequest<ToolBeforeResp>("POST", "/v1/kvdeck/tool_before", {
@@ -325,12 +318,12 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("core", {
-    description: "Inspect KVDeck .kvcore/ SHA-256, mounted bricks, AST-CoW stats, and fill %",
+    description: "Inspect KVDeck .kvcore/ SHA-256, watched files, AST-CoW stats, and fill %",
     handler: async (_args, ctx) => {
       const status = await kvRequest<KVDeckStatus>("GET", "/v1/kvdeck/status");
       setBadge(ctx, status);
       if (!status || !status.ok) return ctx.ui.notify(`KVDeck daemon offline (${KVDECKD_URL})`, "warning");
-      ctx.ui.notify(`${status.status_line} | alert=${status.alert_level || "GREEN"} bricks=${status.mounted_bricks.length} skips=${status.ast_skips} refreshes=${status.ast_refreshes}`, "info");
+      ctx.ui.notify(`${status.status_line} | alert=${status.alert_level || "GREEN"} ${status.joins_stored_files ? "bricks" : "files watched"}=${status.mounted_bricks.length} skips=${status.ast_skips} refreshes=${status.ast_refreshes}`, "info");
     },
   });
 
@@ -346,7 +339,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("beam-save", {
-    description: "Save an atomic Transporter Pattern Buffer snapshot (files + mounted bricks + .kvcore SHA)",
+    description: "Save an atomic Transporter Pattern Buffer snapshot (files + .kvcore SHA)",
     handler: async (args, ctx) => {
       const resp = await kvRequest<BeamSaveResp>("POST", "/v1/kvdeck/beam_save", { label: args.trim() || undefined });
       if (!resp) return notifyOffline(ctx);
