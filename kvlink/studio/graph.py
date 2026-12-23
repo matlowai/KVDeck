@@ -966,7 +966,7 @@ class StudioGraph:
             entries = self._up_to_date().entries
             for e in entries.under(("uri", f"file://{p}") for p in there):
                 new.pop(e.uri[7:], None)
-            keys = [("number", st.st_ino) for st in new.values()]
+            keys = [("number", st.st_ino) for st in new.values()] + [("before", p) for p in new]
             keys += [("mark", marks[p]) if p in marks else ("size", st.st_size) for p, st in new.items()]
             known = [e for e in entries.under(keys) if e.seen and e.uri[7:] not in there]
         if not new or not known:
@@ -976,11 +976,19 @@ class StudioGraph:
             text = texts[path] if path in texts else look(path)
             return None if text is None else (text, self.indexers.index_document(path, text).get("meta") or {})
 
-        return renames.find(
-            ((e.uri[7:], e.seen, e.meta) for e in known), new,
+        def has_a_known_twin(e: Entity) -> bool:
+            """A file with the same text that came later and is in the graph already: then it is not sure which one this became."""
+            return not e.seen.get("short") and any(
+                o.uri != e.uri and o.seen["at"] >= e.seen["at"] and os.path.lexists(self.workspace_root / o.uri[7:])
+                for o in (entries.under([("mark", e.seen["mark"])]) if e.seen.get("mark") else ())
+            )
+
+        found = renames.find(
+            ((e.uri[7:], e.seen, e.meta, e.also) for e in known), new,
             lambda p: p not in there and not os.path.lexists(self.workspace_root / p), text_and_names,
             marks,
         )
+        return {e.uri[7:]: found[e.uri[7:]] for e in known if e.uri[7:] in found and not has_a_known_twin(e)}
 
     def not_read(self, there: Mapping[str, os.stat_result]) -> list[str]:
         """Which of these files the graph does not have as they are now, for the rules of today."""

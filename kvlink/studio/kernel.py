@@ -4872,7 +4872,7 @@ class StudioKernel:
     def index_file(self, rel_posix: str, content: str) -> dict[str, Any]:
         """The file in the graph, with its headings, names and imports as far as a model may read them."""
         with contextlib.suppress(OSError):
-            self._follow_renamed({rel_posix: os.stat(self.workspace_root / rel_posix)}, {rel_posix: content} if content else {})
+            self._follow_renamed({rel_posix: os.stat(self.workspace_root / rel_posix)}, {rel_posix: content} if content else {}, alone=True)
         return self._index_file(rel_posix, content)
 
     def _index_file(self, rel_posix: str, content: str) -> dict[str, Any]:
@@ -5936,15 +5936,19 @@ class StudioKernel:
             f["path"], said, quote=f["quote"], category="continuity", actor="human", check={"name": f["check"], "mark": mark, "answer": answer},
         )
 
-    def _follow_renamed(self, there: Mapping[str, os.stat_result], texts: Mapping[str, str] = {}) -> dict[str, str]:
+    def _follow_renamed(self, there: Mapping[str, os.stat_result], texts: Mapping[str, str] = {}, alone: bool = False) -> dict[str, str]:
         """Files that Studio knows and that another program gave one of these paths: whatever Studio keeps for them goes along.
-        Nothing is asked. Returns {old path: new path}."""
+        Nothing is asked. Returns {old path: new path}. `alone`: these are not all files, so another one may fit as well."""
         def look(path: str) -> Optional[str]:
             try:
                 return self.guardrails.safe_read_text(path, actor="human", max_bytes=None)[0]
             except (OSError, AccessDeniedByGuardrail):
                 return None
 
+        if alone:
+            if self.graph.renamed_to(there, look, texts):
+                self.list_files(actor="human", include_hashes=False)  # decides among all files
+            return {}
         moved = []
         with self._lock:
             for old, new in self.graph.renamed_to(there, look, texts).items():

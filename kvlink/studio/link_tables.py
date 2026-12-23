@@ -278,6 +278,7 @@ class SeenEntries:
         if ent is not None:
             seen = ent.seen or {}
             new = [("uri", ent.uri)] + ([("number", seen["entry"][1]), ("size", seen["size"]), ("mark", seen.get("mark"))] if seen else [])
+            new += [("before", p) for p in ent.also]
         old = self._keys.pop(eid, [])
         if old != new:
             for key in old:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -61,6 +60,20 @@ def files(k: StudioKernel) -> list[str]:
 
 def asked(k: StudioKernel) -> str:
     return json.dumps(k.compose_chat_context("What happens?")["messages"], ensure_ascii=False)
+
+
+def seen_long_ago(k: StudioKernel) -> None:
+    """As if time had passed since Studio last looked. Two files made within one tick of the clock have the same time."""
+    for e in k.graph.entities.values():
+        if e.seen:
+            e.seen["at"] -= 10**10
+
+
+def has_the_number_of(k: StudioKernel, old: str, new: str) -> None:
+    """The file system gave the number of the deleted file to this new one, as ext4 often does."""
+    ent, st = k.graph.entities[eid(k, old)], (k.workspace_root / new).stat()
+    ent.seen["entry"] = [st.st_dev, st.st_ino]
+    k.graph.entities.touch(ent.id)
 
 
 def test_a_scene_with_a_note_links_and_an_order(k: StudioKernel) -> None:
@@ -133,37 +146,52 @@ def test_renamed_and_edited(k: StudioKernel) -> None:
 
 def test_the_number_of_a_deleted_file_is_no_proof(k: StudioKernel) -> None:
     k.add_comment("src/store.py", "Mine", actor="human")
-    old = k.graph.entities[eid(k, "src/store.py")]
     (k.workspace_root / "src/store.py").unlink()
     other = k.workspace_root / "src/other.py"
     other.write_text("def something_else():\n    return 1\n")
-    st = other.stat()
-    old.seen["entry"] = [st.st_dev, st.st_ino]  # as ext4 often does
+    has_the_number_of(k, "src/store.py", "src/other.py")
     files(k)
     assert eid(k, "src/other.py") is None and k.list_comments("src/other.py", actor="human") == []
 
 
-def test_two_equal_copies_move_nothing(k: StudioKernel) -> None:
+@pytest.mark.parametrize("first_look", ["list", "save"])
+@pytest.mark.parametrize("number", [None, "x", "y"])
+def test_two_equal_copies_move_nothing(k: StudioKernel, number: str | None, first_look: str) -> None:
     k.add_comment("scenes/one.md", "Mine", actor="human")
-    (k.workspace_root / "scenes/one.md").unlink()
-    time.sleep(0.02)
+    one = eid(k, "scenes/one.md")
     for name in ("x", "y"):
         (k.workspace_root / f"scenes/{name}.md").write_text(SCENE)
+    has_the_number_of(k, "scenes/one.md", f"scenes/{number}.md" if number else "src/main.py")
+    (k.workspace_root / "scenes/one.md").unlink()
+    seen_long_ago(k)
+    if first_look == "save":
+        assert k.index_file("scenes/x.md", SCENE)["id"] != one
     files(k)
-    assert eid(k, "scenes/x.md") is None and eid(k, "scenes/y.md") is None
+    assert eid(k, "scenes/one.md") == one and [c["path"] for c in k.list_comments(actor="human")] == ["scenes/one.md"]
+    if first_look == "save":
+        return
     (k.workspace_root / "scenes/y.md").unlink()
     files(k)
     assert [c["path"] for c in k.list_comments(actor="human")] == ["scenes/x.md"]
 
 
-def test_an_older_copy_does_not_become_the_file(k: StudioKernel) -> None:
+@pytest.mark.parametrize("older_by", [0, 1])
+def test_a_copy_that_may_be_older_does_not_become_the_file(k: StudioKernel, older_by: int) -> None:
     (k.workspace_root / "scenes/copy.md").write_text(SCENE)
-    time.sleep(0.02)
-    os.utime(k.workspace_root / "scenes/one.md")
-    k.index_file("scenes/one.md", SCENE)
+    has_the_number_of(k, "scenes/one.md", "src/main.py")
     (k.workspace_root / "scenes/one.md").unlink()
+    k.graph.entities[eid(k, "scenes/one.md")].seen["at"] = (k.workspace_root / "scenes/copy.md").stat().st_ctime_ns + older_by
     files(k)
     assert eid(k, "scenes/copy.md") is None
+
+
+def test_a_renamed_file_with_an_older_twin_moves(k: StudioKernel) -> None:
+    (k.workspace_root / "scenes/twin.md").write_text(SCENE)
+    one, twin = eid(k, "scenes/one.md"), k.index_file("scenes/twin.md", SCENE)["id"]
+    k.graph.entities[twin].seen["at"] -= 10**10  # known for long
+    move(k, "scenes/one.md", "scenes/pier.md")
+    files(k)
+    assert eid(k, "scenes/pier.md") == one and eid(k, "scenes/twin.md") == twin
 
 
 def test_a_copy_beside_the_file_is_another_file(k: StudioKernel) -> None:
@@ -186,15 +214,16 @@ def test_there_and_back_with_git(k: StudioKernel) -> None:
     git("commit", "-qm", "b")
     files(k)
     assert eid(k, "scenes/pier.md") == one
-    time.sleep(0.02)
+    seen_long_ago(k)
     git("checkout", "-q", "main")
     files(k)
     assert eid(k, "scenes/one.md") == one and k.graph.entities[one].also == ["scenes/pier.md"]
 
 
-@pytest.mark.parametrize("both", [False, True])
-def test_a_branch_where_the_file_has_another_name(k: StudioKernel, both: bool) -> None:
-    """On the other branch it is renamed and edited, and there is a new file; with `both`, the old name is there too."""
+@pytest.mark.parametrize("both, same_number", [(False, True), (False, False), (True, False)])
+def test_a_branch_where_the_file_has_another_name(k: StudioKernel, both: bool, same_number: bool) -> None:
+    """On the other branch it is renamed and edited, and there is a new file; with `both`, the old name is there too. Whether git's
+    new file gets the number of the old one is chance, so it is set here. On the way back it does not."""
     def git(*args: str) -> None:
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=k.workspace_root, check=True, capture_output=True)
 
@@ -230,15 +259,21 @@ def test_a_branch_where_the_file_has_another_name(k: StudioKernel, both: bool) -
 
     before = everything()
     for _ in range(2):
-        time.sleep(0.02)
+        seen_long_ago(k)
+        k.graph.entities[notes].seen["entry"] = [0, 0]
+        k.graph.entities.touch(notes)
         git("checkout", "-q", "b")
+        if same_number:
+            has_the_number_of(k, "notes.md", "diary.md")
         files(k)
         asked(k)
         assert k.list_comments("other.md", actor="human") == [] and eid(k, "other.md") is None
         assert (notes, "about", ada) in links(k)
         where = [c["path"] for c in k.list_comments(actor="human")]
-        assert where in (["notes.md"], ["diary.md"]) and not (both and where == ["diary.md"])
-        time.sleep(0.02)
+        assert where == (["diary.md"] if same_number else ["notes.md"])
+        seen_long_ago(k)
+        k.graph.entities[notes].seen["entry"] = [0, 0]
+        k.graph.entities.touch(notes)
         git("checkout", "-q", "a")
         files(k)
         asked(k)
