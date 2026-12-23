@@ -164,7 +164,7 @@ class StudioMemSearchIndex:
         self.db_path = str(db_path)
         self._guardrail_allow: GuardrailPredicate = guardrail_allow or (lambda _p, _t: True)
         self._lock = threading.RLock()
-        self._file_fingerprints: Dict[str, Tuple[int, int, str]] = {}  # rel_path -> (mtime_ns, size, scope)
+        self._file_fingerprints: Dict[str, Tuple[int, int, int, int, str]] = {}  # rel_path -> (mtime_ns, ctime_ns, size, inode, scope)
         self._py_imports_cache: Dict[str, List[str]] = {}  # entity_id -> list[module]
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -416,7 +416,8 @@ class StudioMemSearchIndex:
             if max_file_bytes is not None and max_file_bytes > 0 and st.st_size > max_file_bytes:
                 continue
 
-            fp = (int(st.st_mtime_ns), int(st.st_size), scope)
+            # some edits keep size and time (unpacking, `touch -r`): the time of the last change of the entry and its number tell
+            fp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, scope)
             res = str(res_map.get(rel) or ("GEN5_READONLY" if scope == "libraries" else "TEXT_ONLY"))
             if self._file_fingerprints.get(rel) != fp:
                 try:
