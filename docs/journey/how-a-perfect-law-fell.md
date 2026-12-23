@@ -187,19 +187,21 @@ Real, unedited files, Qwen4 in Studio, thinking on, every question asked with tw
 
 **What all repairs together cost** when the files change before *every* question, with 5 to 7 files loaded (counted without a model): in Flask, pytest and Django fewer than one brick in two questions is compiled again. In image-to-3dlab it is about 2 per question, in Space Station 3, in Transformers and Isaac Lab 4.
 
-What that means in seconds is an *estimate*, from measured compile speed and about 22,000 tokens of loaded files. It is the time to the first word when all repairs are done before the question. The two numbers are the best case, and everything read anew:
+What that means in seconds, *measured* on December 22 in whole sessions with real files, 30 questions per project, about 22,000 tokens loaded, one question at a time. It is the time from the change of files to the first word, with all repairs inside. The other graphics card was busy during the test:
 
-| Files change before every question | KVDeck now | Normal reading |
-|---|---|---|
-| Flask | 0.3 to 0.5 s | 0.8 to 1.0 s |
-| pytest | 0.5 to 0.7 s | 0.8 to 1.0 s |
-| Django | 0.6 to 0.8 s | 0.8 to 1.0 s |
-| image-to-3dlab | 1.9 to 2.9 s | 0.8 to 1.0 s |
-| Space Station 14 | 2.2 to 4.1 s | 0.8 to 1.0 s |
-| Transformers | 2.4 to 5.6 s | 0.8 to 1.0 s |
-| Isaac Lab | 2.6 to 5.4 s | 0.8 to 1.0 s |
+| Files change before every question | KVDeck now | Normal reading, prefix cache on | *In progress:* echo chain for all files |
+|---|---|---|---|
+| Flask | 0.19 s | 1.32 s | 0.08 s |
+| pytest | 0.24 s | 1.25 s | 0.09 s |
+| Django | 0.52 s | 1.36 s | 0.12 s |
+| image-to-3dlab | 1.75 s | 1.24 s | 0.17 s |
+| Space Station 14 | 1.87 s | 1.29 s | 0.11 s |
+| Transformers | 2.14 s | 1.29 s | 0.12 s |
+| Isaac Lab | 2.24 s | 1.30 s | 0.10 s |
 
-**So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: after two seconds it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. We are testing a way that needs far fewer repairs.
+Right answers in these sessions, of 210: 195, 196 and 195. An estimate that stood here before was too high for KVDeck in the lower four projects, and too low for normal reading.
+
+**So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: after two seconds it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. The [echo chain](echo-chain.md) needs hardly any repairs, because a file keeps the similar lines of *all* earlier files. It is not in KVDeck yet: in projects of hundreds of files its fronts need a limit, and on files it had never seen it was 1.1 points behind normal reading. Both are being worked on.
 
 **What this last repair adds:** a few more files are read again after a swap, in ordinary projects almost none. In Space Station the first word right after a swap came after 2.3 seconds in place of 0.9, and what was not ready went along as text. With files that were taken out and put back, 200 of 204 answers were right with the repair, 193 before and 198 with plain text (one run).
 
