@@ -76,7 +76,7 @@ With setting names of their own, Inkling's bricks under the old law got 83 of 96
 
 **On whole projects** (Flask, `django/core`, pytest, image-to-3dlab, files swapped in from RAM, thinking on, one run each): new rule 439 of 480, normal reading 441, old rule 351. [Details](journey/real-codebases.md).
 
-**Still on the old rule:** the terminal program, the `kvdeckd` daemon and the watcher (`kvlink/os_core/`). The Studio pages use the new one.
+**Since December 23** the terminal program, the `kvdeckd` daemon and the watcher (`kvlink/os_core/`) use the new rule too. Before that, only Studio did. [Before and after](journey/real-codebases.md#the-terminal-chat). The first watcher rule and the first loaded file still share the same opening text.
 
 ## To check, law by law and model by model
 

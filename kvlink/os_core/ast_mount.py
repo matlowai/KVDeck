@@ -41,6 +41,8 @@ from kvlink.studio.mem_search import (
 )
 from kvlink.studio.primers import recommend_canonical_primer_for_files
 
+from .tools import FileNotLoaded
+
 LARGE_FILE_SLICE_THRESHOLD_TOKENS: int = 1500
 MIN_SLICE_COHESION_TOKENS: int = MIN_BRICK_TOKENS  # Law #5: 256t floor
 
@@ -1044,6 +1046,7 @@ class ASTQuickLinker:
         reloaded_from_ram: list[str] = []
         reused_vram: list[str] = []
         extracted: list[str] = []
+        not_loaded: list[str] = []
 
         for item in ordered_items:
             bid = item["brick_id"]
@@ -1054,18 +1057,21 @@ class ASTQuickLinker:
             in_vram = bid in getattr(self.runtime, "_mounted", [])
             has_handle = bid in getattr(self.runtime, "_handles", {})
 
-            if in_ram and has_handle and (existing_sha == sha or existing_sha is None):
-                self.runtime.reload_brick(bid)
-                reloaded_from_ram.append(bid)
-            elif in_vram and has_handle and (existing_sha == sha or existing_sha is None):
-                reused_vram.append(bid)
-            else:
-                self.runtime.mount_file_text(bid, text)
-                extracted.append(bid)
+            try:
+                if in_ram and has_handle and (existing_sha == sha or existing_sha is None):
+                    self.runtime.reload_brick(bid)
+                    reloaded_from_ram.append(bid)
+                elif in_vram and has_handle and (existing_sha == sha or existing_sha is None):
+                    reused_vram.append(bid)
+                else:
+                    self.runtime.mount_file_text(bid, text)
+                    extracted.append(bid)
+            except FileNotLoaded as exc:
+                not_loaded.append(str(exc))
 
         # Apply Law #8 exact ordering on runtime._mounted (preserving any pinned extras first, hot last!)
         pinned_extras = [m for m in self.runtime._mounted if m not in target_set]
-        self.runtime._mounted = pinned_extras + [bid for bid in target_ids if bid in self.runtime._handles]
+        self.runtime._mounted = pinned_extras + [bid for bid in target_ids if bid in self.runtime._mounted]
         if hasattr(self.runtime, "_sync_bus_view"):
             self.runtime._sync_bus_view()
 
@@ -1087,6 +1093,7 @@ class ASTQuickLinker:
             "reloaded_from_ram": reloaded_from_ram,
             "reused_vram": reused_vram,
             "extracted": extracted,
+            "not_loaded": not_loaded,
             "yoinked_to_ram": yoinked_to_ram,
             "surgical_slices": surgical_slices,
             "hot_last": hot_last,

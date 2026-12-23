@@ -27,7 +27,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Sequence
+from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
 from kvlink.studio.adapters import (
@@ -46,6 +46,7 @@ from kvlink.studio.agent_gateway import (
     WorkspaceCoWTracker,
     incremental_patch_l3_section,
 )
+from kvlink.studio.brick_fronts import RECIPE, RECIPES
 from kvlink.studio.hippocampal_index import HippocampalIndex
 from kvlink.studio.memory_core import (
     CausalEvent,
@@ -85,7 +86,7 @@ from .discovery import (
 from .extensions import ExtensionManager, GateDecision
 from .mcp_experts import MCPToolExpertRegistry
 from .session_tree import SessionNode, SessionTree
-from .tools import WorkspaceKVTools
+from .tools import FileNotLoaded, WorkspaceKVTools
 from .watcher import ConstitutionalWatcher, WatchReport
 
 
@@ -107,6 +108,21 @@ def _merge_gates(first: GateDecision, second: GateDecision) -> GateDecision:
         reasons=list(first.reasons) + list(second.reasons),
         findings=list(first.findings) + list(second.findings),
     )
+
+
+def _brick_body(rel_path: str, content: str) -> str:
+    return f"# FILE: {rel_path}\n{content}\n"
+
+
+class _Compiled(NamedTuple):
+    """How a brick was compiled. Kept by handle: after a switch an older brick of the same file is in use again."""
+
+    front: tuple[tuple[str, str], ...]  # the files before it, as (name, text it had then)
+    body: str
+    content: str  # the file's text, without title and filler
+
+    def stands_behind(self, rel_path: str) -> bool:
+        return any(lid == rel_path for lid, _ in self.front)
 
 
 class KVOSRuntime:
@@ -259,6 +275,9 @@ class KVOSRuntime:
         self._handle_to_logical: dict[str, str] = {}  # engine_handle -> logical_id
         self._vram_handles: set[str] = set()  # engine handles currently in VRAM
         self._ram_handles: set[str] = set()  # engine handles currently in RAM_WARM
+        self._stripped_handles: set[str] = set()  # engine handles parked without their recurrent state
+        self._compiled: dict[str, _Compiled] = {}  # engine_handle -> its text and what it was compiled behind
+        self.last_not_loaded: list[str] = []  # after a switch or a fork: one line for each file that could not be compiled
         self._mounted: list[str] = []  # ordered logical IDs active in VRAM (excluding t0)
         self._ram_warm: set[str] = set()  # logical IDs offloaded in Host CPU RAM
         self._pinned: set[str] = set()  # pinned logical IDs protected from LRU offload
@@ -443,6 +462,8 @@ class KVOSRuntime:
         self._handles.clear()
         self._handle_to_logical.clear()
         self._handle_tokens.clear()
+        self._compiled.clear()
+        self._stripped_handles.clear()
         return {
             "ok": error_msg is None,
             "evicted": evicted,
@@ -824,6 +845,7 @@ class KVOSRuntime:
             self._vram_handles.add(self._t0_handle)
             self._handle_tokens[self._t0_handle] = estimate_tokens(self._t0_text)
             return {"helios_brick_id": self._t0_handle, "tokens": self._handle_tokens[self._t0_handle], "tier": "text_api"}
+        self._t0_text = self.bridge.whole_pages(self._t0_text, self.system_prompt)
         info = self.adapter.extract_brick(
             "t0_anchor",
             self._t0_text,
@@ -845,6 +867,81 @@ class KVOSRuntime:
                 ids.append(h)
         return ids
 
+    def compose_mode_for(self, brick_ids: Sequence[str], **options: Any) -> str:
+        """The mode the user has set, or else the one that fits these bricks."""
+        return self._explicit_compose_mode or self.bridge.select_compose_mode(
+            self.adapter,
+            k_bricks=len(brick_ids),
+            last_stripped=bool(brick_ids) and brick_ids[-1] in self._stripped_handles,
+            **options,
+        )
+
+    # What stands before a file when it is compiled. The recipe is the studio's (kvlink/studio/brick_fronts.py). Two files
+    # compiled behind the same text claim the same place, and the model can answer from the wrong one.
+
+    def _others_mounted(self, rel_path: str) -> dict[str, _Compiled]:
+        pairs = ((lid, self._compiled.get(self._handles.get(lid, ""))) for lid in self._mounted if lid != rel_path)
+        return {lid: made for lid, made in pairs if made is not None}
+
+    def _front_clashes(self, rel_path: str) -> bool:
+        """Whether a mounted file has the same front as this one, or each of the two stands in the front of the other."""
+        own = self._compiled.get(self._handles.get(rel_path, ""))
+        return own is not None and any(
+            made.front == own.front or (made.stands_behind(rel_path) and own.stands_behind(lid))
+            for lid, made in self._others_mounted(rel_path).items()
+        )
+
+    def _front_for(self, rel_path: str) -> tuple[tuple[str, str], ...]:
+        """The files, as (name, text), to compile this one behind.
+
+        A file that is known keeps the order of the front it has, with the present text of the files in it and without
+        those that are not mounted any more, so that no text is sent again that the user took away. Any other file goes
+        behind all mounted files except those that stand behind it already, directly or through another file. So no
+        other mounted file can have the same front.
+        """
+        others = self._others_mounted(rel_path)
+        own = self._compiled.get(self._handles.get(rel_path, ""))
+        if own is not None:
+            front = tuple((lid, others[lid].body) for lid, _ in own.front if lid in others)
+            if not any(made.front == front or made.stands_behind(rel_path) and lid in dict(front) for lid, made in others.items()):
+                return front
+        behind = {rel_path}
+        while more := {lid for lid, made in others.items() if lid not in behind and any(map(made.stands_behind, behind))}:
+            behind |= more
+        return tuple((lid, made.body) for lid, made in others.items() if lid not in behind)
+
+    def _compile_file(self, rel_path: str, content: str, *, replace: bool = False) -> dict[str, Any]:
+        """Compile one file behind its front. `replace` lets the server drop all older versions of the file."""
+        body = self.bridge.whole_pages(_brick_body(rel_path, content))
+        front = self._front_for(rel_path)
+        try:
+            info = (self.adapter.patch_brick if replace else self.adapter.extract_brick)(
+                rel_path,
+                body,
+                system_prompt=self.system_prompt,
+                primer_text=RECIPES[RECIPE](self._t0_text, [text for _, text in front], body),
+                model_id=self.bridge.resolve_model_id(self.adapter),
+            )
+        except RuntimeError as exc:
+            if rel_path in self._mounted:  # its brick is gone or has an old text
+                self.yoink_brick(rel_path, keep_in_ram=False)
+            raise FileNotLoaded(rel_path, exc, alone=not front) from exc
+        handle = str(info["helios_brick_id"])
+        if not info.get("cached"):
+            self._stripped_handles.discard(handle)
+        elif handle in self._ram_handles:  # the very brick that was parked
+            self.adapter.reload_bricks([handle])
+        self._compiled = {h: made for h, made in self._compiled.items() if h in self._handle_to_logical}
+        self._compiled[handle] = _Compiled(front, body, content)
+        return info
+
+    def _park_handles(self, handles: list[str], *, strip: bool) -> dict[str, Any]:
+        """Move bricks to host RAM and remember which of them lost their recurrent state."""
+        res = self.adapter.offload_bricks(handles, target="ram", strip_state=strip)
+        if strip and res.get("ok", True):
+            self._stripped_handles.update(handles)
+        return res
+
     def _sync_bus_view(self) -> dict[str, Any]:
         active_ids = self._active_engine_ids()
         if not self.capability().native_kv_bricks:
@@ -854,9 +951,7 @@ class KVOSRuntime:
                 "brick_ids": list(active_ids),
                 "total_tokens": sum(self._handle_tokens.get(h, 0) for h in active_ids),
             }
-        eff_compose = self._explicit_compose_mode or self.bridge.select_compose_mode(
-            self.adapter, k_bricks=len(active_ids)
-        )
+        eff_compose = self.compose_mode_for(active_ids)
         if self.bridge.supports_inline_brick_ids(self.adapter):
             return {
                 "io_mode": "inline-ephemeral",
@@ -892,11 +987,34 @@ class KVOSRuntime:
         return False
 
     def mount_file_text(self, rel_path: str, content: str, *, pin: bool = False) -> dict[str, Any]:
-        """Extract/mount one file brick behind immutable T0 (Law #10) and seed AST-CoW digest."""
+        """Extract/mount one file brick behind immutable T0 (Law #10) and the files already mounted, and seed AST-CoW digest."""
         self.ensure_t0_anchor()
-        body = f"# FILE: {rel_path}\n{content}\n"
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
+
+        if not self._uses_adapter_brick_store():
+            body = _brick_body(rel_path, content)
+            new_handle = f"text_api:{rel_path}:{sha}"
+            toks = estimate_tokens(body)
+            info: dict[str, Any] = {"helios_brick_id": new_handle, "tokens": toks, "tier": "text_api"}
+        else:
+            info = self._compile_file(rel_path, content)
+            new_handle = str(info["helios_brick_id"])
+            toks = int(info.get("tokens") or estimate_tokens(content))
+
+            if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
+                if self.session_tree.is_handle_referenced(old_handle):
+                    is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
+                    strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
+                    self._park_handles([old_handle], strip=strip)
+                    self._vram_handles.discard(old_handle)
+                    self._ram_handles.add(old_handle)
+                else:
+                    if not self._has_any_referenced_handle_for(rel_path):
+                        self._evict_exact_handle_safe(old_handle)
+                        self._vram_handles.discard(old_handle)
+                        self._handle_tokens.pop(old_handle, None)
+                        self._handle_to_logical.pop(old_handle, None)
 
         # Seed unified AST-CoW + HippocampalIndex baseline
         ast_sha = self.cow_tracker.seed_source(rel_path, content, brick_id=rel_path)
@@ -906,35 +1024,6 @@ class KVOSRuntime:
         self.memory_core.world.ast_hashes[rel_path] = ast_sha
         if rel_path not in self.memory_core.world.brick_ids:
             self.memory_core.world.brick_ids.append(rel_path)
-
-        if not self._uses_adapter_brick_store():
-            new_handle = f"text_api:{rel_path}:{sha}"
-            toks = estimate_tokens(body)
-            info: dict[str, Any] = {"helios_brick_id": new_handle, "tokens": toks, "tier": "text_api"}
-        else:
-            info = self.adapter.extract_brick(
-                rel_path,
-                body,
-                system_prompt=self.system_prompt,
-                primer_text=self._t0_text,
-                model_id=self.bridge.resolve_model_id(self.adapter),
-            )
-            new_handle = str(info["helios_brick_id"])
-            toks = int(info.get("tokens") or estimate_tokens(body))
-
-            if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
-                if self.session_tree.is_handle_referenced(old_handle):
-                    is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
-                    strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
-                    self.adapter.offload_bricks([old_handle], target="ram", strip_state=strip)
-                    self._vram_handles.discard(old_handle)
-                    self._ram_handles.add(old_handle)
-                else:
-                    if not self._has_any_referenced_handle_for(rel_path):
-                        self._evict_exact_handle_safe(old_handle)
-                        self._vram_handles.discard(old_handle)
-                        self._handle_tokens.pop(old_handle, None)
-                        self._handle_to_logical.pop(old_handle, None)
 
         self._handles[rel_path] = new_handle
         self._content_shas[rel_path] = sha
@@ -957,7 +1046,6 @@ class KVOSRuntime:
     def patch_file_text(self, rel_path: str, content: str) -> dict[str, Any]:
         """AST-CoW gated single-brick hot-patch: skips GPU on COSMETIC_SILENT; emits Law #15 notice on semantic edit."""
         self.ensure_t0_anchor()
-        body = f"# FILE: {rel_path}\n{content}\n"
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
         old_src = self._file_sources.get(rel_path)
@@ -1032,52 +1120,8 @@ class KVOSRuntime:
             )
             self._dirty_diffs = self._dirty_diffs[-32:]
 
-        cow_preserved = False
-        if not self._uses_adapter_brick_store():
-            # Ring 1 TEXT_API: no GPU KV brick extraction; t0 prefix remains 100% immutable!
-            new_handle = f"text_api:{rel_path}:{sha}"
-            toks = estimate_tokens(body)
-            info: dict[str, Any] = {"helios_brick_id": new_handle, "tokens": toks, "tier": "text_api"}
-        else:
-            # True Copy-on-Write: NEVER call prefix-evicting `patch_brick(rel_path)` if ANY
-            # historical or active handle for `rel_path` is referenced by another SessionTree branch!
-            any_refd = self._has_any_referenced_handle_for(rel_path)
-            if any_refd:
-                info = self.adapter.extract_brick(
-                    rel_path,
-                    body,
-                    system_prompt=self.system_prompt,
-                    primer_text=self._t0_text,
-                    model_id=self.bridge.resolve_model_id(self.adapter),
-                )
-                new_handle = str(info["helios_brick_id"])
-                if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
-                    if self.session_tree.is_handle_referenced(old_handle):
-                        is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
-                        strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
-                        self.adapter.offload_bricks([old_handle], target="ram", strip_state=strip)
-                        self._vram_handles.discard(old_handle)
-                        self._ram_handles.add(old_handle)
-                    else:
-                        self._vram_handles.discard(old_handle)
-                cow_preserved = True
-            else:
-                info = self.adapter.patch_brick(
-                    rel_path,
-                    body,
-                    system_prompt=self.system_prompt,
-                    primer_text=self._t0_text,
-                    model_id=self.bridge.resolve_model_id(self.adapter),
-                )
-                new_handle = str(info["helios_brick_id"])
-                if old_handle and old_handle != new_handle:
-                    self._vram_handles.discard(old_handle)
-                    self._ram_handles.discard(old_handle)
-                    self._handle_to_logical.pop(old_handle, None)
-                    self._handle_tokens.pop(old_handle, None)
-            toks = int(info.get("tokens") or estimate_tokens(body))
-
-        # Invalidate any stale surgical AST slices (`rel_path::Symbol`) derived from the old file text
+        # Invalidate any stale surgical AST slices (`rel_path::Symbol`) derived from the old file text.
+        # First, so that the file is not compiled behind them.
         if "::" not in rel_path:
             stale_slices = [lid for lid in list(self._mounted) if lid.startswith(f"{rel_path}::")]
             for slid in stale_slices:
@@ -1085,6 +1129,39 @@ class KVOSRuntime:
                     self.yoink_brick(slid, keep_in_ram=self._has_any_referenced_handle_for(slid))
                 except Exception:
                     pass
+
+        cow_preserved = False
+        if not self._uses_adapter_brick_store():
+            # Ring 1 TEXT_API: no GPU KV brick extraction; t0 prefix remains 100% immutable!
+            new_handle = f"text_api:{rel_path}:{sha}"
+            toks = estimate_tokens(_brick_body(rel_path, content))
+            info: dict[str, Any] = {"helios_brick_id": new_handle, "tokens": toks, "tier": "text_api"}
+        else:
+            # True Copy-on-Write: NEVER call prefix-evicting `patch_brick(rel_path)` if ANY
+            # historical or active handle for `rel_path` is referenced by another SessionTree branch!
+            any_refd = self._has_any_referenced_handle_for(rel_path)
+            if any_refd:
+                info = self._compile_file(rel_path, content)
+                new_handle = str(info["helios_brick_id"])
+                if old_handle and old_handle != new_handle and old_handle in self._vram_handles:
+                    if self.session_tree.is_handle_referenced(old_handle):
+                        is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
+                        strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail)
+                        self._park_handles([old_handle], strip=strip)
+                        self._vram_handles.discard(old_handle)
+                        self._ram_handles.add(old_handle)
+                    else:
+                        self._vram_handles.discard(old_handle)
+                cow_preserved = True
+            else:
+                info = self._compile_file(rel_path, content, replace=True)
+                new_handle = str(info["helios_brick_id"])
+                if old_handle and old_handle != new_handle:
+                    self._vram_handles.discard(old_handle)
+                    self._ram_handles.discard(old_handle)
+                    self._handle_to_logical.pop(old_handle, None)
+                    self._handle_tokens.pop(old_handle, None)
+            toks = int(info.get("tokens") or estimate_tokens(content))
 
         self._file_sources[rel_path] = content
         self.hippocampal_index.register_brick(rel_path, file_paths=[rel_path], body_text=content)
@@ -1165,7 +1242,7 @@ class KVOSRuntime:
         eff_keep_ram = keep_in_ram or self._has_any_referenced_handle_for(rel_path)
         if eff_keep_ram:
             strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail, is_sole_tail=is_sole)
-            tier_res = self.adapter.offload_bricks([hid], target="ram", strip_state=strip)
+            tier_res = self._park_handles([hid], strip=strip)
             self._vram_handles.discard(hid)
             self._ram_handles.add(hid)
             self._ram_warm.add(rel_path)
@@ -1188,11 +1265,27 @@ class KVOSRuntime:
         return {"ok": True, "path": rel_path, "mode": mode, "tier_res": tier_res, "mount": mount_res}
 
     def reload_brick(self, rel_path: str) -> dict[str, Any]:
-        """DMA-reload an offloaded brick from Host CPU RAM back into VRAM (0 prefill!)."""
+        """DMA-reload an offloaded brick from Host CPU RAM back into VRAM (0 prefill!).
+
+        If a mounted file was compiled behind the same text meanwhile, the brick is compiled again behind the others.
+        """
         if rel_path not in self._handles:
             raise KeyError(f"Brick not known (hard-evicted or never read): {rel_path!r}")
         hid = self._handles[rel_path]
-        rel = self.adapter.reload_bricks([hid])
+        if self.capability().native_kv_bricks and rel_path not in self._mounted and self._front_clashes(rel_path):
+            old = hid
+            rel = {"ok": True, "recompiled": True, **self._compile_file(rel_path, self._compiled[old].content)}
+            hid = str(rel["helios_brick_id"])
+            self._handles[rel_path] = hid
+            self._handle_to_logical[hid] = rel_path
+            self._handle_tokens[hid] = int(rel.get("tokens") or self._handle_tokens.get(old, 0))
+            if not self.session_tree.is_handle_referenced(old):
+                self._evict_exact_handle_safe(old)
+                self._ram_handles.discard(old)
+                self._handle_tokens.pop(old, None)
+                self._handle_to_logical.pop(old, None)
+        else:
+            rel = self.adapter.reload_bricks([hid])
         self._ram_handles.discard(hid)
         self._vram_handles.add(hid)
         self._ram_warm.discard(rel_path)
@@ -1232,6 +1325,7 @@ class KVOSRuntime:
         eff_manifest = self.kv_manifest() if from_node_id is None else None
         node = self.session_tree.fork(from_node_id, label=label, kv_manifest=eff_manifest)
         # BUG-22 fix: if forking from a historical node, reconcile live VRAM/RAM/W0 to match that fork!
+        self.last_not_loaded = []
         if from_node_id is not None and node.parent_id != prev_head:
             self.switch_session(node.node_id)
         self.extensions.emit("on_fork", {"node_id": node.node_id, "parent_id": node.parent_id, "label": node.label})
@@ -1296,9 +1390,9 @@ class KVOSRuntime:
 
         # Execute adapter offload calls FIRST (fail cleanly with zero partial local corruption!)
         if to_offload_strip:
-            self.adapter.offload_bricks(to_offload_strip, target="ram", strip_state=True)
+            self._park_handles(to_offload_strip, strip=True)
         if to_offload_keep:
-            self.adapter.offload_bricks(to_offload_keep, target="ram", strip_state=False)
+            self._park_handles(to_offload_keep, strip=False)
 
         offloaded_all = to_offload_strip + to_offload_keep
         offloaded_count = len(offloaded_all)
@@ -1340,6 +1434,8 @@ class KVOSRuntime:
 
         # Re-extract missing bricks with BUG-02 real ASTSymbolIndex slice extraction (no swallowed AttributeError!)
         re_extracted_set: set[str] = set()
+        not_loaded: list[str] = []
+        self._mounted = [lid for lid in want_mounted if lid not in missing_lids]  # these stand in front of the missing ones
         if any("::" in lid for lid in missing_lids):
             self.ast_index.sync()
         for lid in missing_lids:
@@ -1350,13 +1446,21 @@ class KVOSRuntime:
                     raw_src = full.read_text(encoding="utf-8", errors="replace")
                     slice_res = self.ast_index.extract_surgical_slice(base_rel, raw_src, sym_name)
                     slice_text = str(slice_res.get("text") or raw_src)
-                    self.mount_file_text(lid, slice_text)
+                    try:
+                        self.mount_file_text(lid, slice_text)
+                    except FileNotLoaded as exc:
+                        not_loaded.append(str(exc))
+                        continue
                     re_extracted.append(lid)
                     re_extracted_set.add(lid)
                 continue
             full = self.workspace_root / lid
             if full.exists() and full.is_file():
-                self.mount_file_text(lid, full.read_text(encoding="utf-8", errors="replace"))
+                try:
+                    self.mount_file_text(lid, full.read_text(encoding="utf-8", errors="replace"))
+                except FileNotLoaded as exc:
+                    not_loaded.append(str(exc))
+                    continue
                 re_extracted.append(lid)
                 re_extracted_set.add(lid)
 
@@ -1366,10 +1470,12 @@ class KVOSRuntime:
                 self._handles[lid] = h
                 self._handle_to_logical[h] = lid
         for lid, sha in want_shas.items():
-            if lid not in re_extracted_set:
+            if lid not in re_extracted_set and self._handles.get(lid) == want_handles.get(lid):
                 self._content_shas[lid] = sha
+                if made := self._compiled.get(self._handles.get(lid, "")):
+                    self._file_sources[lid] = made.content  # or an edit made in the other branch would look like no change
 
-        self._mounted = [lid for lid in want_mounted if lid in self._handles]
+        self._mounted = [lid for lid in want_mounted if lid in self._mounted]
         self._ram_warm.update(lid for lid in want_ram if lid in self._handles and lid not in want_set)
         self._ram_warm.difference_update(want_set)
 
@@ -1384,6 +1490,7 @@ class KVOSRuntime:
         w0_snap = self.compactor.restore_w0_snapshot(manifest.get("w0_snapshot"))
 
         self._last_join_table = ""
+        self.last_not_loaded = not_loaded
         mount_res = self._sync_bus_view()
         return {
             "ok": True,
@@ -1394,6 +1501,7 @@ class KVOSRuntime:
             "offloaded_count": offloaded_count,
             "reloaded_count": len(to_reload),
             "re_extracted": re_extracted,
+            "not_loaded": not_loaded,
             "w0_revision": w0_snap.get("revision", 0),
             "mount": mount_res,
         }
@@ -1998,9 +2106,7 @@ class KVOSRuntime:
             tail_text = self.build_live_memory_tail(user_prompt)
             msgs: list[dict[str, Any]] = [{"role": "user", "content": tail_text}]
             brick_ids: Optional[list[str]] = self._active_engine_ids()
-            eff_compose = self._explicit_compose_mode or self.bridge.select_compose_mode(
-                self.adapter, k_bricks=len(brick_ids)
-            )
+            eff_compose = self.compose_mode_for(brick_ids)
             eff_tail_only = True
         else:
             msgs = two_plane.messages
@@ -2091,6 +2197,12 @@ class KVOSRuntime:
 
     def handle_slash_command(self, line: str) -> dict[str, Any]:
         """Dispatch built-in Pi-style slash commands or dynamically loaded extension commands."""
+        try:
+            return self._slash_command(line)
+        except FileNotLoaded as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _slash_command(self, line: str) -> dict[str, Any]:
         raw = line.strip()
         if not raw.startswith("/"):
             return {"ok": False, "error": "Not a slash command"}
@@ -2351,17 +2463,18 @@ class KVOSRuntime:
                     return {
                         "ok": True,
                         "node_id": node.node_id,
-                        "output": f"Forked -> {node.node_id} ({node.label})\n{self.session_tree.render_tree()}",
+                        "output": "\n".join([f"Forked -> {node.node_id} ({node.label})", *self.last_not_loaded, self.session_tree.render_tree()]),
                     }
                 res = self.switch_session(toks[0])
                 if not res.get("ok"):
                     return {**res, "output": f"Switch vetoed: {res.get('reasons')}"}
                 return {
                     **res,
-                    "output": (
-                        f"Switched to {res['node_id']} (VRAM={res['mounted_bricks']}, RAM={res['ram_warm_bricks']})\n"
-                        f"{self.session_tree.render_tree()}"
-                    ),
+                    "output": "\n".join([
+                        f"Switched to {res['node_id']} (VRAM={res['mounted_bricks']}, RAM={res['ram_warm_bricks']})",
+                        *res["not_loaded"],
+                        self.session_tree.render_tree(),
+                    ]),
                 }
             return {"ok": True, "output": self.session_tree.render_tree()}
         if cmd == "bus":
@@ -2377,14 +2490,17 @@ class KVOSRuntime:
                     src = None
             lbl = toks[1] if (src and len(toks) > 1) else (arg if not src else "")
             node = self.fork_session(src, label=lbl)
-            return {"ok": True, "node_id": node.node_id, "output": f"Forked -> {node.node_id} ({node.label})"}
+            return {"ok": True, "node_id": node.node_id, "output": "\n".join([f"Forked -> {node.node_id} ({node.label})", *self.last_not_loaded])}
         if cmd == "switch":
             res = self.switch_session(arg)
             if not res.get("ok"):
                 return {**res, "output": f"Switch vetoed: {res.get('reasons')}"}
             return {
                 **res,
-                "output": f"Switched to {res['node_id']} (VRAM={res['mounted_bricks']}, RAM={res['ram_warm_bricks']})",
+                "output": "\n".join([
+                    f"Switched to {res['node_id']} (VRAM={res['mounted_bricks']}, RAM={res['ram_warm_bricks']})",
+                    *res["not_loaded"],
+                ]),
             }
         if cmd == "bookmark":
             if not arg:
@@ -2429,6 +2545,7 @@ class KVOSRuntime:
                 "output": (
                     f"AST-mounted {len(res['mounted'])} brick(s) ({res['total_tokens']}t/{res['budget_tokens']}t): "
                     f"{res['mounted']} | reloaded={res['reloaded_from_ram']} yoinked={res['yoinked_to_ram']}"
+                    + "".join(f"\n{line}" for line in res["not_loaded"])
                 ),
             }
         if cmd == "yoink":
@@ -2436,6 +2553,8 @@ class KVOSRuntime:
             return {**res, "output": f"Yoinked {arg} -> RAM_WARM (0 VRAM cost)"}
         if cmd == "reload-brick":
             res = self.reload_brick(arg)
+            if res.get("recompiled"):
+                return {**res, "output": f"Compiled {arg} again, behind the files that are mounted now"}
             return {**res, "output": f"Reloaded {arg} from RAM_WARM -> VRAM"}
         if cmd == "reload":
             res = self.extensions.reload()

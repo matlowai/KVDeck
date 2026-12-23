@@ -66,7 +66,7 @@ from kvlink.os_core.think_loop_guard import (
     evaluate_think_loop_gate,
     plan_think_loop_rescue,
 )
-from kvlink.os_core.tools import WorkspaceSecurityError
+from kvlink.os_core.tools import FileNotLoaded, WorkspaceSecurityError
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -417,11 +417,7 @@ class KVDeckDaemon:
         rt = self.runtime
         rt.ensure_t0_anchor()
         brick_ids = rt._active_engine_ids()
-        compose_mode = rt._explicit_compose_mode or rt.bridge.select_compose_mode(
-            rt.adapter,
-            k_bricks=len(brick_ids),
-            k_threshold=self.auto_router.compose_mode_k_threshold,
-        )
+        compose_mode = rt.compose_mode_for(brick_ids, k_threshold=self.auto_router.compose_mode_k_threshold)
         view_parts = [
             rt.memory_core.compute_core_sha256()[:16],
             compose_mode,
@@ -794,6 +790,12 @@ class KVDeckDaemon:
                                     "brick_id": mount_info.get("helios_brick_id"),
                                     "status": self.get_status(),
                                 }
+                    except FileNotLoaded as exc:
+                        self._compute_flare_state()
+                        return {
+                            "ok": True, "handled": False, "mounted": False, "path": rel_str,
+                            "not_loaded": str(exc), "status": self.get_status(),
+                        }
                     except (WorkspaceSecurityError, OSError, ValueError):
                         pass
 
@@ -868,7 +870,10 @@ class KVDeckDaemon:
                         "status": self.get_status(),
                     }
 
-                patch_res = rt.patch_file_text(rel_str, new_text)
+                try:
+                    patch_res = rt.patch_file_text(rel_str, new_text)
+                except FileNotLoaded as exc:
+                    patch_res = {"notice": str(exc), "not_loaded": str(exc)}
                 self._touched_paths_since_save.add(rel_str)
                 self._compute_flare_state()
                 return {
@@ -882,6 +887,7 @@ class KVDeckDaemon:
                     "new_signature": patch_res.get("new_signature"),
                     "tainted_event_ids": list(patch_res.get("tainted_event_ids") or []),
                     "l3_patch": patch_res.get("l3_patch"),
+                    "not_loaded": patch_res.get("not_loaded"),
                     "status": self.get_status(),
                 }
 
@@ -900,7 +906,10 @@ class KVDeckDaemon:
                     except OSError:
                         continue
                     if _sha12(cur_text) != rt._content_shas.get(rel_str):
-                        pres = rt.patch_file_text(rel_str, cur_text)
+                        try:
+                            pres = rt.patch_file_text(rel_str, cur_text)
+                        except FileNotLoaded as exc:
+                            pres = {"notice": str(exc)}
                         refreshed.append(rel_str)
                         if pres.get("notice"):
                             notices.append(str(pres["notice"]))
@@ -1276,7 +1285,11 @@ class KVDeckDaemon:
                             "status": self.get_status(),
                         }
                     text = cand.read_text(encoding="utf-8", errors="replace")
-                    rt.mount_file_text(rel_str, text)
+                    try:
+                        rt.mount_file_text(rel_str, text)
+                    except FileNotLoaded as exc:
+                        self._compute_flare_state()
+                        return {"ok": False, "error": str(exc), "mounted_now": mounted_now, "status": self.get_status()}
                     mounted_now.append(rel_str)
 
             raw_brick_ids = body.get("brick_ids")

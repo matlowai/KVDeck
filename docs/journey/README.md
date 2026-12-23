@@ -38,7 +38,7 @@ But a second face of the fault does not need look-alikes. Files that share almos
 
 So we wrote 15 rules for testing memory bricks. If you build something like this, start with that page. It may be the most useful thing we have.
 
-Then we took four whole projects as they are: Flask, Django's core, pytest and a small 3D tool. Files were edited, removed, and swapped in and out of ordinary RAM. **The new rule, which you will meet in chapter 5, answered 439 of 480 questions, normal reading 441, and the old law 351.** (Qwen4-35B-A3B, thinking on, one run per project.) The old law failed on ordinary code too, most of all when a question compared several files. Later that day we ran seven projects with KVDeck Studio as it is now: 996 of 1,080 right, normal reading 1,008. (The terminal program `kvdeck chat` still uses the old law; its repair is being built.)
+Then we took four whole projects as they are: Flask, Django's core, pytest and a small 3D tool. Files were edited, removed, and swapped in and out of ordinary RAM. **The new rule, which you will meet in chapter 5, answered 439 of 480 questions, normal reading 441, and the old law 351.** (Qwen4-35B-A3B, thinking on, one run per project.) The old law failed on ordinary code too, most of all when a question compared several files. Later that day we ran seven projects with KVDeck as it is now: 996 of 1,080 right, normal reading 1,008.
 
 → [How to test memory bricks](how-to-test-memory-bricks.md) · [Bricks on real codebases](real-codebases.md)
 

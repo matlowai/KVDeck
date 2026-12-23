@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.join_table import estimate_tokens
+from kvlink.studio.brick_fronts import fronts_for_texts
 
 from .backend_bridge import BackendBridge
 from .extensions import ExtensionManager, GateDecision
@@ -418,31 +419,37 @@ class ConstitutionalWatcher:
         system_prompt: str,
         rule_ids: Optional[Sequence[str]] = None,
     ) -> dict[str, Any]:
-        """Compile each active rule pack ONCE behind `T0` (0 re-extraction on unchanged rules)."""
+        """Compile each active rule pack ONCE behind `T0` and the packs listed before it (0 re-extraction on unchanged rules).
+
+        Packs that all stand behind `T0` alone could hide each other. An edited pack sends those after it back once.
+        """
         self.reload_custom_rules()
-        t0_sha = _sha12(t0_text or "")
         compiled_now: list[str] = []
         cached_hits: list[str] = []
 
         with self._lock:
             target_rids = list(rule_ids) if rule_ids is not None else list(self.rules.keys())
             packs = [self.rules[rid] for rid in target_rids if rid in self.rules]
+            in_order = list(self.rules.values())
+        bodies = {p.rule_id: self.bridge.whole_pages(p.body) for p in in_order}
+        fronts = dict(zip(bodies, fronts_for_texts(t0_text or "", list(bodies.values()))))
 
         for pack in packs:
-            if pack.brick_handle and pack.compiled_t0_sha == t0_sha:
+            front_sha = _sha12(fronts[pack.rule_id])
+            if pack.brick_handle and pack.compiled_t0_sha == front_sha:
                 cached_hits.append(pack.rule_id)
                 continue
             info = self.adapter.extract_brick(
                 f"watcher_{pack.rule_id}",
-                pack.body,
+                bodies[pack.rule_id],
                 system_prompt=system_prompt,
-                primer_text=t0_text,
+                primer_text=fronts[pack.rule_id],
                 model_id=self.bridge.resolve_model_id(self.adapter),
             )
             with self._lock:
                 pack.brick_handle = str(info["helios_brick_id"])
                 pack.est_tokens = int(info.get("tokens") or pack.est_tokens)
-                pack.compiled_t0_sha = t0_sha
+                pack.compiled_t0_sha = front_sha
             compiled_now.append(pack.rule_id)
 
         return {

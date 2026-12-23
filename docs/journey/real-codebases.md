@@ -2,7 +2,7 @@
 
 **KVDeck as it is now, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. Details in [the newest run](#the-newest-run-kvdeck-as-it-is-now).
 
-**"KVDeck" on this page means KVDeck Studio.** The terminal program `kvdeck chat` and the `kvdeckd` daemon still use the old rule, the one with 351 of 480 below. We only noticed on December 23 that these pages did not say so. The repair is being built.
+The numbers on this page come from Studio's way of loading files. The terminal program `kvdeck chat` and the `kvdeckd` daemon used the old rule until December 23; [now they load files as Studio does](#the-terminal-chat).
 
 **With seven or more files loaded, our runs mixed the files' recurrent states in another way than most of KVDeck does.** This model keeps a small running memory for each file, and KVDeck blends them into one. Our test program always used one mix, `decay_blend`, as Studio's agent does. Studio's ordinary chat and `kvdeck chat` switch to another one, `jepa_gdn_ortho_sym_norm`, from eight bricks on: seven files and the opening text. All KVDeck versions on these pages were tested with the same mix, so comparing them with each other is fair. On December 23 we asked the same questions with both mixes, on the same stored files:
 
@@ -47,6 +47,20 @@ Seven projects, 120 questions each, and Isaac Lab three times with other random 
 - KVDeck now also thinks less than before: 322 tokens per answer on average, against 651. Normal reading needs 301.
 
 *In progress:* a repaired file that sees only the similar lines of the earlier files, and not the whole files. It may help with both the copies and [the waiting time](how-a-perfect-law-fell.md). We are testing it now.
+
+## The terminal chat
+
+On December 23 we found that `kvdeck chat` still compiled every file on its own, the old rule. We repaired it and asked the same questions through the chat's own code, before and after, on the same server. The files were loaded with `/mount`, and the question came in a later turn, so no file text stood in the question. The goal was written down first: at least 90 of the 96, and at most 3 behind normal reading on the real files.
+
+| Right | Old chat | New chat | Normal reading |
+|---|---|---|---|
+| Made-up sets: four similar Python files that set the same name, thinking off, of 96 | 21 | **95** | 96 |
+| Real settings files from Transformers, thinking on, of 60 | 25 | **59** | 58 |
+
+- One run, one model (Qwen4-35B-A3B), one card. An earlier run of the made-up sets gave 18, 95 and 91.
+- The made-up sets are the hardest case, not the usual one.
+- On the real files the old chat also brooded: 2,562 tokens per answer on average, against 382 now and 384 with normal reading.
+- Loading eight files took 1.73 seconds instead of 1.57. With eight chats loading at the same moment it took 12.8 seconds instead of 7.3.
 
 ## Why this test
 

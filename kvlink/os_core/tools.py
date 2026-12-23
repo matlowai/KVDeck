@@ -60,6 +60,20 @@ _BASH_SCAN_SKIP_DIRS = frozenset({
 })
 
 
+class FileNotLoaded(RuntimeError):
+    """A file could not be compiled. It is not loaded, all other files are as before."""
+
+    def __init__(self, rel_path: str, reason: Exception, alone: bool) -> None:
+        why = str(reason)
+        if "context" in why:  # "prompt of N tokens exceeds this server's context", "sequence exceeds model context"
+            why = (
+                "it is too long for the model's context." if alone
+                else "the loaded files fill the model's context. Take one out with /yoink FILE, then load it again."
+            )
+        self.rel_path = rel_path
+        super().__init__(f"{rel_path} is not loaded: {why}")
+
+
 class WorkspaceSecurityError(PermissionError):
     """Raised when a tool attempts to escape `workspace_root` or access secret files."""
 
@@ -912,6 +926,7 @@ class WorkspaceKVTools:
         refreshed_files: list[str] = []
         created_files: list[str] = []
         deleted_files: list[str] = []
+        not_loaded: list[str] = []
         for rel in all_rels:
             old_st = before_stats.get(rel)
             new_st = after_stats.get(rel)
@@ -937,12 +952,11 @@ class WorkspaceKVTools:
                 continue
             text = raw_bytes.decode("utf-8", errors="replace")
             self._touched_files.add(rel)
-            if old_st is None:
-                self._on_mount_file(rel, text)
-                created_files.append(rel)
-            else:
-                self._on_patch_file(rel, text)
-                refreshed_files.append(rel)
+            try:
+                (self._on_mount_file if old_st is None else self._on_patch_file)(rel, text)
+            except FileNotLoaded as exc:  # what the command printed must not get lost
+                not_loaded.append(str(exc))
+            (created_files if old_st is None else refreshed_files).append(rel)
 
         # Fail-closed soundness: if a memoized pytest command mutated workspace files on disk, evict its cache entry!
         if memo_run is not None and (refreshed_files or created_files or deleted_files):
@@ -965,6 +979,8 @@ class WorkspaceKVTools:
             "created_files": created_files,
             "deleted_files": deleted_files,
         }
+        if not_loaded:
+            res_out["not_loaded"] = not_loaded
         if memo_run is not None:
             res_out["memoized_pytest_hit"] = False
             res_out["footprint_files"] = list(memo_run.get("footprint_files") or [])

@@ -36,6 +36,7 @@ from .backend_discovery import (
 )
 from .boot_canary import run_boot_canary
 from .runtime import KVOSRuntime
+from .tools import FileNotLoaded
 
 _MAX_INLINE_ATTACH_CHARS = 32_768
 
@@ -192,7 +193,13 @@ def prepare_prompt_with_attachments(
     sections: list[str] = []
     for ref in file_refs:
         rel_str, full = os_rt.tools.resolve_safe_path(ref)
-        read_res = os_rt.tools.read(rel_str, mount_to_kv=True)
+        try:
+            read_res = os_rt.tools.read(rel_str, mount_to_kv=True)
+            where, rest = "lines, mounted in KV", "full file mounted in KV"
+        except FileNotLoaded as exc:
+            print(exc, file=sys.stderr)
+            read_res = os_rt.tools.read(rel_str, mount_to_kv=False)
+            where, rest = "lines, not loaded", "they are not loaded"
         raw_text = full.read_text(encoding="utf-8", errors="replace")
         if len(raw_text) <= _MAX_INLINE_ATTACH_CHARS:
             sections.append(f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} lines)\n{raw_text}")
@@ -201,8 +208,8 @@ def prepare_prompt_with_attachments(
             tail = raw_text[-(_MAX_INLINE_ATTACH_CHARS // 2) :]
             omitted = len(raw_text) - len(head) - len(tail)
             sections.append(
-                f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} lines, mounted in KV)\n"
-                f"{head}\n... [{omitted} chars omitted; full file mounted in KV] ...\n{tail}"
+                f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} {where})\n"
+                f"{head}\n... [{omitted} chars omitted; {rest}] ...\n{tail}"
             )
 
     clean_msg = as_typed(message)

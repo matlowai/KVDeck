@@ -31,7 +31,7 @@ from .tool_repair import (
     extract_leaked_invoke_blocks,
     repair_with_sidecar,
 )
-from .tools import normalize_cosmetic_aliases
+from .tools import FileNotLoaded, normalize_cosmetic_aliases
 
 _TOOL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
 _TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
@@ -702,13 +702,11 @@ class AgentLoop:
                         )
                     )
                 )
-                res = self.runtime.tools.read(
-                    str(args["path"]),
-                    mount_to_kv=bool(args.get("mount_to_kv", True)),
-                    start_line=args.get("start_line"),
-                    end_line=args.get("end_line"),
-                    hashline=use_hashline,
-                )
+                how = dict(start_line=args.get("start_line"), end_line=args.get("end_line"), hashline=use_hashline)
+                try:
+                    res = self.runtime.tools.read(str(args["path"]), mount_to_kv=bool(args.get("mount_to_kv", True)), **how)
+                except FileNotLoaded as exc:  # the model still gets the text of this call
+                    res = {**self.runtime.tools.read(str(args["path"]), mount_to_kv=False, **how), "not_loaded": str(exc)}
             elif tname == "write":
                 res = self.runtime.tools.write(
                     str(args["path"]),
@@ -789,6 +787,10 @@ class AgentLoop:
                 res = out if isinstance(out, dict) else {"ok": True, "tool": tname, "result": out}
             else:
                 return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}
+        except FileNotLoaded as exc:
+            if tname not in ("write", "edit"):
+                return {"ok": False, "tool": tname, "error": str(exc)}
+            res = {"ok": True, "tool": tname, "path": exc.rel_path, "kv_patched": False, "not_loaded": f"The file is written, but {exc}"}
         except Exception as exc:
             return {"ok": False, "tool": tname, "error": str(exc)}
 

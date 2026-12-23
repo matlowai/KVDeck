@@ -25,6 +25,7 @@ from kvlink.studio.adapters import (
     BackendCapability,
     BackendTier,
     HybridOracleAdapter,
+    _sanitize_brick_body_text,
     infer_backend_capability,
     select_compose_mode_for_k,
 )
@@ -707,8 +708,13 @@ class BackendBridge:
         k_bricks: Optional[int] = None,
         requested: Optional[str] = None,
         k_threshold: int = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
+        last_stripped: bool = False,
     ) -> str:
-        """Unified 3-regime KV compose policy (`K<=2 -> naive_last`, `3<=K<8 -> decay_blend`, `K>=8 -> jepa_gdn_ortho_sym_norm`)."""
+        """Unified 3-regime KV compose policy (`K<=2 -> naive_last`, `3<=K<8 -> decay_blend`, `K>=8 -> jepa_gdn_ortho_sym_norm`).
+
+        `last_stripped`: the last brick was parked without its recurrent state. The server refuses `naive_last` then (409),
+        because that mode takes the state of the last brick, so `decay_blend` is used.
+        """
         if requested is not None and str(requested).strip():
             return str(requested).strip()
 
@@ -726,13 +732,14 @@ class BackendBridge:
         is_gdn = _is_gdn_or_helios_adapter(target) or ac_mode == "decay_blend" or cap_mode == "decay_blend"
         eff_k = int(k_bricks) if k_bricks is not None else (len(bricks_meta) if bricks_meta is not None else None)
         if eff_k is not None:
-            return select_compose_mode_for_k(
+            mode = select_compose_mode_for_k(
                 eff_k,
                 requested=requested,
                 k_threshold=k_threshold,
                 is_gdn=is_gdn,
                 native_kv_bricks=cap.native_kv_bricks,
             )
+            return "decay_blend" if last_stripped and is_gdn and mode == "naive_last" else mode
 
         if ac_mode:
             return ac_mode
@@ -741,6 +748,17 @@ class BackendBridge:
         if is_gdn:
             return "decay_blend"
         return "naive_last"
+
+    def whole_pages(self, text: str, system_prompt: Optional[str] = None) -> str:
+        """The text, ended so that it fills whole pages, if the server can count tokens. `system_prompt` only for Slot 0.
+
+        A front is read from the server's cache only while its pages are the same as those of the bricks in it.
+        """
+        fit = getattr(self.adapter, "whole_pages", None)
+        if not callable(fit):
+            return text
+        clean = _sanitize_brick_body_text(text)  # what the adapter sends
+        return text + fit(clean, system_prompt)[len(clean):]
 
     def should_strip_on_offload(
         self,

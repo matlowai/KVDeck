@@ -33,6 +33,7 @@ import hashlib
 import json
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -61,6 +62,7 @@ from kvlink.os_core.shadow_flywheel_logger import (
     bridge_kvfr_to_orithra_fold,
     assert_orithra_fold_guardrails,
 )
+from kvlink.os_core.tools import FileNotLoaded
 from kvlink.os_core.workspace_algebra import ContentAddressedWorkspaceManager
 
 
@@ -556,10 +558,11 @@ class PiKVOSv3Orchestrator:
                         dst = eff_rt.workspace_root / rel
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         dst.write_text(self.kernel.sources[rel], encoding="utf-8")
-                        if rel in eff_rt._handles:
-                            eff_rt.patch_file_text(rel, self.kernel.sources[rel])
-                        else:
-                            eff_rt.mount_file_text(rel, self.kernel.sources[rel])
+                        with suppress(FileNotLoaded):  # the file is written; it is then not among the loaded ones
+                            if rel in eff_rt._handles:
+                                eff_rt.patch_file_text(rel, self.kernel.sources[rel])
+                            else:
+                                eff_rt.mount_file_text(rel, self.kernel.sources[rel])
 
         harvest_plan_dict: Optional[dict[str, Any]] = None
         harvest_event_id: Optional[str] = None
