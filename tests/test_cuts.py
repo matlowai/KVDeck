@@ -604,7 +604,7 @@ def test_the_list_gives_no_way_to_test_a_guess_without_the_key() -> None:
         at = FILE.index(SECRET)
         c.add("a.md", FILE, at, at + len(SECRET))
         rows.append(c._rows[0])
-    assert set(rows[0]) == {"id", "path", "length", "by", "at", "hash", "head", "probe", "places", "lines", "at_lines"}
+    assert set(rows[0]) == {"id", "path", "length", "by", "at", "pair_at", "hash", "head", "probe", "places", "lines", "at_lines", "letters", "file"}
     assert all(rows[0][x] != rows[1][x] for x in ("hash", "head", "places", "lines"))
 
 

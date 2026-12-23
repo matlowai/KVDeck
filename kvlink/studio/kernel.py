@@ -599,7 +599,7 @@ CUT_NOTICE = "Models do not get this text from now on. It is still in the file."
 CUT_MORE = (
     "Commands that a coding run starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can "
     "still read it there. Earlier answers, and what tools gave a running conversation, keep it. When the place is edited, the changed lines "
-    "stay hidden too. A cut hides the passage and its changed lines, not the same thing said elsewhere. If a model must never see this text, take it out of the file."
+    "stay hidden too. A cut hides the passage and its changed lines, not the same thing said elsewhere. Cuts belong to the project folder: if you rename the folder, make them again. If a model must never see this text, take it out of the file."
 )
 
 
@@ -809,7 +809,8 @@ class StudioKernel:
         self._fronts = bf.FrontStore(self.state_dir / f"fronts_{ws_sha}.json" if auto_persist else None)
         self._cuts_of_a_copy = False  # this folder is a copy for a comparison; its cuts are those of the folder it was copied from
         self._cuts_made = False  # the file of saved sets remembers it, so that a list of cuts that is gone is noticed
-        self._cuts = cuts.CutList(self.state_dir / "cuts" if auto_persist else None, f"cuts_{ws_sha}", lambda: self._cuts_made)
+        self._cuts = cuts.CutList(self.state_dir / "cuts" if auto_persist else None, f"cuts_{ws_sha}", lambda: self._cuts_made,
+                                  files=lambda name: self.workspace_root / name)
         self._cuts_seen: tuple[int, set[str]] = (self._cuts.version, set(self._cuts.ids()))
         self._cuts_held: dict[str, tuple[int, int, int]] = {}  # brick -> version of the list and text (hash, length) that fit
         self.cut_followed: dict[str, tuple[dict[str, Any], ...]] = {}  # files that were edited where something is cut out
@@ -4971,7 +4972,8 @@ class StudioKernel:
                 ids = [c["id"] for c in self._cuts.of(name)]
                 n = "1 passage is" if len(ids) == 1 else f"{len(ids)} passages are"
                 kept.append({"file": name, "ids": ids, "text": f"{n} cut out of {name}."})
-            return {"followed": followed, "kept": kept, "waiting": [self.cut_question(n) for n in sorted(self.cut_waiting)]}
+            return {"followed": followed, "kept": kept, "waiting": [
+                self.cut_question(n) for n in sorted(self.cut_waiting) if n.startswith("note:") or (self.workspace_root / n).exists()]}
 
     def _cut_names(self, brick: Mapping[str, Any]) -> list[str]:
         """The files a brick is made of, or the note it is. Empty: nothing in it can be cut for good."""

@@ -15,9 +15,14 @@ If nothing stands there any more, nothing is cut, and the cut waits in case the 
 cannot be told, CutUnclear is raised. Then the file is not loaded, and the person decides.
 
 So a cut hides the passage and the changed lines in its place, not the same thing said elsewhere in other words.
+
+A file that nobody cut anything out of may be one with a cut under another name (`meet`). Then the cut goes along.
+
+Whoever can read the list and its key can test guesses of a line. Both are readable by their owner only.
 """
 from __future__ import annotations
 
+import bisect
 import collections
 import hashlib
 import hmac
@@ -29,7 +34,7 @@ import time
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.studio import line_ends
 
@@ -46,7 +51,11 @@ MOST_PLACES = 200
 TELLING = 8  # letters and digits in a line that can be looked for on its own
 SURE = 2  # an unchanged stretch shows a place only with so many telling lines
 MANY_LINES = 50  # so many lines more than were cut are worth a word
-MARK = 13  # characters that are kept for one line: "+" for a telling one, else "-", and the hash
+MARK = 13  # characters that are kept for one line: "+" for a telling one, "." for one without letters and digits, else "-", and the hash
+EASY = 50_000  # so many pairs of equal lines are compared one by one,
+FEW = 2_000  # in so many lines
+RENAMED = 3 / 4  # a new file with so many of the lines of a file that is gone is that file
+ALIKE = 1 / 5  # with so many of its lines a new file comes from this one
 
 
 class CutUnclear(Exception):
@@ -139,24 +148,97 @@ def _all(text: str, piece: str) -> list[int]:
     return places
 
 
-def follow(old: Sequence[str], cut: tuple[int, int], new: Sequence[str], empty: str) -> Optional[list[tuple[int, int]]]:
-    """Which lines of `new` stand where the lines `cut` (first, behind the last) stood in `old`. None: it cannot be told.
+def _windows(lines: Sequence[str], a: int, b: int, size: int) -> dict[int, int]:
+    """Stretches of `size` lines that stand once between a and b, by their hash, and where they begin."""
+    once: dict[int, int] = {}
+    for i in range(a, b - size + 1):
+        h = hash(tuple(lines[i : i + size]))
+        once[h] = -1 if h in once else i
+    return {h: i for h, i in once.items() if i >= 0}
 
-    A line is what `CutList._lines` makes of it. Lines of the cut that stood nowhere else and stand elsewhere now go along.
+
+def matching(old: Sequence[str], new: Sequence[str]) -> list[tuple[int, int, int]]:
+    """Unchanged stretches as (where in old, where in new, how many lines), in order.
+
+    A big file is taken apart first at lines, or stretches of lines, that stand once in both. Only what is left between
+    them is compared line by line, because that takes minutes when thousands of lines are equal.
     """
-    a, b = cut
-    top = min(len(old), len(new))
-    head = next((i for i in range(top) if old[i] != new[i]), top)
-    tail = next((i for i in range(top - head) if old[-1 - i] != new[-1 - i]), top - head)
-    middle = SequenceMatcher(None, old[head : len(old) - tail], new[head : len(new) - tail], autojunk=False)
-    same = [(0, 0, head), *((i + head, j + head, n) for i, j, n in middle.get_matching_blocks()), (len(old) - tail, len(new) - tail, tail)]
+    found, todo = [], [(0, len(old), 0, len(new))]
+    while todo:
+        a0, a1, b0, b1 = todo.pop()
+        n = 0
+        while a0 + n < a1 and b0 + n < b1 and old[a0 + n] == new[b0 + n]:
+            n += 1
+        if n:
+            found.append((a0, b0, n))
+            a0, b0 = a0 + n, b0 + n
+        n = 0
+        while a1 - n > a0 and b1 - n > b0 and old[a1 - 1 - n] == new[b1 - 1 - n]:
+            n += 1
+        if n:
+            a1, b1 = a1 - n, b1 - n
+            found.append((a1, b1, n))
+        if a0 == a1 or b0 == b1:
+            continue
+        there = collections.Counter(new[b0:b1])
+        pairs_left = sum(there[v] for v in old[a0:a1])
+        if not pairs_left:
+            continue
+        if pairs_left <= EASY and a1 - a0 + b1 - b0 <= FEW:
+            found += [(a0 + i, b0 + j, n) for i, j, n in SequenceMatcher(None, old[a0:a1], new[b0:b1], autojunk=False).get_matching_blocks() if n]
+            continue
+        for size in (1, 2, 4, 8, 16, 32):
+            mine, theirs = _windows(old, a0, a1, size), _windows(new, b0, b1, size)
+            pairs = sorted((i, theirs[h]) for h, i in mine.items() if h in theirs)
+            if not pairs:
+                continue
+            ends: list[int] = []  # the longest row of pairs that stand in the same order in both
+            last: list[int] = []
+            back = []
+            for n, (_, j) in enumerate(pairs):
+                k = bisect.bisect_left(ends, j)
+                back.append(last[k - 1] if k else -1)
+                ends[k : k + 1], last[k : k + 1] = [j], [n]
+            chain, n = [], last[-1]
+            while n >= 0:
+                chain.append(pairs[n])
+                n = back[n]
+            a, b = a0, b0
+            for i, j in reversed(chain):
+                if i >= a and j >= b:
+                    todo.append((a, i, b, j))
+                    found.append((i, j, size))
+                    a, b = i + size, j + size
+            todo.append((a, a1, b, b1))
+            break
+    whole: list[tuple[int, int, int]] = []
+    for i, j, n in sorted(found):
+        if whole and whole[-1][0] + whole[-1][2] == i and whole[-1][1] + whole[-1][2] == j:
+            whole[-1] = (*whole[-1][:2], whole[-1][2] + n)
+        else:
+            whole.append((i, j, n))
+    return whole
+
+
+def follow(
+    old: Sequence[str], places: Sequence[tuple[int, int]], new: Sequence[str], out: Collection[int] = (), others: Mapping[str, int] = {},
+) -> Optional[tuple[list[tuple[int, int]], list[int]]]:
+    """Which lines of `new` stand where the lines `places` (first, behind the last) stood in `old`. None: it cannot be told.
+
+    A line is what `CutList._lines` makes of it. The first list has one stretch for every place, an empty one if nothing
+    stands there any more. The second has the lines of the cut that turned up somewhere else: those that stood nowhere else
+    before. Lines that were cut out as well (`out`: their numbers, `others`: how many more of each) do not count as such.
+    """
+    same = matching(old, new)
     to = {i + k: j + k for i, j, n in same for k in range(n)}
-    sure = {i + k for i, j, n in same if sum(v[0] == "+" for v in old[i : i + n]) >= SURE for k in range(n)}
-    if a in to and all(to.get(a + k) == to[a] + k for k in range(b - a)) and any(v[0] == "+" for v in old[a:b]):
-        x, y = to[a], to[a] + b - a
-    else:
-        before = next((i for i in range(a - 1, -1, -1) if i in sure), None)
-        after = next((i for i in range(b, len(old)) if i in sure), None)
+    sure = sorted(i + k for i, j, n in same if sum(v[0] == "+" for v in old[i : i + n]) >= SURE for k in range(n))
+    stretches = []
+    for a, b in places:
+        if a in to and all(to.get(a + k) == to[a] + k for k in range(b - a)) and any(v[0] == "+" for v in old[a:b]):
+            stretches.append((to[a], to[a] + b - a))
+            continue
+        i, j = bisect.bisect_left(sure, a), bisect.bisect_left(sure, b)
+        before, after = sure[i - 1] if i else None, sure[j] if j < len(sure) else None
         if before is None and after is None:
             return None
         x = to[before] + 1 if before is not None else 0
@@ -165,11 +247,12 @@ def follow(old: Sequence[str], cut: tuple[int, int], new: Sequence[str], empty: 
             before, x = before + 1, x + 1
         while after is not None and after - 1 >= b and to.get(after - 1) == y - 1:
             after, y = after - 1, y - 1
-        if all(v == empty for v in new[x:y]):
-            y = x
-    elsewhere = set(old[:a]) | set(old[b:])
-    mine = {v for v in old[a:b] if v[0] == "+"} - elsewhere
-    return [*([(x, y)] if y > x else []), *((k, k + 1) for k, v in enumerate(new) if v in mine and not x <= k < y)]
+        stretches.append((x, x) if y <= x or all(v[0] == "." for v in new[x:y]) else (x, y))
+    inside = {i for a, b in places for i in range(a, b)}
+    elsewhere = collections.Counter(v for i, v in enumerate(old) if i not in inside and i not in out)
+    mine = {v for i in inside if (v := old[i])[0] != "." and elsewhere[v] <= others.get(v, 0)}
+    taken = {k for x, y in stretches for k in range(x, y)}
+    return stretches, [k for k, v in enumerate(new) if v in mine and k not in taken]
 
 
 def _bytes(text: str) -> bytes:
@@ -179,7 +262,11 @@ def _bytes(text: str) -> bytes:
 class CutList:
     """The cuts of one workspace. `folder` None: nothing is kept on disk. `expected` tells whether there have been cuts."""
 
-    def __init__(self, folder: Optional[Path], name: str = "cuts", expected: Callable[[], bool] = lambda: False) -> None:
+    def __init__(
+        self, folder: Optional[Path], name: str = "cuts", expected: Callable[[], bool] = lambda: False,
+        files: Optional[Callable[[str], Path]] = None,
+    ) -> None:
+        """`files`: where a file of the workspace is on disk."""
         self._lock = threading.RLock()
         self._folder = folder
         self._path = folder / f"{name}.json" if folder else None
@@ -193,6 +280,8 @@ class CutList:
         self._taken: set[str] = set()  # numbers of cuts taken over from the folder of which this one is a copy
         self.version = 0  # grows with every change, also with one by another Studio
         self.damage: Optional[str] = None
+        self._files = files
+        self._met: dict[str, Any] = {}  # files that do not come from one with a cut, as they were when that was looked at
         self.look()
 
     # --- on disk ---
@@ -342,7 +431,8 @@ class CutList:
         known: dict[str, str] = {}
         for line in {x.strip() for x in text.split("\n")}:
             h = hashlib.blake2s(_bytes(line), key=key, person=b"line", digest_size=6).hexdigest()
-            known[line] = ("+" if sum(map(str.isalnum, line)) >= TELLING else "-") + h
+            n = sum(map(str.isalnum, line))
+            known[line] = ("+" if n >= TELLING else "-" if n else ".") + h
         return [known[x.strip()] for x in text.split("\n")]
 
     def _needle(self, key: bytes, piece: str, often: "collections.Counter[str]") -> dict[str, Any]:
@@ -352,7 +442,7 @@ class CutList:
         at = min(range(min(len(piece), HEAD) - 1), key=lambda i: often[piece[i : i + 2]])
         return {
             "length": len(piece), "hash": self._hash(key, "all", piece), "head": self._hash(key, "head", piece[:HEAD]),
-            "at": at, "probe": self._probe(key, piece[at : at + 2]),
+            "pair_at": at, "probe": self._probe(key, piece[at : at + 2]),
         }
 
     def _find(self, key: bytes, needle: dict[str, Any], text: str, pairs: dict[str, int]) -> list[int]:
@@ -365,7 +455,7 @@ class CutList:
             return [i for i, c in enumerate(text) if c in chars]
         if not pairs:
             pairs.update((p, self._probe(key, p)) for p in set(map(str.__add__, text, text[1:])))
-        found, tried, at = [], 0, needle["at"]
+        found, tried, at = [], 0, needle["pair_at"]
         for pair in [p for p, byte in pairs.items() if byte == needle["probe"]]:
             i = text.find(pair, at) - at
             while 0 <= i <= last:
@@ -396,6 +486,7 @@ class CutList:
             **self._needle(key, text[places[0] : places[0] + size], often),
             "places": sorted(rows, key=json.dumps),
             "lines": "".join(self._lines(key, text)),
+            "letters": min(TELLING, sum(map(str.isalnum, text[places[0] : places[0] + size]))), "file": self._file_id(path),
             "at_lines": sorted({(text.count("\n", 0, i), text.count("\n", 0, i + size - 1) + 1) for i in places}),
         }
 
@@ -409,25 +500,104 @@ class CutList:
         for x in text.split("\n"):
             begins.append(begins[-1] + len(x) + 1)
         begins[-1] = len(text) + 1
-        size, spans, told = row["length"], [(i, i + row["length"]) for i in at if row["length"] >= SHORT], set()
-        for first, last in row.get("at_lines") or ():
-            found = follow(old, (first, last), lines, self._lines(key, "")[0])
-            if found is None:
-                return None
-            for x, y in found:
-                a, b = begins[x], begins[y] - 1
-                exact = [i for i in at if a <= i and i + size <= b]
-                if len(exact) == 1 and lines[x:y] == old[first:last]:
-                    spans.append((exact[0], exact[0] + size))
-                else:
-                    spans.append((a, b))
-                    told |= set(range(x, y))
+        size, places, told = row["length"], [tuple(p) for p in row.get("at_lines") or ()], set()
+        with self._lock:
+            rest = [r for r in self._rows if r["path"] == row["path"] and r["id"] != row["id"]]
+        out = {i for r in rest if r.get("lines") == kept for x, y in r["at_lines"] for i in range(x, y)}
+        others = collections.Counter(  # of cuts that were made when the file was another one
+            r["lines"][i * MARK : (i + 1) * MARK] for r in rest if r.get("lines") != kept for x, y in r.get("at_lines") or () for i in range(x, y))
+        found = follow(old, places, lines, out, others)
+        if found is None:
+            return None
+        spans = [(i, i + size) for i in at if size >= SHORT]
+        for (first, last), (x, y) in zip(places, found[0]):
+            if x == y:
+                continue
+            a, b = begins[x], begins[y] - 1
+            exact = [i for i in at if a <= i and i + size <= b]
+            if len(exact) == 1 and lines[x:y] == old[first:last]:
+                spans.append((exact[0], exact[0] + size))
+            else:
+                spans.append((a, b))
+                told |= set(range(x, y))
+        spans += [(begins[k], begins[k + 1] - 1) for k in found[1]]
+        told |= set(found[1])
         was = {v for first, last in row.get("at_lines") or () for v in old[first:last]}
         count = sum(last - first for first, last in row.get("at_lines") or ())
         return spans, {
             "id": row["id"], "first": min(told) + 1 if told else 0, "lines": len(told), "changed": sum(lines[k] not in was for k in told),
             "extra": max(0, len(told) - count), "gone": not spans,
         }
+
+    def _line_came_again(self, key: bytes, row: dict[str, Any], text: str, lines: list[str]) -> bool:
+        kept = row.get("lines") or ""
+        cut = {kept[i * MARK : (i + 1) * MARK] for x, y in row.get("at_lines") or () for i in range(x, y)}
+        if not lines:
+            lines += self._lines(key, text)
+        return any(v[0] != "." and lines.count(v) > sum(kept[i : i + MARK] == v for i in range(0, len(kept), MARK)) for v in cut)
+
+    # --- a file with a cut that has another name now ---
+
+    def _file_id(self, path: str) -> list[int]:
+        try:
+            st = self._files(path).stat()  # type: ignore[misc]
+            return [st.st_dev, st.st_ino]
+        except (OSError, TypeError, ValueError):
+            return []
+
+    def meet(self, path: str, text: Optional[str] = None) -> bool:
+        """A file that nobody cut anything out of: does it come from one with a cut, renamed, moved or copied outside Studio?
+        Then its cuts go along. `text` None: it is read here. A file that has not changed since the cut is not looked at."""
+        with self._lock:
+            rows, key = self._rows, self._key
+            if self._files is None or not rows or path.startswith("note:"):
+                return False
+            mine = {r["hash"] for r in rows if r["path"] == path}
+            rows = [r for r in rows if r["hash"] not in mine and path not in r.get("not_in", ()) and r.get("lines")]
+        if not rows:
+            return False
+        try:
+            st = self._files(path).stat()
+        except (OSError, ValueError):
+            return False
+        gone = {p for p in {r["path"] for r in rows} if not p.startswith("note:") and not self._files(p).exists()}
+        seen = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, self.version, tuple(sorted(gone)))
+        if self._met.get(path) == seen:
+            return False
+        rows = [r for r in rows if st.st_ctime > r["at"] - .05 or r.get("file") == [st.st_dev, st.st_ino]]
+        new: list[dict[str, Any]] = []
+        if rows:
+            text = on_disk(self._files(path)) if text is None else text
+            here: Optional[set[str]] = None
+            pairs: dict[str, int] = {}
+            for r in rows:
+                places = self._find(key, r, text, pairs) if r["letters"] >= TELLING else []
+                if not places and r["path"] not in gone:
+                    continue
+                if here is None:
+                    here = {v for v in self._lines(key, text) if v[0] == "+"}
+                old = {v for i in range(0, len(r["lines"]), MARK) if (v := r["lines"][i : i + MARK])[0] == "+"}
+                share = len(old & here) / max(1, len(old))
+                go = {"id": f"cut_{secrets.token_hex(6)}", "path": path, "from": r["path"], "file": [st.st_dev, st.st_ino]}
+                if r["path"] in gone and share >= RENAMED and len(old & here) >= SURE:
+                    new.append({**r, **go})  # with what is known of the old file, so it also follows an edit
+                elif places:
+                    beside = {(s["length"], s["hash"]) for place in r["places"] for s in place if s["length"] == SIDE}
+                    n = r["length"]
+                    near = any((len(p), self._hash(key, "all", p)) in beside for i in places for p in (text[max(0, i - SIDE) : i], text[i + n : i + n + SIDE]))
+                    if near or share >= ALIKE:  # the passage alone is no sign: it may be a line that many files have
+                        new.append({**self._row(key, path, text, places, n, r["by"], r["at"]), **go, "not_in": list(r.get("not_in", ()))})
+        if new:
+            def change(rows: list[dict[str, Any]], _: bytes) -> None:
+                have = {(r["path"], r["hash"]) for r in rows}
+                for r in new:
+                    if (path, r["hash"]) not in have:
+                        have.add((path, r["hash"]))
+                        rows.append(r)
+            self._change(change)
+        else:
+            self._met[path] = seen
+        return bool(new)
 
     def _fits(self, key: bytes, row: dict[str, Any], text: str, pairs: dict[str, int]) -> tuple[list[int], str, list[int]]:
         """Where to cut, or why not, and where the passage stands."""
@@ -597,13 +767,22 @@ class CutList:
 
         def change(rows: list[dict[str, Any]], key: bytes) -> list[str]:
             files = sorted({r["path"] for r in rows if r["id"] in gone})
+            back = {(r["path"], r["hash"]) for r in rows if r["id"] in gone}
+            for r in rows:  # the person wants it to be read there, so the same cut of another file does not come along again
+                if more := {p for p, h in back if h == r["hash"] and p != r["path"]} - set(r.get("not_in", ())):
+                    r["not_in"] = [*r.get("not_in", ()), *sorted(more)]
             rows[:] = [r for r in rows if r["id"] not in gone]
             return files
         return self._change(change) if gone else []
 
     def touches(self, path: str) -> bool:
         """Whether this file cannot simply be read: it has cuts, or nobody knows."""
-        return path in self.paths() or self.damage is not None
+        if path in self.paths() or self.damage is not None:
+            return True
+        try:
+            return self.meet(path)
+        except (OSError, RuntimeError, ValueError):  # it cannot be read or noted: then `apply` says so
+            return True
 
     def ids(self) -> dict[str, str]:
         self.look()
@@ -637,6 +816,7 @@ class CutList:
                 return AfterCuts(text)
             raise CutUnclear(path, f"{self.damage}, so nobody knows what was cut out of which file")
         try:
+            self.meet(path, text)
             spans, unclear, followed = self._places(path, text)
         except Exception as e:
             raise CutUnclear(path, f"looking for what was cut out of it failed ({e or type(e).__name__})") from e
@@ -662,6 +842,8 @@ class CutList:
                 here, what, at = self._fits(key, r, text, pairs)
             except Exception as e:
                 here, what, at = [], f"looking for a passage that was cut out failed ({e or type(e).__name__})", []
+            if here and r["length"] < SHORT and self._line_came_again(key, r, text, lines):
+                here = []
             moved = None if here else self._follow(key, r, text, at, lines)
             if here:
                 spans += [(i, i + r["length"]) for i in here]
@@ -669,6 +851,6 @@ class CutList:
                 spans += [(a, b) for a, b in moved[0] if b > a]
                 followed.append(moved[1])
             else:
-                lines = [text.count("\n", 0, i) + 1 for i in at[:20]]
-                unclear.append({"id": r["id"], "what": what, "lines": lines, "by": r["by"], "at": r["at"]})
+                stands = [text.count("\n", 0, i) + 1 for i in at[:20]]
+                unclear.append({"id": r["id"], "what": what, "lines": stands, "by": r["by"], "at": r["at"]})
         return spans, unclear, followed

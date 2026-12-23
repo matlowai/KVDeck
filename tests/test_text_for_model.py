@@ -97,6 +97,7 @@ coding_ab.py:CodingABCoordinator._load_latest_session
 config_registry.py:RuntimeConfigStore._load
 cuts.py:CutList._change
 cuts.py:CutList._read
+cuts.py:CutList.meet
 cuts.py:on_disk
 cuts.py:CutList._same_seal
 coding_ab.py:CodingABCoordinator._copies_of_this_folder
