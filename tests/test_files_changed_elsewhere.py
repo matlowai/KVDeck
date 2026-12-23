@@ -136,8 +136,9 @@ def test_what_was_cut_out_does_not_come_back(k: StudioKernel) -> None:
     k.excise_brick_range(b["id"], 17, 34)
     assert "4711" not in asked(k) and lines(k) == []
     f.write_text("The rowan grows.\nThe code is 4711.\n")
-    assert "4711" not in asked(k) and "4711" not in asked(k)
-    assert len(lines(k)) == 1 and "load it again" in lines(k)[0]
+    text = asked(k)
+    assert "4711" not in text and "The rowan" in text and "4711" not in asked(k)
+    assert lines(k) == ["a.md: changed on disk, read again"]
 
 
 def test_a_new_hiding_tag_counts_for_this_question(k: StudioKernel) -> None:

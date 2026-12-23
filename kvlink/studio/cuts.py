@@ -9,7 +9,12 @@ only when nothing is in doubt:
   part of the surroundings),
 - and those 40 characters themselves stand in the file as many times as they did. So a copy of the old block with a new
   value beside it does not pass for the old place.
-In every other case it raises CutUnclear. Then the file is not loaded, and only the person can decide.
+Otherwise the file was edited, and the cut follows (`follow`). For that the list keeps one keyed hash per line of the file as it
+was at the cut. The lines that stand now where the cut lines stood stay out as a whole, and the rest of the file is loaded.
+If nothing stands there any more, nothing is cut, and the cut waits in case the text returns. Only if the place itself
+cannot be told, CutUnclear is raised. Then the file is not loaded, and the person decides.
+
+So a cut hides the passage and the changed lines in its place, not the same thing said elsewhere in other words.
 """
 from __future__ import annotations
 
@@ -22,8 +27,9 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 from kvlink.studio import line_ends
 
@@ -37,6 +43,10 @@ SHORT = 8  # a shorter passage is cut only where it was marked, or every "7" in 
 HEAD = 64  # of a longer passage the beginning is compared first
 MOST_CANDIDATES = 400_000
 MOST_PLACES = 200
+TELLING = 8  # letters and digits in a line that can be looked for on its own
+SURE = 2  # an unchanged stretch shows a place only with so many telling lines
+MANY_LINES = 50  # so many lines more than were cut are worth a word
+MARK = 13  # characters that are kept for one line: "+" for a telling one, else "-", and the hash
 
 
 class CutUnclear(Exception):
@@ -61,6 +71,7 @@ class AfterCuts:
 
     text: str
     gaps: tuple[tuple[int, int], ...] = ()
+    followed: tuple[dict[str, Any], ...] = ()  # cuts in edited lines: number, first line, how many lines, how many of them are other ones
 
     def spans(self) -> list[dict[str, int]]:
         """The missing stretches as a brick keeps them."""
@@ -126,6 +137,39 @@ def _all(text: str, piece: str) -> list[int]:
         places.append(i)
         i = text.find(piece, i + 1)
     return places
+
+
+def follow(old: Sequence[str], cut: tuple[int, int], new: Sequence[str], empty: str) -> Optional[list[tuple[int, int]]]:
+    """Which lines of `new` stand where the lines `cut` (first, behind the last) stood in `old`. None: it cannot be told.
+
+    A line is what `CutList._lines` makes of it. Lines of the cut that stood nowhere else and stand elsewhere now go along.
+    """
+    a, b = cut
+    top = min(len(old), len(new))
+    head = next((i for i in range(top) if old[i] != new[i]), top)
+    tail = next((i for i in range(top - head) if old[-1 - i] != new[-1 - i]), top - head)
+    middle = SequenceMatcher(None, old[head : len(old) - tail], new[head : len(new) - tail], autojunk=False)
+    same = [(0, 0, head), *((i + head, j + head, n) for i, j, n in middle.get_matching_blocks()), (len(old) - tail, len(new) - tail, tail)]
+    to = {i + k: j + k for i, j, n in same for k in range(n)}
+    sure = {i + k for i, j, n in same if sum(v[0] == "+" for v in old[i : i + n]) >= SURE for k in range(n)}
+    if a in to and all(to.get(a + k) == to[a] + k for k in range(b - a)) and any(v[0] == "+" for v in old[a:b]):
+        x, y = to[a], to[a] + b - a
+    else:
+        before = next((i for i in range(a - 1, -1, -1) if i in sure), None)
+        after = next((i for i in range(b, len(old)) if i in sure), None)
+        if before is None and after is None:
+            return None
+        x = to[before] + 1 if before is not None else 0
+        y = to[after] if after is not None else len(new)
+        while before is not None and before + 1 < a and to.get(before + 1) == x:  # unchanged lines beside the cut stay in
+            before, x = before + 1, x + 1
+        while after is not None and after - 1 >= b and to.get(after - 1) == y - 1:
+            after, y = after - 1, y - 1
+        if all(v == empty for v in new[x:y]):
+            y = x
+    elsewhere = set(old[:a]) | set(old[b:])
+    mine = {v for v in old[a:b] if v[0] == "+"} - elsewhere
+    return [*([(x, y)] if y > x else []), *((k, k + 1) for k, v in enumerate(new) if v in mine and not x <= k < y)]
 
 
 def _bytes(text: str) -> bytes:
@@ -292,6 +336,15 @@ class CutList:
         """One byte, to sort out the places that need not be hashed."""
         return hashlib.blake2s(_bytes(two), key=key, person=b"probe", digest_size=1).digest()[0]
 
+    @staticmethod
+    def _lines(key: bytes, text: str) -> list[str]:
+        """What is kept of each line. Blanks at its ends do not count, so a block may be indented."""
+        known: dict[str, str] = {}
+        for line in {x.strip() for x in text.split("\n")}:
+            h = hashlib.blake2s(_bytes(line), key=key, person=b"line", digest_size=6).hexdigest()
+            known[line] = ("+" if sum(map(str.isalnum, line)) >= TELLING else "-") + h
+        return [known[x.strip()] for x in text.split("\n")]
+
     def _needle(self, key: bytes, piece: str, often: "collections.Counter[str]") -> dict[str, Any]:
         """What is kept of a piece of text to find it again: length, keyed hashes, and where its rarest pair of characters is."""
         if len(piece) < 2:
@@ -342,6 +395,38 @@ class CutList:
             "id": f"cut_{secrets.token_hex(6)}", "path": path, "by": by, "at": at,
             **self._needle(key, text[places[0] : places[0] + size], often),
             "places": sorted(rows, key=json.dumps),
+            "lines": "".join(self._lines(key, text)),
+            "at_lines": sorted({(text.count("\n", 0, i), text.count("\n", 0, i + size - 1) + 1) for i in places}),
+        }
+
+    def _follow(self, key: bytes, row: dict[str, Any], text: str, at: list[int], lines: list[str]) -> Optional[tuple[list[tuple[int, int]], dict[str, Any]]]:
+        """Where a cut stands in an edited file, and what to tell of it. None: that cannot be said."""
+        kept = row.get("lines") or ""
+        old = [kept[i : i + MARK] for i in range(0, len(kept), MARK)]
+        if not lines:
+            lines += self._lines(key, text)
+        begins = [0]
+        for x in text.split("\n"):
+            begins.append(begins[-1] + len(x) + 1)
+        begins[-1] = len(text) + 1
+        size, spans, told = row["length"], [(i, i + row["length"]) for i in at if row["length"] >= SHORT], set()
+        for first, last in row.get("at_lines") or ():
+            found = follow(old, (first, last), lines, self._lines(key, "")[0])
+            if found is None:
+                return None
+            for x, y in found:
+                a, b = begins[x], begins[y] - 1
+                exact = [i for i in at if a <= i and i + size <= b]
+                if len(exact) == 1 and lines[x:y] == old[first:last]:
+                    spans.append((exact[0], exact[0] + size))
+                else:
+                    spans.append((a, b))
+                    told |= set(range(x, y))
+        was = {v for first, last in row.get("at_lines") or () for v in old[first:last]}
+        count = sum(last - first for first, last in row.get("at_lines") or ())
+        return spans, {
+            "id": row["id"], "first": min(told) + 1 if told else 0, "lines": len(told), "changed": sum(lines[k] not in was for k in told),
+            "extra": max(0, len(told) - count), "gone": not spans,
         }
 
     def _fits(self, key: bytes, row: dict[str, Any], text: str, pairs: dict[str, int]) -> tuple[list[int], str, list[int]]:
@@ -349,7 +434,7 @@ class CutList:
         size = row["length"]
         at = self._find(key, row, text, pairs)
         if not at:
-            return [], "a passage that was cut out is not there any more as it was", at
+            return [], "the place of a passage that was cut out cannot be found any more", at
         if size >= SHORT and len(at) != len(row["places"]):
             return [], f"a passage that was cut out stands there {len(at)} times, at the cut it was {len(row['places'])}", at
         hashes: dict[str, str] = {}
@@ -552,7 +637,7 @@ class CutList:
                 return AfterCuts(text)
             raise CutUnclear(path, f"{self.damage}, so nobody knows what was cut out of which file")
         try:
-            spans, unclear = self._places(path, text)
+            spans, unclear, followed = self._places(path, text)
         except Exception as e:
             raise CutUnclear(path, f"looking for what was cut out of it failed ({e or type(e).__name__})") from e
         if unclear:
@@ -562,13 +647,13 @@ class CutList:
         for a, b in gaps:
             out += [text[at:a], marker(b - a)]
             at = b
-        return AfterCuts("".join([*out, text[at:]]), gaps)
+        return AfterCuts("".join([*out, text[at:]]), gaps, tuple(followed))
 
-    def _places(self, path: str, text: str) -> tuple[list[tuple[int, int]], list[dict[str, Any]]]:
-        """The stretches to cut, and what is known of the cuts that do not fit. Works outside the lock."""
+    def _places(self, path: str, text: str) -> tuple[list[tuple[int, int]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """The stretches to cut, what is known of the cuts that do not fit, and which ones followed an edit. Works outside the lock."""
         with self._lock:
             rows, key = [r for r in self._rows if r["path"] == path], self._key
-        spans, unclear, pairs = [], [], {}  # type: ignore[var-annotated]
+        spans, unclear, followed, lines, pairs = [], [], [], [], {}  # type: ignore[var-annotated]
         whole = self._hash(key, "file", text) if any("allowed" in r for r in rows) else None
         for r in rows:
             if whole is not None and r.get("allowed") == whole:
@@ -577,9 +662,13 @@ class CutList:
                 here, what, at = self._fits(key, r, text, pairs)
             except Exception as e:
                 here, what, at = [], f"looking for a passage that was cut out failed ({e or type(e).__name__})", []
+            moved = None if here else self._follow(key, r, text, at, lines)
             if here:
                 spans += [(i, i + r["length"]) for i in here]
+            elif moved:
+                spans += [(a, b) for a, b in moved[0] if b > a]
+                followed.append(moved[1])
             else:
                 lines = [text.count("\n", 0, i) + 1 for i in at[:20]]
                 unclear.append({"id": r["id"], "what": what, "lines": lines, "by": r["by"], "at": r["at"]})
-        return spans, unclear
+        return spans, unclear, followed

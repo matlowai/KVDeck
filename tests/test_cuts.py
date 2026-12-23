@@ -250,8 +250,8 @@ def test_of_a_short_passage_only_the_marked_place_goes(k: StudioKernel) -> None:
     k.mount_file("a.md")
     assert brick(k)["content"].count("471193") == 2
     on_disk(k, text + text)  # now the place stands there twice
-    with pytest.raises(CutUnclear):
-        k.mount_file("a.md")
+    k.mount_file("a.md")
+    assert "471193 for this week" not in brick(k)["content"] and brick(k)["content"].count("471193") == 2
 
 
 def test_other_files_and_parts_are_left_alone(k: StudioKernel) -> None:
@@ -358,7 +358,9 @@ def test_notes_and_short_lived_bricks(k: StudioKernel) -> None:
 
 
 GONE = FILE.replace(SECRET + "\n", "")
-DOUBT = {
+# another file under the same name: where the passage stood cannot be told
+LOST = "# quite another file\n" + SECRET.replace("hunter2", "hunter3") + "\n" + "".join(f"Row {i} says something else today.\n" for i in range(50))
+EDITED = {
     "the text changed a little": FILE.replace("hunter2", "hunter3"),
     "something added to its end": FILE.replace(SECRET, SECRET + "-NEW99"),
     "something added before it": FILE.replace(SECRET, "OLD-" + SECRET),
@@ -370,11 +372,25 @@ DOUBT = {
 }
 
 
-@pytest.mark.parametrize("how", DOUBT)
-def test_in_doubt_nothing_is_loaded_and_the_person_is_asked(k: StudioKernel, how: str) -> None:
+@pytest.mark.parametrize("how", EDITED)
+def test_a_cut_follows_an_edit(k: StudioKernel, how: str) -> None:
+    """The line stays out, however it reads now. All the rest is loaded, and nobody is asked."""
+    cut(k)
+    k.write_file("a.md", EDITED[how], actor="human")
+    text = brick(k)["content"]
+    for word in (SECRET, "PASSWORD", "hunter2", "hunter3", "quite another one"):
+        assert word not in text and word not in readable(k)
+    assert text.count("The ash number") == 60 and "last line of the block" in text and "of the file" in text
+    assert k.list_cuts()["waiting"] == [] and len(k.list_cuts()["cuts"]) == 1
+    on_disk(k, FILE)
+    k.mount_file("a.md")
+    assert brick(k)["content"] == FILE.replace(SECRET, GAP)
+
+
+def test_in_doubt_nothing_is_loaded_and_the_person_is_asked(k: StudioKernel) -> None:
     saved = k.save_snapshot("before")["snapshot"]["id"]
     cut(k)
-    k.write_file("a.md", DOUBT[how], actor="human")
+    k.write_file("a.md", LOST, actor="human")
     assert not brick(k) and "hunter" not in readable(k)  # it was loaded, now it waits
     assert k.restore_snapshot(saved)["skipped_cut"] == ["a.md"] and not brick(k)
     for ask in ({"actor": "agent"}, {}):
@@ -394,10 +410,10 @@ def test_two_blocks_with_the_same_words_around_them(k: StudioKernel) -> None:
     k.mount_file("a.md")
     cut(k, "first-secret-pw")
     k.write_file("a.md", "a: 1\n" + block.format("third-secret-pw") + block.format("second-secret-pw") + REST, actor="human")
-    assert not brick(k)
+    assert "third-secret-pw" not in brick(k)["content"] and "second-secret-pw" in brick(k)["content"]
 
 
-def ask(k: StudioKernel, text: str = DOUBT["the text changed a little"]) -> str:
+def ask(k: StudioKernel, text: str = LOST) -> str:
     cut(k)
     k.write_file("a.md", text, actor="human")
     return k.list_cuts()["waiting"][0]["seen_hash"]
@@ -409,7 +425,7 @@ def waits(k: StudioKernel, name: str = "a.md", nth: int = 0) -> str:
 
 
 def test_choice_cut_here(k: StudioKernel) -> None:
-    now = DOUBT["the text changed a little"]
+    now = LOST
     seen, new = ask(k), SECRET.replace("hunter2", "hunter3")
     assert k.decide_cut("a.md", seen, "cut_here", now.index(new), now.index(new) + len(new), actor="agent")["code"] == "HUMAN_PRINCIPAL_REQUIRED"
     assert k.decide_cut("a.md", "another", "cut_here", 0, 5)["code"] == "FILE_CHANGED"
@@ -420,7 +436,7 @@ def test_choice_cut_here(k: StudioKernel) -> None:
 
 
 def test_choice_load_it_anyway_holds_for_this_text_only(k: StudioKernel) -> None:
-    now = DOUBT["the text changed a little"]
+    now = LOST
     assert (seen := ask(k)) and k.decide_cut("a.md", seen, "load_anyway", cut=waits(k))["ok"] and brick(k)["content"] == now
     k.mount_file("a.md")  # not asked again
     assert len(k.list_cuts()["cuts"]) == 1
@@ -432,10 +448,10 @@ def test_choice_load_it_anyway_holds_for_this_text_only(k: StudioKernel) -> None
 
 
 def test_choice_no_longer_needed_ends_only_this_cut(k: StudioKernel) -> None:
-    cut(k, "The ash number 30 grows")
-    seen = ask(k, GONE)
+    cut(k, "The birch grows on the hill.\n" * 2, "b.md")
+    seen = ask(k)
     assert k.decide_cut("a.md", seen, "not_needed", cut=waits(k))["ok"]
-    assert brick(k)["content"] == GONE.replace("The ash number 30 grows", marker(23)) and len(k.list_cuts()["cuts"]) == 1
+    assert brick(k)["content"] == LOST and [c["path"] for c in k.list_cuts()["cuts"]] == ["b.md"]
 
 
 # --- Taking it back -------------------------------------------------------------------------------
@@ -557,6 +573,9 @@ def test_an_error_while_looking_keeps_the_file_out(k: StudioKernel, monkeypatch:
     cut(k)
     monkeypatch.setattr(CutList, "_find", lambda *a: 1 / 0)
     k.write_file("a.md", FILE + "more\n", actor="human")
+    assert SECRET not in readable(k) and brick(k, "b.md")
+    monkeypatch.setattr(cuts, "follow", lambda *a: 1 / 0)
+    k.write_file("a.md", FILE + "more and more\n", actor="human")
     assert not brick(k) and brick(k, "b.md")
 
 
@@ -585,15 +604,15 @@ def test_the_list_gives_no_way_to_test_a_guess_without_the_key() -> None:
         at = FILE.index(SECRET)
         c.add("a.md", FILE, at, at + len(SECRET))
         rows.append(c._rows[0])
-    assert set(rows[0]) == {"id", "path", "length", "by", "at", "hash", "head", "probe", "places"}
-    assert all(rows[0][x] != rows[1][x] for x in ("hash", "head", "places"))
+    assert set(rows[0]) == {"id", "path", "length", "by", "at", "hash", "head", "probe", "places", "lines", "at_lines"}
+    assert all(rows[0][x] != rows[1][x] for x in ("hash", "head", "places", "lines"))
 
 
 # --- One answer, one cut; and nothing else stops ---------------------------------------------------
 
 TOKEN = "API_TOKEN = zz-9988-second"
 BOTH = FILE.replace("The ash number 20 ", TOKEN + "\nThe ash number 20 ")
-CHANGED = BOTH.replace(SECRET, SECRET + "x").replace(TOKEN, TOKEN + "y")
+CHANGED = LOST.replace(SECRET.replace("hunter2", "hunter3"), SECRET + "x\n" + TOKEN + "y")
 
 
 def two_wait(k: StudioKernel) -> tuple[str, list[str]]:
@@ -640,7 +659,7 @@ def test_the_old_block_copied_and_the_first_one_changed(k: StudioKernel) -> None
     k.mount_file("a.md")
     cut(k, "Winter2026!")
     k.write_file("a.md", "x = 1\n" + block.format("Spring-NEW-99") + REST + "\n; the old block\n" + block.format("Winter2026!"), actor="human")
-    assert not brick(k) and "Spring-NEW" not in readable(k) and "more or less often" in k.list_cuts()["waiting"][0]["reason"]
+    assert "; the old block" in brick(k)["content"] and "Spring-NEW" not in readable(k) and "Winter2026" not in readable(k)
 
 
 def test_a_short_passage_in_a_split_file(k: StudioKernel) -> None:
@@ -710,8 +729,8 @@ def test_a_cut_in_the_head_of_a_file_that_is_split(k: StudioKernel) -> None:
     k.mount_file("a.md")
     cut(k, "'the hidden house at 12 river street'")
     k.split_file("a.md", len(head) + 300, new_path="two.md")
-    with pytest.raises(CutUnclear):
-        k.mount_file("two.md")
+    k.mount_file("two.md")
+    assert "EXCISED" in brick(k, "two.md")["content"]
     assert "river street" not in readable(k)
 
 
@@ -740,7 +759,7 @@ def test_a_file_in_doubt_that_nobody_opened_stops_nothing(tmp_path: Path, how: s
     cut(k)
     k.close()
     if how == "edited":
-        (tmp_path / "ws" / "a.md").write_text(FILE.replace("hunter2", "hunter3"), encoding="utf-8")
+        (tmp_path / "ws" / "a.md").write_text(LOST, encoding="utf-8")
     else:
         next((tmp_path / "state" / "cuts").glob("*.json")).write_text("{", encoding="utf-8")
     k = studio(tmp_path)
@@ -786,9 +805,9 @@ def test_a_coding_run_on_a_server_without_bricks_goes_on(tmp_path: Path) -> None
     for name in ("a.md", "b.md"):
         k.mount_file(name)
     cut(k)
-    on_disk(k, FILE.replace("hunter2", "hunter3"))
+    on_disk(k, LOST)
     events = [e for e, _ in k.run_coding_agent_turn("hello", max_rounds=1, context_mode="kv_os")]
-    assert "done" in events and "NOT LOADED: a.md" in k.adapter.asked[-1] and "birch" in k.adapter.asked[-1]
+    assert "done" in events and "Row 3 says" not in k.adapter.asked[-1] and "birch" in k.adapter.asked[-1]
     assert not any("hunter" in a for a in k.adapter.asked)
     k.close()
 
@@ -1045,10 +1064,10 @@ def test_versions_from_the_list_of_files(k: StudioKernel) -> None:
 # --- The list by itself ---------------------------------------------------------------------------
 
 
-def test_random_files_and_edits_lose_exactly_what_was_cut_or_wait() -> None:
-    """After every step the text is the file without the marked places, or it waits. What must be the case is worked out
-    by plain comparison."""
-    rnd, cut_right, waited, refused = random.Random(5), 0, 0, 0
+def test_random_files_and_edits_never_show_what_was_cut() -> None:
+    """After every step the text is the file without the marked places; or the cut has followed, and the passage stands
+    nowhere in what is left; or the file waits. What must be the case is worked out by plain comparison."""
+    rnd, cut_right, waited, refused, followed = random.Random(5), 0, 0, 0, 0
 
     def places(text: str, passage: str) -> list[int]:
         return [i for i in range(len(text) - len(passage) + 1) if text[i : i + len(passage)] == passage]
@@ -1099,12 +1118,20 @@ def test_random_files_and_edits_lose_exactly_what_was_cut_or_wait() -> None:
                 assert c.apply("f", text).text == out + text[at:]
                 cut_right += 1
             else:
-                with pytest.raises(CutUnclear):
-                    c.apply("f", text)
-                waited += 1
+                try:
+                    after = c.apply("f", text)
+                except CutUnclear:
+                    waited += 1
+                else:
+                    followed += 1
+                    left, at = [], 0
+                    for a, b in after.gaps:
+                        left, at = [*left, text[at:a]], b
+                    left.append(text[at:])
+                    assert not any(row[0] in piece for row in noted if len(row[0]) >= cuts.SHORT for piece in left)
             i = rnd.randrange(len(text) + 1)
             text = text[:i] + rnd.choice(["", "x", "\n", text[: rnd.randint(0, 30)]]) + text[i + rnd.choice([0, 0, 1, 5]) :] or "x"
-    assert cut_right > 300 and waited > 300 and refused > 10
+    assert cut_right > 300 and waited > 100 and followed > 100 and refused > 10
 
 
 def test_places_in_the_text_and_in_the_file() -> None:
@@ -1273,7 +1300,7 @@ def test_the_server_asks_the_person_and_never_an_agent(web) -> None:
     status, res = web("kv/excise", ask_for)
     assert status == 409 and res["code"] == "SAY_WHAT_IS_MEANT" and res["actual"] == b["rev"] and k.list_cuts()["cuts"] == []
     status, res = web("kv/excise", {**ask_for, "expected_revision": b["rev"]})
-    assert status == 200 and res["stays_out"] and "terminal program" in res["notice"]
+    assert status == 200 and res["stays_out"] and "terminal program" in res["more"]
     status, listed = web("kv/cuts")
     assert status == 200 and [c["path"] for c in listed["cuts"]] == ["a.md"] and "hunter" not in json.dumps(listed)
     for path, body in (("kv/cuts", None), ("kv/cuts/put_back", {"cut_ids": res["cut_ids"]}), ("kv/cuts/start_afresh", {"confirm": True}),
@@ -1281,7 +1308,7 @@ def test_the_server_asks_the_person_and_never_an_agent(web) -> None:
         assert web(path, body, person_asks=False)[0] in (401, 403)
     assert web("undo", {}, person_asks=False)[1].get("ok") is not True and len(k.list_cuts()["cuts"]) == 1
     assert web("kv/cuts/put_back", {"cut_ids": ["cut_of_nobody"]})[0] == 404
-    now = DOUBT["the text changed a little"]
+    now = LOST
     on_disk(k, now)
     for path, body in (("kv/mount", {"path": "a.md"}), ("kv/mount_subdoc", {"path": "a.md", "start_char": 0, "end_char": 20})):
         status, res = web(path, body)

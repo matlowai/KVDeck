@@ -595,10 +595,11 @@ class SessionScope:
 
 
 MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden, forgotten or cut meanwhile
-CUT_NOTICE = (
-    "Studio leaves this text out from now on. It is still in the file: commands that a coding run "
-    "starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can read it there. Earlier answers, and what tools gave a running conversation, keep it. "
-    "So a cut does not protect against a command that prints the file. If a model must never see this text, take it out of the file."
+CUT_NOTICE = "Models do not get this text from now on. It is still in the file."
+CUT_MORE = (
+    "Commands that a coding run starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can "
+    "still read it there. Earlier answers, and what tools gave a running conversation, keep it. When the place is edited, the changed lines "
+    "stay hidden too. A cut hides the passage and its changed lines, not the same thing said elsewhere. If a model must never see this text, take it out of the file."
 )
 
 
@@ -811,6 +812,7 @@ class StudioKernel:
         self._cuts = cuts.CutList(self.state_dir / "cuts" if auto_persist else None, f"cuts_{ws_sha}", lambda: self._cuts_made)
         self._cuts_seen: tuple[int, set[str]] = (self._cuts.version, set(self._cuts.ids()))
         self._cuts_held: dict[str, tuple[int, int, int]] = {}  # brick -> version of the list and text (hash, length) that fit
+        self.cut_followed: dict[str, tuple[dict[str, Any], ...]] = {}  # files that were edited where something is cut out
         self.cut_waiting: dict[str, dict[str, Any]] = {}  # files that are not loaded because a cut does not fit, and why
         self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
         self._joined_bodies: dict[str, str] = {}
@@ -4913,6 +4915,13 @@ class StudioKernel:
                 beside = line_ends.plain(whole[p:q])
                 if beside and not any(p < y2 and q > x2 for x2, y2 in after.gaps) and line_ends.plain(whole).count(beside) != updated.count(beside):
                     return {"error": self.CUT_NEAR}
+        new_whole = line_ends.text_of(line_ends.as_before(whole.encode("utf-8", errors="surrogatepass"), updated))
+        try:
+            then = self._cuts.apply(name, new_whole)
+        except cuts.CutUnclear:
+            return {"error": self.CUT_NEAR}
+        if [new_whole[x:y] for x, y in then.gaps] != [whole[x:y] for x, y in after.gaps]:
+            return {"error": self.CUT_NEAR}
         return {"count": 1, "seen": seen, "updated": updated, "expected_hash": _content_hash(whole)}
 
     def texts_so_far(self) -> tuple[int, int]:
@@ -4938,7 +4947,31 @@ class StudioKernel:
             self.cut_waiting[name] = {"reason": e.reason, "found": e.found, "seen_hash": _content_hash(text)}
             raise
         self.cut_waiting.pop(name, None)
+        if after.followed:
+            self.cut_followed[name] = after.followed
+        else:
+            self.cut_followed.pop(name, None)
         return after
+
+    def cuts_for_the_page(self) -> dict[str, Any]:
+        """For the person: cuts that followed an edit, one line and one button each, and files that wait for an answer."""
+        with self._lock:
+            loaded = {n for b in self.active_bricks for n in self._cut_names(b)}
+            followed = []
+            for name, some in self.cut_followed.items():
+                some = tuple(f for f in some if f["lines"] and f["id"] in self._cuts.ids())
+                if name in loaded and some:
+                    n, extra = sum(f["changed"] for f in some), sum(f["extra"] for f in some)
+                    text = f"The cut in {name} still holds. {n} changed line{' is' if n == 1 else 's are'} in it."
+                    if extra > cuts.MANY_LINES:
+                        text += f" It hides {extra} lines more than you cut, because so much was changed there."
+                    followed.append({"file": name, "ids": [f["id"] for f in some], "text": text})
+            told, kept = {f["file"] for f in followed}, []
+            for name in sorted((loaded & self._cuts.paths()) - told - set(self.cut_waiting)):
+                ids = [c["id"] for c in self._cuts.of(name)]
+                n = "1 passage is" if len(ids) == 1 else f"{len(ids)} passages are"
+                kept.append({"file": name, "ids": ids, "text": f"{n} cut out of {name}."})
+            return {"followed": followed, "kept": kept, "waiting": [self.cut_question(n) for n in sorted(self.cut_waiting)]}
 
     def _cut_names(self, brick: Mapping[str, Any]) -> list[str]:
         """The files a brick is made of, or the note it is. Empty: nothing in it can be cut for good."""
@@ -5207,7 +5240,7 @@ class StudioKernel:
         """All cuts without their text, the files that wait for the person, and what is wrong with the list, if anything."""
         return {
             "ok": True, "cuts": [c for p in sorted(self._cuts.paths()) for c in self._cuts.of(p)],
-            "waiting": [self.cut_question(n) for n in sorted(self.cut_waiting)], "damage": self._cuts.damage, "notice": CUT_NOTICE,
+            "waiting": [self.cut_question(n) for n in sorted(self.cut_waiting)], "damage": self._cuts.damage, "notice": CUT_NOTICE, "more": CUT_MORE,
             **({"start_afresh": "All earlier cuts end. The model will be able to read their text."} if self._cuts.damage else {}),
         }
 
@@ -8804,7 +8837,8 @@ class StudioKernel:
                 return {"ok": False, "code": "NOTHING_MARKED", "error": "Nothing was cut: there are only blanks in the marked passage."}
             undo = self._bricks_snapshot()
             try:
-                noted = self._cuts.add(name, whole, a, b, by=actor)
+                doubt = [f["id"] for f in (self.cut_waiting.get(name) or {}).get("found") or []]
+                noted = self._cuts.add(name, whole, a, b, by=actor, instead_of=doubt[0] if len(doubt) == 1 else None)
             except cuts.CutRefused as why:
                 return {"ok": False, "error": f"Nothing was cut. {why}", "code": "CANNOT_BE_CUT"}
             except (OSError, RuntimeError) as why:
@@ -8814,6 +8848,8 @@ class StudioKernel:
             late = self._after_noting(name, whole)
             also = self._also_in(whole[a:b])
             running = bool(self._pinned_generations)
+        if len(doubt) == 1 and actor == "human":  # it was out because of the cut that this one replaces
+            loaded = [str(self.mount_file(rel_posix)["brick"]["id"])]
         sync_res = self._try_sync_kv_nonfatal()
         late += self._left_after_cut(name)
         self.emit("state_sync", {"reason": "kv_excise", "file": name, "bus_revision": self.bus_revision})
@@ -8821,6 +8857,7 @@ class StudioKernel:
             "ok": True, "file": name, "brick_ids": loaded, "removed_chars": b - a, "stays_out": True, "cut_ids": [noted["id"]],
             "copies_cut": noted["copies_cut"], "copies_left": noted["copies_left"], "still_in": also, "question_running": running,
             "notice": (f"The same text still stands elsewhere in: {', '.join(also)}. " if also else "") + self._copies_in_words(noted) + CUT_NOTICE + late,
+            "more": CUT_MORE,
             "sync": sync_res,
         }
 
@@ -8913,6 +8950,7 @@ class StudioKernel:
                     if names else "Nothing is remembered: a later brick with the same number is a new text."
                 )
             ),
+            **({"more": CUT_MORE} if noted else {}),
             "same_text_also_in": also,
             "question_running": running,
             "gpu_evict": gpu_evict,
@@ -16633,6 +16671,7 @@ class StudioKernel:
             "notices": [] if is_agent else self.standing_notices(),
             "notice_buttons": [] if is_agent else self.notice_buttons(),
             "awayFiles": [] if is_agent else self.away_files(),
+            "cuts": {} if is_agent else self.cuts_for_the_page(),
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,
             "lastSwarmGantt": swarm_gantt_pub,

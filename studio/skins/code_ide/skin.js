@@ -717,6 +717,7 @@ export async function mount(sdk, container, ctx) {
     try {
       const res = await sdk.kv.exciseMarked(currentFile.path, textarea);
       statusLeft.textContent = `✂ Excised ${res.removed_chars} chars from KV (${res.sync?.compose_ms ?? 0}ms). ${res.notice}`;
+      statusLeft.title = res.more || "";
       await sdk.refreshState();
     } catch (err) {
       statusLeft.textContent = `Excise failed: ${err.message}`;

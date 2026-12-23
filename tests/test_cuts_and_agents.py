@@ -18,7 +18,7 @@ from kvlink.studio.coding_tools import CodingToolbox
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.studio.kernel import StudioKernel, _content_hash
 
-from test_cuts import FILE, GAP, REST, SECRET, brick, cut, k, no_graphics_card, on_disk, studio  # noqa: F401
+from test_cuts import LOST, FILE, GAP, REST, SECRET, brick, cut, k, no_graphics_card, on_disk, studio  # noqa: F401
 
 CODE = (
     "import os\nimport json\n\n\ndef first(x):\n    return x + 1\n\n\ndef hunter_two_very_long(y):\n    return y * 7919\n\n\n"
@@ -50,7 +50,7 @@ def test_search_does_not_find_it(k: StudioKernel) -> None:
         found = json.dumps(k.mem_search_query(q)["hits"])
         assert "hunter2" not in found
     assert "last line of the block" in found
-    on_disk(k, FILE.replace("hunter2", "hunter3"))  # in doubt: nothing of the file is found, all others are
+    on_disk(k, LOST)  # in doubt: nothing of the file is found, all others are
     assert "a.md" not in json.dumps(k.mem_search_query("last line of the block")["hits"])
     assert "birch" in json.dumps(k.mem_search_query("birch hill")["hits"]) and "hunter3" not in json.dumps(k.mem_search_query("hunter3")["hits"])
     on_disk(k, FILE)
@@ -83,7 +83,7 @@ def test_an_agent_reads_the_file_with_a_gap_and_the_person_the_whole(k: StudioKe
     assert k.read_file("a.md")["content"] == FILE
     listed = next(f for f in k.list_files(actor="agent") if f["path"] == "a.md")
     assert listed["content_hash"] == _content_hash(want)  # not that of the whole file: it would tell whether a guess is right
-    on_disk(k, FILE.replace("hunter2", "hunter3"))
+    on_disk(k, LOST)
     assert tool(k, "read_workspace_file", path="a.md") == {"ok": False, "status": "completed", "tool_name": "read_workspace_file", "error": k.CUT_WAITS}
     assert next(f for f in k.list_files(actor="agent") if f["path"] == "a.md")["content_hash"] is None
 
@@ -95,7 +95,7 @@ def test_reading_and_grep_of_a_coding_run(k: StudioKernel, box: CodingToolbox) -
         assert "hunter" not in json.dumps(box.read_file(path=path))
     assert "plain_3" in box.read_file(path="code.py")["raw_text"]
     assert box.grep_code(pattern="hunter")["match_count"] == 0 and box.grep_code(pattern="last line of")["match_count"] == 1
-    on_disk(k, FILE.replace("hunter2", "hunter3"))
+    on_disk(k, LOST)
     assert box.read_file(path="a.md")["error"] == k.CUT_WAITS
     res = box.grep_code(pattern="hunter|birch")
     assert "hunter" not in res["raw_text"].split("(not searched")[0] and "not searched" in res["raw_text"] and "a.md" in res["raw_text"] and "birch" in res["raw_text"]
@@ -123,7 +123,7 @@ def test_the_names_a_coding_run_slices_large_files_by(k: StudioKernel, box: Codi
     text = k.text_for_model("code.py")[0]
     sl = index.extract_surgical_slice("code.py", text, "plain_7", large_file_tokens=50, min_slice_tokens=10)
     assert "def plain_7(z):\n    return z - 7" in sl["text"] and sl["text"] != text  # line numbers count in the text after the cut
-    on_disk(k, CODE.replace("7919", "7920"), "code.py")
+    on_disk(k, "".join(f"value_{i} = 'quite another file {i}'\n" for i in range(200)), "code.py")
     index.sync()
     assert "code.py" not in index.files
 
@@ -171,7 +171,7 @@ def test_no_agent_writes_the_whole_file(k: StudioKernel, box: CodingToolbox, mon
 
 def test_in_doubt_nothing_is_changed(k: StudioKernel, box: CodingToolbox) -> None:
     cut(k)
-    now = FILE.replace("hunter2", "hunter3")
+    now = LOST
     on_disk(k, now)
     assert box.edit_file(path="a.md", old_text="number 30 grows", new_text="x")["error"] == k.CUT_WAITS
     assert box.write_file(path="a.md", content="x")["error"] == k.CUT_WHOLE and (k.workspace_root / "a.md").read_text() == now
@@ -200,7 +200,7 @@ def test_random_edits_by_an_agent_never_touch_the_cut(k: StudioKernel, box: Codi
         refused += res.get("error") == k.CUT_NEAR
         if len(whole) < 1200:
             k.write_file("a.md", whole + REST[:1500], actor="human")
-            if k.cut_waiting or "EXCISED" not in brick(k).get("content", ""):
+            if k.cut_waiting or brick(k).get("content", "").count("EXCISED") != 2:  # what was added has the same line once more
                 break
     assert done > 15 and refused > 5
 
@@ -271,5 +271,7 @@ def test_every_request_leaves_through_the_one_function() -> None:
 
 
 def test_the_notice_names_what_is_still_open(k: StudioKernel) -> None:
-    notice = cut(k)["notice"]
-    assert "search" not in notice and "commands that a coding run" in notice and "MCP server" in notice
+    res = cut(k)
+    assert len(res["notice"]) <= 100
+    notice = res["more"]
+    assert "search" not in notice and "Commands that a coding run" in notice and "MCP server" in notice
