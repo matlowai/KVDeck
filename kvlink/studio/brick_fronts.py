@@ -34,6 +34,7 @@ REPAIR_SHARED = True  # a brick is compiled again when a file that shares wordin
 SHARED_WORDS = 16  # so many equal words in a row count as shared wording; harm was measured from 24 on
 KEEP_VERSIONS = 2  # versions of one brick, each behind another front; the first one is found again when a file comes back
 KEEP_SPARES = 64  # so many second versions stay on the model server; they go first when its memory is full
+OLD_LINES_SECONDS = 5.0  # after the last change or answer, so that saving again and again compiles nothing
 REPAIR_SECONDS = 1.0  # after the last change, so that a row of changes is repaired once
 WAIT_SECONDS = 2.0  # so long a question waits for repairs; what is left goes along as plain text for this question
 MAX_REPAIRS, REPAIR_WINDOW = 4, 600.0  # so many repairs of a brick in so many seconds, then plain text until it rests
@@ -195,6 +196,7 @@ class FrontStore:
         self.recs: dict[str, dict[str, Any]] = {}
         self.threads: dict[str, dict[str, dict[str, Any]]] = {}
         self._bodies: dict[str, str] = {}
+        self._others: dict[str, str] = {}  # the same of bricks that were taken out
         self.forgotten = 0  # how often something was forgotten; fronts planned before the last time may not be published
         # Second versions, in memory only: after a restart a file that comes back costs one compile.
         self.older: dict[str, list[dict[str, Any]]] = {}
@@ -202,6 +204,7 @@ class FrontStore:
         self._lines: dict[str, frozenset[int]] = {}
         self._shares: dict[tuple[str, str], bool] = {}
         self._alike: dict[tuple[str, str], bool] = {}
+        self._lost: dict[tuple[str, str], bool] = {}  # old text, new text (by hash) -> the old one has a line that the new one has not
         if path and path.exists():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
@@ -428,10 +431,67 @@ class FrontStore:
         new = {**copy_of(rec), "front": sha(text), "body": sha(body)}
         return (RECIPES[RECIPE](top(texts[0]), texts[1:], body) if top else text), new  # type: ignore[arg-type]
 
-    def publish(self, recs: Mapping[str, Mapping[str, Any]], texts: Mapping[str, str], bodies: Mapping[str, str]) -> None:
+    def has_old_lines(self, rec: Mapping[str, Any], now: Mapping[str, str], texts: Mapping[str, str]) -> bool:
+        """Whether this front holds a line that its file does not have any more. `now`: the present text of files, by hash."""
+        for p in rec["files"]:
+            new = now.get(p["id"])
+            if new is None or new == p["sha"]:
+                continue
+            pair = (p["sha"], new)
+            if pair not in self._lost:
+                old_lines, new_lines = self.lines(p["sha"], texts.get(p["sha"])), self.lines(new, texts.get(new))
+                if old_lines is None or new_lines is None:
+                    continue
+                if len(self._lost) >= 65536:
+                    self._lost.clear()
+                self._lost[pair] = bool(old_lines - new_lines)
+            if self._lost[pair]:
+                return True
+        return False
+
+    def present(self, bodies: Mapping[str, str]) -> dict[str, str]:
+        """The text, by hash, that every file has now: joined, in the deck as plain text, or taken out."""
+        return {**self._others, **bodies}
+
+    def behind_old_lines(self, bodies: Mapping[str, str]) -> list[str]:
+        """Joined bricks that were compiled behind a line that has been deleted or changed since."""
+        with self._lock:
+            now = self.present(bodies)
+            return [i for i in bodies if i in self.recs and self.has_old_lines(self.recs[i], now, {})]
+
+    def _drop_old_lines(self, bodies: Mapping[str, str], texts: Mapping[str, str]) -> list[str]:
+        """Let go of every front with a deleted line that no joined brick uses: second versions, those of saved
+        conversations, and those of bricks that are not joined. Returns the ids of the last ones."""
+        now = self.present(bodies)
+        old = lambda r: self.has_old_lines(r, now, texts)  # noqa: E731
+        found = False
+        for i, rows in list(self.older.items()):
+            kept = [r for r in rows if not old(r)]
+            found |= len(kept) < len(rows)
+            self.older[i] = kept
+            if not kept:
+                del self.older[i]
+        for rows in self.threads.values():
+            for i in [i for i, r in rows.items() if old(r)]:
+                del rows[i]
+                found = True
+        gone = [i for i, r in self.recs.items() if i not in bodies and old(r)]
+        for i in gone:
+            del self.recs[i]
+        for i in bodies:  # remember it now, while the texts are at hand
+            if i in self.recs:
+                old(self.recs[i])
+        if found or gone:
+            self.tidy()
+        return gone
+
+    def publish(
+        self, recs: Mapping[str, Mapping[str, Any]], texts: Mapping[str, str], bodies: Mapping[str, str], others: Mapping[str, str] = {},
+    ) -> list[str]:
         """Remember the fronts of the bricks that were just joined, and count edits to files that stand in a front.
 
-        `bodies` are the hashes of all shared bricks joined now.
+        `bodies` are the hashes of all shared bricks joined now, `others` those of bricks that were taken out. Returns the
+        bricks that are not joined and lost their front, because it held a deleted line.
         """
         for rec in recs.values():
             for piece in (rec["slot0"], *rec["files"]):
@@ -447,9 +507,12 @@ class FrontStore:
                     1 for piece in rec["files"] if piece["id"] in edited and piece["sha"] != bodies[piece["id"]]
                 )
             self._bodies.update(bodies)
+            self._others = dict(others)
+            gone = self._drop_old_lines(bodies, texts)
             dirty = before != json.dumps(self.recs, sort_keys=True)
         if dirty:
             self.save()
+        return gone
 
     def stale(self, bodies: Mapping[str, str]) -> list[str]:
         """Joined bricks whose front has seen too many edits and removals since it was made."""
@@ -534,6 +597,7 @@ class FrontStore:
             self._lines.clear()
             self._shares.clear()
             self._alike.clear()
+            self._lost.clear()
             for rows in self.threads.values():
                 for i in [i for i, rec in rows.items() if i == brick_id or holds(rec, brick_id, files)]:
                     del rows[i]

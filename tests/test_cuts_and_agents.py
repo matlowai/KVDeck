@@ -151,7 +151,7 @@ def test_an_edit_away_from_the_cut(k: StudioKernel, box: CodingToolbox, ends: st
 def test_an_edit_near_the_cut_is_refused(k: StudioKernel, box: CodingToolbox, old: str, new: str) -> None:
     cut(k)
     res = box.edit_file(path="a.md", old_text=old, new_text=new)
-    assert not res["ok"] and res["error"] == k.CUT_NEAR and "hunter" not in json.dumps(res)
+    assert not res["ok"] and res["error"].startswith(k.CUT_NEAR) and "hunter" not in json.dumps(res)
     assert (k.workspace_root / "a.md").read_text() == FILE
 
 
@@ -197,7 +197,7 @@ def test_random_edits_by_an_agent_never_touch_the_cut(k: StudioKernel, box: Codi
         whole = (k.workspace_root / "a.md").read_text()
         assert SECRET in whole and "The ash number 30 grows" in whole and k.text_for_model("a.md")[0].count("EXCISED") == 2
         done += res["ok"]
-        refused += res.get("error") == k.CUT_NEAR
+        refused += str(res.get("error")).startswith(k.CUT_NEAR)
         if len(whole) < 1200:
             k.write_file("a.md", whole + REST[:1500], actor="human")
             if k.cut_waiting or brick(k).get("content", "").count("EXCISED") != 2:  # what was added has the same line once more

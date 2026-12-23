@@ -826,6 +826,8 @@ class StudioKernel:
         self._front_timer: Optional[threading.Timer] = None
         self._front_lock = threading.RLock()  # one repair at a time
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
+        self._repairing_old_lines = False
+        self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
         self._closed = False
@@ -2675,6 +2677,7 @@ class StudioKernel:
             with self._lock:
                 if self._active_coding_runners.get(tid) is runner:
                     self._active_coding_runners.pop(tid, None)
+                    self._arm_front_refresh()
 
         if final_receipt:
             thinking_txt = str(final_receipt.get("thinking_text") or "")
@@ -4889,6 +4892,24 @@ class StudioKernel:
         if principal == "agent" and resolved.exists() and self.has_cut(rel_posix):
             raise AccessDeniedByGuardrail(rel_posix, self.CUT_WHOLE, actor=principal, mode="ro")
 
+    def _free_lines(self, after: cuts.AfterCuts, seen: str) -> str:
+        """Which lines, counted as read_file shows them, an agent may change in a file with a cut."""
+        free, at = [], 0
+        for n, line in enumerate(seen.split("\n"), 1):
+            a, b = after.in_file(line_ends.place_of(after.text, at), line_ends.place_of(after.text, at + len(line)))
+            at += len(line) + 1
+            if line.strip() and not self._marks(line) and not any(a < y + cuts.SIDE and b > x - cuts.SIDE for x, y in after.gaps):
+                if free and free[-1][1] >= n - 1:
+                    free[-1][1] = n
+                else:
+                    free.append([n, n])
+            elif free and not line.strip() and free[-1][1] == n - 1:
+                free[-1][1] = n  # a blank line between two free ones does not end the stretch
+        if not free:
+            return " No whole line of this file is far enough away."
+        said = ", ".join(f"{a}" if a == b else f"{a} to {b}" for a, b in free[:12])
+        return f" Lines you can change: {said}{' and more' if len(free) > 12 else ''}. Leave the mark of the cut out of old_text and new_text."
+
     def edit_beside_cuts(self, rel_posix: str, old_text: str, new_text: str) -> dict[str, Any]:
         """Replace a passage of a file with a cut for an agent, who sees the file with a gap. Nothing is written here.
 
@@ -4908,7 +4929,7 @@ class StudioKernel:
         i = seen.index(old)
         a, b = after.in_file(line_ends.place_of(after.text, i), line_ends.place_of(after.text, i + len(old)))
         if self._marks(new) or any(a < y + cuts.SIDE and b > x - cuts.SIDE for x, y in after.gaps):
-            return {"error": self.CUT_NEAR}
+            return {"error": self.CUT_NEAR + self._free_lines(after, seen)}
         updated = line_ends.plain(whole[:a]) + new + line_ends.plain(whole[b:])
         # The words beside the cut are counted when it is looked for. All of these the agent can see.
         for x, y in after.gaps:
@@ -7439,6 +7460,8 @@ class StudioKernel:
                     keep(b, choose=True)
             if repair and bf.REPAIR_STRANGERS:
                 broken += strangers()
+            if again in plan and again not in broken and self._fronts.has_old_lines(plan[str(again)][1], self._fronts.present(joined), texts):
+                broken.append(str(again))  # its turn, see repair_old_lines; until then the front it has is good enough
             for _ in bricks:
                 for b in bricks:
                     bid = str(b["id"])
@@ -7500,6 +7523,8 @@ class StudioKernel:
                 rests = [self._rest_left(i) for i in self._front_waiting]
                 if rests:
                     delay = max(bf.REPAIR_SECONDS, min(rests))
+                elif self._behind_old_lines():
+                    delay = bf.REPAIR_SECONDS if self._repairing_old_lines else bf.OLD_LINES_SECONDS
                 elif self._fronts.stale(self._joined_bodies):
                     delay = bf.IDLE_SECONDS
                 else:
@@ -7514,8 +7539,37 @@ class StudioKernel:
             busy = bool(self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
         if busy:
             self._arm_front_refresh(bf.IDLE_SECONDS)
-        elif not self.repair_next_front():
+        elif not self.repair_next_front() and not self.repair_old_lines():
             self.refresh_stale_fronts()
+
+    def repair_old_lines(self) -> Optional[str]:
+        """Compile the first brick again that stands behind a line that has been deleted since. One at a time, so that a
+        question that comes now waits for one file at most. The sync arms the timer for the next one. Returns the id."""
+        with self._lock:
+            tid, behind = self.active_thread_id, self._behind_old_lines()
+        self._repairing_old_lines = True
+        try:
+            if not behind:
+                return None
+            with self._chat_scope(tid):
+                done, _ = self._repair_front(behind)
+            if done:
+                self._fronts.tidy()
+                self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": [done], "bus_revision": self.bus_revision})
+                with self._lock:
+                    if done in self._fronts.behind_old_lines(self._joined_bodies):  # it was no use: not again until something changes
+                        self._no_use = (self.bus_revision, {done, *(self._no_use[1] if self._no_use[0] == self.bus_revision else ())})
+                        self._arm_front_refresh()
+            return done
+        finally:
+            self._repairing_old_lines = False
+
+    def _behind_old_lines(self) -> list[str]:
+        """Joined bricks behind a deleted line, without those for which a new compile was no use."""
+        if self._closed:
+            return []
+        no_use = self._no_use[1] if self._no_use[0] == self.bus_revision else ()
+        return [i for i in self._fronts.behind_old_lines(self._joined_bodies) if i not in no_use]
 
     def refresh_stale_fronts(self) -> list[str]:
         """Compile the bricks whose front changed too often again, behind what is mounted now. Returns their ids."""
@@ -9696,7 +9750,18 @@ class StudioKernel:
                     str(b["id"]): fronts[str(b["id"])][1]["body"] for b in user_bricks if fronts and not bf.is_private(b)
                 }
                 if fronts:
-                    self._fronts.publish({i: rec for i, (_, rec) in fronts.items()}, front_texts, self._joined_bodies)
+                    taken_out = {  # and what is in the deck, but goes along as plain text
+                        str(b["id"]): _format_brick_body(b) for b in (*self.vault_bricks.values(), *self.active_bricks)
+                        if b.get("id") and b.get("content") and not bf.is_private(b)
+                    }
+                    others = {i: bf.sha(t) for i, t in taken_out.items() if i not in self._joined_bodies}
+                    front_texts = {**front_texts, **{others[i]: taken_out[i] for i in others}}
+                    for i in self._fronts.publish({i: rec for i, (_, rec) in fronts.items()}, front_texts, self._joined_bodies, others):
+                        self._parked.pop(i, None)  # compiled behind a line that is deleted now
+                        if i in self.vault_bricks:
+                            self.vault_bricks[i]["residency"] = "TEXT_ONLY"
+                            for key in ("helios_brick_id", "last_mount_source", "state_kind"):
+                                self.vault_bricks[i].pop(key, None)
             shared_pages_reused = int(mount_res.get("shared_pages_reused") or 0)
             allocated_pages = int(mount_res.get("allocated_pages") or 0)
             view_cache_hit = bool(mount_res.get("view_cache_hit", False))

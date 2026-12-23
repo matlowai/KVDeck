@@ -182,17 +182,18 @@ def test_two_bricks_with_the_same_front_are_told_apart(k: StudioKernel, monkeypa
 
 def test_a_front_that_changed_too_often_is_made_again_when_idle(k: StudioKernel) -> None:
     _, _, c = add(k, "ash", "birch", "cedar")
+    more = lambda r: text_of("ash", 0) + "".join(f"\nMARK-ash-r{i}.\n" for i in range(1, r + 1))  # only adds lines; see test_deleted_lines.py  # noqa: E731
     for r in range(1, bf.MAX_FRONT_CHANGES):
-        k.write_file("ash.md", text_of("ash", r), actor="human")
+        k.write_file("ash.md", more(r), actor="human")
     assert k._front_timer is None and k.refresh_stale_fronts() == []
-    k.write_file("ash.md", text_of("ash", 9), actor="human")
+    k.write_file("ash.md", more(3), actor="human")
     assert k._front_timer is not None
     k._pinned_generations["g"] = {}
     k._refresh_when_idle()  # an answer is being written: wait
     assert marks(front(k, "cedar")) == ["ash-r0", "birch-r0"]
     k._pinned_generations.clear()
     k._refresh_when_idle()
-    assert marks(front(k, "cedar")) == ["ash-r9", "birch-r0"]
+    assert marks(front(k, "cedar")) == ["ash-r0", "ash-r1", "ash-r2", "ash-r3", "birch-r0"]
     k.sync_kv()
     assert k._front_timer is None
 
