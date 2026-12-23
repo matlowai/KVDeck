@@ -827,6 +827,7 @@ class StudioKernel:
         self._front_lock = threading.RLock()  # one repair at a time
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
+        self._old_lines_failed = (-1, 0)  # state of the deck, and how often in a row a compile failed there
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
@@ -7541,6 +7542,22 @@ class StudioKernel:
             self._arm_front_refresh(bf.IDLE_SECONDS)
         elif not self.repair_next_front() and not self.repair_old_lines():
             self.refresh_stale_fronts()
+            self._try_old_lines_later()
+
+    def _try_old_lines_later(self) -> None:
+        """Nothing was compiled, but a brick still stands behind a deleted line: it rests, or the compile failed. Then once
+        more later. After three failures in a row the next change or answer starts it again."""
+        with self._lock:
+            behind = self._behind_old_lines()
+            if self._front_timer is not None or not behind:
+                return
+            rests = [self._rest_left(i) for i in behind]
+            if min(rests) <= 0:  # it was its turn, so it failed
+                rev, n = self._old_lines_failed
+                self._old_lines_failed = (self.bus_revision, n + 1 if rev == self.bus_revision else 1)
+                if self._old_lines_failed[1] >= 3:
+                    return
+            self._arm_front_refresh(max(bf.IDLE_SECONDS, min(rests)))
 
     def repair_old_lines(self) -> Optional[str]:
         """Compile the first brick again that stands behind a line that has been deleted since. One at a time, so that a
@@ -7554,6 +7571,7 @@ class StudioKernel:
             with self._chat_scope(tid):
                 done, _ = self._repair_front(behind)
             if done:
+                self._old_lines_failed = (-1, 0)
                 self._fronts.tidy()
                 self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": [done], "bus_revision": self.bus_revision})
                 with self._lock:

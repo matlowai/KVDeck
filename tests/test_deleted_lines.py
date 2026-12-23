@@ -24,8 +24,10 @@ def stored(k: StudioKernel) -> str:
 
 def quiet(k: StudioKernel) -> list[str]:
     """What the timer does while nobody asks."""
-    done = []
-    while k._front_timer is not None and len(done) < 50:
+    done: list[str] = []
+    for _ in range(50):  # a brick that rests sets the timer again and again
+        if k._front_timer is None:
+            break
         k._front_timer.cancel()  # by hand, not beside the real timer
         before = len(k.adapter.compiled)
         k._refresh_when_idle()
