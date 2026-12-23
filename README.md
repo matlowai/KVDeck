@@ -407,7 +407,7 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 
 **Try the [visible Codex / Astra pilot walkthrough](docs/STUDIO_PILOT.md).** Use the left coding lane with your local model, follow the [Amberwatch prompts](docs/STUDIO_PILOT.md#prompts-for-the-local-agent), and check a playable voxel scene. The guide covers private browser notes, prerequisites and isolation.
 
-**Hidden files and commands.** Files that you hide, and common files with passwords and keys, are kept away from the model's file tools and searches. What a command prints is not checked. The two A/B coding lanes run commands without asking, and lane A works in your real folder, so a command there can still print a hidden file. Use a copy of the project if it holds secrets.
+**Hidden files and commands.** Files that you hide, and common files with passwords and keys, are kept away from the model's file tools and searches. What a command prints is not checked. The two A/B coding lanes run commands without asking, and lane A works in your real folder, so a command there can still print a hidden file or change the rules in `.kvstudio/guardrails.json`. Use a copy of the project if it holds secrets.
 
 KVDeck Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 

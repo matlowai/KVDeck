@@ -208,6 +208,8 @@ def build_server_argv(
         dtype,
         "--allow-host",
         allow_host,
+        "--allow-frame",  # the page of a Space shows the app in a frame
+        "https://huggingface.co",
     ]
     if preset.trust_remote_code and str(e.get("KVLINK_TRUST_REMOTE_CODE", "1")).strip().lower() not in ("0", "false", "no"):
         argv.append("--trust-remote-code")

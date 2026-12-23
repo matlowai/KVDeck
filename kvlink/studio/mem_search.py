@@ -23,6 +23,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+from kvlink.paths import owner_only
+
 DEFAULT_RRF_K: int = 60
 
 EDGE_WEIGHTS: Dict[str, float] = {
@@ -161,6 +163,7 @@ class StudioMemSearchIndex:
         self._py_imports_cache: Dict[str, List[str]] = {}  # entity_id -> list[module]
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+            owner_only(self.db_path)  # it holds the texts of files
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()

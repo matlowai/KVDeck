@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
+from kvlink.paths import owner_only
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.agent_policy import (
     CONTEXT_COMPACT_HIGH_WATER,
@@ -318,6 +319,7 @@ class CodingABCoordinator:
             self._session["updated_at"] = time.time()
             target = self._session_path(self._session["session_id"])
             tmp = target.with_suffix(f".{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+            owner_only(tmp)
             tmp.write_text(json.dumps(self._session, indent=2), encoding="utf-8")
             os.replace(tmp, target)
             idx_path = self._sessions_dir / "latest.txt"
@@ -557,6 +559,23 @@ class CodingABCoordinator:
             self._save_session()
             return self.get_status()
 
+    def _hide_as_in_the_project(self, copy_dir: Path) -> None:
+        """Locks, rules and tags that came after the copy was made. Not for a folder that the person chose for this lane."""
+        if not copy_dir.resolve().is_relative_to(self._sandboxes_dir.resolve()):
+            return
+        project = self._get_kernel_for_dir(validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root)))
+        if damage := project.guardrails.damage():
+            raise RuntimeError(damage)
+        view, hidden = project.model_view(), []
+        for folder, dirs, names in os.walk(copy_dir):
+            dirs[:] = [d for d in dirs if d not in _CLONE_IGNORE_DIRS]
+            for name in names:
+                rel = (Path(folder) / name).relative_to(copy_dir).as_posix()
+                if (project.workspace_root / rel).exists() and not project.model_may_see(rel, view):
+                    hidden.append(rel)
+        lane = self._get_kernel_for_dir(copy_dir)
+        lane.guardrails.add_hiding({**project.guardrails.get_policy(), "locked_paths": [*project.guardrails.get_policy()["locked_paths"], *hidden]})
+
     def _copy_for_agents(self, src: Path, label: str) -> Path:
         k = self._get_kernel_for_dir(src)
         view = k.model_view()
@@ -705,6 +724,7 @@ class CodingABCoordinator:
                 yield (ev_name, payload)
             return
 
+        self._hide_as_in_the_project(dir_b)
         # Built-in faithful Pi-Linear fallback (exact append-only KV chain, same toolbox, Dir B)
         k_right = self._get_kernel_for_dir(dir_b)
         runner = CodingAgentRunner(

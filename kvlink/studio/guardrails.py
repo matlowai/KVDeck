@@ -29,11 +29,16 @@ import secrets
 import stat
 import threading
 import time
+import difflib
+import posixpath
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
+
+from kvlink.studio.file_tags import plain_tag
 
 
 @dataclass(frozen=True)
@@ -122,15 +127,16 @@ MANDATORY_DENY_WEBMCP: tuple[str, ...] = (
     "fs.delete_outside_workspace",
 )
 
-# Hidden from models, in every folder. The person can open them like any other file.
+# Hidden from models, in every folder and also in capitals. The person can open them, but for those that a rule below denies.
 AGENT_HIDDEN: tuple[str, ...] = tuple(f"**/{name}" for name in (
     # what is in a folder that is named like a file with passwords; the files themselves are denied below
-    ".env*/**", "*.pem/**", "*.key/**", ".git", ".git/**", ".kvstudio/**", ".kv_os/**",
+    ".env*/**", "*.pem/**", "*.key/**", ".env*", "*.pem", "*.key", ".npmrc", "secrets/**", ".git", ".git/**", ".kvstudio/**", ".kv_os/**",
     # files in which programs keep passwords and keys
     ".netrc", "_netrc", ".pypirc", ".git-credentials", ".pgpass", ".my.cnf", ".htpasswd", ".dockercfg", ".terraformrc",
     ".docker/config.json", ".kube/config", ".cargo/credentials*", ".gem/credentials", ".ssh/**", ".gnupg/**", ".config/gcloud/**",
     ".aws/credentials*", ".aws/config", ".aws/sso/**", ".aws/login/cache/**", ".aws/cli/cache/**",
     ".azure/accessTokens.json", ".azure/msal_token_cache*", ".azure/service_principal_entries.json", ".yarnrc.yml",
+    ".aws/boto/cache/**", ".claude/.credentials.json", ".codex/auth.json", ".config/gh/hosts.yml",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.ppk",
 ))
 
@@ -328,7 +334,7 @@ def _compile_glob(pattern: str) -> re.Pattern[str]:
                 out.append(re.escape(c))
                 i += 1
             else:
-                stuff = pat[i + 1 : j].replace("\\", "\\\\")
+                stuff = re.sub(r"([\\\[&|~])", r"\\\1", pat[i + 1 : j])
                 if stuff.startswith("!"):
                     stuff = "^" + stuff[1:]
                 out.append(f"[{stuff}]")
@@ -336,14 +342,17 @@ def _compile_glob(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(c))
             i += 1
-    out.append("$")
-    return re.compile("".join(out))
+    try:
+        return re.compile("".join(out) + r"\Z", re.DOTALL)  # a name can hold a line break
+    except re.error:  # such as [z-a], which can only be meant as a name
+        return re.compile(re.escape(pat) + r"\Z")
 
 
 def glob_match(rel_posix: str, pattern: str) -> bool:
     """Match a normalized workspace-relative POSIX path against a glob pattern."""
-    norm = rel_posix.replace("\\", "/").strip("/")
-    pat = pattern.strip().replace("\\", "/").strip("/")
+    # The same letter can be written in two ways: a file from a Mac has another form of "é" than one typed here.
+    norm = unicodedata.normalize("NFC", rel_posix).replace("\\", "/").strip("/")
+    pat = unicodedata.normalize("NFC", pattern).strip().replace("\\", "/").strip("/")
     if not pat:
         return False
     if _compile_glob(pat).match(norm):
@@ -351,6 +360,133 @@ def glob_match(rel_posix: str, pattern: str) -> bool:
     if pat.endswith("/**") and norm == pat[:-3]:
         return True
     return False
+
+
+# For models a deny rule covers everything in a folder of that name, for the person only what the pattern says. Studio's own
+# rules of this form are for files; what is in folders of such names is in AGENT_HIDDEN.
+FILES_ONLY = frozenset({".env*", "**/.env*", "**/*.pem", "**/*.key", ".npmrc", "**/.npmrc"})
+
+
+class HiddenNames:
+    """Locks and deny rules as models meet them, made ready once and not for every file.
+
+    A name means the file, or everything in the folder. Brackets in it can also be just brackets (`app/[id]`). A name that
+    leads through a link means what the link leads to, and a second name (hard link) of a locked file is locked too.
+    """
+
+    def __init__(self, root: Path, patterns: Iterable[str]) -> None:
+        self.root = str(root)
+        self.names: set[str] = set()
+        self.globs: list[re.Pattern[str]] = []
+        self.files: set[tuple[int, int]] = set()
+        self._looked_in: dict[str, Any] = {}  # folders that were passed on the way: a link made or changed later shows there
+        for pattern in dict.fromkeys(patterns):
+            name = plain_path(pattern)
+            if not name:
+                continue
+            for one in {name, self._behind_links(name)}:
+                self.names |= {one, one.removesuffix("/**")}
+                if re.search(r"[*?\[]", one):
+                    self.globs += {_compile_glob(one), _compile_glob(one.replace("[", "[[]"))}
+
+    @staticmethod
+    def _stamp(folder: str) -> Any:
+        try:
+            st = os.stat(folder)
+            return st.st_mtime_ns, st.st_ino, st.st_dev
+        except (OSError, ValueError):
+            return None
+
+    def _behind_links(self, name: str) -> str:
+        here, rest, links = self.root, name.split("/"), 0
+        while rest:
+            self._looked_in.setdefault(here, self._stamp(here))
+            step = os.path.join(here, rest[0])
+            try:
+                st = os.lstat(step)
+                if stat.S_ISLNK(st.st_mode):
+                    target, links = os.path.normpath(os.path.join(here, os.readlink(step))), links + 1
+                    if links > 40 or not (target + "/").startswith(self.root + "/"):
+                        break  # a circle, or out of the project, where models see nothing
+                    here, rest = self.root, [p for p in target[len(self.root):].split("/") if p] + rest[1:]
+                    continue
+            except (OSError, ValueError):
+                break  # not there, or from here on a pattern
+            here = step
+            del rest[0]
+            if not rest and stat.S_ISREG(st.st_mode):
+                self.files.add((st.st_dev, st.st_ino))
+        return "/".join([*(p for p in here[len(self.root):].split("/") if p), *rest])
+
+    def still_right(self) -> bool:
+        return all(self._stamp(folder) == was for folder, was in self._looked_in.items())
+
+    def __contains__(self, rel_posix: str) -> bool:
+        parts = plain_path(rel_posix).split("/")
+        for n in range(len(parts), 0, -1):
+            name = "/".join(parts[:n])
+            if name in self.names or any(g.match(name) for g in self.globs):
+                return True
+        if self.files:
+            try:
+                st = os.stat(os.path.join(self.root, rel_posix))
+                return (st.st_dev, st.st_ino) in self.files
+            except (OSError, ValueError):
+                pass
+        return False
+
+
+def plain_path(path: str) -> str:
+    """One way to write a path or pattern in the project: no `./`, `//` or `/.`, and letters such as "é" in one form."""
+    path = unicodedata.normalize("NFC", str(path)).strip().replace("\\", "/").removeprefix("file://")
+    path = posixpath.normpath(path.strip("/") or ".")
+    return "" if path == "." else path
+
+
+KNOWN_KEYS = frozenset((
+    "version", "default_file_mode", "rules", "deny_tags", "horizon_rank", "locked_paths", "rank_overrides", "entity_ranks", "rank_keys",
+    "lens_policy", "webmcp_policy", "mcp_policy", "immutable_paths",
+))
+
+
+def _as_list(value: Any, name: str) -> list[Any]:
+    """One word, or one rule, where a list belongs is a list of one. Anything else is a mistake that must not go unnoticed."""
+    if value is None:
+        return []
+    if isinstance(value, (str, Mapping)):
+        return [value]
+    if isinstance(value, list):
+        return value
+    raise ValueError(f"{name} has to be a list")
+
+
+def _checked(raw: Any) -> dict[str, Any]:
+    """Rules from a file, or an error that says what is wrong with them."""
+    if not isinstance(raw, dict):
+        raise ValueError("it has to be an object in braces")
+    for key in raw:  # a rule that is not understood must not be left out without a word
+        alike = difflib.get_close_matches(str(key).strip().lower().replace("-", "_"), KNOWN_KEYS, n=1, cutoff=0.8)
+        if key not in KNOWN_KEYS and alike:
+            raise ValueError(f"{key!r} is not known, it has to be {alike[0]!r}")
+    out = dict(raw)
+    for key in ("rules", "locked_paths", "deny_tags", "immutable_paths"):
+        if key in raw:
+            out[key] = _as_list(raw[key], key)
+    for key in ("locked_paths", "deny_tags", "immutable_paths"):
+        for one in out.get(key, []):
+            if not isinstance(one, str):
+                raise ValueError(f"{key} has to be a list of words in quotes, and this is none: {json.dumps(one)[:80]}")
+    for one in out.get("rules", []):
+        if not isinstance(one, Mapping) or not str(one.get("pattern") or "").strip() or one.get("mode") not in FILE_MODE_RANK:
+            raise ValueError(f"a rule needs a pattern and a mode ({', '.join(FILE_MODE_RANK)}): {one}")
+    return out
+
+
+def _coerce_rank(value: Any) -> Optional[int]:
+    try:
+        return None if value in (None, "") else int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _more_restrictive_file_mode(a: str, b: str) -> str:
@@ -465,39 +601,49 @@ class GuardrailsEngine:
         )
         self.human_token = secrets.token_urlsafe(32) if human_token is None else str(human_token).strip()
         self._lock = threading.RLock()
+        self._damaged: dict[str, str] = {}  # rules files that cannot be read, with the reason. Until then models see nothing.
+        self._read_at: dict[str, Any] = {}
+        self._read_well: set[str] = set()  # rules files that this Studio has read, or that did not exist
+        self._also: list[tuple[list[dict[str, Any]], str]] = []  # rules and default of files that were written by hand meanwhile
+        self._hidden: Optional[HiddenNames] = None
+        self._hidden_from: tuple[Any, ...] = ()
+        self.kept_copy: Optional[Path] = None  # of a damaged rules file that was replaced by saving in Studio
         self._floor: dict[str, Any] = self._load_floor()
         self._policy: dict[str, Any] = self._normalize_workspace_policy(
             policy if policy is not None else self._load_workspace_policy_from_disk()
         )
+        self._well_read()
+
+    def _well_read(self) -> None:
+        self._read_well |= {str(p) for p in (self.floor_path, self.policy_path)} - set(self._damaged)
 
     def _load_floor(self) -> dict[str, Any]:
+        return self._as_floor(self._read_rules(self.floor_path))
+
+    @staticmethod
+    def _as_floor(user_floor: Optional[dict[str, Any]]) -> dict[str, Any]:
         floor = copy.deepcopy(DEFAULT_USER_SECURITY_FLOOR)
-        if self.floor_path.exists():
-            try:
-                user_floor = json.loads(self.floor_path.read_text(encoding="utf-8"))
-                if isinstance(user_floor, dict):
-                    if user_floor.get("default_file_mode") in FILE_MODE_RANK:
-                        floor["default_file_mode"] = _more_restrictive_file_mode(
-                            floor["default_file_mode"], user_floor["default_file_mode"]
-                        )
-                    if isinstance(user_floor.get("rules"), list):
-                        floor["rules"].extend(user_floor["rules"])
-                    if isinstance(user_floor.get("deny_tags"), list):
-                        for t in user_floor["deny_tags"]:
-                            if t not in floor["deny_tags"]:
-                                floor["deny_tags"].append(str(t))
-                    if isinstance(user_floor.get("immutable_paths"), list):
-                        for ip in user_floor["immutable_paths"]:
-                            if ip not in floor["immutable_paths"]:
-                                floor["immutable_paths"].append(str(ip))
-                    if isinstance(user_floor.get("webmcp_policy"), dict):
-                        uw = user_floor["webmcp_policy"]
-                        for b in ("confirm", "deny"):
-                            for tn in uw.get(b) or []:
-                                if tn not in floor["webmcp_policy"][b]:
-                                    floor["webmcp_policy"][b].append(str(tn))
-            except Exception:
-                pass
+        if user_floor is not None:
+            if user_floor.get("default_file_mode") in FILE_MODE_RANK:
+                floor["default_file_mode"] = _more_restrictive_file_mode(
+                    floor["default_file_mode"], user_floor["default_file_mode"]
+                )
+            if isinstance(user_floor.get("rules"), list):
+                floor["rules"].extend(user_floor["rules"])
+            if isinstance(user_floor.get("deny_tags"), list):
+                for t in user_floor["deny_tags"]:
+                    if t not in floor["deny_tags"]:
+                        floor["deny_tags"].append(str(t))
+            if isinstance(user_floor.get("immutable_paths"), list):
+                for ip in user_floor["immutable_paths"]:
+                    if ip not in floor["immutable_paths"]:
+                        floor["immutable_paths"].append(str(ip))
+            if isinstance(user_floor.get("webmcp_policy"), dict):
+                uw = user_floor["webmcp_policy"]
+                for b in ("confirm", "deny"):
+                    for tn in uw.get(b) or []:
+                        if tn not in floor["webmcp_policy"][b]:
+                            floor["webmcp_policy"][b].append(str(tn))
         for req in MANDATORY_IMMUTABLE_PATHS:
             if req not in floor["immutable_paths"]:
                 floor["immutable_paths"].append(req)
@@ -507,17 +653,109 @@ class GuardrailsEngine:
         return floor
 
     def _load_workspace_policy_from_disk(self) -> dict[str, Any]:
-        if self.policy_path.exists():
-            try:
-                raw = json.loads(self.policy_path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    return raw
-            except Exception:
-                pass
-        return copy.deepcopy(DEFAULT_WORKSPACE_POLICY)
+        raw = self._read_rules(self.policy_path)
+        return copy.deepcopy(DEFAULT_WORKSPACE_POLICY) if raw is None else raw
+
+    @staticmethod
+    def _stamp(path: Path) -> Optional[tuple[int, ...]]:
+        try:
+            st = path.stat()
+            return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+        except OSError:
+            return None
+
+    def _read_rules(self, path: Path) -> Optional[dict[str, Any]]:
+        """The rules in a file; None if there is no file, or if it is damaged. Then `damage` says so."""
+        name = str(path)
+        self._read_at[name] = self._stamp(path)
+        try:
+            rules = _checked(json.loads(path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            if name in self._damaged:  # what stood in it is not known any more, so taking it away repairs nothing
+                self._damaged[name] = f"{path} was damaged and is gone now"
+                return None
+            rules = None
+        except (OSError, ValueError, RecursionError) as why:
+            self._damaged[name] = f"{path} cannot be read: {why}"
+            self.record_audit("guardrails_damaged", "kernel", name, "deny", str(why))
+            return None
+        self._damaged.pop(name, None)
+        if rules is not None and (others := sorted(str(k) for k in set(rules) - KNOWN_KEYS)):
+            print(f"[kvlink-studio] {path}: not known and without effect: {', '.join(others)}", flush=True)
+        return rules
+
+    def damage(self) -> str:
+        """Why models get nothing at the moment, or nothing."""
+        with self._lock:
+            self._look_again()
+            if not self._damaged:
+                return ""
+            return "The rules for what models may see are damaged, so models see no files. " + "; ".join(self._damaged.values())
+
+    def add_hiding(self, raw: Mapping[str, Any]) -> None:
+        """What these rules hide is hidden from now on. What they allow does not count."""
+        raw = _checked(dict(raw))
+        with self._lock:
+            for key, value in (
+                ("rules", [r for r in raw.get("rules", []) if r.get("mode") == "deny"]), ("deny_tags", raw.get("deny_tags", [])),
+                ("locked_paths", self._clean_locks(raw.get("locked_paths", []))), ("immutable_paths", raw.get("immutable_paths", [])),
+            ):
+                old = self._policy.get(key) or []
+                self._policy[key] = [*old, *(v for v in value if v not in old)]
+
+    def _tighten(self, raw: Mapping[str, Any], default: str) -> None:
+        """From now on both hold, the rules so far and these: of each the one that allows less."""
+        self.add_hiding(raw)
+        now = (copy.deepcopy(list(raw.get("rules") or [])), str(raw.get("default_file_mode") or default))
+        if now not in self._also:
+            self._also.append(now)
+        old, new = _coerce_rank(self._policy.get("horizon_rank")), _coerce_rank(raw.get("horizon_rank"))
+        self._policy["horizon_rank"] = min((h for h in (old, new) if h is not None), default=None)
+        ranks = self._policy.get("rank_overrides") or {}
+        for name, rank in self._normalize_workspace_policy(dict(raw))["rank_overrides"].items():
+            if name in ranks:  # a file without a number here has one in its head perhaps, and that one goes on
+                ranks[name] = max(ranks[name], rank)
+        for key in ("deny", "confirm"):
+            tools = self._policy.setdefault("webmcp_policy", {})
+            more = (raw.get("webmcp_policy") or {}).get(key) or []
+            tools[key] = [*(tools.get(key) or []), *(t for t in more if t not in (tools.get(key) or []))]
+
+    def _look_again(self) -> None:
+        """Somebody wrote a rules file by hand. Where it allows less, it counts at once. Where it allows more, it counts after
+        the next start, or when the rules are saved in Studio: a program must not be able to open a file by writing here.
+
+        Only a file that could not be read since the start counts as a whole as soon as it is repaired.
+        """
+        for path in (self.floor_path, self.policy_path):
+            if self._stamp(path) == self._read_at.get(str(path)):
+                continue
+            raw = self._read_rules(path)
+            if str(path) in self._damaged or raw is None:
+                continue
+            first = str(path) not in self._read_well
+            self._read_well.add(str(path))
+            if path == self.floor_path:
+                if first:
+                    self._floor = self._as_floor(raw)
+                self._tighten({"default_file_mode": self._as_floor(raw)["default_file_mode"], **{k: v for k, v in raw.items() if k != "default_file_mode"}}, "rw")
+            elif first:
+                before, self._policy = self._policy, self._normalize_workspace_policy(raw)
+                self.add_hiding({k: before.get(k) or [] for k in ("rules", "deny_tags", "locked_paths", "immutable_paths")})
+            else:
+                self._tighten(raw, str(DEFAULT_WORKSPACE_POLICY["default_file_mode"]))
+
+    @staticmethod
+    def _clean_locks(raw: Any) -> list[str]:
+        return [p for p in map(plain_path, _as_list(raw, "locked_paths")) if p]
+
+    def denied_tags(self) -> list[str]:
+        with self._lock:
+            self._look_again()
+            return [str(t) for t in (*(self._floor.get("deny_tags") or []), *(self._policy.get("deny_tags") or []))]
 
     def _normalize_workspace_policy(self, raw: dict[str, Any]) -> dict[str, Any]:
         merged = copy.deepcopy(DEFAULT_WORKSPACE_POLICY)
+        raw = _checked(raw)
         for key in (
             "version",
             "default_file_mode",
@@ -548,15 +786,7 @@ class GuardrailsEngine:
                 merged["horizon_rank"] = None
 
         # Sanitize human-only locked_paths (list of POSIX globs/paths)
-        raw_locked = merged.get("locked_paths")
-        if isinstance(raw_locked, list):
-            merged["locked_paths"] = [
-                str(p).strip().replace("\\", "/").lstrip("/")
-                for p in raw_locked
-                if str(p).strip()
-            ]
-        else:
-            merged["locked_paths"] = []
+        merged["locked_paths"] = self._clean_locks(merged.get("locked_paths"))
 
         # Sanitize human-only rank_overrides (and optional entity_ranks alias)
         clean_ranks: dict[str, int] = {}
@@ -607,8 +837,19 @@ class GuardrailsEngine:
         wpol["deny"] = deny_list
         return merged
 
+    def _keep_damaged_file(self) -> Optional[Path]:
+        """The person saves rules in Studio, and the file so far cannot be read. It may hold locks, so a copy stays beside it."""
+        if str(self.policy_path) not in self._damaged or not self.policy_path.exists():
+            return None
+        copy_path = self.policy_path.with_name(f"guardrails.damaged-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.json")
+        fd = os.open(copy_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(self.policy_path.read_bytes())
+        return copy_path
+
     def get_policy(self) -> dict[str, Any]:
         with self._lock:
+            self._look_again()
             return copy.deepcopy(self._policy)
 
     def get_policy_horizon_rank(self) -> Optional[int]:
@@ -667,6 +908,7 @@ class GuardrailsEngine:
             "webmcp_policy": dict(pol.get("webmcp_policy") or {}),
             "mcp_policy": dict(pol.get("mcp_policy") or {}),
             "policy_file_exists": self.policy_path.exists(),
+            "damage": self.damage(),
             "audit_path": str(self.audit_path),
             "rules": rules,
         }
@@ -815,11 +1057,17 @@ class GuardrailsEngine:
 
         normalized = self._normalize_workspace_policy(new_policy)
         with self._lock:
+            self._look_again()
+            self.kept_copy = self._keep_damaged_file()
             self._policy = normalized
+            self._also = []
+            self._read_well.add(str(self.policy_path))
             self.kvstudio_dir.mkdir(parents=True, exist_ok=True)
             tmp = self.policy_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(normalized, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.policy_path)
+            self._read_at[str(self.policy_path)] = self._stamp(self.policy_path)
+            self._damaged.pop(str(self.policy_path), None)
         self.record_audit("guardrails_update", "human", ".kvstudio/guardrails.json", "allow", "Policy updated via verified human token")
         return self.get_policy()
 
@@ -862,11 +1110,20 @@ class GuardrailsEngine:
     def is_locked_path(self, rel_posix: str) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")
-        if any(glob_match(norm, pat) for pat in AGENT_HIDDEN):
+        if any(glob_match(norm.lower(), pat) for pat in AGENT_HIDDEN):
             return True
         with self._lock:
-            locked_paths = list(self._policy.get("locked_paths") or [])
-        return any(norm == lp or glob_match(norm, lp) for lp in locked_paths)
+            self._look_again()
+            if self._damaged:
+                return True
+            parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also))
+            if self._hidden is None or any(a is not b for a, b in zip(parts, self._hidden_from)) or not self._hidden.still_right():
+                rules = [*(parts[1] or []), *(parts[2] or []), *(r for also, _ in self._also for r in also)]
+                denied = [str(r.get("pattern") or "") for r in rules if r.get("mode") == "deny"]
+                self._hidden_from = parts
+                self._hidden = HiddenNames(self.workspace_root, [*(parts[0] or []), *(p for p in denied if p not in FILES_ONLY)])
+            hidden = self._hidden
+        return norm in hidden
 
     def evaluate_path_mode(self, raw_path: str) -> tuple[str, str, Optional[Path], str]:
         """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor."""
@@ -878,10 +1135,12 @@ class GuardrailsEngine:
         candidates = [res_rel] if res_rel == lex_rel else [res_rel, lex_rel]
 
         with self._lock:
+            self._look_again()
             floor_rules = list(self._floor.get("rules") or [])
             floor_default = str(self._floor.get("default_file_mode") or "rw")
             repo_rules = list(self._policy.get("rules") or [])
             repo_default = str(self._policy.get("default_file_mode") or "ro")
+            also = list(self._also)
 
         # Evaluate user security floor first (deny-wins)
         floor_mode, floor_reason = _eval_rule_set_mode(candidates, floor_rules, floor_default)
@@ -893,6 +1152,11 @@ class GuardrailsEngine:
             eff_mode, eff_reason = floor_mode, floor_reason
         else:
             eff_mode, eff_reason = repo_mode, repo_reason
+
+        for rules, default in also:
+            mode, reason = _eval_rule_set_mode(candidates, rules, default)
+            if FILE_MODE_RANK.get(mode, 3) > FILE_MODE_RANK.get(eff_mode, 3):
+                eff_mode, eff_reason = mode, reason
 
         if any(self.is_immutable_path(rel) for rel in candidates):
             if eff_mode in ("rw", "confirm_write"):
@@ -929,7 +1193,7 @@ class GuardrailsEngine:
             raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="deny")
 
         if actor == "agent" and self.is_locked_path(rel_posix):
-            msg = "Path is locked from agent access by Layer 1 Guardrails"
+            msg = self.damage() or "Path is locked from agent access by Layer 1 Guardrails"
             if audit:
                 self.record_audit(f"file_{op}", actor, rel_posix, "deny", msg)
             raise AccessDeniedByGuardrail(rel_posix, msg, actor=actor, mode="deny")
@@ -1024,12 +1288,8 @@ class GuardrailsEngine:
         extra_deny_tags: Optional[Iterable[str]] = None,
         audit: bool = True,
     ) -> None:
-        with self._lock:
-            denied_tags = set(self._floor.get("deny_tags") or []) | set(self._policy.get("deny_tags") or [])
-        if extra_deny_tags:
-            denied_tags.update(str(t) for t in extra_deny_tags)
-
-        ent_tags = set(str(t) for t in (entity.get("tags") or []))
+        denied_tags = {plain_tag(t) for t in (*self.denied_tags(), *(extra_deny_tags or ()))}
+        ent_tags = {plain_tag(t) for t in (entity.get("tags") or [])}
         hit = sorted(ent_tags & denied_tags)
         ent_id = str(entity.get("id") or entity.get("title") or "unknown")
         if hit:

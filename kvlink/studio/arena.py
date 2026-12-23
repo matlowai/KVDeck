@@ -682,7 +682,7 @@ class ArenaEngine:
         for rel in mount_files or ():
             try:
                 finfo = self.kernel.read_file(str(rel), actor="human")
-                if rel not in self.sprawl_pasted_files:
+                if rel not in self.sprawl_pasted_files and self.kernel.model_may_see(finfo["path"], content=finfo["content"]):
                     self.sprawl_pasted_files.add(str(rel))
                     pasted_file_blocks.append(f"### FILE: {finfo['path']}\n{finfo['content']}\n")
                 mres = self.kernel.mount_file(str(rel), tier="T1", actor="human")
@@ -774,7 +774,8 @@ class ArenaEngine:
                 est_ptok = sum(estimate_tokens(m.get("content", "")) for m in sprawl_msgs_snap)
                 sent_ttft = False
                 captured_ttft_ms = None
-                for ev in self.kernel.adapter.stream_completion(
+                for ev in self.kernel.send_to_model(
+                    self.kernel.adapter, self.kernel.model_view(), self.sprawl_pasted_files,
                     model_id=model_id,
                     messages=sprawl_msgs_snap,
                     checkpoint_id=None,
@@ -1169,7 +1170,7 @@ class ArenaEngine:
                         if rel in pasted_files:
                             continue
                         try:
-                            txt, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rel, actor="human", max_bytes=None)
+                            txt, rel_posix = self.kernel.read_for_model(rel)
                             pasted_files.add(rel_posix)
                             blocks.append(f"### FILE: {rel_posix}\n{txt}\n")
                         except Exception:
@@ -1181,7 +1182,8 @@ class ArenaEngine:
                     sent_ttft = False
                     captured_ttft_ms = None
                     ans_acc: list[str] = []
-                    for ev in self.kernel.adapter.stream_completion(
+                    for ev in self.kernel.send_to_model(
+                        self.kernel.adapter, self.kernel.model_view(), pasted_files,
                         model_id=model_id,
                         messages=copy.deepcopy(sprawl_msgs),
                         checkpoint_id=None,
@@ -1220,6 +1222,7 @@ class ArenaEngine:
                             sprawl_msgs.append({"role": "assistant", "content": ans})
                             with self._lock:
                                 self.sprawl_messages = copy.deepcopy(sprawl_msgs)
+                                self.sprawl_pasted_files = set(pasted_files)
                                 self.last_sprawl_answer = ans
                             done_ttft = ev.get("ttft_ms") if ev.get("ttft_ms") is not None else captured_ttft_ms
                             out_q.put(("done", self._record_event("done", {

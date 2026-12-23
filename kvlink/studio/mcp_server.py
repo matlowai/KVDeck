@@ -318,6 +318,14 @@ class KVDeckMemoryMCPServer:
         self.kernel = kernel
         self.actor = str(actor or "agent")
 
+    def _place_for_cores(self, wanted: Any) -> str:
+        """Agents save cores in the state folder of Studio, or in a folder in there. Nowhere else."""
+        home = (Path(self.kernel.state_dir) / "cores").resolve()
+        place = (home / str(wanted or "")).resolve()
+        if not place.is_relative_to(home):
+            raise ValueError(f"An agent can save cores only in {home}. Leave save_dir out, or name a folder in there.")
+        return str(place)
+
     @staticmethod
     def _ok_response(req_id: Any, result: Any) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
@@ -395,6 +403,9 @@ class KVDeckMemoryMCPServer:
                 include_recent=bool(args.get("include_recent", False)),
                 limit=int(args.get("limit", 20) or 20),
             )
+
+        if tool_name in ("kvdeck_core_save", "kvdeck_core_fork") and self.actor != "human":
+            args = {**args, "save_dir": self._place_for_cores(args.get("save_dir"))}
 
         if tool_name == "kvdeck_core_save":
             return self.kernel.save_memory_core(

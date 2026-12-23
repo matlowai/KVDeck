@@ -24,7 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from kvlink.paths import without_dot_slash
+from kvlink.paths import owner_only, without_dot_slash
 
 try:
     from kvlink.os_core.session_tree import SessionTree as _OsCoreSessionTree
@@ -775,12 +775,15 @@ class StudioTimeMachineDB:
         db_str = str(db_path)
         if db_str != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            owner_only(self.db_path)  # it holds the texts of files
         self._conn = sqlite3.connect(db_str, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
         self._session_tree = None
         if _OsCoreSessionTree is not None and self.session_jsonl_path is not None:
             try:
+                self.session_jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+                owner_only(self.session_jsonl_path)  # questions and answers
                 self._session_tree = _OsCoreSessionTree(self.session_jsonl_path)
             except Exception:
                 self._session_tree = None

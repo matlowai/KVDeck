@@ -20,6 +20,7 @@ import mimetypes
 import os
 import queue
 import signal
+import re
 import threading
 import time
 import urllib.parse
@@ -86,8 +87,17 @@ SHELL_CSP = (
     "img-src 'self' data: blob:; "
     "media-src 'self' blob: data:; "
     "worker-src 'self' blob:; "
-    "frame-src 'self' blob:;"
+    "frame-src 'self' blob:; "
+    "frame-ancestors 'self';"  # no other page shows Studio in a frame and catches a click on "Approve", see `frame_origin`
 )
+
+
+def frame_origin(value: str) -> str:
+    """A page that may show Studio in a frame (`--allow-frame`): one origin such as https://huggingface.co, no patterns."""
+    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", value):
+        raise argparse.ArgumentTypeError(f"not an origin such as https://huggingface.co: {value!r}")
+    return value
+
 
 IFRAME_SKIN_CSP = (
     "sandbox allow-scripts; "
@@ -293,7 +303,9 @@ class StudioHTTPServer(ThreadingHTTPServer):
         mission_control_registry: Optional[MissionControlPluginRegistry] = None,
         mission_control_source: Optional[str] = None,
         mission_control_etm_seed: Optional[str | Path] = None,
+        frame_origins: tuple[str, ...] = (),
     ) -> None:
+        self.shell_csp = SHELL_CSP.replace("frame-ancestors 'self'", " ".join(("frame-ancestors 'self'", *map(frame_origin, frame_origins))))
         self.kernel = kernel
         self.chimera_mode = chimera_mode
         self.require_auth = (
@@ -2219,7 +2231,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             if rel_v2 == "index.html":
-                self.send_header("Content-Security-Policy", SHELL_CSP)
+                self.send_header("Content-Security-Policy", self.server.shell_csp)
             self.end_headers()
             self.wfile.write(data)
             return
@@ -2355,7 +2367,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "private, max-age=3600" if is_audio_asset else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         if rel == "index.html":
-            self.send_header("Content-Security-Policy", SHELL_CSP)
+            self.send_header("Content-Security-Policy", self.server.shell_csp)
         elif is_iframe_asset:
             self.send_header("Content-Security-Policy", IFRAME_SKIN_CSP)
             self.send_header("Referrer-Policy", "no-referrer")
@@ -2457,6 +2469,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, res)
             except AccessDeniedByGuardrail as e:
                 self.send_json(403, {"error": str(e), "code": "GUARDRAIL_DENIED"})
+            except ValueError as e:
+                self.send_json(400, {"ok": False, "error": f"Not saved: {e}", "code": "BAD_RULES"})
             return
 
         if path == "/api/studio/core/layers":
@@ -5246,6 +5260,7 @@ def create_server(
     hf_trust_remote_code: bool = False,
     adapter_override: Any = None,
     extra_allowed_hosts: tuple[str, ...] = (),
+    frame_origins: tuple[str, ...] = (),
     tutorial_audio_default: bool = True,
     tutorial_audio_explicit: bool = False,
     chimera_mode: str = "auto",
@@ -5319,6 +5334,7 @@ def create_server(
         chimera_qwen4_audio_url=chimera_qwen4_audio_url or os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL") or None,
         mission_control_source=mission_control_source or os.environ.get("KVDECK_MISSION_CONTROL_SOURCE") or None,
         mission_control_etm_seed=mission_control_etm_seed or os.environ.get("KVDECK_MISSION_CONTROL_ETM_SEED") or None,
+        frame_origins=frame_origins,
     )
 
 
@@ -5337,6 +5353,7 @@ def main() -> None:
     ap.add_argument("--weights-dir", default=None)
     ap.add_argument("--max-tokens", type=int, default=262144, help="Default output token ceiling (default 262144, enforced >= 65536)")
     ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
+    ap.add_argument("--allow-frame", action="append", type=frame_origin, default=None, metavar="ORIGIN", help="A page that may show Studio in a frame, e.g. https://huggingface.co. Without it no other page can.")
     ap.add_argument("--allow-host", action="append", default=None, help="Optional extra allowed Host/Origin hostname or .suffix (e.g. .hf.space for Hugging Face Spaces)")
     ap.add_argument(
         "--tutorial-audio",
@@ -5417,6 +5434,7 @@ def main() -> None:
         hf_dtype=args.dtype,
         hf_trust_remote_code=args.trust_remote_code,
         extra_allowed_hosts=tuple(args.allow_host or ()),
+        frame_origins=tuple(args.allow_frame or ()),
         tutorial_audio_default=tutorial_audio_default,
         tutorial_audio_explicit=tutorial_audio_explicit,
         chimera_mode=args.chimera_mode,

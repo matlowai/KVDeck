@@ -26,6 +26,7 @@ import queue
 import re
 import secrets
 import subprocess
+import stat
 import tempfile
 import threading
 import time
@@ -33,7 +34,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
-from kvlink.paths import without_dot_slash
+from kvlink.paths import owner_only, without_dot_slash
 from kvlink.join_table import (
     parse_file_ast,
     build_rich_join_table,
@@ -88,6 +89,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio import line_ends
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
+from kvlink.studio.file_tags import HeadReader, plain_tag, tags_of, without_effect
 from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
     CallerView,
@@ -678,13 +680,34 @@ class StudioKernel:
         else:
             resolved_state_dir = default_home_state
         try:
+            state_dir_is_new = not resolved_state_dir.exists()
             resolved_state_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             # Fallback outside workspace (e.g. read-only $HOME inside a container/sandbox)
             resolved_state_dir = Path(tempfile.gettempdir()) / "kvlink_studio_state"
+            state_dir_is_new = not resolved_state_dir.exists()
             resolved_state_dir.mkdir(parents=True, exist_ok=True)
 
         self.state_dir = resolved_state_dir
+        # The texts of files are kept here. A folder that was there before is left as it is: other programs may use it.
+        self.state_dir_notice = ""
+        mode = stat.S_IMODE(self.state_dir.stat().st_mode)
+        kept = not self.auto_persist or owner_only(self.state_dir / f"timemachine_{ws_sha}.db")
+        if state_dir_is_new:
+            kept = owner_only(self.state_dir, 0o700) and kept
+        if not kept:
+            self.state_dir_notice = (
+                f"The disk of {self.state_dir} does not keep who may read a file. Studio keeps texts of your files there, "
+                "and other users of this computer may be able to read them. Another folder can be set with KVLINK_STATE_DIR."
+            )
+        elif not state_dir_is_new and os.name == "posix" and mode & 0o077:
+            self.state_dir_notice = (
+                f"Other users of this computer may look into {self.state_dir} (mode {mode:o}), where Studio keeps texts of your files. "
+                f"If no other user needs it: chmod 700 '{self.state_dir}'"
+            )
+        if self.state_dir_notice:
+            print(f"[kvlink-studio] {self.state_dir_notice}", flush=True)
+        self._heads = HeadReader()
         self.vault_path = (
             Path(vault_path)
             if vault_path is not None
@@ -1033,6 +1056,7 @@ class StudioKernel:
         try:
             self.vault_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.vault_path.with_suffix(".json.tmp")
+            owner_only(tmp)
             tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.replace(tmp, self.vault_path)
         except OSError:
@@ -1068,6 +1092,7 @@ class StudioKernel:
         try:
             self.runtime_params_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.runtime_params_path.with_suffix(".json.tmp")
+            owner_only(tmp)
             tmp.write_text(json.dumps(self.runtime_params, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.runtime_params_path)
         except OSError:
@@ -1104,6 +1129,7 @@ class StudioKernel:
         try:
             self.snapshots_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.snapshots_path.with_suffix(".json.tmp")
+            owner_only(tmp)
             tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.replace(tmp, self.snapshots_path)
         except OSError:
@@ -1142,6 +1168,7 @@ class StudioKernel:
         try:
             self.pinned_libraries_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.pinned_libraries_path.with_suffix(".json.tmp")
+            owner_only(tmp)
             tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.replace(tmp, self.pinned_libraries_path)
         except OSError:
@@ -4064,6 +4091,10 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Update Layer 1 Guardrails and immediately purge newly denied rows from SQLite catalog & Vault."""
         updated = self.guardrails.update_policy(new_policy, headers=headers, actor=actor)
+        notice = ""
+        if copy_path := self.guardrails.kept_copy:
+            notice = f"The rules file was damaged. It is kept as {copy_path}. Look there for locks and rules that are missing now."
+            self.emit("notice", {"text": notice, "level": "warning"})
         lens = self.graph.get_lens(self.active_lens_id)
         extra_deny = lens.extra_deny_tags if lens else []
         evicted_ids: list[str] = []
@@ -4116,6 +4147,7 @@ class StudioKernel:
         return {
             "ok": True,
             "policy": updated,
+            **({"notice": notice} if notice else {}),
             "summary": self.guardrails.get_summary(),
             "purged": purged,
             "mem_search_purged": mem_purged,
@@ -4850,34 +4882,19 @@ class StudioKernel:
         if extra_deny_tags:
             extra_deny.update(str(t) for t in extra_deny_tags if str(t))
         with self.guardrails._lock:
-            denied_tags = (
-                set(self.guardrails._floor.get("deny_tags") or [])
-                | set(self.guardrails._policy.get("deny_tags") or [])
-                | extra_deny
-            )
+            denied_tags = {plain_tag(t) for t in (*self.guardrails.denied_tags(), *extra_deny)} - {""}
         if not denied_tags:
             return False, ""
         uri = f"file://{rel_posix}"
         with self.graph._lock:
             for ent in self.graph.entities.values():
                 if ent.uri == uri:
-                    hit = sorted(set(str(t) for t in (ent.tags or [])) & denied_tags)
+                    hit = sorted({plain_tag(t) for t in (ent.tags or [])} & denied_tags)
                     if hit:
                         return True, f"Entity carries denied tag(s): {', '.join(hit)}"
-        fm = self._read_frontmatter_head(rel_posix, content=content)
-        if fm:
-            fm_tags: set[str] = set()
-            raw_tags = fm.get("tags")
-            if isinstance(raw_tags, list):
-                fm_tags.update(str(t) for t in raw_tags)
-            elif isinstance(raw_tags, str) and raw_tags.strip():
-                fm_tags.add(raw_tags.strip())
-            if fm.get("spoiler_locked") is True:
-                fm_tags.add("spoiler_locked")
-            hit = sorted(fm_tags & denied_tags)
-            if hit:
-                return True, f"Frontmatter carries denied tag(s): {', '.join(hit)}"
-        return False, ""
+        tags = tags_of(content, rel_posix) if content is not None else self._heads.tags(self.workspace_root / rel_posix)
+        hit = sorted(tags & denied_tags)
+        return bool(hit), f"The head of the file carries denied tag(s): {', '.join(hit)}" if hit else ""
 
     def is_path_visible_in_view(
         self,
@@ -4973,6 +4990,8 @@ class StudioKernel:
         moved: Collection[str] = (), **kwargs: Any,
     ) -> Iterator[dict[str, Any]]:
         """`adapter.stream_completion`, unless a file in the request was hidden while it was put together. Then nothing leaves."""
+        if damage := self.guardrails.damage():
+            raise RuntimeError(f"Nothing was sent. {damage}. Repair the file, or save the rules in Studio again.")
         if hidden := self.hidden_since(view, files, joined, moved):
             raise RuntimeError(f"Nothing was sent: of the files whose text is in this request, {len(hidden)} were hidden from models meanwhile. Ask again.")
         yield from adapter.stream_completion(**kwargs)
@@ -6303,7 +6322,7 @@ class StudioKernel:
                     (b for b in self.active_bricks if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"),
                     None,
                 )
-                if t0_b and str(t0_b.get("content") or "").strip():
+                if t0_b and str(t0_b.get("content") or "").strip() and self._slot0_visible(t0_b, eff_view):
                     return _format_brick_body(t0_b)
             visible = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=False)
         files = [b for b in visible if b.get("content") and b.get("tier") != "T0" and not bf.is_private(b)]
@@ -6337,6 +6356,12 @@ class StudioKernel:
     def _map_visible(self, text: str, view: CallerView) -> bool:
         names = bf.names_in_map(text)
         return bool(names) and all(self.is_path_visible_in_view(name, view) for name in names)
+
+    def _slot0_visible(self, brick: Mapping[str, Any], view: CallerView) -> bool:
+        """May this caller see what stands first: a file that the person put "always first", or the map of names?"""
+        if self._is_auto_anchor(brick) or not brick.get("file"):
+            return self._map_visible(str(brick.get("content") or ""), view)
+        return bool(self.filter_bricks_for_view([brick], view, include_auto_t0=False))
 
     def _piece_visible(self, piece: Mapping[str, Any], text: str, view: CallerView) -> bool:
         """May this caller see the text of this piece today? Anything that cannot be checked counts as hidden."""
@@ -7141,8 +7166,16 @@ class StudioKernel:
             with self._lock:
                 self.last_bus_mutation = copy.deepcopy(mount_receipt)
         self.emit("state_sync", {"reason": "kv_mount", "brick_id": brick["id"], "bus_revision": self.bus_revision})
+        notice = ""
+        if eff_view.principal == "human" and (tag := without_effect(text, self.guardrails.denied_tags(), rel_posix)):
+            notice = (
+                f"Near its beginning this file says \"{tag}\", but not as a tag that Studio knows, so models can read the file. "
+                f"To hide it, put three lines at the very top: --- / tags: [{tag}] / ---"
+            )
+            self.emit("notice", {"text": notice, "file": rel_posix})
         return {
             "ok": True,
+            **({"notice": notice} if notice else {}),
             "brick": brick,
             "sync": sync_res,
             "mid_bus_receipt": mount_receipt,
@@ -14049,7 +14082,7 @@ class StudioKernel:
                         (
                             b for b in pool_by_id.values()
                             if (b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor")
-                            and str(b.get("content") or "").strip()
+                            and str(b.get("content") or "").strip() and self._slot0_visible(b, lane_view)
                         ),
                         None,
                     )

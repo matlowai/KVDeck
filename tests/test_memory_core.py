@@ -648,7 +648,7 @@ class TestStudioHTTPAndMCPCoreEndpoints(unittest.TestCase):
                 self.assertIn("convergence_score", r_diff)
 
                 # 6. MCP JSON-RPC 2.0 stdio round-trips for ALL 4 new core tools (9 total MCP tools!)
-                mcp = KVDeckMemoryMCPServer(kernel, actor="agent")
+                mcp = KVDeckMemoryMCPServer(kernel, actor="human")  # an agent may save only in the state folder
                 self.assertEqual(len(TOOL_DEFINITIONS), 9)
                 for tool_name in (
                     "kvdeck_core_save",

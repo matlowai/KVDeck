@@ -499,7 +499,7 @@ class StudioMCPBridge:
                 payload = self.build_inspector_card()
             elif name == "kvlink_workspace_list_files":
                 prefix = str(args.get("prefix") or "")
-                files = self.kernel.list_workspace_files(prefix=prefix, actor="agent")
+                files = self.kernel.list_files(prefix=prefix, actor="agent", view=self.kernel.model_view())
                 payload = {"ok": True, "files": files, "count": len(files)}
             elif name == "kvlink_workspace_mount_brick":
                 rel_path = str(args["path"]).strip()
