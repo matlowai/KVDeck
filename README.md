@@ -442,6 +442,10 @@ kvlink-studio --adapter openai --backend http://127.0.0.1:8080 --workspace .
 kvlink-studio --backend http://127.0.0.1:8010 --workspace .
 ```
 
+**How loaded files are joined** can be set for each workspace: in Studio under Settings (Memory tab; in Studio v1 the engine settings), or with `/bus join decay_blend` in `kvdeck chat`. It counts from 3 bricks on (the opening text is one of them).
+`auto`, the default, uses `decay_blend` and in chats changes to `jepa_gdn_ortho_sym_norm` at 8 bricks; Studio's coding agent always uses `decay_blend`.
+With 9 and 17 bricks `decay_blend` got 778 and `jepa_gdn_ortho_sym_norm` 763 of 1,120 answers right (+1.3 points, 95% range -0.5 to +3.3), with 9 alone +3.4 (+1.1 to +6.1). One seed set, one model.
+
 See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full architecture, security model, and skin authoring guide.
 
 ## Repository Layout

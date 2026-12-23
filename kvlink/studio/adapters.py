@@ -88,36 +88,55 @@ class BackendCapability:
         }
 
 
+# The ways to mix the recurrent states of loaded files that a workspace can choose. One more way is one more line here.
+COMPOSE_MODES: dict[str, str] = {
+    "decay_blend": "the states of all files, the later ones weighing more",
+    "jepa_gdn_ortho_sym_norm": "the states of all files, made independent of each other first",
+}
+AUTO_COMPOSE_MODE = "auto"  # nothing chosen: every place keeps its own rule
+
+
 def select_compose_mode_for_k(
     k_bricks: int,
     requested: Optional[str] = None,
     *,
-    k_threshold: int = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
+    k_threshold: Optional[int] = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
     is_gdn: bool = True,
     native_kv_bricks: bool = True,
+    setting: Optional[str] = None,
+    stripped: bool = False,
+    fixed: Optional[str] = None,
 ) -> str:
     """Canonical unified 3-regime KV compose selection law (single source of truth).
 
-    1. Explicit non-empty `requested` override is always honored verbatim.
+    1. Explicit non-empty `requested` override is always honored verbatim (`"auto"` counts as not given).
     2. Non-KV (`TEXT_API`) backends -> `"none"`; non-GDN pure-attention KV -> `"naive_last"`.
     3. GDN / Hybrid-Recurrent (`Helios` / `Qwen4-35B-A3B`):
        - `K <= 2` (primer-conditioned `[T0]`/`[T0, f1]` or single-brick agent log): `"naive_last"`
        - `3 <= K < k_threshold` (default `3..7`): `"decay_blend"`
-       - `K >= k_threshold` (default `>= 8`): `"jepa_gdn_ortho_sym_norm"`
+       - `K >= k_threshold` (default `>= 8`): `"jepa_gdn_ortho_sym_norm"`; `k_threshold=None`: never
+
+    `setting` is what the workspace has chosen (`RuntimeConfigStore.compose_setting`). It counts wherever states are mixed:
+    from 3 bricks on, or when a brick was parked without its state (`stripped`). Up to 2 bricks the last one has read the
+    others, so its state is the exact one and stays.
+    `fixed` is the mode of a place that has always sent the same one; it holds while the workspace has chosen nothing.
     """
     if requested is not None:
         req = str(requested).strip()
-        if req:
+        if req and req != AUTO_COMPOSE_MODE:
             return req
     if not native_kv_bricks:
         return "none"
     if not is_gdn:
         return "naive_last"
     eff_k = max(1, int(k_bricks))
-    eff_thresh = max(2, int(k_threshold))
-    if eff_k >= eff_thresh:
+    if setting in COMPOSE_MODES and (eff_k > 2 or stripped):
+        return str(setting)
+    if fixed:
+        return fixed
+    if k_threshold is not None and eff_k >= max(2, int(k_threshold)):
         return "jepa_gdn_ortho_sym_norm"
-    if eff_k <= 2:
+    if eff_k <= 2 and not stripped:
         return "naive_last"
     return "decay_blend"
 

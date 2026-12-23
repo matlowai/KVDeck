@@ -8,7 +8,7 @@
  *   4. Avatar & Voice   (Echo Guard, Live dBFS meter, Test Voice Output, SteerSpeech 8-dial sliders)
  */
 import { formatAecStatusBadge } from "./adaptive_aec.js";
-import { api } from "./api_client.js";
+import { api, requestJson } from "./api_client.js";
 import { getDisplayFilters, saveDisplayFilters } from "./message_actions.js";
 import { renderPipelineManager } from "./pipeline_topology.js";
 import {
@@ -274,6 +274,38 @@ export function createSettingsModalController({
     }
   }
 
+  /** How loaded files are joined in this workspace. Names and text come from the server, so a new way needs no change here. */
+  async function renderComposeModeRow(row) {
+    const show = (config) => {
+      const field = (config.schema || []).find((f) => f.key === "compose_mode");
+      if (!field?.choices) return;
+      const now = config.values.compose_mode;
+      row.innerHTML = `
+        <div>
+          <label class="setting-row-title" for="set-compose-mode">${escapeHtml(field.label)}</label>
+          <div class="setting-row-desc">${escapeHtml(field.description)}</div>
+        </div>
+        <select id="set-compose-mode" class="select select-sm" style="flex:0 0 auto;">
+          ${field.choices.map((c) => `<option value="${escapeHtml(c)}"${c === now ? " selected" : ""}>${escapeHtml(c)}</option>`).join("")}
+        </select>`;
+      row.hidden = false;
+      row.querySelector("select").addEventListener("change", async (ev) => {
+        try {
+          show(await requestJson("/api/studio/config", { method: "POST", body: { compose_mode: ev.target.value } }));
+          row.querySelector("select").focus();
+        } catch (err) {
+          ev.target.value = now;
+          showToast(`Not saved: ${err.message}`, true);
+        }
+      });
+    };
+    try {
+      show(await requestJson("/api/studio/config"));
+    } catch {
+      // without the settings the row stays hidden
+    }
+  }
+
   function renderMemoryTab() {
     const host = $("settings-pane-memory");
     if (!host) return;
@@ -301,7 +333,9 @@ export function createSettingsModalController({
           <button type="button" id="set-open-memory-lab" class="btn btn-primary btn-sm">Open Memory Lab (Door 2)</button>
         </div>
       </div>
+      <div id="set-compose-mode-row" class="setting-row" hidden></div>
     `;
+    renderComposeModeRow(host.querySelector("#set-compose-mode-row"));
 
     host.querySelector("#set-shy-sleep")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;

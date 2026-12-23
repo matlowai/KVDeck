@@ -54,6 +54,7 @@ If you also run a second small model for `/check` and loop rescue (a **sidecar**
 | `/mcp` | Inspect progressive-disclosure MCP Tool Experts & `T0` token savings |
 | `/tree` | View ASCII session branch tree |
 | `/think` | Toggle collapsed/expanded `<think>` reasoning blocks |
+| `/bus join [mode]` | Show or set how loaded files are joined in this workspace (`auto`, `decay_blend`, `jepa_gdn_ortho_sym_norm`) |
 | `/reload` | Hot-reload workspace `.kv_os/extensions/*.py` |
 | `/quit` | Exit session cleanly |
 

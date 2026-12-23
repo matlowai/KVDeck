@@ -252,6 +252,7 @@ class KVDeckDaemon:
         )
         self.default_model = str(default_model or DEFAULT_FLARE_MODEL_ID).strip()
         self.auto_router = auto_router if auto_router is not None else AutoRouterV2()
+        self.auto_router.compose_setting = runtime.compose_setting
         self.upstream_timeout_s = max(1.0, float(upstream_timeout_s))
         self._lock = threading.RLock()
 
@@ -421,6 +422,7 @@ class KVDeckDaemon:
         rt = self.runtime
         rt.ensure_t0_anchor()
         brick_ids = rt._active_engine_ids()
+        setting = rt.compose_setting()
         compose_mode = rt.compose_mode_for(brick_ids, k_threshold=self.auto_router.compose_mode_k_threshold)
         view_parts = [
             rt.memory_core.compute_core_sha256()[:16],
@@ -450,14 +452,21 @@ class KVDeckDaemon:
             "gdn_damping_gamma": self._gdn_damping_gamma,
         }
         self._active_flare_state = state
+        self._flare_setting = setting
         return dict(state)
+
+    def _flare_state(self) -> dict[str, Any]:
+        """The last state, worked out again if the workspace now wants its files joined in another way."""
+        if self._active_flare_state and self._flare_setting == self.runtime.compose_setting():
+            return self._active_flare_state
+        return self._compute_flare_state()
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
             rt = self.runtime
             summary = rt.status_summary()
             cow = rt.cow_tracker.summary()
-            flare = self._active_flare_state or self._compute_flare_state()
+            flare = self._flare_state()
             full_sha = rt.memory_core.compute_core_sha256()
             wd_snap = self.watchdog.evaluate()
             pb_summary = self.pattern_buffer.summary()
@@ -1777,7 +1786,7 @@ class KVDeckDaemon:
 
     def _prepare_flare_proxy_payload(self, body: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:
-            flare = self._active_flare_state or self._compute_flare_state()
+            flare = self._flare_state()
             payload = dict(body)
 
             # Standing order: zero thinking_token_budget & enforce 262,144 default output allowance (65,536 floor),
@@ -1813,7 +1822,7 @@ class KVDeckDaemon:
             if is_kv_native:
                 if not payload.get("kvlink_view_id") and flare.get("kvlink_view_id"):
                     payload["kvlink_view_id"] = flare["kvlink_view_id"]
-                if not payload.get("compose_mode") and flare.get("compose_mode"):
+                if payload.get("compose_mode") in (None, "", "auto") and flare.get("compose_mode"):
                     payload["compose_mode"] = flare["compose_mode"]
                 if "brick_ids" not in payload and flare.get("brick_ids"):
                     payload["brick_ids"] = list(flare["brick_ids"])

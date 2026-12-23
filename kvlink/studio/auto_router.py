@@ -24,7 +24,7 @@ from pathlib import Path
 import re
 import struct
 import time
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from kvlink.keystone_kvb import (
     DEFAULT_GDN_DAMPING_GAMMA,
@@ -36,6 +36,7 @@ from kvlink.keystone_kvb import (
 )
 from kvlink.studio.adapters import (
     DEFAULT_COMPOSE_MODE_K_THRESHOLD,
+    AUTO_COMPOSE_MODE,
     select_compose_mode_for_k,
 )
 from kvlink.studio.hippocampal_index import (
@@ -142,6 +143,8 @@ def select_compose_mode(
     k_threshold: int = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
     is_gdn: bool = True,
     native_kv_bricks: bool = True,
+    setting: Optional[str] = None,
+    fixed: Optional[str] = None,
 ) -> str:
     """Unified 3-regime recurrent compose selection law (delegates to `select_compose_mode_for_k`).
 
@@ -156,6 +159,8 @@ def select_compose_mode(
         k_threshold=k_threshold,
         is_gdn=is_gdn,
         native_kv_bricks=native_kv_bricks,
+        setting=setting,
+        fixed=fixed,
     )
 
 
@@ -672,6 +677,7 @@ class AutoRouterV2:
         hippo_scattered_compose_mode: Optional[str] = None,
     ) -> None:
         self.enabled = bool(enabled)
+        self.compose_setting: Callable[[], str] = lambda: AUTO_COMPOSE_MODE  # what the workspace has chosen; the owner sets it
         self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
         self.super_scout_token_threshold = int(super_scout_token_threshold)
         self.compact_agent_max_tokens = int(compact_agent_max_tokens)
@@ -926,11 +932,13 @@ class AutoRouterV2:
             tier_weights=dict(tier_weights) if tier_weights is not None else None,
         )
 
-    def select_compose_mode(self, k_bricks: int, requested: Optional[str] = None) -> str:
+    def select_compose_mode(self, k_bricks: int, requested: Optional[str] = None, fixed: Optional[str] = None) -> str:
         return select_compose_mode(
             k_bricks,
             requested=requested,
             k_threshold=self.compose_mode_k_threshold,
+            setting=self.compose_setting(),
+            fixed=fixed,
         )
 
     def classify_document_blind(
@@ -1478,8 +1486,8 @@ class AutoRouterV2:
                 )
                 if rescue_ids:
                     if eff_drop_l3:
-                        eff_compose = requested_compose_mode or (
-                            self.hippo_scattered_compose_mode or DEFAULT_HIPPO_V3_COMPOSE_MODE
+                        eff_compose = self.select_compose_mode(
+                            len(rescue_ids), requested_compose_mode or self.hippo_scattered_compose_mode, DEFAULT_HIPPO_V3_COMPOSE_MODE
                         )
                         branch_name = "hippo_v3_scattered_micro_brick"
                     else:
@@ -1611,8 +1619,8 @@ class AutoRouterV2:
                         used_mb_tokens = eff_mb_tokens
                         if eff_drop_l3:
                             final_branch = "hippo_v3_scattered_micro_brick"
-                            eff_compose = requested_compose_mode or (
-                                self.hippo_scattered_compose_mode or DEFAULT_HIPPO_V3_COMPOSE_MODE
+                            eff_compose = self.select_compose_mode(
+                                len(sel), requested_compose_mode or self.hippo_scattered_compose_mode, DEFAULT_HIPPO_V3_COMPOSE_MODE
                             )
                         else:
                             final_branch = "l3_plus_hippo_micro_brick"

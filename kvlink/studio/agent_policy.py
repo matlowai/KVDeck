@@ -36,6 +36,7 @@ from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
     extract_cached_tokens,
+    select_compose_mode_for_k,
 )
 from kvlink.studio.coding_tools import (
     MATCHED_FILE_TOOLS,
@@ -1892,7 +1893,10 @@ class KVOSPolicy:
             or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
             for b in mounted_bricks
         )
-        eff_compose_mode = "decay_blend" if (has_stripped or len(brick_ids) >= 3) else "naive_last"
+        setting = getattr(self.kernel, "compose_setting", None)  # what the workspace has chosen
+        eff_compose_mode = select_compose_mode_for_k(
+            len(brick_ids), k_threshold=None, stripped=has_stripped, setting=setting() if callable(setting) else None
+        )
         # #376 Bug #1 visibility: flag when tail_tokens >= brick_tokens on tail_only calls.
         tail_exceeds_bricks = bool(brick_tokens > 0 and tail_tokens >= brick_tokens)
 

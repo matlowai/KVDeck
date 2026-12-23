@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import (
+    AUTO_COMPOSE_MODE,
+    COMPOSE_MODES,
     DEFAULT_COMPOSE_MODE_K_THRESHOLD,
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -610,6 +612,7 @@ class BackendBridge:
         oracle_adapter: Optional[Any] = None,
     ) -> None:
         self.adapter = adapter
+        self.compose_setting: Callable[[], str] = lambda: AUTO_COMPOSE_MODE  # what the workspace has chosen; the runtime sets it
         self._is_thinking_override = is_thinking_model
         self._max_parallel_cap = max(1, int(max_parallel_cap))
         self._tier_override = tier
@@ -715,7 +718,7 @@ class BackendBridge:
         `last_stripped`: the last brick was parked without its recurrent state. The server refuses `naive_last` then (409),
         because that mode takes the state of the last brick, so `decay_blend` is used.
         """
-        if requested is not None and str(requested).strip():
+        if requested is not None and str(requested).strip() not in ("", AUTO_COMPOSE_MODE):
             return str(requested).strip()
 
         target = self.adapter if adapter is None else adapter
@@ -732,15 +735,18 @@ class BackendBridge:
         is_gdn = _is_gdn_or_helios_adapter(target) or ac_mode == "decay_blend" or cap_mode == "decay_blend"
         eff_k = int(k_bricks) if k_bricks is not None else (len(bricks_meta) if bricks_meta is not None else None)
         if eff_k is not None:
-            mode = select_compose_mode_for_k(
+            return select_compose_mode_for_k(
                 eff_k,
                 requested=requested,
                 k_threshold=k_threshold,
                 is_gdn=is_gdn,
                 native_kv_bricks=cap.native_kv_bricks,
+                setting=self.compose_setting(),
+                stripped=last_stripped,
             )
-            return "decay_blend" if last_stripped and is_gdn and mode == "naive_last" else mode
 
+        if is_gdn and self.compose_setting() in COMPOSE_MODES:
+            return self.compose_setting()
         if ac_mode:
             return ac_mode
         if cap_mode:

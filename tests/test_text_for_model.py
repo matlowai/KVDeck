@@ -97,6 +97,7 @@ cockpit_telemetry.py:load_sidecar_telemetry
 cockpit_telemetry.py:read_allowlisted_retro_records
 coding_ab.py:CodingABCoordinator._load_latest_session
 config_registry.py:RuntimeConfigStore._load
+config_registry.py:RuntimeConfigStore._read_compose_mode
 cuts.py:CutList._change
 cuts.py:CutList._read
 cuts.py:CutList.meet

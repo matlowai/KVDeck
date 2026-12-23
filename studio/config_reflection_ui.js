@@ -283,7 +283,7 @@ export function renderV051StatusBarHtml({ values = {}, corePresets = null } = {}
   const ksB = Number(values.keystone_boost_b ?? 1.5);
   const gamma = Number(values.gamma_gdn ?? 1.0);
   const l5mOn = Boolean(values.lightning_5m_enabled);
-  const composeMode = String(values.compose_mode || "jepa_gdn_ortho_sym_norm");
+  const composeMode = String(values.compose_mode || "auto");
   const coreStatus = corePresets?.active_core_status || {};
   const presetId = String(values.kvcore_active_preset || coreStatus.active_preset || "strict_systems_engineer_starter");
   const tombCount = Number(corePresets?.b10_tombstones?.count ?? coreStatus.b10_tombstone_count ?? 0);
@@ -296,9 +296,9 @@ export function renderV051StatusBarHtml({ values = {}, corePresets = null } = {}
       <span class="badge ${ksOn ? "badge-emerald" : ""}">${ksOn ? `b=${ksB.toFixed(2)}` : "0-diff off"}</span>
       <span class="badge ${gamma < 0.75 ? "badge-warn" : "badge-emerald"}">γ=${gamma.toFixed(1)}</span>
     </button>
-    <button type="button" class="config-arch-chip" data-config-group="keystone" title="Active KV Compose Mode">
+    <button type="button" class="config-arch-chip" data-config-group="keystone" title="How loaded files are joined">
       <span class="config-arch-k">Compose</span>
-      <span class="badge badge-emerald">${composeMode === "decay_blend" ? "decay_blend" : "K=8 sym_norm"}</span>
+      <span class="badge badge-emerald">${esc(composeMode)}</span>
     </button>
     <button type="button" class="config-arch-chip" data-config-group="lightning" title="Lightning-5M (5M-Token Tier) Sparse Paging">
       <span class="config-arch-k">5M Tier</span>
@@ -316,12 +316,12 @@ export function renderV051StatusBarHtml({ values = {}, corePresets = null } = {}
 /**
  * Pure helper: render Panel 1 (Keystone-KVB A9-Prod & gamma_gdn) + Panel 3 (Compose Mode Selector).
  */
-export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}) {
+export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}, composeField = {}) {
   const autoboostOn = Boolean(values.keystone_autoboost_enabled);
   const boostB = Number.isFinite(Number(values.keystone_boost_b)) ? Number(values.keystone_boost_b) : 1.5;
   const bayramOn = values.keystone_bayram_nope_exclusion !== undefined ? Boolean(values.keystone_bayram_nope_exclusion) : true;
   const gamma = Number.isFinite(Number(values.gamma_gdn)) ? Number(values.gamma_gdn) : 1.0;
-  const composeMode = String(values.compose_mode || "jepa_gdn_ortho_sym_norm");
+  const composeMode = String(values.compose_mode || "auto");
 
   const isDirty = (k) => savedValues[k] !== undefined && savedValues[k] !== values[k];
   const isGamma1 = Math.abs(gamma - 1.0) <= 0.05;
@@ -448,33 +448,16 @@ export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {})
     <div id="cfg-compose-mode-panel" class="config-feature-card ${isDirty("compose_mode") ? "is-dirty" : ""}" data-panel="compose_mode" data-field-key="compose_mode">
       <div class="config-feature-hdr">
         <div class="config-feature-title-wrap">
-          <span class="config-feature-title">KV Compose Mode</span>
+          <label class="config-feature-title" for="cfg-field-compose_mode">How loaded files are joined</label>
           <span class="badge badge-emerald">live</span>
         </div>
-        <code id="cfg-compose-mode-badge" class="config-mono-code">${esc(composeMode)}</code>
+        <select id="cfg-field-compose_mode" class="select-compact config-control" data-config-key="compose_mode">
+          ${(composeField.choices || [composeMode])
+            .map((ch) => `<option value="${esc(ch)}" ${composeMode === String(ch) ? "selected" : ""}>${esc(ch)}</option>`)
+            .join("")}
+        </select>
       </div>
-      <div id="cfg-compose-mode-seg" class="config-seg-grid" role="radiogroup" aria-label="KV Compose Mode selector">
-        <button
-          type="button"
-          class="config-seg-card ${composeMode === "jepa_gdn_ortho_sym_norm" ? "active" : ""}"
-          role="radio"
-          aria-checked="${composeMode === "jepa_gdn_ortho_sym_norm" ? "true" : "false"}"
-          data-compose-mode="jepa_gdn_ortho_sym_norm"
-        >
-          <span class="config-seg-top"><strong><code>jepa_gdn_ortho_sym_norm</code></strong><span class="badge badge-emerald">Code / Multi-Doc</span></span>
-          <span class="config-seg-desc"><code>K=8</code> order-invariant Löwdin · <code>75.0%</code> up to <code>4.52M</code> tok</span>
-        </button>
-        <button
-          type="button"
-          class="config-seg-card ${composeMode === "decay_blend" ? "active" : ""}"
-          role="radio"
-          aria-checked="${composeMode === "decay_blend" ? "true" : "false"}"
-          data-compose-mode="decay_blend"
-        >
-          <span class="config-seg-top"><strong><code>decay_blend</code></strong><span class="badge">Dialogue</span></span>
-          <span class="config-seg-desc">Chronological <code>k4_turn_overlap</code> · preserves temporal turn order (Table 55B)</span>
-        </button>
-      </div>
+      <span class="config-seg-desc">${esc(composeField.description || "")}</span>
     </div>
   `;
 }
@@ -1126,7 +1109,7 @@ export function initConfigAndReflectionUI({
           return `
             <section class="config-group-section" data-group-id="keystone">
               <h3 class="config-group-title">${esc(grp.label)}</h3>
-              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {})}
+              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {}, schema.find((f) => f.key === "compose_mode"))}
             </section>`;
         }
         if (grp.id === "lightning") {
@@ -1724,15 +1707,6 @@ export function initConfigAndReflectionUI({
         const val = Number.parseFloat(gammaBtn.dataset.gammaGdn || "1.0");
         if (Number.isFinite(val)) {
           draftValues.gamma_gdn = val;
-          renderConfigGroups();
-        }
-        return;
-      }
-      const composeBtn = ev.target.closest("[data-compose-mode]");
-      if (composeBtn && configSnapshot?.schema) {
-        const mode = String(composeBtn.dataset.composeMode || "").trim();
-        if (mode) {
-          draftValues.compose_mode = mode;
           renderConfigGroups();
         }
         return;

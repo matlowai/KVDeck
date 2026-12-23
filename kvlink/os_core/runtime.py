@@ -31,6 +31,8 @@ from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
 from kvlink.studio.adapters import (
+    AUTO_COMPOSE_MODE,
+    COMPOSE_MODES,
     DEFAULT_THINKING_MAX_TOKENS,
     KVBackendAdapter,
     MIN_THINKING_MAX_TOKENS,
@@ -47,6 +49,7 @@ from kvlink.studio.agent_gateway import (
     incremental_patch_l3_section,
 )
 from kvlink.studio.brick_fronts import RECIPE, RECIPES
+from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
 from kvlink.studio.hippocampal_index import HippocampalIndex
 from kvlink.studio.memory_core import (
     CausalEvent,
@@ -192,7 +195,10 @@ class KVOSRuntime:
         )
         self.system_prompt = system_prompt
         self._explicit_compose_mode = compose_mode
-        self.compose_mode = compose_mode or self.bridge.select_compose_mode(adapter)
+        self._auto_compose_mode = self.bridge.select_compose_mode(adapter)  # while the workspace has chosen nothing
+        self._last_compose_mode: Optional[str] = None  # sent with the last question
+        self._workspace_config = RuntimeConfigStore(workspace_config_path(self.workspace_root))
+        self.compose_setting = self.bridge.compose_setting = self._workspace_config.compose_setting
 
         custom_state_dir = Path(state_dir).resolve() if state_dir is not None else None
         eff_state_dir = custom_state_dir if custom_state_dir is not None else (self.workspace_root / ".kv_os")
@@ -548,7 +554,7 @@ class KVOSRuntime:
         receipt = {
             "schema": "kvfr-v1",
             "tier": self.tier.value,
-            "compose_mode": self.compose_mode,
+            "compose_mode": self._last_compose_mode or self.compose_mode,
             "soul_id": self.memory_core.soul.soul_id,
             "core_sha256": self.memory_core.compute_core_sha256()[:16],
             "ttft_ms": done.get("ttft_ms"),
@@ -746,7 +752,7 @@ class KVOSRuntime:
         )
         self.adapter = new_adapter
         new_cap = self.bridge.set_adapter(new_adapter, tier=tier)
-        self.compose_mode = self._explicit_compose_mode or self.bridge.select_compose_mode(new_adapter)
+        self._auto_compose_mode = self.bridge.select_compose_mode(new_adapter)
         # Re-bind Slot-0 handle lazily against the new adapter without touching _t0_text, SessionTree, or .kvcore
         self._t0_handle = None
 
@@ -866,6 +872,13 @@ class KVOSRuntime:
             if h:
                 ids.append(h)
         return ids
+
+    @property
+    def compose_mode(self) -> str:
+        """The mode without regard to which bricks are loaded."""
+        if self._explicit_compose_mode or self.compose_setting() == AUTO_COMPOSE_MODE:
+            return self._explicit_compose_mode or self._auto_compose_mode
+        return self.bridge.select_compose_mode(self.adapter)
 
     def compose_mode_for(self, brick_ids: Sequence[str], **options: Any) -> str:
         """The mode the user has set, or else the one that fits these bricks."""
@@ -2113,6 +2126,7 @@ class KVOSRuntime:
             brick_ids = None
             eff_compose = "none"
             eff_tail_only = False
+        self._last_compose_mode = eff_compose
 
         if self._pending_notices:
             self._last_delivered_notices = list(self._pending_notices)
@@ -2140,7 +2154,7 @@ class KVOSRuntime:
                 elif ev.get("type") == "loop_telemetry" and ev.get("triggered"):
                     self.extensions.emit("on_loop_detected", dict(ev))
                 elif ev.get("type") == "done":
-                    done_ev = ev
+                    ev = done_ev = {**ev, "compose_mode": eff_compose}
                 yield ev
         finally:
             close_fn = getattr(stream, "close", None)
@@ -2194,6 +2208,19 @@ class KVOSRuntime:
     # ------------------------------------------------------------------
     # Pi-Style Slash Command Router
     # ------------------------------------------------------------------
+
+    def _join_command(self, mode: str) -> dict[str, Any]:
+        """`/bus join [mode]`: show or set how loaded files are joined in this workspace, here and in Studio."""
+        said = ""
+        if mode:
+            try:
+                self._workspace_config.update({"compose_mode": mode})
+            except OSError as exc:
+                return {"ok": False, "error": f"The setting could not be saved: {exc}"}
+            said = self._workspace_config.compose_notice
+        now = self.compose_mode_for(self._active_engine_ids())
+        lines = [said, f"Loaded files are joined with: {self.compose_setting()} (now {now})", f"Choices: {AUTO_COMPOSE_MODE}, {', '.join(COMPOSE_MODES)}"]
+        return {"ok": True, "compose_setting": self.compose_setting(), "compose_mode": now, "output": "\n".join(filter(None, lines))}
 
     def handle_slash_command(self, line: str) -> dict[str, Any]:
         """Dispatch built-in Pi-style slash commands or dynamically loaded extension commands."""
@@ -2299,7 +2326,7 @@ class KVOSRuntime:
                 "Core commands: /model [spec] | /soul [name] | /core | /wrap [summary] | /check [path] | "
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /think | /reload | /help | /quit\n"
-                "KV / Session commands: /mount /ast-mount /yoink /reload-brick /bus "
+                "KV / Session commands: /mount /ast-mount /yoink /reload-brick /bus [join <mode>] "
                 "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch"
             )
             return {"ok": True, "output": help_txt}
@@ -2477,6 +2504,8 @@ class KVOSRuntime:
                     ]),
                 }
             return {"ok": True, "output": self.session_tree.render_tree()}
+        if cmd == "bus" and arg.split()[:1] == ["join"]:
+            return self._join_command(" ".join(arg.split()[1:]))
         if cmd == "bus":
             m = self.kv_manifest()
             return {"ok": True, "manifest": m, "output": json.dumps(m, indent=2)}

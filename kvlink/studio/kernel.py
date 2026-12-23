@@ -65,6 +65,7 @@ from kvlink.studio.adapters import (
     enforce_thinking_max_tokens,
     extract_cached_tokens,
     infer_backend_capability,
+    select_compose_mode_for_k,
     validate_dpo_scale,
     validate_loop_breaker_mode,
     validate_loop_detector_profile,
@@ -79,7 +80,6 @@ from kvlink.studio.arena import ArenaEngine
 from kvlink.studio.auto_router import (
     AutoRouterV2,
     register_kvb2_offload_brick as _register_kvb2_offload_brick,
-    select_compose_mode as _select_k_regime_compose_mode,
 )
 from kvlink.studio.brick_mount_guard import (
     REASON_BACKEND_REJECTED,
@@ -89,7 +89,7 @@ from kvlink.studio.brick_mount_guard import (
     compute_keyed_2r_mac,
     is_zero_filled_qsa_payload,
 )
-from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args
+from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio import line_ends
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
@@ -737,7 +737,7 @@ class StudioKernel:
             else (self.state_dir / f"vault_{ws_sha}.json")
         )
         self.runtime_params_path = self.state_dir / f"runtime_{ws_sha}.json"
-        self.config_store = RuntimeConfigStore(self.state_dir / f"config_{ws_sha}.json")
+        self.config_store = RuntimeConfigStore(workspace_config_path(self.workspace_root, self.state_dir))
         self.snapshots_path = self.state_dir / f"snapshots_{ws_sha}.json"
         self.pinned_libraries_path = self.state_dir / f"pinned_libraries_{ws_sha}.json"
         self.comments_dir = self.state_dir / "comments"
@@ -985,6 +985,7 @@ class StudioKernel:
             compose_mode_k_threshold=int(_cfg_vals.get("compose_mode_k_threshold", 8)),
             sigreg_margin_threshold=float(_cfg_vals.get("router_sigreg_margin_threshold", 0.047)),
         )
+        self.auto_router.compose_setting = lambda: self.compose_setting()  # late: a copy of a folder follows the folder
         self.cow_tracker = WorkspaceCoWTracker(
             self.hippocampal_index,
             skip_cosmetic=bool(_cfg_vals.get("ast_cow_skip_cosmetic", True)),
@@ -3061,6 +3062,14 @@ class StudioKernel:
             self._save_runtime_params()
             self.emit("state_sync", ev_meta)
         return {"ok": True, "runtime_params": self.get_runtime_params(), "bus_revision": self.bus_revision}
+
+    def compose_setting(self) -> str:
+        """How this workspace wants loaded files joined (`auto` or one of `COMPOSE_MODES`)."""
+        return self.config_store.compose_setting()
+
+    def _join_apart(self, handles: Sequence[str]) -> str:
+        """The mode for bricks of a scout, helper or swarm lane, which have always gone out as `naive_last`."""
+        return select_compose_mode_for_k(len(handles), setting=self.compose_setting(), fixed="naive_last")
 
     def get_studio_config(self) -> dict[str, Any]:
         """Return centralized UI-renderable runtime config schema, values, and presets."""
@@ -9487,6 +9496,7 @@ class StudioKernel:
                     eff_view.strip_summaries,
                     bool(self._active_coding_runners),  # look-alike bricks are kept apart only outside a coding run
                     getattr(self._chat_ctx, "thread_id", None),  # each conversation sees its own tool results
+                    self.compose_setting(),
                 )
                 pre_fast_key = (pre_rev, *fast_key_prefix, pre_sig)
                 if (
@@ -9750,12 +9760,14 @@ class StudioKernel:
                 )
                 # Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2);
                 # 3..7 bricks (or RAM/NVMe-reloaded STRIPPED bricks) use decay_blend;
-                # K >= compose_mode_k_threshold (default 8) switches automatically to jepa_gdn_ortho_sym_norm!
-                _k_thresh = int(self.config_store.get("compose_mode_k_threshold"))
-                if len(helios_ids) >= _k_thresh:
-                    eff_compose_mode = _select_k_regime_compose_mode(len(helios_ids), k_threshold=_k_thresh)
-                else:
-                    eff_compose_mode = "decay_blend" if (has_stripped or len(helios_ids) >= 3) else "naive_last"
+                # K >= compose_mode_k_threshold (default 8) switches automatically to jepa_gdn_ortho_sym_norm,
+                # all while the workspace has not chosen a mode.
+                eff_compose_mode = select_compose_mode_for_k(
+                    len(helios_ids),
+                    k_threshold=int(self.config_store.get("compose_mode_k_threshold")),
+                    setting=self.compose_setting(),
+                    stripped=has_stripped,
+                )
                 if skip_mount:
                     tot_toks = sum(int(m["tokens"]) for m in meta_list)
                     tot_pages = sum(int(m["pages"]) for m in meta_list)
@@ -9917,15 +9929,7 @@ class StudioKernel:
                 "bus_revision": snap_rev,
                 "checkpoint_id": mount_res["checkpoint_id"],
                 "helios_brick_ids": [m["helios_brick_id"] for m in brick_meta],
-                "compose_mode": mount_res.get("compose_mode") or (
-                    "decay_blend"
-                    if any(
-                        str(b.get("state_kind") or "").upper() == "STRIPPED"
-                        or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
-                        for b in gpu_bricks
-                    )
-                    else "naive_last"
-                ),
+                "compose_mode": mount_res["compose_mode"],
                 "compose_ms": round(float(mount_res["compose_ms"]), 2),
                 "extract_total_ms": round(extract_total_ms, 2),
                 "compiled_count": sum(1 for m in brick_meta if not m["cached"]),
@@ -13381,7 +13385,7 @@ class StudioKernel:
                             if isinstance(ex, Mapping) and ex.get("helios_brick_id"):
                                 extracted_ids.append(str(ex["helios_brick_id"]))
                         if extracted_ids:
-                            mb = self.adapter.mount_bus(extracted_ids, compose_mode="naive_last", gamma=0.65)
+                            mb = self.adapter.mount_bus(extracted_ids, compose_mode=self._join_apart(extracted_ids), gamma=0.65)
                             if isinstance(mb, Mapping) and mb.get("checkpoint_id"):
                                 scout_ckpt = str(mb["checkpoint_id"])
                     except Exception:
@@ -13582,7 +13586,7 @@ class StudioKernel:
                             if isinstance(ex, Mapping) and ex.get("helios_brick_id"):
                                 ex_ids.append(str(ex["helios_brick_id"]))
                         if ex_ids:
-                            mb = self.adapter.mount_bus(ex_ids, compose_mode="naive_last", gamma=0.65)
+                            mb = self.adapter.mount_bus(ex_ids, compose_mode=self._join_apart(ex_ids), gamma=0.65)
                             if isinstance(mb, Mapping) and mb.get("checkpoint_id"):
                                 sub_ckpt = str(mb["checkpoint_id"])
                     except Exception:
@@ -14283,6 +14287,7 @@ class StudioKernel:
                         "bus_revision": pinned_bus_rev,
                         "checkpoint_id": pinned_ckpt,
                         "compose_ms": mount_info["compose_ms"],
+                        "compose_mode": mount_info.get("compose_mode"),
                         "extract_total_ms": mount_info["extract_total_ms"],
                         "total_tokens": mount_info["total_tokens"],
                         "total_pages": mount_info["total_pages"],
@@ -14749,6 +14754,7 @@ class StudioKernel:
             "bus_revision": last_round_mount_info.get("bus_revision", self.bus_revision),
             "ttft_ms": last_rr.get("ttft_ms", last_stats.get("ttft_ms", 0.0)),
             "compose_ms": last_round_mount_info.get("compose_ms", 0.0) if use_native_kv else 0.0,
+            "compose_mode": last_round_mount_info.get("compose_mode") if use_native_kv else None,
             "total_ms": turn_total_ms,
             "prompt_tokens": last_rr.get("prompt_tokens", last_stats.get("prompt_tokens", last_round_mount_info.get("total_tokens", 0))),
             "cached_tokens": agg_cached,
@@ -15547,7 +15553,7 @@ class StudioKernel:
                     self.emit("swarm_lane_tick", tick)
 
                     t_mb = time.perf_counter()
-                    mres = self.adapter.mount_bus(helios_ids, compose_mode="naive_last", gamma=0.65)
+                    mres = self.adapter.mount_bus(helios_ids, compose_mode=self._join_apart(helios_ids), gamma=0.65)
                     mb_wall_ms = (time.perf_counter() - t_mb) * 1000.0
                     raw_compose = float(mres.get("compose_ms") or 0.0)
                     compose_ms = raw_compose if raw_compose > 0.0 else mb_wall_ms

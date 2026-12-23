@@ -7,13 +7,18 @@ in the Studio UI from `schema`, and translated into exact Flare CLI flags via
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from kvlink.studio.adapters import (
+    AUTO_COMPOSE_MODE,
+    COMPOSE_MODES,
     DEFAULT_DPO_SCALE,
     DEFAULT_LOOP_BREAKER_MODE,
     DEFAULT_LOOP_DETECTOR_PROFILE,
@@ -632,11 +637,15 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
     ConfigField(
         key="compose_mode",
         group="keystone",
-        label="KV Compose Mode",
+        label="How loaded files are joined",
         kind="select",
-        default="jepa_gdn_ortho_sym_norm",
-        choices=("jepa_gdn_ortho_sym_norm", "decay_blend"),
-        description="jepa_gdn_ortho_sym_norm (default code/multi-doc: K=8 order-invariant Lowdin, 75.0% up to 4.52M tok) vs decay_blend (chronological k4_turn_overlap dialogue per Table 55B).",
+        default=AUTO_COMPOSE_MODE,
+        choices=(AUTO_COMPOSE_MODE, *COMPOSE_MODES),
+        description=(
+            "auto: chats change from decay_blend to jepa_gdn_ortho_sym_norm at 8 loaded bricks, Studio's coding agent always uses "
+            "decay_blend. With 9 and 17 bricks decay_blend got 778 and jepa_gdn_ortho_sym_norm 763 of 1,120 answers right "
+            "(one seed set, one model), too close to call."
+        ),
     ),
     # --- Lightning-5M (5M-Token Tier) Opt-In ---
     ConfigField(
@@ -914,21 +923,76 @@ def build_structured_config_views(values: Mapping[str, Any]) -> dict[str, Any]:
             "sm120_scan_ms_range": "4.1-11.1 ms",
             "virtual_mrope_scatter_us": 25.2,
         },
-        "compose_mode": str(values.get("compose_mode", "jepa_gdn_ortho_sym_norm")),
+        "compose_mode": str(values.get("compose_mode", AUTO_COMPOSE_MODE)),
         "kvcore": {
             "active_preset": str(values.get("kvcore_active_preset", "strict_systems_engineer_starter")),
         },
     }
 
 
+def workspace_config_path(workspace_root: str | Path, state_dir: Optional[str | Path] = None) -> Path:
+    """The settings file of a workspace, for Studio, `kvdeck chat` and `kvdeckd` alike. Creates nothing."""
+    root = Path(workspace_root).resolve(strict=False)
+    home = state_dir or os.environ.get("KVLINK_STATE_DIR") or Path.home() / ".local" / "state" / "kvlink"
+    return Path(home) / f"config_{hashlib.sha256(str(root).encode('utf-8')).hexdigest()[:12]}.json"
+
+
 class RuntimeConfigStore:
     """Validated, JSON-persisted single-source-of-truth config store for Studio & runners."""
+
+    # The mode is kept in the file under a key of its own. Studio used to write its former default into `compose_mode` with
+    # every other setting, though nothing followed it, so that value says nothing about what the user wants.
+    _COMPOSE_KEY = "workspace_compose_mode"
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self._path = Path(path) if path is not None else None
         self._values: dict[str, Any] = default_config_values()
+        self._compose_stamp: Any = None
+        self.compose_notice = ""
         if self._path is not None and self._path.is_file():
             self._load()
+        self._read_compose_mode()
+
+    def _known_compose_mode(self, raw: Any) -> str:
+        """A mode this version knows, else `auto` and one line that says so."""
+        mode = str(raw or AUTO_COMPOSE_MODE).strip()
+        if mode == AUTO_COMPOSE_MODE or mode in COMPOSE_MODES:
+            self.compose_notice = ""
+            return mode
+        self.compose_notice = f"compose_mode {mode[:60]!r} is not known here, so auto is used. Known: {', '.join((AUTO_COMPOSE_MODE, *COMPOSE_MODES))}"
+        print(f"[kvdeck] {self.compose_notice}", file=sys.stderr, flush=True)
+        return AUTO_COMPOSE_MODE
+
+    def _file_stamp(self) -> tuple[int, int, int]:
+        st = self._path.stat()
+        return st.st_mtime_ns, st.st_size, st.st_ino
+
+    def _read_compose_mode(self) -> None:
+        """Take over the mode from the file if the file has changed: Studio and `kvdeck chat` can both be open and set it."""
+        if self._path is None:
+            return
+        try:
+            stamp = self._file_stamp()
+            if stamp == self._compose_stamp:
+                return
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raw, stamp = {}, None
+            if self._compose_stamp is None:
+                return
+        except (OSError, ValueError):
+            return
+        self._compose_stamp = stamp
+        if isinstance(raw, Mapping):
+            old = raw.get("compose_mode")  # written by an older Studio; only a choice of the user can have put this value there
+            self._values["compose_mode"] = self._known_compose_mode(
+                raw.get(self._COMPOSE_KEY, old if old == "decay_blend" else AUTO_COMPOSE_MODE)
+            )
+
+    def compose_setting(self) -> str:
+        """How this workspace wants loaded files joined, as it stands now: `auto` or one of `COMPOSE_MODES`."""
+        self._read_compose_mode()
+        return str(self._values["compose_mode"])
 
     def _load(self) -> None:
         if self._path is None or not self._path.is_file():
@@ -941,7 +1005,7 @@ class RuntimeConfigStore:
             return
         for k, v in raw.items():
             field = FIELD_BY_KEY.get(str(k))
-            if field is None:
+            if field is None or field.key == "compose_mode":  # see _read_compose_mode
                 continue
             try:
                 self._values[field.key] = field.validate(v)
@@ -951,20 +1015,27 @@ class RuntimeConfigStore:
     def _save(self) -> None:
         if self._path is None:
             return
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # Studio keeps texts of files there
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self._values, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        kept = {k: v for k, v in self._values.items() if k != "compose_mode"}
+        kept[self._COMPOSE_KEY] = self._values["compose_mode"]
+        tmp.write_text(json.dumps(kept, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(self._path)
+        self._compose_stamp = self._file_stamp()
 
     def values(self) -> dict[str, Any]:
+        self._read_compose_mode()
         return dict(self._values)
 
     def get(self, key: str) -> Any:
         if key not in FIELD_BY_KEY:
             raise KeyError(f"Unknown config key: {key!r}")
+        if key == "compose_mode":
+            return self.compose_setting()
         return self._values[key]
 
     def update(self, patch: Mapping[str, Any]) -> dict[str, Any]:
+        self._read_compose_mode()  # or saving another setting would put back an older mode
         flat_patch = normalize_config_patch(patch)
         validated: dict[str, Any] = {}
         restart_keys: list[str] = []
@@ -974,7 +1045,7 @@ class RuntimeConfigStore:
             field = FIELD_BY_KEY.get(key)
             if field is None:
                 raise ValueError(f"Unknown config key: {key!r}")
-            clean = field.validate(v)
+            clean = self._known_compose_mode(v) if key == "compose_mode" else field.validate(v)
             validated[key] = clean
             if self._values.get(key) != clean:
                 if field.requires_restart:
@@ -1010,4 +1081,5 @@ class RuntimeConfigStore:
                 for pid, p in CONFIG_PRESETS.items()
             },
             **build_structured_config_views(vals),
+            **({"compose_notice": self.compose_notice} if self.compose_notice else {}),
         }

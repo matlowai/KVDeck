@@ -606,7 +606,7 @@ class TestStudioUIEndToEndServer(unittest.TestCase):
         self.assertEqual(cfg["lightning_5m"]["k_cand"], 8192)
         self.assertAlmostEqual(cfg["lightning_5m"]["vram_budget_gib_fp8_5m"], 5.96)
 
-        self.assertEqual(cfg["compose_mode"], "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(cfg["compose_mode"], "auto")
         self.assertEqual(cfg["kvcore"]["active_preset"], "strict_systems_engineer_starter")
         self.assertIsNone(cfg["kvcore"]["stale_bleed_pct"])
         self.assertEqual(cfg["kvcore"]["stale_bleed_status"], "unmeasured")
@@ -715,9 +715,7 @@ class TestStudioV051FrontendHooksAndRenderers(unittest.TestCase):
             "5.96 GiB FP8 @ 5M tok",
             "4.1–11.1 ms SM120 scan",
             "25.2 µs virtual MRoPE scatter",
-            "jepa_gdn_ortho_sym_norm",
-            "decay_blend",
-            "k4_turn_overlap",
+            "cfg-field-compose_mode",
             "strict_systems_engineer_starter",
             "exploratory_architect_starter",
             "B10 Cascading Tombstones",
@@ -760,7 +758,7 @@ class TestStudioV051FrontendHooksAndRenderers(unittest.TestCase):
           keystone_bayram_nope_exclusion: true,
           gamma_gdn: 1.0,
           compose_mode: "jepa_gdn_ortho_sym_norm",
-        }}, {{}});
+        }}, {{}}, {{ choices: ["auto", "decay_blend", "jepa_gdn_ortho_sym_norm"] }});
         for (const tok of [
           "Keystone-AutoBoost",
           "Bayram NoPE",
@@ -771,7 +769,7 @@ class TestStudioV051FrontendHooksAndRenderers(unittest.TestCase):
           "+63%",
           "jepa_gdn_ortho_sym_norm",
           "decay_blend",
-          "Table 55B",
+          "cfg-field-compose_mode",
         ]) {{
           if (!ksHtml.includes(tok)) throw new Error("Keystone/Compose HTML missing: " + tok);
         }}

@@ -1040,7 +1040,7 @@ def compute_effective_config(
     )
 
     # 5. compose_mode (unified 3-regime law)
-    req_compose = req.get("compose_mode") or stored_vals.get("compose_mode") or "jepa_gdn_ortho_sym_norm"
+    req_compose = req.get("compose_mode") or stored_vals.get("compose_mode") or "auto"
     compose_supported = bool(bcap.native_kv_bricks)
     k_active = len(getattr(kernel, "active_bricks", ()) or ())
     eff_compose = (
@@ -1050,10 +1050,13 @@ def compute_effective_config(
             k_threshold=int(stored_vals.get("compose_mode_k_threshold", 8) or 8),
             is_gdn=bool(bcap.supports_cuda_gdn_ortho),
             native_kv_bricks=compose_supported,
+            setting=stored_vals.get("compose_mode"),
         )
         if compose_supported
         else "none"
     )
+    if req_compose == "auto" and compose_supported:
+        req_compose = eff_compose  # nothing was asked for, so nothing was overridden
     _rec(
         "compose_mode",
         requested=req_compose,

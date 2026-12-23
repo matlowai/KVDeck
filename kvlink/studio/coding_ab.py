@@ -38,6 +38,7 @@ from kvlink.studio.agent_policy import (
     validate_compaction,
     validate_turn_timeout,
 )
+from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
 from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary, installed_pi
 from kvlink.typed_text import as_typed
 
@@ -371,8 +372,12 @@ class CodingABCoordinator:
                 adapter=self.primary_kernel.adapter,
                 state_dir=Path(self.primary_kernel.state_dir) / "ab_aux_states" / uuid.uuid4().hex[:8],
             )
+            # Its settings are not kept in its own state folder: a copy follows this folder, another folder its own workspace.
             if resolved in self._copies_of_this_folder:
                 aux.take_over_cuts(self.primary_kernel)
+                aux.compose_setting = self.primary_kernel.compose_setting
+            else:
+                aux.compose_setting = RuntimeConfigStore(workspace_config_path(resolved, self.primary_kernel.state_dir)).compose_setting
             self._aux_kernels[resolved] = aux
             return aux
 
