@@ -945,6 +945,43 @@ def _nvidia_smi_gpu0() -> dict[str, Any]:
         }
 
 
+class GpuReading:
+    """The last answer of `nvidia-smi`, for display. The call takes about 0.1 s, and every question used to wait for it.
+
+    Up to `FRESH` seconds old it is used as it is; up to `USABLE` it is used and a new one is fetched in the background;
+    older ones are not used. `age_s` says how old it is. Decisions about memory use the model server's own numbers.
+    """
+
+    FRESH, USABLE = 2.0, 30.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen: Optional[tuple[float, dict[str, Any]]] = None
+        self._fetching = False
+
+    def _fetch(self) -> dict[str, Any]:
+        try:
+            new = _nvidia_smi_gpu0()
+            with self._lock:
+                self._seen = (time.monotonic(), new)
+            return new
+        finally:
+            self._fetching = False
+
+    def get(self) -> dict[str, Any]:
+        with self._lock:
+            seen, age = self._seen, time.monotonic() - self._seen[0] if self._seen else 0.0
+            usable = seen is not None and age <= self.USABLE and seen[1].get("provenance") == "measured"
+            start = usable and age > self.FRESH and not self._fetching
+            if start:
+                self._fetching = True
+        if not usable or seen is None:
+            return {**self._fetch(), "age_s": 0.0}
+        if start:
+            threading.Thread(target=self._fetch, name="gpu-reading", daemon=True).start()
+        return {**seen[1], "age_s": round(age, 1)}
+
+
 def _read_host_meminfo(meminfo_path: Path = Path("/proc/meminfo")) -> dict[str, Any]:
     """Read real Linux `/proc/meminfo` with global 14 GiB safety floor."""
     try:
@@ -1430,6 +1467,7 @@ class HeliosAdapter:
         self.nvme_root = Path(nvme_root) if nvme_root else DEFAULT_NVME_ROOT
         self.brick_ns = brick_ns
         self.resident_weight_bytes, self.engram_ram_bytes, self._weights_provenance = _measure_weight_bytes(self.weights_dir)
+        self._gpu = GpuReading()
         self._cache_lock = threading.Lock()
         # One adapter can serve several kernels. Keep the previous plan pinned
         # until its replacement has been completely extracted and mounted.
@@ -2078,7 +2116,7 @@ class HeliosAdapter:
         }
 
     def vram_map(self) -> dict[str, Any]:
-        nv = _nvidia_smi_gpu0()
+        nv = self._gpu.get()
         gm = self.metrics()
         bricks_probe = self.list_engine_bricks()
         bricks_data = bricks_probe.get("data") if bricks_probe.get("supported") else None
