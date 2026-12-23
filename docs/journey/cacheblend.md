@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Date | December 22, 2026 |
+| Date | December 22 and 23, 2026 |
 | Model | Qwen3-8B, thinking off, always the most likely token |
 | Engine | vLLM 0.11.0 with LMCache 0.3.10 for all rows, one RTX PRO 6000 Blackwell card |
 | Files | 20 sets: 12 with 8 ordinary files each (10,560 to 16,640 tokens), 8 with 7 look-alike settings files (4,480 to 7,104 tokens) |
@@ -35,6 +35,23 @@ We had decided before the test to count "which value is the largest" apart, beca
 
 Bricks against CacheBlend as documented: better on 102 questions, worse on 7, ahead in all 20 sets. Against the repaired version: better on 13, worse on 13.
 
+## Files stored one by one
+
+*Added on December 23. The rule for judging it was written down before the first answer.*
+
+In the test above, all files were stored in one read. CacheBlend's paper is about a harder case: every file is stored alone, and the pieces meet only later. So we ran the same 560 questions that way, with our repaired mask.
+
+| | Right, of 560 | Share, with the range over the 20 sets |
+|---|---|---|
+| Normal reading | 529 | 94.5% (92.0 to 96.8) |
+| Our bricks, each stored behind the files before it | 508 | 90.7% (87.9 to 93.8) |
+| Stored alone, 15% read again, *with our repair* | **263** | 47.0% (36.2 to 57.5) |
+| Stored alone, nothing read again | **29** | 5.2% (3.2 to 7.1) |
+
+**The idea of CacheBlend works:** reading 15% again was better in all 20 sets. **On these files it is not enough:** it stayed about 44 points behind bricks that had read their neighbours. On look-alike settings files it got 47 of 224, on ordinary files 216 of 336.
+
+Storing files alone keeps one real advantage: each file is stored once, and it does not matter which others come with it. Our bricks need an order, and repairs when it changes. We tested only 15%, on one small model, with thinking off, in one run.
+
 ## What goes wrong, and who found it first
 
 A token that is read again should see only the text before it. In LMCache 0.3.10 the tokens that are read again are lined up with the *end* of the text, so early ones can also see what comes after them.
@@ -53,7 +70,7 @@ We checked our repair by reading *all* tokens again. That must give the same as 
 
 ## What this does not show
 
-- **It is no win for our way of storing.** With the mask repaired, both are equal here. Reading 15% again neither helped nor hurt.
+- **It is no win for our way of storing.** With the mask repaired, both are equal when they use the same stored files. Reading 15% again then neither helped nor hurt. It is storing files behind each other that makes the difference, and [others did that before us](kv-cache-as-ram.md).
 - **Both have the same weak spot.** With the files in a new order, bricks got 149 of 180, the repaired CacheBlend 148, normal reading 171. In the stored order and after a file was taken out, all three were level.
 - One small model with thinking off, one run, one release of LMCache. The authors' own research code was not tested. From reading it, it uses the same simple mask.
 - The separator from the documentation breaks on Qwen3's tokenizer, so we used another one.
