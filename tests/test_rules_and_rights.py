@@ -172,7 +172,7 @@ def test_a_lock_that_is_not_understood_is_named(k: StudioKernel, what: str) -> N
 def test_other_unknown_keys_are_named_but_stop_nothing(k: StudioKernel, capsys: pytest.CaptureFixture) -> None:
     write_rules(k, json.dumps({"skin": "x", "note": "mine", "locked_paths": ["one.md"]}))
     assert not k.guardrails.damage() and not k.model_may_see("one.md") and k.model_may_see("two.md")
-    assert "without effect: note, skin" in capsys.readouterr().out
+    assert "without effect: note, skin" in capsys.readouterr().err
 
 
 def test_rules_that_are_nested_without_end(k: StudioKernel, tmp_path: Path) -> None:

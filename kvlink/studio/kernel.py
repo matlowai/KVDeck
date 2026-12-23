@@ -406,7 +406,7 @@ _INCOGNITO_TOOLS = frozenset((
 ))
 
 
-_MARK = re.compile(r"\n\[\.\.\. EXCISED (\d+) chars from KV \.\.\.\]\n")  # what stands in a brick where something was cut out
+_MARK = cuts.MARKS
 
 
 def _same_version(expected: str, text: Optional[str]) -> bool:
@@ -690,17 +690,12 @@ class StudioKernel:
         self.studio_ui_dir = Path(studio_ui_dir) if studio_ui_dir else _resolve_default_studio_ui_dir()
         self.auto_persist = auto_persist
 
-        ws_sha = hashlib.sha256(str(self.workspace_root).encode("utf-8")).hexdigest()[:12]
+        ws_sha = cuts.project_name(self.workspace_root)
         default_home_state = Path.home() / ".local" / "state" / "kvlink"
         if state_dir is not None:
             resolved_state_dir = Path(state_dir).resolve(strict=False)
-        elif os.environ.get("KVLINK_STATE_DIR"):
-            resolved_state_dir = Path(os.environ["KVLINK_STATE_DIR"]).resolve(strict=False)
-        elif self.guardrails.audit_path.parent != default_home_state:
-            # Co-locate external state alongside caller's external audit_path (ideal for isolated tests)
-            resolved_state_dir = self.guardrails.audit_path.parent.resolve(strict=False)
         else:
-            resolved_state_dir = default_home_state
+            resolved_state_dir = cuts.state_folder(self.guardrails.audit_path)
         try:
             state_dir_is_new = not resolved_state_dir.exists()
             resolved_state_dir.mkdir(parents=True, exist_ok=True)
@@ -810,8 +805,7 @@ class StudioKernel:
         self._fronts = bf.FrontStore(self.state_dir / f"fronts_{ws_sha}.json" if auto_persist else None)
         self._cuts_of_a_copy = False  # this folder is a copy for a comparison; its cuts are those of the folder it was copied from
         self._cuts_made = False  # the file of saved sets remembers it, so that a list of cuts that is gone is noticed
-        self._cuts = cuts.CutList(self.state_dir / "cuts" if auto_persist else None, f"cuts_{ws_sha}", lambda: self._cuts_made,
-                                  files=lambda name: self.workspace_root / name)
+        self._cuts = cuts.list_of(self.workspace_root, self.state_dir if auto_persist else None, lambda: self._cuts_made)
         self._cuts_seen: tuple[int, set[str]] = (self._cuts.version, set(self._cuts.ids()))
         self._cuts_held: dict[str, tuple[int, int, int]] = {}  # brick -> version of the list and text (hash, length) that fit
         self.cut_followed: dict[str, tuple[dict[str, Any], ...]] = {}  # files that were edited where something is cut out
@@ -4897,9 +4891,9 @@ class StudioKernel:
 
     # What agents may change in a file with a cut: passages away from it. They see the file with a gap. Writing that back
     # would delete the person's text on disk.
-    CUT_WAITS = "This file cannot be read now. The person has to decide about a cut in it."
-    CUT_NEAR = "The person cut something out near this place, so an agent cannot change it. Change a passage further away, or ask the person."
-    CUT_WHOLE = "The person cut something out of this file. An agent can only replace passages in it (edit_file), not write it as a whole."
+    CUT_WAITS = cuts.WAITS
+    CUT_NEAR = cuts.NEAR
+    CUT_WHOLE = cuts.WHOLE.format("edit_file")
 
     def has_cut(self, rel_posix: str) -> bool:
         return self._cuts.touches(self._cut_path(rel_posix))
@@ -4908,59 +4902,17 @@ class StudioKernel:
         if principal == "agent" and resolved.exists() and self.has_cut(rel_posix):
             raise AccessDeniedByGuardrail(rel_posix, self.CUT_WHOLE, actor=principal, mode="ro")
 
-    def _free_lines(self, after: cuts.AfterCuts, seen: str) -> str:
-        """Which lines, counted as read_file shows them, an agent may change in a file with a cut."""
-        free, at = [], 0
-        for n, line in enumerate(seen.split("\n"), 1):
-            a, b = after.in_file(line_ends.place_of(after.text, at), line_ends.place_of(after.text, at + len(line)))
-            at += len(line) + 1
-            if line.strip() and not self._marks(line) and not any(a < y + cuts.SIDE and b > x - cuts.SIDE for x, y in after.gaps):
-                if free and free[-1][1] >= n - 1:
-                    free[-1][1] = n
-                else:
-                    free.append([n, n])
-            elif free and not line.strip() and free[-1][1] == n - 1:
-                free[-1][1] = n  # a blank line between two free ones does not end the stretch
-        if not free:
-            return " No whole line of this file is far enough away."
-        said = ", ".join(f"{a}" if a == b else f"{a} to {b}" for a, b in free[:12])
-        return f" Lines you can change: {said}{' and more' if len(free) > 12 else ''}. Leave the mark of the cut out of old_text and new_text."
-
     def edit_beside_cuts(self, rel_posix: str, old_text: str, new_text: str) -> dict[str, Any]:
-        """Replace a passage of a file with a cut for an agent, who sees the file with a gap. Nothing is written here.
-
-        `old_text` has to stand once in what the agent sees. Refused near a cut, that is at the mark or within the characters
-        by which the cut is found again. Else `updated` is the whole new file, and `expected_hash` that of the old one.
-        """
+        """Replace a passage of a file with a cut for an agent, who sees the file with a gap (`cuts.edit_beside`). Nothing is
+        written here. `updated` is the whole new file, and `expected_hash` that of the old one."""
         name = self._cut_path(rel_posix)
         whole = self._whole_text(name)
         try:
             after = self._after_cuts(name, whole)
         except cuts.CutUnclear:
             return {"error": self.CUT_WAITS}
-        seen, old, new = line_ends.plain(after.text), line_ends.plain(old_text), line_ends.plain(new_text)
-        count = seen.count(old)
-        if count != 1:
-            return {"count": count, "seen": seen}
-        i = seen.index(old)
-        a, b = after.in_file(line_ends.place_of(after.text, i), line_ends.place_of(after.text, i + len(old)))
-        if self._marks(new) or any(a < y + cuts.SIDE and b > x - cuts.SIDE for x, y in after.gaps):
-            return {"error": self.CUT_NEAR + self._free_lines(after, seen)}
-        updated = line_ends.plain(whole[:a]) + new + line_ends.plain(whole[b:])
-        # The words beside the cut are counted when it is looked for. All of these the agent can see.
-        for x, y in after.gaps:
-            for p, q in ((max(0, x - cuts.SIDE), x), (y, min(len(whole), y + cuts.SIDE))):
-                beside = line_ends.plain(whole[p:q])
-                if beside and not any(p < y2 and q > x2 for x2, y2 in after.gaps) and line_ends.plain(whole).count(beside) != updated.count(beside):
-                    return {"error": self.CUT_NEAR}
-        new_whole = line_ends.text_of(line_ends.as_before(whole.encode("utf-8", errors="surrogatepass"), updated))
-        try:
-            then = self._cuts.apply(name, new_whole)
-        except cuts.CutUnclear:
-            return {"error": self.CUT_NEAR}
-        if [new_whole[x:y] for x, y in then.gaps] != [whole[x:y] for x, y in after.gaps]:
-            return {"error": self.CUT_NEAR}
-        return {"count": 1, "seen": seen, "updated": updated, "expected_hash": _content_hash(whole)}
+        done = cuts.edit_beside(after, whole, old_text, new_text, lambda text: self._cuts.apply(name, text))
+        return {**done, "expected_hash": _content_hash(whole)} if "updated" in done else done
 
     def texts_so_far(self) -> tuple[int, int]:
         """Take this before the first file is read for a request. It changes when a file is forgotten or something is cut."""
@@ -4976,7 +4928,7 @@ class StudioKernel:
             path = self.guardrails.canonicalize_path(str(rel_path))[1]
         except AccessDeniedByGuardrail:
             path = str(rel_path)
-        return path.lower() if os.path.normcase("A") == "a" or sys.platform == "darwin" else path
+        return cuts.one_name(path)
 
     def _after_cuts(self, name: str, text: str) -> cuts.AfterCuts:
         try:

@@ -19,9 +19,10 @@ from __future__ import annotations
 import ast
 import fnmatch
 import hashlib
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import (
     MIN_BRICK_TOKENS,
@@ -61,7 +62,37 @@ _IGNORED_DIRS = frozenset({
     "target",
 })
 
+# Only for an index that is given no rules. The chat asks Guardrails (`visible` below).
 _SECRET_PATTERNS = (".env", ".env.*", "*.pem", "*.key", ".npmrc", ".kvstudio", ".kvstudio/*")
+
+
+def _in_ignored_dir(rel_path: str) -> bool:
+    return any(part in _IGNORED_DIRS for part in Path(rel_path).parts)
+
+
+def files_in_order(root: Path, may_enter: Callable[[str], bool]) -> Iterator[str]:
+    """The names of the files that `sorted(root.rglob("*"))` finds, without those in folders that are not to be entered."""
+    rest: list[tuple[str, bool]] = [("", True)]
+    while rest:
+        name, is_folder = rest.pop()
+        if not is_folder:
+            yield name
+            continue
+        if name and not may_enter(name):
+            continue
+        found = []
+        try:
+            with os.scandir(root / name) as entries:
+                for entry in entries:
+                    try:
+                        folder = entry.is_dir(follow_symlinks=False)
+                        if folder or entry.is_file():
+                            found.append((entry.name, folder))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        rest += [(f"{name}/{n}" if name else n, folder) for n, folder in sorted(found, reverse=True)]
 
 
 def _is_allowed_workspace_rel(rel_path: str, _tags: Sequence[str] = ()) -> bool:
@@ -282,11 +313,29 @@ class ASTSymbolIndex:
         guardrail_allow: Optional[Callable[[str, Sequence[str]], bool]] = None,
         read: Optional[Callable[[str, Path], Optional[str]]] = None,
         cut_state: Callable[[str], int] = lambda _rel: 0,
+        visible: Optional[Callable[[str], bool]] = None,
+        may_enter: Callable[[str], bool] = lambda _folder: True,
+        cut_text: Optional[Callable[[Path], Optional[str]]] = None,
     ) -> None:
-        """`read` and `cut_state` are those of `StudioMemSearchIndex.sync_from_workspace`. Without `read`: the file as it is."""
+        """`visible`: which files may be found at all, asked once for each file and `sync`. `may_enter`: whether there can be
+        such a file in this folder.
+
+        `cut_text`: what is left of a file that something was cut out of. None: nothing was. Empty: nobody can tell what.
+
+        `read` and `cut_state` are those of `StudioMemSearchIndex.sync_from_workspace`. Without `read`: the file as it is."""
         self.workspace_root = Path(workspace_root).resolve()
         self._read, self._cut_state = read, cut_state
-        self._allow = guardrail_allow or _is_allowed_workspace_rel
+        self._may_enter = may_enter
+        self._cut_text = cut_text
+        self._asked: dict[str, bool] = {}
+
+        def allow_visible(rel: str, _tags: Sequence[str] = ()) -> bool:
+            assert visible is not None
+            if rel not in self._asked:
+                self._asked[rel] = not _in_ignored_dir(rel) and visible(rel)
+            return self._asked[rel]
+
+        self._allow = guardrail_allow or (allow_visible if visible is not None else _is_allowed_workspace_rel)
         self.mem_search = StudioMemSearchIndex(db_path=db_path, guardrail_allow=self._allow)
 
         self.files: dict[str, ASTFileRecord] = {}
@@ -304,13 +353,7 @@ class ASTSymbolIndex:
         rel_files: list[str] = []
         if not self.workspace_root.exists():
             return rel_files
-        for path in sorted(self.workspace_root.rglob("*")):
-            if not path.is_file():
-                continue
-            try:
-                rel = path.relative_to(self.workspace_root).as_posix()
-            except ValueError:
-                continue
+        for rel in files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _IGNORED_DIRS and self._may_enter(folder)):
             if not self._allow(rel, ()):
                 continue
             rel_files.append(rel)
@@ -557,6 +600,11 @@ class ASTSymbolIndex:
 
         return edges
 
+    def left_of(self, path: Path, plain: Callable[[], str]) -> Optional[str]:
+        """The text of a file without what was cut out of it. `plain` reads it if nothing was. None: nothing may be read now."""
+        left = self._cut_text(path) if self._cut_text is not None else None
+        return plain() if left is None else left or None
+
     def sync(
         self,
         rel_files: Optional[Sequence[str]] = None,
@@ -564,6 +612,7 @@ class ASTSymbolIndex:
         residency_by_file: Optional[Mapping[str, str]] = None,
     ) -> dict[str, Any]:
         """Incrementally sync AST cache + 1-hop dependency graph + `StudioMemSearchIndex`."""
+        self._asked.clear()
         discovered = list(rel_files) if rel_files is not None else self._discover_files()
         seen: set[str] = set()
         reparsed = 0
@@ -595,7 +644,7 @@ class ASTSymbolIndex:
                 seen.discard(rel)
                 continue
 
-            text = raw_bytes.decode("utf-8", errors="replace") if self._read is None else self._read(rel, fpath)
+            text = self.left_of(fpath, lambda: raw_bytes.decode("utf-8", errors="replace")) if self._read is None else self._read(rel, fpath)
             if text is None:  # nothing of this file may be read now
                 seen.discard(rel)
                 continue
@@ -651,7 +700,7 @@ class ASTSymbolIndex:
             sorted(seen),
             residency_by_file=residency_by_file,
             extra_edges=extra_edges,
-            read=self._read or (lambda _rel, path: path.read_text(encoding="utf-8", errors="ignore")),
+            read=self._read or (lambda _rel, path: self.left_of(path, lambda: path.read_text(encoding="utf-8", errors="ignore"))),
             cut_state=self._cut_state,
         )
         self._graph_synced = True
@@ -993,7 +1042,9 @@ class ASTQuickLinker:
             full_path = self.workspace_root / rel
             if not full_path.is_file():
                 continue
-            text = full_path.read_text(encoding="utf-8", errors="replace")
+            text = self.index.left_of(full_path, lambda: full_path.read_text(encoding="utf-8", errors="replace"))
+            if text is None:
+                continue
             sl = self.index.extract_surgical_slice(
                 rel,
                 text,

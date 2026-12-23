@@ -479,8 +479,12 @@ class TransporterPatternBuffer:
         current_extra_paths: Sequence[str] = (),
         scar_recorder: Optional[Callable[..., Any]] = None,
         pre_scar_hook: Optional[Callable[[PatternSnapshot], Any]] = None,
+        may_name: Callable[[str], bool] = lambda _rel: True,
     ) -> BeamRestoreResult:
-        """Atomically restore workspace files to `pattern_id_or_latest`, compute brick delta, then record scar."""
+        """Atomically restore workspace files to `pattern_id_or_latest`, compute brick delta, then record scar.
+
+        `may_name`: which files the scar may name. It goes to the model.
+        """
         t0 = time.perf_counter()
         with self._lock:
             snap = self._resolve_snapshot_locked(pattern_id_or_latest)
@@ -571,7 +575,7 @@ class TransporterPatternBuffer:
         eff_reason = str(reason or "").strip() or "Transporter pattern-buffer rollback"
         eff_obstruction = str(obstruction or "").strip() or eff_reason
         eff_pivot = str(pivot or "").strip() or f"Restored pattern {snap.pattern_id} ({snap.label}); pivot away from failed path"
-        affected_preview = ", ".join((restored_files + removed_files)[:6]) or "(workspace clean)"
+        affected_preview = ", ".join([f for f in restored_files + removed_files if may_name(f)][:6]) or "(workspace clean)"
         attempt_str = f"Post-{snap.label} edits ({affected_preview})"
         witness_str = (
             f"beam_back={snap.pattern_id} restored={len(restored_files)} "

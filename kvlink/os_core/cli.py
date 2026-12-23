@@ -36,7 +36,7 @@ from .backend_discovery import (
 )
 from .boot_canary import run_boot_canary
 from .runtime import KVOSRuntime
-from .tools import FileNotLoaded
+from .tools import FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError
 
 _MAX_INLINE_ATTACH_CHARS = 32_768
 
@@ -192,15 +192,15 @@ def prepare_prompt_with_attachments(
     """Safely mount `@file` workspace attachments and compose the final turn prompt."""
     sections: list[str] = []
     for ref in file_refs:
-        rel_str, full = os_rt.tools.resolve_safe_path(ref)
+        rel_str, full = os_rt.tools.resolve_safe_path(ref, person=True)
         try:
-            read_res = os_rt.tools.read(rel_str, mount_to_kv=True)
+            read_res = os_rt.tools.read(rel_str, mount_to_kv=True, person=True)
             where, rest = "lines, mounted in KV", "full file mounted in KV"
         except FileNotLoaded as exc:
             print(exc, file=sys.stderr)
-            read_res = os_rt.tools.read(rel_str, mount_to_kv=False)
+            read_res = os_rt.tools.read(rel_str, mount_to_kv=False, person=True)
             where, rest = "lines, not loaded", "they are not loaded"
-        raw_text = full.read_text(encoding="utf-8", errors="replace")
+        raw_text = os_rt.tools.text_of(rel_str, full)
         if len(raw_text) <= _MAX_INLINE_ATTACH_CHARS:
             sections.append(f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} lines)\n{raw_text}")
         else:
@@ -907,6 +907,9 @@ def run_pi_launcher(
             out_s.flush()
             return 2
 
+        nothing: Any = lambda *_: {}  # noqa: E731
+        for line in WorkspaceKVTools(ws, on_mount_file=nothing, on_patch_file=nothing).damage():  # nobody sees what the daemon prints
+            print(line, file=sys.stderr)
         pi_env = dict(os.environ)
         pi_env["KVDECKD_URL"] = daemon_url
         if eff_sidecar:
@@ -1130,6 +1133,8 @@ def _main_legacy(
         offline=args.offline,
         sidecar_url=args.sidecar,
     )
+    for line in os_rt.tools.damage():
+        print(line, file=sys.stderr)
     try:
         if args.mode == "rpc":
             return run_rpc_loop(
@@ -1150,12 +1155,16 @@ def _main_legacy(
                 piped_stdin = ""
 
         if args.print_mode or args.mode == "json" or file_refs or msg_text or piped_stdin.strip():
-            prompt = prepare_prompt_with_attachments(
-                os_rt,
-                file_refs,
-                msg_text,
-                piped_stdin=piped_stdin,
-            )
+            try:
+                prompt = prepare_prompt_with_attachments(
+                    os_rt,
+                    file_refs,
+                    msg_text,
+                    piped_stdin=piped_stdin,
+                )
+            except WorkspaceSecurityError as exc:
+                print(exc, file=sys.stderr)
+                return 2
             if not prompt:
                 return 0
             return run_one_shot(

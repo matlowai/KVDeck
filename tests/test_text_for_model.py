@@ -103,6 +103,7 @@ cuts.py:CutList._read
 cuts.py:CutList.meet
 cuts.py:on_disk
 cuts.py:CutList._same_seal
+cuts.py:list_for_chat.expected
 coding_ab.py:CodingABCoordinator._copies_of_this_folder
 cuts.py:CutList._write
 desk.py:Desk._write

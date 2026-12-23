@@ -59,7 +59,7 @@ def look_everywhere(ws: Path, state: Path) -> dict:
     return {
         "summary": get_git_summary(ws), "snapshot": git_diff_snapshot(ws), "listed": listed, "oid": oid,
         "old": read_file_at_tree_oid(ws, oid, "one.md") if oid else None,
-        "daemon": KVDeckDaemon._read_workspace_git_diff(SimpleNamespace(runtime=SimpleNamespace(workspace_root=ws))),
+        "daemon": KVDeckDaemon._read_workspace_git_diff(SimpleNamespace(_not_checked=set(), runtime=SimpleNamespace(workspace_root=ws, tools=SimpleNamespace(may_load=lambda _: True, has_cut=lambda _: False)))),
         "blob": algebra.read_blob(algebra.hash_blob(b"x")) if oid else None,
     }
 

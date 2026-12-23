@@ -496,7 +496,10 @@ class PiKVOSv3Orchestrator:
         from kvlink.os_core.runtime import KVOSRuntime
 
         handle = self.spawn_agent(agent_id, mounted_paths=mounted_paths, arch=arch)
-        base_sources = dict(self.kernel.sources)
+        def may_load(rel: str) -> bool:  # the lane's own folder has no rules and no cuts
+            return eff_rt is None or eff_rt.tools.may_load(rel) and not eff_rt.tools.has_cut(rel)
+
+        base_sources = {rel: src for rel, src in self.kernel.sources.items() if may_load(rel)}
         edited_paths: list[str] = []
         read_paths: set[str] = set()
         promotion: Optional[dict[str, Any]] = None
@@ -554,7 +557,7 @@ class PiKVOSv3Orchestrator:
                 rel = fp.relative_to(lane_root).as_posix()
                 if any(part.startswith(".kv") or part == "__pycache__" for part in fp.relative_to(lane_root).parts):
                     continue
-                if rel not in base_sources:
+                if rel not in base_sources and may_load(rel):
                     cur_txt = fp.read_text(encoding="utf-8", errors="replace")
                     self.stage_dirty_edit(agent_id, rel, cur_txt)
                     edited_paths.append(rel)

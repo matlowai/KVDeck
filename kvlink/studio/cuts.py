@@ -28,7 +28,9 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -56,6 +58,14 @@ EASY = 50_000  # so many pairs of equal lines are compared one by one,
 FEW = 2_000  # in so many lines
 RENAMED = 3 / 4  # a new file with so many of the lines of a file that is gone is that file
 ALIKE = 1 / 5  # with so many of its lines a new file comes from this one
+
+
+# What agents may change in a file with a cut: passages away from it. They see the file with a gap. Writing that back
+# would delete the person's text on disk.
+WAITS = "This file cannot be read now. The person has to decide about a cut in it."
+NEAR = "The person cut something out near this place, so an agent cannot change it. Change a passage further away, or ask the person."
+WHOLE = "The person cut something out of this file. An agent can only replace passages in it ({}), not write it as a whole."
+MARKS = re.compile(r"\n\[\.\.\. EXCISED (\d+) chars from KV \.\.\.\]\n")  # what stands in a brick where something was cut out
 
 
 class CutUnclear(Exception):
@@ -127,6 +137,96 @@ def on_disk(path: Path) -> str:
 
 def marker(length: int) -> str:
     return f"\n[... EXCISED {length} chars from KV ...]\n"
+
+
+# --- where the list of a project is. `kvdeck chat` finds it here as well, so there is one place for this. ---
+
+
+def project_name(workspace_root: Path) -> str:
+    """What the files with the state of a project have in their names."""
+    return hashlib.sha256(str(workspace_root).encode("utf-8")).hexdigest()[:12]
+
+
+def state_folder(audit_path: Path) -> Path:
+    """Where the state of all projects is kept, unless a caller names a folder: beside the audit log of the rules."""
+    if os.environ.get("KVLINK_STATE_DIR"):
+        return Path(os.environ["KVLINK_STATE_DIR"]).resolve(strict=False)
+    usual = Path.home() / ".local" / "state" / "kvlink"
+    return usual if audit_path.parent == usual else audit_path.parent.resolve(strict=False)
+
+
+def list_of(workspace_root: Path, state: Optional[Path], expected: Callable[[], bool], go_on: bool = False) -> "CutList":
+    return CutList(state / "cuts" if state else None, f"cuts_{project_name(workspace_root)}", expected, files=lambda name: workspace_root / name, go_on=go_on)
+
+
+def list_for_chat(workspace_root: Path, audit_path: Path) -> "CutList":
+    """The list of the studio, for a program without a studio kernel."""
+    state = state_folder(audit_path)
+
+    def expected() -> bool:  # the studio notes with its saved sets that there have been cuts
+        try:
+            return b'"cuts_made": true' in (state / f"snapshots_{project_name(workspace_root)}.json").read_bytes()
+        except OSError:
+            return False
+    return list_of(workspace_root, state, expected, go_on=True)
+
+
+def one_name(path: str) -> str:
+    """The one name under which cuts of a file are kept, where capitals make no difference."""
+    return path.lower() if os.path.normcase("A") == "a" or sys.platform == "darwin" else path
+
+
+# --- edits of an agent beside a cut ---
+
+
+def _free_lines(after: AfterCuts, seen: str) -> str:
+    """Which lines, counted as an agent is shown them, it may change in a file with a cut."""
+    free, at = [], 0
+    for n, line in enumerate(seen.split("\n"), 1):
+        a, b = after.in_file(line_ends.place_of(after.text, at), line_ends.place_of(after.text, at + len(line)))
+        at += len(line) + 1
+        if line.strip() and not MARKS.search(line) and not any(a < y + SIDE and b > x - SIDE for x, y in after.gaps):
+            if free and free[-1][1] >= n - 1:
+                free[-1][1] = n
+            else:
+                free.append([n, n])
+        elif free and not line.strip() and free[-1][1] == n - 1:
+            free[-1][1] = n  # a blank line between two free ones does not end the stretch
+    if not free:
+        return " No whole line of this file is far enough away."
+    said = ", ".join(f"{a}" if a == b else f"{a} to {b}" for a, b in free[:12])
+    return f" Lines you can change: {said}{' and more' if len(free) > 12 else ''}. Leave the mark of the cut out of old_text and new_text."
+
+
+def edit_beside(after: AfterCuts, whole: str, old_text: str, new_text: str, apply: Callable[[str], AfterCuts]) -> dict[str, Any]:
+    """Replace a passage of a file with a cut for an agent, who sees the file with a gap. Nothing is written here.
+
+    `old_text` has to stand once in what the agent sees. Refused near a cut, that is at the mark or within the characters
+    by which the cut is found again. Else `updated` is the whole new file. `apply`: cuts another text of this file.
+    """
+    seen, old, new = line_ends.plain(after.text), line_ends.plain(old_text), line_ends.plain(new_text)
+    count = seen.count(old)
+    if count != 1:
+        return {"count": count, "seen": seen}
+    i = seen.index(old)
+    a, b = after.in_file(line_ends.place_of(after.text, i), line_ends.place_of(after.text, i + len(old)))
+    if MARKS.search(new) or any(a < y + SIDE and b > x - SIDE for x, y in after.gaps):
+        return {"error": NEAR + _free_lines(after, seen)}
+    updated = line_ends.plain(whole[:a]) + new + line_ends.plain(whole[b:])
+    # The words beside the cut are counted when it is looked for. All of these the agent can see.
+    for x, y in after.gaps:
+        for p, q in ((max(0, x - SIDE), x), (y, min(len(whole), y + SIDE))):
+            beside = line_ends.plain(whole[p:q])
+            if beside and not any(p < y2 and q > x2 for x2, y2 in after.gaps) and line_ends.plain(whole).count(beside) != updated.count(beside):
+                return {"error": NEAR}
+    new_whole = line_ends.text_of(line_ends.as_before(whole.encode("utf-8", errors="surrogatepass"), updated))
+    try:
+        then = apply(new_whole)
+    except CutUnclear:
+        return {"error": NEAR}
+    if [new_whole[x:y] for x, y in then.gaps] != [whole[x:y] for x, y in after.gaps]:
+        return {"error": NEAR}
+    return {"count": 1, "seen": seen, "updated": updated}
 
 
 def merged(spans: Iterable[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
@@ -264,9 +364,10 @@ class CutList:
 
     def __init__(
         self, folder: Optional[Path], name: str = "cuts", expected: Callable[[], bool] = lambda: False,
-        files: Optional[Callable[[str], Path]] = None,
+        files: Optional[Callable[[str], Path]] = None, go_on: bool = False,
     ) -> None:
-        """`files`: where a file of the workspace is on disk."""
+        """`files`: where a file of the workspace is on disk. `go_on`: a list that cannot be opened stops nothing as long as
+        there is no sign that there have been cuts. Else a project without any cut could not be used."""
         self._lock = threading.RLock()
         self._folder = folder
         self._path = folder / f"{name}.json" if folder else None
@@ -280,6 +381,8 @@ class CutList:
         self._taken: set[str] = set()  # numbers of cuts taken over from the folder of which this one is a copy
         self.version = 0  # grows with every change, also with one by another Studio
         self.damage: Optional[str] = None
+        self.closed: Optional[str] = None  # why the list cannot be opened, if `go_on` then lets the files in all the same
+        self._go_on, self._had_cuts = go_on, False
         self._files = files
         self._met: dict[str, Any] = {}  # files that do not come from one with a cut, as they were when that was looked at
         self.look()
@@ -304,11 +407,15 @@ class CutList:
                 if now == self._stamp and not again and (self._settled or self._same_seal()):
                     return self.version
                 rows, key = self._read(now)
-                damage = None
+                damage = self.closed = None
+                self._had_cuts = self._had_cuts or bool(rows)
             except ValueError as e:
                 rows, key, damage = [], b"", str(e)
+                self._had_cuts = True
             except OSError as e:  # may pass: nothing loads now, and the next look reads again
                 rows, key, damage, now = [], b"", f"the list of cuts cannot be read ({type(e).__name__})", "read again"
+                if self._go_on and not self._had_cuts and not self._expected():
+                    damage, self.closed = None, f"{damage[:-1]}: {self._folder})"
             if (rows, key, damage) != (self._rows, self._key, self.damage):
                 self._rows, self._key, self.damage = rows, key, damage
                 self.version += 1
@@ -774,6 +881,11 @@ class CutList:
             rows[:] = [r for r in rows if r["id"] not in gone]
             return files
         return self._change(change) if gone else []
+
+    def empty(self) -> bool:
+        """Nothing is cut out of any file. This is asked first: nearly every project is like that."""
+        self.look()
+        return not self._rows and self.damage is None
 
     def touches(self, path: str) -> bool:
         """Whether this file cannot simply be read: it has cuts, or nobody knows."""

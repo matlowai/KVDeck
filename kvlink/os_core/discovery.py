@@ -21,7 +21,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 _CONTEXT_FILENAMES: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md")
 _SKILL_SKIP_DIRS: frozenset[str] = frozenset({
@@ -37,6 +37,13 @@ _SKILL_SKIP_DIRS: frozenset[str] = frozenset({
     "dist",
     "build",
 })
+
+CutText = Callable[[Path], Optional[str]]  # what is left of a file that the person cut something out of. None: nothing was cut
+
+
+def _whole(_path: Path) -> Optional[str]:
+    return None
+
 
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 _TEMPLATE_VAR_RE = re.compile(
@@ -82,6 +89,11 @@ def _upward_dirs(workspace_root: Path, *, max_upward_levels: int = 8) -> list[Pa
     return chain
 
 
+def _read(path: Path, cut_text: CutText) -> str:
+    left = cut_text(path)
+    return path.read_text(encoding="utf-8", errors="replace") if left is None else left
+
+
 @dataclass(frozen=True)
 class ContextFile:
     """One discovered `AGENTS.md` or `CLAUDE.md` workspace instruction file."""
@@ -98,6 +110,8 @@ def discover_context_files(
     *,
     max_upward_levels: int = 8,
     max_file_bytes: int = 65_536,
+    hidden: Callable[[Path], bool] = lambda _path: False,
+    cut_text: CutText = _whole,
 ) -> list[ContextFile]:
     """Walk upward from `workspace_root` to git root (or home/fs root), collecting `AGENTS.md` and `CLAUDE.md` root-to-leaf."""
     ws = Path(workspace_root).resolve()
@@ -108,7 +122,7 @@ def discover_context_files(
     for d in dirs:
         for fname in _CONTEXT_FILENAMES:
             cand = d / fname
-            if not cand.is_file():
+            if not cand.is_file() or hidden(cand):
                 continue
             try:
                 real = cand.resolve()
@@ -119,6 +133,8 @@ def discover_context_files(
             seen_real.add(real)
             try:
                 raw = real.read_bytes()
+                if (left := cut_text(real)) is not None:
+                    raw = left.encode("utf-8")
             except OSError:
                 continue
             if not raw or b"\x00" in raw[:4096]:
@@ -229,6 +245,7 @@ def discover_skills(
     workspace_root: str | Path,
     *,
     extra_paths: Sequence[str | Path] = (),
+    cut_text: CutText = _whole,
 ) -> list[SkillEntry]:
     """Discover `SKILL.md` entries under `.kvdeck/skills/`, `.kv_os/skills/`, `.agents/skills/`, and `extra_paths`."""
     ws = Path(workspace_root).resolve()
@@ -267,7 +284,7 @@ def discover_skills(
                 continue
             seen_files.add(real)
             try:
-                text = real.read_text(encoding="utf-8", errors="replace")
+                text = _read(real, cut_text)
             except OSError:
                 continue
             meta, _body = parse_frontmatter(text)
@@ -312,9 +329,9 @@ def render_skill_index(skills: Sequence[SkillEntry]) -> str:
     return "\n".join(lines)
 
 
-def load_skill_body(skill: SkillEntry) -> str:
+def load_skill_body(skill: SkillEntry, *, cut_text: CutText = _whole) -> str:
     """Load the full Markdown body of a skill on demand (used by explicit `/skill:<name>` invocation)."""
-    text = skill.path.read_text(encoding="utf-8", errors="replace")
+    text = _read(skill.path, cut_text)
     _meta, body = parse_frontmatter(text)
     return body.strip()
 
@@ -335,6 +352,7 @@ def discover_prompt_templates(
     workspace_root: str | Path,
     *,
     extra_paths: Sequence[str | Path] = (),
+    cut_text: CutText = _whole,
 ) -> dict[str, PromptTemplate]:
     """Discover `.md` prompt templates under `.kvdeck/prompts/`, `.kv_os/prompts/`, and `extra_paths`."""
     ws = Path(workspace_root).resolve()
@@ -365,7 +383,7 @@ def discover_prompt_templates(
             if not name or name in templates:
                 continue
             try:
-                raw = md_file.read_text(encoding="utf-8", errors="replace")
+                raw = _read(md_file, cut_text)
             except OSError:
                 continue
             meta, body = parse_frontmatter(raw)

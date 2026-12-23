@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import codecs
 import difflib
-import fnmatch
 import hashlib
 import os
 import re
@@ -24,22 +23,14 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from .extensions import GateDecision
 from .footprint_memoizer import PytestSubprocessMemoizer, parse_memoizable_pytest_command
 
-_SECRET_PATTERNS = (
-    ".env",
-    ".env.*",
-    "*.pem",
-    "*.key",
-    ".npmrc",
-    ".kvstudio",
-    ".kvstudio/*",
-    ".kv_os",
-    ".kv_os/*",
-)
+if TYPE_CHECKING:
+    from kvlink.studio.cuts import CutList
+    from kvlink.studio.guardrails import GuardrailsEngine
 
 _BASH_SCAN_SKIP_DIRS = frozenset({
     ".git",
@@ -65,7 +56,7 @@ class FileNotLoaded(RuntimeError):
 
     def __init__(self, rel_path: str, reason: Exception, alone: bool) -> None:
         why = str(reason)
-        if "context" in why:  # "prompt of N tokens exceeds this server's context", "sequence exceeds model context"
+        if "context" in why and not isinstance(reason, WorkspaceSecurityError):  # "prompt of N tokens exceeds this server's context", "sequence exceeds model context"
             why = (
                 "it is too long for the model's context." if alone
                 else "the loaded files fill the model's context. Take one out with /yoink FILE, then load it again."
@@ -75,7 +66,11 @@ class FileNotLoaded(RuntimeError):
 
 
 class WorkspaceSecurityError(PermissionError):
-    """Raised when a tool attempts to escape `workspace_root` or access secret files."""
+    """Raised when a tool attempts to escape `workspace_root` or access hidden files."""
+
+
+class FileHidden(WorkspaceSecurityError, FileNotFoundError):
+    """Guardrails hides the file. A model hears what it hears of a file that does not exist, a person which rule it is."""
 
 
 _HASHLINE_ANCHOR_RE = re.compile(r"^\s*(\d+)\s*:\s*([0-9a-fA-F]{2,8})\s*$")
@@ -298,6 +293,14 @@ def _extract_veto(gate_res: Any, tool_name: str, target_info: dict[str, Any]) ->
     return None
 
 
+class CutWaits(WorkspaceSecurityError):
+    """A passage was cut out of the file, and nobody can tell where it is now. The person has to decide, in the studio."""
+
+    def __init__(self, rel_path: str, reason: str) -> None:
+        self.reason = f"{reason}. Open this folder in KVDeck Studio, Memory Lab asks what to do."
+        super().__init__(f"{rel_path} is not loaded: {self.reason}")
+
+
 class WorkspaceKVTools:
     """Minimalist 4-tool workspace core backed by live KV brick mount/patch callbacks & pre-action gates."""
 
@@ -315,8 +318,12 @@ class WorkspaceKVTools:
         enable_pytest_memo: bool = False,
         mcp_registry: Optional[Any] = None,
         on_before_mcp_call: Optional[Callable[[dict[str, Any]], Any]] = None,
+        rules: Optional["GuardrailsEngine"] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
+        self._rules = rules
+        self._cuts: Optional["CutList"] = None
+        self.named: set[str] = set()  # hidden files that the person has loaded by naming them, in this chat
         self._on_mount_file = on_mount_file
         self._on_patch_file = on_patch_file
         self._on_before_write = on_before_write
@@ -332,7 +339,92 @@ class WorkspaceKVTools:
             PytestSubprocessMemoizer(self.workspace_root) if self.enable_pytest_memo else None
         )
 
-    def resolve_safe_path(self, rel_path: str) -> tuple[str, Path]:
+    @property
+    def rules(self) -> "GuardrailsEngine":
+        """The rules of KVDeck Studio for this folder. There is no second list here."""
+        if self._rules is None:
+            from kvlink.studio.guardrails import GuardrailsEngine  # here, to keep the import of this module light
+
+            self._rules = GuardrailsEngine(self.workspace_root)
+        return self._rules
+
+    def may_load(self, path: str, *, person: bool = False) -> bool:
+        """Whether a model may see this file, or with `person` whether it may be loaded because the person names it."""
+        return not (self.rules.refuses_by_name(path) if person else self.rules.hides_from_models(path))
+
+    def may_refresh(self, rel_path: str) -> bool:
+        """As `may_load` for a model, and also a file that the person has named: it belongs to the talk."""
+        return self.may_load(rel_path) or rel_path in self.named and self.may_load(rel_path, person=True)
+
+    def may_enter(self, folder: str) -> bool:
+        """Whether there can be a file in this folder that a model may see."""
+        return not self.rules.hides_folder(folder) or any(name.startswith(folder + "/") for name in self.named)
+
+    def why_not(self, path: str) -> str:
+        """For the person: what keeps this file out."""
+        return self.rules.refuses_by_name(path) or f"your Guardrails or KVDeck's own list hide it from models. /mount {path} loads it."
+
+    # Passages that the person cut out of a file in the studio. A cut counts in the whole file as it is on disk, so every text
+    # that is loaded or shown is read again from there and goes through `without_cuts` once.
+
+    @property
+    def cuts(self) -> "CutList":
+        if self._cuts is None:
+            from kvlink.studio.cuts import list_for_chat
+
+            self._cuts = list_for_chat(self.workspace_root, self.rules.audit_path)
+        return self._cuts
+
+    def damage(self) -> list[str]:
+        """What to tell the person at the start: rules or cuts that cannot be read, one line each."""
+        self.cuts.look()
+        lost = f"{self.cuts.damage[0].upper()}{self.cuts.damage[1:]}, so no file is loaded. Open this folder in KVDeck Studio to decide." if self.cuts.damage else ""
+        shut = f"{self.cuts.closed[0].upper()}{self.cuts.closed[1:]}. If you cut something out of a file in KVDeck Studio, it is loaded here." if self.cuts.closed else ""
+        return [line for line in (self.rules.damage(), lost, shut) if line]
+
+    def _cut_name(self, rel_path: str) -> str:
+        from kvlink.studio.cuts import one_name
+
+        return one_name(rel_path)
+
+    def has_cut(self, rel_path: str) -> bool:
+        return not self.cuts.empty() and self.cuts.touches(self._cut_name(rel_path))
+
+    def cut_state(self, rel_path: str) -> int:
+        """Changes when another text of the file may be shown although the file is the same. 0: nothing is cut out."""
+        return self.cuts.version + 1 if self.has_cut(rel_path) else 0
+
+    def without_cuts(self, rel_path: str, whole: str) -> str:
+        """What may be loaded of this text of the file. Raises CutWaits."""
+        if not self.has_cut(rel_path):
+            return whole
+        from kvlink.studio.cuts import CutUnclear
+
+        try:
+            return self.cuts.apply(self._cut_name(rel_path), whole).text
+        except CutUnclear as exc:
+            raise CutWaits(rel_path, exc.reason) from exc
+
+    def cut_text(self, path: Path) -> Optional[str]:
+        """What is left of a file that something was cut out of. None: nothing was. Empty: nobody can tell what."""
+        if self.cuts.empty():
+            return None
+        real = path.resolve()
+        if not real.is_relative_to(self.workspace_root) or not self.has_cut(rel := real.relative_to(self.workspace_root).as_posix()):
+            return None
+        try:
+            return self.without_cuts(rel, real.read_bytes().decode("utf-8", errors="replace"))
+        except CutWaits:
+            return ""
+
+    def text_of(self, rel_path: str, full: Path) -> str:
+        """The text of a file as it may be shown. Raises CutWaits."""
+        if not self.has_cut(rel_path):
+            return full.read_text(encoding="utf-8", errors="replace")
+        return self.without_cuts(rel_path, full.read_bytes().decode("utf-8", errors="replace"))
+
+    def locate(self, rel_path: str) -> tuple[str, Path]:
+        """Name and place of a path in the workspace. Asks no rule."""
         raw = str(rel_path or "").strip()
         if not raw:
             raise WorkspaceSecurityError("Path must be non-empty")
@@ -341,12 +433,17 @@ class WorkspaceKVTools:
             rel = candidate.relative_to(self.workspace_root)
         except ValueError as exc:
             raise WorkspaceSecurityError(f"Path escapes workspace root: {rel_path!r}") from exc
-        rel_str = rel.as_posix()
-        parts = rel.parts
-        for part in parts:
-            for pat in _SECRET_PATTERNS:
-                if fnmatch.fnmatch(part, pat) or fnmatch.fnmatch(rel_str, pat):
-                    raise WorkspaceSecurityError(f"Access denied by secret guardrail: {rel_str!r}")
+        return rel.as_posix(), candidate
+
+    def resolve_safe_path(self, rel_path: str, *, person: bool = False) -> tuple[str, Path]:
+        """As `locate`, for a file that is allowed. `person`: the person has typed this name, it is not a model that asks.
+
+        A model may also have what the person has named before: who loads a file and says "change it" means that file."""
+        rel_str, candidate = self.locate(rel_path)
+        raw = str(rel_path).strip()
+        if not self.may_load(raw, person=person or rel_str in self.named):
+            name = os.path.relpath(os.path.normpath(self.workspace_root / raw), self.workspace_root)  # not where a link leads
+            raise FileHidden(f"{name} is not loaded: {self.why_not(raw)}" if person else f"Workspace file not found: {name}")
         return rel_str, candidate
 
     def read(
@@ -357,19 +454,29 @@ class WorkspaceKVTools:
         start_line: Optional[int] = None,
         end_line: Optional[int] = None,
         hashline: bool = False,
+        person: bool = False,
     ) -> dict[str, Any]:
         """Read a workspace file and mount it directly onto the live KV bus (supports opt-in `hashline` mode)."""
-        rel_str, full = self.resolve_safe_path(path)
+        rel_str, full = self.resolve_safe_path(path, person=person)
         if not full.exists() or not full.is_file():
             raise FileNotFoundError(f"Workspace file not found: {rel_str}")
         raw_bytes = full.read_bytes()
         if b"\x00" in raw_bytes[:4096]:
             raise ValueError(f"Refusing to mount binary file: {rel_str}")
-        text = raw_bytes.decode("utf-8", errors="replace")
+        try:
+            text = self.without_cuts(rel_str, raw_bytes.decode("utf-8", errors="replace"))
+        except CutWaits:
+            if person:
+                raise
+            from kvlink.studio.cuts import WAITS
+
+            raise WorkspaceSecurityError(WAITS) from None
         lines = text.splitlines()
         self._touched_files.add(rel_str)
 
         kv_info: Optional[dict[str, Any]] = None
+        if person and not self.may_load(rel_str):  # one that is hidden only later is not meant by this
+            self.named.add(rel_str)
         if mount_to_kv:
             kv_info = self._on_mount_file(rel_str, text)
 
@@ -420,6 +527,10 @@ class WorkspaceKVTools:
     def write(self, path: str, content: str, *, sync_kv: bool = True) -> dict[str, Any]:
         """Write/overwrite a file inside workspace (gated before disk write) and CoW hot-patch its KV brick."""
         rel_str, full = self.resolve_safe_path(path)
+        if full.is_file() and self.has_cut(rel_str):  # the model does not know the whole text and would delete the rest
+            from kvlink.studio.cuts import WHOLE
+
+            raise WorkspaceSecurityError(WHOLE.format("edit"))
         if self._on_before_write is not None:
             veto = _extract_veto(self._on_before_write(rel_str, content), "write", {"path": rel_str})
             if veto is not None:
@@ -457,6 +568,9 @@ class WorkspaceKVTools:
 
         raw = full.read_bytes()
         before, old_text, new_text = plain(text_of(raw)), plain(old_text), plain(new_text)
+        beside = self._edit_beside_cuts(rel_str, text_of(raw), old_text, new_text) if self.has_cut(rel_str) else None
+        if beside is not None:
+            before = beside["seen"]  # the file with its gaps
         count = before.count(old_text)
         if count == 0:
             raise ValueError(_format_edit_not_found_error(rel_str, before, old_text))
@@ -473,7 +587,7 @@ class WorkspaceKVTools:
             if veto is not None:
                 return veto
 
-        _, kv_info = self._put(rel_str, full, raw, after, sync_kv)
+        _, kv_info = self._put(rel_str, full, raw, after if beside is None else beside["updated"], sync_kv)
         return {
             "ok": True,
             "tool": "edit",
@@ -482,6 +596,21 @@ class WorkspaceKVTools:
             "kv_patched": bool(sync_kv),
             "kv": kv_info,
         }
+
+    def _edit_beside_cuts(self, rel_str: str, whole: str, old_text: str, new_text: str) -> dict[str, Any]:
+        """As the studio lets its agents edit such a file: away from the cut."""
+        from kvlink.studio import cuts
+
+        def apply(text: str) -> cuts.AfterCuts:
+            return self.cuts.apply(self._cut_name(rel_str), text)
+
+        try:
+            done = cuts.edit_beside(apply(whole), whole, old_text, new_text, apply)
+        except cuts.CutUnclear:
+            raise WorkspaceSecurityError(cuts.WAITS) from None
+        if done.get("error"):
+            raise WorkspaceSecurityError(done["error"])
+        return done
 
     def edit_hashline(
         self,
@@ -494,6 +623,8 @@ class WorkspaceKVTools:
         rel_str, full = self.resolve_safe_path(path)
         if not full.exists():
             raise FileNotFoundError(f"Workspace file not found: {rel_str}")
+        if self.has_cut(rel_str):
+            raise WorkspaceSecurityError("The person cut something out of this file. Change it with old_text and new_text, not by line numbers.")
         if not edits:
             raise ValueError("hashline_edits must be a non-empty list of edits")
 
@@ -602,7 +733,7 @@ class WorkspaceKVTools:
         safe_paths: list[str] = []
         for rel in sorted(candidates):
             try:
-                clean_rel, _ = self.resolve_safe_path(rel)
+                clean_rel, _ = self.locate(rel)
                 safe_paths.append(clean_rel)
             except WorkspaceSecurityError:
                 continue
@@ -627,7 +758,7 @@ class WorkspaceKVTools:
                     return stats
                 full = Path(dirpath) / fname
                 try:
-                    rel_str, safe_path = self.resolve_safe_path(str(full.relative_to(self.workspace_root)))
+                    rel_str, safe_path = self.locate(str(full.relative_to(self.workspace_root)))
                 except (ValueError, WorkspaceSecurityError):
                     continue
                 scanned += 1
@@ -871,7 +1002,7 @@ class WorkspaceKVTools:
                         "stdout": hit["stdout"],
                         "stderr": hit["stderr"],
                         "memoized_pytest_hit": True,
-                        "footprint_files": hit["footprint_files"],
+                        "footprint_files": [f for f in hit["footprint_files"] if self.may_refresh(f)],
                         "cache_key": hit["cache_key"],
                         "refreshed_files": [],
                         "created_files": [],
@@ -938,7 +1069,8 @@ class WorkspaceKVTools:
             if new_st is None and old_st is None:
                 continue
             if new_st is None:
-                deleted_files.append(rel)
+                if self.may_refresh(rel):  # these lists go to the model
+                    deleted_files.append(rel)
                 if self._on_file_deleted is not None:
                     self._on_file_deleted(rel)
                 continue
@@ -948,6 +1080,8 @@ class WorkspaceKVTools:
                     continue
                 if _hash_file_bytes(self.workspace_root / rel) == tracked_before_hashes[rel]:
                     continue
+            if not self.may_refresh(rel):
+                continue
             fpath = self.workspace_root / rel
             try:
                 raw_bytes = fpath.read_bytes()
@@ -988,7 +1122,7 @@ class WorkspaceKVTools:
             res_out["not_loaded"] = not_loaded
         if memo_run is not None:
             res_out["memoized_pytest_hit"] = False
-            res_out["footprint_files"] = list(memo_run.get("footprint_files") or [])
+            res_out["footprint_files"] = [f for f in memo_run.get("footprint_files") or [] if self.may_refresh(f)]
             res_out["cache_key"] = str(memo_run.get("cache_key") or "")
         return res_out
 

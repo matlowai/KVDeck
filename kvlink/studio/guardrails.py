@@ -27,6 +27,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import threading
 import time
 import difflib
@@ -38,7 +39,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from kvlink.studio.file_tags import plain_tag, settled
+from kvlink.studio.file_tags import HeadReader, plain_tag, settled
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,17 @@ AGENT_HIDDEN: tuple[str, ...] = tuple(f"**/{name}" for name in (
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.ppk",
 ))
 HIDDEN_BUT_ENV: tuple[str, ...] = tuple(p for p in AGENT_HIDDEN if p != "**/.env*")
+
+# In `kvdeck chat` a person loads a file by naming it. Of our own patterns only these hold then too, for files and folders.
+NOT_EVEN_BY_NAME: tuple[str, ...] = (".env", ".env.*", "*.pem", "*.key", ".npmrc", ".kvstudio", ".kv_os")
+# What the chat hides from models when the person has set nothing. This is less than the studio hides (AGENT_HIDDEN), on
+# purpose: here people work on their own code, and a folder `secrets/`, a `.envrc` or a note with `private: true` belongs to
+# it. So only the files above, and those that hold nothing but keys or passwords. The rules, locks and tags that the person
+# has set count here as they do there.
+CHAT_HIDDEN: tuple[str, ...] = (*NOT_EVEN_BY_NAME,
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.ppk", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
+    ".netrc", "_netrc", ".pgpass", ".git-credentials", ".aws/credentials",
+)
 
 # User-level built-in security floor (workspace policy may ONLY tighten beyond this)
 USUAL_SECRETS = frozenset({".env*", "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key", ".npmrc", "**/.npmrc"})
@@ -374,6 +386,37 @@ def fits_any(rel_posix: str, patterns: tuple[str, ...]) -> bool:
 # patterns for `.env` do not count for them. What the person has written counts.
 ENV_TEMPLATE = re.compile(r"(.*/)?\.env\.(example|sample|template|dist)", re.I)
 ENV_PATTERNS = frozenset({".env*", "**/.env*"})
+
+
+def _is_shipped_deny(rule: Mapping[str, Any]) -> bool:
+    return rule.get("mode") == "deny" and (rule in DEFAULT_USER_SECURITY_FLOOR["rules"] or rule in DEFAULT_WORKSPACE_POLICY["rules"])
+
+
+_NOTHING: Mapping[str, Any] = {}
+
+
+@lru_cache(maxsize=8)
+def _one_pattern(names: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile("|".join(f"(?:{_compile_glob(p).pattern})" for n in names for p in (f"**/{n}", f"**/{n}/**")))
+
+
+def _named_like(rel_posix: str, names: tuple[str, ...]) -> str:
+    """The first of these names that a file has, or a folder that it is in."""
+    if not _one_pattern(names).match(rel_posix) or ENV_TEMPLATE.fullmatch(rel_posix):
+        return ""
+    return next((n for n in names if glob_match(rel_posix, f"**/{n}") or glob_match(rel_posix, f"**/{n}/**")), "")
+
+
+class OwnRules:
+    """What the person has set, without what we ship, and the answers for files that were asked about since."""
+
+    def __init__(self, blind: bool, sets: list[tuple[list[dict[str, Any]], str]], hidden: HiddenNames, tags: frozenset[str], immutable: tuple[str, ...]) -> None:
+        self.blind = blind
+        self.sets = sets
+        self.hidden = hidden
+        self.tags = tags
+        self.immutable = immutable
+        self.answers: dict[str, tuple[tuple[int, ...], bool]] = {}  # path as given -> (size, times and number of the file, hidden)
 
 
 def _without_env(rules: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -649,6 +692,9 @@ class GuardrailsEngine:
         self._also: list[tuple[list[dict[str, Any]], str]] = []  # rules and default of files that were written by hand meanwhile
         self._hidden: Optional[HiddenNames] = None
         self._hidden_from: tuple[Any, ...] = ()
+        self._heads = HeadReader()
+        self._own: Optional[OwnRules] = None
+        self._own_from: tuple[Any, ...] = ()
         self.kept_copy: Optional[Path] = None  # of a damaged rules file that was replaced by saving in Studio
         self._floor: dict[str, Any] = self._load_floor()
         self._policy: dict[str, Any] = self._normalize_workspace_policy(
@@ -733,7 +779,7 @@ class GuardrailsEngine:
         self._damaged.pop(name, None)
         self._on_disk[name] = rules or {}
         if rules is not None and (others := sorted(str(k) for k in set(rules) - KNOWN_KEYS if not str(k).startswith("_"))):
-            print(f"[kvlink-studio] {path}: not known and without effect: {', '.join(others)}", flush=True)
+            print(f"[kvlink-studio] {path}: not known and without effect: {', '.join(others)}", file=sys.stderr, flush=True)
         return rules
 
     def damage(self) -> str:
@@ -1236,14 +1282,136 @@ class GuardrailsEngine:
             self._look_again()
             if self._blind():
                 return True
-            sets = [(self._floor.get("rules") or [], self._floor.get("default_file_mode") or "rw"), (self._policy.get("rules") or [], self._policy.get("default_file_mode") or "ro"), *self._also]
-            locks = list(self._policy.get("locked_paths") or [])
-        own = [([r for r in rules if r not in ours], str(default)) for rules, default in sets]
-        if any(_eval_rule_set_mode([rel_posix], rules, default)[0] == "deny" for rules, default in own):
+        own = [([r for r in rules if r not in ours], default) for rules, default in self._rule_sets()]
+        return self._hides([rel_posix], own)
+
+    def _rule_sets(self) -> list[tuple[list[dict[str, Any]], str]]:
+        """Every set of rules that holds, each with its default mode."""
+        with self._lock:
+            return [
+                (list(self._floor.get("rules") or []), str(self._floor.get("default_file_mode") or "rw")),
+                (list(self._policy.get("rules") or []), str(self._policy.get("default_file_mode") or "ro")), *self._also,
+            ]
+
+    def _hides(self, names: Sequence[str], sets: Sequence[tuple[list[dict[str, Any]], str]]) -> bool:
+        """Whether these rules or a lock hide a file from models. `names`: the file's own, and where a link leads."""
+        if any(_eval_rule_set_mode(names, rules, default)[0] == "deny" for rules, default in sets):
             return True
-        denied = [str(r.get("pattern") or "") for rules, _ in own for r in rules if r.get("mode") == "deny"]
-        names = HiddenNames(self.workspace_root, [*locks, *(p for p in denied if p not in FILES_ONLY)])
-        return rel_posix in names
+        with self._lock:
+            locks = list(self._policy.get("locked_paths") or [])
+        denied = [str(r.get("pattern") or "") for rules, _ in sets for r in rules if r.get("mode") == "deny"]
+        hidden = HiddenNames(self.workspace_root, [*locks, *(p for p in denied if p not in FILES_ONLY)])
+        return any(name in hidden for name in names)
+
+    # ------------------------------------------------------------------
+    # For `kvdeck chat` and `kvdeckd`, which have no studio kernel. Paths as they were given, not where links lead.
+    # ------------------------------------------------------------------
+
+    def hides_from_models(self, raw_path: str) -> bool:
+        """What the person has set, and CHAT_HIDDEN. Not the reading limit: that needs the studio's graph.
+
+        The answer is kept until the rules or the file change."""
+        own, looked = self._own_rules(), time.time_ns()
+        try:
+            st = os.stat(self.workspace_root / raw_path)
+            now = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_dev)
+        except (OSError, ValueError):
+            return self._hides_now(raw_path, own)
+        known = own.answers.get(raw_path)
+        if known is not None and known[0] == now:
+            return known[1]
+        hides = self._hides_now(raw_path, own)
+        if settled(max(now[:2]), looked):
+            own.answers[raw_path] = now, hides
+        return hides
+
+    def _hides_now(self, raw_path: str, own: OwnRules) -> bool:
+        names, real = self._places(raw_path)
+        if own.blind or not names:
+            return True
+        behind = "/".join(Path(real).parts[-2:])  # a link may lead out of the project
+        return (
+            any(_named_like(name.lower(), CHAT_HIDDEN) for name in (*names, behind))
+            or any(fits_any(name, own.immutable) for name in names) or self._person_hides(names, real, own)
+        )
+
+    def hides_folder(self, rel_posix: str) -> bool:
+        """Whether everything in this folder is hidden from models, so that nobody needs to look into it."""
+        own = self._own_rules()
+        return own.blind or bool(_named_like(rel_posix.lower(), CHAT_HIDDEN)) or rel_posix in own.hidden
+
+    def _own_rules(self) -> OwnRules:
+        with self._lock:
+            self._look_again()
+            files = [self._on_disk.get(str(p), _NOTHING) for p in (self.floor_path, self.policy_path)]
+            now = (
+                self._floor, self._policy, *(self._policy.get(k) for k in ("rules", "deny_tags", "locked_paths", "immutable_paths")),
+                *files, len(self._also), self._blind(),
+            )
+            if self._own is None or len(now) != len(self._own_from) or any(a is not b for a, b in zip(now, self._own_from)) or not self._own.hidden.still_right():
+                # rules that allow something say something only where everything else is denied
+                sets = [([r for r in rules if not _is_shipped_deny(r) and "deny" in (default, r.get("mode"))], default) for rules, default in self._rule_sets()]
+                denied = [str(r.get("pattern") or "") for rules, _ in sets for r in rules if r.get("mode") == "deny"]
+                locks = self._policy.get("locked_paths") or []
+                self._own = OwnRules(
+                    self._blind(), sets, HiddenNames(self.workspace_root, [*locks, *(p for p in denied if p not in FILES_ONLY)]), self._own_tags(files),
+                    tuple(p for p in self._policy.get("immutable_paths") or () if p not in MANDATORY_IMMUTABLE_PATHS),
+                )
+                self._own_from = now
+            return self._own
+
+    def _own_tags(self, files: Sequence[Mapping[str, Any]]) -> frozenset[str]:
+        """Tags that hide files because the person said so. A list as we ship it, which Studio saves too, says nothing."""
+        ours = [{plain_tag(t) for t in shipped["deny_tags"]} for shipped in (DEFAULT_USER_SECURITY_FLOOR, DEFAULT_WORKSPACE_POLICY)]
+        lists = [{plain_tag(t) for t in _as_list(raw.get("deny_tags"), "deny_tags")} for raw in (*files, *self._accepted.values())]
+        listed = set().union(*(tags for tags in lists if tags not in ours))
+        return frozenset(t for t in map(plain_tag, self.denied_tags()) if t in listed or not any(t in tags for tags in ours))
+
+    def person_hides(self, raw_path: Path | str) -> bool:
+        """As `hides_from_models`, but only what the person has set. For files that the program itself looks up (AGENTS.md,
+        skills): some of them are in folders of our own list, and links may lead out of the project."""
+        return self._person_hides(*self._places(raw_path), self._own_rules())
+
+    def _person_hides(self, names: Sequence[str], real: str, own: OwnRules) -> bool:
+        return (
+            own.blind or any(_eval_rule_set_mode(names, rules, default)[0] == "deny" for rules, default in own.sets)
+            or any(name in own.hidden for name in names)
+            or bool(own.tags and own.tags & self._heads.tags(Path(real)))
+        )
+
+    def person_forbids(self, raw_path: Path | str) -> str:
+        """The deny rule of the person that keeps a file out although it was named, in words, or nothing. Locks do not count."""
+        names = self._names_of(raw_path)
+        for own, default in self._own_rules().sets:
+            if _eval_rule_set_mode(names, own, default)[0] == "deny":
+                denied = [str(r.get("pattern")) for r in own if r.get("mode") == "deny"]
+                rule = next((p for p in denied if any(glob_match(n, p) for n in names)), "")
+                return f"the deny rule {rule!r} in your Guardrails forbids it." if rule else "your Guardrails deny every file that no rule allows."
+        return ""
+
+    def refuses_by_name(self, raw_path: Path | str) -> str:
+        """Why a file stays out even if the person names it, in words, or nothing."""
+        for name in self._names_of(raw_path)[-1:]:  # where links lead
+            if rule := _named_like(name, NOT_EVEN_BY_NAME):
+                return f"KVDeck's own rule {rule!r} forbids it (passwords, keys, KVDeck's settings)."
+        return self.person_forbids(raw_path)
+
+    def _names_of(self, raw_path: Path | str) -> list[str]:
+        """A file's name in the project as it was given, and the one where links lead, if that is in the project too."""
+        return self._places(raw_path)[0]
+
+    def _places(self, raw_path: Path | str) -> tuple[list[str], str]:
+        """`_names_of`, and the real path of the file, which can be outside. Asked for every file, so without `Path`."""
+        root = str(self.workspace_root)
+        given = os.path.join(root, raw_path)
+        plain = os.path.normpath(given)
+        inside = plain[len(root):].strip(os.sep).split(os.sep) if plain.startswith(root + os.sep) else None
+        if inside is None or ".." in given or any(os.path.islink(os.path.join(root, *inside[:n])) for n in range(1, len(inside) + 1)):
+            real = os.path.realpath(given)
+        else:
+            real = plain
+        both = dict.fromkeys(p for p in (plain, real) if p.startswith(root + os.sep))
+        return [p[len(root) + 1:].replace(os.sep, "/") for p in both], real
 
     def evaluate_path_mode(self, raw_path: str) -> tuple[str, str, Optional[Path], str]:
         """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor."""

@@ -66,7 +66,7 @@ from kvlink.os_core.think_loop_guard import (
     evaluate_think_loop_gate,
     plan_think_loop_rescue,
 )
-from kvlink.os_core.tools import FileNotLoaded, WorkspaceSecurityError
+from kvlink.os_core.tools import CutWaits, FileHidden, FileNotLoaded, WorkspaceSecurityError
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -268,6 +268,8 @@ class KVDeckDaemon:
             )
         )
         self._touched_paths_since_save: set[str] = set()
+        self._not_checked: set[str] = set()
+        self._hidden_touched: set[str] = set()  # hidden files that Pi has read or written: only the snapshots know them
         self._ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = ephemeral_dir
 
         # Ensure PytestSubprocessMemoizer is always active behind tool_before
@@ -545,6 +547,7 @@ class KVDeckDaemon:
         with self._lock:
             rt = self.runtime
             rt.ensure_t0_anchor()
+            rt.follow_cuts()
             incoming_messages = body.get("messages")
             messages_in: list[dict[str, Any]] = (
                 [dict(m) for m in incoming_messages if isinstance(m, Mapping)]
@@ -726,7 +729,7 @@ class KVDeckDaemon:
                                 "stderr": err_txt,
                                 "text": combined,
                                 "is_error": int(hit["exit_code"]) != 0,
-                                "footprint_files": list(hit.get("footprint_files") or []),
+                                "footprint_files": [f for f in hit.get("footprint_files") or [] if rt.tools.may_refresh(f)],
                                 "cache_key": str(hit.get("cache_key") or ""),
                                 "memoized_pytest_hit": True,
                             },
@@ -759,7 +762,7 @@ class KVDeckDaemon:
                                     "stderr": err_txt,
                                     "text": combined,
                                     "is_error": int(rec["exit_code"]) != 0,
-                                    "footprint_files": list(rec.get("footprint_files") or []),
+                                    "footprint_files": [f for f in rec.get("footprint_files") or [] if rt.tools.may_refresh(f)],
                                     "cache_key": str(rec.get("cache_key") or ""),
                                     "memoized_pytest_hit": False,
                                 },
@@ -788,7 +791,7 @@ class KVDeckDaemon:
                         if full.is_file():
                             raw_bytes = full.read_bytes()
                             if b"\x00" not in raw_bytes[:4096]:
-                                text = raw_bytes.decode("utf-8", errors="replace")
+                                text = rt.tools.without_cuts(rel_str, raw_bytes.decode("utf-8", errors="replace"))
                                 sha = _sha12(text)
                                 if rt._content_shas.get(rel_str) != sha or rel_str not in rt._mounted:
                                     mount_info = rt.mount_file_text(rel_str, text)
@@ -809,6 +812,8 @@ class KVDeckDaemon:
                             "ok": True, "handled": False, "mounted": False, "path": rel_str,
                             "not_loaded": str(exc), "status": self.get_status(),
                         }
+                    except FileHidden:
+                        self._hidden_touched.add(rt.tools.locate(raw_path)[0])
                     except (WorkspaceSecurityError, OSError, ValueError):
                         pass
 
@@ -836,6 +841,16 @@ class KVDeckDaemon:
                     }
                 try:
                     rel_str, full = rt.tools.resolve_safe_path(raw_path)
+                except FileHidden:  # Pi has written it with its own tool. Nothing of it is loaded, and there is nothing to say
+                    self._hidden_touched.add(rt.tools.locate(raw_path)[0])
+                    return {
+                        "ok": True,
+                        "tool_name": tool_name,
+                        "classification": None,
+                        "declarative_notice": None,
+                        "ast_skipped": False,
+                        "status": self.get_status(),
+                    }
                 except WorkspaceSecurityError as exc:
                     return {
                         "ok": False,
@@ -909,13 +924,15 @@ class KVDeckDaemon:
                 notices: list[str] = []
                 for rel_str in list(rt._mounted):
                     full = rt.workspace_root / rel_str
-                    if not full.is_file():
+                    if not full.is_file() or not rt.tools.may_refresh(rel_str):
                         continue
                     try:
                         raw_bytes = full.read_bytes()
                         if b"\x00" in raw_bytes[:4096]:
                             continue
-                        cur_text = raw_bytes.decode("utf-8", errors="replace")
+                        cur_text = rt.tools.without_cuts(rel_str, raw_bytes.decode("utf-8", errors="replace"))
+                    except CutWaits:
+                        cur_text = ""  # the next step takes the old brick out and says so
                     except OSError:
                         continue
                     if _sha12(cur_text) != rt._content_shas.get(rel_str):
@@ -1134,7 +1151,7 @@ class KVDeckDaemon:
 
     def _collect_default_pattern_paths(self) -> list[str]:
         rt = self.runtime
-        tracked = set(rt._tracked_workspace_files()) | set(rt._file_sources.keys()) | set(self._touched_paths_since_save)
+        tracked = set(rt._tracked_workspace_files()) | set(rt._file_sources.keys()) | self._touched_paths_since_save | self._hidden_touched
         clean_tracked = sorted(p for p in tracked if p and "::" not in p)
         if clean_tracked:
             return clean_tracked
@@ -1219,6 +1236,7 @@ class KVDeckDaemon:
                     current_extra_paths=extra_paths,
                     pre_scar_hook=_rewind_kvcore,
                     scar_recorder=rt.record_scar,
+                    may_name=rt.tools.may_refresh,
                 )
             except KeyError as exc:
                 return {
@@ -1265,6 +1283,8 @@ class KVDeckDaemon:
     def handle_mount(self, body: Mapping[str, Any]) -> dict[str, Any]:
         """Configure mounted bricks and optional Keystone-KVB / GDN damping parameters.
 
+        Any program can send this call, and no command that a person types does. So hidden files are not found here.
+
         100% backward-compatible: omitting Keystone/GDN fields preserves ``balance=1.0``
         and ``gdn_damping_gamma=1.0`` (exact bit-identical bypass).
         """
@@ -1277,24 +1297,23 @@ class KVDeckDaemon:
                 raw_paths = body.get("files")
             mounted_now: list[str] = []
             if isinstance(raw_paths, list):
-                ws_root = rt.workspace_root.resolve()
                 for raw_p in raw_paths:
                     rel_clean = _strip_leading_at(str(raw_p or "").strip())
                     if not rel_clean:
                         continue
                     try:
-                        cand = (ws_root / rel_clean).resolve()
-                        rel_str = str(cand.relative_to(ws_root))
+                        rel_str, cand = rt.tools.locate(rel_clean)
                     except Exception:
                         return {
                             "ok": False,
                             "error": f"Path escapes workspace root: {raw_p!r}",
                             "status": self.get_status(),
                         }
-                    if not cand.is_file():
+                    hidden = not rt.tools.may_load(rel_clean)
+                    if hidden or not cand.is_file():
                         return {
                             "ok": False,
-                            "error": f"File not found: {rel_str}",
+                            "error": f"File not found: {rel_clean if hidden else rel_str}",
                             "status": self.get_status(),
                         }
                     text = cand.read_text(encoding="utf-8", errors="replace")
@@ -1624,10 +1643,23 @@ class KVDeckDaemon:
         }
 
     def _read_workspace_git_diff(self) -> tuple[str, str]:
-        """Collect current unstaged (or staged) git diff inside workspace_root safely."""
+        """Collect current unstaged (or staged) git diff inside workspace_root safely, without hidden files and those with a cut.
+        `_not_checked` has the names of the latter."""
+        self._not_checked.clear()
+        ws = self.runtime.workspace_root
         for git_args, label in ((["diff"], "git_diff"), (["diff", "--cached"], "git_diff_cached")):
             try:
-                proc = git_safe.run(self.runtime.workspace_root, *git_args, timeout=5.0)
+                # the names seen from here; what lies above the workspace has no rules
+                names = git_safe.run(ws, *git_args, "--name-only", "--no-renames", "--relative", "-z", timeout=5.0)
+                changed = [os.fsdecode(n) for n in names.stdout.split(b"\0") if n]
+                if names.returncode != 0:
+                    continue
+                with_cut = {n for n in changed if self.runtime.tools.may_load(n) and self.runtime.tools.has_cut(n)}
+                self._not_checked |= with_cut
+                hidden = [n for n in changed if n in with_cut or not self.runtime.tools.may_load(n)]
+                if hidden:
+                    git_args = [*git_args, "--", ":/", *(f":(exclude,literal){n}" for n in hidden)]
+                proc = git_safe.run(ws, *git_args, timeout=5.0)
                 text = proc.stdout.decode("utf-8", errors="replace")
                 if proc.returncode == 0 and text.strip():
                     return text[:65_536], label
@@ -1640,6 +1672,7 @@ class KVDeckDaemon:
         target = str(body.get("target") or body.get("path") or "").strip()
         artifact_label = str(body.get("artifact_label") or target or "diff_or_config").strip()
         artifact: Any = None
+        left_out = ""
 
         for key in ("diff_or_config", "diff", "config", "content"):
             if key in body and body[key] is not None:
@@ -1650,15 +1683,22 @@ class KVDeckDaemon:
             if target and target.lower() not in ("diff", "git", "git_diff"):
                 clean_target = _strip_leading_at(target)
                 try:
-                    rel_str, full = self.runtime.tools.resolve_safe_path(clean_target)
+                    rel_str, full = self.runtime.tools.resolve_safe_path(clean_target, person=True)  # /check FILE, typed in Pi
                 except WorkspaceSecurityError as exc:
                     return {"ok": False, "error": str(exc), "status": self.get_status()}
                 if not full.is_file():
                     return {"ok": False, "error": f"Target file not found: {rel_str}", "status": self.get_status()}
-                artifact = full.read_text(encoding="utf-8", errors="replace")[:65_536]
+                try:
+                    artifact = self.runtime.tools.text_of(rel_str, full)[:65_536]
+                except CutWaits as exc:
+                    return {"ok": False, "error": str(exc), "status": self.get_status()}
                 artifact_label = rel_str
             else:
                 artifact, artifact_label = self._read_workspace_git_diff()
+                if self._not_checked:
+                    left_out = f"Not in this check, because something is cut out of it: {', '.join(sorted(self._not_checked))}."
+                if left_out and not artifact.strip():
+                    return {"ok": False, "error": left_out, "status": self.get_status()}
 
         sc_url = body.get("sidecar_url") if "sidecar_url" in body else self.sidecar_url
         sc_model = body.get("model") or self.sidecar_model
@@ -1684,6 +1724,8 @@ class KVDeckDaemon:
                 "artifact_label": report.artifact_label,
                 "source": report.source,
             }
+        if left_out:
+            rep_dict["summary"] = f"{rep_dict.get('summary') or ''} {left_out}".strip()
         return {
             **rep_dict,
             "status": self.get_status(),
@@ -2432,6 +2474,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     runtime, daemon = build_daemon_from_args(args)
     ws = runtime.workspace_root
+    for line in runtime.tools.damage():
+        print(line, file=sys.stderr, flush=True)
     daemon.start(background=False)
     print(
         f"[kvdeckd] listening on {daemon.url} (workspace={ws}, backend={daemon.backend_url}, "

@@ -50,6 +50,8 @@ from kvlink.studio.agent_gateway import (
 )
 from kvlink.studio.brick_fronts import RECIPE, RECIPES
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
+from kvlink.studio.cuts import WAITS
+from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.hippocampal_index import HippocampalIndex
 from kvlink.studio.memory_core import (
     CausalEvent,
@@ -65,7 +67,7 @@ from kvlink.studio.memory_core import (
 from kvlink.studio.time_machine import StudioTimeMachineDB
 
 from .agent_loop import AgentLoop
-from .ast_mount import ASTQuickLinker, ASTSymbolIndex
+from .ast_mount import ASTQuickLinker, ASTSymbolIndex, files_in_order
 from .backend_bridge import (
     DEFAULT_ORACLE_DOSSIER_BUDGET_TOKENS,
     BackendBridge,
@@ -89,7 +91,7 @@ from .discovery import (
 from .extensions import ExtensionManager, GateDecision
 from .mcp_experts import MCPToolExpertRegistry
 from .session_tree import SessionNode, SessionTree
-from .tools import FileNotLoaded, WorkspaceKVTools
+from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError
 from .watcher import ConstitutionalWatcher, WatchReport
 
 
@@ -123,6 +125,7 @@ class _Compiled(NamedTuple):
     front: tuple[tuple[str, str], ...]  # the files before it, as (name, text it had then)
     body: str
     content: str  # the file's text, without title and filler
+    cuts: int  # `CutList.version` when it was made
 
     def stands_behind(self, rel_path: str) -> bool:
         return any(lid == rel_path for lid, _ in self.front)
@@ -218,7 +221,8 @@ class KVOSRuntime:
         self.context_files: list[ContextFile] = []
         self.skills: list[SkillEntry] = []
         self.prompt_templates: dict[str, PromptTemplate] = {}
-        self.reload_discovery()
+        self._hidden_skills: set[Path] = set()
+        self.rules = GuardrailsEngine(self.workspace_root)  # what KVDeck Studio hides in this folder is hidden here too
 
         # Two-layer compactor (Layer-1 lossless LRU offload + Layer-2 W0 WorkingMemoryBoard)
         self.compactor = KVCompactor(vram_token_budget=vram_token_budget)
@@ -246,7 +250,8 @@ class KVOSRuntime:
         )
 
         # AST symbol index + Quick-Linker
-        self.ast_index = ASTSymbolIndex(self.workspace_root, db_path=":memory:")
+        self.ast_index = ASTSymbolIndex(self.workspace_root, db_path=":memory:", visible=lambda rel: self.tools.may_refresh(rel), may_enter=lambda folder: self.tools.may_enter(folder),
+                                       cut_text=lambda path: self.tools.cut_text(path), cut_state=lambda rel: self.tools.cut_state(rel))
         self.ast_linker = ASTQuickLinker(self.workspace_root, self.ast_index, runtime=self)
 
         # KV-Remix ConstitutionalWatcher
@@ -282,6 +287,7 @@ class KVOSRuntime:
         self._vram_handles: set[str] = set()  # engine handles currently in VRAM
         self._ram_handles: set[str] = set()  # engine handles currently in RAM_WARM
         self._stripped_handles: set[str] = set()  # engine handles parked without their recurrent state
+        self._following = False
         self._compiled: dict[str, _Compiled] = {}  # engine_handle -> its text and what it was compiled behind
         self.last_not_loaded: list[str] = []  # after a switch or a fork: one line for each file that could not be compiled
         self._mounted: list[str] = []  # ordered logical IDs active in VRAM (excluding t0)
@@ -346,7 +352,9 @@ class KVOSRuntime:
             enable_pytest_memo=enable_pytest_memo,
             mcp_registry=self.mcp_experts,
             on_before_mcp_call=lambda payload: self.extensions.emit_gate("on_before_tool", payload),
+            rules=self.rules,
         )
+        self.reload_discovery()
         self.agent_loop = AgentLoop(
             self,
             max_rounds=max_loop_rounds,
@@ -693,12 +701,14 @@ class KVOSRuntime:
         self.context_files = (
             []
             if self.no_context_files
-            else discover_context_files(self.workspace_root)
+            else discover_context_files(self.workspace_root, hidden=self.rules.person_hides, cut_text=self.tools.cut_text)
         )
-        self.skills = discover_skills(self.workspace_root, extra_paths=self._skill_paths)
+        self.skills = discover_skills(self.workspace_root, extra_paths=self._skill_paths, cut_text=self.tools.cut_text)
+        self._hidden_skills = {s.path for s in self.skills if self.rules.person_hides(s.path)}  # /skill:NAME finds them
         self.prompt_templates = discover_prompt_templates(
             self.workspace_root,
             extra_paths=self._prompt_template_paths,
+            cut_text=self.tools.cut_text,
         )
         return {
             "context_files": [cf.rel_display for cf in self.context_files],
@@ -806,6 +816,9 @@ class KVOSRuntime:
     # Engine Law #10: Immutable Slot-0 T0 Anchor + True CoW KV Lifecycle
     # ------------------------------------------------------------------
 
+    def _skill_index(self) -> str:
+        return render_skill_index([s for s in self.skills if s.path not in self._hidden_skills])
+
     def ensure_t0_anchor(self, force_text: Optional[str] = None) -> dict[str, Any]:
         """Build and freeze the immutable Slot-0 workspace repo anchor once per runtime."""
         if self._t0_handle is not None and force_text is None:
@@ -814,18 +827,11 @@ class KVOSRuntime:
             self._t0_text = force_text
         elif not self._t0_text:
             _skip_dirs = {".git", ".kv_os", ".kvstudio", ".kvcore", ".kvdeck", "node_modules", "__pycache__", ".venv", "venv"}
-            _secret_exts = {".pem", ".key", ".p12", ".pfx"}
             files = []
-            for p in sorted(self.workspace_root.rglob("*")):
-                if not p.is_file():
+            for rel in files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _skip_dirs and self.tools.may_enter(folder)):
+                if rel.rsplit("/", 1)[-1] in _skip_dirs or not self.tools.may_load(rel):
                     continue
-                rel = p.relative_to(self.workspace_root)
-                if any(part in _skip_dirs for part in rel.parts):
-                    continue
-                name_low = rel.name.lower()
-                if name_low == ".env" or name_low.startswith(".env.") or rel.suffix.lower() in _secret_exts:
-                    continue
-                files.append(rel.as_posix())
+                files.append(rel)
                 if len(files) >= 200:
                     break
             listing = "\n".join(f"- {f}" for f in files) or "- (empty workspace)"
@@ -837,7 +843,7 @@ class KVOSRuntime:
             ctx_section = render_context_files_section(self.context_files)
             if ctx_section:
                 t0_sections.append(ctx_section)
-            skill_section = render_skill_index(self.skills)
+            skill_section = self._skill_index()
             if skill_section:
                 t0_sections.append(skill_section)
             raw_t0 = "\n\n".join(t0_sections) + "\n"
@@ -945,7 +951,7 @@ class KVOSRuntime:
         elif handle in self._ram_handles:  # the very brick that was parked
             self.adapter.reload_bricks([handle])
         self._compiled = {h: made for h, made in self._compiled.items() if h in self._handle_to_logical}
-        self._compiled[handle] = _Compiled(front, body, content)
+        self._compiled[handle] = _Compiled(front, body, content, self.tools.cuts.look())
         return info
 
     def _park_handles(self, handles: list[str], *, strip: bool) -> dict[str, Any]:
@@ -977,7 +983,9 @@ class KVOSRuntime:
     def kv_manifest(self) -> dict[str, Any]:
         """Snapshot the complete CoW live KV bus manifest (stored in SessionTree nodes)."""
         tracked_lids = set(self._mounted) | set(self._ram_warm)
+        named = sorted(f for f in self.tools.named & {lid.split("::", 1)[0] for lid in tracked_lids} if not self.tools.may_load(f))
         return {
+            **({"named_by_person": named} if named else {}),
             "t0_handle": self._t0_handle,
             "mounted_bricks": list(self._mounted),
             "ram_warm_bricks": sorted(self._ram_warm),
@@ -987,6 +995,60 @@ class KVOSRuntime:
             "w0_capsules": list(self._w0_capsules),
             "w0_snapshot": self.compactor.export_w0_snapshot(),
         }
+
+    def _refuse_hidden(self, rel_path: str) -> None:
+        """The last door: whatever way a file comes, one that Guardrails hides is not loaded unless the person has named it."""
+        base = rel_path.split("::", 1)[0]
+        if not self.tools.may_refresh(base):
+            raise FileNotLoaded(base, WorkspaceSecurityError(self.tools.why_not(base)), alone=True)
+
+    def _without_cuts(self, rel_path: str, content: str) -> str:
+        """The text to load. Of a file with a cut always what is on disk, whether `content` is the whole file or already cut.
+        A slice (`file::name`) is made from a text that went through here or `ASTSymbolIndex.left_of`."""
+        if "::" in rel_path or not self.tools.has_cut(rel_path):
+            return content
+        full = self.workspace_root / rel_path
+        try:
+            return self.tools.without_cuts(rel_path, full.read_bytes().decode("utf-8", errors="replace") if full.is_file() else content)
+        except CutWaits as exc:
+            if rel_path in self._mounted:  # its brick has an old text
+                self.yoink_brick(rel_path, keep_in_ram=False)
+            raise FileNotLoaded(rel_path, WorkspaceSecurityError(exc.reason), alone=True) from exc
+
+    def _text_now(self, lid: str) -> str:
+        """The text of a mounted file, or of a slice of it (`file::name`), as it would be loaded now. Raises CutWaits."""
+        base, _, name = lid.partition("::")
+        text = self.tools.text_of(base, self.workspace_root / base)
+        if name:
+            self.ast_index.sync()  # it knows on which lines the parts of this text are
+        return str(self.ast_index.extract_surgical_slice(base, text, name).get("text") or text) if name else text
+
+    def _before_a_cut(self, handle: str) -> bool:
+        """Whether a brick was made before the last cut, and something is cut out of its file or of one it stands behind."""
+        made = self._compiled.get(handle)
+        return made is not None and not self.tools.cuts.empty() and made.cuts != self.tools.cuts.version and any(
+            self.tools.has_cut(lid.partition("::")[0]) for lid in (self._handle_to_logical.get(handle, ""), *(lid for lid, _ in made.front))
+        )
+
+    def follow_cuts(self, only: str = "", but: str = "") -> None:
+        """The person can cut something out in the studio while a chat runs. What was loaded before is loaded again without
+        it, or taken out. Asked before each question, and for `only` one file when it is loaded; `but` is that brick itself."""
+        if self._following or self.tools.cuts.empty():
+            return
+        self._following = True
+        try:
+            files_first = sorted(self._mounted, key=lambda lid: not self.tools.has_cut(lid.partition("::")[0]))  # then those behind them
+            for lid in files_first:
+                if lid == but or only not in ("", lid.partition("::")[0]) or not self._before_a_cut(self._handles.get(lid, "")):
+                    continue
+                try:
+                    self.mount_file_text(lid, self._text_now(lid))
+                except (CutWaits, FileNotLoaded, OSError) as exc:
+                    if lid in self._mounted:
+                        self.yoink_brick(lid, keep_in_ram=False)
+                    self._pending_notices.append(f"{lid} is not loaded any more. {WAITS}" if isinstance(exc, CutWaits) else str(exc))
+        finally:
+            self._following = False
 
     def _has_any_referenced_handle_for(self, rel_path: str) -> bool:
         """True if ANY historical or active handle for `rel_path` is pinned by SessionTree."""
@@ -1001,6 +1063,9 @@ class KVOSRuntime:
 
     def mount_file_text(self, rel_path: str, content: str, *, pin: bool = False) -> dict[str, Any]:
         """Extract/mount one file brick behind immutable T0 (Law #10) and the files already mounted, and seed AST-CoW digest."""
+        self._refuse_hidden(rel_path)
+        content = self._without_cuts(rel_path, content)
+        self.follow_cuts(rel_path.partition("::")[0], but=rel_path)
         self.ensure_t0_anchor()
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
@@ -1058,6 +1123,8 @@ class KVOSRuntime:
 
     def patch_file_text(self, rel_path: str, content: str) -> dict[str, Any]:
         """AST-CoW gated single-brick hot-patch: skips GPU on COSMETIC_SILENT; emits Law #15 notice on semantic edit."""
+        self._refuse_hidden(rel_path)
+        content = self._without_cuts(rel_path, content)
         self.ensure_t0_anchor()
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
@@ -1284,7 +1351,10 @@ class KVOSRuntime:
         """
         if rel_path not in self._handles:
             raise KeyError(f"Brick not known (hard-evicted or never read): {rel_path!r}")
+        self._refuse_hidden(rel_path)  # it may have been hidden while it was parked
         hid = self._handles[rel_path]
+        if self._before_a_cut(hid):
+            return {"ok": True, "recompiled": True, **self.mount_file_text(rel_path, self._text_now(rel_path))}
         if self.capability().native_kv_bricks and rel_path not in self._mounted and self._front_clashes(rel_path):
             old = hid
             rel = {"ok": True, "recompiled": True, **self._compile_file(rel_path, self._compiled[old].content)}
@@ -1366,7 +1436,14 @@ class KVOSRuntime:
         # BUG-23 fix: read target manifest BEFORE mutating head or local handle sets!
         target_node = self.session_tree.nodes[resolved_id]
         manifest = target_node.kv_manifest or {}
-        want_mounted = list(manifest.get("mounted_bricks") or [])
+        self.tools.named.update(manifest.get("named_by_person") or ())
+        want_mounted, not_loaded = [], []
+        for lid in manifest.get("mounted_bricks") or []:
+            try:
+                self._refuse_hidden(lid)
+                want_mounted.append(lid)
+            except FileNotLoaded as exc:  # hidden since then
+                not_loaded.append(str(exc))
         want_ram = set(manifest.get("ram_warm_bricks") or [])
         want_handles: dict[str, str] = dict(manifest.get("handles") or {})
         want_shas: dict[str, str] = dict(manifest.get("content_shas") or {})
@@ -1376,7 +1453,7 @@ class KVOSRuntime:
         target_vram_handle_by_lid: dict[str, str] = {}
         for lid in want_mounted:
             h = want_handles.get(lid) or self._handles.get(lid)
-            if h:
+            if h and not self._before_a_cut(h):
                 target_vram_handle_by_lid[lid] = h
         want_vram_handles = set(target_vram_handle_by_lid.values())
 
@@ -1447,7 +1524,6 @@ class KVOSRuntime:
 
         # Re-extract missing bricks with BUG-02 real ASTSymbolIndex slice extraction (no swallowed AttributeError!)
         re_extracted_set: set[str] = set()
-        not_loaded: list[str] = []
         self._mounted = [lid for lid in want_mounted if lid not in missing_lids]  # these stand in front of the missing ones
         if any("::" in lid for lid in missing_lids):
             self.ast_index.sync()
@@ -1456,7 +1532,11 @@ class KVOSRuntime:
                 base_rel, sym_name = lid.split("::", 1)
                 full = self.workspace_root / base_rel
                 if full.exists() and full.is_file():
-                    raw_src = full.read_text(encoding="utf-8", errors="replace")
+                    try:
+                        raw_src = self.tools.text_of(base_rel, full)
+                    except CutWaits as exc:
+                        not_loaded.append(str(exc))
+                        continue
                     slice_res = self.ast_index.extract_surgical_slice(base_rel, raw_src, sym_name)
                     slice_text = str(slice_res.get("text") or raw_src)
                     try:
@@ -2068,7 +2148,7 @@ class KVOSRuntime:
         if self._last_join_table:
             mem_lines.append(self._last_join_table.rstrip())
         ctx_section = render_context_files_section(self.context_files)
-        skill_section = render_skill_index(self.skills)
+        skill_section = self._skill_index()
         # Avoid duplicating if already baked into self._t0_text
         eff_ctx = ctx_section if (ctx_section and ctx_section not in self._t0_text) else ""
         eff_skills = skill_section if (skill_section and skill_section not in self._t0_text) else ""
@@ -2109,6 +2189,7 @@ class KVOSRuntime:
             yield {"type": "aborted", "round": 1, "stage": "before_model"}
             return
         self.ensure_t0_anchor()
+        self.follow_cuts()
         self.extensions.emit("on_before_turn", {"prompt": user_prompt, "manifest": self.kv_manifest()})
 
         cap = self.capability()
@@ -2226,7 +2307,7 @@ class KVOSRuntime:
         """Dispatch built-in Pi-style slash commands or dynamically loaded extension commands."""
         try:
             return self._slash_command(line)
-        except (FileNotLoaded, FileNotFoundError) as exc:
+        except (FileNotLoaded, FileNotFoundError, WorkspaceSecurityError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def _slash_command(self, line: str) -> dict[str, Any]:
@@ -2415,9 +2496,9 @@ class KVOSRuntime:
             artifact_label = target or "workspace"
             if target:
                 try:
-                    rel_str, full = self.tools.resolve_safe_path(target)
+                    rel_str, full = self.tools.resolve_safe_path(target, person=True)
                     if full.is_file():
-                        artifact_text = full.read_text(encoding="utf-8", errors="replace")[:65_536]
+                        artifact_text = self.tools.text_of(rel_str, full)[:65_536]
                         artifact_label = rel_str
                     else:
                         return {"ok": False, "error": f"File not found: {rel_str}"}
@@ -2548,7 +2629,7 @@ class KVOSRuntime:
                 "output": f"GC evicted {res['evicted_count']} unreferenced handle(s); remaining={res['remaining_handles']}",
             }
         if cmd == "mount":
-            res = self.tools.read(arg, mount_to_kv=True)
+            res = self.tools.read(arg, mount_to_kv=True, person=True)
             return {**res, "output": f"Mounted {res['path']} ({res['total_lines']} lines) into VRAM"}
         if cmd == "ast-mount":
             if not arg:
@@ -2662,7 +2743,9 @@ class KVOSRuntime:
             matched_skill = next((s for s in self.skills if s.name.lower() == skill_key), None)
             if matched_skill is None:
                 return {"ok": False, "error": f"Unknown skill: {skill_key!r}"}
-            body = load_skill_body(matched_skill)
+            if why := self.rules.person_forbids(matched_skill.path):
+                return {"ok": False, "error": f"{matched_skill.rel_path} is not loaded: {why}"}
+            body = load_skill_body(matched_skill, cut_text=self.tools.cut_text)
             expanded = f"{body}\n\n{arg}".strip() if arg else body
             return {
                 "ok": True,
@@ -2673,6 +2756,8 @@ class KVOSRuntime:
             }
         if cmd in self.prompt_templates:
             tmpl = self.prompt_templates[cmd]
+            if why := self.rules.person_forbids(tmpl.path):
+                return {"ok": False, "error": f"/{cmd} is not loaded: {why}"}
             expanded = expand_prompt_template(tmpl, arg)
             return {
                 "ok": True,
