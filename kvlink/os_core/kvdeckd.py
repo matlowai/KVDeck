@@ -260,7 +260,11 @@ class KVDeckDaemon:
         self.pattern_buffer: TransporterPatternBuffer = (
             pattern_buffer
             if pattern_buffer is not None
-            else TransporterPatternBuffer(state_dir=self.runtime._state_dir)
+            else TransporterPatternBuffer(
+                state_dir=self.runtime._state_dir,
+                # without a session the state goes when the daemon ends, and files of the person must not go with it
+                aside_dir=Path.home() / ".local" / "state" / "kvlink" / "beam_back" if ephemeral_dir is not None else None,
+            )
         )
         self._touched_paths_since_save: set[str] = set()
         self._ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = ephemeral_dir

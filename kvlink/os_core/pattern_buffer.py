@@ -1,19 +1,20 @@
 """Transporter Pattern Buffer (`/beam-save` & `/beam-back`) — Atomic Workspace + `.kvb` + `.kvcore` Rollback With Scar Preservation.
 
-Captures a fast (`< 5 ms` for normal tracked files) atomic snapshot of:
+Captures a fast atomic snapshot of:
   - Tracked workspace file bytes, SHA-256 hashes, existence flags, and POSIX modes
   - Mounted `.kvb` / engine brick manifest
   - `.kvcore` checkpoint SHA-256 and bundle path
 
 On `beam_back(...)`:
-  1. Atomically restores every tracked file to its exact pre-snapshot state
-     (restoring modified/deleted files and removing newly created tracked files).
+  1. Atomically restores every tracked file to its exact pre-snapshot state. A file that was made after the save is moved
+     out of the project. One that was there at the save is never taken away, also if the snapshot does not hold its text.
+     Whatever is moved or overwritten is kept in KVDeck's state folder, and `note` says where, in one line.
   2. Returns the exact `.kvb` brick manifest delta (`bricks_to_evict`, `bricks_to_remount`, `bricks_unchanged`).
   3. Invokes `scar_recorder` AFTER restoration so a structured 5-line Obstruction->Pivot
      scar is durably recorded in `.kvcore/` `EpisodicHistory` — erasing 100% of the bad
      attempt's workspace/checkpoint pollution while preserving the lesson!
 
-Pure Python stdlib, zero external dependencies.
+Only the standard library, and Git if the project uses it.
 """
 from __future__ import annotations
 
@@ -21,12 +22,24 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
+
+from kvlink import git_safe
+
+# Folders that are not listed at the save. What lies in them counts as having been there.
+UNLISTED = frozenset({
+    ".git", ".hg", ".svn", ".kv_os", ".kvstudio", ".kvcore", ".kvdeck", "node_modules", "__pycache__", ".venv", "venv",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache",
+})
+MOST_FILES = 300_000
+SPARE_FILE, SPARE_ALL, SPARE_MOST = 256 * 1024, 4 * 1024 * 1024, 2_000  # texts kept in memory because Git does not have them: bytes, bytes, files
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -65,6 +78,154 @@ def _atomic_write_bytes(path: Path, data: bytes, mode: Optional[int] = None) -> 
         except OSError:
             pass
         raise
+
+
+def _plain_place(ws: Path, rel: str) -> Optional[Path]:
+    """Where this file of the project is, not following the file itself if it is a link by now. None: a folder on the way
+    has become a link, so this would be another file."""
+    full = ws / rel
+    return full if full.parent.resolve() == full.parent else None
+
+
+def _one_spelling(rel: str) -> str:
+    """Some file systems take `A.py` and `a.py` for the same file."""
+    return unicodedata.normalize("NFC", rel).casefold()
+
+
+class ProjectBefore:
+    """Which files a project had at a save, and where the old text of those can be found that the snapshot does not hold.
+
+    Only in memory, as the snapshots are used only by the daemon that made them.
+    """
+
+    def __init__(self, ws: Path, held: Mapping[str, Any]) -> None:
+        self.files: dict[str, tuple[int, int]] = {}  # name -> (size, time of the last change)
+        self.unlisted: set[str] = set()  # folders that could not be read
+        self.complete = True
+        self._in_git: dict[str, tuple[str, int]] = {}  # files that were as Git has them -> the number of that text, and the mode
+        self._spare: dict[str, tuple[bytes, int]] = {}
+        self._list(ws)
+        self._spellings = {_one_spelling(rel) for rel in self.files}
+        self._ask_git(ws)
+        self._keep_small_ones(ws, held)
+
+    def _list(self, ws: Path) -> None:
+        def unreadable(exc: OSError) -> None:
+            self.unlisted.add(os.path.relpath(exc.filename or ws, ws))
+
+        for folder, folders, names in os.walk(ws, onerror=unreadable):
+            folders[:] = [f for f in folders if f not in UNLISTED]
+            for name in names:
+                if len(self.files) >= MOST_FILES:
+                    self.complete = False
+                    return
+                path = os.path.join(folder, name)
+                try:
+                    st = os.lstat(path)
+                    self.files[os.path.relpath(path, ws).replace(os.sep, "/")] = (st.st_size, st.st_mtime_ns)
+                except OSError:
+                    self.files[os.path.relpath(path, ws).replace(os.sep, "/")] = (-1, -1)
+
+    def _ask_git(self, ws: Path) -> None:
+        """Files that do not differ from Git's index: their text can be had again."""
+        try:
+            listed = git_safe.run(ws, "ls-files", "-v", "-s", "-z", timeout=5.0)
+            changed = git_safe.run(ws, "diff", "--name-only", "--no-renames", "--relative", "-z", timeout=5.0)
+        except Exception:  # no Git, or it takes too long
+            return
+        if listed.returncode or changed.returncode:
+            return
+        differ = {os.fsdecode(n) for n in changed.stdout.split(b"\0")}
+        for line in listed.stdout.split(b"\0"):
+            head, _, name = line.partition(b"\t")
+            parts = head.split()  # H 100644 NUMBER 0. Another letter than H: Git was told not to look at the file
+            if len(parts) == 4 and parts[0] == b"H" and parts[1].startswith(b"100") and parts[3] == b"0" and (rel := os.fsdecode(name)) not in differ:
+                self._in_git[rel] = parts[2].decode(), 0o755 if parts[1] == b"100755" else 0o644
+
+    def _keep_small_ones(self, ws: Path, held: Mapping[str, Any]) -> None:
+        left = SPARE_ALL
+        rest = [r for r, (size, _) in self.files.items() if 0 <= size <= SPARE_FILE and r not in held and r not in self._in_git]
+        for rel in sorted(rest, key=lambda r: -self.files[r][1]):  # those that were worked on last come first
+            if len(self._spare) >= SPARE_MOST:
+                return
+            if self.files[rel][0] > left:
+                continue
+            try:
+                if (ws / rel).is_symlink():
+                    continue
+                data = (ws / rel).read_bytes()
+                self._spare[rel] = data, (ws / rel).stat().st_mode & 0o777
+            except OSError:
+                continue
+            left -= len(data)
+
+    def was_there(self, rel: str) -> bool:
+        """Whether the file was there at the save. Also if that is not known."""
+        parts = rel.split("/")
+        return (
+            not self.complete or "." in self.unlisted or _one_spelling(rel) in self._spellings or any(p in UNLISTED for p in parts[:-1])
+            or any("/".join(parts[:n]) in self.unlisted for n in range(1, len(parts)))
+        )
+
+    def is_same(self, ws: Path, rel: str) -> bool:
+        try:
+            st = os.lstat(ws / rel)
+        except OSError:
+            return False
+        return self.files.get(rel) == (st.st_size, st.st_mtime_ns)
+
+    def old_text(self, ws: Path, rel: str) -> Optional[tuple[bytes, int]]:
+        """The bytes of the file at the save, and its mode. None: they are not known for certain."""
+        if rel in self._spare:
+            return self._spare[rel]
+        if rel in self._in_git:
+            number, mode = self._in_git[rel]
+            try:
+                got = git_safe.run(ws, "cat-file", "blob", number, timeout=10.0)
+                if (ws / rel).is_file():
+                    mode = (ws / rel).stat().st_mode & 0o777
+            except Exception:
+                return None
+            if got.returncode == 0 and len(got.stdout) == self.files.get(rel, (-1, 0))[0]:  # else Git keeps it in another form
+                return got.stdout, mode
+        return None
+
+
+class Aside:
+    """A folder for files of the person that are taken out of the project or overwritten. It is made when it is needed."""
+
+    def __init__(self, base: Path, pattern_id: str) -> None:
+        self._base, self._name = base, f"{time.strftime('%Y%m%d_%H%M%S')}_{pattern_id}"
+        self.folder: Optional[Path] = None
+
+    def keep(self, full: Path, rel: str, *, take: bool) -> None:
+        """Copy the file there, or with `take` move it. Raises OSError, and then the file is where it was."""
+        if self.folder is None:
+            self._base.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.folder = Path(tempfile.mkdtemp(prefix=f"{self._name}_", dir=self._base))
+        there = self.folder / rel
+        there.parent.mkdir(parents=True, exist_ok=True)
+        n = 2
+        while os.path.lexists(there):  # an earlier version of this file is kept too
+            there = self.folder / f"{rel}.{n}"
+            n += 1
+        if take:
+            shutil.move(str(full), str(there))
+        else:
+            shutil.copy2(full, there, follow_symlinks=False)
+
+
+def _names(files: Sequence[str]) -> str:
+    return ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+
+
+def _note(left: Sequence[str], aside: Aside) -> str:
+    said = []
+    if left:
+        said.append(f"Changed after the save and not put back, because the old text is not known or the file cannot be written: {_names(left)}.")
+    if aside.folder is not None:
+        said.append(f"What beam-back took out or overwrote is in {aside.folder}.")
+    return " ".join(said)
 
 
 @dataclass
@@ -121,6 +282,7 @@ class PatternSnapshot:
     mounted_bricks: list[str] = field(default_factory=list)
     kvcore_checkpoint_sha: str = ""
     kvcore_bundle_path: Optional[str] = None
+    before: Optional[ProjectBefore] = field(default=None, repr=False)  # None in older snapshots: then every file counts as old
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
@@ -157,6 +319,8 @@ class BeamRestoreResult:
     scar: Optional[dict[str, Any]]
     scar_lines: list[str]
     elapsed_ms: float
+    left_files: list[str] = field(default_factory=list)  # changed after the save and not put back
+    note: str = ""  # one line for the person, or nothing
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -181,6 +345,8 @@ class BeamRestoreResult:
             "scar": dict(self.scar) if isinstance(self.scar, Mapping) else self.scar,
             "scar_lines": list(self.scar_lines),
             "elapsed_ms": self.elapsed_ms,
+            "left_files": list(self.left_files),
+            "note": self.note,
         }
 
 
@@ -192,9 +358,12 @@ class TransporterPatternBuffer:
         *,
         state_dir: Optional[str | Path] = None,
         max_patterns: int = 32,
+        aside_dir: Optional[str | Path] = None,
     ) -> None:
+        """`aside_dir`: where beam-back keeps what it takes out. Needed if `state_dir` does not outlive the program."""
         self._lock = threading.RLock()
         self._state_dir: Optional[Path] = Path(state_dir).resolve() if state_dir is not None else None
+        self._aside_dir = Path(aside_dir).resolve() if aside_dir is not None else self._state_dir / "beam_back" if self._state_dir else None
         self._max_patterns = max(1, int(max_patterns))
         self._patterns: list[PatternSnapshot] = []
         self._by_id: dict[str, PatternSnapshot] = {}
@@ -245,6 +414,7 @@ class TransporterPatternBuffer:
                     existed=False,
                 )
 
+        before = ProjectBefore(ws, file_entries)
         with self._lock:
             self._seq += 1
             seed = f"{self._seq}|{clean_label}|{kvcore_checkpoint_sha}|{sorted(file_entries.keys())}"
@@ -260,6 +430,7 @@ class TransporterPatternBuffer:
                 mounted_bricks=list(dict.fromkeys(str(b) for b in mounted_bricks if str(b))),
                 kvcore_checkpoint_sha=str(kvcore_checkpoint_sha or ""),
                 kvcore_bundle_path=str(kvcore_bundle_path) if kvcore_bundle_path else None,
+                before=before,
             )
             self._patterns.append(snap)
             self._by_id[pat_id] = snap
@@ -318,50 +489,68 @@ class TransporterPatternBuffer:
         restored_files: list[str] = []
         removed_files: list[str] = []
         unchanged_files: list[str] = []
+        left_files: list[str] = []
+        aside = Aside(self._aside_dir or ws / ".kv_os" / "beam_back", snap.pattern_id)
 
-        # 1) Restore every tracked file in snapshot atomically
+        def put_back(rel: str, content: bytes, mode: Optional[int]) -> None:
+            """The file as it was at the save. What stands there now is kept."""
+            full = _plain_place(ws, rel)
+            if full is None:
+                left_files.append(rel)
+                return
+            try:
+                if not full.is_symlink() and full.is_file() and full.read_bytes() == content:
+                    unchanged_files.append(rel)
+                    return
+                if full.is_symlink() or full.exists():
+                    aside.keep(full, rel, take=False)
+                _atomic_write_bytes(full, content, mode=mode)
+                restored_files.append(rel)
+            except OSError:  # no room, no right to write, a folder of that name: the file stays as it is
+                left_files.append(rel)
+
+        def take_out(rel: str) -> None:
+            """A file that was made after the save goes, but not for good."""
+            full = _plain_place(ws, rel)
+            if full is None or not (full.is_symlink() or full.exists()):
+                unchanged_files.append(rel)
+                return
+            try:
+                if full.is_dir() and not full.is_symlink():
+                    raise IsADirectoryError(rel)
+                aside.keep(full, rel, take=True)
+                removed_files.append(rel)
+            except OSError:
+                left_files.append(rel)
+
+        # 1) Every file whose text the snapshot holds
         for rel_str, entry in sorted(snap.files.items()):
-            _, full = _resolve_within_workspace(ws, rel_str)
             if entry.existed:
-                cur_same = False
-                if full.is_file():
-                    try:
-                        cur_bytes = full.read_bytes()
-                        if _sha256_bytes(cur_bytes) == entry.sha256:
-                            cur_same = True
-                    except OSError:
-                        cur_same = False
-                if cur_same:
-                    unchanged_files.append(rel_str)
-                else:
-                    _atomic_write_bytes(full, entry.content_bytes, mode=entry.mode)
-                    restored_files.append(rel_str)
+                put_back(rel_str, entry.content_bytes, entry.mode)
             else:
-                if full.is_file() or full.is_symlink():
-                    try:
-                        full.unlink()
-                        removed_files.append(rel_str)
-                    except OSError:
-                        pass
-                else:
-                    unchanged_files.append(rel_str)
+                take_out(rel_str)
 
-        # 2) Remove newly created tracked files introduced after the snapshot
-        for raw_extra in current_extra_paths:
-            if not raw_extra or "::" in str(raw_extra):
+        # 2) Files that were changed after the snapshot and whose text it does not hold. One that was there at the save is
+        #    never taken away: it gets its old text if that is known for certain, or stays as it is.
+        for raw_extra in dict.fromkeys(str(p) for p in current_extra_paths):
+            if not raw_extra or "::" in raw_extra:
                 continue
             try:
-                rel_extra, full_extra = _resolve_within_workspace(ws, str(raw_extra))
+                rel_extra, _ = _resolve_within_workspace(ws, raw_extra)
             except ValueError:
                 continue
-            if rel_extra in snap.files:
+            if rel_extra in snap.files or rel_extra in (*restored_files, *removed_files, *unchanged_files, *left_files):
                 continue
-            if full_extra.is_file() or full_extra.is_symlink():
-                try:
-                    full_extra.unlink()
-                    removed_files.append(rel_extra)
-                except OSError:
-                    pass
+            if snap.before is None or snap.before.was_there(rel_extra):
+                if snap.before is not None and snap.before.is_same(ws, rel_extra):
+                    unchanged_files.append(rel_extra)
+                elif snap.before is not None and (old := snap.before.old_text(ws, rel_extra)) is not None:
+                    put_back(rel_extra, *old)
+                else:
+                    left_files.append(rel_extra)
+            else:
+                take_out(rel_extra)
+        note = _note(left_files, aside)
 
         # 3) Compute exact .kvb brick manifest delta
         cur_bricks = list(dict.fromkeys(str(b) for b in (current_mounted_bricks or ()) if str(b)))
@@ -425,6 +614,8 @@ class TransporterPatternBuffer:
             scar=scar_rec,
             scar_lines=scar_lines,
             elapsed_ms=elapsed_ms,
+            left_files=left_files,
+            note=note,
         )
         with self._lock:
             self._rollbacks.append({

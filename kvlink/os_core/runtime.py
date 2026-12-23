@@ -2199,7 +2199,7 @@ class KVOSRuntime:
         """Dispatch built-in Pi-style slash commands or dynamically loaded extension commands."""
         try:
             return self._slash_command(line)
-        except FileNotLoaded as exc:
+        except (FileNotLoaded, FileNotFoundError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def _slash_command(self, line: str) -> dict[str, Any]:

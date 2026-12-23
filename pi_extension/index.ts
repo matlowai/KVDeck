@@ -29,7 +29,7 @@ type CompactResp = { ok: boolean; summary: string; core_sha256: string; status?:
 type SoulResp = { ok: boolean; soul?: string; old_soul_id?: string; new_soul_id?: string; core_sha256?: string; history_preserved?: boolean; available?: string[]; available_souls?: string[]; status?: KVDeckStatus; error?: string };
 type OracleResp = { ok: boolean; answer?: string; error?: string; max_tokens?: number; dossier?: { est_tokens?: number }; status?: KVDeckStatus };
 type BeamSaveResp = { ok: boolean; pattern?: { pattern_id: string; label: string; file_count: number; elapsed_ms: number }; status?: KVDeckStatus; error?: string };
-type BeamRestoreResp = { ok: boolean; pattern_id?: string; label?: string; restored_files?: string[]; removed_files?: string[]; scar_recorded?: boolean; status?: KVDeckStatus; error?: string };
+type BeamRestoreResp = { ok: boolean; pattern_id?: string; label?: string; restored_files?: string[]; removed_files?: string[]; left_files?: string[]; note?: string; scar_recorded?: boolean; status?: KVDeckStatus; error?: string };
 type BridgeResp = { ok: boolean; alert_level?: string; hud_line?: string; status?: KVDeckStatus; error?: string };
 type HandoffResp = { ok: boolean; stardate?: string; markdown?: string; status?: KVDeckStatus; error?: string };
 type CheckFinding = { severity: string; line_or_key: string; issue: string; fix: string };
@@ -363,7 +363,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
       if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok) return ctx.ui.notify(resp.error || "Pattern restore failed", "error");
-      ctx.ui.notify(`Beamed back to ${resp.pattern_id} (${resp.label}): restored=${resp.restored_files?.length ?? 0}, removed=${resp.removed_files?.length ?? 0}, scar=${resp.scar_recorded}`, "info");
+      ctx.ui.notify(`Beamed back to ${resp.pattern_id} (${resp.label}): restored=${resp.restored_files?.length ?? 0}, removed=${resp.removed_files?.length ?? 0}, scar=${resp.scar_recorded}${resp.note ? `. ${resp.note}` : ""}`, resp.left_files?.length ? "warning" : "info");
     },
   });
 

@@ -58,6 +58,7 @@ from kvlink.os_core.rituals_and_semantic_ch3 import (
     render_topology_brick,
     semantic_probe_key,
 )
+from kvlink.os_core.pattern_buffer import Aside
 from kvlink.os_core.shadow_flywheel_logger import (
     bridge_kvfr_to_orithra_fold,
     assert_orithra_fold_guardrails,
@@ -127,10 +128,10 @@ class PiKVOSv3Orchestrator:
         self.attached_runtime: Any = None
 
         # Persist initial Ring 1 snapshot into git object store (never touches `.git/worktrees`)
+        self._written: dict[Path, bytes] = {}
+        self._aside = Aside(Path.home() / ".local" / "state" / "kvlink" / "set_aside", self.repo_root.name)
         for p, src in initial_sources.items():
-            dst = self.repo_root / p
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(src, encoding="utf-8")
+            self._to_disk(self.repo_root, p, src)
         init_node = self.ws.commit_snapshot(
             mounts=[(p, "full") for p in sorted(initial_sources.keys())],
             label="ring1_epoch_0",
@@ -297,6 +298,20 @@ class PiKVOSv3Orchestrator:
             "reproducers": entry.reproducers,
         }
 
+    def _to_disk(self, root: Path, rel: str, src: str, *, edited: bool = True) -> None:
+        """Write a file of the agents. If the person has changed it since we wrote it last, their version is not lost: a file
+        that no agent edited stays as they left it, and of any other one their version is kept in a folder of our own."""
+        dst, data = root / rel, src.encode("utf-8")
+        now = dst.read_bytes() if dst.is_file() else None
+        if now != data:
+            if now is not None and now != self._written.get(dst):
+                if not edited:
+                    return
+                self._aside.keep(dst, rel, take=False)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+        self._written[dst] = data
+
     def promote_and_broadcast(
         self,
         agent_id: str,
@@ -332,9 +347,7 @@ class PiKVOSv3Orchestrator:
                 return True
             if write_to_disk_for_tests:
                 for rel, src in candidate_tree.items():
-                    dst = self.repo_root / rel
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_text(src, encoding="utf-8")
+                    self._to_disk(self.repo_root, rel, src, edited=rel in edited_paths)
             # Determine if every edit is strictly cosmetic (allow fast skip if digests unchanged!)
             all_ok = True
             for tid, tfn in tests.items():
@@ -345,7 +358,7 @@ class PiKVOSv3Orchestrator:
             if not all_ok and write_to_disk_for_tests:
                 # Roll disk back to clean Ring 1 HEAD so failed Ring 0 NEVER leaks to disk!
                 for rel, src in self.kernel.sources.items():
-                    (self.repo_root / rel).write_text(src, encoding="utf-8")
+                    self._to_disk(self.repo_root, rel, src, edited=rel in edited_paths)
             return all_ok
 
         receipt = self.kernel.promote_overlay(h.overlay, test_gate_fn=_memoized_gate)
@@ -366,9 +379,7 @@ class PiKVOSv3Orchestrator:
         # Persist committed Ring 1 tree via git-plumbing (zero `.git/worktrees`)
         parent_epoch = self.kernel.epoch - 1
         for p, src in self.kernel.sources.items():
-            dst = self.repo_root / p
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(src, encoding="utf-8")
+            self._to_disk(self.repo_root, p, src, edited=p in edited_paths)
         new_node = self.ws.commit_snapshot(
             mounts=[(p, "full") for p in sorted(self.kernel.sources.keys())],
             label=f"ring1_epoch_{self.kernel.epoch}_{agent_id}",
@@ -555,9 +566,7 @@ class PiKVOSv3Orchestrator:
                 # Sync promoted Ring 1 files into attached parent KVOSRuntime cleanly via AST-CoW!
                 for rel in edited_paths:
                     if rel in self.kernel.sources:
-                        dst = eff_rt.workspace_root / rel
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        dst.write_text(self.kernel.sources[rel], encoding="utf-8")
+                        self._to_disk(eff_rt.workspace_root, rel, self.kernel.sources[rel])
                         with suppress(FileNotLoaded):  # the file is written; it is then not among the loaded ones
                             if rel in eff_rt._handles:
                                 eff_rt.patch_file_text(rel, self.kernel.sources[rel])
@@ -630,6 +639,7 @@ class PiKVOSv3Orchestrator:
             "harvest_plan": harvest_plan_dict,
             "harvest_event_id": harvest_event_id,
             "tree_oid": self.ring1_tree_oid,
+            "set_aside": str(self._aside.folder) if self._aside.folder is not None else None,
             "zero_worktrees": not (self.repo_root / ".git" / "worktrees").exists(),
         }
 

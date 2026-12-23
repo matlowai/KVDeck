@@ -408,7 +408,12 @@ class WorkspaceKVTools:
         from kvlink.studio.line_ends import as_before, text_of
 
         data = as_before(old, text)
-        full.write_bytes(data)
+        try:
+            full.write_bytes(data)
+        except OSError:
+            if old is not None:  # the disk is full, for instance: the file is empty now, or a part of the new text
+                full.write_bytes(old)
+            raise
         self._touched_files.add(rel_str)
         return len(data), self._on_patch_file(rel_str, text_of(data)) if sync_kv else None
 
