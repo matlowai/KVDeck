@@ -4644,10 +4644,9 @@ class StudioKernel:
         if base.principal == "agent" and pol_h is not None:
             eff_horizon = min(eff_horizon, pol_h) if eff_horizon is not None else pol_h
 
-        lens = self.graph.get_lens(self.active_lens_id)
         merged_tags = tuple(dict.fromkeys([
             *(str(t) for t in base.extra_deny_tags if str(t)),
-            *(str(t) for t in (lens.extra_deny_tags if lens else []) if str(t)),
+            *(t for t in self._lens_deny_tags() if t),
         ]))
         return CallerView(
             principal=base.principal,
@@ -4656,6 +4655,12 @@ class StudioKernel:
             extra_deny_tags=merged_tags,
             strip_summaries=base.strip_summaries,
         )
+
+    def _lens_deny_tags(self) -> list[str]:
+        """What the active lens hides, as it is now. Asked for every file, so without a copy of the whole lens."""
+        with self.graph._lock:
+            lens = self.graph.lenses.get(self.active_lens_id)
+            return [str(t) for t in lens.extra_deny_tags] if lens else []
 
     def _read_frontmatter_head(self, rel_posix: str, content: Optional[str] = None) -> dict[str, Any]:
         ext = Path(rel_posix).suffix.lower()
@@ -4775,15 +4780,15 @@ class StudioKernel:
         extra_deny_tags: Optional[Sequence[str]] = None,
     ) -> tuple[bool, str]:
         """Check whether a file carries denied tags in graph entities or YAML frontmatter."""
-        lens = self.graph.get_lens(self.active_lens_id)
-        extra_deny = set(lens.extra_deny_tags) if lens else set()
+        extra_deny = set(self._lens_deny_tags())
         if extra_deny_tags:
             extra_deny.update(str(t) for t in extra_deny_tags if str(t))
-        denied_tags = (
-            set(self.guardrails._floor.get("deny_tags") or [])
-            | set(self.guardrails.get_policy().get("deny_tags") or [])
-            | extra_deny
-        )
+        with self.guardrails._lock:
+            denied_tags = (
+                set(self.guardrails._floor.get("deny_tags") or [])
+                | set(self.guardrails._policy.get("deny_tags") or [])
+                | extra_deny
+            )
         if not denied_tags:
             return False, ""
         uri = f"file://{rel_posix}"
@@ -4822,21 +4827,20 @@ class StudioKernel:
         if eff_view.principal == "agent":
             if self.guardrails.is_immutable_path(rel_posix) or self.guardrails.is_locked_path(rel_posix):
                 return False
-            tag_denied, _ = self._is_file_tag_denied_for_agent(
-                rel_posix, content=content, extra_deny_tags=eff_view.extra_deny_tags
-            )
-            if tag_denied:
-                return False
-        elif eff_view.horizon_rank is not None:
-            # Even a human-narrowed horizon preview respects extra_deny_tags if explicitly provided
-            pass
-
-        if eff_view.horizon_rank is not None:
-            rank = self.resolve_item_rank(rel_posix=rel_posix, content=content)
-            if rank is None or rank > eff_view.horizon_rank:
-                return False
         # Text that is mounted can be older than the file: a file that was locked since then is hidden now.
-        return content is None or not resolved.is_file() or self.is_path_visible_in_view(rel_path, view)
+        # So both have to pass, the text that was handed in and the file as it is (None).
+        for text in (content, None) if content is not None and resolved.is_file() else (content,):
+            if eff_view.principal == "agent":
+                tag_denied, _ = self._is_file_tag_denied_for_agent(
+                    rel_posix, content=text, extra_deny_tags=eff_view.extra_deny_tags
+                )
+                if tag_denied:
+                    return False
+            if eff_view.horizon_rank is not None:
+                rank = self.resolve_item_rank(rel_posix=rel_posix, content=text)
+                if rank is None or rank > eff_view.horizon_rank:
+                    return False
+        return True
 
     def is_entity_visible_in_view(
         self,

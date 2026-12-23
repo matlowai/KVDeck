@@ -135,6 +135,12 @@ def front_ids(rec: Mapping[str, Any]) -> set[str]:
     return {str(p["id"]) for p in rec["files"]}
 
 
+def copy_of(rec: Mapping[str, Any]) -> dict[str, Any]:
+    """A record of its own. Records are plain dicts and lists; copy.deepcopy took a tenth of every sync here."""
+    own = lambda v: {k: own(x) for k, x in v.items()} if isinstance(v, dict) else [own(x) for x in v] if isinstance(v, list) else v
+    return own(dict(rec))
+
+
 def holds(rec: Mapping[str, Any], brick_id: str, files: Iterable[str] = ()) -> bool:
     """True when the front contains text of that brick, or of any of those files under another brick's name."""
     wanted = set(files)
@@ -387,7 +393,7 @@ class FrontStore:
         """Use this front from now on and keep the one it replaces."""
         same = lambda r: [p["sha"] for p in (r["slot0"], *r["files"])] == [p["sha"] for p in (rec["slot0"], *rec["files"])]
         rest = [r for r in self.versions(brick_id) if not same(r)] if REPAIR_SHARED else []
-        self.recs[brick_id] = copy.deepcopy(dict(rec))
+        self.recs[brick_id] = copy_of(rec)
         self.older[brick_id] = rest[: KEEP_VERSIONS - 1]
         if not self.older[brick_id]:
             del self.older[brick_id]
@@ -418,7 +424,7 @@ class FrontStore:
         text = RECIPES[RECIPE](texts[0], texts[1:], body)  # type: ignore[arg-type]
         if rec["body"] == sha(body) and rec["front"] != sha(text):
             return None
-        new = {**copy.deepcopy(dict(rec)), "front": sha(text), "body": sha(body)}
+        new = {**copy_of(rec), "front": sha(text), "body": sha(body)}
         return (RECIPES[RECIPE](top(texts[0]), texts[1:], body) if top else text), new  # type: ignore[arg-type]
 
     def publish(self, recs: Mapping[str, Mapping[str, Any]], texts: Mapping[str, str], bodies: Mapping[str, str]) -> None:
@@ -475,13 +481,13 @@ class FrontStore:
         with self._lock:
             rec = self.recs.get(old_id)
             if EDIT_KEEPS_FRONT and rec is not None and new_id not in front_ids(rec):
-                self.recs[new_id] = copy.deepcopy(rec)
+                self.recs[new_id] = copy_of(rec)
 
     # --- conversations ---
 
     def save_thread(self, thread_id: str, brick_ids: Iterable[str]) -> None:
         with self._lock:
-            rows = {i: copy.deepcopy(self.recs[i]) for i in brick_ids if i in self.recs}
+            rows = {i: copy_of(self.recs[i]) for i in brick_ids if i in self.recs}
             if self.threads.get(thread_id) == rows:
                 return
             self.threads[thread_id] = rows
