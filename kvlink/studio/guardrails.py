@@ -122,6 +122,18 @@ MANDATORY_DENY_WEBMCP: tuple[str, ...] = (
     "fs.delete_outside_workspace",
 )
 
+# Hidden from models, in every folder. The person can open them like any other file.
+AGENT_HIDDEN: tuple[str, ...] = tuple(f"**/{name}" for name in (
+    # what is in a folder that is named like a file with passwords; the files themselves are denied below
+    ".env*/**", "*.pem/**", "*.key/**", ".git", ".git/**", ".kvstudio/**", ".kv_os/**",
+    # files in which programs keep passwords and keys
+    ".netrc", "_netrc", ".pypirc", ".git-credentials", ".pgpass", ".my.cnf", ".htpasswd", ".dockercfg", ".terraformrc",
+    ".docker/config.json", ".kube/config", ".cargo/credentials*", ".gem/credentials", ".ssh/**", ".gnupg/**", ".config/gcloud/**",
+    ".aws/credentials*", ".aws/config", ".aws/sso/**", ".aws/login/cache/**", ".aws/cli/cache/**",
+    ".azure/accessTokens.json", ".azure/msal_token_cache*", ".azure/service_principal_entries.json", ".yarnrc.yml",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.ppk",
+))
+
 # User-level built-in security floor (workspace policy may ONLY tighten beyond this)
 DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
     "version": 1,
@@ -850,6 +862,8 @@ class GuardrailsEngine:
     def is_locked_path(self, rel_posix: str) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")
+        if any(glob_match(norm, pat) for pat in AGENT_HIDDEN):
+            return True
         with self._lock:
             locked_paths = list(self._policy.get("locked_paths") or [])
         return any(norm == lp or glob_match(norm, lp) for lp in locked_paths)

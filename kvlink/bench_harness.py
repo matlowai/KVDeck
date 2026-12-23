@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from kvlink.paths import without_dot_slash
+
 from .client import KVLinkDaemonClient
 from .config import EngineConfig
 from .ecs import TableKind
@@ -279,7 +281,7 @@ def apply_edits(workdir: Path, action_obj: Dict[str, Any]) -> Tuple[List[str], L
         "kestrel_grid/audit.py",
     }
     for ed in edits:
-        rel = str(ed.get("path", "")).strip().lstrip("./")
+        rel = without_dot_slash(str(ed.get("path", "")).strip())
         if rel not in allowed:
             errors.append(f"disallowed or unknown path: {rel}")
             continue

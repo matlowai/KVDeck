@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink.paths import without_dot_slash
 from kvlink.join_table import estimate_tokens
 
 try:
@@ -270,7 +271,7 @@ class StudioToolRegistry:
             if not fp.is_file():
                 continue
             try:
-                text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rname, actor="agent", max_bytes=200_000)
+                text, rel_posix = self.kernel.read_for_model(rname, max_bytes=200_000)
             except Exception:
                 continue
             headings = [ln.lstrip("#").strip() for ln in text.splitlines() if ln.strip().startswith("#")][:6]
@@ -297,7 +298,7 @@ class StudioToolRegistry:
                     continue
                 try:
                     rel = sm.relative_to(root).as_posix()
-                    text, rel_posix, _, _ = self.kernel.guardrails.safe_read_text(rel, actor="agent", max_bytes=200_000)
+                    text, rel_posix = self.kernel.read_for_model(rel, max_bytes=200_000)
                 except Exception:
                     continue
                 sname, sdesc = _parse_skill_frontmatter(text, child.name)
@@ -575,10 +576,16 @@ class StudioToolRegistry:
         arguments: Optional[Mapping[str, Any]] = None,
         *,
         actor: str = "agent",
+        view: Optional[Any] = None,
     ) -> Optional[dict[str, Any]]:
-        """Dispatch discovery, KV-OS, extension, or external MCP tools cleanly (returns None if core coding tool)."""
+        """Dispatch discovery, KV-OS, extension, or external MCP tools cleanly (returns None if core coding tool).
+
+        `view`: that of the conversation the model works for (`kernel.model_view`).
+        """
         tname = str(name or "").strip()
         args = dict(arguments or {})
+        if view is None and actor == "agent":
+            view = self.kernel.model_view()
 
         if tname == "tools.search":
             return self.search_tools(str(args.get("query") or ""), limit=int(args.get("limit") or 12))
@@ -600,17 +607,13 @@ class StudioToolRegistry:
         if tname == "skills.load":
             return self.load_skill_brick(str(args.get("name") or ""), tier=str(args.get("tier") or "T3"))
         if tname == "mem.search":
-            from kvlink.studio.kernel import CallerView
-
-            eff_view = self.kernel.resolve_view(CallerView(principal=actor, view_id=f"tool_{actor}"), actor=actor)
+            eff_view = self.kernel.resolve_view(view, actor=actor)
             res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), view=eff_view)
             hits = res.get("hits") or []
             txt = "\n".join(f"- {h.get('path')} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" for h in hits)
             return {"ok": True, "tool": "mem.search", "hits": hits, "raw_text": txt or "No hits.", "summary": f"{len(hits)} mem.search hit(s)", "mutated_paths": []}
         if tname == "catalog.query":
-            from kvlink.studio.kernel import CallerView
-
-            eff_view = self.kernel.resolve_view(CallerView(principal=actor, view_id=f"tool_{actor}"), actor=actor)
+            eff_view = self.kernel.resolve_view(view, actor=actor)
             if args.get("kql"):
                 res = self.kernel.query_catalog(kql=str(args["kql"]), view=eff_view)
             else:
@@ -628,6 +631,7 @@ class StudioToolRegistry:
                 end_char=int(args["end_char"]) if args.get("end_char") is not None else None,
                 tier=str(args.get("tier") or "T3"),
                 actor=actor,
+                view=view,
             )
             return {"ok": True, "tool": "kv.mount_subdoc", "raw_text": json.dumps(res, ensure_ascii=False)[:4000], "summary": f"Mounted subdoc from {args.get('path')}", "mutated_paths": []}
         if tname == "kv.update_memory":
@@ -638,15 +642,15 @@ class StudioToolRegistry:
             return {"ok": True, "tool": "kv.update_memory", "diff": diff, "raw_text": f"W0 updated to rev {diff.get('revision', 0)} ({diff.get('tokens', 0)}t)", "summary": f"W0 rev {diff.get('revision', 0)}", "mutated_paths": []}
         if tname == "kv.apply_ids":
             action = str(args.get("action") or "").strip().lower()
-            raw_ids = [str(x).strip().lstrip("./") for x in (args.get("ids") or []) if str(x).strip()]
+            raw_ids = [without_dot_slash(str(x).strip()) for x in (args.get("ids") or []) if str(x).strip()]
             # Resolve file paths to active/vault brick IDs so models can pass either path or brick ID!
             by_file: dict[str, str] = {}
             for b in list(getattr(self.kernel, "active_bricks", ()) or ()):
                 if b.get("file") and b.get("id"):
-                    by_file[str(b["file"]).lstrip("./")] = str(b["id"])
+                    by_file[without_dot_slash(str(b["file"]))] = str(b["id"])
             for vb in list((getattr(self.kernel, "vault_bricks", {}) or {}).values()):
                 if vb.get("file") and vb.get("id"):
-                    by_file.setdefault(str(vb["file"]).lstrip("./"), str(vb["id"]))
+                    by_file.setdefault(without_dot_slash(str(vb["file"])), str(vb["id"]))
             ids = [by_file.get(rid, rid) for rid in raw_ids]
             res = self.kernel.apply_ids(
                 action=action,
@@ -670,6 +674,7 @@ class StudioToolRegistry:
                 scout_paths=list(args.get("scout_paths") or []),
                 query=str(args.get("query") or ""),
                 actor=actor,
+                view=view,
             )
         if tname == "spawn_subagent":
             return self.kernel.run_transient_subagent(
@@ -678,6 +683,7 @@ class StudioToolRegistry:
                 paths=list(args.get("paths") or []),
                 read_only=bool(args.get("read_only", True)),
                 actor=actor,
+                view=view,
             )
 
         # Pi extension tool (`ext.<name>` or raw name)

@@ -43,7 +43,7 @@ from kvlink.studio.coding_tools import (
     format_head_tail,
     is_ephemeral_scratch_path,
 )
-from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.typed_text import as_typed
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
@@ -509,6 +509,8 @@ class ComposedRequest:
     brick_tokens: int = 0
     tail_exceeds_bricks: bool = False
     mounted_files: list[str] = field(default_factory=list)
+    files: set[str] = field(default_factory=set)  # whose text or name may be in it, with those on the bus below
+    joined: set[str] = field(default_factory=set)
 
 
 class LegacyLinearPolicy:
@@ -650,8 +652,11 @@ class KVOSPolicy:
         trial_id: str = "",
         compact_high_water: Optional[int] = None,
         compact_scope: str = "prompt",
+        thread_id: str = "",
     ) -> None:
         self.kernel = kernel
+        self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
+        self._opening_files: set[str] = set()  # loaded files that the kept opening message tells about
         self.n_ctx = int(n_ctx)
         self.output_floor = int(output_floor)
         self.compact_scope = compact_scope
@@ -1088,6 +1093,7 @@ class KVOSPolicy:
         """
         active = list(getattr(self.kernel, "active_bricks", []) or [])
         mut_set = set(self._mut_borrows[-2:])
+        view = self.kernel.model_view(self.thread_id)
 
         # Gather standalone small packable files AND existing crates in the same directories
         packable_singles: list[dict[str, Any]] = []
@@ -1107,6 +1113,7 @@ class KVOSPolicy:
                 and not b.get("pinned")
                 and not b.get("sliced")
                 and rel not in mut_set
+                and self.kernel.model_may_see(rel, view)  # or a group would be hidden as a whole
                 and len(body) < CRATE_MAX_SINGLE_CHARS
             ):
                 packable_singles.append(b)
@@ -1584,7 +1591,20 @@ class KVOSPolicy:
             self.session_tail.append({"role": "user", "content": msg})
 
     def compose(self) -> ComposedRequest:
+        """The next request, made of the files that a model may see in this conversation."""
+        view = self.kernel.model_view(self.thread_id)
+        for _ in range(3):
+            if self._opening_files and self.kernel.hidden_since(view, self._opening_files):
+                self._opening_user_text = None  # it is written again without what was hidden
+            req = self._compose(view)
+            if not self.kernel.hidden_since(view, req.files, req.joined):
+                return req
+            self.cumulative_prompt_tokens -= req.prompt_tokens
+        raise RuntimeError("Files were hidden again and again while the request was put together. Nothing was sent. Ask again.")
+
+    def _compose(self, view: CallerView) -> ComposedRequest:
         t0 = time.perf_counter()
+        files = self.kernel.loaded_files(view)
         supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
         sync_res: dict[str, Any] = {}
@@ -1595,7 +1615,7 @@ class KVOSPolicy:
                 sync_kw["skip_mount"] = supports_bids
             if "system_prompt" in sig_sync and self._tools_in_bricks:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
-            sync_res = self.kernel.sync_kv(**sync_kw) or {}
+            sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
         except Exception:
             # Never use an old bus after a failed registry check or extraction.
             if supports_kv and supports_bids:
@@ -1606,7 +1626,8 @@ class KVOSPolicy:
         self.compose_ms_total += compose_ms
         self.extract_ms_total += extract_ms
 
-        mounted_bricks = list(self.kernel.active_bricks)
+        # Not the loaded files, but those that may be seen: text, names and headings all come from this list.
+        mounted_bricks = self.kernel.filter_bricks_for_view(self.kernel.active_bricks, view, include_auto_t0=True)
         gpu_meta = list(sync_res.get("brick_meta") or [])
         gpu_ids = {str(m["id"]) for m in gpu_meta if isinstance(m, Mapping) and m.get("id")}
         if "brick_meta" in sync_res:
@@ -1650,9 +1671,10 @@ class KVOSPolicy:
         if micro_entries:
             mem_table_lines.append("INLINE_MICRO_BRICKS (<900B): " + "; ".join(micro_entries))
         ram_warm = [
-            b for b in (getattr(self.kernel, "vault_bricks", {}) or {}).values()
+            b for b in self.kernel.filter_bricks_for_view(list(self.kernel.vault_bricks.values()), view)
             if str(b.get("residency") or "") in ("RAM_WARM", "NVME_COLD")
         ]
+        files |= {str(f) for b in (*mounted_bricks, *ram_warm) for f in (b.get("file"), *(b.get("members") or ())) if f}
         if ram_warm:
             rw_list = [f"{b.get('file') or b.get('title') or b['id']} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
             mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
@@ -1762,9 +1784,12 @@ class KVOSPolicy:
         elif not supports_kv and mounted_files and not self.session_tail:
             snippets: list[str] = []
             for rel in self.mounted_files_lru[-6:]:
-                fp = Path(self.kernel.workspace_root) / rel
-                if fp.exists() and fp.is_file():
-                    snippets.append(f"#### MOUNTED BRICK: {rel}\n{fp.read_text(encoding='utf-8', errors='replace')[:12000]}")
+                try:
+                    text, _ = self.kernel.read_for_model(rel, view)
+                except (FileNotFoundError, AccessDeniedByGuardrail):
+                    continue
+                files.add(rel)
+                snippets.append(f"#### MOUNTED BRICK: {rel}\n{text[:12000]}")
             if snippets:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 
@@ -1791,7 +1816,7 @@ class KVOSPolicy:
                 "### RECENT STEPS\n" + "\n".join(self.round_trace[-10:]) if self.round_trace else "",
             ]
             opening_text = "\n\n".join(s for s in sections if s)
-            self._opening_user_text = opening_text
+            self._opening_user_text, self._opening_files = opening_text, set(files)
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._sys_prompt},
                 {"role": "user", "content": opening_text},
@@ -1819,7 +1844,7 @@ class KVOSPolicy:
                     )
                     if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:4]) else "",
                 ]
-                self._opening_user_text = "\n\n".join(s for s in opening_sections if s)
+                self._opening_user_text, self._opening_files = "\n\n".join(s for s in opening_sections if s), set(files)
             tail_msgs = [dict(m) for m in self.session_tail]
             if self._freeze_h_bus_mid_turn:
                 delta_parts = [p for p in self.mutation_notices[-4:] if p]
@@ -1878,6 +1903,8 @@ class KVOSPolicy:
             brick_tokens=brick_tokens,
             tail_exceeds_bricks=tail_exceeds_bricks,
             mounted_files=mounted_files,
+            files=files | self._opening_files,
+            joined=gpu_ids,
         )
 
     def active_file_brick_count(self) -> int:
@@ -2047,8 +2074,10 @@ class CodingAgentRunner:
         dpo_scale: Optional[float] = None,
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
+        thread_id: str = "",
     ) -> None:
         self.kernel = kernel
+        self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self.mode = validate_context_mode(mode)
         self.trial_id = str(trial_id or "")
         self.max_rounds = None if max_rounds is None else max(1, int(max_rounds))
@@ -2078,6 +2107,7 @@ class CodingAgentRunner:
         self.toolbox = CodingToolbox(
             kernel,
             allowed_tools=trial_tools if trial_id else None,
+            thread_id=self.thread_id,
             mode=self.mode,
             auto_approve_writes=auto_approve_writes,
             auto_approve_commands=auto_approve_commands,
@@ -2099,6 +2129,7 @@ class CodingAgentRunner:
                 kernel,
                 kvos_specs,
                 trial_id=trial_id,
+                thread_id=self.thread_id,
                 n_ctx=self.n_ctx,
                 compact_high_water=compact_high_water,
                 compact_scope=compact_scope,
@@ -2145,10 +2176,11 @@ class CodingAgentRunner:
                 timed_out = True
             return timed_out
 
-        def stream_until_deadline(kwargs: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        def stream_until_deadline(req: ComposedRequest, kwargs: dict[str, Any]) -> Iterator[dict[str, Any]]:
             if expired():
                 return
-            stream = self.kernel.adapter.stream_completion(**kwargs)
+            view = self.kernel.model_view(self.thread_id)
+            stream = self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, **kwargs)
             try:
                 for event in stream:
                     if expired():
@@ -2416,7 +2448,7 @@ class CodingAgentRunner:
             })
             if "timeout_s" in sig_params:
                 stream_kwargs["timeout_s"] = max(0.001, deadline - time.perf_counter())
-            for ev in stream_until_deadline(stream_kwargs):
+            for ev in stream_until_deadline(req, stream_kwargs):
                 if self._aborted:
                     yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                     break

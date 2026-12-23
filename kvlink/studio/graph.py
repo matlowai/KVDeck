@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Protocol, Sequence, runtime_checkable
 
+from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
 
 
@@ -711,7 +712,7 @@ class StudioGraph:
                 return None
             if ref.startswith("file://"):
                 ref = ref[7:]
-            ref = ref.lstrip("./").strip("/").replace("\\", "/")
+            ref = without_dot_slash(ref).strip("/").replace("\\", "/")
             if not ref:
                 return None
             # Direct entity ID match (file:// entities only)

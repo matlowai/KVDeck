@@ -27,6 +27,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink.paths import without_dot_slash
+from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
     classify_file_change,
@@ -55,8 +57,6 @@ _SCAN_SKIP_DIRS = frozenset({
     "build",
 })
 
-_DENY_PREFIXES = (".git/", ".kvstudio/", ".kv_os/")
-_DENY_NAMES = (".env", ".npmrc", ".kvstudio", ".kv_os", ".git")
 
 
 def _sha256_text(text: str) -> str:
@@ -188,6 +188,9 @@ def _scrubbed_shell_env() -> dict[str, str]:
 MATCHED_FILE_TOOLS = frozenset({"read_file", "list_files", "edit_file", "write_file"})
 
 
+OWN_CHANGES = ("write_file", "edit_file", "run_command")
+
+
 class CodingToolbox:
     """Shared workspace coding toolbox backed directly by `StudioKernel`."""
 
@@ -203,8 +206,10 @@ class CodingToolbox:
         defer_brick_refresh: bool = False,
         on_command_chunk: Optional[Any] = None,
         allowed_tools: Optional[frozenset[str]] = None,
+        thread_id: str = "",
     ) -> None:
         self.kernel = kernel
+        self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self.mode = "legacy" if str(mode).strip().lower() == "legacy" else "kv_os"
         self.actor = actor
         self.auto_approve_writes = bool(auto_approve_writes)
@@ -223,6 +228,8 @@ class CodingToolbox:
         self.bash_refreshed_files: list[str] = []
         self.command_run_count: int = 0
         self.mutated_paths_since_last_test: set[str] = set()
+        self.read_files: set[str] = set()  # whose text the model got from a tool; it is sent again with every request
+        self.moved_files: set[str] = set()  # those of them that the agent itself then deleted, moved or gave another chapter
 
     def tool_specs(self, *, include_kv_tools: bool = False) -> list[dict[str, Any]]:
         """Return canonical tool specs; Legacy hides `kv_*` tools while sharing identical coding tools."""
@@ -348,23 +355,15 @@ class CodingToolbox:
     # Workspace snapshot / rescan helpers (Mythos 5.2 bash-blindness fix)
     # ------------------------------------------------------------------
 
-    def _is_path_allowed_read(self, rel_posix: str) -> bool:
-        norm = rel_posix.lstrip("./")
-        if not norm or norm.startswith(_DENY_PREFIXES):
-            return False
-        for part in Path(norm).parts:
-            if part in _DENY_NAMES or part.startswith(".env") or part.endswith((".pem", ".key")):
-                return False
-        try:
-            self.kernel.guardrails.check_file_access(norm, op="read", actor=self.actor)
-            return True
-        except Exception:
-            return False
+    def _may_see(self, rel_posix: str, view: Optional[Any] = None) -> bool:
+        """The one question for listing, searching, reading and writing."""
+        return self.kernel.model_may_see(rel_posix, view or self.kernel.model_view(self.thread_id))
 
     def _snapshot_stat(self, max_files: int = 2500) -> dict[str, tuple[int, int]]:
         """Fast `(mtime_ns, size)` sweep across visible workspace files."""
         snap: dict[str, tuple[int, int]] = {}
         count = 0
+        view = self.kernel.model_view(self.thread_id)
         for dirpath, dirnames, filenames in os.walk(self.workspace_root):
             dirnames[:] = sorted(
                 d for d in dirnames if d not in _SCAN_SKIP_DIRS and not d.startswith(".kv")
@@ -377,7 +376,7 @@ class CodingToolbox:
                     rel_posix = full.relative_to(self.workspace_root).as_posix()
                 except ValueError:
                     continue
-                if not self._is_path_allowed_read(rel_posix):
+                if not self._may_see(rel_posix, view):
                     continue
                 try:
                     st = full.stat()
@@ -405,6 +404,8 @@ class CodingToolbox:
             if old_st == new_st:
                 continue
 
+            if new_st is None and (self.workspace_root / rel_posix).exists():
+                continue  # not deleted: it was hidden in the meantime
             if new_st is None:
                 deleted.append(rel_posix)
                 self.file_digests.pop(rel_posix, None)
@@ -504,7 +505,29 @@ class CodingToolbox:
     # Tool Executors
     # ------------------------------------------------------------------
 
+    def _state_of(self, rel_posix: str) -> Optional[tuple[int, int, int]]:
+        try:
+            st = (self.workspace_root / rel_posix).stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size, st.st_ino
+
     def execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
+        from kvlink.studio.kernel import files_read_by
+
+        before = {f: self._state_of(f) for f in self.read_files}
+        result = self._execute(name, args)
+        tname = str(name or "").strip()
+        read_now = self.kernel.in_the_project(files_read_by(tname, dict(args or {}), result))
+        self.read_files |= read_now
+        self.moved_files -= read_now
+        changed = {f for f, was in before.items() if was != self._state_of(f)} | self.read_files.intersection(result.get("mutated_paths") or ())
+        if changed and tname in OWN_CHANGES:
+            view = self.kernel.model_view(self.thread_id)
+            self.moved_files |= {f for f in changed if not self.kernel.model_may_see(f, view)}
+        return result
+
+    def _execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
         tname = str(name or "").strip()
         if self.allowed_tools is not None and tname not in self.allowed_tools:
             return {"ok": False, "tool": tname, "denied": True,
@@ -564,7 +587,7 @@ class CodingToolbox:
             # Unified Tool Registry: KV-OS discovery, mem.search, catalog.query, skills, Pi extensions, MCP client, Scouts & Subagents!
             reg = getattr(self.kernel, "tool_registry", None)
             if reg is not None:
-                unified = reg.dispatch_unified_tool(tname, a, actor=self.actor)
+                unified = reg.dispatch_unified_tool(tname, a, actor=self.actor, view=self.kernel.model_view(self.thread_id))
                 if unified is not None:
                     return unified
             return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}
@@ -608,6 +631,7 @@ class CodingToolbox:
         snap = self._snapshot_stat()
         sub = subdir.strip().strip("/")
         hits: list[str] = []
+        found: set[str] = set()
         cap = max(1, min(max_matches, 200))
         for rel in sorted(snap.keys()):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
@@ -623,6 +647,7 @@ class CodingToolbox:
             for idx, ln in enumerate(text.splitlines(), start=1):
                 if rx.search(ln):
                     hits.append(f"{rel}:{idx}: {ln.strip()[:220]}")
+                    found.add(rel)
                     if len(hits) >= cap:
                         break
             if len(hits) >= cap:
@@ -633,6 +658,7 @@ class CodingToolbox:
             "tool": "grep_code",
             "pattern": pattern,
             "match_count": len(hits),
+            "files": sorted(found),
             "raw_text": raw_out,
             "summary": f"grep {pattern!r}: {len(hits)} match(es)",
             "mutated_paths": [],
@@ -650,7 +676,7 @@ class CodingToolbox:
             op="read",
             actor=self.actor,
         )
-        if not resolved.exists() or not resolved.is_file():
+        if not resolved.is_file() or not self._may_see(rel_posix):
             return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"File not found: {rel_posix}", "mutated_paths": []}
         raw = resolved.read_bytes()
         if _is_binary_bytes(raw):
@@ -696,7 +722,9 @@ class CodingToolbox:
     def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, str]:
         """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals."""
         # Always run agent-level read check first so denied/hidden paths (.env, .kv_os, .git) stay 100% invisible & blocked!
-        self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
+        resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
+        if resolved.exists() and not self._may_see(rel_posix):
+            raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=self.actor, mode="deny")
         write_actor = "human" if self.auto_approve_writes else self.actor
         try:
             return self.kernel.guardrails.check_file_access(
@@ -1072,7 +1100,7 @@ class CodingToolbox:
         }
 
     def kv_offload(self, *, path: str) -> dict[str, Any]:
-        rel = str(path or "").strip().lstrip("./")
+        rel = without_dot_slash(str(path or "").strip())
         if not rel:
             return {"ok": False, "tool": "kv_offload", "error": "path is required", "mutated_paths": []}
         target_bid = None

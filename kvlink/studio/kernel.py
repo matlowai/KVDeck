@@ -33,6 +33,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
+from kvlink.paths import without_dot_slash
 from kvlink.join_table import (
     parse_file_ast,
     build_rich_join_table,
@@ -597,6 +598,39 @@ class CutAndChanged(KeyError):
 
     def __str__(self) -> str:
         return str(self.args[0])
+
+
+MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden meanwhile
+
+
+NOTHING_TO_SEE = -(2**62)  # no file has a place before this horizon
+CONVERSATION_GONE = "This conversation does not exist any more. Nothing was sent."
+DELETED_MEANWHILE = "This conversation was deleted while the model was answering. The answer is not kept."
+
+
+def _files_of(brick: Mapping[str, Any]) -> list[str]:
+    """The files whose text is in a brick, or in a piece of a front. `from_files`: those that a tool read for it."""
+    named = (brick.get("file") or brick.get("source_file"), *(brick.get("members") or ()), *(brick.get("from_files") or ()))
+    return [str(f) for f in named if f]
+
+
+# Our tools whose answer holds text of files of the project. Another tool (MCP, extension) can use `path` for anything,
+# for example a file of another computer, so nothing is noted for it.
+READING_TOOLS = frozenset((
+    "read_file", "read_workspace_file", "edit_file", "grep_code", "mem.search", "kv.mount_subdoc", "kv.scout_blindspots", "spawn_subagent",
+    "kv_mount_file", "kv_excise_range",
+))
+
+
+def files_read_by(tool: str, args: Mapping[str, Any], result: Any) -> set[str]:
+    """The files whose text is in the answer of a tool, as far as Studio knows. What a command printed is not known."""
+    if tool not in READING_TOOLS or not isinstance(result, Mapping) or result.get("ok") is False:
+        return set()
+    found = [args.get("path"), result.get("path")]
+    for key in ("files", "scout_files"):
+        found += result[key] if isinstance(result.get(key), (list, tuple, set)) else []
+    found += [h.get("path") for h in result.get("hits") or () if isinstance(h, Mapping)]
+    return {without_dot_slash(f.strip()) for f in found if isinstance(f, str) and f.strip()}
 
 
 class ForgottenMeanwhile(RuntimeError):
@@ -2331,7 +2365,7 @@ class StudioKernel:
                             opened_sibling = True
                 if opened_sibling:
                     lbl = "KV-OS Agentic" if val == "kv_os" else "Legacy Turn-Based"
-                    new_thr = self.create_thread(title=f"{lbl} Session", select=False)
+                    new_thr = self.create_thread(title=f"{lbl} Session", select=False, **self._limits_of(tid))
                     with self._lock:
                         self.threads[new_thr["id"]]["mode"] = val
                     tid = new_thr["id"]
@@ -2372,7 +2406,7 @@ class StudioKernel:
             default_scope.context_mode = val
         if opened_sibling:
             lbl = "KV-OS Agentic" if val == "kv_os" else "Legacy Turn-Based"
-            new_thr = self.create_thread(title=f"{lbl} Session", select=True)
+            new_thr = self.create_thread(title=f"{lbl} Session", select=True, **self._limits_of(tid))
             with self._lock:
                 self.threads[new_thr["id"]]["mode"] = val
             tid = new_thr["id"]
@@ -2484,6 +2518,8 @@ class StudioKernel:
         w0_before = self.working_memory.snapshot()
         with self._lock:
             thr = self.threads.get(tid) if tid else None
+            if self._is_gone(tid):
+                raise RuntimeError(CONVERSATION_GONE)
             if thr is None:
                 thr_created = self.create_thread(
                     title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session",
@@ -2499,6 +2535,7 @@ class StudioKernel:
                 thr_created = self.create_thread(
                     title=f"{'KV-OS' if eff_mode == 'kv_os' else 'Legacy'} Coding Session",
                     select=(session_id is None),
+                    **self._limits_of(tid),
                 )
                 tid = thr_created["id"]
                 thr = self.threads[tid]
@@ -2509,6 +2546,7 @@ class StudioKernel:
 
         runner = CodingAgentRunner(
             self,
+            thread_id=str(tid or ""),
             mode=eff_mode,
             max_rounds=max_rounds,
             timeout_s=timeout_s,
@@ -3169,7 +3207,7 @@ class StudioKernel:
                 rel = str(cand_path.relative_to(self.workspace_root)).replace("\\", "/")
                 if actor == "agent":
                     ent = {"id": f"file:{rel}", "uri": f"file://{rel}", "tags": []}
-                    if not self.guardrails.is_entity_visible(ent, actor="agent"):
+                    if not self.guardrails.is_entity_visible(ent, actor="agent") or not self.model_may_see(rel):
                         raise FileNotFoundError(f"File not found: {raw_input}")
                 resolved_text = cand_path.read_text(encoding="utf-8", errors="replace")
                 source_kind = "path"
@@ -4846,8 +4884,12 @@ class StudioKernel:
         rel_path: str,
         view: CallerView,
         content: Optional[str] = None,
+        any_chapter: bool = False,
     ) -> bool:
-        """Single choke point for path visibility under `CallerView` (fail-closed horizon)."""
+        """Single choke point for path visibility under `CallerView` (fail-closed horizon).
+
+        `any_chapter`: ask the rules, locks and tags, but not the horizon.
+        """
         eff_view = self.resolve_view(view)
         mode, _, resolved, rel_posix = self.guardrails.evaluate_path_mode(rel_path)
         if resolved is None or mode == "deny":
@@ -4864,11 +4906,76 @@ class StudioKernel:
                 )
                 if tag_denied:
                     return False
-            if eff_view.horizon_rank is not None:
+            if eff_view.horizon_rank is not None and not any_chapter:
                 rank = self.resolve_item_rank(rel_posix=rel_posix, content=text)
                 if rank is None or rank > eff_view.horizon_rank:
                     return False
         return True
+
+    # ------------------------------------------------------------------
+    # What a model may see. Whoever pressed the button: these are the rules of the conversation that the model works for.
+    # ------------------------------------------------------------------
+
+    def model_view(self, thread_id: Optional[str] = None, view: Optional[CallerView] = None) -> CallerView:
+        """The view of a model that works for this conversation (the one that is open if none is named). `view` can only narrow it.
+
+        Raises if the conversation was deleted: what it could not see is not known any more.
+        """
+        tid = str(thread_id or self.active_thread_id or "")
+        if tid not in self.threads:
+            raise RuntimeError(CONVERSATION_GONE)
+        return self._effective_chat_view(tid, view=view)
+
+    def _is_gone(self, thread_id: Optional[str]) -> bool:
+        """Conversations get their name from Studio. One with such a name that is not there was deleted."""
+        return bool(re.fullmatch(r"thr_[0-9a-f]{8}", str(thread_id or ""))) and str(thread_id) not in self.threads
+
+    def model_may_see(self, rel_path: str, view: Optional[CallerView] = None, content: Optional[str] = None) -> bool:
+        """May a model with this view (see `model_view`) see this path? Rules, locks, tags, lens and horizon are asked.
+
+        Everything that hands a model a file, or its name, or lets it write one, asks here.
+        """
+        eff_view = view if view is not None and view.principal == "agent" else self.model_view(view=view)
+        return self.is_path_visible_in_view(rel_path, eff_view, content=content)
+
+    def read_for_model(self, rel_path: str, view: Optional[CallerView] = None, max_bytes: Optional[int] = None) -> tuple[str, str]:
+        """Text and name of a file for a model. A hidden file is not found."""
+        text, rel_posix, _, _ = self.guardrails.safe_read_text(rel_path, actor="agent", max_bytes=max_bytes)
+        if not self.model_may_see(rel_posix, view, content=text):
+            raise FileNotFoundError("File not found")
+        return text, rel_posix
+
+    def in_the_project(self, names: Collection[str]) -> set[str]:
+        """These files under the names that the rules use. A path that leads out of the project is left out."""
+        found = (self.guardrails.evaluate_path_mode(n) for n in names)
+        return {rel for _, _, resolved, rel in found if resolved is not None}
+
+    def loaded_files(self, view: CallerView) -> set[str]:
+        """The names of the loaded files that this view may see."""
+        return {f for b in list(self.active_bricks) for f in _files_of(b) if self.is_path_visible_in_view(f, view)}
+
+    def hidden_since(
+        self, view: CallerView, files: Collection[str], joined: Collection[str] = (), moved: Collection[str] = (),
+    ) -> list[str]:
+        """Which of these files may not be seen any more. `joined`: bricks that are used, with the files in their fronts.
+
+        `moved`: files that the model has read and then itself deleted, moved or given another chapter. Nobody hid those.
+        """
+        names = {str(f) for f in files}
+        with self._lock:
+            names.update(f for b in self.active_bricks if b["id"] in joined for f in _files_of(b))
+            if view.horizon_rank is None and not view.strip_summaries:  # else the fronts were made for this view, from `files`
+                names.update(f for i in joined for p in (self._fronts.recs.get(i) or {}).get("files", ()) for f in _files_of(p))
+        return sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved))
+
+    def send_to_model(
+        self, adapter: Any, view: CallerView, files: Collection[str], joined: Collection[str] = (),
+        moved: Collection[str] = (), **kwargs: Any,
+    ) -> Iterator[dict[str, Any]]:
+        """`adapter.stream_completion`, unless a file in the request was hidden while it was put together. Then nothing leaves."""
+        if hidden := self.hidden_since(view, files, joined, moved):
+            raise RuntimeError(f"Nothing was sent: of the files whose text is in this request, {len(hidden)} were hidden from models meanwhile. Ask again.")
+        yield from adapter.stream_completion(**kwargs)
 
     def is_entity_visible_in_view(
         self,
@@ -4938,6 +5045,8 @@ class StudioKernel:
                 continue
             if eff_view.principal == "agent" and self._is_other_threads_brick(b):
                 continue
+            if not all(self.is_path_visible_in_view(f, eff_view) for f in b.get("from_files") or ()):
+                continue  # the answer of a tool that read a file which is hidden now
             rel_file = b.get("file") or b.get("source_file")
             ent = self.graph.get_entity(str(b["id"])) or {
                 "id": str(b["id"]),
@@ -5156,6 +5265,8 @@ class StudioKernel:
             actor=actor,
             approval_granted=approval_granted,
         )
+        if actor == "agent" and resolved.exists() and not self.model_may_see(rel_posix):
+            raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=actor, mode="deny")
         with self._lock:
             prev_bytes = resolved.read_bytes() if resolved.exists() else None
             prev_content = line_ends.text_of(prev_bytes) if prev_bytes is not None else None
@@ -6237,6 +6348,8 @@ class StudioKernel:
             if piece.get("kind") == "crate":
                 members = list(piece.get("members") or [])
                 return bool(members) and all(self.is_path_visible_in_view(str(m), view) for m in members)
+            if not all(self.is_path_visible_in_view(str(m), view) for m in piece.get("members") or ()):
+                return False
             rel = piece.get("file")
             if rel and not self.is_path_visible_in_view(str(rel), view, content=text):
                 return False
@@ -6278,7 +6391,7 @@ class StudioKernel:
             return {
                 "id": str(b["id"]), "sha": bf.sha(text), "file": b.get("file") or b.get("source_file"),
                 "kind": str(b.get("kind") or "file"), "tier": b.get("tier"), "owner": b.get("thread_id"),
-                "tags": list(b.get("tags") or []), "members": [str(m) for m in b.get("members") or []],
+                "tags": list(b.get("tags") or []), "members": [str(m) for m in b.get("members") or b.get("from_files") or []],
             }
 
         def visible(p: Mapping[str, Any]) -> bool:
@@ -7248,6 +7361,7 @@ class StudioKernel:
         end_char: Optional[int] = None,
         tier: str = "T1",
         actor: str = "human",
+        view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
         """Mount a targeted slice (`slice_key` in JSON or char range) from a large file (>80 KB) as `kind='subdoc'`."""
         resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=actor)
@@ -7256,6 +7370,8 @@ class StudioKernel:
         raw_text, rel_posix, _, _ = self.guardrails.safe_read_text(
             rel_posix, actor=actor, max_bytes=MAX_SUBDOC_READ_BYTES
         )
+        if actor == "agent" and not self.model_may_see(rel_posix, view, content=raw_text):
+            raise FileNotFoundError("File not found")
         source_size = len(raw_text)
         asked = {"slice_key": slice_key if str(slice_key or "").strip() else None, "start_char": start_char, "end_char": end_char}
         slice_body, slice_label, clipped = self._slice_of(rel_posix, raw_text, slice_key, start_char, end_char)
@@ -10291,7 +10407,7 @@ class StudioKernel:
 
         path_keys = ("path", "file", "from_path", "to_path", "source_path", "target_path")
         entity_keys = ("entity_id", "parent_id", "brick_id", "target_id", "node_id")
-        list_keys = ("ordered_child_ids", "brick_ids", "ids", "paths", "entity_ids")
+        list_keys = ("ordered_child_ids", "brick_ids", "ids", "paths", "scout_paths", "entity_ids")
 
         def _check_path_val(raw_p: Any) -> bool:
             sp = str(raw_p or "").strip()
@@ -10531,7 +10647,7 @@ class StudioKernel:
             tool_name.startswith(("tools.", "skills.", "docs_kb.", "ext.", "mcp."))
             or tool_name in ("kv.scout_blindspots", "spawn_subagent")
         ):
-            u_res = self.tool_registry.dispatch_unified_tool(tool_name, arguments, actor=eff_view.principal)
+            u_res = self.tool_registry.dispatch_unified_tool(tool_name, arguments, actor=eff_view.principal, view=eff_view)
             if u_res is not None:
                 return {
                     "ok": bool(u_res.get("ok")),
@@ -10707,6 +10823,7 @@ class StudioKernel:
                     end_char=args.get("end_char"),
                     tier=str(args.get("tier") or "T1"),
                     actor=eff_view.principal,
+                    view=eff_view,
                 )
                 return {
                     "ok": True,
@@ -11068,6 +11185,11 @@ class StudioKernel:
         with self._lock:
             final_status = self.pending_approvals.get(approval_id, {}).get("status", "timed_out")
         return final_status == "approved"
+
+    def _limits_of(self, thread_id: Optional[str]) -> dict[str, Any]:
+        """What a conversation may not see, for one that is opened in its place."""
+        thr = self.threads.get(str(thread_id or "")) or {}
+        return {"horizon_rank": thr.get("horizon_rank"), "strip_summaries": bool(thr.get("strip_summaries"))}
 
     def create_thread(
         self,
@@ -11595,7 +11717,7 @@ class StudioKernel:
         with self._lock:
             mounted_by_file: dict[str, dict[str, Any]] = {}
             for b in self.active_bricks:
-                fp = str(b.get("file") or "").strip().lstrip("./")
+                fp = without_dot_slash(str(b.get("file") or "").strip())
                 if fp:
                     mounted_by_file[fp] = {
                         "id": str(b.get("id") or ""),
@@ -11606,7 +11728,7 @@ class StudioKernel:
                     }
             vault_iter = self.vault_bricks.values() if isinstance(self.vault_bricks, Mapping) else self.vault_bricks
             vault_files: set[str] = {
-                str(b.get("file") or "").strip().lstrip("./")
+                without_dot_slash(str(b.get("file") or "").strip())
                 for b in vault_iter
                 if isinstance(b, Mapping) and str(b.get("file") or "").strip()
             }
@@ -11620,14 +11742,14 @@ class StudioKernel:
             track = str(sp.get("track") or "")
             sig = str(sp.get("signal_level") or "")
             sp_label = str(sp.get("label") or sp.get("kind") or "").strip().lower()
-            tfiles = [str(p).strip().lstrip("./") for p in (sp.get("touched_files") or []) if str(p).strip()]
+            tfiles = [without_dot_slash(str(p).strip()) for p in (sp.get("touched_files") or []) if str(p).strip()]
             attrs = sp.get("attributes") if isinstance(sp.get("attributes"), Mapping) else {}
             if track in ("tools", "think", "output", "kv_bus"):
                 for fp in tfiles:
                     if track != "kv_bus":
                         referenced_files.add(fp)
             if sp.get("lane_kind") == "transient" and sig in ("hit", "warn", "error"):
-                cand_files = tfiles or [str(p).strip().lstrip("./") for p in (attrs.get("scout_files") or []) if str(p).strip()]
+                cand_files = tfiles or [without_dot_slash(str(p).strip()) for p in (attrs.get("scout_files") or []) if str(p).strip()]
                 for fp in cand_files:
                     if fp in mounted_by_file:
                         referenced_files.add(fp)
@@ -11708,20 +11830,23 @@ class StudioKernel:
         query: str = "",
         thread_id: Optional[str] = None,
         actor: str = "human",
+        view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
         """Transient KV-Remix Blind-Spot Scout over unmounted files — logs onto DAW/OTel `scouts` track.
 
         Answers: 'Is there anything in these unmounted files that my main agent (which only sees
         its currently mounted bricks) would want to know to avoid bugs or inform this task?'
+        A model reads the files, so it gets what a model of this conversation may see, also when a person pressed the button.
         """
         t0 = time.perf_counter()
         tid = str(thread_id or self.active_thread_id)
+        eff_view = self.model_view(tid, view)
         with self._lock:
             thr = self.threads.get(tid) or {}
             visible_files = sorted({
                 str(b.get("file"))
                 for b in self.active_bricks
-                if b.get("file")
+                if b.get("file") and self.model_may_see(str(b["file"]), eff_view)
             })
             last_user = str((thr.get("turns") or [{}])[-1].get("user") or "") if thr.get("turns") else ""
         eff_task = str(task or "").strip() or last_user or "Analyze workspace contracts and edge cases."
@@ -11730,15 +11855,14 @@ class StudioKernel:
         # Select candidate unmounted files (explicit `scout_paths`, else mem.search + workspace keyword fallback excluding already-visible files!)
         candidates: list[str] = []
         for p in scout_paths or ():
-            clean = str(p or "").strip().lstrip("./")
+            clean = without_dot_slash(str(p or "").strip())
             if clean and clean not in visible_files and clean not in candidates:
                 candidates.append(clean)
         if not candidates:
             try:
-                scout_view = self.resolve_view(CallerView(principal=actor, view_id=f"scout_{actor}"), actor=actor)
-                sr = self.mem_search_query(eff_query, top_k=10, view=scout_view)
+                sr = self.mem_search_query(eff_query, top_k=10, view=eff_view)
                 for h in sr.get("hits") or []:
-                    hp = str(h.get("path") or "").strip().lstrip("./")
+                    hp = without_dot_slash(str(h.get("path") or "").strip())
                     if hp and hp not in visible_files and hp not in candidates:
                         candidates.append(hp)
                     if len(candidates) >= 4:
@@ -11755,8 +11879,8 @@ class StudioKernel:
                 }
                 scored_ws: list[tuple[int, int, str]] = []
                 code_exts = {".py", ".rs", ".ts", ".tsx", ".js", ".mjs", ".go", ".c", ".cpp", ".h", ".java", ".sql"}
-                for entry in self.list_files(actor=actor, limit=160, max_file_bytes=120_000):
-                    rel = str(entry.get("path") or "").strip().lstrip("./")
+                for entry in self.list_files(actor="agent", limit=160, max_file_bytes=120_000, view=eff_view):
+                    rel = without_dot_slash(str(entry.get("path") or "").strip())
                     if not rel or rel in visible_files or rel in candidates:
                         continue
                     rel_low = rel.lower()
@@ -11768,7 +11892,7 @@ class StudioKernel:
                     # Quick head scan for identifier overlap when query terms exist
                     if q_terms and score < 5:
                         try:
-                            head_txt, _, _, _ = self.guardrails.safe_read_text(rel, actor=actor, max_bytes=4096)
+                            head_txt, _ = self.read_for_model(rel, eff_view, max_bytes=4096)
                             head_low = head_txt.lower()
                             score += sum(2 for term in q_terms if term in head_low)
                         except Exception:
@@ -11784,7 +11908,7 @@ class StudioKernel:
         scout_docs: list[dict[str, Any]] = []
         for rel in candidates[:5]:
             try:
-                txt, rel_posix, _, _ = self.guardrails.safe_read_text(rel, actor=actor, max_bytes=120_000)
+                txt, rel_posix = self.read_for_model(rel, eff_view, max_bytes=120_000)
                 scout_docs.append({
                     "path": rel_posix,
                     "tokens": max(32, estimate_tokens(txt)),
@@ -11836,7 +11960,7 @@ class StudioKernel:
             try:
                 if supports_kv:
                     try:
-                        scout_primer = self._stable_calibration_primer()
+                        scout_primer = self._stable_calibration_primer(view=eff_view)
                         scout_bodies = [
                             self._whole_pages(f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}\n") for d in scout_docs
                         ]
@@ -11888,7 +12012,7 @@ class StudioKernel:
                     if scout_ckpt:
                         sc_kwargs["checkpoint_id"] = scout_ckpt
                         sc_kwargs["tail_only"] = True
-                    for ev in self.adapter.stream_completion(**sc_kwargs):
+                    for ev in self.send_to_model(self.adapter, eff_view, [d["path"] for d in scout_docs], **sc_kwargs):
                         if ev.get("type") == "content":
                             c_parts.append(str(ev.get("delta") or ""))
                         elif ev.get("type") in ("think", "reasoning"):
@@ -11907,6 +12031,7 @@ class StudioKernel:
                         except Exception:
                             pass
 
+        scout_docs = [d for d in scout_docs if self.model_may_see(d["path"], eff_view)]
         if not finding_text:
             # Deterministic zero-GPU structural digest so scouts work even offline or in CPU tests
             bullets = []
@@ -11981,10 +12106,12 @@ class StudioKernel:
         read_only: bool = True,
         thread_id: Optional[str] = None,
         actor: str = "agent",
+        view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
         """Run a bounded transient subagent sharing 1x VRAM bricks and log it onto the DAW `subagents` track."""
         t0 = time.perf_counter()
         tid = str(thread_id or self.active_thread_id)
+        eff_view = self.model_view(tid, view)
         clean_role = str(role or "Subagent")[:48]
         clean_task = str(task or "").strip()
         if not clean_task:
@@ -11994,17 +12121,17 @@ class StudioKernel:
         ctx_docs: list[dict[str, Any]] = []
         seen: set[str] = set()
         for rel in list(paths or [])[:6]:
-            clean = str(rel or "").strip().lstrip("./")
+            clean = without_dot_slash(str(rel or "").strip())
             if not clean or clean in seen:
                 continue
             try:
-                txt, rp, _, _ = self.guardrails.safe_read_text(clean, actor=actor, max_bytes=100_000)
+                txt, rp = self.read_for_model(clean, eff_view, max_bytes=100_000)
                 seen.add(rp)
                 ctx_docs.append({"path": rp, "tokens": max(32, estimate_tokens(txt)), "content": txt[:16_000]})
             except Exception:
                 continue
         with self._lock:
-            mine = self.filter_bricks_for_view(self.active_bricks, self.resolve_view(None, actor=actor), include_auto_t0=False)
+            mine = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=False)
             for b in mine:
                 fp = b.get("file")
                 if fp and fp not in seen and len(ctx_docs) < 6:
@@ -12034,7 +12161,7 @@ class StudioKernel:
             try:
                 if supports_kv and ctx_docs:
                     try:
-                        sub_primer = self._stable_calibration_primer()
+                        sub_primer = self._stable_calibration_primer(view=eff_view)
                         sub_bodies = [self._whole_pages(f"### FILE: {d['path']}\n{d['content'][:10000]}\n") for d in ctx_docs]
                         for d, s_body, s_front in zip(ctx_docs, sub_bodies, bf.fronts_for_texts(self._whole_pages(sub_primer, STUDIO_SYS_PROMPT), sub_bodies)):
                             sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
@@ -12074,7 +12201,7 @@ class StudioKernel:
                     if sub_ckpt:
                         sa_kwargs["checkpoint_id"] = sub_ckpt
                         sa_kwargs["tail_only"] = True
-                    for ev in self.adapter.stream_completion(**sa_kwargs):
+                    for ev in self.send_to_model(self.adapter, eff_view, [d["path"] for d in ctx_docs], **sa_kwargs):
                         if ev.get("type") == "content":
                             c_parts.append(str(ev.get("delta") or ""))
                         elif ev.get("type") in ("think", "reasoning"):
@@ -12093,6 +12220,7 @@ class StudioKernel:
                         except Exception:
                             pass
 
+        ctx_docs = [d for d in ctx_docs if self.model_may_see(d["path"], eff_view)]
         if not output_text:
             output_text = f"[{clean_role}] Inspected {len(ctx_docs)} shared file(s) ({', '.join(d['path'] for d in ctx_docs)}) for: {clean_task[:160]}"
 
@@ -12368,7 +12496,12 @@ class StudioKernel:
     def _effective_chat_view(self, thread_id: str, view: Optional[CallerView] = None) -> CallerView:
         """Compute the tightened `CallerView` for a chat turn (always agent-scoped & bounded by thread horizon)."""
         with self._lock:
-            thr = self.threads.get(thread_id) or {}
+            thr = self.threads.get(thread_id)
+            ctx = self._chat_ctx
+            if thr is None and getattr(ctx, "incognito", False) and getattr(ctx, "thread_id", None) == thread_id:
+                thr = {}  # an incognito question with a name of its own, which is kept nowhere
+            if thr is None:  # unknown: nothing to see, not everything
+                thr = {"horizon_rank": NOTHING_TO_SEE, "strip_summaries": True}
             thr_h = _coerce_int_rank(thr.get("horizon_rank"))
             thr_strip = bool(thr.get("strip_summaries", False))
 
@@ -12571,6 +12704,8 @@ class StudioKernel:
         else:
             eff_auto_page = bool(self.auto_page_turns)
 
+        if self._is_gone(tid):
+            raise RuntimeError(CONVERSATION_GONE)
         if not is_ephemeral:
             with self._lock:
                 if tid not in self.threads:
@@ -12593,7 +12728,8 @@ class StudioKernel:
                 self.active_thread_id = tid
             elif scope is not None:
                 scope.active_thread_id = tid
-        chat_view = self._effective_chat_view(tid, view=view)
+        with self._chat_scope(tid, is_ephemeral):
+            chat_view = self._effective_chat_view(tid, view=view)
 
         def _is_cancelled() -> bool:
             return bool(scope is not None and scope.is_cancelled)
@@ -12642,6 +12778,7 @@ class StudioKernel:
         w0_before = self.working_memory.snapshot()
         think_acc: list[str] = []
         tool_transcript = ""
+        read_files: set[str] = set()  # whose text is in the transcript
         tool_calls_log: list[dict[str, Any]] = []
         shown_rounds: list[str] = []
         chat_round_timings: list[dict[str, Any]] = []
@@ -12672,6 +12809,8 @@ class StudioKernel:
                 if _is_cancelled():
                     cancelled = True
                     break
+                if not is_ephemeral and tid not in self.threads:
+                    raise RuntimeError(CONVERSATION_GONE)
                 r_start_ms = round((time.perf_counter() - t_chat_wall0) * 1000.0, 2)
                 live_chat_sid = f"live_chat_{turn_id}_r{round_idx + 1}"
                 self.emit(
@@ -12687,119 +12826,129 @@ class StudioKernel:
                     },
                     session_id=session_id,
                 )
-                if use_native_kv:
-                    # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
-                    with self._chat_scope(tid, is_ephemeral):
-                        mount_info = self.sync_kv(
-                            model_id=model_id,
-                            view=chat_view,
-                            skip_mount=adapter_supports_brick_ids,
-                            for_question=True,
-                        )
-                    pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
-                    pinned_ckpt = mount_info["checkpoint_id"]
-                    with self._lock:
-                        self._pinned_generations[gen_id] = {
+                for attempt in range(MOST_ATTEMPTS):
+                    files = self.loaded_files(chat_view) | read_files
+                    if use_native_kv:
+                        # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
+                        with self._chat_scope(tid, is_ephemeral):
+                            mount_info = self.sync_kv(
+                                model_id=model_id,
+                                view=chat_view,
+                                skip_mount=adapter_supports_brick_ids,
+                                for_question=True,
+                            )
+                        pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
+                        pinned_ckpt = mount_info["checkpoint_id"]
+                        with self._lock:
+                            self._pinned_generations[gen_id] = {
+                                "bus_revision": pinned_bus_rev,
+                                "checkpoint_id": pinned_ckpt,
+                                "started_at": round(time.time(), 3),
+                            }
+                    else:
+                        # P0.1: legacy_linear performs ZERO native .kvb brick extraction/mounting!
+                        pinned_bus_rev = int(self.bus_revision)
+                        pinned_ckpt = None
+                        mount_info = {
                             "bus_revision": pinned_bus_rev,
-                            "checkpoint_id": pinned_ckpt,
-                            "started_at": round(time.time(), 3),
+                            "checkpoint_id": None,
+                            "compose_ms": 0.0,
+                            "extract_total_ms": 0.0,
+                            "total_tokens": 0,
+                            "total_pages": 0,
+                            "brick_meta": [],
+                            "vram_map": {},
+                            "helios_brick_ids": [],
                         }
-                else:
-                    # P0.1: legacy_linear performs ZERO native .kvb brick extraction/mounting!
-                    pinned_bus_rev = int(self.bus_revision)
-                    pinned_ckpt = None
-                    mount_info = {
+                    last_round_mount_info = mount_info
+
+                    yield ("mount", {
+                        "round": round_idx,
+                        "context_mode": eff_mode,
+                        "native_kv_bypassed": not use_native_kv,
                         "bus_revision": pinned_bus_rev,
-                        "checkpoint_id": None,
-                        "compose_ms": 0.0,
-                        "extract_total_ms": 0.0,
-                        "total_tokens": 0,
-                        "total_pages": 0,
-                        "brick_meta": [],
-                        "vram_map": {},
-                        "helios_brick_ids": [],
+                        "checkpoint_id": pinned_ckpt,
+                        "compose_ms": mount_info["compose_ms"],
+                        "extract_total_ms": mount_info["extract_total_ms"],
+                        "total_tokens": mount_info["total_tokens"],
+                        "total_pages": mount_info["total_pages"],
+                        "brick_meta": mount_info["brick_meta"],
+                        "vram_map": mount_info["vram_map"],
+                    })
+
+                    gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
+                    with self._chat_scope(tid, is_ephemeral):
+                        composed = self.compose_chat_context(
+                            cleaned_msg,
+                            thread_id=tid,
+                            enable_tools=enable_tools,
+                            view=chat_view,
+                            gpu_ids=gpu_ids,
+                            tool_transcript=tool_transcript,
+                            context_mode="kv_os" if use_native_kv else "legacy",
+                            auto_page_turns=eff_auto_page,
+                            soul_preset=soul_preset,
+                            system_prompt_override=system_prompt_override,
+                        )
+
+                    cur_bricks = composed["bricks"]
+                    messages = composed["messages"]
+
+                    content_acc: list[str] = []
+                    call_filter = ToolCallStreamFilter() if enable_tools else None
+                    native_calls: list[dict[str, Any]] = []
+                    stream_req_id = f"{turn_id}_r{round_idx}"
+                    stream_label = cleaned_msg[:48] or turn_id
+                    t_stream_start = time.perf_counter()
+                    stream_tok_chunks = 0
+                    stream_finished = False
+                    if attempt == 0:
+                        self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
+                    active_loop_prof = self.resolve_loop_detector_profile(cur_bricks)["active"]
+                    active_loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
+                    if hasattr(active_adapter, "set_loop_detector_profile"):
+                        try:
+                            active_adapter.set_loop_detector_profile(active_loop_prof)
+                        except Exception:
+                            pass
+                    if hasattr(active_adapter, "set_loop_breaker_mode"):
+                        try:
+                            active_adapter.set_loop_breaker_mode(active_loop_mode)
+                        except Exception:
+                            pass
+                    stream_kwargs: dict[str, Any] = {
+                        "model_id": model_id,
+                        "messages": messages,
+                        "checkpoint_id": pinned_ckpt if use_native_kv else None,
+                        "tail_only": bool(pinned_ckpt) if use_native_kv else False,
+                        "max_tokens": eff_max_tokens,
                     }
-                last_round_mount_info = mount_info
-
-                yield ("mount", {
-                    "round": round_idx,
-                    "context_mode": eff_mode,
-                    "native_kv_bypassed": not use_native_kv,
-                    "bus_revision": pinned_bus_rev,
-                    "checkpoint_id": pinned_ckpt,
-                    "compose_ms": mount_info["compose_ms"],
-                    "extract_total_ms": mount_info["extract_total_ms"],
-                    "total_tokens": mount_info["total_tokens"],
-                    "total_pages": mount_info["total_pages"],
-                    "brick_meta": mount_info["brick_meta"],
-                    "vram_map": mount_info["vram_map"],
-                })
-
-                gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
-                with self._chat_scope(tid, is_ephemeral):
-                    composed = self.compose_chat_context(
-                        cleaned_msg,
-                        thread_id=tid,
-                        enable_tools=enable_tools,
-                        view=chat_view,
-                        gpu_ids=gpu_ids,
-                        tool_transcript=tool_transcript,
-                        context_mode="kv_os" if use_native_kv else "legacy",
-                        auto_page_turns=eff_auto_page,
-                        soul_preset=soul_preset,
-                        system_prompt_override=system_prompt_override,
+                    try:
+                        sig_params = inspect.signature(active_adapter.stream_completion).parameters
+                        if "loop_detector_profile" in sig_params or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                        ):
+                            stream_kwargs["loop_detector_profile"] = active_loop_prof
+                        if "loop_breaker_mode" in sig_params or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                        ):
+                            stream_kwargs["loop_breaker_mode"] = active_loop_mode
+                        # Wave U6.3: use Helios atomic pinned ephemeral inline view (`kvlink_brick_ids`)
+                        # ONLY when native KV is enabled (`use_native_kv=True`).
+                        if use_native_kv and "brick_ids" in sig_params and mount_info.get("helios_brick_ids"):
+                            stream_kwargs["brick_ids"] = list(mount_info["helios_brick_ids"])
+                            stream_kwargs["compose_mode"] = str(mount_info.get("compose_mode") or "naive_last")
+                            stream_kwargs["checkpoint_id"] = None
+                            stream_kwargs["tail_only"] = True
+                    except Exception:
+                        pass
+                    if not self.hidden_since(chat_view, files, gpu_ids):
+                        break  # nothing was hidden while the question was put together, which can take minutes
+                else:
+                    self.perf.abort_stream(stream_req_id)
+                    raise RuntimeError(
+                        f"Nothing was sent: files whose text is in this question were hidden from models meanwhile. Ask again."
                     )
-
-                cur_bricks = composed["bricks"]
-                messages = composed["messages"]
-
-                content_acc: list[str] = []
-                call_filter = ToolCallStreamFilter() if enable_tools else None
-                native_calls: list[dict[str, Any]] = []
-                stream_req_id = f"{turn_id}_r{round_idx}"
-                stream_label = cleaned_msg[:48] or turn_id
-                t_stream_start = time.perf_counter()
-                stream_tok_chunks = 0
-                stream_finished = False
-                self.perf.start_stream(stream_req_id, label=stream_label, max_tokens=eff_max_tokens)
-                active_loop_prof = self.resolve_loop_detector_profile(cur_bricks)["active"]
-                active_loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
-                if hasattr(active_adapter, "set_loop_detector_profile"):
-                    try:
-                        active_adapter.set_loop_detector_profile(active_loop_prof)
-                    except Exception:
-                        pass
-                if hasattr(active_adapter, "set_loop_breaker_mode"):
-                    try:
-                        active_adapter.set_loop_breaker_mode(active_loop_mode)
-                    except Exception:
-                        pass
-                stream_kwargs: dict[str, Any] = {
-                    "model_id": model_id,
-                    "messages": messages,
-                    "checkpoint_id": pinned_ckpt if use_native_kv else None,
-                    "tail_only": bool(pinned_ckpt) if use_native_kv else False,
-                    "max_tokens": eff_max_tokens,
-                }
-                try:
-                    sig_params = inspect.signature(active_adapter.stream_completion).parameters
-                    if "loop_detector_profile" in sig_params or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-                    ):
-                        stream_kwargs["loop_detector_profile"] = active_loop_prof
-                    if "loop_breaker_mode" in sig_params or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
-                    ):
-                        stream_kwargs["loop_breaker_mode"] = active_loop_mode
-                    # Wave U6.3: use Helios atomic pinned ephemeral inline view (`kvlink_brick_ids`)
-                    # ONLY when native KV is enabled (`use_native_kv=True`).
-                    if use_native_kv and "brick_ids" in sig_params and mount_info.get("helios_brick_ids"):
-                        stream_kwargs["brick_ids"] = list(mount_info["helios_brick_ids"])
-                        stream_kwargs["compose_mode"] = str(mount_info.get("compose_mode") or "naive_last")
-                        stream_kwargs["checkpoint_id"] = None
-                        stream_kwargs["tail_only"] = True
-                except Exception:
-                    pass
                 round_stats: dict[str, Any] = {}
                 try:
                     last_h20_seen: Optional[float] = None
@@ -12807,7 +12956,7 @@ class StudioKernel:
                     round_first_content_ms: Optional[float] = None
                     live_out_sid: Optional[str] = None
                     round_p_loop_series: list[float] = []
-                    for ev in active_adapter.stream_completion(**stream_kwargs):
+                    for ev in self.send_to_model(active_adapter, chat_view, files, gpu_ids, **stream_kwargs):
                         if _is_cancelled():
                             cancelled = True
                             break
@@ -13004,6 +13153,7 @@ class StudioKernel:
                             with self._chat_scope(tid, is_ephemeral):
                                 tres = self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
+                        read_now = self.in_the_project(files_read_by(tname, targs, tres.get("result"))) if tres.get("ok") else set()
                         yield ("tool_result", tres)
 
                         ttl = self.guardrails.get_default_tool_ttl()
@@ -13044,6 +13194,7 @@ class StudioKernel:
                             tool_transcript += (
                                 f"\n\n### TOOL RESULT: {tname}\nArgs: {json.dumps(targs)}\nResult: {t_summary}\n"
                             )
+                            read_files |= read_now
                             continue
 
                         t3_ent, superseded = self.graph.register_tool_brick(
@@ -13080,6 +13231,7 @@ class StudioKernel:
                                 "age_turns": 0,
                                 "tool_name": tname,
                                 "thread_id": tid,
+                                "from_files": sorted(read_now),
                             })
                             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
                             self.bus_revision += 1
@@ -13248,6 +13400,8 @@ class StudioKernel:
         }
         if not is_ephemeral:
             with self._lock:
+                if tid not in self.threads:
+                    raise RuntimeError(DELETED_MEANWHILE)
                 self.threads[tid]["turns"].append(turn_record)
                 self.threads[tid]["updated_at"] = turn_record["ts"]
             self._persist_thread_context(tid)
@@ -13841,8 +13995,8 @@ class StudioKernel:
             lane_prefix = str(spec.get("lane_prompt_prefix") or "").strip()
 
             # Build per-lane CallerView (zero global active_lens_id clobbering!)
-            lane_view = self.resolve_view(
-                CallerView(
+            lane_view = self.model_view(  # not more than the open conversation may see
+                view=CallerView(
                     principal="agent",
                     view_id=lid,
                     horizon_rank=v_hr,
@@ -14081,7 +14235,7 @@ class StudioKernel:
                     call_kwargs["loop_detector_profile"] = active_loop_prof
 
                 try:
-                    for ev in self.adapter.stream_completion(**call_kwargs):
+                    for ev in self.send_to_model(self.adapter, lane_view, [f for b in lane_bricks for f in _files_of(b)], **call_kwargs):
                         et = ev.get("type")
                         if et == "ttft":
                             if t_ttft_ms is None:

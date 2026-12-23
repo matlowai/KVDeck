@@ -523,7 +523,7 @@ class StudioMCPBridge:
                         ],
                     }
                 # Enforce Layer-1 Guardrails (uniform denial for invisible paths!)
-                if not self.kernel.guardrails.is_path_visible_to_agent(rel_path):
+                if not self.kernel.model_may_see(rel_path):
                     return 404, {
                         "isError": True,
                         "content": [{"type": "text", "text": json.dumps({"error": f"File not found: {rel_path}"})}],

@@ -24,6 +24,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from kvlink.paths import without_dot_slash
+
 try:
     from kvlink.os_core.session_tree import SessionTree as _OsCoreSessionTree
 except Exception:  # pragma: no cover - defensive fallback
@@ -92,7 +94,7 @@ def capture_workspace_tree_oid(workspace_root: Path, rel_paths: Sequence[str] = 
             # Hash any explicitly mounted/modified files into the temporary index without touching real index.
             valid_paths = []
             for rp in rel_paths:
-                clean = str(rp or "").strip().lstrip("./")
+                clean = without_dot_slash(str(rp or "").strip())
                 if not clean or ".." in Path(clean).parts:
                     continue
                 fp = workspace_root / clean
@@ -132,7 +134,7 @@ def read_file_at_tree_oid(workspace_root: Path, tree_oid: str, rel_path: str) ->
         return None
     if not (workspace_root / ".git").exists():
         return None
-    clean = str(rel_path).strip().lstrip("./")
+    clean = without_dot_slash(str(rel_path).strip())
     try:
         res = subprocess.run(
             ["git", "show", f"{tree_oid}:{clean}"],

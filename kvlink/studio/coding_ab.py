@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.agent_policy import (
@@ -107,12 +107,20 @@ def validate_project_dir(raw_path: str) -> Path:
     return p
 
 
-def safe_clone_project_dir(src_dir: Path, dst_root: Path, label: str = "pi_sandbox") -> Path:
-    """Create a standalone plain copy of `src_dir` (ZERO `git worktree`, fast bounded copy)."""
+def safe_clone_project_dir(
+    src_dir: Path, dst_root: Path, label: str = "pi_sandbox", *, keep: Callable[[str], bool], rules: Mapping[str, Any],
+) -> Path:
+    """Create a standalone plain copy of `src_dir` (ZERO `git worktree`, fast bounded copy).
+
+    An agent works in the copy and may run commands there. So files that are hidden from agents (`keep` says no) are not
+    copied, and the `rules` of the project go along.
+    """
     src = validate_project_dir(str(src_dir))
     dst_root.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{src.name}_{label}").strip("_")[:48] or "sandbox"
     dst = (dst_root / f"{slug}_{int(time.time())}_{uuid.uuid4().hex[:5]}").resolve()
+
+    emptied: set[Path] = set()
 
     def _ignore(dirpath: str, names: list[str]) -> set[str]:
         ignored: set[str] = set()
@@ -127,11 +135,19 @@ def safe_clone_project_dir(src_dir: Path, dst_root: Path, label: str = "pi_sandb
                     ignored.add(name)
                 elif full.is_file() and full.stat().st_size > _MAX_CLONE_FILE_BYTES:
                     ignored.add(name)
+                elif not full.is_dir() and not keep(full.relative_to(src).as_posix()):
+                    ignored.add(name)
+                    emptied.add(dst / dp.relative_to(src))
             except OSError:
                 ignored.add(name)
         return ignored
 
     shutil.copytree(src, dst, ignore=_ignore, dirs_exist_ok=False)
+    for folder in sorted({p for e in emptied for p in (e, *e.parents) if p.is_relative_to(dst)} - {dst}, reverse=True):
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()  # its name can say as much as its files
+    (dst / ".kvstudio").mkdir(exist_ok=True)
+    (dst / ".kvstudio" / "guardrails.json").write_text(json.dumps(dict(rules), indent=2) + "\n", encoding="utf-8")
 
     # Initialize a standalone baseline git repo in the scratch clone so live `git diff --stat` works!
     try:
@@ -432,8 +448,8 @@ class CodingABCoordinator:
         src = validate_project_dir(body.get("dir_a") or self.primary_kernel.workspace_root)
         if self._sandboxes_dir.resolve().is_relative_to(src):
             raise ValueError("Choose a project outside the Studio state directory.")
-        a = safe_clone_project_dir(src, self._sandboxes_dir, "trial_a")
-        b = safe_clone_project_dir(a, self._sandboxes_dir, "trial_b")
+        a = self._copy_for_agents(src, "trial_a")
+        b = self._copy_for_agents(a, "trial_b")
         session = self._new_session_dict(dir_a=str(a), dir_b=str(b), right_engine="pi_cli")
         session.update(trial_id=uuid.uuid4().hex, trial_source=str(src), allow_shell=shell,
                        pi_binary=self._session.get("pi_binary", ""),
@@ -541,12 +557,19 @@ class CodingABCoordinator:
             self._save_session()
             return self.get_status()
 
+    def _copy_for_agents(self, src: Path, label: str) -> Path:
+        k = self._get_kernel_for_dir(src)
+        view = k.model_view()
+        return safe_clone_project_dir(
+            src, self._sandboxes_dir, label, keep=lambda rel: k.model_may_see(rel, view), rules=k.guardrails.get_policy(),
+        )
+
     def clone_dir_a_to_b(self, label: str = "pi_sandbox") -> dict[str, Any]:
         with self._lock:
             if self._session.get("trial_id"):
                 raise ValueError("Matched trial directories are fixed.")
             src = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
-            cloned = safe_clone_project_dir(src, self._sandboxes_dir, label=label)
+            cloned = self._copy_for_agents(src, label)
             if self._pi_session is not None:
                 self._pi_session.close()
                 self._pi_session = None
