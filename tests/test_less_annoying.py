@@ -71,8 +71,8 @@ def test_the_copy_for_lane_b_has_what_git_has(make, git: bool) -> None:
     copy = Path(k.coding_ab._session["dir_b"])
     there = {p.relative_to(copy).as_posix() for p in copy.rglob("*") if p.is_file() and ".git" not in p.relative_to(copy).parts}
     assert {"a.md", "b.md"} <= there and not {".env", "own.md", "tagged.md"} & there
-    assert (there >= {".env.example", "tests/data/cert.pem", "calc/secrets/store.py"}) is git
-    assert not k.coding_ab._get_kernel_for_dir(copy).model_may_see(".env.example")
+    assert (there >= {"tests/data/cert.pem", "calc/secrets/store.py"}) is git and ".env.example" in there
+    assert not k.coding_ab._get_kernel_for_dir(copy).model_may_see("tests/data/cert.pem")
 
 
 def test_the_usual_state_folder_gets_its_rights_quietly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

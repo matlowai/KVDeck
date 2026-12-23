@@ -566,7 +566,7 @@ class CodingABCoordinator:
             tracked = set(os.fsdecode(listed.stdout).split("\0")) if listed.returncode == 0 else set()
         except (OSError, subprocess.SubprocessError):
             tracked = set()
-        # Without `.env.example` or a test certificate the project's own tests fail. Git gives them to everybody anyway.
+        # Without a test certificate or a folder named `secrets` the project's own tests fail. Git gives them to everybody anyway.
         return safe_clone_project_dir(
             src, self._sandboxes_dir, label, rules=k.guardrails.get_policy(),
             keep=lambda rel: k.model_may_see(rel, view) or rel in tracked and not k.hidden_by_the_person(rel, view),

@@ -139,6 +139,7 @@ AGENT_HIDDEN: tuple[str, ...] = tuple(f"**/{name}" for name in (
     ".aws/boto/cache/**", ".claude/.credentials.json", ".codex/auth.json", ".config/gh/hosts.yml",
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.ppk",
 ))
+HIDDEN_BUT_ENV: tuple[str, ...] = tuple(p for p in AGENT_HIDDEN if p != "**/.env*")
 
 # User-level built-in security floor (workspace policy may ONLY tighten beyond this)
 USUAL_SECRETS = frozenset({".env*", "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key", ".npmrc", "**/.npmrc"})
@@ -367,6 +368,17 @@ def glob_match(rel_posix: str, pattern: str) -> bool:
 @lru_cache(maxsize=1 << 14)
 def fits_any(rel_posix: str, patterns: tuple[str, ...]) -> bool:
     return any(glob_match(rel_posix, p) for p in patterns)
+
+
+# `.env.example` and the like say which settings there are, without the secrets. They are made to be read, so our own
+# patterns for `.env` do not count for them. What the person has written counts.
+ENV_TEMPLATE = re.compile(r"(.*/)?\.env\.(example|sample|template|dist)", re.I)
+ENV_PATTERNS = frozenset({".env*", "**/.env*"})
+
+
+def _without_env(rules: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    ours = [*DEFAULT_USER_SECURITY_FLOOR["rules"], *DEFAULT_WORKSPACE_POLICY["rules"]]
+    return [r for r in rules if not (r.get("pattern") in ENV_PATTERNS and r in ours)]
 
 
 # For models a deny rule covers everything in a folder of that name, for the person only what the pattern says. Studio's own
@@ -1196,7 +1208,7 @@ class GuardrailsEngine:
     def is_locked_path(self, rel_posix: str) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")
-        if fits_any(norm.lower(), AGENT_HIDDEN):
+        if fits_any(norm.lower(), HIDDEN_BUT_ENV if ENV_TEMPLATE.fullmatch(norm) else AGENT_HIDDEN):
             return True
         with self._lock:
             self._look_again()
@@ -1243,6 +1255,8 @@ class GuardrailsEngine:
             repo_rules = list(self._policy.get("rules") or [])
             repo_default = str(self._policy.get("default_file_mode") or "ro")
             also = list(self._also)
+        if all(map(ENV_TEMPLATE.fullmatch, candidates)):
+            floor_rules, repo_rules, also = _without_env(floor_rules), _without_env(repo_rules), [(_without_env(rules), default) for rules, default in also]
 
         # Evaluate user security floor first (deny-wins)
         floor_mode, floor_reason = _eval_rule_set_mode(candidates, floor_rules, floor_default)
