@@ -42,12 +42,12 @@ A token that is read again should see only the text before it. In LMCache 0.3.10
 **This was known, and we did not find it first.** We learned that only after our test:
 
 - A user asked about this mask in the authors' research code in February 2025 ([CacheBlend #21](https://github.com/YaoJiayi/CacheBlend/issues/21)).
-- In LMCache it came up in July 2025 ([#1152](https://github.com/LMCache/LMCache/issues/1152)). There the author calls the simple mask a trade-off that costs some accuracy, acceptable with few pieces of text. An exact one needs other attention code.
-- In October 2026 it was reported precisely, with measurements ([#5596](https://github.com/LMCache/LMCache/issues/5596)). That report was open when we looked on December 23.
+- In LMCache it came up in July 2025 ([#1152](https://github.com/LMCache/LMCache/issues/1152)). A reply there passes on what CacheBlend's first author had said: the simple mask costs some accuracy, acceptable with few pieces of text, and an exact one needs other attention code. In August 2026 a comment in the same thread measured the error.
+- In October 2026 it was reported again, with measurements and a proposed repair ([#5596](https://github.com/LMCache/LMCache/issues/5596)). That report was open when we looked on December 23.
 
-**What we can add** is what it costs on our questions, 95 of 560 answers, and one detail. LMCache has a "sparse" option that is meant to use a better mask. In `lmcache/v1/compute/attention/metadata.py` the line that would switch that mask on is commented out (line 53), so it is planned and never used. We found no reason for it, and nobody who mentions it. Switching the line on may not be enough: that mask works in blocks of 32 tokens. Our repair uses the exact place of every token.
+**What we can add** is what it costs on our questions, 95 of 560 answers, and one detail. LMCache has a "sparse" option that is meant to use a better mask. In `lmcache/v1/compute/attention/metadata.py` the line that would switch that mask on for NVIDIA cards is commented out (line 53), so it is planned and never used. We found no reason for it, and nobody who mentions it in the issues of both repositories (December 23). Switching the line on may not be enough: that mask works in blocks of 32 tokens. Our repair uses the exact place of every token.
 
-A second fault in the same file changes the list of chosen tokens in place (line 74). That one was [repaired in November 2026](https://github.com/LMCache/LMCache_inprocess/pull/7), in the new home of this code. *Corrected on December 23: this page used to give May 2026, and did not name the earlier reports.*
+A second fault in the same file changes the list of chosen tokens in place (line 74). That one was [repaired in November 2026](https://github.com/LMCache/LMCache_inprocess/pull/7), in the new home of this code. *Corrected on December 23: this page used to give May 2026, did not name the earlier reports, and for an hour took a reply in #1152 for the author's own.*
 
 We checked our repair by reading *all* tokens again. That must give the same as normal reading. On one set of 20 questions the repaired version got 17, like normal reading. The released sparse option got 0 of 16, and the last four did not finish in time.
 

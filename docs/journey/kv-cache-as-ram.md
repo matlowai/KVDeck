@@ -72,6 +72,9 @@ Compiling each file behind the files already loaded is a simple form of linking.
 | Easy tests hide the fault | Yes: [Boxoffice](https://arxiv.org/abs/2609.31415), [Fast to Start, Slow to Finish](https://arxiv.org/abs/2611.41720) | Sep 2026 | Dec 22 |
 | A stored piece remembers its old surroundings | Yes: [Models Take Notes](https://arxiv.org/abs/2606.17107), [Boxoffice](https://arxiv.org/abs/2609.31415) | Jun 2026 | Dec 22 |
 | Something loaded is treated as absent | In a related form: [Fast but Forgetful](https://arxiv.org/abs/2612.03697) | Dec 2026 | Dec 22 |
+| An edit leaves what was stored behind it stale | Yes: [Contiguity, Not Importance](https://arxiv.org/abs/2609.17983), [PatchKV](https://arxiv.org/abs/2609.26219), [Leyline](https://arxiv.org/abs/2606.01065) | Jun 2026 | Dec 22 (on Dec 5 we still wrote that only the edited file has to be read again) |
+| An *unchanged* file is answered with the new wording of an edited one | We did not find it | | Dec 22 |
+| Look-alikes loaded at different times get mixed up, unless one has read the other | Only near: [Cache-Craft](https://arxiv.org/abs/2502.15734) joins such pieces, [Boxoffice](https://arxiv.org/abs/2609.31415) measures it | | Dec 22 |
 | "Only one file is loaded" | We did not find it | | Dec 22 |
 | Facts return, exact quoting is lost | We did not find it | | Dec 22 |
 | A file list makes a loaded file look absent | We did not find it | | Dec 22 |

@@ -124,6 +124,8 @@ Facts, a new order of the files, and questions over all files were as good as be
 
 **Licence headers** were left out at first, because almost every file shares them. Now they are compared as well: when the last loaded file that a brick had read the header in is taken out, that brick is compiled again. Copies of licence lines from files that share only the licence, half of them taken out (4 sets): 6 of 16 before, 15 of 16 now, 15 of 16 as plain text. Taking out one of 20 files sends back 1.6 bricks on average with files from Transformers, and 0.6 with the Python library. One row looked weaker, licence lines after an *edit*: 23 of 27 with the change, 26 of 27 without it and as plain text (9 questions, 3 samples each). We looked into the requests: both versions had joined the same bricks, 143 of 143, so the change cannot be the cause.
 
+That stored text goes stale after an edit was described before us, for example in [Contiguity, Not Importance](https://arxiv.org/abs/2609.17983). What follows is a case that we did not find there.
+
 **One edited line** could slip through when a project holds several versions of a file that differ every few lines. The edited file was then quoted with its *old* line, because a later brick still said "that file has this line too". After an edit, a later file that still has the old line is now read again, when the two files have at least a fifth of their lines in common.
 
 | Copies of six lines, December 22 | Before | With this repair | Files as plain text |
@@ -170,7 +172,7 @@ For files that share less, only longer shared passages count. In our tests the o
 
 ## Files that never met
 
-*Found and repaired on December 22, 2026.*
+*Found and repaired on December 22, 2026.* Joining pieces that were stored at different times is normal in other systems, such as [Cache-Craft](https://arxiv.org/abs/2502.15734). We did not find a test of look-alikes that had never read each other.
 
 Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. In ordinary files we saw almost no harm. In one project of look-alike settings files there was a lot:
 

@@ -10,7 +10,7 @@
 | Sizes | Given with each example, in tokens per file |
 | Runs | One run per example unless it says more |
 
-They should help with any system that stores and joins pieces of a KV cache, not only ours. [Back to the short story](README.md)
+They should help with any system that stores and joins pieces of a KV cache, not only ours. [Boxoffice](https://arxiv.org/abs/2609.31415) showed before us that easy tests hide the damage. [Back to the short story](README.md)
 
 ## What was wrong with our old tests
 

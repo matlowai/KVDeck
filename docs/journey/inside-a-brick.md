@@ -75,7 +75,7 @@ We put different files in front of a brick while it was compiled, and took them 
 
 Both have to differ. In another round, three unrelated code modules in front hardly helped the JSON files: 85 of 271, against 69 with nothing and 250 with one similar file.
 
-That gives our working explanation. To learn "this line belongs to *this* file", the model needs a contrast: the same kind of line, in a file with another name. Read alone, there is nothing to tell apart, so the label is never written down.
+That gives our working explanation. To learn "this line belongs to *this* file", the model needs a contrast: the same kind of line, in a file with another name. Read alone, there is nothing to tell apart, so the label is never written down. That "who has what" lives in the stored states was shown before us by [CarryKV](https://arxiv.org/abs/2612.12618) and [Models Take Notes](https://arxiv.org/abs/2606.17107). Ours agrees.
 
 **Where it does not fit yet.** For code files that differ in a single line, one such file in front did almost nothing (14 of 62, against 13), and three gave only 23. For house rules, three gave 145 of 174. Our automatic way of making the contrast files may be to blame, because it also renamed things that should stay. In one check with the shared name kept, 61 of 64 were right, up from 42. We have not settled it.
 

@@ -1,6 +1,6 @@
 # Our journey so far: the memory bricks
 
-**We found a way to give a language model its files in separate bricks, and it was fast. Then our best rule for using them turned out to be wrong.** This is the short story, about five minutes. Each chapter links to a page that goes deeper.
+**We built a way to give a language model its files in separate bricks, as others have before us, and it was fast. Then our best rule for using them turned out to be wrong.** This is the short story, about five minutes. Each chapter links to a page that goes deeper.
 
 *December 22, 2026. Work on this is still going on, and we mark what is open.*
 
