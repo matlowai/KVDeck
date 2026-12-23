@@ -146,6 +146,22 @@ For files that share less, only longer shared passages count. In our tests the o
 
 **What it does not cover:** import lines after a removal, and reworded text.
 
+## Open fault: look-alike files that never met
+
+*Found on December 22, 2026, interim numbers of 20:06 EST. The repair is being tested and is not in KVDeck yet.*
+
+Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. For ordinary files we see almost no harm. For look-alike files there is a lot:
+
+| Real, unedited look-alike files, Qwen4, first half of the test | Compiled in one go | Loaded in two selections | Files as plain text |
+|---|---|---|---|
+| Copies, the two files never met | 19 of 19 | **9 of 19** | 19 of 19 |
+| Values, the two files never met | 15 of 16 | **10 of 16** | 15 of 16 |
+| Same projects, the two files did meet | 9 of 9 | 9 of 9 | 9 of 9 |
+
+The model gives the other file's value, or says that a loaded file is not there.
+
+**Until the repair is out:** load look-alike files (settings files, variants of one module) one after the other and leave them in, or use plain text for them. Files that you load and leave in are not affected.
+
 ## What we took from it
 
 Ask questions that more than one file could answer. Repeat. Suspect your own helpful additions. The long version is [How to test memory bricks](how-to-test-memory-bricks.md).
