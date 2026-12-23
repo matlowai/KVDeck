@@ -148,15 +148,18 @@ For files that share less, only longer shared passages count. In our tests the o
 
 ## Open fault: look-alike files that never met
 
-*Found on December 22, 2026, interim numbers of 20:06 EST. The repair is being tested and is not in KVDeck yet.*
+*Found on December 22, 2026, numbers of 20:18 EST. The repair is being tested and is not in KVDeck yet.*
 
 Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. For ordinary files we see almost no harm. For look-alike files there is a lot:
 
-| Real, unedited look-alike files, Qwen4, first half of the test | Compiled in one go | Loaded in two selections | Files as plain text |
+| Real, unedited look-alike files, 15 sets from three projects | Compiled in one go | Loaded in two selections | Files as plain text |
 |---|---|---|---|
-| Copies, the two files never met | 19 of 19 | **9 of 19** | 19 of 19 |
-| Values, the two files never met | 15 of 16 | **10 of 16** | 15 of 16 |
-| Same projects, the two files did meet | 9 of 9 | 9 of 9 | 9 of 9 |
+| Copies, the two files never met | 46 of 48 | **34 of 48** | 48 of 48 |
+| Values, the two files never met | 32 of 35 | **28 of 35** | 34 of 35 |
+| Same sets, the two files did meet | 17 of 17 | 16 of 17 | 16 of 17 |
+| Files with only 3 to 15% of their lines in common, never met | 39 of 40 | 36 of 40 | 39 of 40 |
+
+Qwen4 in Studio, thinking on, one run. In the first two rows, files compiled in one go were right 18 times where the two selections were wrong, and the other way round twice. After half of the sets it had looked worse still, 15 to 0.
 
 The model gives the other file's value, or says that a loaded file is not there.
 
