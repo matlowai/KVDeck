@@ -10,5 +10,7 @@ done
 for i in "${!pids[@]}"; do
   wait "${pids[$i]}" || bad=1
   echo "== part $((i + 1)) of $n"; cat "$out/$i"
+  # On GitHub the names of failed tests also go on the page of the run, which everybody can read. The log needs a login.
+  [ -z "${GITHUB_ACTIONS:-}" ] || grep -E "^(FAILED|ERROR) |^E  |TEST_SEED" "$out/$i" | cut -c1-300 | head -9 | sed 's/^/::error::/'
 done
 exit $bad
