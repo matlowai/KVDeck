@@ -183,7 +183,21 @@ Real, unedited files, Qwen4 in Studio, thinking on, every question asked with tw
 
 **The repair:** when two loaded files have at least a twentieth of their lines in common and neither has read the other, the later one is read again behind the earlier one. That limit is a cautious choice. The evidence below 15% is thin.
 
-**What all repairs together cost** when the files change before *every* question, with 5 to 7 files loaded (counted without a model): in Flask, pytest and Django fewer than one brick in two questions is compiled again. In image-to-3dlab it is about 2 per question, in Space Station 3, in Transformers and Isaac Lab 4. So in projects full of look-alikes, constant swapping loses most of the gain in speed. After four repairs of a brick in ten minutes, Studio's chat sends that file as plain text. With a fixed set of files and a few edits the cost stays small. We are testing a way that needs fewer repairs.
+**What all repairs together cost** when the files change before *every* question, with 5 to 7 files loaded (counted without a model): in Flask, pytest and Django fewer than one brick in two questions is compiled again. In image-to-3dlab it is about 2 per question, in Space Station 3, in Transformers and Isaac Lab 4.
+
+What that means in seconds is an *estimate*, from measured compile speed and about 22,000 tokens of loaded files. It is the time to the first word when all repairs are done before the question. The two numbers are the best case, and everything read anew:
+
+| Files change before every question | KVDeck now | Normal reading |
+|---|---|---|
+| Flask | 0.3 to 0.5 s | 0.8 to 1.0 s |
+| pytest | 0.5 to 0.7 s | 0.8 to 1.0 s |
+| Django | 0.6 to 0.8 s | 0.8 to 1.0 s |
+| image-to-3dlab | 1.9 to 2.9 s | 0.8 to 1.0 s |
+| Space Station 14 | 2.2 to 4.1 s | 0.8 to 1.0 s |
+| Transformers | 2.4 to 5.6 s | 0.8 to 1.0 s |
+| Isaac Lab | 2.6 to 5.4 s | 0.8 to 1.0 s |
+
+**So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: after two seconds it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. We are testing a way that needs far fewer repairs.
 
 **What this last repair adds:** a few more files are read again after a swap, in ordinary projects almost none. In Space Station the first word right after a swap came after 2.3 seconds in place of 0.9, and what was not ready went along as text. With files that were taken out and put back, 200 of 204 answers were right with the repair, 193 before and 198 with plain text (one run).
 
