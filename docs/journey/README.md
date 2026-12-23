@@ -78,6 +78,8 @@ What replaced it is simpler. Show a new brick only the *title* of each earlier f
 
 → [The echo chain](echo-chain.md)
 
+→ [Our bricks and LMCache's CacheBlend](cacheblend.md)
+
 → [What did not work](what-did-not-work.md)
 
 ## 8. What it means

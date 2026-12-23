@@ -61,7 +61,7 @@ Compiling each file behind the files already loaded is a simple form of linking.
 
 *Our own first look at "the largest".* On real, very similar settings files, with the file holding the largest value taken out, the new rule got 55 of 55 with thinking on. With thinking off it got 20 of 48, and normal reading 35 of 55. We did not yet turn the roles around on purpose, as Boxoffice does.
 
-*What our CacheBlend comparison does not show.* In early December we [compared KVDeck with CacheBlend and EPIC](../STAGE35A_PRIOR_ART_AND_SCALING.md). We used our own rebuilds, not the released code, and questions about unique names, without look-alike files. That is no proof that KVDeck is better.
+*What our CacheBlend comparison does not show.* In early December we [compared KVDeck with CacheBlend and EPIC](../STAGE35A_PRIOR_ART_AND_SCALING.md). We used our own rebuilds, not the released code, and questions about unique names, without look-alike files. That is no proof that KVDeck is better. On December 22 we [ran the released code](cacheblend.md).
 
 | What we saw | Described before? | First public | Ours |
 |---|---|---|---|

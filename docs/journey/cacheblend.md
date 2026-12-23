@@ -1,0 +1,61 @@
+# Our bricks and LMCache's CacheBlend
+
+**On the same model and the same engine, bricks answered 508 of 560 questions. LMCache's public CacheBlend, set up as its documentation shows, answered 413. Normal reading answered 529. But with a repair of ours to its attention mask, CacheBlend answers 508 as well. So the gap comes from a fault in that release. It says nothing against the idea of CacheBlend.**
+
+| | |
+|---|---|
+| Date | December 22, 2026 |
+| Model | Qwen3-8B, thinking off, always the most likely token |
+| Engine | vLLM 0.11.0 with LMCache 0.3.10 for all rows, one RTX PRO 6000 Blackwell card |
+| Files | 20 sets: 12 with 8 ordinary files each (10,560 to 16,640 tokens), 8 with 7 look-alike settings files (4,480 to 7,104 tokens) |
+| Questions | 620 per row, 8 at a time: facts, which file, exact copies, how many files, the largest value. Asked in the stored order, in a new order, and with one file taken out |
+| Runs | One |
+
+[Back to the short story](README.md)
+
+## What was compared
+
+[CacheBlend](https://arxiv.org/abs/2405.16444) stores what the model computed for each text, joins the pieces, and reads a small share of the tokens again for every question. LMCache is its public software. We used its example: all files stored in one read, 15% read again.
+
+Our bricks were carried by the same software, with nothing read again. Both rows therefore use **the same stored files**. The only difference is the 15%.
+
+## Right answers
+
+We had decided before the test to count "which value is the largest" apart, because this model fails there with normal reading too.
+
+| | Ordinary files, of 336 | Look-alikes, of 224 | All, of 560 | Longest answer, tokens |
+|---|---|---|---|---|
+| Normal reading | 319 | 210 | **529** | 409 |
+| Our bricks | 307 | 201 | **508** | 4,288 |
+| CacheBlend, as documented | 239 | 174 | **413** | 36,399 |
+| CacheBlend, its "sparse" option as released | 238 | 174 | **412** | 35,631 |
+| CacheBlend, sparse, *with our repair* | 307 | 201 | **508** | 409 |
+
+"Largest", of 60: normal 35, bricks 31, CacheBlend 34, sparse 31, repaired 30.
+
+Bricks against CacheBlend as documented: better on 102 questions, worse on 7, ahead in all 20 sets. Against the repaired version: better on 13, worse on 13.
+
+## What is wrong in that release
+
+A token that is read again should see only the text before it. In LMCache 0.3.10 the tokens that are read again are lined up with the *end* of the text, so early ones can also see what comes after them. The "sparse" option is meant to prevent this. In `lmcache/v1/compute/attention/metadata.py` the line that would switch its mask on is commented out (line 53), so the mask is planned and never used. A second fault in the same file changes the list of chosen tokens in place (line 74). LMCache repaired that one in May 2026.
+
+We checked our repair by reading *all* tokens again. That must give the same as normal reading. On one set of 20 questions the repaired version got 17, like normal reading. The released sparse option got 0 of 16, and the last four did not finish in time.
+
+## What this does not show
+
+- **It is no win for our way of storing.** With the mask repaired, both are equal here. Reading 15% again neither helped nor hurt.
+- **Both have the same weak spot.** With the files in a new order, bricks got 149 of 180, the repaired CacheBlend 148, normal reading 171. In the stored order and after a file was taken out, all three were level.
+- One small model with thinking off, one run, one release of LMCache. The authors' own research code was not tested.
+- The separator from the documentation breaks on Qwen3's tokenizer, so we used another one.
+
+## Time
+
+Same engine, 4 sets of ordinary files, about 15,700 tokens, 40 questions per row, middle value.
+
+| | First word, one at a time | Answer done | First word, 8 at a time | Answer done |
+|---|---|---|---|---|
+| Normal reading | 1.33 s | 1.81 s | 5.4 s | 12.3 s |
+| CacheBlend, as documented | 0.32 s | 0.79 s | 2.4 s | 3.9 s |
+| Our bricks | 0.15 s | 0.59 s | 1.0 s | 2.1 s |
+
+Storing a set once took 1.3 to 1.4 seconds for both. We have not timed the repaired version. It reads the same 15% again, so we do not expect it to be faster than the documented one.
