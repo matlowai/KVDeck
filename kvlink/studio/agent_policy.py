@@ -2194,6 +2194,7 @@ class CodingAgentRunner:
                 if close is not None:
                     close()
 
+        self.kernel.read_changed_files()
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
         if self.shadow is not None:
             self.shadow.start_request(user_prompt, prior_turns=prior_turns)

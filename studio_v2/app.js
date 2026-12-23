@@ -965,7 +965,8 @@ function startSse() {
     onEvent(evName, payload) {
       if (evName === "desk_changed") deskCtrl?.refresh();
       if (evName === "notice") {
-        notices.add(payload.text, payload.brick_id);
+        if (payload.quiet) showToast(payload.text);
+        else notices.add(payload.text, payload.brick_id);
         refreshLightState().catch(() => {});
         return;
       }

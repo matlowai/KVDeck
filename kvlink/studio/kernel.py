@@ -90,7 +90,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio import line_ends
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
-from kvlink.studio.file_tags import HeadReader, plain_tag, tags_of, without_effect
+from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
 from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
     CallerView,
@@ -603,6 +603,10 @@ class CutAndChanged(KeyError):
         return str(self.args[0])
 
 
+def _some(names: Sequence[str]) -> str:
+    return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "") + ":"
+
+
 MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden meanwhile
 
 
@@ -832,6 +836,8 @@ class StudioKernel:
         self.last_bus_mutation: Optional[dict[str, Any]] = None
         # P0.3: Honest stale-bleed evaluation telemetry (None/unmeasured until actually evaluated)
         self._stale_bleed_eval: Optional[dict[str, Any]] = None
+        self._looked_at: dict[str, Any] = {}  # loaded file -> its time, size and number at the last look, and the bricks of then
+        self._told_of_cut: dict[str, str] = {}  # file with a cut -> the text on disk that the person was told about
         # P0.7: Per-session isolated event bus, context policy, and cancellation ownership
         self._sessions_lock = threading.RLock()
         self._default_session_id: str = "default"
@@ -5884,6 +5890,99 @@ class StudioKernel:
                     return b
         return None
 
+    def read_changed_files(self) -> list[str]:
+        """A question is about the files as they are on disk now. Returns the lines that tell what was read again.
+
+        Another editor, Git or a command may have changed a loaded file. As long as time, size and number of a file are
+        those of the last look, nothing is read. A new text is taken over as if it had been saved in Studio.
+        """
+        with self._lock:
+            loaded: dict[str, list[tuple[Any, Any]]] = {}
+            for b in (*self.active_bricks, *self.vault_bricks.values()):
+                if b.get("ttl_turns") is None and not b.get("cut_and_changed"):
+                    names = b.get("members") or [] if b.get("kind") == "crate" else [b["file"]] if b.get("file") and self._is_text_of(b, str(b["file"])) else []
+                    for name in names:
+                        loaded.setdefault(str(name), []).append((b["id"], b.get("content_hash") or _content_hash(str(b.get("content") or ""))))
+            for name in [n for n in self._looked_at if n not in loaded]:
+                del self._looked_at[name]
+        again, gone, cut = [], [], []
+        for name, bricks in loaded.items():
+            path = self.workspace_root / name
+            try:
+                looked = time.time_ns()
+                st = path.stat()
+                now = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+                if self._looked_at.get(name) == (now, bricks):
+                    continue
+                text: Optional[str] = self.guardrails.safe_read_text(name, actor="human", max_bytes=None)[0]
+            except (FileNotFoundError, NotADirectoryError):
+                text = None
+            except (OSError, AccessDeniedByGuardrail):
+                continue  # cannot be read just now: as before
+            with self._lock:
+                what = self._take_over(name, text)
+                if what:
+                    {"again": again, "gone": gone, "cut": cut}[what].append(name)
+                if text is None or not settled(max(now[0], now[1]), looked):
+                    self._looked_at.pop(name, None)
+                else:
+                    ids = {i for i, _ in bricks}
+                    self._looked_at[name] = now, [(i, h) for i, h in bricks] if not what else [
+                        (b["id"], b.get("content_hash")) for b in (*self.active_bricks, *self.vault_bricks.values()) if b["id"] in ids
+                    ]
+        lines = [f"{_some(names)} {words}" for names, words in (
+            (again, "changed on disk, read again"), (gone, "no longer on disk, taken off the deck"),
+            (cut, "changed on disk. A passage is cut out of it, so the model still has the text from before; load it again to renew it"),
+        ) if names]
+        if again or gone:
+            self._save_persisted_vault()
+            self.emit("state_sync", {"reason": "files_changed_on_disk", "bus_revision": self.bus_revision})
+        for line in lines:
+            self.emit("notice", {"text": line, "quiet": True})
+        return lines
+
+    def _take_over(self, name: str, text: Optional[str]) -> str:
+        """Give the text that a file has on disk now (None: it is gone) to all bricks made of it. Says what came of it."""
+        parts, whole = [], False
+        for b in (*self.active_bricks, *self.vault_bricks.values()):
+            if b.get("kind") == "crate" and name in (b.get("members") or []):
+                old = (b.get("member_contents") or {}).get(name)
+            elif b.get("file") == name and self._is_text_of(b, name) and b.get("kind") != "subdoc":
+                old = b.get("content")
+                if b.get("sliced"):
+                    old = text if text is not None and b.get("full_content_hash") == _content_hash(text) else None
+            else:
+                parts += [b] if b.get("file") == name and b.get("kind") == "subdoc" else []
+                continue
+            if b.get("excised_ranges") and text is not None and old != text:
+                # Reading it again would bring back what was cut out.
+                if self._same_but_for_cuts(str(old or ""), text) or self._told_of_cut.get(name) == _content_hash(text):
+                    return ""
+                self._told_of_cut[name] = _content_hash(text)
+                return "cut"
+            whole = whole or old != text or text is None
+        if not whole and any(b.get("excised_ranges") for b in parts) and text is not None:
+            return ""
+        before = {str(b["id"]): b.get("content") for b in parts}
+        if whole:
+            ids = {str(b["id"]) for b in self.active_bricks}
+            changed = self._replace_checkpoint_source(name, text)
+            if not changed:  # only among the bricks that were taken out
+                self._renew_file_bricks(name, text)
+            left = ids - {str(b["id"]) for b in self.active_bricks}
+        else:
+            left = set(self._renew_file_bricks(name, text)) if parts else set()
+            if not left and all(b.get("content") == before[str(b["id"])] for b in parts):
+                return ""
+        for bid in left:
+            self._active_helios_ids.pop(bid, None)
+            self._active_brick_keys.pop(bid, None)
+        self._file_revisions[name] = self._file_revisions.get(name, 1) + 1  # an editor that still shows the old text cannot save over it
+        self.bus_revision += 1
+        if text is not None:
+            self.graph.ensure_file_entity(name, content=text)
+        return "gone" if text is None else "again"
+
     def _replace_checkpoint_source(
         self, rel: str, text: Optional[str], *, restore_limit: int = 0, group_id: Optional[str] = None,
     ) -> bool:
@@ -7380,7 +7479,8 @@ class StudioKernel:
         def renew(b: dict[str, Any]) -> bool:
             new: Optional[dict[str, Any]] = {"content": text} if text is not None and not b.get("sliced") else None
             if b.get("kind") == "subdoc":
-                new = part(str(b["id"]), self._asked_part(b))
+                ent = self.graph.entities.get(str(b["id"]))  # one that was put back by its number does not know its place itself
+                new = part(str(b["id"]), self._asked_part({**(ent.meta if ent else {}), **b}))
             if new is None:
                 return False
             if b.get("excised_ranges"):
@@ -12678,6 +12778,8 @@ class StudioKernel:
     def compose_chat_context(self, message: str, thread_id: Optional[str] = None, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """`_compose_chat_context` as seen by one conversation (its own tool results, nobody else's)."""
         tid = thread_id or self.active_thread_id
+        if "gpu_ids" not in kwargs:  # else `stream_chat` has looked before it compiled
+            self.read_changed_files()
         with self._chat_scope(tid):
             return self._compose_chat_context(message, tid, *args, **kwargs)
 
@@ -12928,6 +13030,7 @@ class StudioKernel:
             model_id = req_model
         else:
             model_id = str(health.get("model_id") or getattr(active_adapter, "default_model", None) or "qwen4")
+        self.read_changed_files()
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         w0_before = self.working_memory.snapshot()
