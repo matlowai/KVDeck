@@ -596,8 +596,8 @@ class SessionScope:
 
 MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden, forgotten or cut meanwhile
 CUT_NOTICE = (
-    "Studio leaves this text out from now on. It is still in the file: search and the file tools of agents, commands that a coding run "
-    "starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can read it there. Earlier answers keep it. "
+    "Studio leaves this text out from now on. It is still in the file: commands that a coding run "
+    "starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can read it there. Earlier answers, and what tools gave a running conversation, keep it. "
     "So a cut does not protect against a command that prints the file. If a model must never see this text, take it out of the file."
 )
 
@@ -1976,7 +1976,22 @@ class StudioKernel:
             pinned_library_files=pinned_files,
             residency_by_file=residency_by_file,
             extra_edges=extra_edges,
+            read=self._text_for_search,
+            cut_state=self._cut_state,
         )
+
+    def _cut_state(self, rel: str) -> int:
+        return self._cuts.version + 1 if self.has_cut(rel) else 0
+
+    def _text_for_search(self, rel: str, path: Path) -> Optional[str]:
+        """What a search may find in a file. None: a cut in it is in doubt, so nothing."""
+        text = cuts.on_disk(path)
+        try:
+            return self.as_model_reads(rel, text)
+        except cuts.CutUnclear:
+            if self._cuts.damage:  # then no file fits, and the page says that; not one question for every file
+                self.cut_waiting.pop(self._cut_path(rel), None)
+            return None
 
     def mem_search_query(
         self,
@@ -4604,7 +4619,7 @@ class StudioKernel:
                     tmp.write_bytes(prev_bytes)
                     prev_content = line_ends.text_of(prev_bytes)
                     os.replace(tmp, resolved)
-                    ent = self.graph.ensure_file_entity(rel_posix, content=prev_content)
+                    ent = self.index_file(rel_posix, prev_content)
                     brick = self._refresh_mounted_file_brick(
                         rel_posix, prev_content, promote_hot=False, entity_id=ent["id"]
                     )
@@ -4675,7 +4690,7 @@ class StudioKernel:
                 self._file_revisions[rel1] = self._file_revisions.get(rel1, 1) + 1
 
             # Re-index Part 1 and refresh mounted brick if active
-            ent1 = self.graph.ensure_file_entity(rel1, content=p1_prev)
+            ent1 = self.index_file(rel1, p1_prev)
             brick1 = self._refresh_mounted_file_brick(rel1, p1_prev, promote_hot=False, entity_id=ent1["id"])
             if brick1:
                 evict_ids.append(brick1["id"])
@@ -4845,6 +4860,64 @@ class StudioKernel:
         Raises CutUnclear when a cut in it does not fit any more. Then the file is not loaded and the person is asked.
         """
         return self._after_cuts(self._cut_path(rel_posix), text).text
+
+    def index_file(self, rel_posix: str, content: str) -> dict[str, Any]:
+        """The file in the graph, with its headings, names and imports as far as a model may read them."""
+        name = self._cut_path(rel_posix)
+        if not self._cuts.touches(name):
+            return self.graph.ensure_file_entity(rel_posix, content=content)
+        whole = self._whole_text(name)
+        try:
+            shown = self._after_cuts(name, whole).text
+        except cuts.CutUnclear:
+            shown = ""
+        return self.graph.ensure_file_entity(rel_posix, content=whole, shown=shown)
+
+    # What agents may change in a file with a cut: passages away from it. They see the file with a gap. Writing that back
+    # would delete the person's text on disk.
+    CUT_WAITS = "This file cannot be read now. The person has to decide about a cut in it."
+    CUT_NEAR = "The person cut something out near this place, so an agent cannot change it. Change a passage further away, or ask the person."
+    CUT_WHOLE = "The person cut something out of this file. An agent can only replace passages in it (edit_file), not write it as a whole."
+
+    def has_cut(self, rel_posix: str) -> bool:
+        return self._cuts.touches(self._cut_path(rel_posix))
+
+    def _no_agent_writes_over_a_cut(self, rel_posix: str, resolved: Path, principal: str) -> None:
+        if principal == "agent" and resolved.exists() and self.has_cut(rel_posix):
+            raise AccessDeniedByGuardrail(rel_posix, self.CUT_WHOLE, actor=principal, mode="ro")
+
+    def edit_beside_cuts(self, rel_posix: str, old_text: str, new_text: str) -> dict[str, Any]:
+        """Replace a passage of a file with a cut for an agent, who sees the file with a gap. Nothing is written here.
+
+        `old_text` has to stand once in what the agent sees. Refused near a cut, that is at the mark or within the characters
+        by which the cut is found again. Else `updated` is the whole new file, and `expected_hash` that of the old one.
+        """
+        name = self._cut_path(rel_posix)
+        whole = self._whole_text(name)
+        try:
+            after = self._after_cuts(name, whole)
+        except cuts.CutUnclear:
+            return {"error": self.CUT_WAITS}
+        seen, old, new = line_ends.plain(after.text), line_ends.plain(old_text), line_ends.plain(new_text)
+        count = seen.count(old)
+        if count != 1:
+            return {"count": count, "seen": seen}
+        i = seen.index(old)
+        a, b = after.in_file(line_ends.place_of(after.text, i), line_ends.place_of(after.text, i + len(old)))
+        if self._marks(new) or any(a < y + cuts.SIDE and b > x - cuts.SIDE for x, y in after.gaps):
+            return {"error": self.CUT_NEAR}
+        updated = line_ends.plain(whole[:a]) + new + line_ends.plain(whole[b:])
+        # The words beside the cut are counted when it is looked for. All of these the agent can see.
+        for x, y in after.gaps:
+            for p, q in ((max(0, x - cuts.SIDE), x), (y, min(len(whole), y + cuts.SIDE))):
+                beside = line_ends.plain(whole[p:q])
+                if beside and not any(p < y2 and q > x2 for x2, y2 in after.gaps) and line_ends.plain(whole).count(beside) != updated.count(beside):
+                    return {"error": self.CUT_NEAR}
+        return {"count": 1, "seen": seen, "updated": updated, "expected_hash": _content_hash(whole)}
+
+    def texts_so_far(self) -> tuple[int, int]:
+        """Take this before the first file is read for a request. It changes when a file is forgotten or something is cut."""
+        return self._fronts.forgotten, self._cuts.look()
 
     # ------------------------------------------------------------------
     # Cuts: text that the person took out of a file (the list and the rule are in cuts.py)
@@ -5089,6 +5162,13 @@ class StudioKernel:
                         self.graph.edges = [e for e in self.graph.edges if ent.id not in (e.from_id, e.to_id)]
                 if self.graph.auto_persist:
                     self.graph.save_graph()
+            for name in names:
+                if not name.startswith("note:"):
+                    self.mem_search.forget_text(name)
+                    try:
+                        self.index_file(name, "")
+                    except (AccessDeniedByGuardrail, FileNotFoundError):
+                        pass
             self._last_sync_fast_key = None
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
@@ -5504,9 +5584,15 @@ class StudioKernel:
 
     def send_to_model(
         self, adapter: Any, view: CallerView, files: Collection[str], joined: Collection[str] = (),
-        moved: Collection[str] = (), **kwargs: Any,
+        moved: Collection[str] = (), *, since: tuple[int, int], **kwargs: Any,
     ) -> Iterator[dict[str, Any]]:
-        """`adapter.stream_completion`, unless a file in the request was hidden while it was put together. Then nothing leaves."""
+        """`adapter.stream_completion`, the one place where a request with the text of files leaves for a model.
+
+        Nothing leaves if a file in it was hidden while the request was put together, or if any file was forgotten or cut
+        `since` it was begun (see `texts_so_far`).
+        """
+        if self.texts_so_far() != since:
+            raise RuntimeError("Nothing was sent: files were forgotten or cut while this request was put together. Ask again.")
         if hidden := self.hidden_since(view, files, joined, moved):
             raise RuntimeError(f"Nothing was sent: of the files whose text is in this request, {len(hidden)} were hidden from models meanwhile. Ask again.")
         yield from adapter.stream_completion(**kwargs)
@@ -5721,6 +5807,11 @@ class StudioKernel:
                             continue
                         if brick and not self.is_path_visible_in_view(rel, eff_view, content=raw_text):
                             continue
+                if chash is not None and eff_view.principal == "agent" and self.has_cut(rel):  # a hash of the whole file would tell whether a guess is right
+                    try:
+                        chash = _content_hash(self.as_model_reads(rel, cuts.on_disk(p)))
+                    except (cuts.CutUnclear, OSError):
+                        chash = None
                 results.append({
                     "path": rel,
                     "name": fn,
@@ -5758,6 +5849,8 @@ class StudioKernel:
                 self.guardrails.record_audit("file_read", eff_view.principal, rel_posix, "deny", "Hidden in caller view")
                 raise FileNotFoundError("File not found")
             raise AccessDeniedByGuardrail(rel_posix, "Hidden in caller view", actor=eff_view.principal, mode="deny")
+        if eff_view.principal == "agent":  # the person sees the whole file, to mark places in it
+            text = self.as_model_reads(rel_posix, text)
         chash = _content_hash(text)
         if truncated:
             text = text + "\n# ... [truncated at 120,000 bytes]\n"
@@ -5792,7 +5885,9 @@ class StudioKernel:
         expected_hash: Optional[str] = None,
         preserve_slot: Optional[bool] = None,
         defer_brick_refresh: bool = False,
+        beside_cuts: bool = False,
     ) -> dict[str, Any]:
+        """`beside_cuts`: `content` comes from `edit_beside_cuts`, so an agent may write it to a file with a cut."""
         resolved, rel_posix, mode = self.guardrails.check_file_access(
             rel_path,
             op="write",
@@ -5801,6 +5896,8 @@ class StudioKernel:
         )
         if actor == "agent" and resolved.exists() and not self.model_may_see(rel_posix):
             raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=actor, mode="deny")
+        if not beside_cuts:
+            self._no_agent_writes_over_a_cut(rel_posix, resolved, actor)
         with self._lock:
             prev_bytes = resolved.read_bytes() if resolved.exists() else None
             prev_content = line_ends.text_of(prev_bytes) if prev_bytes is not None else None
@@ -5849,7 +5946,7 @@ class StudioKernel:
         new_hash = _content_hash(content)
         if actor == "agent":
             self.written_by_agent(rel_posix, content)
-        ent = self.graph.ensure_file_entity(rel_posix, content=content)
+        ent = self.index_file(rel_posix, content)
         if defer_brick_refresh:
             brick = None
             sync_res = {}
@@ -5985,6 +6082,7 @@ class StudioKernel:
                 if eff_view.principal == "agent" or eff_view.horizon_rank is not None:
                     if not self.is_path_visible_in_view(rel_posix, eff_view):
                         raise AccessDeniedByGuardrail(rel_posix, "Path hidden in caller view", actor=eff_view.principal, mode="deny")
+                self._no_agent_writes_over_a_cut(rel_posix, resolved, eff_view.principal)
                 if rel_posix in seen_paths:
                     raise ValueError(f"Duplicate path in commit_files batch: {rel_posix}")
                 seen_paths.add(rel_posix)
@@ -6052,7 +6150,7 @@ class StudioKernel:
                 new_rev = self._file_revisions.get(rel_posix, 1) + 1
                 self._file_revisions[rel_posix] = new_rev
 
-                ent = self.graph.ensure_file_entity(rel_posix, content=new_content)
+                ent = self.index_file(rel_posix, new_content)
                 brick = self._refresh_mounted_file_brick(
                     rel_posix, new_content, promote_hot=auto_mount_hot, entity_id=ent["id"]
                 )
@@ -6189,6 +6287,7 @@ class StudioKernel:
                 )
         if not resolved1.exists() or not resolved1.is_file():
             raise FileNotFoundError(rel_posix1)
+        self._no_agent_writes_over_a_cut(rel_posix1, resolved1, eff_view.principal)
 
         # Resolve target Part 2 path (auto-deriving `_part2`, `_part3`, ... if omitted)
         cand_new = str(new_path or "").strip()
@@ -6307,8 +6406,8 @@ class StudioKernel:
                     self._cuts.put_rows(cuts_before)
                 raise
 
-            ent1 = self.graph.ensure_file_entity(rel_posix1, content=part1_text)
-            ent2 = self.graph.ensure_file_entity(rel_posix2, content=part2_text)
+            ent1 = self.index_file(rel_posix1, part1_text)
+            ent2 = self.index_file(rel_posix2, part2_text)
 
             # Splice Part 2 immediately after Part 1 in every `contains(order)` parent containing Part 1
             saved_parent_edges: list[dict[str, Any]] = []
@@ -7832,7 +7931,7 @@ class StudioKernel:
             if eff_view.principal == "agent":
                 raise FileNotFoundError("File not found")
             raise AccessDeniedByGuardrail(rel_posix, "Hidden in caller view", actor=eff_view.principal, mode="deny")
-        ent = self.graph.ensure_file_entity(rel_posix, content=text)
+        ent = self.index_file(rel_posix, text)
         try:
             self.guardrails.check_entity_access(ent, op="mount", actor=eff_view.principal, extra_deny_tags=eff_view.extra_deny_tags)
         except AccessDeniedByGuardrail:
@@ -10069,7 +10168,7 @@ class StudioKernel:
                     if tag_denied:
                         skipped_denied.append(rel_posix)
                         continue
-                ent_live = self.graph.ensure_file_entity(rel_posix, content=text)
+                ent_live = self.index_file(rel_posix, text)
                 try:
                     self.guardrails.check_entity_access(ent_live, op="mount", actor=actor, extra_deny_tags=extra_deny)
                 except AccessDeniedByGuardrail:
@@ -11859,7 +11958,10 @@ class StudioKernel:
                     "result": {"count": len(files), "files": [f["path"] for f in files]},
                 }
             if tool_name == "read_workspace_file":
-                data = self.read_file(str(args.get("path") or ""), actor=eff_view.principal, view=eff_view)
+                try:
+                    data = self.read_file(str(args.get("path") or ""), actor=eff_view.principal, view=eff_view)
+                except cuts.CutUnclear:
+                    return {"ok": False, "status": "completed", "tool_name": tool_name, "error": self.CUT_WAITS}
                 content = str(data["content"] or "")
                 start_line = args.get("start_line")
                 end_line = args.get("end_line")
@@ -12640,6 +12742,8 @@ class StudioKernel:
         """Inspect a historical TurnFrame with live disk/KV-bus/W0 drift diffs."""
         def _safe_reader(rel_path: str) -> Optional[str]:
             try:
+                if actor == "agent":
+                    return self.text_for_model(rel_path, actor=actor, max_bytes=250_000)[0]
                 txt, _, _, _ = self.guardrails.safe_read_text(rel_path, actor=actor, max_bytes=250_000)
                 return txt
             except Exception:
@@ -12921,6 +13025,7 @@ class StudioKernel:
                 pass
 
         # Read allowed scout files safely through Layer-1 guardrails
+        since = self.texts_so_far()
         scout_docs: list[dict[str, Any]] = []
         for rel in candidates[:5]:
             try:
@@ -13028,7 +13133,7 @@ class StudioKernel:
                     if scout_ckpt:
                         sc_kwargs["checkpoint_id"] = scout_ckpt
                         sc_kwargs["tail_only"] = True
-                    for ev in self.send_to_model(self.adapter, eff_view, [d["path"] for d in scout_docs], **sc_kwargs):
+                    for ev in self.send_to_model(self.adapter, eff_view, [d["path"] for d in scout_docs], since=since, **sc_kwargs):
                         if ev.get("type") == "content":
                             c_parts.append(str(ev.get("delta") or ""))
                         elif ev.get("type") in ("think", "reasoning"):
@@ -13135,6 +13240,7 @@ class StudioKernel:
             return {"ok": False, "tool": "spawn_subagent", "error": "task is required", "mutated_paths": []}
 
         # Gather allowed context files (sharing existing mounted bricks + any explicit requested paths)
+        since = self.texts_so_far()
         ctx_docs: list[dict[str, Any]] = []
         seen: set[str] = set()
         for rel in list(paths or [])[:6]:
@@ -13218,7 +13324,7 @@ class StudioKernel:
                     if sub_ckpt:
                         sa_kwargs["checkpoint_id"] = sub_ckpt
                         sa_kwargs["tail_only"] = True
-                    for ev in self.send_to_model(self.adapter, eff_view, [d["path"] for d in ctx_docs], **sa_kwargs):
+                    for ev in self.send_to_model(self.adapter, eff_view, [d["path"] for d in ctx_docs], since=since, **sa_kwargs):
                         if ev.get("type") == "content":
                             c_parts.append(str(ev.get("delta") or ""))
                         elif ev.get("type") in ("think", "reasoning"):
@@ -13850,7 +13956,7 @@ class StudioKernel:
                     session_id=session_id,
                 )
                 for attempt in range(MOST_ATTEMPTS):
-                    before = self._fronts.forgotten
+                    before = self.texts_so_far()
                     files = self.loaded_files(chat_view) | read_files
                     if use_native_kv:
                         # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
@@ -13966,7 +14072,7 @@ class StudioKernel:
                             stream_kwargs["tail_only"] = True
                     except Exception:
                         pass
-                    if self._fronts.forgotten == before and not self.hidden_since(chat_view, files, gpu_ids):
+                    if self.texts_so_far() == before and not self.hidden_since(chat_view, files, gpu_ids):
                         break  # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
                 else:
                     self.perf.abort_stream(stream_req_id)
@@ -13980,7 +14086,7 @@ class StudioKernel:
                     round_first_content_ms: Optional[float] = None
                     live_out_sid: Optional[str] = None
                     round_p_loop_series: list[float] = []
-                    for ev in self.send_to_model(active_adapter, chat_view, files, gpu_ids, **stream_kwargs):
+                    for ev in self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs):
                         if _is_cancelled():
                             cancelled = True
                             break
@@ -14902,6 +15008,7 @@ class StudioKernel:
         model: Optional[str] = None,
     ) -> dict[str, Any]:
         """Run up to 4 KV View lanes concurrently with per-lane `CallerView` isolation and hard 64k max_tokens floor."""
+        since = self.texts_so_far()
         clean_prompt = as_typed(prompt)
         if not clean_prompt:
             raise ValueError("Swarm prompt must be non-empty")
@@ -15259,7 +15366,7 @@ class StudioKernel:
                     call_kwargs["loop_detector_profile"] = active_loop_prof
 
                 try:
-                    for ev in self.send_to_model(self.adapter, lane_view, [f for b in lane_bricks for f in _files_of(b)], **call_kwargs):
+                    for ev in self.send_to_model(self.adapter, lane_view, [f for b in lane_bricks for f in _files_of(b)], since=since, **call_kwargs):
                         et = ev.get("type")
                         if et == "ttft":
                             if t_ttft_ms is None:

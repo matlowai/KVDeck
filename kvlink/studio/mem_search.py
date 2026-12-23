@@ -164,7 +164,7 @@ class StudioMemSearchIndex:
         self.db_path = str(db_path)
         self._guardrail_allow: GuardrailPredicate = guardrail_allow or (lambda _p, _t: True)
         self._lock = threading.RLock()
-        self._file_fingerprints: Dict[str, Tuple[int, int, int, int, str]] = {}  # rel_path -> (mtime_ns, ctime_ns, size, inode, scope)
+        self._file_fingerprints: Dict[str, Tuple[int, int, int, int, str, int]] = {}  # rel_path -> (mtime_ns, ctime_ns, size, inode, scope, cut_state)
         self._py_imports_cache: Dict[str, List[str]] = {}  # entity_id -> list[module]
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -180,6 +180,7 @@ class StudioMemSearchIndex:
     def _init_schema(self) -> None:
         with self._lock:
             cur = self._conn.cursor()
+            cur.execute("PRAGMA secure_delete=ON")  # what is taken out of the index is overwritten, not only marked as free
             if self.db_path != ":memory:":
                 cur.execute("PRAGMA journal_mode=WAL")
                 cur.execute("PRAGMA synchronous=NORMAL")
@@ -229,6 +230,10 @@ class StudioMemSearchIndex:
                 CREATE INDEX IF NOT EXISTS idx_edges_dst ON graph_edges(dst);
                 """
             )
+            try:
+                cur.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES('secure-delete', 1)")
+            except sqlite3.Error:
+                pass  # SQLite before 3.42
             self._conn.commit()
 
     def set_guardrail_filter(self, guardrail_allow: GuardrailPredicate) -> int:
@@ -351,6 +356,14 @@ class StudioMemSearchIndex:
             self._py_imports_cache.pop(entity_id, None)
             self._conn.commit()
 
+    def forget_text(self, rel: str) -> None:
+        """Something was cut out of this file: its old text goes at once, also from the file of the index."""
+        with self._lock:
+            self.remove_brick(f"file:{rel}")
+            self._file_fingerprints.pop(rel, None)
+            if self.db_path != ":memory:":
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+
     def replace_edges(self, edges: Sequence[Tuple[str, str, str, Optional[float]]]) -> int:
         """Replace graph edges atomically, keeping only edges whose endpoints exist in `bricks`."""
         with self._lock:
@@ -380,8 +393,14 @@ class StudioMemSearchIndex:
         tags_by_file: Optional[Mapping[str, Sequence[str]]] = None,
         extra_edges: Optional[Sequence[Tuple[str, str, str, Optional[float]]]] = None,
         max_file_bytes: Optional[int] = None,
+        read: Callable[[str, Path], Optional[str]],
+        cut_state: Callable[[str], int] = lambda _rel: 0,
     ) -> Dict[str, int]:
-        """Incrementally sync workspace files, pinned read-only library scopes, and import/graph edges."""
+        """Incrementally sync workspace files, pinned read-only library scopes, and import/graph edges.
+
+        `read` gives the text of a file as a model may read it, None if it is not to be found by a search now. `cut_state`
+        changes when something is cut out of a file, or put back, although the file is the same.
+        """
         lib_set = pinned_library_files or set()
         res_map = residency_by_file or {}
         tags_map = tags_by_file or {}
@@ -417,12 +436,16 @@ class StudioMemSearchIndex:
                 continue
 
             # some edits keep size and time (unpacking, `touch -r`): the time of the last change of the entry and its number tell
-            fp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, scope)
+            fp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, scope, cut_state(rel))
             res = str(res_map.get(rel) or ("GEN5_READONLY" if scope == "libraries" else "TEXT_ONLY"))
             if self._file_fingerprints.get(rel) != fp:
                 try:
-                    txt = fpath.read_text(encoding="utf-8", errors="ignore")
+                    txt = read(rel, fpath)
                 except OSError:
+                    continue
+                if txt is None:
+                    self.remove_brick(eid)
+                    self._file_fingerprints[rel] = fp
                     continue
                 self.replace_file_brick(
                     entity_id=eid,

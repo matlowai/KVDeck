@@ -27,18 +27,19 @@ kernel.py:StudioKernel._bring_back
 kernel.py:StudioKernel._collect_static_anchor_pairs
 kernel.py:StudioKernel.auto_route_document
 kernel.py:StudioKernel.text_for_model
-"""
-# Tools with which an agent searches and reads the folder. They give the file as it is.
-AGENT_TOOLS = """
+kernel.py:StudioKernel._text_for_search
+kernel.py:StudioKernel.read_file
+kernel.py:StudioKernel.list_files
 coding_tools.py:CodingToolbox._sync_external_mutations
-coding_tools.py:CodingToolbox.edit_file
-coding_tools.py:CodingToolbox._execute
 coding_tools.py:CodingToolbox.grep_code
 coding_tools.py:CodingToolbox.read_file
+"""
+# Tools of an agent that get the text from one of those above, or refuse files with a cut, or change them beside it.
+AGENT_TOOLS = """
+coding_tools.py:CodingToolbox.edit_file
+coding_tools.py:CodingToolbox._execute
 coding_tools.py:CodingToolbox.write_file
 kernel.py:StudioKernel._execute_core_tool
-kernel.py:StudioKernel.read_file
-mem_search.py:StudioMemSearchIndex.sync_from_workspace
 server.py:StudioRequestHandler.do_GET
 source_views.py:resolve_python_view
 """
@@ -58,7 +59,6 @@ kernel.py:StudioKernel._read_sidecar_comments_unlocked
 kernel.py:StudioKernel._whole_text
 kernel.py:StudioKernel.commit_files
 kernel.py:StudioKernel.inspect_turn_frame._safe_reader
-kernel.py:StudioKernel.list_files
 kernel.py:StudioKernel.resolve_comment
 kernel.py:StudioKernel.split_file
 kernel.py:StudioKernel.write_file
@@ -165,7 +165,7 @@ TWICE = {
     "desk.py:Desk._write": 2, "graph.py:StudioGraph._load": 2, "guardrails.py:GuardrailsEngine.safe_read_text": 2,
     "guardrails.py:GuardrailsEngine._keep_damaged_file": 3,
     "hardware.py:verify_and_install_artifact": 2, "harness_bridge.py:processes": 3, "kernel.py:StudioKernel.discover_skins": 2,
-    "kernel.py:StudioKernel.text_for_model": 2,
+    "kernel.py:StudioKernel.text_for_model": 2, "kernel.py:StudioKernel.list_files": 2,
     "memory_core.py:save_checkpoint": 3, "memory_core.py:load_checkpoint": 2,
     "mission_control_plugin.py:MissionControlPluginRegistry.queue_action": 2, "pipeline_topology.py:read_platoear_adapter_metadata": 2,
     "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6,

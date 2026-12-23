@@ -28,7 +28,9 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
+from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.studio.line_ends import plain
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
     classify_file_change,
@@ -424,7 +426,11 @@ class CodingToolbox:
             if _is_binary_bytes(raw):
                 continue
             text = raw.decode("utf-8", errors="replace")
-            new_hash = _sha256_text(text)
+            try:
+                shown = self.kernel.as_model_reads(rel_posix, text)
+            except CutUnclear:
+                shown = ""
+            new_hash = _sha256_text(shown)
 
             # Bump StudioKernel revision so human editor CAS never clobbers bash edits!
             with self.kernel._lock:
@@ -434,7 +440,7 @@ class CodingToolbox:
                     self.kernel.bus_revision += 1
 
             prev_digest = self.file_digests.get(rel_posix)
-            new_digest = compute_file_digest(rel_posix, text)
+            new_digest = compute_file_digest(rel_posix, shown)
             self.file_digests[rel_posix] = new_digest
             self.mutated_paths_since_last_test.add(rel_posix)
 
@@ -450,14 +456,14 @@ class CodingToolbox:
                 changed_syms = list((delta.get("symbol_changes") or {}).keys())
 
             ast_sig = (
-                extract_changed_ast_signature(text, changed_syms)
+                extract_changed_ast_signature(shown, changed_syms)
                 if rel_posix.endswith(".py") and not should_silent
                 else None
             )
 
             # Refresh Studio graph & any already-mounted brick (unless frozen mid-turn until checkpoint!)
             try:
-                ent = self.kernel.graph.ensure_file_entity(rel_posix, content=text)
+                ent = self.kernel.index_file(rel_posix, text)
                 if self.mode == "kv_os" and not self.defer_brick_refresh:
                     self.kernel._refresh_mounted_file_brick(
                         rel_posix,
@@ -632,6 +638,7 @@ class CodingToolbox:
         sub = subdir.strip().strip("/")
         hits: list[str] = []
         found: set[str] = set()
+        waiting: list[str] = []
         cap = max(1, min(max_matches, 200))
         for rel in sorted(snap.keys()):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
@@ -643,7 +650,11 @@ class CodingToolbox:
                 continue
             if _is_binary_bytes(raw):
                 continue
-            text = raw.decode("utf-8", errors="replace")
+            try:
+                text = self.kernel.as_model_reads(rel, raw.decode("utf-8", errors="replace"))
+            except CutUnclear:
+                waiting.append(rel)
+                continue
             for idx, ln in enumerate(text.splitlines(), start=1):
                 if rx.search(ln):
                     hits.append(f"{rel}:{idx}: {ln.strip()[:220]}")
@@ -653,6 +664,8 @@ class CodingToolbox:
             if len(hits) >= cap:
                 break
         raw_out = "\n".join(hits) if hits else f"(0 matches for {pattern!r})"
+        if waiting:
+            raw_out += f"\n(not searched, because the person has to decide about a cut in them: {', '.join(waiting[:20])})"
         return {
             "ok": True,
             "tool": "grep_code",
@@ -681,7 +694,10 @@ class CodingToolbox:
         raw = resolved.read_bytes()
         if _is_binary_bytes(raw):
             return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"Binary file not readable as text: {rel_posix}", "mutated_paths": []}
-        content = raw.decode("utf-8", errors="replace")
+        try:
+            content = self.kernel.as_model_reads(rel_posix, raw.decode("utf-8", errors="replace"))
+        except CutUnclear:
+            return {"ok": False, "tool": "read_file", "path": rel_posix, "error": self.kernel.CUT_WAITS, "mutated_paths": []}
         chash = _sha256_text(content)
         self.last_read_hashes[rel_posix] = chash
         digest = compute_file_digest(rel_posix, content)
@@ -758,9 +774,14 @@ class CodingToolbox:
         if not old_text:
             return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": "old_text must be non-empty", "mutated_paths": []}
 
-        cur_content = resolved.read_text(encoding="utf-8", errors="replace")
+        beside: dict[str, Any] = {}
+        if self.kernel.has_cut(rel_posix):
+            beside = self.kernel.edit_beside_cuts(rel_posix, old_text, new_text)
+            if beside.get("error"):
+                return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": beside["error"], "mutated_paths": []}
+        cur_content = beside["seen"] if beside else resolved.read_text(encoding="utf-8", errors="replace")
         cur_hash = _sha256_text(cur_content)
-        count = cur_content.count(old_text)
+        count = beside["count"] if beside else cur_content.count(old_text)
         if count == 0:
             self.stale_edit_count += 1
             return {
@@ -781,11 +802,12 @@ class CodingToolbox:
             }
 
         prev_digest = self.file_digests.get(rel_posix) or compute_file_digest(rel_posix, cur_content)
-        updated = cur_content.replace(old_text, new_text, 1)
-        expected_hash = cur_hash
+        updated = beside["updated"] if beside else cur_content.replace(old_text, new_text, 1)
+        expected_hash = beside["expected_hash"] if beside else cur_hash
         res = self.kernel.write_file(
             rel_posix,
             updated,
+            beside_cuts=bool(beside),
             actor=write_actor,
             approval_granted=self.auto_approve_writes,
             auto_mount_hot=(self.mode == "kv_os" and not self.defer_brick_refresh),
@@ -793,6 +815,11 @@ class CodingToolbox:
             defer_brick_refresh=self.defer_brick_refresh,
         )
         self.kernel.written_by_agent(rel_posix, updated)
+        if beside:  # from here on only what the model may read
+            try:
+                updated = plain(self.kernel.text_for_model(rel_posix, actor="agent")[0])
+            except CutUnclear:
+                updated = ""
         new_digest = compute_file_digest(rel_posix, updated)
         delta = classify_file_change(prev_digest, new_digest)
         changed_syms = list((delta.get("symbol_changes") or {}).keys())
@@ -851,6 +878,8 @@ class CodingToolbox:
     def write_file(self, *, path: str, content: str) -> dict[str, Any]:
         resolved, rel_posix, _mode = self._check_write_access(path)
         write_actor = "human" if self.auto_approve_writes else self.actor
+        if resolved.exists() and self.kernel.has_cut(rel_posix):
+            return {"ok": False, "tool": "write_file", "path": rel_posix, "error": self.kernel.CUT_WHOLE, "mutated_paths": []}
         prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
         prev_digest = compute_file_digest(rel_posix, prev_content) if prev_content is not None else None
         expected_hash = (

@@ -709,7 +709,7 @@ class KVOSPolicy:
                 pass
         from kvlink.os_core.ast_mount import ASTSymbolIndex  # here, because that module loads kvlink.studio
 
-        self._ast_index = ASTSymbolIndex(kernel.workspace_root)
+        self._ast_index = ASTSymbolIndex(kernel.workspace_root, read=kernel._text_for_search, cut_state=kernel._cut_state)
         self.user_request: str = ""
         self.amendment_notices: list[str] = []
         self.mutation_notices: list[str] = []
@@ -1254,7 +1254,7 @@ class KVOSPolicy:
                         existing, in_crate, stored_hash = self._find_mounted_file(rel_posix)
                         if existing is not None and stored_hash == _sha16(text) and not existing.get("sliced"):
                             continue
-                        self.kernel.graph.ensure_file_entity(rel_posix, content=text)
+                        self.kernel.index_file(rel_posix, text)
                         small = len(text) < CRATE_MAX_SINGLE_CHARS
                         if in_crate and existing is not None:
                             prior = existing["member_contents"][rel_posix]
@@ -2188,7 +2188,7 @@ class CodingAgentRunner:
             if expired():
                 return
             view = self.kernel.model_view(self.thread_id)
-            stream = self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, **kwargs)
+            stream = self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, since=since, **kwargs)
             try:
                 for event in stream:
                     if expired():
@@ -2257,6 +2257,7 @@ class CodingAgentRunner:
                 yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                 break
             rounds_executed = round_idx
+            since = self.kernel.texts_so_far()
 
             # Round-boundary safepoint: apply any queued mid-turn amendment!
             if callable(on_amendment_check):

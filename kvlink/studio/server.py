@@ -1285,6 +1285,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             view = self._resolve_caller_view(qs)
             try:
                 self.send_json(200, self.kernel.read_file(rel, actor=view.principal, view=view))
+            except CutUnclear as e:
+                self._send_cut_question(e, view)
             except FileNotFoundError:
                 # Uniform 404 for both missing AND denied/out-of-horizon agent reads (zero existence oracle)
                 self.send_json(404, {"error": "File not found"})

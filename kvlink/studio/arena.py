@@ -260,6 +260,7 @@ class ArenaEngine:
         self.turn_counter: int = 0
         self.sprawl_messages: list[dict[str, str]] = []
         self.sprawl_pasted_files: set[str] = set()
+        self.sprawl_since = (0, 0)  # see kernel.texts_so_far; the pasted files are sent again with every turn
         self.kvos_paged_turns: int = 0
         self.evicted_tokens_cumulative: int = 0
         self.last_sprawl_answer: str = ""
@@ -444,6 +445,7 @@ class ArenaEngine:
             self.turn_counter = 0
             self.sprawl_messages = []
             self.sprawl_pasted_files = set()
+            self.sprawl_since = self.kernel.texts_so_far()
             self.kvos_paged_turns = 0
             self.evicted_tokens_cumulative = 0
             self.last_sprawl_answer = ""
@@ -678,6 +680,7 @@ class ArenaEngine:
                 except Exception:
                     continue
 
+        since = self.kernel.texts_so_far()
         pasted_file_blocks: list[str] = []
         for rel in mount_files or ():
             try:
@@ -721,6 +724,7 @@ class ArenaEngine:
         sprawl_user_text = ("\n".join(pasted_file_blocks) + "\n" + msg) if pasted_file_blocks else msg
         with self._lock:
             if not self.sprawl_messages:
+                self.sprawl_since = since
                 self.sprawl_messages.append({
                     "role": "system",
                     "content": "You are a helpful software engineering assistant. Answer accurately based on the files and conversation history provided.",
@@ -776,7 +780,7 @@ class ArenaEngine:
                 sent_ttft = False
                 captured_ttft_ms = None
                 for ev in self.kernel.send_to_model(
-                    self.kernel.adapter, self.kernel.model_view(), self.sprawl_pasted_files,
+                    self.kernel.adapter, self.kernel.model_view(), self.sprawl_pasted_files, since=self.sprawl_since,
                     model_id=model_id,
                     messages=sprawl_msgs_snap,
                     checkpoint_id=None,
@@ -1150,6 +1154,7 @@ class ArenaEngine:
 
         def _run_sprawl_pipeline() -> None:
             try:
+                since = self.kernel.texts_so_far()
                 sprawl_msgs: list[dict[str, Any]] = [{
                     "role": "system",
                     "content": "You are a helpful software engineering assistant. Answer accurately based on the files and conversation history provided.",
@@ -1184,7 +1189,7 @@ class ArenaEngine:
                     captured_ttft_ms = None
                     ans_acc: list[str] = []
                     for ev in self.kernel.send_to_model(
-                        self.kernel.adapter, self.kernel.model_view(), pasted_files,
+                        self.kernel.adapter, self.kernel.model_view(), pasted_files, since=since,
                         model_id=model_id,
                         messages=copy.deepcopy(sprawl_msgs),
                         checkpoint_id=None,

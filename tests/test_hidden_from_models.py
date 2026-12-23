@@ -489,10 +489,10 @@ def test_hidden_again_and_again(k: StudioKernel, monkeypatch: pytest.MonkeyPatch
 
 def test_send_to_model_looks_once_more(k: StudioKernel) -> None:
     view = k.model_view()
-    assert list(k.send_to_model(k.adapter, view, ["src/x.md"], messages=[]))
+    assert list(k.send_to_model(k.adapter, view, ["src/x.md"], since=k.texts_so_far(), messages=[]))
     by_tag(k)
     with pytest.raises(RuntimeError, match="Nothing was sent"):
-        list(k.send_to_model(k.adapter, view, ["src/x.md"], messages=[]))
+        list(k.send_to_model(k.adapter, view, ["src/x.md"], since=k.texts_so_far(), messages=[]))
     assert len(k.adapter.asked) == 1
 
 

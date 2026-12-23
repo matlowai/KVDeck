@@ -5714,7 +5714,7 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
         (ws / "huge.py").write_text(huge_py, encoding="utf-8")
         (ws / "helper_late_u5.py").write_text("def x(): return 1\n", encoding="utf-8")
         ms = StudioMemSearchIndex(st_dir / "mem.db")
-        ms.sync_from_workspace(ws, ["huge.py", "helper_late_u5.py"])
+        ms.sync_from_workspace(ws, ["huge.py", "helper_late_u5.py"], read=lambda rel, path: path.read_text(encoding="utf-8"))
         res = ms.search("deep_tail_fn_u5")
         self.assertEqual(res["hits"][0]["path"], "huge.py")
 

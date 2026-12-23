@@ -443,6 +443,17 @@ def make_book_manuscript_lens(
     )
 
 
+def _still_there(value: Any, shown: str) -> Any:
+    """The parts of a value that stand in this text. Numbers and yes/no say nothing about a passage."""
+    if isinstance(value, str):
+        return value if value in shown else ""
+    if isinstance(value, (list, tuple)):
+        return [v for v in value if not isinstance(v, (str, dict, list)) or _still_there(v, shown)]
+    if isinstance(value, dict):
+        return {k: v for k, v in value.items() if _still_there(str(k), shown) and (not isinstance(v, str) or v in shown)}
+    return value
+
+
 class StudioGraph:
     """Persistent Layer 2 Entity/Edge graph, Context Lenses, and Ephemeral T3 manager."""
 
@@ -878,9 +889,13 @@ class StudioGraph:
         rel_posix: str,
         content: Optional[str] = None,
         meta: Optional[dict[str, Any]] = None,
+        shown: Optional[str] = None,
     ) -> dict[str, Any]:
+        """`shown`: what is left of `content` after cuts. Names and headings that do not stand in it are not kept."""
         uri = f"file://{rel_posix}"
         indexed = self.indexers.index_document(rel_posix, content) if content is not None else {}
+        if indexed and shown is not None:
+            indexed = {**indexed, "meta": {k: _still_there(v, shown) for k, v in (indexed.get("meta") or {}).items()}}
         with self._lock:
             for ent in self.entities.values():
                 if ent.uri == uri:

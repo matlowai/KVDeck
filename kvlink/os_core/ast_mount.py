@@ -204,6 +204,7 @@ class ASTFileRecord:
     raw_imports: list[str] = field(default_factory=list)
     imported_files: list[str] = field(default_factory=list)
     header_end_line: int = 1
+    cut_state: int = 0
 
 
 _NOISE_QUERY_TOKENS = frozenset({
@@ -277,8 +278,12 @@ class ASTSymbolIndex:
         *,
         db_path: str | Path = ":memory:",
         guardrail_allow: Optional[Callable[[str, Sequence[str]], bool]] = None,
+        read: Optional[Callable[[str, Path], Optional[str]]] = None,
+        cut_state: Callable[[str], int] = lambda _rel: 0,
     ) -> None:
+        """`read` and `cut_state` are those of `StudioMemSearchIndex.sync_from_workspace`. Without `read`: the file as it is."""
         self.workspace_root = Path(workspace_root).resolve()
+        self._read, self._cut_state = read, cut_state
         self._allow = guardrail_allow or _is_allowed_workspace_rel
         self.mem_search = StudioMemSearchIndex(db_path=db_path, guardrail_allow=self._allow)
 
@@ -575,7 +580,8 @@ class ASTSymbolIndex:
             seen.add(rel)
 
             prev = self.files.get(rel)
-            if prev is not None and prev.mtime_ns == int(st.st_mtime_ns) and prev.size == int(st.st_size):
+            state = self._cut_state(rel)
+            if prev is not None and (prev.mtime_ns, prev.size, prev.cut_state) == (int(st.st_mtime_ns), int(st.st_size), state):
                 skipped_cached += 1
                 continue
 
@@ -587,9 +593,13 @@ class ASTSymbolIndex:
                 seen.discard(rel)
                 continue
 
-            text = raw_bytes.decode("utf-8", errors="replace")
+            text = raw_bytes.decode("utf-8", errors="replace") if self._read is None else self._read(rel, fpath)
+            if text is None:  # nothing of this file may be read now
+                seen.discard(rel)
+                continue
             sha = _sha16(text)
             if prev is not None and prev.content_sha == sha:
+                prev.cut_state = state
                 prev.mtime_ns = int(st.st_mtime_ns)
                 prev.size = int(st.st_size)
                 skipped_cached += 1
@@ -611,6 +621,7 @@ class ASTSymbolIndex:
                 symbols=symbols,
                 raw_imports=raw_imports,
                 header_end_line=header_end,
+                cut_state=state,
             )
             reparsed += 1
 
@@ -638,6 +649,8 @@ class ASTSymbolIndex:
             sorted(seen),
             residency_by_file=residency_by_file,
             extra_edges=extra_edges,
+            read=self._read or (lambda _rel, path: path.read_text(encoding="utf-8", errors="ignore")),
+            cut_state=self._cut_state,
         )
         self._graph_synced = True
         self._last_residency_sig = res_sig
