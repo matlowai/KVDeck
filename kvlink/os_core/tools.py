@@ -389,6 +389,15 @@ class WorkspaceKVTools:
             res["hashline"] = True
         return res
 
+    def _put(self, rel_str: str, full: Path, old: Optional[bytes], text: str, sync_kv: bool) -> tuple[int, Optional[dict[str, Any]]]:
+        """Write `text` over `old`. Lines that did not change keep their bytes, and the brick gets the text as it is in the file."""
+        from kvlink.studio.line_ends import as_before, text_of
+
+        data = as_before(old, text)
+        full.write_bytes(data)
+        self._touched_files.add(rel_str)
+        return len(data), self._on_patch_file(rel_str, text_of(data)) if sync_kv else None
+
     def write(self, path: str, content: str, *, sync_kv: bool = True) -> dict[str, Any]:
         """Write/overwrite a file inside workspace (gated before disk write) and CoW hot-patch its KV brick."""
         rel_str, full = self.resolve_safe_path(path)
@@ -398,14 +407,12 @@ class WorkspaceKVTools:
                 return veto
 
         full.parent.mkdir(parents=True, exist_ok=True)
-        full.write_text(content, encoding="utf-8")
-        self._touched_files.add(rel_str)
-        kv_info = self._on_patch_file(rel_str, content) if sync_kv else None
+        size, kv_info = self._put(rel_str, full, full.read_bytes() if full.is_file() else None, content, sync_kv)
         return {
             "ok": True,
             "tool": "write",
             "path": rel_str,
-            "bytes": len(content.encode("utf-8")),
+            "bytes": size,
             "kv_patched": bool(sync_kv),
             "kv": kv_info,
         }
@@ -427,7 +434,10 @@ class WorkspaceKVTools:
         rel_str, full = self.resolve_safe_path(path)
         if not full.exists():
             raise FileNotFoundError(f"Workspace file not found: {rel_str}")
-        before = full.read_text(encoding="utf-8")
+        from kvlink.studio.line_ends import plain, text_of
+
+        raw = full.read_bytes()
+        before, old_text, new_text = plain(text_of(raw)), plain(old_text), plain(new_text)
         count = before.count(old_text)
         if count == 0:
             raise ValueError(_format_edit_not_found_error(rel_str, before, old_text))
@@ -444,9 +454,7 @@ class WorkspaceKVTools:
             if veto is not None:
                 return veto
 
-        full.write_text(after, encoding="utf-8")
-        self._touched_files.add(rel_str)
-        kv_info = self._on_patch_file(rel_str, after) if sync_kv else None
+        _, kv_info = self._put(rel_str, full, raw, after, sync_kv)
         return {
             "ok": True,
             "tool": "edit",
@@ -470,9 +478,12 @@ class WorkspaceKVTools:
         if not edits:
             raise ValueError("hashline_edits must be a non-empty list of edits")
 
-        before = full.read_text(encoding="utf-8")
-        trailing_nl = before.endswith("\n")
+        from kvlink.studio.line_ends import plain, text_of
+
+        raw = full.read_bytes()
+        before = plain(text_of(raw))
         lines = before.splitlines()
+        with_ends = before.splitlines(keepends=True)  # not each of them ends with a line feed: a form feed counts too
 
         parsed_ops: list[tuple[int, int, str, list[str]]] = []
         for idx, item in enumerate(edits, start=1):
@@ -526,15 +537,19 @@ class WorkspaceKVTools:
                     f"and {sorted_check[i][0]}-{sorted_check[i][1]}"
                 )
 
-        updated = list(lines)
+        updated = list(with_ends)
+        last_end = with_ends[-1][len(lines[-1]) :]
         old_summaries: list[str] = []
         new_summaries: list[str] = []
         for s_ln, e_ln, old_chunk, new_lines_list in sorted(parsed_ops, key=lambda x: x[0], reverse=True):
-            updated[s_ln - 1 : e_ln] = new_lines_list
+            end = with_ends[e_ln - 1][len(lines[e_ln - 1]) :]
+            updated[s_ln - 1 : e_ln] = [f"{line}\n" for line in new_lines_list[:-1]] + [f"{line}{end}" for line in new_lines_list[-1:]]
             old_summaries.append(old_chunk)
             new_summaries.append("\n".join(new_lines_list))
 
-        after = "\n".join(updated) + ("\n" if (trailing_nl and updated) else "")
+        after = "".join(updated)
+        if not last_end:  # a file without an end on its last line stays so when that line is taken out
+            after = after.removesuffix("\n")
         if self._on_before_edit is not None:
             veto = _extract_veto(
                 self._on_before_edit(rel_str, "\n".join(old_summaries), "\n".join(new_summaries), after),
@@ -544,9 +559,7 @@ class WorkspaceKVTools:
             if veto is not None:
                 return veto
 
-        full.write_text(after, encoding="utf-8")
-        self._touched_files.add(rel_str)
-        kv_info = self._on_patch_file(rel_str, after) if sync_kv else None
+        _, kv_info = self._put(rel_str, full, raw, after, sync_kv)
         return {
             "ok": True,
             "tool": "edit",

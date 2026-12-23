@@ -70,6 +70,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 5. **Layer-1 Guardrails & Two-View Noninterference:** Denied or spoiler-locked paths never enter agent SQLite indexes, file listings, or graphs (uniform 404 eliminates existence oracles).
 6. **Inclusive Accessibility & Blind-Friendly Voice:** WCAG 2.2 AA/AAA contrast, keyboard-first semantics, `Alt+D` view narration, `Alt+Shift+S` screen-reader pass-through, earcons, and smart `<think>` speech filtering.
 7. **Unified Dual WebMCP + MCP Companion Bridge:** One canonical schema-checked tool table mirrored across native browser `modelContext`, local Studio skins, and split-authority MCP (`kb` read-only + opt-in `workspace`).
+8. **Files Keep Their Line Ends:** Studio and the terminal program change only the lines that were changed. Windows line ends, a byte order mark and bytes that are not UTF-8 stay as they were in all other lines.
 
 ---
 
