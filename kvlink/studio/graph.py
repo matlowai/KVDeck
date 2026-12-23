@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import os
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -108,6 +110,10 @@ class MarkdownProseIndexer:
 
     name: str = "markdown_prose"
     MD_EXTS = {".md", ".markdown", ".mdx", ".txt"}
+    HEAD_KEYS = (
+        "pov", "characters", "location", "synopsis", "status", "chapter", "act", "order_rank", "revealed_at_rank", "rank",
+        "sequence", "story_time",
+    )
 
     def supports(self, rel_path: str) -> bool:
         return Path(rel_path).suffix.lower() in self.MD_EXTS
@@ -171,20 +177,7 @@ class MarkdownProseIndexer:
             "word_count": words,
             "headings": headings[:24],
         }
-        for k in (
-            "pov",
-            "characters",
-            "location",
-            "synopsis",
-            "status",
-            "chapter",
-            "act",
-            "order_rank",
-            "revealed_at_rank",
-            "rank",
-            "sequence",
-            "story_time",
-        ):
+        for k in self.HEAD_KEYS:
             if k in fm:
                 meta[k] = fm[k]
         if "depends_on" in fm:
@@ -331,11 +324,16 @@ class Edge:
     to_id: str
     rel: str
     order: Optional[int] = None
+    # "rule": read from the text of a file, and gone when the text no longer says it. "person": stays until a person takes
+    # it out. "": from a graph file written before this was noted
+    made_by: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"from": self.from_id, "to": self.to_id, "rel": self.rel}
         if self.order is not None:
             d["order"] = self.order
+        if self.made_by:
+            d["made_by"] = self.made_by
         return d
 
     @classmethod
@@ -346,6 +344,7 @@ class Edge:
             to_id=str(data.get("to") or data.get("to_id") or ""),
             rel=str(data.get("rel") or "links"),
             order=int(raw_ord) if raw_ord is not None else None,
+            made_by=str(data.get("made_by") or ""),
         )
 
 
@@ -441,6 +440,59 @@ def make_book_manuscript_lens(
         },
         extra_deny_tags=["spoiler_locked"],
     )
+
+
+@functools.lru_cache(maxsize=8192)  # a save looks at every name in the project
+def _words(name: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W_]+(?:['\u2019][^\W_]+)*", unicodedata.normalize("NFC", name).lower()))
+
+
+class NamedSheets:
+    """Which sheet of a person or place a name in a scene means. No answer is better than a wrong one."""
+
+    FOLDERS = ("lore/", "characters/", "cast/", "locations/", "places/", "world/")
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._paths: dict[str, str] = {}
+        self._names: dict[str, set[tuple[str, ...]]] = {}  # sheet -> what it is called: file, title, first heading
+        self._called: dict[tuple[str, ...], set[str]] = {}
+        self._first: dict[str, set[str]] = {}
+
+    def add(self, eid: str, rel: str, ent: "Entity") -> None:
+        if not rel.lower().startswith(self.FOLDERS) or Path(rel).suffix.lower() not in MarkdownProseIndexer.MD_EXTS:
+            return
+        called = [Path(rel).stem]
+        if ent.title and ent.title != Path(rel).name:
+            called.append(ent.title)
+        for heading in (ent.meta.get("headings") or [])[:1]:
+            called.append(re.split(r"[:;,(|]|\s[-\u2013\u2014]\s", str(heading).lstrip("# "))[0])  # "Mara Vance (pilot)"
+        self._paths[eid] = rel
+        self._names[eid] = {w for w in map(_words, called) if w}
+        for words in self._names[eid]:
+            self._called.setdefault(words, set()).add(eid)
+            self._first.setdefault(words[0], set()).add(eid)
+
+    def __contains__(self, eid: str) -> bool:
+        return eid in self._paths
+
+    def _only(self, found: Iterable[str]) -> Optional[str]:
+        found = list(found)
+        if len(found) > 1:  # a sheet renamed outside Studio is still in the graph under its old name
+            found = [e for e in found if (self._root / self._paths[e]).is_file()]
+        return found[0] if len(found) == 1 else None
+
+    def find(self, name: str) -> Optional[str]:
+        asked = _words(name)
+        if not asked:
+            return None
+        if asked in self._called:
+            return self._only(self._called[asked])
+        # "Mara Vance" may mean the sheet mara.md, but not if another sheet begins with Mara or this one is of Mara Stone
+        one = self._only(self._first.get(asked[0], ()))
+        if one and all(n[: len(asked)] == asked[: len(n)] for n in self._names[one] if n[0] == asked[0]):
+            return one
+        return None
 
 
 def _still_there(value: Any, shown: str) -> Any:
@@ -685,7 +737,11 @@ class StudioGraph:
         return targets
 
     def _sync_derived_file_edges_locked(self, changed_eid: Optional[str] = None) -> bool:
-        """Synchronize `imports` edges for code, `appears_in` edges for lore, and `depends_on` edges."""
+        """Synchronize `imports` edges for code, `appears_in` edges for lore, and `depends_on` edges.
+
+        A link made by a rule goes when no text says it any more. A link made by a person stays. For a link from an older
+        graph file nobody knows who made it: it goes when the file that should say it is read again and does not.
+        """
         path_to_eid: dict[str, str] = {}
         path_low_to_eid: dict[str, str] = {}
         name_dir_to_eid: dict[tuple[str, str], str] = {}
@@ -693,7 +749,7 @@ class StudioGraph:
         stem_dir_to_eid: dict[tuple[str, str], str] = {}
         stem_counts: dict[str, list[str]] = {}
         file_eids: set[str] = set()
-        lore_name_to_eid: dict[str, str] = {}
+        sheets = NamedSheets(self.workspace_root)
 
         for eid, ent in self.entities.items():
             if not ent.uri.startswith("file://"):
@@ -719,18 +775,7 @@ class StudioGraph:
             stem_counts.setdefault(p.stem, []).append(eid)
             stem_counts.setdefault(p.stem.lower(), []).append(eid)
 
-            # Index lore/character/location markdown files for prose `appears_in` links
-            low_rel = rel.lower()
-            if p.suffix.lower() in MarkdownProseIndexer.MD_EXTS and low_rel.startswith(
-                ("lore/", "characters/", "cast/", "locations/", "places/", "world/")
-            ):
-                lore_name_to_eid[p.stem.lower()] = eid
-                if ent.title:
-                    t_low = ent.title.strip().lower()
-                    lore_name_to_eid[t_low] = eid
-                    first_tok = t_low.split()[0] if t_low.split() else ""
-                    if first_tok and len(first_tok) >= 3:
-                        lore_name_to_eid.setdefault(first_tok, eid)
+            sheets.add(eid, rel, ent)
 
         unique_stem_to_eid: dict[str, Optional[str]] = {
             st: (eids[0] if len(set(eids)) == 1 else None) for st, eids in stem_counts.items()
@@ -791,8 +836,8 @@ class StudioGraph:
             )
             return tid
 
-        mutated = False
-        existing_set = {(e.from_id, e.to_id, e.rel) for e in self.edges}
+        said: list[tuple[str, str, str]] = []  # what the texts say now
+        read: set[str] = set()  # the files whose text is known
 
         for eid, ent in self.entities.items():
             if not ent.uri.startswith("file://"):
@@ -801,33 +846,19 @@ class StudioGraph:
 
             # 1. Code `imports` edges
             raw_imports = ent.meta.get("imports")
+            if eid == changed_eid or isinstance(raw_imports, list) or "word_count" in ent.meta:
+                read.add(eid)
             if isinstance(raw_imports, list):
-                resolved = [
-                    tid
+                said += [
+                    (eid, tid, "imports")
                     for tid in self._resolve_import_targets_locked(
                         rel, raw_imports, path_to_eid, stem_dir_to_eid, unique_stem_to_eid
                     )
                     if tid != eid
                 ]
-                if changed_eid == eid:
-                    desired = set(resolved)
-                    kept: list[Edge] = []
-                    for e in self.edges:
-                        if e.from_id == eid and e.rel == "imports" and e.to_id not in desired:
-                            existing_set.discard((e.from_id, e.to_id, e.rel))
-                            mutated = True
-                            continue
-                        kept.append(e)
-                    self.edges = kept
-                for tid in resolved:
-                    key = (eid, tid, "imports")
-                    if key not in existing_set:
-                        self.edges.append(Edge(from_id=eid, to_id=tid, rel="imports"))
-                        existing_set.add(key)
-                        mutated = True
 
             # 2. Markdown prose `appears_in` edges (lore/character -> scene)
-            if lore_name_to_eid and Path(rel).suffix.lower() in MarkdownProseIndexer.MD_EXTS:
+            if Path(rel).suffix.lower() in MarkdownProseIndexer.MD_EXTS:
                 names_ref: list[str] = []
                 if ent.meta.get("pov"):
                     names_ref.append(str(ent.meta["pov"]))
@@ -836,18 +867,7 @@ class StudioGraph:
                     names_ref.extend(str(c) for c in chars)
                 if ent.meta.get("location"):
                     names_ref.append(str(ent.meta["location"]))
-                for nm in names_ref:
-                    clean = nm.strip().lower()
-                    if not clean:
-                        continue
-                    lore_eid = lore_name_to_eid.get(clean) or lore_name_to_eid.get(clean.split()[0])
-                    if lore_eid and lore_eid != eid:
-                        key = (lore_eid, eid, "appears_in")
-                        rev_key = (eid, lore_eid, "appears_in")
-                        if key not in existing_set and rev_key not in existing_set:
-                            self.edges.append(Edge(from_id=lore_eid, to_id=eid, rel="appears_in"))
-                            existing_set.add(key)
-                            mutated = True
+                said += [(sheet, eid, "appears_in") for sheet in map(sheets.find, names_ref) if sheet and sheet != eid]
 
             # 3. Structural `depends_on` edges (frontmatter `depends_on` -> target file:// entity)
             raw_deps = ent.meta.get("depends_on")
@@ -857,31 +877,33 @@ class StudioGraph:
             elif isinstance(raw_deps, str) and raw_deps.strip():
                 dep_entries = [x.strip() for x in raw_deps.split(",") if x.strip()]
 
-            if dep_entries or changed_eid == eid:
-                resolved_deps: list[str] = []
-                seen_deps: set[str] = set()
-                for ref in dep_entries:
-                    tid = _resolve_dep_target(rel, ref)
-                    if tid and tid != eid and tid not in seen_deps:
-                        seen_deps.add(tid)
-                        resolved_deps.append(tid)
-                if changed_eid == eid:
-                    desired_deps = set(resolved_deps)
-                    kept_deps: list[Edge] = []
-                    for e in self.edges:
-                        if e.from_id == eid and e.rel == "depends_on" and e.to_id not in desired_deps:
-                            existing_set.discard((e.from_id, e.to_id, e.rel))
-                            mutated = True
-                            continue
-                        kept_deps.append(e)
-                    self.edges = kept_deps
-                for tid in resolved_deps:
-                    key = (eid, tid, "depends_on")
-                    if key not in existing_set:
-                        self.edges.append(Edge(from_id=eid, to_id=tid, rel="depends_on"))
-                        existing_set.add(key)
-                        mutated = True
+            said += [(eid, tid, "depends_on") for tid in (_resolve_dep_target(rel, r) for r in dep_entries) if tid and tid != eid]
 
+        wanted = set(said)
+        mutated = False
+        kept: list[Edge] = []
+        have: set[tuple[str, str, str]] = set()
+        for e in self.edges:
+            key = (e.from_id, e.to_id, e.rel)
+            if e.rel in ("imports", "appears_in", "depends_on") and e.made_by != "person":
+                says_it = e.to_id if e.rel == "appears_in" else e.from_id
+                if key in wanted:
+                    mutated = mutated or e.made_by != "rule"
+                    e.made_by = "rule"
+                elif (says_it in read) if e.made_by == "rule" else (
+                    says_it == changed_eid and (e.rel != "appears_in" or e.from_id in sheets)
+                ):
+                    mutated = True
+                    continue
+            kept.append(e)
+            have.add(key)
+        for a, b, rel in said:
+            if (a, b, rel) in have or (rel == "appears_in" and (b, a, rel) in have):
+                continue
+            kept.append(Edge(from_id=a, to_id=b, rel=rel, made_by="rule"))
+            have.add((a, b, rel))
+            mutated = True
+        self.edges = kept
         return mutated
 
     def ensure_file_entity(
@@ -902,9 +924,10 @@ class StudioGraph:
                     changed = False
                     if indexed:
                         idx_meta = indexed.get("meta") or {}
+                        if indexed.get("indexer") == "markdown_prose":  # what the head no longer says
+                            for k in (*MarkdownProseIndexer.HEAD_KEYS, "depends_on"):
+                                ent.meta.pop(k, None)
                         ent.meta.update(idx_meta)
-                        if indexed.get("indexer") == "markdown_prose" and "depends_on" not in idx_meta:
-                            ent.meta.pop("depends_on", None)
                         indexed_tags = list(indexed.get("tags") or [])
                         for tg in indexed_tags:
                             if tg not in ent.tags:
@@ -960,13 +983,19 @@ class StudioGraph:
                 self.save_graph()
             return True
 
-    def add_edge(self, from_id: str, to_id: str, rel: str, order: Optional[int] = None) -> dict[str, Any]:
-        edge = Edge(from_id=from_id, to_id=to_id, rel=rel, order=order)
+    def add_edge(
+        self, from_id: str, to_id: str, rel: str, order: Optional[int] = None, made_by: str = "person"
+    ) -> dict[str, Any]:
+        edge = Edge(from_id=from_id, to_id=to_id, rel=rel, order=order, made_by=made_by)
         with self._lock:
             for existing in self.edges:
                 if existing.from_id == edge.from_id and existing.to_id == edge.to_id and existing.rel == edge.rel:
+                    theirs = made_by == "person" != existing.made_by  # the person says it too, so it stays
+                    if theirs:
+                        existing.made_by = "person"
                     if order is not None:
                         existing.order = order
+                    if theirs or order is not None:
                         if self.auto_persist:
                             self.save_graph()
                     return existing.to_dict()

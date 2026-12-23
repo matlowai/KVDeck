@@ -8484,7 +8484,7 @@ class StudioKernel:
         }
         self.guardrails.check_entity_access(sub_ent_payload, op="mount", actor=actor, extra_deny_tags=extra_deny)
         ent = self.graph.upsert_entity(sub_ent_payload)
-        self.graph.add_edge(parent_ent["id"], sub_id, "contains")
+        self.graph.add_edge(parent_ent["id"], sub_id, "contains", made_by="rule")
 
         with self._lock:
             self._push_undo(

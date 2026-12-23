@@ -1758,8 +1758,8 @@ export async function mount(sdk, container, ctx) {
       const titleLow = String(d.title || "").toLowerCase();
       for (const nm of names) {
         if (!nm) continue;
-        const firstWord = nm.split(/\s+/)[0];
-        if (stem === nm || stem === firstWord || titleLow.includes(nm)) {
+        // The first word of a full name is no proof. Whom it means, the links below know.
+        if (stem === nm || titleLow.includes(nm)) {
           matches.set(d.path, {
             label: d.title || d.name,
             kind: d.folder.toLowerCase().includes("loc") ? "location" : "lore",
