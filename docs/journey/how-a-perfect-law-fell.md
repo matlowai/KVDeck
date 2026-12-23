@@ -135,7 +135,9 @@ Facts, a new order of the files, and questions over all files were as good as be
 
 Qwen4 in Studio, thinking on, one run. The old line came back where plain text had it right 11 times before, and once with this repair. In that one case every brick was up to date. The other files rightly have the usual line, and it won over the edited one. We asked that question six more times: right 6 of 6 with the repair, 5 of 6 before.
 
-**That second cause stays open.** When many files rightly share a line and you change it in one, the usual wording sometimes wins. No repeated reading can cure it, because nothing is out of date.
+**That second cause may be our own doing.** The edits in this test were made by a script and often made no sense, like the import above. A model can take such a line for a mistake and "correct" it.
+
+**First trial with real edits.** We took commits that changed the same line in five or more files, and gave only one or two of the files their edit, as in the middle of a refactoring. Eight sets, 58 questions, one run: 42 right with the rule before this repair, 51 with it, 53 with normal reading. The old wording of an edited line did not come back at all. The rule before had a worse fault: 7 times it quoted the *new* wording out of a file that nobody had edited. With this repair that did not happen. It is a trial on sets that we had looked at. A larger test on new sets is running.
 
 For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question then waits its two seconds, and what is not ready goes along as text.
 

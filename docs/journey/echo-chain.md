@@ -59,7 +59,7 @@ Against normal reading the echo chain was better 11 times and worse 19 times (si
 
 **One of our own conditions failed.** We had written that two or more questions lost to normal reading, on copies after half of the files were taken out, would refute "the repairs are enough". It lost three. It also won three.
 
-**A weak spot of every brick recipe here:** quoting a file that was just edited, when other files still have the old wording. Right were 37 of 48 with the echo chain, 39 and 40 with the new rule, 45 with normal reading. Our own edit tests had missed it, because they changed words into words that do not exist.
+**A weak spot of every brick recipe here:** quoting a file that was just edited, when other files still have the old wording. Right were 37 of 48 with the echo chain, 39 and 40 with the new rule, 45 with normal reading. Our own edit tests had missed it, because they changed words into words that do not exist. *Later the same day:* part of this may come from the test. Its edits put real words where they made no sense, and in a first trial with real commits the old wording did not come back. A larger test is running.
 
 What we expect now: our present rule for the first load, with exact repairs, and echoes only for what comes later. That is being tested.
 
