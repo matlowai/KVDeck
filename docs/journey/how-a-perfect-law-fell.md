@@ -189,25 +189,27 @@ Real, unedited files, Qwen4 in Studio, thinking on, every question asked with tw
 
 **What all repairs together cost** when the files change before *every* question, with 5 to 7 bricks loaded, where small files share a brick (counted without a model): in Flask, pytest and Django fewer than one brick in two questions is compiled again. In image-to-3dlab it is about 2 per question, in Space Station 3, in Transformers and Isaac Lab 4.
 
-What that means in seconds, *measured* on December 22 in whole sessions with real files, 30 questions per project, about 22,000 tokens loaded, one question at a time. It is the time from the change of files to the first word, with all repairs inside. The other graphics card was busy during the test:
+What that means in seconds, in whole sessions with real files, 30 questions per project, about 22,000 tokens loaded, one question at a time. It is the time from the change of files to the first word, with all repairs inside. *Measured* on December 22 and again on December 23 with the same sessions, both times on a 300 W card (RTX PRO 6000 Max-Q) next to a second busy card:
 
-| Files change before every question | KVDeck now | Normal reading, prefix cache on | *In progress:* echo chain for all files |
+| Files change before every question | KVDeck now, Dec 22 / Dec 23 | Normal reading, prefix cache on, Dec 22 / Dec 23 | *In progress:* echo chain for all files, Dec 22 |
 |---|---|---|---|
-| Flask | 0.19 s | 1.32 s | 0.08 s |
-| pytest | 0.24 s | 1.25 s | 0.09 s |
-| Django | 0.52 s | 1.36 s | 0.12 s |
-| image-to-3dlab | 1.75 s | 1.24 s | 0.17 s |
-| Space Station 14 | 1.87 s | 1.29 s | 0.11 s |
-| Transformers | 2.14 s | 1.29 s | 0.12 s |
-| Isaac Lab | 2.24 s | 1.30 s | 0.10 s |
+| Flask | 0.19 / 0.15 s | 1.32 / 0.93 s | 0.08 s |
+| pytest | 0.24 / 0.22 s | 1.25 / 0.91 s | 0.09 s |
+| Django | 0.52 / 0.42 s | 1.36 / 0.96 s | 0.12 s |
+| image-to-3dlab | 1.75 / 1.46 s | 1.24 / 1.04 s | 0.17 s |
+| Space Station 14 | 1.87 / 1.42 s | 1.29 / 1.00 s | 0.11 s |
+| Transformers | 2.14 / 1.75 s | 1.29 / 1.02 s | 0.12 s |
+| Isaac Lab | 2.24 / 1.72 s | 1.30 / 0.97 s | 0.10 s |
+
+**Why the second time is faster:** heat. This card slows itself down when it is hot, and its reading speed follows its clock almost exactly. After hours of load it read about 17,000 to 20,000 tokens a second, less hot about 24,000. On December 22 we did not record the clock, so for that day heat is our explanation and not a measurement. The second time the model's lookup table was also fully in memory; on the still hot card that alone changed little (normal reading 1.25, 1.24 and 1.16 s in the first three rows). Both ways of reading gain, and no project changes sides.
 
 In these sessions small files share a brick. KVDeck itself keeps every file as a brick of its own. There the echo chain needs another way to limit its fronts. That is being tested, and these seconds do not cover it.
 
-Right answers in these sessions, of 210: 195, 196 and 195. An estimate that stood here before was too high for KVDeck in the lower four projects, and too low for normal reading.
+Right answers in these sessions, of 210: 195, 196 and 195 on December 22, and 196 and 194 for the first two on December 23. An estimate that stood here before was too high for KVDeck in the lower four projects, and too low for normal reading.
 
 **So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: after two seconds it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. The [echo chain](echo-chain.md) needs hardly any repairs, because a file keeps the similar lines of *all* earlier files. It is not in KVDeck yet: in projects of hundreds of files its fronts need a limit, and on files it had never seen it was 1.1 points behind normal reading. Both are being worked on.
 
-**What this last repair adds:** a few more files are read again after a swap, in ordinary projects almost none. In Space Station the first word right after a swap came after 2.3 seconds in place of 0.9, and what was not ready went along as text. With files that were taken out and put back, 200 of 204 answers were right with the repair, 193 before and 198 with plain text (one run).
+**What this last repair adds:** a few more files are read again after a swap, in ordinary projects almost none. In Space Station the first word right after a swap came after 2.3 seconds in place of 0.9 (December 22, on the hot card), and what was not ready went along as text. With files that were taken out and put back, 200 of 204 answers were right with the repair, 193 before and 198 with plain text (one run).
 
 ## What we took from it
 

@@ -74,21 +74,23 @@ Changing only the file name and keeping all values was worse: none of the 3 fini
 
 The idea: split the bricks into small decks with no look-alikes together, ask all decks at the same time, let a script join the answers, and let a normal read of everything confirm them. An early answer, and then a safe one.
 
-It works, but one deck is faster. Model files from Transformers, thinking on, one question at a time, questions about the whole set such as "which file has the largest", "how many files", "list all". 12 questions per size, one run:
+It works, but one deck is faster. Model files from Transformers, thinking on, one question at a time, questions about the whole set such as "which file has the largest", "how many files", "list all". 12 questions per size. Typical times of two runs: December 22 on a 450 W card / December 23 on a 300 W card. Right answers are from the first run:
 
 | | Right, 100,000 tokens in 73 files | Typical time | Right, 200,000 tokens in 143 files | Typical time |
 |---|---|---|---|---|
-| **One deck** | 11 of 12 | 1.0 s | 12 of 12 | 1.3 s |
-| Normal reading, already in the cache | 12 of 12 | 0.9 s | 12 of 12 | 1.4 s |
-| 7 decks at once, joined by a script | 12 of 12 | 4.2 s | 12 of 12 | 4.2 s |
-| The same, confirmed by the full read | 12 of 12 | 7.4 s | 11 of 12 | 13.0 s |
-| Normal reading, first time | 12 of 12 | 5.2 s | 12 of 12 | 9.7 s |
+| **One deck** | 11 of 12 | 1.0 / 1.5 s | 12 of 12 | 1.3 / 1.4 s |
+| Normal reading, already in the cache | 12 of 12 | 0.9 / 2.0 s | 12 of 12 | 1.4 / 1.3 s |
+| 7 decks at once, joined by a script | 12 of 12 | 4.2 / 3.4 s | 12 of 12 | 4.2 / 3.0 s |
+| The same, confirmed by the full read | 12 of 12 | 7.4 / 8.2 s | 11 of 12 | 13.0 / 12.9 s |
+| Normal reading, first time | 12 of 12 | 5.2 / 6.7 s | 12 of 12 | 9.7 / 10.8 s |
+
+One deck stays ahead in both runs, but by less in the second: seven decks took 3.2 to 4.3 times as long on December 22, and 2.1 to 2.3 times on December 23. With 12 questions a single long answer moves the typical time a lot.
 
 On ordinary questions (52, about 95,000 tokens, new files) one deck and seven even decks had all of them right, like normal reading, and decks without look-alikes had 51.
 
 The reason is simple. Several decks solve a problem that [the new rule](how-a-perfect-law-fell.md) already solved: look-alikes in one deck. What is left is the price. A question waits for the slowest deck, and the decks together write about five times as much.
 
-Bricks have to be compiled first: 6.7 seconds for one deck of 100,000 tokens, 16.1 seconds for 200,000. That is not in the table.
+Bricks have to be compiled first: 6.7 / 8.2 seconds for one deck of 100,000 tokens, 16.1 / 16.5 seconds for 200,000. That is not in the table.
 
 **What we keep is the check.** We planted 14 wrong answers, and a quick second look by the full read let none of them through. It also refused 5 of 21 right ones, which costs time. It could stand in front of actions that must not go wrong.
 

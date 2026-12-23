@@ -103,7 +103,7 @@ In the first runs, copies of a passage were right 72 of 72 times with bricks and
 
 ## And the speed?
 
-A separate test on the same day. Eight agents each hold eight files out of a shared set of 24, about 315,000 tokens in all. One file is edited, then all eight answer. Mean of 5 runs, thinking on. The wait for the edited file is inside.
+A separate test on the same day. Eight agents each hold eight files out of a shared set of 24, about 315,000 tokens in all. One file is edited, then all eight answer. Mean of 5 runs, thinking on. The wait for the edited file is inside. This first table is from December 22 on a 450 W card (RTX PRO 6000):
 
 | Which file was edited | Read again, bricks | Ordinary cache | All eight done, bricks | Ordinary cache |
 |---|---|---|---|---|
@@ -113,5 +113,16 @@ A separate test on the same day. Eight agents each hold eight files out of a sha
 | None | 277 | 17 | 9.4 s | **8.6 s** |
 
 The first reading of all files, 14.6 s with bricks, is not in the table. When nothing changes, the ordinary cache is a little faster. Right answers: bricks 318 of 320, ordinary cache 319 of 320. Each question had one clear answer, so this shows speed and not quality.
+
+The same test again on December 23, this time on a 300 W card (RTX PRO 6000 Max-Q), with one more setting changed: the model's lookup table was fully in memory. So compare bricks with the ordinary cache inside each table, not the two days with each other.
+
+| Which file was edited | All eight done, bricks | Ordinary cache |
+|---|---|---|
+| An early one | **7.4 s** | 28.1 s |
+| A middle one | **7.6 s** | 21.2 s |
+| The last one | 8.3 s | 9.4 s |
+| None | 7.1 s | 8.4 s |
+
+The last row is no win for bricks: one slow run of the ordinary cache (17.9 s) makes its mean. By the median the ordinary cache stays ahead when nothing changes, 6.2 s against 7.3 s. First reading of all files: 17.7 s with bricks, 47.1 s without. Right answers: bricks 320 of 320, ordinary cache 318.
 
 The raw answers are not in this repository yet.
