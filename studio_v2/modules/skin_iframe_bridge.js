@@ -2,6 +2,7 @@
  * KVDeck Studio v2 — Sandboxed Iframe MessageChannel JSON-RPC Bridge (SKIN_CONTRACT.md)
  */
 import { requestJson } from "./api_client.js";
+import { outsideSkin } from "./outside_skin.js";
 import {
   sanitizeStateForIframe,
   validateIframeToolRegistration,
@@ -51,6 +52,11 @@ export function mountSandboxedIframeSkin({
       // ignore closed port
     }
   };
+
+  // Only what is served from Studio's own folder is ours.
+  const outside = baseUrl.startsWith("/skins/")
+    ? null
+    : outsideSkin(requestJson, (st) => postToIframe({ type: "state_changed", state: sanitizeStateForIframe(st) }));
 
   const SAFE_RPC = {
     "files.list": (params = {}) =>
@@ -114,6 +120,7 @@ export function mountSandboxedIframeSkin({
       const flushed = await sdk.webmcp.flushTools(manifest.id);
       return { ok: true, name: check.name, flushed };
     },
+    ...outside?.rpc,
   };
 
   port.onmessage = async (ev) => {
@@ -148,7 +155,9 @@ export function mountSandboxedIframeSkin({
   port.start();
 
   const unsubState = sdk.subscribe((st) => {
-    if (portTransferred) postToIframe({ type: "state_changed", state: sanitizeStateForIframe(st) });
+    if (!portTransferred) return;
+    if (outside) outside.stateChanged();
+    else postToIframe({ type: "state_changed", state: sanitizeStateForIframe(st) });
   });
   const unsubTheme = sdk.ui.onLocal("theme_changed", ({ theme }) => {
     if (portTransferred) postToIframe({ type: "theme_changed", theme: theme || getCurrentTheme() });
@@ -158,9 +167,11 @@ export function mountSandboxedIframeSkin({
     if (portTransferred) postToIframe({ type: "tab_changed", tabId: currentTab });
   });
 
-  iframe.addEventListener("load", () => {
+  iframe.addEventListener("load", async () => {
     if (unmounted || portTransferred) return;
     portTransferred = true;
+    const firstState = outside ? await outside.readState().catch(() => ({})) : state.studioState;
+    if (unmounted) return;
     const safeManifest = {
       id: manifest.id,
       name: manifest.name,
@@ -175,7 +186,7 @@ export function mountSandboxedIframeSkin({
           manifest: safeManifest,
           theme: getCurrentTheme(),
           activeTabId: currentTab,
-          state: sanitizeStateForIframe(state.studioState),
+          state: sanitizeStateForIframe(firstState),
         },
         "*",
         [channel.port2],

@@ -1332,6 +1332,14 @@ export function createStudioSDK() {
           }
         };
 
+        // Only what is served from Studio's own folder is ours. A skin from the project folder gets what an agent gets.
+        const outside = String(entryUrl).startsWith("/skins/")
+          ? null
+          : import("/v2/modules/outside_skin.js").then((m) =>
+              m.outsideSkin(apiFetch, (st) => postToIframe({ type: "state_changed", state: sanitizeStateForIframe(st) }))
+            );
+        outside?.catch(() => {});
+
         const SAFE_RPC = {
           "files.list": async (params = {}) => {
             const prefix = String(params.prefix || "");
@@ -1458,7 +1466,8 @@ export function createStudioSDK() {
             return;
           }
           try {
-            const result = await fn(msg.params || {});
+            const asAgent = outside && (await outside).rpc[msg.method];
+            const result = await (asAgent || fn)(msg.params || {});
             postToIframe({ type: "rpc_response", id: msg.id, ok: true, result });
           } catch (err) {
             postToIframe({
@@ -1473,7 +1482,8 @@ export function createStudioSDK() {
 
         const unsubState = sdk.subscribe((st) => {
           if (!portTransferred) return;
-          postToIframe({ type: "state_changed", state: sanitizeStateForIframe(st) });
+          if (outside) outside.then((o) => o.stateChanged()).catch(() => {});
+          else postToIframe({ type: "state_changed", state: sanitizeStateForIframe(st) });
         });
         const unsubTheme = sdk.ui.onLocal("theme_changed", ({ theme }) => {
           if (!portTransferred) return;
@@ -1489,13 +1499,15 @@ export function createStudioSDK() {
           postToIframe({ type: "tab_changed", tabId: currentTabId });
         });
         const unsubOpen = sdk.ui.onLocal("open_file", ({ path }) => {
-          if (!portTransferred || !path) return;
+          if (!portTransferred || !path || outside) return; // the file can be a hidden one
           postToIframe({ type: "open_file", path });
         });
 
-        iframe.addEventListener("load", () => {
+        iframe.addEventListener("load", async () => {
           if (unmounted || portTransferred) return;
           portTransferred = true;
+          const firstState = outside ? await outside.then((o) => o.readState()).catch(() => ({})) : state;
+          if (unmounted) return;
           let initA11y = {};
           try {
             initA11y = JSON.parse(localStorage.getItem("kvlink-studio-a11y") || "{}") || {};
@@ -1508,8 +1520,8 @@ export function createStudioSDK() {
                 theme: getCurrentTheme(),
                 a11y: initA11y,
                 activeTabId: currentTabId,
-                activeFilePath: opts.activeFilePath || null,
-                state: sanitizeStateForIframe(state),
+                activeFilePath: outside ? null : opts.activeFilePath || null,
+                state: sanitizeStateForIframe(firstState),
               },
               "*",
               [channel.port2]

@@ -643,6 +643,14 @@ class ForgottenMeanwhile(RuntimeError):
         self.compiled = compiled
 
 
+# Events whose payload can name files and bricks, and the words in them that never do.
+EVENTS_WITH_NAMES = frozenset({"state_sync", "file_saved", "kv_mount", "kv_evict", "kv_offload", "ttl_evicted", "perf_sample"})
+EVENT_WORDS = frozenset({
+    "reason", "schema", "event_id", "kind", "session_id", "turn_id", "thread_id", "category", "provenance", "mode", "context_mode",
+    "loop_breaker_mode", "tier", "action", "content_hash", "skinId",
+})
+
+
 class StudioKernel:
     """Headless KVDeck Studio OS Kernel."""
 
@@ -5421,7 +5429,7 @@ class StudioKernel:
             "sync": sync_res,
             "mid_bus_receipt": mid_bus_receipt,
         })
-        return {
+        return self._numbers_only({
             "ok": True,
             "path": rel_posix,
             "mode": mode,
@@ -5433,7 +5441,7 @@ class StudioKernel:
             "brick": brick,
             "sync": sync_res,
             "mid_bus_receipt": mid_bus_receipt,
-        }
+        }, actor)
 
     def commit_files(
         self,
@@ -7241,14 +7249,14 @@ class StudioKernel:
                 f"To hide it, put three lines at the very top: --- / tags: [{tag}] / ---"
             )
             self.emit("notice", {"text": notice, "file": rel_posix})
-        return {
+        return self._numbers_only({
             "ok": True,
             **({"notice": notice} if notice else {}),
             "brick": brick,
             "sync": sync_res,
             "mid_bus_receipt": mount_receipt,
             "restored_excised_chars": restored_chars,
-        }
+        }, eff_view.principal)
 
     @staticmethod
     def _extract_json_slice(doc: Any, slice_key: str) -> tuple[Any, str]:
@@ -7663,7 +7671,48 @@ class StudioKernel:
         self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
         self.emit("state_sync", {"reason": "kv_mount", "brick_id": brick["id"]})
-        return {"ok": True, "brick": brick, "sync": sync_res}
+        return self._numbers_only({"ok": True, "brick": brick, "sync": sync_res}, eff_view.principal)
+
+    @staticmethod
+    def _numbers_only(res: dict[str, Any], principal: str) -> dict[str, Any]:
+        """What a model is told of loading and taking out: about its own file all, about the rest numbers.
+
+        The full receipts list the ids of all loaded bricks, and ids are made from names, those of hidden files too.
+        """
+        if principal == "human":
+            return res
+        out = dict(res)
+        for key in ("sync", "mid_bus_receipt", "gpu_evict"):
+            if isinstance(out.get(key), Mapping):
+                out[key] = {
+                    k: v for k, v in out[key].items()
+                    if v is None or isinstance(v, (bool, int, float)) or key == "mid_bus_receipt" and k in ("action", "mutation_action", "brick_id", "title", "file")
+                }
+        return out
+
+    def event_for_agents(self, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """The same event for a listener that is not the person: names and ids only of files that models may see."""
+        if kind not in EVENTS_WITH_NAMES:
+            return payload
+        view = CallerView(principal="agent", view_id="agent")
+
+        def seen(value: str) -> bool:
+            value = value.removeprefix("file:")
+            ent = self.graph.entities.get(value)
+            return self.is_entity_visible_in_view(ent, view) if ent is not None else (
+                self.is_path_visible_in_view(value, view) and (self.workspace_root / value).is_file())
+
+        out: dict[str, Any] = {}
+        for k, v in payload.items():
+            if v is None or isinstance(v, (bool, int, float)) or k in EVENT_WORDS:
+                out[k] = v
+            elif isinstance(v, str):
+                out[k] = v if seen(v) else "[redacted]"
+            elif isinstance(v, (list, tuple)):
+                out[k] = [x for x in v if isinstance(x, str) and seen(x)]
+            elif isinstance(v, Mapping):
+                out[k] = {a: b for a, b in v.items() if b is None or isinstance(b, (bool, int, float))}
+        return out
 
     def evict_brick(
         self,
@@ -7805,7 +7854,7 @@ class StudioKernel:
             except Exception:
                 pass
         self.emit("kv_evict", {"brick_id": target["id"], "gpu_evict": gpu_evict, "bus_revision": self.bus_revision, "mid_bus_receipt": ev_receipt})
-        return {"ok": True, "evicted_id": target["id"], "gpu_evict": gpu_evict, "sync": sync_res, "mid_bus_receipt": ev_receipt}
+        return self._numbers_only({"ok": True, "evicted_id": target["id"], "gpu_evict": gpu_evict, "sync": sync_res, "mid_bus_receipt": ev_receipt}, actor)
 
     @staticmethod
     def _marks(content: str) -> list[tuple[int, int, int]]:

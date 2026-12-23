@@ -1216,15 +1216,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 lim = max(1, min(2048, int((qs.get("limit") or ["512"])[0] or "512")))
             except ValueError:
                 lim = 512
-            self.send_json(
-                200,
-                self.kernel.event_journal.replay_after(
-                    after_cur,
-                    session_id=sid,
-                    principal=view.principal,
-                    limit=lim,
-                ),
-            )
+            rep = self.kernel.event_journal.replay_after(after_cur, session_id=sid, principal=view.principal, limit=lim)
+            if view.principal != "human":
+                for env in rep["events"]:  # copies: the journal keeps its own
+                    env["payload"] = self.kernel.event_for_agents(str(env.get("legacy_type") or ""), dict(env.get("payload") or {}))
+            self.send_json(200, rep)
             return
 
         if path == "/api/studio/state":
@@ -2144,7 +2140,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         "kind": env["kind"],
                         "replayed": True,
                     }
-                    self._send_sse(str(env.get("legacy_type") or env["kind"]), out_data, event_id=cur)
+                    name = str(env.get("legacy_type") or env["kind"])
+                    if eff_view.principal != "human":
+                        out_data = self.kernel.event_for_agents(name, out_data)
+                    self._send_sse(name, out_data, event_id=cur)
                     last_sent_cursor = cur
 
             while True:
@@ -2155,6 +2154,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     cur = payload.get("cursor")
                     if cur is not None and int(cur) <= last_sent_cursor:
                         continue
+                    if eff_view.principal != "human":
+                        payload = self.kernel.event_for_agents(ev_name, payload)
                     self._send_sse(ev_name, payload, event_id=cur)
                     if cur is not None:
                         last_sent_cursor = max(last_sent_cursor, int(cur))

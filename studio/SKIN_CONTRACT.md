@@ -74,7 +74,7 @@ Send `{ type: "rpc_request", id, method, params }` on `port2`; receive `{ type: 
 | `files.list` | `{ prefix? }` | Guardrail-filtered (`actor="agent"`) |
 | `files.read` | `{ path }` | Guardrail-filtered (`actor="agent"`, zero existence oracle) |
 | `graph.get` | `{}` | Guardrail-filtered entities & edges (`actor="agent"`) |
-| `catalog.query` | `{ plan?, kql?, refresh? }` | Read-only derived SQLite catalog query |
+| `catalog.query` | `{ plan?, kql?, refresh? }` | Read-only derived SQLite catalog query (outside skins: `actor="agent"`) |
 | `kv.mountFile` | `{ path, tier? }` | Mount workspace file (`T1` or `T2`) from human UI click |
 | `kv.evict` | `{ brickId }` | Evict mounted brick to `T4` Vault |
 | `ui.openFile` | `{ path, switchToIde? }` | Emit local `open_file` (optionally switch to `code_ide`) |
@@ -93,6 +93,7 @@ Send `{ type: "rpc_request", id, method, params }` on `port2`; receive `{ type: 
 1. **Never access `X-Studio-Human-Token`** — skins have zero access to the human token; privileged guardrail mutations and approval cards live strictly in host shell chrome.
 2. **Namespace isolation** — registering a tool outside `manifest.webmcp_namespace` (or claiming any reserved namespace such as `ui.*` or `kv.*` from an iframe skin) is deterministically rejected (`403` / `AccessDeniedByGuardrail`) and audit-logged.
 3. **Host-decided trust** — external workspace skins under `.kvstudio/skins/` are ALWAYS forced to `trust_mode = "iframe"`.
+4. **Outside skins see what an agent sees** — a skin from `.kvstudio/skins/` came with the folder. Its state, lenses, loaded files, catalog answers and mounts are those of `actor="agent"`, so names of hidden files do not reach it. It gets no `open_file` message and no `activeFilePath`. It can evict only bricks that it can see.
 
 ## 6. Validation Gate
 
