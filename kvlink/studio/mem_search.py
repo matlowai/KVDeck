@@ -24,6 +24,7 @@ import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from kvlink.paths import owner_only, without_dot_slash
+from kvlink.studio import code_names
 
 DEFAULT_RRF_K: int = 60
 
@@ -559,10 +560,13 @@ class StudioMemSearchIndex:
             low = chunks[0]["path"].lower()
             if any(low == q or low.endswith("/" + q) for q in paths):
                 give(eid, 4.0, chunks[0])
+            patterns = code_names.knows(low)
+            if patterns:
+                self._defined_here(chunks, names, parts, lambda value, ch, eid=eid: give(eid, value, ch))
             over: List[Tuple[int, str]] = []  # the classes around a chunk, by indentation
             for ch in chunks:
                 text, sym = ch["text"], str(ch["symbol"] or "") if ch["kind"] == "symbol" else ""
-                if sym and parts:
+                if sym and not patterns and parts:
                     first = text[:200]
                     depth = len(first) - len(first.lstrip())
                     while over and over[-1][0] >= depth:
@@ -570,7 +574,7 @@ class StudioMemSearchIndex:
                     if any(b == sym and any(a == n for _, n in over) for a, b in parts):
                         give(eid, 3.0, ch)
                     over.append((depth, sym))
-                if sym in names and not any(b == sym for _, b in parts):
+                if sym in names and not patterns and not any(b == sym for _, b in parts):
                     give(eid, 2.0, ch)
                 for w in names:
                     if w in text and len(word[w].findall(text)) > (w == sym):
@@ -581,6 +585,23 @@ class StudioMemSearchIndex:
                 for eid, ch in found:
                     give(eid, 1.0 + 0.5 / len(held), ch)
         return points, best
+
+    @staticmethod
+    def _defined_here(chunks: Sequence[Any], names: Set[str], parts: Sequence[Tuple[str, str]], give: Callable[[float, Any], None]) -> None:
+        """Definitions in a language that `code_names` has a pattern for: the whole file is asked, for these names only."""
+        if not any(w in ch["text"] for ch in chunks for w in names):
+            return
+        text = "\n".join(ch["text"] for ch in chunks)
+        for w in names:
+            holders = {a for a, b in parts if b == w}
+            for at, held in code_names.definitions(chunks[0]["path"], text, w):
+                if holders and not holders & held:
+                    continue
+                for ch in chunks:  # the piece that the place lies in
+                    if at <= len(ch["text"]):
+                        break
+                    at -= len(ch["text"]) + 1
+                give(3.0 if holders else 2.0, ch)
 
     def _fts_search(
         self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
