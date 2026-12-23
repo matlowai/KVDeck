@@ -23,7 +23,9 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import time
+import urllib.error
 import urllib.parse
 from typing import Any, Mapping, Optional, Sequence
 
@@ -61,6 +63,45 @@ DEFAULT_SIDECAR_CANDIDATE_URLS: tuple[str, ...] = (
     "http://127.0.0.1:18820",
     "http://10.77.0.1:18820",
 )
+
+START_A_SERVER_HINT: str = (
+    "Start one first (for example `llama-server -hf <model> --port 8080`, or Ollama), "
+    "or point --backend at the one you have. README.md, Quick Start, has both paths."
+)
+
+_HELIOS_FAILURE = re.compile(r"^Helios /v1/\S+ failed \((\d+)\): (.*)", re.S)
+
+
+def backend_down_message(url: str, *, auto: bool = False) -> str:
+    """Two sentences for a missing model server: what was tried, and what to start."""
+    if auto:
+        ports = ", ".join(str(port) for port, _, _ in STANDARD_LOCAL_BACKEND_PROBES)
+        tried = f"Tried the usual local ports ({ports}) and no model server answered."
+    else:
+        tried = f"Tried {url or 'the backend'} and no model server answered."
+    return f"{tried}\n{START_A_SERVER_HINT}"
+
+
+def backend_error_message(url: str, exc: BaseException) -> Optional[str]:
+    """The same for an error raised in the middle of a turn. None: it is not about the server."""
+    status: Optional[int] = None
+    if isinstance(exc, OSError) and not isinstance(exc, (urllib.error.URLError, ConnectionError, TimeoutError)):
+        return None
+    if isinstance(exc, urllib.error.HTTPError):
+        status = exc.code
+    elif isinstance(exc, RuntimeError):
+        failure = _HELIOS_FAILURE.match(str(exc))
+        if not failure:
+            return None
+        if "<urlopen error" not in failure.group(2):
+            status = int(failure.group(1))
+    if status is None:
+        return backend_down_message(url)
+    return (
+        f"The model server at {url or 'the backend'} answered HTTP {status} to this request.\n"
+        "Check that --backend and --adapter fit that server (--adapter openai for llama.cpp, Ollama or vLLM)."
+    )
+
 
 _LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 

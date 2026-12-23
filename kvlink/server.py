@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KVDeck v0.5.1 Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
+"""KVDeck Stateful HTTP & OpenAI-Compatible Workspace Server (stdlib-only).
 
 Exposes ALL THREE planes of the KVDeck Split-Plane Engine over HTTP JSON + SSE:
 
@@ -554,7 +554,7 @@ def make_handler(state: KVLinkServerState):
                     "ok": True,
                     "service": "kvlink-server",
                     "backend": "llama_cpp",
-                    "version": "0.5.1",
+                    "version": __version__,
                     "model": state.client.ready_info["model"],
                     "hard_min_max_new": HARD_MIN_MAX_NEW,
                     "rev": w.rev,
@@ -1505,19 +1505,22 @@ def main() -> None:
         min_brick_tokens=256,
         max_new=HARD_MIN_MAX_NEW,
     )
-    client = KVLinkDaemonClient(
-        daemon_bin=args.daemon_bin,
-        model_path=args.model,
-        gpu_id=args.gpu,
-        n_ctx=args.n_ctx,
-        writer_ctx=args.writer_ctx,
-        kv_type=args.kv_type,
-        nvme_offload_dir=args.nvme_offload_dir,
-        max_write_gb_per_day=args.max_write_gb_per_day,
-        ram_floor_gib=args.ram_floor_gib,
-        micro_loop_weights=args.micro_loop_weights,
-        micro_loop_pack_dir=args.micro_loop_pack_dir,
-    )
+    try:
+        client = KVLinkDaemonClient(
+            daemon_bin=args.daemon_bin,
+            model_path=args.model,
+            gpu_id=args.gpu,
+            n_ctx=args.n_ctx,
+            writer_ctx=args.writer_ctx,
+            kv_type=args.kv_type,
+            nvme_offload_dir=args.nvme_offload_dir,
+            max_write_gb_per_day=args.max_write_gb_per_day,
+            ram_floor_gib=args.ram_floor_gib,
+            micro_loop_weights=args.micro_loop_weights,
+            micro_loop_pack_dir=args.micro_loop_pack_dir,
+        )
+    except FileNotFoundError as exc:
+        raise SystemExit(f"kvlink-server: {exc}")
     state = KVLinkServerState(
         client,
         cfg,

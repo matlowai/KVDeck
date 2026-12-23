@@ -51,6 +51,7 @@ gemma4 = [
 dev = [
   "pytest>=8.0.0",
   "numpy>=1.26.0",
+  "websockets>=12.0",
 ]
 
 [project.urls]
@@ -91,6 +92,7 @@ packages = [
   "kvlink._studio_v2_assets.themes",
   "kvlink._studio_v2_assets.vendor",
   "kvlink._docs_assets",
+  "kvlink._pi_extension",
 ]
 
 [tool.setuptools.package-dir]
@@ -98,8 +100,10 @@ kvlink = "kvlink"
 "kvlink._studio_assets" = "studio"
 "kvlink._studio_v2_assets" = "studio_v2"
 "kvlink._docs_assets" = "docs"
+"kvlink._pi_extension" = "pi_extension"
 
 [tool.setuptools.package-data]
+"kvlink._pi_extension" = ["*.ts", "*.json", "*.md"]
 "kvlink._studio_assets" = [
   "*.html",
   "*.js",

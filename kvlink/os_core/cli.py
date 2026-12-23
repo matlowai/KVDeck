@@ -27,7 +27,13 @@ from kvlink.studio.adapters import (
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.typed_text import as_typed
 
-from .backend_discovery import compute_effective_max_tokens, discover_backend, discover_sidecar
+from .backend_discovery import (
+    backend_down_message,
+    backend_error_message,
+    compute_effective_max_tokens,
+    discover_backend,
+    discover_sidecar,
+)
 from .boot_canary import run_boot_canary
 from .runtime import KVOSRuntime
 
@@ -429,14 +435,25 @@ def run_one_shot(
     )
     last_tool_args: dict[str, Mapping[str, Any]] = {}
     saw_content = False
-    for ev in stream:
+    try:
+        for ev in stream:
+            if mode == "json":
+                out.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
+                out.flush()
+            else:
+                if ev.get("type") == "content":
+                    saw_content = True
+                _render_text_event(ev, out, last_tool_args=last_tool_args)
+    except (OSError, RuntimeError) as exc:
+        message = backend_error_message(str(getattr(os_rt.adapter, "base_url", "") or ""), exc)
+        if message is None:
+            raise
         if mode == "json":
-            out.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
-            out.flush()
+            out.write(json.dumps({"type": "error", "error": message}, ensure_ascii=False) + "\n")
         else:
-            if ev.get("type") == "content":
-                saw_content = True
-            _render_text_event(ev, out, last_tool_args=last_tool_args)
+            out.write(("\n" if saw_content else "") + message + "\n")
+        out.flush()
+        return 2
     if mode == "text" and saw_content:
         out.write("\n")
         out.flush()
@@ -663,7 +680,10 @@ def _probe_loopback_json(url: str, path: str, *, timeout_s: float = 0.8) -> Opti
 
 
 def _default_pi_extension_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "pi_extension"
+    """`pi_extension/` in a checkout, `kvlink/_pi_extension/` in an installed package."""
+    here = Path(__file__).resolve()
+    checkout = here.parents[2] / "pi_extension"
+    return checkout if (checkout / "index.ts").is_file() else here.parents[1] / "_pi_extension"
 
 
 def _find_pi_binary(explicit: Optional[str] = None) -> Optional[str]:
@@ -865,7 +885,10 @@ def run_pi_launcher(
 
         if not canary_ok:
             badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
-            out_s.write(f"{badge}\nRefusing to launch pi: Boot Canary failed (pass --allow-offline or fix policy).\n")
+            why = ""
+            if "backend_reachability" in ((canary_dict or {}).get("failed_checks") or []):
+                why = backend_down_message(disc.url, auto=str(args.backend).strip().lower() == "auto") + "\n"
+            out_s.write(f"{badge}\n{why}Refusing to launch pi: Boot Canary failed (pass --allow-offline or fix policy).\n")
             out_s.flush()
             return 2
 
@@ -970,7 +993,10 @@ def run_chat_launcher(
 
     if not canary_ok:
         badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
-        out_s.write(f"{badge}\nRefusing to start chat: Boot Canary failed.\n")
+        why = ""
+        if "backend_reachability" in ((canary_dict or {}).get("failed_checks") or []):
+            why = backend_down_message(disc.url, auto=str(args.backend).strip().lower() == "auto") + "\n"
+        out_s.write(f"{badge}\n{why}Refusing to start chat: Boot Canary failed.\n")
         out_s.flush()
         return 2
 

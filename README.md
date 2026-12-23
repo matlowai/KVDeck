@@ -2,7 +2,34 @@
 
 **Composable, random-access virtual memory for LLM context — editable, relocatable KV-cache blocks with non-destructive context compaction.**
 
-> **Naming & Provenance Note:** Originally published **December 5, 2026** as [`matlowai/KVLink`](https://github.com/matlowai/KVDeck/commit/3962776133bfb1e4ebb04baaed14ed70161b9917) (GitHub Repo ID `1485377239`); renamed **in place** to **`matlowai/KVDeck`** (preserving full commit history, original creation timestamp, and automatic GitHub redirects) to avoid naming collision with Yang et al., *KVLink: Accelerating Large Language Models via Efficient KV Cache Reuse* (NeurIPS 2025, `arXiv:2502.16002`). Internal Python package (`kvlink`), CLI commands (`kvlink-studio`), and C++/CUDA identifiers remain `kvlink` for 100% backward compatibility.
+**To try it you need a model server that is already running** (llama.cpp, Ollama, vLLM, ...). KVDeck is not a model and does not include one. You also need Python 3.11 or newer.
+
+**I have no server** (Linux x86-64, CPU is enough, about 0.5 GB of downloads):
+
+```bash
+# Terminal 1: llama.cpp's prebuilt server (25 MB). The first start also downloads a small model (400 MB).
+curl -LO https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-ubuntu-x64.tar.gz
+tar xzf llama-b13642-bin-ubuntu-x64.tar.gz
+./llama-b13642/llama-server -hf bartowski/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M --port 8080
+
+# Terminal 2
+python3 -m venv .venv && . .venv/bin/activate     # Debian/Ubuntu: apt install python3-venv
+pip install "git+https://github.com/matlowai/KVDeck.git"
+echo "The code word is MARIGOLD." > notes.txt
+kvdeck chat --no-tools -p @notes.txt "What is the code word?"
+```
+
+A model this small only shows that the pieces work. Other systems: take the matching file from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases).
+
+**I have a server:** install as above, then
+
+```bash
+kvdeck chat                                   # looks on the usual ports (llama.cpp 8080, Ollama 11434, vLLM 8000, ...)
+kvdeck chat --backend http://127.0.0.1:8080   # or say where it is; `-p @file "question"` asks once
+kvlink-studio --adapter openai --backend http://127.0.0.1:8080 --workspace .   # web page on http://127.0.0.1:8770
+```
+
+`--no-tools` above stops the model from reading, editing or running anything; without it `kvdeck chat` can do all three in the current folder. More commands: [Quickstart](docs/QUICKSTART_PI_AND_CHIMERA.md).
 
 [![Open In Colab — Mid-Bus Yoink](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_midbus_yoink_playground.ipynb)
 [![Technical Report & Videos](https://img.shields.io/badge/Live_Showcase_%26_Videos-matlowai.github.io%2FKVDeck-2563eb?logo=githubpages)](https://matlowai.github.io/KVDeck/)
@@ -10,8 +37,6 @@
 [![Hugging Face Adapters](https://img.shields.io/badge/Hugging_Face-MATLOWAI%2FKVDeck-f59e0b?logo=huggingface)](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b)
 
 [Quickstart: `kvdeck chat` & Chimera Chat](docs/QUICKSTART_PI_AND_CHIMERA.md) · [Modular Seam Packs RFC](docs/SEAM_PACKS_RFC.md) · [Convergence Timeline](docs/CONVERGENCE_AND_ATTRIBUTION.md) · [Clean-Room & Licensing](docs/CLEAN_ROOM_AND_LICENSING.md) · [12-Module CPU Course (`M00–M11`)](docs/course/README.md) · [`pi-kvdeck` + `kvdeckd`](pi_extension/README.md) · [`Keystone-KVB`](kvlink/keystone_kvb.py) · [HF Space (`$0` CPU / ZeroGPU)](hf_space/README.md) · [Watch Launch Videos & Technical Report](https://matlowai.github.io/KVDeck/) · [Read Technical Report Preview PDF (`38 pp`, seeking review)](docs/papers/kvdeck_technical_report_preview.pdf) · [6-Cell Colab Playground](examples/kvlink_midbus_yoink_playground.ipynb) · [KVDeck Studio](studio/) · [Multi-Arch `kvlink/arch/`](kvlink/arch/) · [Roadmap](ROADMAP.md) · [Architecture](docs/ARCHITECTURE.md) · [Scoreboard](docs/SCOREBOARD.md)
-
----
 
 ## Our journey so far
 
@@ -31,18 +56,14 @@ We compile each file into a **memory brick**, a stored piece of the model's KV c
 
 Most numbers and recordings further down are from early December. They used the old law and mostly questions that one file could answer.
 
----
+## Words used below
 
-## Choose Your Door
-
-| Door 1 — Try in 60 Seconds (Any OpenAI-Compatible Server) | Door 2 — Blackwell Direct Neural Audio & Cold Lattice `.kvb` (HF Wave 3) |
-| :--- | :--- |
-| **Works today on `llama.cpp`, `Ollama`, `vLLM`, `SGLang`, or cloud APIs** — zero third-party Python dependencies (`pip install -e .`). | **Drop-in hardware superpowers for SM120 Blackwell / Flare hosts** — attach modular organs to a frozen `Qwen4-35B-A3B` brain with zero weight updates. |
-| **Terminal Agent (`kvdeck chat`):** `45 ms` boot, **`97.88%`** MCP `T0` prompt savings, `hashline` edits, `Ctrl+O` session tree, blind `/check` verification, and modular [`kvdeck pack`](docs/SEAM_PACKS_RFC.md). | **Direct Neural Audio (`PlatoEar v5`):** `76 MB` continuous audio bridge (**`8.46%` WER**, **`0.00000000`** Text KL), `1.27 MB` `20 ms` music-proof barge-in (**`0/24`** `0 dB` FLAC FP), and **`SteerSpeech`** (`0` clicks). |
-| **Studio & Chimera Chat (`kvlink-studio`):** Append-only `.kvcore/` memory, swipe-anchored state snapshots, and batched JSON sidecars over standard HTTP. | **Cold Lattice `.kvb` Hydration:** **`6.81×`** PCIe Gen5 `.kvb` hydration + `22.75 GB/s` `O_DIRECT` read-only pinned libraries with `0 B` active SSD spill. |
-| **Start here:** `pip install -e . && kvdeck chat --backend auto`<br/>Read: [Quickstart Guide](docs/QUICKSTART_PI_AND_CHIMERA.md) · [Seam Packs RFC](docs/SEAM_PACKS_RFC.md) · [Convergence Timeline](docs/CONVERGENCE_AND_ATTRIBUTION.md) · [Clean-Room & Licensing](docs/CLEAN_ROOM_AND_LICENSING.md) | **Start here:** Pull Wave 3 organs from [`MATLOWAI`](https://huggingface.co/MATLOWAI) & launch `hyperflare-inference` (see [Project Chimera Stack Map](#project-chimera-end-to-end-stack-map-active-research-alpha) below). |
-
----
+- **KV cache:** what a model has already worked out about the text it read. A **brick** is that, stored for one file (`.kvb` is its file format). **Hydration** is loading bricks from disk back into GPU memory.
+- **T0:** the opening text bricks are compiled behind. **Law:** a measured rule for joining bricks. **Table 62e** and the like: numbered results in the technical report.
+- **RetconShear (B10):** replacing or removing text that is already loaded, so that the model stops seeing the old version.
+- **Chimera:** our voice and audio add-ons. Its **organs** are small extra parts attached to a model without retraining it ([stack map](#project-chimera-end-to-end-stack-map-active-research-alpha)).
+- **Flare / Helios** ([`hyperflare-inference`](https://github.com/matlowai/hyperflare-inference)): our server fork that can mount bricks directly. **SM120 / Blackwell:** NVIDIA's current workstation GPUs.
+- Codes such as `A12d-5M` are our experiment names.
 
 ## What's New (December 2026 · `v0.5.2`)
 
@@ -54,8 +75,6 @@ Most numbers and recordings further down are from early December. They used the 
 - **Tables 74 / 78 / 84 / 87 / 64 (`Chimera-Qwen4` Audio Immunity, Click-Free `p302` Cure & `441 KB` Self-Gating QSA):** **`Exp X5-v2`** holds **`0.00 pp` bridge degradation through `+6 dB` fan noise** (`93.75%` C1 / `83.33%` C2 SA / `75.0%` unseen VCTK QA == `12B` Oracle, `0.00000000` `gate=0` KL); **`StatefulCausalStreamDecoder`** (`+116.6 dB` SNR, `0` clicks) + **single-speaker `p302` `10.74 dB` expressive cure** (`p = 3.05e-5`, speaker ID `p = 6.28e-7`) + real-room `RT60` reverb (`D10-v3` `93.8%`, `Duplex-JEPA >= 96.26%` Calm `α=0`) + `CH1` `299 ms` (`5.22×`) speculative listening; and **`CH3-v2` `441 KB` Full-Rank Self-Gating QSA `[L15, L19, L23]` Adapter** (**`0.000000` Base-KV KL** across `5,037` unseen tokens, **`G2 = ∞`**, **`+56.0 pp`** untagged steering, **`0` external hooks**).
 - **Table 56 (`Hippo-v3` Scattered Micro-Brick Rescue) & `Keystone-KVB`:** `Hippo-v3` hits **`65.62%`** on Prospective v2 — beating `Qwen3-Embedding` Dense-RAG (`62.50%`) at **`-86.89%`** less query prefill (`margin_mode="top_m_vs_median"`, `jepa_gdn_ortho_sym_norm`); `Keystone-KVB` delivers **`0.247 ms`** @ `131k` 3-way FlashDecoding and **`100%` (`16/16`)** zero-shot paraphrase recovery ([`docs/KEYSTONE_KVB_FLASHDECODING_SPEC.md`](docs/KEYSTONE_KVB_FLASHDECODING_SPEC.md)).
 - **12-Module Interactive CPU Course (`M00–M11`), `pi-kvdeck` & `$0` HF CPU Space Presets:** Hands-on lessons refreshed to full Tables 62e–92 parity + 12 executable `.ipynb` permutation labs (`<5s` each on CPU, zero `torch`, [`docs/course/README.md`](docs/course/README.md)), zero-npm `pi 1.9.0` extension over loopback HTTP/MCP (`127.0.0.1:18740`, [`pi_extension/README.md`](pi_extension/README.md)), 1-env-var Pure Apache-2.0 presets in [`hf_space/`](hf_space/) for GPU (`olmicro-2.7b-base`) and `$0` Free CPU Spaces (`olmicro-810m/275m`, `Qwen3.5-0.8B`, `Qwen2.5-0.5B`), and standing **`262,144` (`256k`)** thinking-model output allowance (`65,536` hard floor).
-
----
 
 ## Watch & Try KVDeck in 60 Seconds
 
@@ -76,7 +95,7 @@ All 9 notebooks include verified embedded outputs and auto-bootstrap `KVDeck` in
 | **2** | [**Parallel KV-Remix Rule Classifiers**](examples/kvlink_parallel_rule_classifier_remix.ipynb)<br/><sub>Zero-Prefill Agentic Supervision</sub> | **Free Colab T4** (`15 GB`, ungated) | Precompile rule packs + codebase bricks once behind `T0`, remix arbitrary subsets across 6 supervision lanes (`0` re-prefill). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_parallel_rule_classifier_remix.ipynb) |
 | **3** | [**Why Naive KV Breaks on Llama-3 vs. KVDeck**](examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb)<br/><sub>4 Canonical Dense-RoPE Failure Modes</sub> | **Free Colab T4** (`15 GB`, ungated; `Llama-3-8B` receipts embedded) | Reproduces Missing BOS Sink, No-RoPE concat, Cold Independent compile, and Reorder drift — side-by-side Gold vs. Broken vs. Fixed KL. | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/why_naive_kv_breaks_llama_vs_kvlink.ipynb) |
 | **4** | [**Olmicro 2.7B — 100% NoPE Zero-Rotation**](examples/kvlink_olmicro_nope_zero_rotation.ipynb)<br/><sub>Arch #4: `allenai/olmicro-2.7b-base` (`6` Global + `24` GDN)</sub> | **Free Colab T4 / HF ZeroGPU** (`~5.0 GiB` VRAM, ungated) | Live **`0.000000 nats`** NoPE invariance (`0` key rotation across 3 orders), `decay_blend` (`0.0053 nats`) vs. `naive_zero` (`3.601 nats`) GDN shootout, live Mid-Bus Edit/Yoink/Reload (`13.8s`). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_olmicro_nope_zero_rotation.ipynb) |
-| **5** | [**Inkling 2 Mini — Bounded-Local `mod 1152` Rings**](examples/kvlink_inkling2_relpos_local_rings.ipynb)<br/><sub>Arch #3: `0` GDN · `0` RoPE Shift · `40` SWA-1024 + `8` Global RelPos</sub> | **Free Colab CPU/T4** (Adapter & Ring Math) · **Blackwell SM120** (Live Helios Receipts) | Verifies exact `mod 1152` ring remapping + 5-arch table on any CPU/T4; embeds live GPU 1 Helios Arch #3 receipts (**`23/23 = 100%`**, `1.25–1.83 ms`, `0` leaks, `0/6` cutoffs @ `64k` floor; Helios [`feat/arch3-inkling2-arch-profile @ 72381527`](https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile)). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb) |
+| **5** | [**Inkling 2 Mini — Bounded-Local `mod 1152` Rings**](examples/kvlink_inkling2_relpos_local_rings.ipynb)<br/><sub>Arch #3: `0` GDN · `0` RoPE Shift · `40` SWA-1024 + `8` Global RelPos</sub> | **Free Colab CPU/T4** (Adapter & Ring Math) · **Blackwell SM120** (Live Helios Receipts) | Verifies exact `mod 1152` ring remapping + 5-arch table on any CPU/T4; embeds live GPU 1 Helios Arch #3 receipts (**`23/23 = 100%`**, `1.25–1.83 ms`, `0` leaks, `0/6` cutoffs @ `64k` floor; Helios [`archive/feat/arch3-inkling2-arch-profile @ 72381527`](https://github.com/matlowai/hyperflare-inference/tree/archive/feat/arch3-inkling2-arch-profile)). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_inkling2_relpos_local_rings.ipynb) |
 | **6** | [**Qwen4-35B-A3B-FP8 (Pure PyTorch) & Live `KV-OS v2`**](examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb)<br/><sub>Arch #1: `10` QSA Sparse + `30` GDN + Pi-Inspired `ConstitutionalWatcher`</sub> | **Blackwell 96 GiB** (`55.2 GiB` VRAM live) · **Free Colab T4 Auto-Fallback** (`Qwen2.5-3B`) | Live `Qwen4-35B-A3B-FP8` (`MeanGen=174.6t`, `0/10` cutoffs @ `64k`): Mid-Bus Edit/Yoink/Bit-Identical Reload (`0` leaks), `3/3` Rule-Remix, and live `KV-OS v2` CoW branch + `enforce` veto (`disk_intact=True`). | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_qwen4_qsa_and_kvos_watcher.ipynb) |
 | **7** | [**Multi-Agent Blast Radius Lab (8 Parallel Agents)**](examples/kvlink_multi_agent_blast_radius.ipynb)<br/><sub>Object Files + Linker · Arbitrary Subset/Order Reuse</sub> | **Any CPU or Free Colab** (`0 MiB` VRAM · Optional Live GPU) | Reproduces the Penguin v4 8-agent shared-file edit (`F_02`): Standard Prefix Cache (`428k` tok / `27.6 s`) vs KVDeck (`16.4k` tok / `10.3 s`, `26.1×` less recompute), zero-ghost linker proof, and SSD bandwidth scaling calculator. | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_multi_agent_blast_radius.ipynb) |
 | **8** | [**Live Mid-Decode Hot-Swap & 3-Regime Router (`SIGKV`)**](examples/kvlink_live_hotswap_and_3regime_router.ipynb)<br/><sub>Wave 1-A `A3_new_notice_sig` · Law #15 · Wave 1-B `flag_only`</sub> | **Any CPU or Free Colab** (`0 MiB` VRAM · 114-Run GPU Receipts) | Hands-on sweep of `route_hotswap_regime` (`SILENT_SWAP` / `CANCEL_RESTART` / `A3_new_notice_sig` / `DEFER_STERILE_COCKPIT`), AST `new_signature=` extraction, Channel 2 `flag_only=True`, `#376` compose guard, and `< 20 KiB` residual policy fitting. | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_live_hotswap_and_3regime_router.ipynb) |
@@ -87,15 +106,13 @@ All 9 notebooks include verified embedded outputs and auto-bootstrap `KVDeck` in
 | Architecture | Positional | K-Rot | Layer / State Geometry | KV Brick Weight | KVDeck Fit & Live Receipt Status |
 | :--- | :--- | :---: | :--- | :---: | :--- |
 | **`Qwen4-35B-A3B`** (`qwen4_gdn_mrope`) | MRoPE (`rot=64`) | Yes | `10` QSA Sparse + `30` GDN | **`10.6 KiB/tok`** FP8 (`10.9` padded) | **Tier-1 Production Reference** — `9/12` SWE-bench, `40/40` RepoQA, live pure-PyTorch & Helios |
-| **`Inkling 2 Mini`** (`inkling2_local_relpos`) | Learned RelPos | **No** | `8` Global + `40` Local SWA-1024 (`0` GDN) | **`16.0 KiB/tok`** global FP8 (`~20.5` incl. state) | **Tier-1 Bounded-Local (`0` LoRA)** — **`23/23` (`100%`)** surgery, **exact `9/12 == 9/12` SWE-bench (`16.8×` TTFT; wall/gen mixed)** & **`40/40` strict RepoQA up to `135.6k`t (`28.3×` TTFT)** ([Stage 33E](docs/STAGE33E_INKLING2_CODING.md), [Helios `72381527`](https://github.com/matlowai/hyperflare-inference/tree/feat/arch3-inkling2-arch-profile)) |
+| **`Inkling 2 Mini`** (`inkling2_local_relpos`) | Learned RelPos | **No** | `8` Global + `40` Local SWA-1024 (`0` GDN) | **`16.0 KiB/tok`** global FP8 (`~20.5` incl. state) | **Tier-1 Bounded-Local (`0` LoRA)** — **`23/23` (`100%`)** surgery, **exact `9/12 == 9/12` SWE-bench (`16.8×` TTFT; wall/gen mixed)** & **`40/40` strict RepoQA up to `135.6k`t (`28.3×` TTFT)** ([Stage 33E](docs/STAGE33E_INKLING2_CODING.md), [Helios `72381527`](https://github.com/matlowai/hyperflare-inference/tree/archive/feat/arch3-inkling2-arch-profile)) |
 | **`Olmicro 2.7B`** (`olmicro_nope_gdn`) | **100% NoPE** | **No** | `6` Global + `24` GDN | **`24.0 KiB/tok`** BF16 (`12.0` FP8) | **Tier-1 Free Colab T4 / HF Space** — `0.000000 nats` NoPE shift, `decay_blend` `0.0053` vs. `3.601 nats` `naive_zero` |
 | **`Llama-3-8B` / `Qwen2.5`** (`rope_standard`) | NeoX RoPE | Yes | `32`–`36` Dense Global (`0` GDN) | `128.0 KiB/tok` BF16 (Llama-3) | **Tier-2 Classic RoPE Baseline** — Live 4-failure-mode + 6-lane Rule-Remix notebooks |
 | **`Gemma 4` (`E4B` / `12B` / `26B-A4B` / `31B`, Pure Apache-2.0)** (`gemma4_hybrid_prop_rope`) | `D/2`-Stride Prop-RoPE | Yes | Pure SWA + Global + KV-Sharing (`0` GDN, no QSA) | `8.0 KiB` FP8-eq marginal (`E4B`) · **`112.6–450.6 KiB/tok`** (`26B/31B`) | **Live Tier-3 Pure-Attention Control & Triple-Crown `.kvcore/` `RetconShear` *(B10)*** — **`8/8 == 8/8`** on live `gemma-4-E4B-it` (`KL=0.021` vs `0.863` **`40.3×` NeoX collapse**; [`Stage 34`](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md)) + **`100.0%` EM / `0.0%` stale bleed through `PI Depth 200` (`605` events)** on `google/gemma-4-{12B,31B}` (**`120.54×`** `12B` / **`23.02×`** `31B` wave speedups, `80/80` `D=10..200`, `p=1.65e-24`) + **`A12c-v3` `2M` (`8.0×` beyond `256k` native, `100%` Oracle retention)** ([Apache-2.0](https://gemma.ai/resources/apache-2/)) |
 
 - **Interactive Browser Flight Recorder (Zero GPU):** [Scrub the live 80.5s vs. 101.2s Blackwell Agentic Race](https://matlowai.github.io/KVDeck/demo/kv_os_agentic_arena_replay.html).
 - **Hugging Face Companion Weights & Demos:** [`MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b`](https://huggingface.co/MATLOWAI/kvlink-glue-dpo-qwen4-35b-a3b) (36.9 MiB No-MoE DPO adapter) · [`MATLOWAI/kvlink-think-loop-detector-v1`](https://huggingface.co/MATLOWAI/kvlink-think-loop-detector-v1) (`5.25 KiB` over-thinking sensor) · Turnkey HF Space Dockerfile with 1-env-var Pure Apache-2.0 presets for both ZeroGPU/T4 (`allenai/olmicro-2.7b-base`) and `$0` Free CPU Spaces (`olmicro-810m-base`, `olmicro-275m-base`, `Qwen3.5-0.8B`, `Qwen2.5-0.5B-Instruct`) in [`hf_space/`](hf_space/).
-
----
 
 ## Why KVDeck
 
@@ -107,7 +124,7 @@ Standard LLM serving engines treat the KV cache as a strictly **append-only pref
 
 **KVDeck makes cached context composable rather than append-only.** Source files and conversation episodes are compiled into **KVBricks** (`.kvb` / `KVB2-FP8`) or **L1 Checkpointed Resident Slots**, then linked, moved, patched in place, evicted, or shared across agents of the same workspace (`76–87 ms` host→GPU link / `168 ms` TTFT vs. `3,838 ms` native on the open `llama.cpp` daemon included in this repo; `1.17–1.22 ms` GPU-to-GPU link on the public Flare/Helios SM120 fork) followed by a compact AST/import join-table right before generation. A new file must be compiled behind the files that are already loaded, or look-alike files can hide each other, so a brick belongs to its workspace ([why](docs/journey/how-a-perfect-law-fell.md)). These times are for joining and for the first word, without compiling beforehand.
 
-> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly. In early December KVDeck matched native on `Qwen4-35B-A3B` on small coding sets with 10 empirical laws, of which [one has since fallen](docs/ENGINE_LAWS_STATUS.md), + two-sided `BpeValidPagePadder` (`22,000/22,000 = 100.0%` legal seam-remainder cases across `400` pairs × `11` remainders × `5` tokenizers, [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md)). Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`, with an optional `0.947 ms` `sm_120a` CUDA K-shift fast-path on `f16` KV and transparent bit-exact generic fallback on `q8_0`/other GPUs); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/kvlink-phase3-v071)) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Pluggable multi-architecture adapters (`kvlink/arch/`: `RoPE`, `NoPE+GDN`, `RelPos+Local`, `Gemma4`, `Qwen3.5/4`), dense `Qwen3.8-27B` (`6/12`), **`Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA: `23/23` surgery + exact `9/12 == 9/12` SWE-bench `eval12` at `16.8×` TTFT + `40/40` strict RepoQA up to `135.6k`t at `28.3×` TTFT, [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md))**, `Olmicro 2.7B` (`0.000000 nats` NoPE), **`Gemma 4 E4B` (`8/8 == 8/8` `D/2` Prop-RoPE control vs `40.3×` NeoX collapse, [`docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md`](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md))**, and 9 live Colab notebooks are now shipped; broader non-Qwen architectures (DeepSeek MLA+DSA, full SWE-bench-500 scale) remain open tracks ([Issue #3](https://github.com/matlowai/KVDeck/issues/3)).
+> **Honest scope:** Separate compilation is *not* mathematically bit-identical to monolithic causal prefill — naive stitching fails badly. In early December KVDeck matched native on `Qwen4-35B-A3B` on small coding sets with 10 empirical laws, of which [one has since fallen](docs/ENGINE_LAWS_STATUS.md), + two-sided `BpeValidPagePadder` (`22,000/22,000 = 100.0%` legal seam-remainder cases across `400` pairs × `11` remainders × `5` tokenizers, [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md)). Link speed is not total end-to-end speedup (single-shot `<think>` generation still dominates; multi-turn edit loops run `2.1×–2.7×` faster end-to-end). Open `llama.cpp` shares compiled bricks in host RAM and copies into VRAM per view (`10–13.5 GB/s`, with an optional `0.947 ms` `sm_120a` CUDA K-shift fast-path on `f16` KV and transparent bit-exact generic fallback on `q8_0`/other GPUs); the public Flare/Helios fork ([`matlowai/hyperflare-inference`](https://github.com/matlowai/hyperflare-inference/tree/archive/kvlink-phase3-v071)) shares physical VRAM pages copy-on-write on `/v1/kv/patch` and copies + MRoPE-shifts ephemeral pages on reordered `/v1/kv/mount` (reclaimed via RAII with `0` leaked pages across multi-brick and overlapping single-brick views, `49/49` Rust tests). Pluggable multi-architecture adapters (`kvlink/arch/`: `RoPE`, `NoPE+GDN`, `RelPos+Local`, `Gemma4`, `Qwen3.5/4`), dense `Qwen3.8-27B` (`6/12`), **`Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA: `23/23` surgery + exact `9/12 == 9/12` SWE-bench `eval12` at `16.8×` TTFT + `40/40` strict RepoQA up to `135.6k`t at `28.3×` TTFT, [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md))**, `Olmicro 2.7B` (`0.000000 nats` NoPE), **`Gemma 4 E4B` (`8/8 == 8/8` `D/2` Prop-RoPE control vs `40.3×` NeoX collapse, [`docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md`](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md))**, and 9 live Colab notebooks are now shipped; broader non-Qwen architectures (DeepSeek MLA+DSA, full SWE-bench-500 scale) remain open tracks ([Issue #3](https://github.com/matlowai/KVDeck/issues/3)).
 
 ```text
   [ T0: Warm Anchor (>=512t) ]  ──▶  [ T1: Mounted File / Episode Bricks ]  ──▶  [ T2: Hot Open-Tab ]  ──▶  [ AST Join-Table + Query Tail ]
@@ -118,8 +135,6 @@ Standard LLM serving engines treat the KV cache as a strictly **append-only pref
                                             [ Archived Vault (RAM / NVMe) ]
                                             verbatim KVB2-FP8 / .kvb modules
 ```
-
----
 
 ## Interactive Live Workspace: KVDeck Studio
 
@@ -168,8 +183,6 @@ Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **
 - **Built-In Browser-Agnostic Helper Agent (`🤖 Helper`):** Works in Firefox, Safari, and Chrome even without Chrome's experimental WebMCP flag — explains concepts from your live LLM + zero-VRAM Companion KB (`docs_kb`), opens popovers/tabs, and lights up widgets directly.
 - **Recovery Hub:** When finished or paused, choose **Try It Yourself (Interactive Mode)** (after Watch Me), **Return to Prior State**, **Try Another Tutorial**, **Load a Project**, or **Start Fresh Session**.
 
----
-
 ## Interactive 3D Lab: KVDeck Spatial Lens
 
 [`tools/spatial_lens/`](tools/spatial_lens/) provides a focused 3D/2D silicon bench demo for guided mid-bus surgery (`Mice → Squirrels → Raccoons` → live swap to `Rabbits` in `0.43 ms` with `0` ghosts) and side-by-side Append-Only vs. KVDeck VRAM comparison.
@@ -183,8 +196,6 @@ Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **
 4. **Physical `96 GiB` VRAM Comparison (KVDeck vs. Append-Only):** ![Physical 96 GiB Blackwell GPU VRAM Block Graph comparing New-Way KVDeck vs Old-Way Append-Only](docs/assets/spatial_lens_vram_map.png)
 
 </details>
-
----
 
 ## Research update · December 12, 2026
 
@@ -239,8 +250,6 @@ Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **
 - **Neutral-Text Audio Dormancy:** `CH3-v2`'s text-calibrated `L15` Mahalanobis self-gate stays dormant (`g_ch3 = 0.0000`) on neutral-text spoken audio turns and requires Audio-KV or external `D10-v2` gating.
 - **Angry Axis Acoustic Ceiling:** `SteerSpeech-CH3v3` cures raw mean-diff static blowups across `19/20` dial steps (`angry α=0.75` and `sad α=1.00`), but hits `MOSS-TTS-Realtime`'s acoustic stability cliff at `angry α=1.00` — always clamp **`α_max_angry = 0.75`**.
 - **`.kvcore/` Autonomous Coding Solve Rate:** Pooled `N=48` solve rate is an honest **`KILL`** (`14.58%` vs `20.83%`, `p = 0.5488`; `G1/G2 PASS`: `426.8×↓` tombstones, `-37.6%` tokens, `1.25×` Solved/GPU-Hr).
-
----
 
 ## Verified Benchmarks
 
@@ -308,8 +317,6 @@ To compare directly on the **exact 3B pure-attention model** Yang et al. trained
 | **Context Scaling (`8k` / `16k` / `32k`, `M=8`)** | `16/16` all | **`13/16` / `13/16` / `10/16`** (`0` cutoffs!) | `9/16` / `9/16` / `10/16` | **`+25.0 pp`** at `8k` & `16k` (`10.4×` faster than Gold), and **ties** SFT `KVLink5` at `32k` (`10/16`, `14.8×` faster, `0` cutoffs) after passive Join-Table footer fix (`PR #25`). Across all 10 composable axes: **`110/153` (`71.9%`) vs. `73/153` (`47.7%`, `+24.2 pp`, `9W / 1T / 0L`)**. |
 | **General Retention (GSM8K)** | `24/50` *(ours)* | Frozen (`0.0 pp` weight drift) | `30/50` *(ours, `p=0.18`)* · `-6.7 pp` *(paper)* | Single-turn `N=50` was non-significant (`p=0.18`); Yang et al.'s full `1,319`-item Table 2 shows `-6.7 pp` (3B) / `-9.4 pp` (8B) SFT drift. |
 
----
-
 ## Architecture & Empirical Engine Laws
 
 Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such as Qwen4's `30` Gated DeltaNet recurrent layers + `10` QSA sparse attention layers). Through controlled ablations documented in [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) and [`docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md`](docs/MODULAR_KVBRICKS_GENTIME_ANALYSIS.md), we wrote down **10 empirical laws** and **4 low-level guards**. Most were measured on one model. Law 10 has since fallen, and the others are waiting to be checked again [model by model](docs/ENGINE_LAWS_STATUS.md):
@@ -332,45 +339,50 @@ Naive KV stitching degrades rapidly on hybrid linear-sparse architectures (such 
 - **BPE-Valid Seam Padding (`BpeValidPagePadder`):** Replaces unmerged `[198, 198]` newline padding with seam-verified tokens (`47×` KL drop; lifted L1 Resident to `9/12` SWE-bench at `1.37×` shorter `MeanGen` than Gold Native).
 - **`parse_special = false`:** Prevents literal `<|im_end|>` or `<think>` substrings inside source code from hijacking the KV stream.
 
----
-
 ## Quick Start
 
-### 0. Install (`pip` — Zero Core Dependencies)
+The two short paths are at the [top of this page](#kvdeck). Below is the rest.
+
+### 0. Install
 
 ```bash
-# Core runtime, CLI, Studio & KV-OS (pure Python stdlib, zero external deps)
+# Core runtime, CLI, Studio & KV-OS: no third-party Python packages needed to run
 pip install "git+https://github.com/matlowai/KVDeck.git"
 
 # Optional: Pure PyTorch / Hugging Face transformers playground backend
 pip install "kvlink[transformers] @ git+https://github.com/matlowai/KVDeck.git"
 ```
 
-### 1. Clone & Run the Zero-GPU Unit Tests (`534` Tests)
+### 1. Clone & Run the Zero-GPU Tests
 
 ```bash
 git clone https://github.com/matlowai/KVDeck.git && cd KVDeck
+pip install -e ".[dev]"          # pytest, numpy, websockets; no GPU or torch
 
-# Full CPU dev & course suite (installs pytest + numpy; zero GPU / zero torch required)
-pip install -e ".[dev]" && pytest
+# one test checks Python against the C++ engine and needs it built first (g++)
+mkdir -p build && g++ -O2 -std=c++17 -pthread -Ibackends/llama_cpp/engine -Ibackends/llama_cpp/cuda tests/cpp/test_kvlink_llama_cpp.cpp -o build/test_kvlink_llama_cpp
+pytest tests                     # tests that need torch or `pi` are skipped
 
-# Or pure-stdlib smoke suite with zero third-party packages installed
-python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
+# small smoke test, standard library only
+python3 tests/test_kvlink_unit.py
 ```
 
 ### 2. Try the Pure PyTorch / Hugging Face `transformers` Playground (No C++ Build Needed)
 
 ```bash
-# Launch KVDeck Studio directly on any standard HF model (Olmicro NoPE, Inkling RelPos, Qwen, Llama, Gemma)
+pip install -e ".[transformers]"   # torch and friends: a large download
+# Studio on a standard HF model (Olmicro NoPE, Inkling RelPos, Qwen, Llama, Gemma); the model is downloaded on first use
 python3 -m kvlink.studio.server \
   --host 127.0.0.1 --port 8770 \
   --adapter transformers \
   --model Qwen/Qwen2.5-3B-Instruct
 ```
 
-Or launch the interactive KV-block-native Agent OS REPL (`python3 -m kvlink.os_core`).
+Or launch the interactive KV-block-native Agent OS REPL (`python3 -m kvlink.os_core`; it needs `--backend` and `--adapter openai` for a plain OpenAI-compatible server).
 
 ### 3. Build the Reference `llama.cpp` Daemon (Optional `sm_120a` CUDA K-Shift Fast-Path)
+
+This needs a **patched** llama.cpp, already built, at `../llama.cpp` (or set `LLAMA_EXP_DIR`): see [`backends/llama_cpp/`](backends/llama_cpp/).
 
 ```bash
 # Portable CPU/Metal/Vulkan/CUDA build
@@ -384,15 +396,17 @@ See [`backends/llama_cpp/`](backends/llama_cpp/) for the dual-context daemon (`k
 
 ### 4. Run the OpenAI-Compatible KVDeck Workspace Server
 
+Needs the daemon from step 3 and a GGUF model.
+
 ```bash
-python3 -m kvlink.server --host 127.0.0.1 --port 18095
+python3 -m kvlink.server --host 127.0.0.1 --port 18095 --model /path/to/model.gguf
 ```
 
 Exposes `POST /v1/chat/completions`, `/kvlink/resident/{open,open_dir,sync_dir,patch,step}`, and `/kvlink/workspace/*`.
 
 ### 5. Launch the Interactive Spatial Lens UI
 
-Point it at a live KVDeck / Helios endpoint (`http://127.0.0.1:8010` by default) and any local workspace directory:
+From a checkout of the repository, point it at a live KVDeck / Helios endpoint (`http://127.0.0.1:8010` by default) and any local workspace directory:
 
 ```bash
 python3 tools/spatial_lens/server.py \
@@ -412,27 +426,20 @@ Then open `http://127.0.0.1:8765/` for the live 3D/2D workspace, **Block Explore
 KVDeck Studio pairs a headless Knowledge Graph + Guardrail Reference Monitor + KV Bus kernel (`kvlink/studio/`) with hot-swappable UI skins (`studio/skins/code_ide`, `studio/SKIN_CONTRACT.md`) and reactive WebMCP UI piloting:
 
 ```bash
-# Run the full zero-GPU test suite (534 tests incl. Studio guardrails, adapters, BPE seam audit, Keystone-KVB, OS core, .kvcore & M00-M11 course notebooks)
-pip install -e ".[dev]" && pytest
-# Pure-stdlib fallback (zero external deps):
-python3 -m unittest discover -s tests -p "test_*.py" && python3 tests/test_kvlink_unit.py
-
-# Validate built-in and template skins
+# Validate built-in and template skins (from a checkout)
 python3 studio/validate_skin.py studio/skins/code_ide studio/skins/_template
 
-# Zero-GPU offline launch (explore KVDeck Studio + interactive Watch-Me tutorials immediately!)
+# Without any model server: look around and watch the tutorials. Chat answers need a server.
 kvlink-studio --host 127.0.0.1 --port 8770 --workspace .
 
-# Or launch against a live KVDeck / Helios / OpenAI-compatible backend (http://127.0.0.1:8770)
-kvlink-studio \
-  --host 127.0.0.1 --port 8770 \
-  --workspace . \
-  --backend http://127.0.0.1:8010
+# With an OpenAI-compatible server (llama.cpp, Ollama, vLLM). Studio itself is then at http://127.0.0.1:8770
+kvlink-studio --adapter openai --backend http://127.0.0.1:8080 --workspace .
+
+# With Helios / Flare (the default adapter)
+kvlink-studio --backend http://127.0.0.1:8010 --workspace .
 ```
 
 See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full architecture, security model, and skin authoring guide.
-
----
 
 ## Repository Layout
 
@@ -446,27 +453,18 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 | [`docs/course/`](docs/course/README.md) | 12-Module Interactive CPU Course (`M00–M11` lessons + 12 executable `.ipynb` permutation labs + starter `.kvcore/` bundles + Math/Systems appendices). |
 | [`pi_extension/`](pi_extension/README.md) | `pi-kvdeck` — zero-npm thin `pi 1.9.0` coding-agent extension backed by local `kvdeckd`. |
 | [`examples/`](examples/) | 9 Colab-ready interactive notebooks (`Mid-Bus Yoink`, `Rule-Remix`, `Why Naive KV Breaks`, `Olmicro 2.7B NoPE`, `Inkling 2 Mini RelPos`, `Qwen4-35B-FP8 + KV-OS v2`, `Multi-Agent Blast Radius`, `Live Hot-Swap & 3-Regime Router`, `KV-OS v3 Coding Agent A/B`). |
-| [`docs/BPE_SEAM_AUDIT.md`](docs/BPE_SEAM_AUDIT.md) | 5-tokenizer two-sided BPE seam audit (`22,000/22,000 = 100.0%` legal seams vs. `0.0%` naive space / `0.4%–1.2%` naive newline; closes Issue #2). |
-| [`docs/STAGE33E_INKLING2_CODING.md`](docs/STAGE33E_INKLING2_CODING.md) | Stage 33E `Inkling 2 Mini` (`0` RoPE, `0` GDN, `0` LoRA) live SWE-bench `eval12` (`9/12 == 9/12`, `16.8×` TTFT) & RepoQA `40/40` up to `135.6k`t (`28.3×` TTFT). |
-| [`docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md`](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md) | Stage 34 live `google/gemma-4-E4B-it` pure-attention `D/2` Prop-RoPE control (`8/8 == 8/8`, `KL=0.021`, `5.78×` TTFT vs. `40.3×` NeoX collapse). |
 | [`hf_space/`](hf_space/) | Turnkey Hugging Face Space Docker deployment with 1-env-var Pure Apache-2.0 presets (`olmicro-2.7b-gpu` ZeroGPU/T4 + `olmicro-810m-cpu` / `olmicro-275m-cpu` / `qwen35-0.8b-cpu` / `qwen25-0.5b-cpu` `$0` Free CPU Spaces). |
 | [`studio/`](studio/) | KVDeck Studio 3-pane workbench shell, SDK (`studio-sdk.js`, `sdk.d.ts`), built-in `code_ide` skin, `_template` starter skin, validator (`validate_skin.py`), and [`SKIN_CONTRACT.md`](studio/SKIN_CONTRACT.md). |
 | [`backends/llama_cpp/`](backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
 | [`tools/spatial_lens/`](tools/spatial_lens/) | Interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
 | [`experiments/`](experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
 | [`tests/`](tests/) | Zero-GPU unit & security test suites ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py), [`tests/test_studio_unit.py`](tests/test_studio_unit.py)). |
-| [`docs/papers/kvdeck_technical_report_preview.pdf`](docs/papers/kvdeck_technical_report_preview.pdf) | **Technical Report — Preview Draft (`38 pp`, non-arXiv preview)** seeking community technical review & arXiv endorsement. |
-| [`docs/index.html`](docs/index.html) | Full technical report published on GitHub Pages ([matlowai.github.io/KVDeck](https://matlowai.github.io/KVDeck/)). |
-| [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) | KVDeck Studio v0.2 architecture RFC (pluggable skins, WebMCP reactive UI piloting, `DomainIndexer`, and reference-monitor guardrails). |
-| [`docs/KVLINK_ENGINEERING_JOURNEY.md`](docs/KVLINK_ENGINEERING_JOURNEY.md) | Chronological systems writeup, failure autopsies, Tier-3 demand paging, and mid-`<think>` surgery notes. |
-| [`docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md`](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) | Rust/CUDA SM120 `Flare / Helios` backend blueprint (`KVB2-FP8`, `0.3–1.3 ms` GPU-to-GPU compose). |
-| [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md) | Shared contract and 10-Law parity checklist across inference backends. |
-| [`docs/SCOREBOARD.md`](docs/SCOREBOARD.md) | Complete stage-by-stage A/B benchmark scoreboard and telemetry receipts. |
-| [`ROADMAP.md`](ROADMAP.md) | Shipped milestones, contributor tracks, and open research directions. |
 
----
+Documents: [technical report](docs/index.html) ([PDF preview](docs/papers/kvdeck_technical_report_preview.pdf)) · [scoreboard](docs/SCOREBOARD.md) · [engineering journey](docs/KVLINK_ENGINEERING_JOURNEY.md) · [Studio design](docs/KVLINK_STUDIO_RFC.md) · [backend contract](docs/CROSS_BACKEND_CONTRACT.md) · [Flare blueprint](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) · [BPE seam audit](docs/BPE_SEAM_AUDIT.md) · [Inkling 2 Mini](docs/STAGE33E_INKLING2_CODING.md) · [Gemma 4 control](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md) · [roadmap](ROADMAP.md)
 
 ## License & Citation
+
+> **Naming & Provenance Note:** Originally published **December 5, 2026** as [`matlowai/KVLink`](https://github.com/matlowai/KVDeck/commit/3962776133bfb1e4ebb04baaed14ed70161b9917) (GitHub Repo ID `1485377239`); renamed **in place** to **`matlowai/KVDeck`** (preserving full commit history, original creation timestamp, and automatic GitHub redirects) to avoid naming collision with Yang et al., *KVLink: Accelerating Large Language Models via Efficient KV Cache Reuse* (NeurIPS 2025, `arXiv:2502.16002`). Internal Python package (`kvlink`), CLI commands (`kvlink-studio`), and C++/CUDA identifiers remain `kvlink` for 100% backward compatibility.
 
 - **Code:** Dual-licensed under **[Apache License 2.0](LICENSE-APACHE)** or **[MIT License](LICENSE-MIT)**, at your option. See [NOTICE](NOTICE) and [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Technical Writeups, Reports & Figures (`docs/`):** Licensed under **CC-BY-4.0**.

@@ -1,6 +1,6 @@
 # KVDeck Quickstart: `kvdeck pi`, `kvdeck chat`, & Chimera Chat
 
-Get running in under 2 minutes with zero heavy ML dependencies required for Tier 0. Every CLI flag and slash command below is live-verified on `feat/chimera-live-studio`.
+**You need a model server that is already running.** No server yet? The [README](../README.md) starts with a way to get one. KVDeck itself needs no heavy ML packages for Tier 0 (a plain OpenAI-compatible server).
 
 ## Prerequisites & Install
 
@@ -9,6 +9,7 @@ Requires Python `>= 3.11` (`pyproject.toml` installs the `kvdeck` and `kvdeckd` 
 ```bash
 git clone https://github.com/matlowai/KVDeck.git
 cd KVDeck
+python3 -m venv .venv && . .venv/bin/activate
 pip install -e .
 ```
 
@@ -21,7 +22,7 @@ Works out of the box with `llama.cpp` (`:8080`), `SGLang` / `Igor` (`:18820`), `
 ### 1. Run the 3-Second Boot Canary (Sensor #1)
 
 ```bash
-kvdeck canary --backend auto --sidecar http://127.0.0.1:18820
+kvdeck canary --backend auto
 ```
 
 Add `--json` for structured CI output, `--allow-offline` to warn instead of fail when no server is running, or `--allow-remote` when pointing at a non-LAN URL.
@@ -29,12 +30,14 @@ Add `--json` for structured CI output, `--allow-offline` to warn instead of fail
 ### 2. Launch `kvdeck pi` or Fast Interactive `kvdeck chat`
 
 ```bash
-# Attach pi-coding-agent through kvdeckd with auto backend discovery:
-kvdeck pi --workspace . --backend auto --sidecar http://127.0.0.1:18820 --soul strict_systems_engineer
+# Attach pi-coding-agent through kvdeckd with auto backend discovery (needs `pi` installed):
+kvdeck pi --workspace . --backend auto --soul strict_systems_engineer
 
 # Or launch the native inline KVDeckTUI (< 80 ms boot, zero torch):
-kvdeck chat --workspace . --backend auto --sidecar http://127.0.0.1:18820 --soul strict_systems_engineer
+kvdeck chat --workspace . --backend auto --soul strict_systems_engineer
 ```
+
+If you also run a second small model for `/check` and loop rescue (a **sidecar**), add `--sidecar http://127.0.0.1:18820`.
 
 *Preview any launch plan without spawning a session by appending `--dry-run --json`.*
 
@@ -70,7 +73,8 @@ kvdeck pack disable <pack_name>
 ### 4. Launch Chimera Chat Web Studio (Zero Audio GPU Required)
 
 ```bash
-python -m kvlink.studio.server
+# for llama.cpp, Ollama or vLLM; leave both flags out for Helios / Flare on :8010
+python -m kvlink.studio.server --adapter openai --backend http://127.0.0.1:8080
 ```
 
 Open `http://127.0.0.1:8770` for the chat-first Studio UI with:

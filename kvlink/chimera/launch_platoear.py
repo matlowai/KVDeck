@@ -387,7 +387,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="python -m kvlink.chimera.launch_platoear",
         description="1-Command Unified Direct Neural Audio (PlatoEar: MOSS-0.6B -> Qwen4-35B) Chimera Launcher",
     )
-    ap.add_argument("--dry-run", action="store_true", help="Run 100% CPU end-to-end smoke test and print JSON receipt")
+    ap.add_argument("--dry-run", action="store_true", help="Run 100%% CPU end-to-end smoke test and print JSON receipt")
     ap.add_argument("--host", default="127.0.0.1", help="Bind host for chimerad HTTP bridge (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8780, help="Bind port for chimerad HTTP bridge (default 8780)")
     ap.add_argument("--flare-url", default=DEFAULT_FLARE_AUDIO_URL, help="flare-h7-chimera-audio base URL (default :18091)")

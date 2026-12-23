@@ -223,7 +223,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         prog="python -m kvlink.chimera.launch_chimera_studio",
         description="Unified Direct Neural Audio Chimera Studio Launcher (20 ms atomic WS + PlatoEar + Duplex-JEPA + Dual-Mouth)",
     )
-    ap.add_argument("--dry-run", action="store_true", help="Run 100% CPU Direct Neural Audio smoke test and print JSON")
+    ap.add_argument("--dry-run", action="store_true", help="Run 100%% CPU Direct Neural Audio smoke test and print JSON")
     ap.add_argument("--host", default="127.0.0.1", help="Bind host for Direct Neural Audio WS server (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8780, help="Bind port for Direct Neural Audio WS server (default 8780)")
     ap.add_argument("--flare-url", default=DEFAULT_FLARE_AUDIO_URL, help="flare-h7-chimera-audio base URL (default :18091)")

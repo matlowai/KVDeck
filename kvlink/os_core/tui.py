@@ -1067,7 +1067,17 @@ class KVDeckTUI:
                 if self.agent_loop
                 else self.runtime.run_turn(current_prompt, max_tokens=self.max_tokens)
             )
-            last_res = self.render_stream_events(stream, on_interrupt=on_interrupt)
+            try:
+                last_res = self.render_stream_events(stream, on_interrupt=on_interrupt)
+            except (OSError, RuntimeError) as exc:
+                from .backend_discovery import backend_error_message  # here, to keep the import of this module light
+
+                url = str(getattr(self.runtime.adapter, "base_url", "") or "")
+                message = backend_error_message(url, exc)
+                if message is None:
+                    raise
+                self._write("\n" + _style(message + "\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi))
+                return {"ok": False, "interrupted": False, "error": message}
             if last_res.get("interrupted") and self._pending_steer_prompt:
                 steer_msg = self._pending_steer_prompt
                 self._pending_steer_prompt = None

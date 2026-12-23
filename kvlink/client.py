@@ -46,6 +46,13 @@ class KVLinkDaemonClient:
         resolved_gpu = int(os.environ.get("KVLINK_GPU_ID", "1")) if gpu_id is None else int(gpu_id)
         omp_threads = str(os.environ.get("KVLINK_OMP_THREADS", "8"))
 
+        if not Path(daemon_bin).is_file():
+            raise FileNotFoundError(
+                f"kvlink-daemon is not built: nothing at {daemon_bin}. It needs a patched llama.cpp "
+                "(see backends/llama_cpp/README.md in a checkout), then ./scripts/build_daemon.sh; "
+                "set KVLINK_DAEMON_BIN to the binary."
+            )
+
         env = os.environ.copy()
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         env["CUDA_VISIBLE_DEVICES"] = str(resolved_gpu)
