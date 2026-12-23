@@ -580,6 +580,31 @@ def test_an_edit_repairs_only_when_the_shared_wording_is_gone(alike: StudioKerne
     assert marks(k.srv.held[k._active_helios_ids[b]][0]) == ["ash-r2"]
 
 
+def test_an_edited_line_counts_even_when_little_else_is_shared(alike: StudioKernel) -> None:
+    k = alike
+    code = lambda n, port: f"# {n}\n\nimport os\nelse:\n" + "".join(f"{n}_{i} = {i}\nmode_{i} = {i * port}\n" for i in range(60))
+    for n in ("ash", "birch", "cedar"):
+        (k.workspace_root / f"{n}.md").write_text(code(n, 1), encoding="utf-8")
+    _, b, c = add(k, "ash", "birch", "cedar")
+    edit = lambda text: k.write_file("ash.md", text, actor="human")
+    edit(code("ash", 1).replace("ash_7 = 7", "ash_7 = 8").replace("else:\n", ""))
+    assert k._front_waiting == []  # nobody else has this line, and "else:" says nothing
+    edit(code("ash", 1).replace("mode_7 = 7", "mode_7 = 8"))
+    assert k._front_waiting == [b, c] and repair_all(k) == [b, c]  # cedar too, although birch still has the line
+    edit(code("ash", 1).replace("mode_7 = 7", "mode_7 = 8").replace("import os\n", "import sys\n"))
+    assert k._front_waiting == [b, c]
+
+
+def test_a_single_line_does_not_count_between_files_that_are_not_alike(alike: StudioKernel) -> None:
+    k = alike
+    code = lambda n: f"# {n}\n\nimport os\n" + "".join(f"{n}_{i} = {i}\n" for i in range(60)) + "".join(f"mode_{i} = {i}\n" for i in range(10))
+    for n in ("ash", "birch"):
+        (k.workspace_root / f"{n}.md").write_text(code(n), encoding="utf-8")
+    add(k, "ash", "birch")
+    k.write_file("ash.md", code("ash").replace("import os\n", "").replace("mode_7 = 7", "mode_7 = 8"), actor="human")
+    assert k._front_waiting == []
+
+
 def test_two_bricks_never_lean_on_each_other(alike: StudioKernel) -> None:
     k = alike
     a, b, c, d = add(k, "ash", "birch", "cedar", "elm")

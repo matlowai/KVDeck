@@ -25,6 +25,9 @@ EDIT_KEEPS_FRONT = True  # an edited or swapped-in brick uses the front of the b
 REPAIR_SAME_FRONT = True  # a brick put back beside one with the very same front is compiled again, or they hide each other
 MAX_FRONT_CHANGES = 3  # so many edits or removals of files in a front, then the brick is compiled again when idle
 IDLE_SECONDS = 20.0
+# From this share of their lines on, two files are alike, and one edited line that both had sends the later one back to the
+# compiler. Asked in decks of real files: the old line was quoted between files with a fifth to a third of their lines in common.
+ALIKE = 1 / 5
 REPAIR_SHARED = True  # a brick is compiled again when a file that shares wording with it has left; False: it stays as it is
 SHARED_WORDS = 16  # so many equal words in a row count as shared wording; harm was measured from 24 on
 KEEP_VERSIONS = 2  # versions of one brick, each behind another front; the first one is found again when a file comes back
@@ -75,6 +78,11 @@ _IMPORTS = re.compile(
 )
 
 
+_SAYS_NOTHING = re.compile(
+    r"\W*(?:else|try|finally|pass|break|continue|do|then|fi|done|begin|end|default|return(?: (?:None|True|False|null|true|false|self|0|1))?)\W*"
+)
+
+
 def own_words(text: str, licence: bool = False) -> list[str]:
     """The words that count as wording of this file: not its title, the filler or imports, nor a licence at the top
     unless asked for."""
@@ -104,6 +112,12 @@ def word_runs(text: str) -> tuple[frozenset[int], frozenset[int]]:
         for words in (own_words(text), own_words(text, licence=True))
     )
     return own, every - own
+
+
+def all_lines(text: str) -> frozenset[int]:
+    """The lines of a text without spaces at both ends, imports and licence too, but not brackets, "else:" and the like."""
+    lines = (line.strip() for line in _FILLER.sub("\n", text).split("\n"))
+    return frozenset(hash(line) for line in lines if re.search(r"[^\W_]", line) and not _SAYS_NOTHING.fullmatch(line))
 
 
 def is_private(brick: Mapping[str, Any]) -> bool:
@@ -176,6 +190,7 @@ class FrontStore:
         # Second versions, in memory only: after a restart a file that comes back costs one compile.
         self.older: dict[str, list[dict[str, Any]]] = {}
         self._runs: dict[str, tuple[frozenset[int], frozenset[int]]] = {}  # of texts, by hash; numbers only, no text
+        self._lines: dict[str, frozenset[int]] = {}
         self._shares: dict[tuple[str, str], bool] = {}
         if path and path.exists():
             try:
@@ -277,6 +292,19 @@ class FrontStore:
                 found = self._runs[key] = word_runs(text)
             return found
 
+    def lines(self, key: str, text: Optional[str] = None) -> Optional[frozenset[int]]:
+        """Lines of a text, by its hash. None when the text is not known."""
+        with self._lock:
+            found = self._lines.get(key)
+            if found is None:
+                text = self.text(key) if text is None else text
+                if text is None:
+                    return None
+                if len(self._lines) >= 256:
+                    self._lines.clear()
+                found = self._lines[key] = all_lines(text)
+            return found
+
     def missing(self, rec: Mapping[str, Any], body: str, joined: Mapping[str, str], texts: Mapping[str, str]) -> list[str]:
         """Files of this front that shared wording with the brick and are gone, or no longer hold that wording.
 
@@ -285,7 +313,12 @@ class FrontStore:
         A licence counts only when no joined file of the front holds it any more. Nearly every file of a project has it,
         so one brick with the full text is enough for all. For other wording that is not enough: in sheets that differ in
         a few words, bricks left as they were lost some of those words.
-        This is a script test for equal words. It does not see wording that was put in other words, nor imports.
+        An edited file is the harder case: the reader finds the old line in the other bricks and gives it as the new one. So
+        between files that are ALIKE a single line is enough, whoever else still has it, and imports and licences count as
+        well. In versions of one file that differ every few lines the shared passages are shorter than SHARED_WORDS, and the
+        old line was quoted.
+        This is a script test for equal words. It does not see wording that was put in other words. After a removal imports
+        do not count.
         """
         def runs(key: Optional[str]) -> Optional[tuple[frozenset[int], frozenset[int]]]:
             return self.runs(key, texts.get(key)) if key else (frozenset(), frozenset())
@@ -306,6 +339,12 @@ class FrontStore:
                         *(r for p in rec["files"] if joined.get(p["id"]) == p["sha"] for r in runs(p["sha"]) or ())
                     )
                 if licence - held:
+                    out.append(piece["id"])
+            if piece["id"] in joined and piece["id"] not in out:
+                one, old, new = (self.lines(key, texts.get(key)) for key in (body, piece["sha"], joined[piece["id"]]))
+                if one is None or old is None or new is None:
+                    out.append(piece["id"])
+                elif (one & old) - new and len(one & old) >= ALIKE * max(len(one), len(old)):
                     out.append(piece["id"])
         return out
 
@@ -467,6 +506,7 @@ class FrontStore:
                 if not kept:
                     del self.older[i]
             self._runs.clear()
+            self._lines.clear()
             self._shares.clear()
             for rows in self.threads.values():
                 for i in [i for i, rec in rows.items() if i == brick_id or holds(rec, brick_id, files)]:

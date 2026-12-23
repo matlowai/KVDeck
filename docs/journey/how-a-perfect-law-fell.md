@@ -124,7 +124,22 @@ Facts, a new order of the files, and questions over all files were as good as be
 
 **Licence headers** were left out at first, because almost every file shares them. Now they are compared as well: when the last loaded file that a brick had read the header in is taken out, that brick is compiled again. Copies of licence lines from files that share only the licence, half of them taken out (4 sets): 6 of 16 before, 15 of 16 now, 15 of 16 as plain text. Taking out one of 20 files sends back 1.6 bricks on average with files from Transformers, and 0.6 with the Python library. One row looked weaker, licence lines after an *edit*: 23 of 27 with the change, 26 of 27 without it and as plain text (9 questions, 3 samples each). We looked into the requests: both versions had joined the same bricks, 143 of 143, so the change cannot be the cause.
 
-**What it does not cover:** import lines are still left out after a removal, and reworded text is not found.
+**One edited line** could slip through when a project holds several versions of a file that differ every few lines. The edited file was then quoted with its *old* line, because a later brick still said "that file has this line too". After an edit, a later file that still has the old line is now read again, when the two files have at least a fifth of their lines in common.
+
+| Copies of six lines, December 22 | Before | With this repair | Files as plain text |
+|---|---|---|---|
+| Out of the edited file, versions that differ every 4 lines | 16 of 24 | 24 of 24 | 23 of 24 |
+| Out of the edited file, an import line was edited | 5 of 10 | 9 of 10 | 9 of 10 |
+| Out of the other files, first kind | 43 of 48 | 43 of 48 | 47 of 48 |
+| Out of the other files, second kind | 18 of 20 | 19 of 20 | 17 of 20 |
+
+Qwen4 in Studio, thinking on, one run. The old line came back where plain text had it right 11 times before, and once with this repair. In that one case every brick was up to date. The other files rightly have the usual line, and it won over the edited one. We asked that question six more times: right 6 of 6 with the repair, 5 of 6 before.
+
+**That second cause stays open.** When many files rightly share a line and you change it in one, the usual wording sometimes wins. No repeated reading can cure it, because nothing is out of date.
+
+For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question then waits its two seconds, and what is not ready goes along as text.
+
+**What it does not cover:** import lines after a removal, and reworded text.
 
 ## What we took from it
 
