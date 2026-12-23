@@ -132,6 +132,9 @@ Facts, a new order of the files, and questions over all files were as good as be
 | Out of the edited file, an import line was edited | 5 of 10 | 9 of 10 | 9 of 10 |
 | Out of the other files, first kind | 43 of 48 | 43 of 48 | 47 of 48 |
 | Out of the other files, second kind | 18 of 20 | 19 of 20 | 17 of 20 |
+| Versions that differ every 40 lines, edited file and others | 34 of 36 | 34 of 36 | 33 of 36 |
+| Eight look-alike settings files, edited file | 55 of 56 | 54 of 56 | 56 of 56 |
+| Eight look-alike settings files, the others | 20 of 20 | 20 of 20 | 20 of 20 |
 
 Qwen4 in Studio, thinking on, one run. The old line came back where plain text had it right 11 times before, and once with this repair. In that one case every brick was up to date. The other files rightly have the usual line, and it won over the edited one. We asked that question six more times: right 6 of 6 with the repair, 5 of 6 before.
 
