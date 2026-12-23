@@ -5191,7 +5191,7 @@ class StudioKernel:
         ignored = frozenset() if include_ignored else self._git_ignored_paths()
         pref = prefix.strip().lstrip("/").lower()
         results: list[dict[str, Any]] = []
-        hash_cache: dict[str, tuple[int, int, str]] = getattr(self, "_file_hash_cache", None)
+        hash_cache: dict[str, tuple[tuple[int, ...], str]] = getattr(self, "_file_hash_cache", None)
         if hash_cache is None:
             hash_cache = {}
             self._file_hash_cache = hash_cache
@@ -5227,9 +5227,10 @@ class StudioKernel:
                     continue
                 mode, _, _, _ = self.guardrails.evaluate_path_mode(rel)
                 try:
+                    looked = time.time_ns()
                     st_res = p.stat()
                     sz = st_res.st_size
-                    mtime_ns = st_res.st_mtime_ns
+                    stamp = (st_res.st_mtime_ns, st_res.st_ctime_ns, sz, st_res.st_ino)
                 except OSError:
                     continue
                 if max_file_bytes is not None and max_file_bytes > 0 and sz > max_file_bytes:
@@ -5238,13 +5239,14 @@ class StudioKernel:
                 chash: Optional[str] = None
                 if include_hashes or brick is not None:
                     cached = hash_cache.get(rel)
-                    if cached is not None and cached[0] == mtime_ns and cached[1] == sz and brick is None:
-                        chash = cached[2]
+                    if cached is not None and cached[0] == stamp and brick is None:
+                        chash = cached[1]
                     else:
                         try:
                             raw_text = p.read_text(encoding="utf-8", errors="replace")
                             chash = _content_hash(raw_text)
-                            hash_cache[rel] = (mtime_ns, sz, chash)
+                            if settled(max(stamp[:2]), looked):
+                                hash_cache[rel] = (stamp, chash)
                         except OSError:
                             continue
                         if brick and not self.is_path_visible_in_view(rel, eff_view, content=raw_text):
