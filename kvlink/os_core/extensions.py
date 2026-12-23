@@ -176,7 +176,7 @@ class ExtensionManager:
                         raise AttributeError(f"{py_file.name} does not define a callable `register(api)`")
                     reg(ExtensionAPI(self, source=str(py_file)))
                     self.loaded_files.append(str(py_file))
-                except Exception as exc:
+                except (Exception, SystemExit) as exc:  # one that ends itself does not end us
                     self.errors.append({"file": str(py_file), "error": str(exc)})
 
         hook_counts: dict[str, int] = {}
