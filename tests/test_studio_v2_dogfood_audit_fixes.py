@@ -20,6 +20,7 @@ import json
 import subprocess
 import threading
 import urllib.request
+import time
 from pathlib import Path
 
 from kvlink.studio.coding_workspace_api import (
@@ -74,6 +75,7 @@ def test_p0_1_fast_list_files_hash_cache_and_overview_snapshot(tmp_path: Path):
     assert by_path["alpha.py"]["size_bytes"] > 0
 
     # 2. Hashed mode populates hash cache and updates when file changes
+    time.sleep(0.1)  # a file that was just written is not cached: its time could not show the next change
     hashed_1 = {f["path"]: f for f in kernel.list_files(actor="human", include_hashes=True)}
     assert isinstance(hashed_1["alpha.py"]["content_hash"], str) and len(hashed_1["alpha.py"]["content_hash"]) >= 8
     assert "alpha.py" in kernel._file_hash_cache
