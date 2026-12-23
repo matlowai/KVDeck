@@ -72,7 +72,7 @@ In the first run alone: against normal reading the echo chain was better 11 time
 
 **A weak spot of every brick recipe here:** quoting a file that was just edited, when other files still have the old wording. Right were 37 of 48 with the echo chain, 39 and 40 with the new rule, 45 with normal reading. Over all three runs the gap was smaller: 119 of 144 with the echo chain, 116 with the new rule, 124 with exact repairs, 128 with normal reading. Our own edit tests had missed it, because they changed words into words that do not exist. *Later the same day:* part of this may come from the test. Its edits put real words where they made no sense, and in a first trial with real commits the old wording did not come back. A larger test is running.
 
-What we expect now: our present rule for the first load, with exact repairs, and echoes only for what comes later. That is being tested.
+*Later the same evening:* on [33 new sets with edits](how-a-perfect-law-fell.md#when-a-file-leaves), exact repairs and the repair that KVDeck has by now were a draw (23 to 20). So KVDeck keeps the simpler rule.
 
 ## On whole projects
 

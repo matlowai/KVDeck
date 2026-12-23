@@ -140,7 +140,17 @@ Qwen4 in Studio, thinking on, one run. The old line came back where plain text h
 
 **That second cause may be our own doing.** The edits in this test were made by a script and often made no sense, like the import above. A model can take such a line for a mistake and "correct" it.
 
-**First trial with real edits.** We took commits that changed the same line in five or more files, and gave only one or two of the files their edit, as in the middle of a refactoring. Eight sets, 58 questions, one run: 42 right with the rule before this repair, 51 with it, 53 with normal reading. The old wording of an edited line did not come back at all. The rule before had a worse fault: 7 times it quoted the *new* wording out of a file that nobody had edited. With this repair that did not happen. It is a trial on sets that we had looked at. A larger test on new sets is running.
+**First trial with real edits.** We took commits that changed the same line in five or more files, and gave only one or two of the files their edit, as in the middle of a refactoring. Eight sets, 58 questions, one run: 42 right with the rule before this repair, 51 with it, 53 with normal reading. The old wording of an edited line did not come back at all. The rule before had a worse fault: 7 times it quoted the *new* wording out of a file that nobody had edited. With this repair that did not happen. It was a trial on sets that we had looked at.
+
+**The larger test**, on 33 new sets with 259 questions, asked twice, with the rules for judging it written down first:
+
+| Right | Real commits, of 308 | Edits made by a script, of 202 |
+|---|---|---|
+| Normal reading | 298 | 191 |
+| **KVDeck with this repair** | **290** | **192** |
+| A stricter rule, *exact repairs* | 299 | 186 |
+
+Eight of the 518 answers per row were still missing. A close version of this repair was better than the rule before it on 37 questions and worse on 14 (sign test p = 0.0018). The stricter rule and this repair are a draw, 23 to 20, so KVDeck keeps the simpler one. What is left of the gap on real commits seems to sit in one place: the *first* file, when it is the one that was edited. It has no other file in front. We saw that only after looking at the answers, so it gets a test of its own.
 
 For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question then waits its two seconds, and what is not ready goes along as text.
 
