@@ -6,6 +6,7 @@ with or without quotes, `#`, capitals and comments, `tag:` and `tags:`, and `pri
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -14,6 +15,12 @@ _KEY = re.compile(r"""^\s*(["']?)([\w .-]+?)\1\s*:(?:\s+|$)(.*)$""")
 _TAGS = re.compile(r"""^\s*(["']?)(tags?)\1\s*:(.*)$""", re.I)  # also without a space after the colon
 _COMMENT = re.compile(r"\s#(?:\s.*)?$")
 _YES = {"true", "yes", "on", "1", "y"}
+
+
+def settled(changed_ns: int, looked_ns: int) -> bool:
+    """Whether the time of a file can show the next change. File systems count in ticks of some milliseconds: what is changed
+    right after a look can keep the same time. So a look right after a change does not count for later."""
+    return changed_ns < looked_ns - 50_000_000
 
 
 def plain_tag(tag: object) -> str:
@@ -102,6 +109,7 @@ class HeadReader:
 
     def tags(self, path: Path) -> frozenset[str]:
         try:
+            looked = time.time_ns()
             st = path.stat()
             now = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
             known = self._known.get(str(path))
@@ -114,5 +122,8 @@ class HeadReader:
         except OSError:
             return frozenset()
         tags = frozenset(tags_of(data.decode("utf-8", errors="replace"), path.name))
-        self._known[str(path)] = (now, tags)
+        if settled(max(st.st_mtime_ns, st.st_ctime_ns), looked):
+            self._known[str(path)] = (now, tags)
+        else:
+            self._known.pop(str(path), None)
         return tags

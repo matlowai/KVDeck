@@ -188,7 +188,7 @@ To answer questions across active/warm bricks, graph edges, and heterogeneous be
    - Require `Content-Type: application/json` on all JSON `POST`/`PUT` endpoints (defeats cross-site form-POST CSRF).
    - Serve the Studio shell with strict CSP (`default-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:`) and preview iframes with `sandbox="allow-scripts"` + `connect-src 'none'` to block remote Markdown/HTML exfiltration beacons.
 5. **Principal-Bound Approvals:** Every `confirm`-tier action creates a server-side pending record keyed by `(call_id, args_sha256, session_id)` (single-use, short TTL). Approval UI renders strictly in host shell chrome outside any skin DOM and posts `X-Studio-Human-Token` + `call_id` + `args_sha256`.
-6. **Security Tags Never Read From Agent-Writable Frontmatter:** Authoring tags (`pov`, `characters`, `status`) live in Markdown frontmatter; security restrictions (`deny_paths`, `deny_tags`, `locked_lenses`) live **only** in human-controlled Guardrails — an agent with `rw` on `chapters/**` cannot strip its own spoiler shield.
+6. **Security Tags Never Read From Agent-Writable Frontmatter:** Authoring tags (`pov`, `characters`, `status`) live in Markdown frontmatter; security restrictions (`rules` with the mode `deny`, `locked_paths`, `deny_tags`, and `locked_lenses` in `lens_policy`; the older name `deny_paths` is read as deny rules) live **only** in human-controlled Guardrails — an agent with `rw` on `chapters/**` cannot strip its own spoiler shield.
 
 ---
 

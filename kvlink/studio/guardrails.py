@@ -38,7 +38,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from kvlink.studio.file_tags import plain_tag
+from kvlink.studio.file_tags import plain_tag, settled
 
 
 @dataclass(frozen=True)
@@ -379,6 +379,7 @@ class HiddenNames:
         self.names: set[str] = set()
         self.globs: list[re.Pattern[str]] = []
         self.files: set[tuple[int, int]] = set()
+        self._looked_at = time.time_ns()
         self._looked_in: dict[str, Any] = {}  # folders that were passed on the way: a link made or changed later shows there
         for pattern in dict.fromkeys(patterns):
             name = plain_path(pattern)
@@ -419,7 +420,7 @@ class HiddenNames:
         return "/".join([*(p for p in here[len(self.root):].split("/") if p), *rest])
 
     def still_right(self) -> bool:
-        return all(self._stamp(folder) == was for folder, was in self._looked_in.items())
+        return all(self._stamp(folder) == was and (was is None or settled(was[0], self._looked_at)) for folder, was in self._looked_in.items())
 
     def __contains__(self, rel_posix: str) -> bool:
         parts = plain_path(rel_posix).split("/")
@@ -445,7 +446,7 @@ def plain_path(path: str) -> str:
 
 KNOWN_KEYS = frozenset((
     "version", "default_file_mode", "rules", "deny_tags", "horizon_rank", "locked_paths", "rank_overrides", "entity_ranks", "rank_keys",
-    "lens_policy", "webmcp_policy", "mcp_policy", "immutable_paths",
+    "lens_policy", "webmcp_policy", "mcp_policy", "immutable_paths", "deny_paths",
 ))
 
 
@@ -460,18 +461,37 @@ def _as_list(value: Any, name: str) -> list[Any]:
     raise ValueError(f"{name} has to be a list")
 
 
+def _meant(key: Any) -> str:
+    """The key that somebody meant who wrote this one, or nothing. A leading `_` and `locked_paths_note` are for notes."""
+    word = str(key).strip().lower().replace("-", "_")
+    if key in KNOWN_KEYS or word.startswith("_") or any(word.startswith(k + "_") for k in KNOWN_KEYS):
+        return ""
+    return next(iter(difflib.get_close_matches(word, KNOWN_KEYS, n=1, cutoff=0.8)), "")
+
+
 def _checked(raw: Any) -> dict[str, Any]:
     """Rules from a file, or an error that says what is wrong with them."""
     if not isinstance(raw, dict):
         raise ValueError("it has to be an object in braces")
     for key in raw:  # a rule that is not understood must not be left out without a word
-        alike = difflib.get_close_matches(str(key).strip().lower().replace("-", "_"), KNOWN_KEYS, n=1, cutoff=0.8)
-        if key not in KNOWN_KEYS and alike:
-            raise ValueError(f"{key!r} is not known, it has to be {alike[0]!r}")
-    out = dict(raw)
+        if meant := _meant(key):
+            if meant not in raw:
+                raise ValueError(f"{key!r} is not known, it has to be {meant!r}")
+    out = {k: v for k, v in raw.items() if v is not None}
+    for key in ("lens_policy", "webmcp_policy", "mcp_policy", "rank_overrides", "entity_ranks"):
+        if not isinstance(out.get(key, {}), Mapping):
+            raise ValueError(f"{key} has to be an object in braces")
+    if "webmcp_policy" in out:
+        tools = out["webmcp_policy"] = dict(out["webmcp_policy"])
+        for key in ("auto", "confirm", "deny"):
+            if key in tools:
+                tools[key] = _as_list(tools[key], f"{key} in webmcp_policy")
+    if "deny_paths" in out:  # the name in the first design of Studio
+        paths = _as_list(out.pop("deny_paths"), "deny_paths")
+        out["rules"] = [*_as_list(out.get("rules"), "rules"), *({"pattern": p, "mode": "deny"} for p in paths)]
     for key in ("rules", "locked_paths", "deny_tags", "immutable_paths"):
-        if key in raw:
-            out[key] = _as_list(raw[key], key)
+        if key in out:
+            out[key] = _as_list(out[key], key)
     for key in ("locked_paths", "deny_tags", "immutable_paths"):
         for one in out.get(key, []):
             if not isinstance(one, str):
@@ -664,10 +684,14 @@ class GuardrailsEngine:
         except OSError:
             return None
 
+    def _note_read(self, path: Path) -> None:
+        looked, stamp = time.time_ns(), self._stamp(path)
+        self._read_at[str(path)] = (stamp, stamp is None or settled(max(stamp[:2]), looked))
+
     def _read_rules(self, path: Path) -> Optional[dict[str, Any]]:
         """The rules in a file; None if there is no file, or if it is damaged. Then `damage` says so."""
         name = str(path)
-        self._read_at[name] = self._stamp(path)
+        self._note_read(path)
         try:
             rules = _checked(json.loads(path.read_text(encoding="utf-8")))
         except FileNotFoundError:
@@ -680,7 +704,7 @@ class GuardrailsEngine:
             self.record_audit("guardrails_damaged", "kernel", name, "deny", str(why))
             return None
         self._damaged.pop(name, None)
-        if rules is not None and (others := sorted(str(k) for k in set(rules) - KNOWN_KEYS)):
+        if rules is not None and (others := sorted(str(k) for k in set(rules) - KNOWN_KEYS if not str(k).startswith("_"))):
             print(f"[kvlink-studio] {path}: not known and without effect: {', '.join(others)}", flush=True)
         return rules
 
@@ -727,7 +751,7 @@ class GuardrailsEngine:
         Only a file that could not be read since the start counts as a whole as soon as it is repaired.
         """
         for path in (self.floor_path, self.policy_path):
-            if self._stamp(path) == self._read_at.get(str(path)):
+            if self._read_at.get(str(path)) == (self._stamp(path), True):
                 continue
             raw = self._read_rules(path)
             if str(path) in self._damaged or raw is None:
@@ -1066,7 +1090,7 @@ class GuardrailsEngine:
             tmp = self.policy_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(normalized, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.policy_path)
-            self._read_at[str(self.policy_path)] = self._stamp(self.policy_path)
+            self._note_read(self.policy_path)
             self._damaged.pop(str(self.policy_path), None)
         self.record_audit("guardrails_update", "human", ".kvstudio/guardrails.json", "allow", "Policy updated via verified human token")
         return self.get_policy()

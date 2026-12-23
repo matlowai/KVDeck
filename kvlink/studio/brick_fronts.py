@@ -541,8 +541,12 @@ class FrontStore:
         self.tidy()
         return hit
 
-    def tidy(self, keep: Optional[Iterable[str]] = None) -> None:
-        """Delete the text of pieces no front uses. With `keep`, first drop the fronts of bricks that are gone."""
+    def tidy(self, keep: Optional[Iterable[str]] = None) -> bool:
+        """Delete the text of pieces no front uses. With `keep`, first drop the fronts of bricks that are gone.
+
+        False: something could not be deleted or written, so old text may still be on disk.
+        """
+        clean = True
         with self._lock:
             if keep is not None:
                 alive = set(keep)
@@ -555,17 +559,19 @@ class FrontStore:
                 for f in self._dir.iterdir():
                     if f.suffix in (".txt", ".tmp") and f.stem not in used:
                         try:
-                            f.unlink()
+                            f.unlink(missing_ok=True)
                         except OSError:
-                            pass
-        self.save()
+                            clean = False
+        return self.save() and clean
 
-    def save(self) -> None:
+    def save(self) -> bool:
+        """False: the file on disk is still the one from before."""
         with self._lock:
             if not self._path:
-                return
+                return True
             payload = json.dumps({"version": 1, "bricks": self.recs, "threads": self.threads}, ensure_ascii=False)
             try:
                 self._write(self._path, payload.encode("utf-8", errors="surrogatepass"))
+                return True
             except OSError:
-                pass
+                return False

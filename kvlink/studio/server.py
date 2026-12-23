@@ -94,7 +94,7 @@ SHELL_CSP = (
 
 def frame_origin(value: str) -> str:
     """A page that may show Studio in a frame (`--allow-frame`): one origin such as https://huggingface.co, no patterns."""
-    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", value):
+    if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]+)?", value):
         raise argparse.ArgumentTypeError(f"not an origin such as https://huggingface.co: {value!r}")
     return value
 
@@ -2836,7 +2836,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
             res = self.kernel.forget_brick(str(body.get("brick_id") or ""))
-            self.send_json(200 if res["ok"] else 404, res)
+            self.send_json(200 if res["ok"] else 502 if "left" in res else 404, res)
             return
 
         if path == "/api/studio/kv/excise":

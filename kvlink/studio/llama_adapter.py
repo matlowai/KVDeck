@@ -516,6 +516,7 @@ class LlamaCppAdapter:
     def evict_brick(self, brick_id: str) -> dict[str, Any]:
         evict_targets: list[str] = []
         with self._cache_lock:
+            gone = {h: k for h, k in self._id_to_key.items() if h == brick_id or k[0] == brick_id}
             if brick_id in self._id_to_key:
                 evict_targets = [brick_id]
                 ck = self._id_to_key.pop(brick_id, None)
@@ -533,7 +534,11 @@ class LlamaCppAdapter:
                 evict_targets = matched_handles or [brick_id]
             self._brick_cache.pop(brick_id, None)
         code, data = self._post("/v1/kv/evict", {"brick_ids": evict_targets})
-        return {"ok": code == 200 and bool(data.get("ok")), "status": code, "evicted": data.get("evicted") or []}
+        ok = code == 200 and bool(data.get("ok"))
+        if not ok:  # they are still there, so a later try has to know them
+            with self._cache_lock:
+                self._id_to_key.update({h: k for h, k in gone.items() if h not in self._id_to_key})
+        return {"ok": ok, "status": code, "evicted": data.get("evicted") or []}
 
     def build_completion_payload(
         self,

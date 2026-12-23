@@ -786,6 +786,9 @@ class StudioKernel:
         self._fronts = bf.FrontStore(self.state_dir / f"fronts_{ws_sha}.json" if auto_persist else None)
         self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
         self._joined_bodies: dict[str, str] = {}
+        self._forgotten_titles: dict[str, str] = {}
+        self._told_not_forgotten: set[str] = set()  # the person knows that something is left, and hears when it is gone
+        self._not_forgotten: dict[str, str] = {}  # brick versions that the model server still holds after a Forget -> title
         self._parked: dict[str, str] = {}  # taken-out bricks still on the model server, oldest first: id -> handle
         self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
         self._front_timer: Optional[threading.Timer] = None
@@ -1043,9 +1046,10 @@ class StudioKernel:
         except Exception:
             pass
 
-    def _save_persisted_vault(self) -> None:
+    def _save_persisted_vault(self) -> bool:
+        """False: the file on disk is still the one from before."""
         if not self.auto_persist:
-            return
+            return True
         with self._lock:
             payload = {
                 "version": 2,
@@ -1059,8 +1063,9 @@ class StudioKernel:
             owner_only(tmp)
             tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             os.replace(tmp, self.vault_path)
+            return True
         except OSError:
-            pass
+            return False
 
     def _load_runtime_params(self) -> None:
         if not self.runtime_params_path.exists():
@@ -6734,13 +6739,22 @@ class StudioKernel:
 
         Taking out leaves the file's text in the fronts of bricks added after it. This drops those fronts, the saved ones
         of conversations too, and the ways back (taken-out list, undo). Past chats and the recorded turns are not changed.
+
+        `ok` is True only if all of that is done. Else `left` says what is not; `_finish_forgetting` tries again for the
+        model server with every sync, and the same call can be made again.
         """
         with self._lock:
             brick = next((b for b in self.active_bricks if b["id"] == brick_id), None) or self.vault_bricks.get(brick_id)
+            again_only = brick is None and brick_id in set(self._not_forgotten.values())
+        if again_only:
+            self._finish_forgetting()
+            return self._forget_result(brick_id, [], {}, [])
+        with self._lock:
             if brick is None or self._is_auto_anchor(brick):
                 return {"ok": False, "error": "That brick is not here"}
             title, rel = str(brick.get("title") or brick_id), brick.get("file") or brick.get("source_file")
             refs = {brick_id, *([rel] if rel else [])}
+        before = set(self.adapter._id_to_key) if isinstance(self.adapter, HeliosAdapter) else set()  # what is made later is clean
         with self.defer_kv_sync():
             self.evict_brick(brick_id, exact_only=True)
         with self._lock:
@@ -6770,25 +6784,77 @@ class StudioKernel:
             self._last_sync_fast_key = None
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
-        for thr in changed_threads:
-            self.time_machine.save_thread(thr)
-        for i in (brick_id, *parked):
-            try:
-                self.adapter.evict_brick(i)
-            except Exception:
-                pass
-        self._save_persisted_vault()
+        left: list[str] = []
+        try:
+            for thr in changed_threads:
+                self.time_machine.save_thread(thr)
+        except Exception as e:  # goes on with the rest: the more is gone the better
+            left.append(f"the saved conversations ({e})")
+        refused = {i for i in (brick_id, *parked) if self._drop_on_server(i)}
+        if not self._save_persisted_vault():
+            left.append(f"the list of taken-out files ({self.vault_path})")
         sync_res = self._try_sync_kv_nonfatal()
         with self._lock:
             here = {b["id"] for b in self.active_bricks} | set(self.vault_bricks)
-        for i in here:  # versions that swarm lanes made: nobody holds them, and the file may stand in their fronts
-            try:
-                self.adapter.evict_brick(i) if isinstance(self.adapter, HeliosAdapter) else None
-            except Exception:
-                pass
+            in_use = {h for i, h in (*self._active_helios_ids.items(), *self._parked.items()) if i not in hit}
+        if isinstance(self.adapter, HeliosAdapter):
+            for i in here:  # versions that swarm lanes made: nobody holds them, and the file may stand in their fronts
+                self._drop_on_server(i)
+            with self.adapter._cache_lock:  # what is still there, whatever the answers were
+                there = {h: key[0] for h, key in self.adapter._id_to_key.items() if h in before}
+            refused = {h for h, i in there.items() if i == brick_id or i in here and h not in in_use}
+        if not self._fronts.tidy():
+            left.append("saved beginnings of other bricks in the state folder")
         again = [str(m["title"]) for m in sync_res.get("brick_meta") or [] if m["id"] in hit and not m.get("cached")]
         self.emit("state_sync", {"reason": "kv_forget", "brick_id": brick_id, "bus_revision": self.bus_revision})
-        return {"ok": True, "forgotten": title, "read_again": again, "sync": sync_res}
+        with self._lock:
+            self._forgotten_titles[brick_id] = title
+            self._not_forgotten.update(dict.fromkeys(refused, brick_id))
+        return self._forget_result(brick_id, again, sync_res, left)
+
+    def _drop_on_server(self, handle: str, exact: bool = False) -> str:
+        """Why the model server still holds this ("in use": a request needs it), or nothing. A text server holds nothing."""
+        if not self._adapter_holds_kv():
+            return ""
+        try:
+            res = self.adapter.evict_brick(handle, exact=True) if exact else self.adapter.evict_brick(handle)
+        except Exception as e:
+            return str(e) or type(e).__name__
+        if not res.get("ok", True):
+            return str(res.get("error") or f"the server answered {res.get('status')}")
+        return "in use" if res.get("deferred") else ""
+
+    def _finish_forgetting(self) -> None:
+        """Try again what the model server still held after a Forget, and say so when it is gone."""
+        with self._lock:
+            waiting = dict(self._not_forgotten)
+        for handle in waiting:
+            why = self._drop_on_server(handle, exact=isinstance(self.adapter, HeliosAdapter))
+            if not why:
+                with self._lock:
+                    self._not_forgotten.pop(handle, None)
+            elif why != "in use":
+                break  # the server does not answer: do not wait for it once per version
+        with self._lock:
+            done = (set(waiting.values()) - set(self._not_forgotten.values())) & self._told_not_forgotten
+            self._told_not_forgotten -= done
+        for brick_id in done:
+            self.emit("notice", {"text": f"{self._forgotten_titles.get(brick_id, brick_id)} is forgotten on the model server too.", "brick_id": brick_id})
+
+    def _forget_result(self, brick_id: str, again: list[str], sync_res: dict[str, Any], left: list[str]) -> dict[str, Any]:
+        with self._lock:
+            title = self._forgotten_titles.get(brick_id, brick_id)
+            if versions := sum(b == brick_id for b in self._not_forgotten.values()):
+                self._told_not_forgotten.add(brick_id)
+                left = [*left, f"{versions} version(s) on the model server, which are tried again with every question"]
+        res = {
+            "ok": not left, "forgotten": title, "read_again": again, "sync": sync_res, "left": left,
+            "stays": "Recorded turns keep the text of files that were loaded when a question was asked.",
+        }
+        if left:
+            res["error"] = f"{title} is out of the deck but not fully forgotten. Its text may still be in: {'; '.join(left)}."
+            self.emit("notice", {"text": res["error"], "brick_id": brick_id, "level": "warning"})
+        return res
 
     def _build_live_os_memory_table(self, eff_view: CallerView) -> str:
         """Compact live OS residency table prepended to T0 so the agent knows VRAM, RAM Warm & Graph state."""
@@ -8073,6 +8139,8 @@ class StudioKernel:
         `for_question`: a request follows at once, so bricks that lack wording of a file that left are compiled again
         first, or left out of the result so that the caller sends them as text. A coding run always asks this way.
         """
+        if self._not_forgotten:
+            self._finish_forgetting()
         if override_bricks is None and (for_question or self._active_coding_runners):
             return self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
         return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)

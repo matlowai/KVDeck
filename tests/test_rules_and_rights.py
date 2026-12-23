@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 import warnings
 from pathlib import Path
 
@@ -228,6 +229,7 @@ def test_a_deny_rule_means_for_the_person_what_it_says(k: StudioKernel) -> None:
 
 def test_many_locks_are_not_looked_at_for_every_file(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
     rule(k, locked_paths=[f"zz{i}/q{i}.md" for i in range(60)])
+    time.sleep(0.06)  # right after a change in the project every look counts anew, see `settled`
     k.model_may_see("one.md")
     looked = []
     real = os.lstat
@@ -271,7 +273,7 @@ def test_only_a_page_that_was_named_may_show_studio(k: StudioKernel) -> None:
         server = StudioHTTPServer(("127.0.0.1", 0), k, frame_origins=origins)
         server.server_close()
         assert server.shell_csp.endswith(end) and server.shell_csp.startswith(SHELL_CSP.split("frame-ancestors")[0])
-    for bad in ("*", "https://*.x.org", "https://a.org;", "https://a.org b", "'none'", "a.org", "https://a.org/x"):
+    for bad in ("*", "https://*.x.org", "https://a.org;", "https://a.org b", "'none'", "a.org", "https://a.org/x", "https://a.org:٣"):
         with pytest.raises(argparse.ArgumentTypeError):
             frame_origin(bad)
 
@@ -280,3 +282,40 @@ def test_the_space_names_the_page_that_shows_it() -> None:
     root = Path(__file__).resolve().parents[1]
     out = subprocess.run([sys.executable, str(root / "hf_space/launch.py"), "--print-cmd"], capture_output=True, text=True, env={**os.environ, "KVLINK_FORCE_CPU": "1"})
     assert "--allow-frame https://huggingface.co" in out.stdout and out.stdout.count("--allow-frame") == 1
+
+
+# --- Keys and forms --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("extra", [{"_rules": "why"}, {"_locked_path": "x"}, {"locked_paths_note": "mine"}, {"Locked_Paths": "old"}, {"deny_tag": "x", "deny_tags": []}, {"webmcp_policy": None}, {"rules": None}])
+def test_a_note_beside_the_rules_hides_nothing(k: StudioKernel, extra: dict) -> None:
+    write_rules(k, json.dumps({"locked_paths": ["one.md"], **extra}))
+    assert not k.guardrails.damage() and not k.model_may_see("one.md") and k.model_may_see("two.md")
+
+
+@pytest.mark.parametrize("key", ["webmcp_policy", "mcp_policy", "lens_policy", "rank_overrides"])
+@pytest.mark.parametrize("value", [["mem.search"], "deny", 3])
+def test_a_policy_in_a_wrong_form_does_not_stop_the_start(k: StudioKernel, tmp_path: Path, key: str, value: object) -> None:
+    write_rules(k, json.dumps({key: value}))
+    j = again(k, tmp_path)
+    assert key in j.guardrails.damage() and not j.model_may_see("one.md")
+    j.close()
+
+
+def test_one_tool_without_a_list(k: StudioKernel, tmp_path: Path) -> None:
+    write_rules(k, json.dumps({"webmcp_policy": {"deny": "mem.search"}}))
+    j = again(k, tmp_path)
+    assert j.guardrails.get_webmcp_tier("mem.search") == "deny" and not j.guardrails.damage()
+    j.close()
+
+
+@pytest.mark.parametrize("paths", [["one.md", "src"], "one.md"])
+def test_the_older_name_deny_paths(k: StudioKernel, tmp_path: Path, paths: object) -> None:
+    write_rules(k, json.dumps({"deny_paths": paths}))
+    j = again(k, tmp_path)
+    for s in (k, j):
+        assert not s.model_may_see("one.md") and s.model_may_see("src/x.md") == (paths == "one.md") and s.model_may_see("two.md")
+    with pytest.raises(AccessDeniedByGuardrail):
+        j.read_file("one.md", actor="human")
+    assert "deny_paths" not in j.guardrails.get_policy()
+    j.close()
