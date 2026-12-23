@@ -150,7 +150,17 @@ Qwen4 in Studio, thinking on, one run. The old line came back where plain text h
 | **KVDeck with this repair** | **290** | **192** |
 | A stricter rule, *exact repairs* | 299 | 186 |
 
-Eight of the 518 answers per row were still missing. A close version of this repair was better than the rule before it on 37 questions and worse on 14 (sign test p = 0.0018). The stricter rule and this repair are a draw, 23 to 20, so KVDeck keeps the simpler one. What is left of the gap on real commits seems to sit in one place: the *first* file, when it is the one that was edited. It has no other file in front. We saw that only after looking at the answers, so it gets a test of its own.
+Eight of the 518 answers per row were still missing. A close version of this repair was better than the rule before it on 37 questions and worse on 14 (sign test p = 0.0018). The stricter rule and this repair are a draw, 23 to 20, so KVDeck keeps the simpler one. What is left of the gap on real commits seems to sit in one place: the *first* file, when it is the one that was edited. It has no other file in front. We saw that only after looking at the answers, so it got a test of its own.
+
+**The first file, a fresh test** with 21 new sets of real commits, asked twice. In front of the edited file we put a short note: which later files still hold the old line, and that line. It costs about 420 tokens per edit, and no other brick is read again.
+
+| Right | Which files hold the old or the new line, of 168 | Copies, of 336 | All, of 504 |
+|---|---|---|---|
+| Normal reading | 164 | 315 | 479 |
+| **KVDeck with the note** | **163** | **313** | **476** |
+| KVDeck now | 136 | 314 | 450 |
+
+On the lists the note was better in 11 of the 21 sets and worse in 1 (sign test p = 0.006). Over all questions it was better in 12 and worse in 4 (p = 0.08). It is rarely needed: among 420 ordinary commits it would apply in 11. It matters when one change runs through many files, such as a renamed import. *The note is not in KVDeck yet.*
 
 For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question then waits its two seconds, and what is not ready goes along as text.
 
