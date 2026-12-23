@@ -94,6 +94,28 @@ Bricks have to be compiled first: 6.7 / 8.2 seconds for one deck of 100,000 toke
 
 **What we keep is the check.** We planted 14 wrong answers, and a quick second look by the full read let none of them through. It also refused 5 of 21 right ones, which costs time. It could stand in front of actions that must not go wrong.
 
+## Patching a file in place
+
+*December 23, 2026. Qwen4-35B-A3B, thinking on, our Flare server. 30 edits in 9 projects, 192 questions.*
+
+When you edit a file, KVDeck reads the whole file again. Why not only the changed part? We cut the brick around the edit, read the new middle, and put the old end back behind it. In a second way we also read the lines right after the edit again ("relink"). In a third, which we had chosen as the main one, also every place that uses a name from the changed lines. The end of a brick can only move by whole pages of 64 tokens, so a small filler comment often goes in behind the edit.
+
+| | Right, first run, of 192 | Right, two runs, of 384 | Tokens read per edit |
+|---|---:|---:|---:|
+| Whole file again, as KVDeck does | 177 | 351 | 10,635 |
+| Patch and relink | 170 | 334 | 977 |
+| Patch, relink, and the places that use the names (main way) | 164 | 327 | 1,628 |
+| Patch only | 165 | 327 | 738 |
+| Normal reading | 166 | 340 | |
+
+The first run decides, and the limit was written down before it: the main way may be at most 10 behind the whole file. It was 13 behind, so it failed.
+
+**The old end of the file is probably not the reason.** We had expected that it still "remembers" the old text. So we ran the test once more and read the end anew too, in the same three pieces. That did not help: 157 right, the plain patch 159, the whole file 173. The whole file with only the filler comment got 165. So about half of the loss seems to come from the filler, and the rest from cutting the file into pieces. In up to 39 of 384 answers the model said that a patched file was cut off or shortened. With whole files it was 1 of 384. We guess that it takes the end of a piece for the end of the file.
+
+There is little time to win as well. After an edit the next question can start after 0.18 seconds already, because KVDeck reads the rest quietly. The patch alone took 0.06.
+
+A fair second try needs a server that can join the pieces into one brick again. Ours cannot do that yet.
+
 ## The filler that spoiled a morning
 
 Our engine stores memory in pages of 64 tokens. When the text in front of a brick does not end on a full page, the engine adds filler. Our made-up files did not end on a full page. So a crumb of filler stuck to the title line of the next file, and the model took the whole file for a comment.

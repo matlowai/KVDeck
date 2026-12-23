@@ -78,6 +78,10 @@ What replaced it is simpler. Show a new brick only the *title* of each earlier f
 
 → [The echo chain](echo-chain.md)
 
+On December 23 we gave whole projects bricks that stand only behind similar *lines* of other files. When look-alike files are swapped in and out, the answers were as right as with the new rule (325 against 327 of 348) and the first word came much sooner. But after edits they probably lose 2 to 3 answers in 100 (560 against 576 of 657). So KVDeck keeps the new rule.
+
+→ [Lines instead of whole files](lines-instead-of-files.md)
+
 → [Our bricks and LMCache's CacheBlend](cacheblend.md)
 
 → [What did not work](what-did-not-work.md)
