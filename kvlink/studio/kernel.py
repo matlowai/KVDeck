@@ -580,6 +580,13 @@ class SessionScope:
         }
 
 
+class CutAndChanged(KeyError):
+    """A brick with a cut is not put back, because its file has changed. The person loads the file again."""
+
+    def __str__(self) -> str:
+        return str(self.args[0])
+
+
 class ForgottenMeanwhile(RuntimeError):
     """Something was forgotten or cut while bricks were compiled. They may hold it, so none of them is used."""
 
@@ -5713,8 +5720,8 @@ class StudioKernel:
         """Publish a file revision in place. None deletes, an empty string remains mounted."""
         with self._lock:
             old = next((
-                b for b in self.active_bricks
-                if (group_id is None and b.get("file") == rel)
+                b for b in sorted(self.active_bricks, key=lambda b: b.get("kind") == "subdoc")  # a part only if the file is not here
+                if (group_id is None and self._is_text_of(b, rel))
                 or (b.get("kind") == "crate" and rel in b["members"]
                     and (group_id is None or b["id"] == group_id))
             ), None)
@@ -5755,6 +5762,7 @@ class StudioKernel:
                     )
             elif text is not None:
                 updated.update(full_content_hash=_content_hash(text), sliced=False)
+                self._now_the_whole_file(updated, rel)
 
             if body is None:
                 self.active_bricks.remove(old)
@@ -5769,11 +5777,39 @@ class StudioKernel:
                 self.active_bricks[self.active_bricks.index(old)] = updated
             self.vault_bricks.pop(old["id"], None)
             self._pending_patch_ids.discard(old["id"])
+            if group_id is None:
+                self._renew_file_bricks(rel, text, but=str(old["id"]))
             self.bus_revision += 1
             self._update_active_lens_membership()
             return True
 
+    def _is_text_of(self, brick: Mapping[str, Any], rel_posix: str) -> bool:
+        """Whether this brick is the file or a part of it. A note can name a file too, and has a text of its own."""
+        if brick.get("file") != rel_posix:
+            return False
+        ent = self.graph.entities.get(str(brick.get("entity_id") or brick["id"]))
+        return ent.uri == f"file://{rel_posix}" if ent else brick.get("kind") in ("file", "subdoc")
+
+    def _brick_for_whole_file(self, rel_posix: str) -> Optional[dict[str, Any]]:
+        """The loaded brick that takes the text of the whole file: the file itself, or else a part, which it replaces."""
+        mine = [b for b in self.active_bricks if self._is_text_of(b, rel_posix)]
+        return next((b for b in mine if b.get("kind") != "subdoc"), mine[0] if mine else None)
+
     def _refresh_mounted_file_brick(
+        self,
+        rel_posix: str,
+        content: str,
+        promote_hot: bool = True,
+        entity_id: Optional[str] = None,
+        preserve_slot: Optional[bool] = None,
+    ) -> Optional[dict[str, Any]]:
+        """The file has a new text: give it to its brick, and renew whatever else is kept of the file."""
+        with self._lock:
+            brick = self._refresh_whole_file_brick(rel_posix, content, promote_hot, entity_id, preserve_slot)
+            self._renew_file_bricks(rel_posix, content, but=str(brick["id"]) if brick else "")
+            return brick
+
+    def _refresh_whole_file_brick(
         self,
         rel_posix: str,
         content: str,
@@ -5821,8 +5857,9 @@ class StudioKernel:
                     self._active_helios_ids.pop(did, None)
                     self._active_brick_keys.pop(did, None)
 
-            existing = next((b for b in self.active_bricks if b.get("file") == rel_posix), None)
+            existing = self._brick_for_whole_file(rel_posix)
             if existing:
+                self._now_the_whole_file(existing, rel_posix)
                 old_id = existing["id"]
                 ordered_before = self._order_bricks_by_laws(list(self.active_bricks))
                 ord_idx = next((i for i, b in enumerate(ordered_before) if b["id"] == old_id), -1)
@@ -6875,7 +6912,7 @@ class StudioKernel:
                 for b in self.active_bricks:
                     if b.get("tier") == "T2":
                         b["tier"] = "T1"
-            existing = next((b for b in self.active_bricks if b["id"] == ent["id"] or b.get("file") == rel_posix), None)
+            existing = next((b for b in self.active_bricks if b["id"] == ent["id"]), None) or self._brick_for_whole_file(rel_posix)
             prior = existing or self.vault_bricks.get(ent["id"])
             new_rev = self._brick_rev_for(existing["id"] if existing else ent["id"], brick_text, prior)
             # Mounting reads the file again, so earlier cuts come back. Say so instead of hiding it.
@@ -6883,6 +6920,7 @@ class StudioKernel:
             if prior and _content_hash(str(prior.get("content") or "")) != _content_hash(brick_text):
                 restored_chars = sum(int(r.get("chars") or 0) for r in prior.get("excised_ranges") or [])
             if existing:
+                self._now_the_whole_file(existing, rel_posix)
                 existing["rev"] = new_rev
                 existing["excised_ranges"] = []
                 existing["tier"] = tier
@@ -6924,6 +6962,7 @@ class StudioKernel:
                 else:
                     self.active_bricks.append(brick)
                 self.vault_bricks.pop(brick["id"], None)
+            self._renew_file_bricks(rel_posix, text, but=str(brick["id"]))  # the file may have changed outside Studio
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
             self.bus_revision += 1
             self._update_active_lens_membership()
@@ -7037,28 +7076,13 @@ class StudioKernel:
                             return item, f"[{idx}:{val}]"
         raise KeyError(f"Slice '{key}' not found in JSON document")
 
-    def mount_subdoc(
-        self,
-        rel_path: str,
-        slice_key: Optional[str] = None,
-        start_char: Optional[int] = None,
-        end_char: Optional[int] = None,
-        tier: str = "T1",
-        actor: str = "human",
-    ) -> dict[str, Any]:
-        """Mount a targeted slice (`slice_key` in JSON or char range) from a large file (>80 KB) as `kind='subdoc'`."""
-        resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=actor)
-        if not resolved.exists() or not resolved.is_file():
-            raise FileNotFoundError(f"File not found: {rel_posix}")
-        raw_text, rel_posix, _, _ = self.guardrails.safe_read_text(
-            rel_posix, actor=actor, max_bytes=MAX_SUBDOC_READ_BYTES
-        )
-        source_size = len(raw_text)
-
-        slice_label = ""
+    def _slice_of(
+        self, rel_posix: str, raw_text: str, slice_key: Optional[str], start_char: Optional[int], end_char: Optional[int],
+    ) -> tuple[str, str, bool]:
+        """A part of a file: its text, its label, and whether it was clipped."""
         if slice_key is not None and str(slice_key).strip():
             skey = str(slice_key).strip()
-            if resolved.suffix.lower() == ".json":
+            if Path(rel_posix).suffix.lower() == ".json":
                 doc = json.loads(raw_text)
                 extracted, resolved_label = self._extract_json_slice(doc, skey)
                 slice_body = json.dumps(extracted, indent=2, ensure_ascii=False)
@@ -7086,6 +7110,145 @@ class StudioKernel:
         if MAX_SUBDOC_OUTPUT_CHARS is not None and len(slice_body) > MAX_SUBDOC_OUTPUT_CHARS:
             slice_body = slice_body[:MAX_SUBDOC_OUTPUT_CHARS] + f"\n... [subdoc slice clipped at {MAX_SUBDOC_OUTPUT_CHARS:,} chars]\n"
             clipped = True
+        return slice_body, slice_label, clipped
+
+    @staticmethod
+    def _asked_part(part: Mapping[str, Any]) -> dict[str, Any]:
+        """What was asked for when this part was loaded. Parts saved by an older version only have their label."""
+        if isinstance(part.get("asked"), Mapping):
+            return {k: part["asked"].get(k) for k in ("slice_key", "start_char", "end_char")}
+        chars = re.fullmatch(r"chars:(\d+)\.\.(\d+)", str(part.get("slice_label") or ""))
+        if chars:
+            return {"slice_key": None, "start_char": int(chars[1]), "end_char": int(chars[2])}
+        return {"slice_key": part.get("slice_key"), "start_char": None, "end_char": None}
+
+    def _renew_file_bricks(self, rel_posix: str, text: Optional[str], but: str = "") -> list[str]:
+        """The file has a new text (None: it is gone). Whatever else Studio keeps of it gets the new text or leaves.
+
+        That is every loaded part, the file or a part among the taken-out bricks, and the parts in the graph. `but` is the
+        brick that has the new text already. A part is cut out of the new text by what was asked for; one that is not
+        there any more leaves. A brick with a cut is never written over: it stays when nothing but the cut tells it from
+        the new text, else it leaves, and putting it back says why. Returns the ids of the bricks that left the deck.
+        What the server holds of them goes at the next sync.
+        """
+        new_parts: dict[str, Optional[dict[str, Any]]] = {}
+
+        def part(sub_id: str, asked: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+            if sub_id not in new_parts:
+                try:
+                    body, label, _ = self._slice_of(rel_posix, text or "", **asked)
+                    title = f"{Path(rel_posix).name} [{label}]"
+                    new_parts[sub_id] = {"content": f"### BRICK: {rel_posix} [{label}]\n{body}\n", "slice_label": label, "title": title}
+                except (KeyError, ValueError):
+                    new_parts[sub_id] = None
+            return new_parts[sub_id]
+
+        def renew(b: dict[str, Any]) -> bool:
+            new: Optional[dict[str, Any]] = {"content": text} if text is not None and not b.get("sliced") else None
+            if b.get("kind") == "subdoc":
+                new = part(str(b["id"]), self._asked_part(b))
+            if new is None:
+                return False
+            if b.get("excised_ranges"):
+                return self._same_but_for_cuts(str(b.get("content") or ""), new["content"])
+            if new["content"] != b.get("content"):
+                b["rev"] = self._brick_rev_for(str(b["id"]), new["content"], b)
+                b.update(new, content_hash=_content_hash(new["content"]), tokens=max(64, estimate_tokens(new["content"])), excised_ranges=[])
+                return True
+            b.update(new)
+            return True
+
+        with self._lock:
+            gone = []
+            for b in [b for b in self.active_bricks if b["id"] != but and self._is_text_of(b, rel_posix)]:
+                if b.get("kind") != "subdoc" and text is not None:
+                    continue
+                before = b.get("content")
+                if not renew(b):
+                    gone.append(str(b["id"]))
+                    if b.get("excised_ranges") and text is not None:
+                        self.vault_bricks[str(b["id"])] = self._cut_and_changed(b)
+                elif b["content"] != before:
+                    self._pending_patch_ids.add(b["id"])
+            self.active_bricks = [b for b in self.active_bricks if b["id"] not in gone]
+            for i, b in list(self.vault_bricks.items()):
+                if b.get("cut_and_changed") or not self._is_text_of(b, rel_posix):
+                    continue
+                before = b.get("content")
+                if not renew(b):
+                    self._parked.pop(i, None)
+                    if b.get("excised_ranges") and text is not None:
+                        self.vault_bricks[i] = self._cut_and_changed(b)
+                    else:
+                        self.vault_bricks.pop(i)
+                elif b["content"] != before:  # what the server and its memory hold is the old text
+                    b["residency"] = "TEXT_ONLY"
+                    b.pop("helios_brick_id", None)
+                    self._parked.pop(i, None)
+            changed = False
+            with self.graph._lock:
+                for ent in list(self.graph.entities.values()):
+                    if ent.kind != "subdoc" or ent.uri != f"file://{rel_posix}":
+                        continue
+                    new = part(ent.id, self._asked_part(ent.meta))
+                    if new is None:
+                        self.graph.entities.pop(ent.id, None)
+                        self.graph.edges = [e for e in self.graph.edges if ent.id not in (e.from_id, e.to_id)]
+                    else:
+                        ent.content, ent.title = new["content"], new["title"]
+                        ent.meta["slice_label"] = new["slice_label"]
+                    changed = True
+                if changed and self.graph.auto_persist:
+                    self.graph.save_graph()
+        return gone
+
+    @staticmethod
+    def _same_but_for_cuts(with_cuts: str, text: str) -> bool:
+        """Whether a text with cuts is this text, apart from what was cut out. Each mark says how long that was."""
+        at = 0
+        pieces = re.split(r"\n\[\.\.\. EXCISED (\d+) chars from KV \.\.\.\]\n", with_cuts)
+        for n, piece in enumerate(pieces):
+            if n % 2:
+                at += int(piece)
+            elif text[at : at + len(piece)] != piece:
+                return False
+            else:
+                at += len(piece)
+        return at == len(text)
+
+    @staticmethod
+    def _cut_and_changed(brick: Mapping[str, Any]) -> dict[str, Any]:
+        """What stays of a brick whose file changed after something was cut out of it: its name, and no text at all."""
+        kept = {k: brick[k] for k in ("id", "entity_id", "title", "file", "source_file", "kind", "rev", "pinned", "tags") if k in brick}
+        return {**kept, "tier": "T4", "residency": "TEXT_ONLY", "content": "", "tokens": 0, "cut_and_changed": True}
+
+    @staticmethod
+    def _now_the_whole_file(brick: dict[str, Any], rel_posix: str) -> None:
+        """A part that took over the text of the whole file is that file from now on."""
+        if brick.get("kind") == "subdoc":
+            brick.update(kind="file", title=Path(rel_posix).name)
+            for key in ("slice_key", "slice_label", "source_chars", "asked"):
+                brick.pop(key, None)
+
+    def mount_subdoc(
+        self,
+        rel_path: str,
+        slice_key: Optional[str] = None,
+        start_char: Optional[int] = None,
+        end_char: Optional[int] = None,
+        tier: str = "T1",
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        """Mount a targeted slice (`slice_key` in JSON or char range) from a large file (>80 KB) as `kind='subdoc'`."""
+        resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=actor)
+        if not resolved.exists() or not resolved.is_file():
+            raise FileNotFoundError(f"File not found: {rel_posix}")
+        raw_text, rel_posix, _, _ = self.guardrails.safe_read_text(
+            rel_posix, actor=actor, max_bytes=MAX_SUBDOC_READ_BYTES
+        )
+        source_size = len(raw_text)
+        asked = {"slice_key": slice_key if str(slice_key or "").strip() else None, "start_char": start_char, "end_char": end_char}
+        slice_body, slice_label, clipped = self._slice_of(rel_posix, raw_text, slice_key, start_char, end_char)
 
         sub_id = slugify_id("subdoc", f"{rel_posix}_{slice_label}")
         content = f"### BRICK: {rel_posix} [{slice_label}]\n{slice_body}\n"
@@ -7106,6 +7269,7 @@ class StudioKernel:
                 "source_file": rel_posix,
                 "slice_key": slice_key or slice_label,
                 "slice_label": slice_label,
+                "asked": asked,
                 "source_chars": source_size,
                 "clipped": clipped,
             },
@@ -7133,6 +7297,7 @@ class StudioKernel:
                 "source_file": rel_posix,
                 "slice_key": slice_key or slice_label,
                 "slice_label": slice_label,
+                "asked": asked,
                 "source_chars": source_size,
                 "tier": tier,
                 "kind": "subdoc",
@@ -7166,6 +7331,8 @@ class StudioKernel:
     ) -> dict[str, Any]:
         eff_view = self.resolve_view(view, actor=actor)
         with self._lock:
+            if self.vault_bricks.get(entity_id, {}).get("cut_and_changed"):
+                raise CutAndChanged("The file has changed since you cut something out of it. Load it again")
             if entity_id in self.vault_bricks:
                 recalled = copy.deepcopy(self.vault_bricks[entity_id])
                 eff_tier = tier or (recalled.get("tier") if recalled.get("tier") != "T4" else "T1")
