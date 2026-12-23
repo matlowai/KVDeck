@@ -201,6 +201,8 @@ What that means in seconds, *measured* on December 22 in whole sessions with rea
 | Transformers | 2.14 s | 1.29 s | 0.12 s |
 | Isaac Lab | 2.24 s | 1.30 s | 0.10 s |
 
+In these sessions small files share a brick. KVDeck itself keeps every file as a brick of its own. There the echo chain needs another way to limit its fronts. That is being tested, and these seconds do not cover it.
+
 Right answers in these sessions, of 210: 195, 196 and 195. An estimate that stood here before was too high for KVDeck in the lower four projects, and too low for normal reading.
 
 **So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: after two seconds it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. The [echo chain](echo-chain.md) needs hardly any repairs, because a file keeps the similar lines of *all* earlier files. It is not in KVDeck yet: in projects of hundreds of files its fronts need a limit, and on files it had never seen it was 1.1 points behind normal reading. Both are being worked on.
