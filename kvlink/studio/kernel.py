@@ -4435,6 +4435,8 @@ class StudioKernel:
                     val = out.get(key)
                     if isinstance(val, str) and val and _is_denied_ref(val):
                         out[key] = "[redacted]"
+                if "[redacted]" in out.values() and "brick_id" in out:
+                    out["brick_id"] = "[redacted]"  # the id is made from the file's name
                 return out
 
             snap["series"] = {
@@ -7235,7 +7237,7 @@ class StudioKernel:
         notice = ""
         if eff_view.principal == "human" and (tag := without_effect(text, self.guardrails.denied_tags(), rel_posix)):
             notice = (
-                f"Near its beginning this file says \"{tag}\", but not as a tag that Studio knows, so models can read the file. "
+                f"Near its beginning {rel_posix} says \"{tag}\", but not as a tag that Studio knows, so models can read the file. "
                 f"To hide it, put three lines at the very top: --- / tags: [{tag}] / ---"
             )
             self.emit("notice", {"text": notice, "file": rel_posix})
@@ -15407,6 +15409,9 @@ class StudioKernel:
         """Query `adapter.vram_map()`, append a conservation sample, and attach history + 4-zone address map."""
         raw_vm = self.adapter.vram_map()
         vmap = dict(raw_vm) if isinstance(raw_vm, Mapping) else {}
+        if view is not None and view.principal != "human" and isinstance(vmap.get("session_alloc"), Mapping):
+            # Ids are made from file names, and a file can be hidden since. The sizes stay.
+            vmap["session_alloc"] = {k: v for k, v in vmap["session_alloc"].items() if k != "brick_ids"}
         with self._lock:
             pinned_cnt = len(self.brick_page_map) if self.brick_page_map else sum(
                 1 for b in self.active_bricks if b.get("tier") != "T4"
@@ -15435,6 +15440,15 @@ class StudioKernel:
     # ------------------------------------------------------------------
     # Hydrated State Snapshot
     # ------------------------------------------------------------------
+
+    def standing_notices(self) -> list[str]:
+        """What the person has to know as long as it holds. Not for models: it can name hidden files."""
+        with self._lock:
+            waiting = sorted({self._forgotten_titles.get(i, i) for i in self._not_forgotten.values()} if self._told_not_forgotten else ())
+        return [text for text in (
+            self.guardrails.damage(), self.state_dir_notice,
+            f"The model server still holds the text of {', '.join(waiting)}. Studio tries again with every question." if waiting else "",
+        ) if text]
 
     def get_state(
         self,
@@ -15583,6 +15597,7 @@ class StudioKernel:
             "webmcpTools": webmcp_pub,
             "pendingApprovals": approvals_pub,
             "undoStack": undo_pub,
+            "notices": [] if is_agent else self.standing_notices(),
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,
             "lastSwarmGantt": swarm_gantt_pub,

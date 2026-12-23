@@ -108,6 +108,7 @@ LEGACY_TO_CANONICAL_EVENT_KIND: dict[str, str] = {
 RESTRICTED_NON_HUMAN_LEGACY_EVENTS: frozenset[str] = frozenset(
     {
         "audit_alert",
+        "notice",  # can name hidden files
         "approval_required",
         "approval_resolved",
         "undo_event",

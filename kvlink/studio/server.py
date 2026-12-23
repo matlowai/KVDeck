@@ -1138,8 +1138,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/gpu_vram_map":
-            vmap = self.kernel.adapter.vram_map()
-            self.send_json(200, vmap if isinstance(vmap, dict) else {"ok": True, "zero_gpu_mode": True})
+            vmap = self.kernel.get_vram_map_snapshot(view=self._resolve_caller_view(qs), include_zones=False)
+            self.send_json(200, vmap)
             return
 
         if path == "/api/studio/capabilities" or path == "/api/studio/v1/capabilities":
@@ -2150,7 +2150,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             while True:
                 try:
                     ev_name, payload = q.get(timeout=15.0)
-                    if eff_view.principal != "human" and ev_name in ("audit_alert", "approval_required", "approval_resolved", "undo_event", "sigkv_hotswap", "swarm_lane_tick"):
+                    if eff_view.principal != "human" and ev_name in ("notice", "audit_alert", "approval_required", "approval_resolved", "undo_event", "sigkv_hotswap", "swarm_lane_tick"):
                         continue
                     cur = payload.get("cursor")
                     if cur is not None and int(cur) <= last_sent_cursor:
@@ -5338,13 +5338,37 @@ def create_server(
     )
 
 
+def adapter_for(backend: str, wait_s: float = 2.5) -> str:
+    """`openai` only if the server at `backend` lists its models and clearly says that it knows no memory bricks.
+
+    Everything else counts as `helios`, as before this question was asked: no answer, a slow one, a refusal. Taking a
+    server with bricks for a plain one would send all files as text without a word.
+    """
+    from kvlink.os_core.backend_discovery import _http_get_probe, discover_backend
+
+    plain: list[bool] = []
+
+    def ask() -> None:
+        found = discover_backend(backend, timeout_s=1.2)
+        if found.reachable and not found.has_kvb and found.details.get("models_status") == 200:
+            plain.append(_http_get_probe(found.url, "/v1/kv/status", timeout_s=1.2)[0] in (404, 405, 501))
+
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    asking.join(wait_s)  # a server that sends letter by letter does not hold up the start
+    if not any(plain):
+        return "helios"
+    print(f"[kvlink-studio] {backend} knows no memory bricks, so files go along as text. If it has them, start with --adapter helios.", flush=True)
+    return "openai"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="KVDeck Studio — Virtual-Memory AI Workspace Platform")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--workspace", default=".")
     ap.add_argument("--backend", default="http://127.0.0.1:8010")
-    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "openai", "transformers", "pytorch"], default="helios")
+    ap.add_argument("--adapter", choices=["helios", "llama_cpp", "openai", "transformers", "pytorch"], default=None, help="Default: asked of the server at --backend")
     ap.add_argument("--model", default=None, help="HF model repo/path when --adapter transformers")
     ap.add_argument("--arch", default="auto", help="KVArchAdapter ID (auto|olmicro_nope_gdn|inkling2_local_relpos|rope_standard|qwen4_gdn_mrope|qwen35_gdn_imrope|gemma4_hybrid_prop_rope)")
     ap.add_argument("--device", default="auto", help="PyTorch device when --adapter transformers (auto|cuda|cpu)")
@@ -5408,6 +5432,8 @@ def main() -> None:
         help="Optional 0600 JSONL path for epistemic-time-machine HITL preference seeds (env: KVDECK_MISSION_CONTROL_ETM_SEED)",
     )
     args = ap.parse_args()
+    if args.adapter is None:
+        args.adapter = adapter_for(args.backend)
 
     if args.mute_tutorial_audio:
         tutorial_audio_default = False

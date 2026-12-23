@@ -47,6 +47,7 @@ import {
   resolveVoiceOrbPresentation,
   showToast,
 } from "./modules/utils.js";
+import { createNotices } from "./modules/notices.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 
@@ -891,6 +892,14 @@ async function changeThread(threadId = null, projectId = null) {
   }
 }
 
+const notices = createNotices();
+/** Notices name files that are hidden, so they are taken out of the state before skins get it. */
+function takeNotices(studioState) {
+  notices.setStanding(studioState?.notices);
+  if (studioState) delete studioState.notices;
+  return studioState;
+}
+
 let latestRead = 0, appliedRead = 0;
 async function refreshLightState() {
   const request = ++latestRead;
@@ -903,7 +912,7 @@ async function refreshLightState() {
   if (request < appliedRead) return;
   appliedRead = request;
   state.capabilities = caps;
-  state.studioState = st;
+  state.studioState = takeNotices(st);
   if (reconcileHistory(state)) renderChatMessages();
   if (eff) state.effectiveConfig = eff;
   if (topo) {
@@ -955,6 +964,11 @@ function startSse() {
     },
     onEvent(evName, payload) {
       if (evName === "desk_changed") deskCtrl?.refresh();
+      if (evName === "notice") {
+        notices.add(payload.text, payload.brick_id);
+        refreshLightState().catch(() => {});
+        return;
+      }
       if (typeof payload.cursor === "number") {
         state.latestCursor = Math.max(state.latestCursor, payload.cursor);
         state.events.push({
@@ -1019,7 +1033,7 @@ async function bootstrap() {
       api.getPipelineTopology().catch(() => null),
     ]);
     state.capabilities = caps;
-    state.studioState = st;
+    state.studioState = takeNotices(st);
     reconcileHistory(state);
     state.effectiveConfig = eff;
     state.canonicalCore = core;

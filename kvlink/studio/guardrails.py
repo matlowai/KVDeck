@@ -348,6 +348,7 @@ def _compile_glob(pattern: str) -> re.Pattern[str]:
         return re.compile(re.escape(pat) + r"\Z")
 
 
+@lru_cache(maxsize=1 << 16)  # a name and a pattern: the answer never changes
 def glob_match(rel_posix: str, pattern: str) -> bool:
     """Match a normalized workspace-relative POSIX path against a glob pattern."""
     # The same letter can be written in two ways: a file from a Mac has another form of "é" than one typed here.
@@ -360,6 +361,11 @@ def glob_match(rel_posix: str, pattern: str) -> bool:
     if pat.endswith("/**") and norm == pat[:-3]:
         return True
     return False
+
+
+@lru_cache(maxsize=1 << 14)
+def fits_any(rel_posix: str, patterns: tuple[str, ...]) -> bool:
+    return any(glob_match(rel_posix, p) for p in patterns)
 
 
 # For models a deny rule covers everything in a folder of that name, for the person only what the pattern says. Studio's own
@@ -1128,13 +1134,13 @@ class GuardrailsEngine:
 
     def is_immutable_path(self, rel_posix: str) -> bool:
         with self._lock:
-            patterns = list(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)
-        return any(glob_match(rel_posix, pat) for pat in patterns)
+            patterns = tuple(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)
+        return fits_any(rel_posix, patterns)
 
     def is_locked_path(self, rel_posix: str) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")
-        if any(glob_match(norm.lower(), pat) for pat in AGENT_HIDDEN):
+        if fits_any(norm.lower(), AGENT_HIDDEN):
             return True
         with self._lock:
             self._look_again()

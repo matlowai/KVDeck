@@ -29,6 +29,8 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from kvlink import __version__
+
 MCP_PROTOCOL_VERSION: str = "2025-03-26"
 
 PACK_PROMPTS: tuple[dict[str, Any], ...] = (
@@ -583,7 +585,7 @@ class StudioMCPBridge:
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "serverInfo": {
                         "name": "kvlink-workspace-mcp" if allow_workspace else "kvlink-kb-mcp",
-                        "version": "0.5.2",
+                        "version": __version__,
                     },
                     "capabilities": {
                         "tools": {"listChanged": False},

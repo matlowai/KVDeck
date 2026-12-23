@@ -1,0 +1,87 @@
+/**
+ * What Studio has to tell the person: damaged rules, a tag without effect, a Forget that is not finished.
+ *
+ * A toast is gone after three seconds. These stay until they are closed, or until the reason is gone.
+ */
+
+const MOST = 5;
+
+export const RECORDED_TURNS_STAY =
+  "Forget takes a file out of the deck and off the model server. Recorded chats keep the text of files that were loaded when a question was asked; forgetting those is not possible yet.";
+
+export function createNotices(doc = globalThis.document) {
+  let shown = []; // { text, standing, about }
+  const closed = new Set();
+
+  function render() {
+    let box = doc.getElementById("studio-notices");
+    if (!shown.length) {
+      const wasHere = box?.contains(doc.activeElement);
+      box?.remove();
+      if (wasHere) doc.getElementById("chat-input")?.focus();
+      return;
+    }
+    if (!box) {
+      box = doc.createElement("div");
+      box.id = "studio-notices";
+      box.setAttribute("role", "status");
+      box.style.cssText =
+        "position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:90000;display:grid;gap:8px;" +
+        "width:min(680px,calc(100vw - 32px));max-height:50vh;overflow:auto;";
+      doc.body.prepend(box); // the first stop of the Tab key
+    }
+    const at = [...box.children].findIndex((row) => row.contains(doc.activeElement));
+    const words = at < 0 ? "" : box.children[at].firstChild.textContent;
+    box.replaceChildren(...shown.map((notice) => {
+      const row = doc.createElement("div");
+      row.style.cssText =
+        "display:flex;gap:12px;align-items:flex-start;padding:10px 14px;border-radius:8px;background:#222;color:#fff;" +
+        "border:1px solid #e0a030;font-size:13px;line-height:1.45;overflow-wrap:anywhere;";
+      const text = doc.createElement("span");
+      text.style.cssText = "flex:1;min-width:0;";
+      text.textContent = notice.text;
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.textContent = "Close";
+      button.onclick = () => {
+        closed.add(notice.text);
+        shown = shown.filter((n) => n !== notice);
+        render();
+      };
+      row.append(text, button);
+      return row;
+    }));
+    if (at < 0) return;
+    // The keyboard was on a button here. It stays with the same notice, or goes on to the next one.
+    const same = shown.findIndex((n) => n.text === words);
+    box.children[same >= 0 ? same : Math.min(at, shown.length - 1)].lastChild.focus();
+  }
+
+  /**
+   * Something happened just now. The same words again, for example after they were closed, are news.
+   * `about`: what it is about; newer news about the same takes the place of the older.
+   */
+  function add(text, about = "") {
+    const words = String(text || "").trim();
+    if (!words) return;
+    closed.delete(words);
+    if (shown.some((n) => n.text === words)) return;
+    shown = [...shown.filter((n) => !about || n.about !== about), { text: words, standing: false, about }].slice(-MOST);
+    render();
+  }
+
+  /** What holds at the moment, from the state. It goes by itself when it does not hold any more. */
+  function setStanding(texts) {
+    const now = [...new Set((texts || []).map((t) => String(t || "").trim()).filter(Boolean))];
+    for (const t of closed) if (!now.includes(t)) closed.delete(t);
+    const next = [
+      ...now.filter((t) => !closed.has(t)).map((text) => ({ text, standing: true })),
+      ...shown.filter((n) => !n.standing && !now.includes(n.text)),
+    ];
+    if (JSON.stringify(next) === JSON.stringify(shown)) return;
+    shown = next;
+    render();
+  }
+
+  return { add, setStanding };
+}

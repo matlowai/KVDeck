@@ -674,6 +674,7 @@ export const api = {
     const knownEvents = [
       "connected",
       "state_sync",
+      "notice",
       "soul_swapped",
       "kv_mount",
       "kv_evict",

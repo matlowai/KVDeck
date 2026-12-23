@@ -22,6 +22,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink import __version__
+
 MCP_CLIENT_PROTOCOL_VERSION = "2025-03-26"
 _SERVER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _VALID_TRANSPORTS = frozenset({"stdio", "http"})
@@ -420,7 +422,7 @@ class StudioMCPClientManager:
                 {
                     "protocolVersion": MCP_CLIENT_PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "kvlink-studio", "version": "0.5.1"},
+                    "clientInfo": {"name": "kvlink-studio", "version": __version__},
                 },
                 timeout=timeout,
             )
