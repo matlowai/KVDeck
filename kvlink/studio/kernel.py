@@ -643,11 +643,13 @@ class ForgottenMeanwhile(RuntimeError):
         self.compiled = compiled
 
 
-# Events whose payload can name files and bricks, and the words in them that never do.
-EVENTS_WITH_NAMES = frozenset({"state_sync", "file_saved", "kv_mount", "kv_evict", "kv_offload", "ttl_evicted", "perf_sample"})
+# What an event may say in words to a listener that is not the person. All other words are shown only if they are the
+# name or id of a file that models may see. A new kind of event is so without names until somebody adds its words here.
 EVENT_WORDS = frozenset({
     "reason", "schema", "event_id", "kind", "session_id", "turn_id", "thread_id", "category", "provenance", "mode", "context_mode",
-    "loop_breaker_mode", "tier", "action", "content_hash", "skinId",
+    "loop_breaker_mode", "tier", "action", "content_hash", "skinId", "skin_id", "status", "phase", "call_id", "owner_id", "run_id",
+    "span_id", "live_span_id", "frame_id", "agent_id", "lane_kind", "track", "core_id", "old_soul_id", "new_soul_id",
+    "old_core_sha256", "new_core_sha256", "from_residency",
 })
 
 
@@ -7692,19 +7694,21 @@ class StudioKernel:
 
     def event_for_agents(self, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
         """The same event for a listener that is not the person: names and ids only of files that models may see."""
-        if kind not in EVENTS_WITH_NAMES:
-            return payload
+        words = EVENT_WORDS | ({"name"} if kind == "webmcp_dispatch" else set())  # there it is the tool
         view = CallerView(principal="agent", view_id="agent")
 
         def seen(value: str) -> bool:
             value = value.removeprefix("file:")
-            ent = self.graph.entities.get(value)
-            return self.is_entity_visible_in_view(ent, view) if ent is not None else (
-                self.is_path_visible_in_view(value, view) and (self.workspace_root / value).is_file())
+            if (ent := self.graph.get_entity(value)) is not None:
+                return self.is_entity_visible_in_view(ent, view)
+            try:
+                return (self.workspace_root / value).is_file() and self.is_path_visible_in_view(value, view)
+            except (OSError, ValueError):  # words, not a name
+                return False
 
         out: dict[str, Any] = {}
         for k, v in payload.items():
-            if v is None or isinstance(v, (bool, int, float)) or k in EVENT_WORDS:
+            if v is None or isinstance(v, (bool, int, float)) or k in words:
                 out[k] = v
             elif isinstance(v, str):
                 out[k] = v if seen(v) else "[redacted]"
