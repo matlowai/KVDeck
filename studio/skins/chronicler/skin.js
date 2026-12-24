@@ -1706,7 +1706,9 @@ export async function mount(sdk, container, ctx) {
                 <span class="scriv-pill">${escHtml(cat)}</span>
                 <span class="${clearanceCls}" title="Zero Write-Down clearance level">${escHtml(clearanceLabel)}</span>
                 ${
-                  hasLines
+                  c.passage_gone
+                    ? `<span class="scriv-pill scriv-pill-draft">passage gone</span>`
+                    : hasLines
                     ? `<button class="btn btn-xs scriv-cmt-jump" data-start="${escHtml(c.start_line)}" data-end="${escHtml(c.end_line || c.start_line)}" data-label="${escHtml(c.author || cat)}">📍 ${escHtml(lineLabel)}</button>`
                     : ""
                 }
@@ -2194,6 +2196,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       updateHeader(sdk.getState());
       updateProseStats();
       if (proseMode === "typeset") renderTypesetPreview();
+      if (scene === currentScene) await loadCommentsForCurrentScene();  // the lines of notes may have moved
       setStatus(`Saved ${to} (rev v${scene.revision}) → Hot T2`);
       return { ok: true, revision: scene.revision };
     } catch (err) {

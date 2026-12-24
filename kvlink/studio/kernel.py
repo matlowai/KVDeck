@@ -6126,7 +6126,9 @@ class StudioKernel:
             f["path"], said, quote=f["quote"], category="continuity", actor="human", check={"name": f["check"], "mark": mark, "answer": answer},
         )
 
-    def _follow_renamed(self, there: Mapping[str, os.stat_result], texts: Mapping[str, str] = {}, alone: bool = False) -> dict[str, str]:
+    def _follow_renamed(
+        self, there: Mapping[str, os.stat_result], texts: Mapping[str, str] = {}, alone: bool = False, taken: Collection[str] = (),
+    ) -> dict[str, str]:
         """Files that Studio knows and that another program gave one of these paths: whatever Studio keeps for them goes along.
         Nothing is asked. Returns {old path: new path}. `alone`: these are not all files, so another one may fit as well."""
         def look(path: str) -> Optional[str]:
@@ -6141,7 +6143,7 @@ class StudioKernel:
             return {}
         moved = []
         with self._lock:
-            for old, new in self.graph.renamed_to(there, look, texts).items():
+            for old, new in self.graph.renamed_to(there, look, texts, taken).items():
                 had_cuts = self._cut_path(old) in self._cuts.paths()
                 taken_out = [b for b in self.vault_bricks.values() if b.get("file") == old]
                 if old not in self._away:
@@ -7933,6 +7935,10 @@ class StudioKernel:
                     thr["mounted_brick_ids"] = [i for i in ids if i not in refs]
                     thr["hot_brick_id"] = None if thr.get("hot_brick_id") in refs else thr.get("hot_brick_id")
                     changed_threads.append(copy.deepcopy(thr))
+            for tid in self.threads:
+                ids, gone = self._thread_files(tid)
+                if refs & set(gone):
+                    self._keep_thread_files(tid, ids, [r for r in gone if r not in refs])
             self._last_sync_fast_key = None
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
@@ -8988,6 +8994,10 @@ class StudioKernel:
             away = next((f for f in self._away if f.lower() == needle), None)
             if not target and away and actor == "human":  # not on disk now, and it shall not come back
                 del self._away[away]
+                if thr := self.threads.get(self.active_thread_id):
+                    thr["mounted_brick_ids"] = [r for r in thr.get("mounted_brick_ids") or [] if r != away]
+                    ids, gone = self._thread_files(self.active_thread_id)
+                    self._keep_thread_files(self.active_thread_id, ids, [r for r in gone if r != away])
                 self.bus_revision += 1
                 return {"ok": True, "evicted": away, "bus_revision": self.bus_revision}
             if not target:
@@ -10741,6 +10751,9 @@ class StudioKernel:
         skipped_denied: list[str] = []
         skipped_missing: list[str] = []
         skipped_cut: list[str] = []  # a cut in them does not fit any more; the person is asked
+        files = [d for d in descs if d.get("file") and d.get("kind") == "file"]
+        now = dict(zip((d["id"] for d in files), self._files_now([(d["id"], str(d["file"])) for d in files])))
+        missing: list[str] = []  # files of the set that are not there; the set keeps them
 
         for d in descs:
             bid = d["id"]
@@ -10770,6 +10783,13 @@ class StudioKernel:
                 tier = "T1"
             if tier == "T4":
                 tier = "T1"
+
+            if bid in now:
+                if not now[bid]:
+                    skipped_missing.append(str(rel_file))
+                    missing.append(str(rel_file))
+                    continue
+                rel_file = now[bid]
 
             hydrated: Optional[dict[str, Any]] = None
             if rel_file and d.get("kind") != "subdoc":
@@ -10909,6 +10929,7 @@ class StudioKernel:
             "restored_ids": restored_pub_ids,
             "skipped_denied": skipped_denied,
             "skipped_missing": skipped_missing,
+            "missing": missing,
             "skipped_cut": skipped_cut,
             "evicted_orphans": orphan_ids,
             "undo_event_id": undo_ev["id"],
@@ -11482,8 +11503,39 @@ class StudioKernel:
             if eff_view.principal == "agent" and isinstance(c.get("check"), dict):
                 c["check"].pop("mark", None)  # made of the places of other files too
             visible.append(c)
+        if eff_view.principal == "human":
+            self._find_passages(visible)
         visible.sort(key=lambda x: (float(x.get("created_at") or 0.0), str(x.get("id") or "")))
         return visible
+
+    def _find_passages(self, notes: Sequence[dict[str, Any]]) -> None:
+        """Set each note to where its quoted text stands now, or mark it `passage_gone`. The notes files stay as they are."""
+        texts: dict[str, Optional[str]] = {}
+        for c in notes:
+            words, path = str(c.get("quote") or "").split(), str(c["path"])
+            if not words:
+                continue
+            if path not in texts:
+                try:
+                    text = self.guardrails.safe_read_text(path, actor="human", max_bytes=None)[0]
+                    texts[path] = text.replace("\r\n", "\n").replace("\r", "\n")
+                except (OSError, AccessDeniedByGuardrail):
+                    texts[path] = None
+            if (text := texts[path]) is None:
+                continue
+            # A page takes the quotation with every run of blanks and line ends as one blank.
+            found = [text.count("\n", 0, m.start()) + 1 for m in re.finditer(r"\s+".join(map(re.escape, words)), text)]
+            old = c.get("start_line")
+            if not found:
+                c["passage_gone"] = True
+            elif old is not None:
+                lines = text.split("\n")
+                if any(n >= old and not "".join(lines[old - 1 : n - 1]).strip() for n in found):
+                    continue  # where it was, or the marking began with empty lines
+                new = min(found, key=lambda n: abs(n - old))
+                c["start_line"] = new
+                if c.get("end_line") is not None:
+                    c["end_line"] += new - old
 
     def add_comment(
         self,
@@ -12811,6 +12863,75 @@ class StudioKernel:
         """What a conversation remembers about a brick: the file, or the exact part when only a part was mounted."""
         return str(b["id"] if b.get("kind") == "subdoc" else b.get("file") or b["id"])
 
+    def _files_now(self, files: Sequence[tuple[str, str]], look: bool = True) -> list[str]:
+        """Where files of a saved set or a conversation are now: "" for one that is not there. `files`: (id, path it had).
+        The id is asked first. `look`: if one is missing, all files are listed anew and it is asked again."""
+        def ask(eid: str, path: str) -> str:
+            ent = self.graph.get_entity(eid) if eid else None
+            if ent and ent.get("kind") == "file" and str(ent.get("uri")).startswith("file://"):
+                path = str(ent["uri"])[len("file://") :]
+            elif not (self.workspace_root / path).is_file():
+                path = self.graph.path_now(path) or path
+            return path if (self.workspace_root / path).is_file() else ""
+
+        now = [ask(*f) for f in files]
+        if look and not all(now):
+            self.list_files(actor="human", include_hashes=False)  # follows files that were renamed outside
+            now = [ask(*f) for f in files]
+        if look:
+            self._follow_replaced([eid for eid, _ in files])
+            now = [ask(*f) for f in files]
+        return now
+
+    def _follow_replaced(self, ids: Sequence[str]) -> None:
+        """A file was renamed outside and a new one stands under its old name: the old one is found by its number."""
+        other: dict[str, tuple[int, ...]] = {}  # path that holds another entry than the file had -> the entry it had
+        for eid in ids:
+            ent = self.graph.get_entity(eid) if eid else None
+            if ent and ent.get("kind") == "file" and ent.get("seen"):
+                path = str(ent["uri"])[len("file://") :]
+                with contextlib.suppress(OSError):
+                    st = os.stat(self.workspace_root / path)
+                    if [st.st_dev, st.st_ino] != ent["seen"]["entry"]:
+                        other[path] = tuple(ent["seen"]["entry"])
+        if not other:
+            return
+        there: dict[str, os.stat_result] = {}
+        for row in self.list_files(actor="human", include_hashes=False):
+            with contextlib.suppress(OSError):
+                there[row["path"]] = os.stat(self.workspace_root / row["path"])
+        numbers = {(st.st_dev, st.st_ino) for st in there.values()}
+        taken = {p for p, entry in other.items() if entry in numbers}  # else an editor wrote the file anew
+        if taken:
+            self._follow_renamed({p: st for p, st in there.items() if p not in taken}, taken=taken)
+
+    def _thread_kept(self, tid: str) -> dict[str, Any]:
+        return json.loads(self.time_machine.get_meta(f"thread_files:{tid}") or "{}")
+
+    def _thread_files(self, tid: str) -> tuple[dict[str, str], list[str]]:
+        """Of a conversation: {path: id of the file}, and its files that were not there when it was last looked."""
+        kept = self._thread_kept(tid)
+        return dict(kept.get("ids") or {}), list(kept.get("gone") or [])
+
+    def _keep_thread_files(self, tid: str, ids: Mapping[str, str], gone: Sequence[str], told: Optional[Sequence[str]] = None) -> None:
+        """`told`: the missing files that the person has heard of; None leaves that as it is."""
+        told = [r for r in (self._thread_kept(tid).get("told") or [] if told is None else told) if r in gone]
+        keep = {"ids": ids, "gone": list(gone), **({"told": told} if told else {})} if ids or gone else None
+        self.time_machine.set_meta(f"thread_files:{tid}", json.dumps(keep) if keep else None)
+
+    def _file_ids(self, refs: Iterable[str], known: Mapping[str, str]) -> dict[str, str]:
+        """`known`, and the id of every other ref that is the path of a file, or was one."""
+        ids, unknown = dict(known), set(refs) - set(known)
+        if unknown:
+            with self.graph._lock:
+                for e in self.graph.entities.values():
+                    if e.kind == "file" and e.uri.startswith("file://"):
+                        now = e.uri[len("file://") :]
+                        for p in unknown.intersection((now, *e.also)):
+                            if p == now or p not in ids:
+                                ids[p] = e.id
+        return ids
+
     def _persist_thread_context(self, thread_id: Optional[str]) -> None:
         tid = str(thread_id or "")
         if not tid:
@@ -12827,6 +12948,19 @@ class StudioKernel:
                     and not self._is_other_threads_brick(b, tid)
                 ]
                 hot_b = next((b for b in self.active_bricks if b.get("tier") == "T2"), None)
+                # A file that is not there stays with the conversation; it is not in the list that a model may read.
+                before = [str(r) for r in thr.get("mounted_brick_ids") or []]
+                ids, gone = self._thread_files(tid)
+                ids.update({str(b["file"]): str(b["id"]) for b in self.active_bricks if b.get("file") and b.get("kind") != "subdoc"})
+                before = [r for r in before if r not in mounted_ids]  # most of the time none
+                ids = self._file_ids(before, ids)
+                gone += [r for r in before if r in ids and not self._files_now([(ids[r], r)], look=False)[0]]
+                loaded = {str(b["id"]) for b in self.active_bricks}
+                gone = [r for r in dict.fromkeys(gone) if r not in mounted_ids and ids.get(r) not in loaded]
+                told = [r for r in self._thread_kept(tid).get("told") or [] if r in gone]
+                back = self._files_now([(ids.get(r, ""), r) for r in told], look=False)  # one that is back is news when it goes again
+                told = [r for r, there in zip(told, back) if not there]
+                self._keep_thread_files(tid, {r: ids[r] for r in (*mounted_ids, *gone) if r in ids}, gone, told)
                 thr["mounted_brick_ids"] = mounted_ids
                 self._fronts.save_thread(tid, [b["id"] for b in self.active_bricks if not bf.is_private(b)])
                 thr["hot_brick_id"] = self._thread_brick_ref(hot_b) if hot_b else None
@@ -12855,7 +12989,13 @@ class StudioKernel:
                 pass
 
         mounted_count = 0
-        if mounted_targets:
+        tid = self.active_thread_id
+        refs = [r for r in dict.fromkeys(str(t or "").strip() for t in mounted_targets) if r]
+        ids = self._file_ids(refs, self._thread_files(tid)[0])
+        files = [r for r in refs if r in ids]
+        now = dict(zip(files, self._files_now([(ids[r], r) for r in files])))
+        self._keep_thread_files(tid, ids, [r for r in files if not now[r]])
+        if refs:
             # Replace non-T0/non-W0 active bricks with this conversation's exact targets cleanly
             with self._lock:
                 self.active_bricks = [
@@ -12863,13 +13003,12 @@ class StudioKernel:
                     if b.get("tier") in ("T0", "W0") or b.get("id") == "t0_repo_anchor"
                 ]
             with self.defer_kv_sync():  # one join at the end instead of one per brick
-                for tgt in mounted_targets:
-                    clean = str(tgt or "").strip()
-                    if not clean:
+                for clean in refs:
+                    if now.get(clean) == "":
                         continue
                     tier = "T2" if (hot_target and clean == str(hot_target)) else "T1"
                     try:
-                        self.mount_file(clean, tier=tier, actor="human")
+                        self.mount_file(now.get(clean, clean), tier=tier, actor="human")
                         mounted_count += 1
                     except Exception:
                         try:
@@ -13085,13 +13224,18 @@ class StudioKernel:
             self._fronts.open_thread(tid)
             ctx_res = self._restore_bricks_for_context(
                 project_id=thr.get("project_id") or thr.get("lens_id"),
-                mounted_targets=list(thr.get("mounted_brick_ids") or []),
+                mounted_targets=[*(thr.get("mounted_brick_ids") or []), *self._thread_files(tid)[1]],
                 hot_target=thr.get("hot_brick_id"),
                 w0_snapshot=thr.get("w0_snapshot"),
             )
             self._apply_thread_harness_overrides(thr.get("harness_overrides"))
         self.emit("state_sync", {"reason": "thread_select", "thread_id": tid, **ctx_res})
-        return {"ok": True, "thread": thr, **ctx_res}
+        missing: list[str] = []  # for the person, so not in the event; each is named once
+        if restore_context:
+            ids, gone = self._thread_files(tid)
+            missing = [r for r in gone if r not in (self._thread_kept(tid).get("told") or [])]
+            self._keep_thread_files(tid, ids, gone, told=gone)
+        return {"ok": True, "thread": thr, **ctx_res, "missing": missing}
 
     def pin_thread(self, thread_id: str, pinned: bool = True) -> dict[str, Any]:
         tid = str(thread_id or "").strip()

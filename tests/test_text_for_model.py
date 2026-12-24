@@ -52,6 +52,7 @@ kernel.py:StudioKernel.read_changed_files
 kernel.py:StudioKernel._follow_renamed.look
 kernel.py:StudioKernel.check_project
 kernel.py:StudioKernel._agent_hid
+kernel.py:StudioKernel._find_passages
 arena.py:ArenaEngine.capture_index_snapshot
 cockpit_actions.py:CockpitActions._apply
 coding_workspace_api.py:_count_file_lines_safe

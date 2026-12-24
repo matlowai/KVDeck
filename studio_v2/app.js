@@ -896,6 +896,8 @@ async function changeThread(threadId = null, projectId = null) {
     if (state.studioState?.activeThreadId !== target) throw new Error("Active thread changed. Check the selected chat.");
     switchDoor("chat");
     $("chat-input")?.focus();
+    notices.drop("missing");
+    if (res.missing?.length) notices.add(`Not found: ${res.missing.join(", ")}. Kept in this conversation.`, "missing");
   } catch (error) {
     showToast(error.message, true);
   } finally {

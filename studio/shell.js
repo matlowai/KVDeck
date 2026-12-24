@@ -1073,6 +1073,8 @@ function showBreadcrumb(text, undoEventId = null) {
   });
 }
 
+const notFound = (res, kept) => (res.missing?.length ? ` · Not found: ${res.missing.join(", ")}. Kept in ${kept}.` : "");
+
 // ---------------------------------------------------------------------------
 // Left Rail Renderers
 // ---------------------------------------------------------------------------
@@ -1620,7 +1622,7 @@ function renderSnapshots(st) {
         const res = await sdk.snapshots.restore(sid);
         const skipped = (res.skipped_denied || []).length;
         const suffix = skipped ? ` (${skipped} denied skipped)` : "";
-        showBreadcrumb(`Restored snapshot "${res.snapshot?.name || sid}"${suffix}`, res.undo_event_id || null);
+        showBreadcrumb(`Restored snapshot "${res.snapshot?.name || sid}"${suffix}${notFound(res, "the set")}`, res.undo_event_id || null);
         openSnapshotDiffs.delete(sid);
         await sdk.refreshState();
       } catch (err) {
@@ -1992,7 +1994,7 @@ function renderThreads(st) {
         const nM = Number(res?.mounted_count || 0);
         const ms = Number(res?.compose_ms || 0).toFixed(1);
         const toks = fmtTokens(res?.total_tokens || 0);
-        showBreadcrumb(`Switched to "${thr.title || card.dataset.tid}" · ${nM} brick(s) (${toks} tok) in ${ms} ms`);
+        showBreadcrumb(`Switched to "${thr.title || card.dataset.tid}" · ${nM} brick(s) (${toks} tok) in ${ms} ms${notFound(res, "this conversation")}`);
         window.dispatchEvent(new CustomEvent("kvlink:timetravel-return-live"));
         await sdk.refreshState();
       } catch (err) {
@@ -3855,7 +3857,7 @@ function buildCommandPaletteItems(rawQuery) {
       badgeCls: "badge-T0",
       run: async () => {
         const res = await sdk.snapshots.restore(s.id);
-        showBreadcrumb(`Restored snapshot "${s.name}"`, res.undo_event_id || null);
+        showBreadcrumb(`Restored snapshot "${s.name}"${notFound(res, "the set")}`, res.undo_event_id || null);
         await sdk.refreshState();
       },
     })),

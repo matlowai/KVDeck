@@ -24,7 +24,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
@@ -958,9 +958,10 @@ class StudioGraph:
 
     def renamed_to(
         self, there: Mapping[str, os.stat_result], look: Callable[[str], Optional[str]], texts: Mapping[str, str] = {},
+        taken: Collection[str] = (),
     ) -> dict[str, str]:
         """Which files of the graph have one of these paths now: {old path: new path}. A path that the graph has is not new.
-        `texts`: of files that were read already."""
+        `texts`: of files that were read already. `taken`: paths, not in `there`, where another file stands now."""
         new = dict(there)
         marks = {p: renames.text_mark(t) for p, t in texts.items()}
         with self._lock:  # every file that is new to Studio comes through here, so this only picks out what can fit
@@ -986,7 +987,7 @@ class StudioGraph:
 
         found = renames.find(
             ((e.uri[7:], e.seen, e.meta, e.also) for e in known), new,
-            lambda p: p not in there and not os.path.lexists(self.workspace_root / p), text_and_names,
+            lambda p: p in taken or p not in there and not os.path.lexists(self.workspace_root / p), text_and_names,
             marks,
         )
         return {e.uri[7:]: found[e.uri[7:]] for e in known if e.uri[7:] in found and not has_a_known_twin(e)}
