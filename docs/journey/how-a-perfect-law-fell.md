@@ -174,7 +174,7 @@ For files that share less, only longer shared passages count. In our tests the o
 
 ## Files that never met
 
-*Found and repaired on December 22, 2026.* Joining pieces that were stored at different times is normal in other systems, such as [Cache-Craft](https://arxiv.org/abs/2502.15734). We did not find a test of look-alikes that had never read each other.
+*Found and repaired on December 22, 2026.* Joining pieces that were stored at different times is normal in other systems, such as [Cache-Craft](https://arxiv.org/abs/2502.15734). The closest work we know shows it for [judges that pick among candidate answers](https://arxiv.org/abs/2601.08343): their choice drifts when the stored candidates have not read each other. We did not find a test with files that look alike.
 
 Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. In ordinary files we saw almost no harm. In one project of look-alike settings files there was a lot:
 
