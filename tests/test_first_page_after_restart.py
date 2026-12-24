@@ -57,7 +57,7 @@ def test_the_first_page_gets_the_new_token_and_sends_once_more(tmp_path):
     code = re.sub(r'"/v2/modules/(\w+\.js)"', lambda m: json.dumps((ROOT / "studio_v2/modules" / m[1]).as_uri()), code)
     (tmp_path / "sdk.mjs").write_text(code, encoding="utf-8")
     (tmp_path / "run.mjs").write_text(PROGRAM, encoding="utf-8")
-    p = subprocess.run(["node", str(tmp_path / "run.mjs")], capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "SDK": str(tmp_path / "sdk.mjs")})
+    p = subprocess.run([shutil.which("node"), str(tmp_path / "run.mjs")], capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "SDK": str(tmp_path / "sdk.mjs")})
     assert p.returncode == 0, p.stderr[-2000:]
     out = json.loads(p.stdout.strip().splitlines()[-1])
     assert out["save"]["error"] == "" and [x.split()[-1] for x in out["save"]["log"]] == ["old", "-", "new"]
