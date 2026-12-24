@@ -50,7 +50,7 @@ We asked the model how many files were loaded. There were eight. With law 10 bri
 
 Our best explanation so far: the model ties a line to its file only after it has seen the same kind of line in a file with *another* name. A brick that is read alone never gets that chance.
 
-→ [Inside a brick](inside-a-brick.md)
+→ [Inside a brick](inside-a-brick.md) · [One weakness at a time](real-codebases.md#one-weakness-at-a-time): 665 questions that show the same thing
 
 ## 5. Not only one model
 

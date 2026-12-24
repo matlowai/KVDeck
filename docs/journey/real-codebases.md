@@ -149,11 +149,34 @@ The first number is the server mode that KVDeck starts (`throughput`), the secon
 
 **What KVDeck needs beforehand:** it had read every project once, 8 to 38 seconds each. That is not in the table.
 
-**After an edit** KVDeck reads the file again, behind the files in front of it, and today it starts only when the question comes. We are trying to start when the file is saved.
+**After an edit** KVDeck reads the file again, behind the files in front of it, and today it starts only when the question comes. There is now a setting that starts when the file is saved (`compile_on_save`, off by default). In a first test with one person, one second after a save or later, the first word came after 0.15 s instead of 0.30 s, and with three long answers running beside it after 0.21 s instead of 0.79 s (15 questions each, one seed). A question in the very second of the save gains nothing. Before we switch it on for everyone we want a larger test.
 
 **Eight people at once:** in ordinary work 0.43 / 0.39 s with KVDeck and 0.69 / 0.80 s with the cache, which could be chance too (56 questions). In projects full of look-alikes, with half the files changed before every question, KVDeck is clearly slower: 17.5 / 19.5 s against 8.6 / 10.1 s (27 questions). This is the case we do worst.
 
 **Right answers:** in the run these sessions come from, KVDeck had 802 of 862 right and normal reading 801. When we read the misses after an edit, half of them were faults of our own test: right answers refused for their wording, or questions without a sensible answer. Counted again without those it is 808 and 811 of 845.
+
+## One weakness at a time
+
+*December 24, 2026.* Whole projects show how often things go wrong. They do not show why. So we built small questions that each press on one spot, with a dial to press harder: more copies beside the right file, fewer changed lines, more files. The material comes from projects and texts that we had not used before. 665 questions, each asked in three ways: with ordinary reading, with every file stored behind the files before it (KVDeck's way), and with every file stored alone.
+
+Right answers of 100:
+
+| What we pressed on | Questions | Ordinary reading | KVDeck's way | Stored alone |
+|---|---:|---:|---:|---:|
+| A file beside copies in which one thing is changed | 96 | 98 | 97 | **19** |
+| Two to four real versions of one file | 80 | 99 | 99 | **52** |
+| How many files are loaded, and which | 88 | 98 | 97 | **5** |
+| A value in one file, its name in another | 48 | 96 | 92 | **71** |
+| Ordinary questions | 64 | 97 | 95 | 83 |
+| A file that is missing beside one like it | 48 | 100 | 98 | 90 |
+| The new value after an edit | 32 | 91 | 100 | 97 |
+| Start, middle or end, in short and long files | 81 | 98 | 96 | 98 |
+
+**KVDeck's way keeps up with ordinary reading everywhere.** The differences between the two are small enough to be chance.
+
+**A file that is stored alone keeps its text and loses its name.** Where a line stands and how long the file is makes no difference. But put two copies next to the file, and most answers come from a copy: 73 of the 78 wrong answers in the first row are the value of the file next door. With four or eight such copies not one of 32 answers was right. And asked for the list of files, the model leaves most of them out.
+
+What this does not show: it is one model (Qwen4-35B-A3B, thinking on) and one answer a question. The rows have 32 to 96 questions, and the real versions come from only five projects. In the rows with copies we made the changes ourselves. We stored the files one behind the other here. When KVDeck opens a big project it also decides which files stand in front of which, and that choice was not part of this test. One answer with files stored alone never came to an end and counts as wrong.
 
 ## And the speed?
 
