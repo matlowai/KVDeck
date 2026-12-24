@@ -225,6 +225,8 @@ export function createCodingAgentController({
             if (contentEl) contentEl.textContent = `Coding Agent error: ${d.error}`;
           },
           done(d) {
+            const box = document.getElementById("chat-input");
+            if (d.not_read?.length && box) box.value = [box.value, ...d.not_read].filter(Boolean).join("\n\n");
             if (d.timed_out && contentEl) {
               contentEl.textContent = "Time limit reached. The coding turn is incomplete.";
             } else if (contentAcc.trim() && contentEl) {
@@ -234,7 +236,7 @@ export function createCodingAgentController({
             }
             if (metaEl) {
               const shadowHtml = renderShadowLedgerPillHtml(d.shadow_ledger, d.context_mode || mode);
-              metaEl.innerHTML = `${shadowHtml} <span>${escHtml(d.rounds || 1)} rd · MeanGen ${escHtml(d.mean_gen || 0)}t · MaxGen ${escHtml(d.max_gen || 0)}t · Cutoffs ${escHtml(d.cutoffs || 0)} · ${escHtml(d.wall_s || 0)}s</span>`;
+              metaEl.innerHTML = `${shadowHtml} <span>${d.aborted ? "Stopped · " : ""}${escHtml(d.rounds || 1)} rd · MeanGen ${escHtml(d.mean_gen || 0)}t · MaxGen ${escHtml(d.max_gen || 0)}t · Cutoffs ${escHtml(d.cutoffs || 0)} · ${escHtml(d.wall_s || 0)}s</span>`;
             }
           },
         },

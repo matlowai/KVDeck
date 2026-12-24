@@ -1,0 +1,207 @@
+"""Stop: the person ends an answer that is running.
+
+The thread that writes an answer is most of the time waiting: for the model server, for a yes or no, for a tool. Asking a
+flag in between is not enough then. So each answer knows what it waits for, and Stop ends the waiting: the connection to the
+model server is cut, which frees its room there, and an open question counts as answered with no.
+
+A file that is just being compiled is not cut off. It gets done, and the next file does not begin.
+"""
+from __future__ import annotations
+
+import contextlib
+import http.client
+import socket
+import threading
+import time
+import urllib.request
+import uuid
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+
+HEADER = "X-KVDeck-Answer"  # the name of an answer, by which the page stops this one and no later one
+WAIT_S = 3.0  # so long Stop waits for the end, then it says that something still runs
+ORDER_S = 20.0  # so long the next question waits until a stopped answer is in the conversation
+
+_here = threading.local()
+
+
+class Stopped(Exception):
+    """Raised where an answer would begin something new after Stop."""
+
+    def __init__(self) -> None:
+        super().__init__("Stopped.")
+
+
+class Answer:
+    def __init__(self, thread_id: str) -> None:
+        self.id = f"ans_{uuid.uuid4().hex[:12]}"
+        self.thread_id = thread_id
+        self.over = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self._events: list[threading.Event] = []
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop.set()
+            sockets, events = list(self._sockets), list(self._events)
+        for event in events:
+            event.set()
+        for sock in sockets:
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)  # wakes the reader; an SSLSocket's own would pull its state away
+
+    def _connected(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._sockets = [s for s in self._sockets if s.fileno() >= 0] + [sock]
+            if self._stop.is_set():
+                raise Stopped
+
+    def wait(self, event: threading.Event, timeout: float) -> bool:
+        with self._lock:
+            if self._stop.is_set():
+                return False
+            self._events.append(event)
+        try:
+            return event.wait(timeout)
+        finally:
+            with self._lock:
+                self._events.remove(event)
+
+
+class Answers:
+    """The answers that are running now."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running: dict[str, Answer] = {}
+
+    @contextlib.contextmanager
+    def begin(self, thread_id: str) -> Iterator[Answer]:
+        """Everything this thread does inside belongs to one answer."""
+        answer = Answer(thread_id)
+        with self._lock:
+            before = [a for a in self._running.values() if a.thread_id == thread_id and a.stopped]
+            self._running[answer.id] = answer
+        for a in before:
+            a.over.wait(ORDER_S)
+        _here.answer = answer
+        try:
+            yield answer
+        finally:
+            _here.answer = None
+            with self._lock:
+                self._running.pop(answer.id, None)
+            answer.over.set()
+
+    def stop(self, answer_id: str) -> dict[str, Any]:
+        """`running`: something could not be interrupted and is still being finished."""
+        with self._lock:
+            answer = self._running.get(answer_id)
+        if answer is None:
+            return {"ok": True, "running": False}
+        answer.stop()
+        return {"ok": True, "running": not answer.over.wait(WAIT_S)}
+
+
+# What the thread of an answer calls. Without an answer that can be stopped, each does the usual thing.
+
+def current() -> Optional[Answer]:
+    return getattr(_here, "answer", None)
+
+
+def stopped() -> bool:
+    answer = current()
+    return answer is not None and answer.stopped
+
+
+def check() -> None:
+    if stopped():
+        raise Stopped
+
+
+def wait(event: threading.Event, timeout: float) -> bool:
+    answer = current()
+    return event.wait(timeout=timeout) if answer is None else answer.wait(event, timeout)
+
+
+def sleep(seconds: float) -> None:
+    if current() is None:
+        time.sleep(seconds)
+    else:
+        wait(threading.Event(), seconds)
+
+
+def urlopen(req: urllib.request.Request, timeout: float, *handlers: Any) -> Any:
+    """`urllib.request.urlopen`, whose connection Stop can cut."""
+    answer = current()
+    if answer is None:
+        return urllib.request.build_opener(*handlers).open(req, timeout=timeout) if handlers else urllib.request.urlopen(req, timeout=timeout)
+    check()
+
+    def noted(kind: Callable[..., http.client.HTTPConnection]) -> Callable[..., http.client.HTTPConnection]:
+        class Connection(kind):  # type: ignore[misc,valid-type]
+            def connect(self) -> None:
+                super().connect()
+                answer._connected(self.sock)
+
+        return Connection
+
+    class Http(urllib.request.HTTPHandler):
+        def do_open(self, http_class: Any, req: Any, **kw: Any) -> Any:
+            return super().do_open(noted(http_class), req, **kw)
+
+    class Https(urllib.request.HTTPSHandler):
+        def do_open(self, http_class: Any, req: Any, **kw: Any) -> Any:
+            return super().do_open(noted(http_class), req, **kw)
+
+    return urllib.request.build_opener(*handlers, Http, Https).open(req, timeout=timeout)
+
+
+def leave_behind(call: Callable[[], Any]) -> Any:
+    """`call()`, but Stop does not wait for it: a program outside of KVDeck may take minutes and has no way to be told."""
+    if current() is None:
+        return call()
+    ready, out = threading.Event(), {}
+
+    def run() -> None:
+        try:
+            out["result"] = call()
+        except BaseException as exc:
+            out["error"] = exc
+        ready.set()
+
+    threading.Thread(target=run, name="outside-tool", daemon=True).start()
+    while not ready.is_set():
+        wait(ready, 3600.0)
+        check()
+    if "error" in out:
+        raise out["error"]
+    return out["result"]
+
+
+# The mark of a stopped answer: `stopped` in its receipt.
+
+def mark(files: Sequence[str], not_read: Optional[Sequence[str]] = None) -> dict[str, Any]:
+    """`not_read`: messages of the person that were waiting for the model's next step."""
+    return {"files": sorted(set(files)), **({"not_read": list(not_read)} if not_read else {})}
+
+
+def as_told(turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The turns of a conversation as a model reads them: a stopped answer says at its end that the person stopped it.
+
+    It stays an ordinary answer in words, never empty, so every service takes it.
+    """
+    return [_told(t) if (t.get("receipt") or {}).get("stopped") else t for t in turns]
+
+
+def _told(turn: Mapping[str, Any]) -> dict[str, Any]:
+    text = str(turn.get("assistant") or "").rstrip()
+    note = "[The person stopped this answer here.]" if text else "[The person stopped this answer before its first word.]"
+    if turn["receipt"]["stopped"].get("files"):
+        note = f"{note[:-1]} What it had changed in files stays.]"
+    return {**turn, "assistant": f"{text}\n\n{note}".lstrip()}

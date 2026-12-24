@@ -29,6 +29,7 @@ from typing import Any, Mapping, Optional, Sequence
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_behind, shown_name, with_shown_names
+from kvlink.studio import stopping
 from kvlink.studio.cut_note import cut_at_line
 
 try:
@@ -717,7 +718,7 @@ class StudioToolRegistry:
                         approved = self.kernel.request_tool_approval_blocking(tname, args)
                         if not approved:
                             return {"ok": False, "tool": tname, "approval_required": True, "denied": True, "error": f"Human rejected MCP tool {tname}"}
-                return self.mcp_client.call_tool(sid, raw_tool, args)
+                return stopping.leave_behind(lambda: self.mcp_client.call_tool(sid, raw_tool, args))
 
         return None
 

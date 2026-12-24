@@ -183,7 +183,8 @@
   }
 
   .pill-send-btn:hover:not(:disabled) { opacity: 0.9; transform: translateY(-1px); }
-  .pill-send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .pill-send-btn:disabled, .pill-send-btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+  .msg-stopped { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 
   .model-chip {
     height: 32px;

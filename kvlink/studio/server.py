@@ -38,7 +38,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
-from kvlink.studio import second_try
+from kvlink.studio import second_try, stopping
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -4537,6 +4537,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200 if res.get("ok") else 409, res)
             return
 
+        if path == "/api/studio/chat/stop":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, self.kernel.answers.stop(str(body.get("answer_id") or "")))
+            return
+
         if path == "/api/studio/agent/abort":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
@@ -4738,7 +4745,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            self._handle_streaming_coding_agent(body)
+            with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")):
+                self._handle_streaming_coding_agent(body)
             return
 
         if path == "/api/studio/ab/configure":
@@ -5053,7 +5061,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/chat":
-            self._handle_streaming_chat(body, view=view)
+            with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")):
+                self._handle_streaming_chat(body, view=view)
             return
 
         self.send_json(404, {"error": f"Unknown POST endpoint: {path}"})
@@ -5214,6 +5223,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self._send_sse("error", {"error": str(e)})
             self._send_sse("ab_done", {"ok": False, "error": str(e)})
 
+    def _name_the_answer(self) -> None:
+        if (answer := stopping.current()) is not None:
+            self.send_header(stopping.HEADER, answer.id)
+
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
         raw_cloud_provider = str(body.get("cloud_provider") or "").strip().lower()
         raw_model_arg = str(body.get("model_override") or body.get("model") or "").strip()
@@ -5238,6 +5251,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
+            self._name_the_answer()
             self.end_headers()
             try:
                 session_id = str(body["session_id"]).strip() if body.get("session_id") else None
@@ -5274,13 +5288,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     thread_id=tid,
                     view=view,
                 )
-                res = self.server.cloud_manager.execute_cloud_chat(
-                    provider=raw_cloud_provider,
-                    model=raw_model_arg or None,
-                    messages=msgs,
-                    max_tokens=int(body.get("max_tokens") or 262144),
-                    provider_max_tokens=int(body["provider_max_tokens"]) if body.get("provider_max_tokens") else None,
-                )
+                try:
+                    res = self.server.cloud_manager.execute_cloud_chat(
+                        provider=raw_cloud_provider,
+                        model=raw_model_arg or None,
+                        messages=msgs,
+                        max_tokens=int(body.get("max_tokens") or 262144),
+                        provider_max_tokens=int(body["provider_max_tokens"]) if body.get("provider_max_tokens") else None,
+                    )
+                except Exception:
+                    if not stopping.stopped():
+                        raise
+                    res = {"receipt": {"context_mode": f"cloud:{raw_cloud_provider}", "provider": raw_cloud_provider, "stopped": stopping.mark([])}}
                 kept = not ephemeral and not res.get("withdrawn")
                 reply_content = str(res.get("content") or "")
                 reply_think = str(res.get("think") or "")
@@ -5321,7 +5340,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._send_sse(
                     "done",
                     {
-                        "ok": not res.get("broke_off"),
+                        "ok": not res.get("broke_off") and "stopped" not in receipt,
                         "ephemeral": ephemeral,
                         "persisted": kept,
                         "turn": turn_payload,
@@ -5349,6 +5368,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
+        self._name_the_answer()
         self.end_headers()
 
         try:
@@ -5369,7 +5389,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 lane_id=str(body["lane_id"]).strip() if body.get("lane_id") else None,
                 ephemeral=is_ephemeral,
             ):
-                self._send_sse(ev_name, payload)
+                try:
+                    self._send_sse(ev_name, payload)
+                except OSError:  # the page has gone; a stopped answer is still written down
+                    if not stopping.stopped():
+                        raise
         except Exception as e:
             self._send_sse("error", {"error": str(e)})
             self._send_sse("done", {"ok": False})

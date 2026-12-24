@@ -24,6 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
+from kvlink.studio import stopping
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
     DEFAULT_LOOP_BREAKER_MODE,
@@ -637,7 +638,7 @@ class LlamaCppAdapter:
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
 
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
+        with stopping.urlopen(req, max(1.0, float(timeout_s))) as resp:
             told = ChatStream(resp)
             for ev in told:
                 if ev.get("usage"):

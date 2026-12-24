@@ -54,6 +54,7 @@ import { requestJson } from "./modules/api_client.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
+import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 
 // Back-compat re-exports for existing unit tests & consumers
 export {
@@ -159,6 +160,12 @@ let tutorialsCtrl = null;
 let cmdPalette = null;
 let a11yCtrl = null;
 let messageActions = null;
+const stopper = createStopper({
+  stopOnServer: (id) => requestJson("/api/studio/chat/stop", { method: "POST", body: { answer_id: id } }),
+  onChange: () => syncComposerButtons(),
+  isSpeaking: () => state.voiceOrbState === "speaking",
+  silence: () => voiceStage?.triggerBargeIn("studio_v2_stop"),
+});
 let challengeDrawer = null;
 let sigkvCtrl = null;
 let kvCoreWizard = null;
@@ -339,6 +346,7 @@ function renderSidebarLists() {
 function syncComposerButtons() {
   const hasText = String($("chat-input")?.value || "").trim().length > 0;
   $("btn-chat-send")?.classList.toggle("is-hidden", !hasText);
+  stopper.show();
 }
 
 function renderChatMessages() {
@@ -379,6 +387,11 @@ function renderChatMessages() {
         metaLine = `<div class="msg-meta-line">Generating… (type in composer to steer mid-thought via SIGKV)</div>`;
       }
       const readAgain = t.receipt?.second_reader?.note;
+      const stopped = stoppedLine(t);
+      const askAgain = stopped && !t.content && state.chatTurns[idx - 1]?.role === "user"
+        ? `<button type="button" class="msg-act-btn" data-ask-again="edit" data-idx="${idx}">Edit question</button><button type="button" class="msg-act-btn" data-ask-again="send" data-idx="${idx}">Send again</button>`
+        : "";
+      const stoppedRow = stopped ? `<div class="msg-meta-line msg-stopped"><span>${escapeHtml(stopped)}</span>${askAgain}</div>` : "";
       const sourceLine = readAgain ? `<div class="msg-meta-line">${escapeHtml(readAgain)}</div>` : "";
       const renderedBody = t.content
         ? applyDisplayRenderFilters(t.content, state.displayFilters)
@@ -395,7 +408,7 @@ function renderChatMessages() {
               ${thinkBlock}
               <div class="msg-body">${renderedBody}</div>
               ${sourceLine}
-              ${cardLine}${metaLine}
+              ${cardLine}${stoppedRow}${metaLine}
               ${actionBar}
             </div>
           </div>
@@ -535,6 +548,7 @@ async function streamAssistantReply(msg, assistantTurn) {
   const streamThreadId = state.studioState?.activeThreadId || assistantTurn.threadId || null;
   const isMultiSwipe = Array.isArray(assistantTurn.swipes) && assistantTurn.swipes.length > 1;
   state.chatStreaming = true;
+  const run = stopper.begin();
   sigkvCtrl?.syncComposerStreamingMode(true);
   renderChatMessages();
 
@@ -551,6 +565,8 @@ async function streamAssistantReply(msg, assistantTurn) {
         codingAgent: Boolean(state.codingAgentMode),
       },
       {
+        signal: run.signal,
+        onNamed: run.named,
         onEvent(evName, payload) {
           if (evName === "inline_commands") {
             const failed = (payload.actions || []).filter((a) => !a.ok);
@@ -629,6 +645,10 @@ async function streamAssistantReply(msg, assistantTurn) {
               inspector?.renderEffectiveConfig();
             }
             renderChatMessages();
+            if (assistantTurn.receipt?.stopped) {
+              a11yCtrl?.announceLive(stoppedLine(assistantTurn));
+              return;
+            }
             a11yCtrl?.speakAssistantTurn(assistantTurn.content, { thinkTokens: assistantTurn.think.length });
             if (appearancePrefs?.getNotifyPrefs()?.completionSound) {
               a11yCtrl?.playEarcon("stream_done");
@@ -643,26 +663,28 @@ async function streamAssistantReply(msg, assistantTurn) {
     );
   } catch (err) {
     assistantTurn.streaming = false;
-    assistantTurn.localOnly = true;
-    assistantTurn.content = `[Request error: ${err.message}]`;
+    assistantTurn.localOnly = reqIncognito || !run.kept();
+    if (run.note()) assistantTurn.receipt = { stopped: { note: run.note() } };
+    else assistantTurn.content = `[Request error: ${err.message}]`;
     ensureTurnSwipes(assistantTurn);
     assistantTurn.swipes[assistantTurn.activeSwipe] = {
       ...(assistantTurn.swipes[assistantTurn.activeSwipe] || {}),
       content: assistantTurn.content,
       think: assistantTurn.think,
-      receipt: null,
+      receipt: assistantTurn.receipt,
       serverTurnId: null,
       turnIndex: null,
-      localOnly: true,
+      localOnly: assistantTurn.localOnly,
     };
     const aIdx = state.chatTurns.indexOf(assistantTurn);
-    if (!isMultiSwipe && aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user" && !state.chatTurns[aIdx - 1].serverTurnId) {
+    if (assistantTurn.localOnly && !isMultiSwipe && aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user" && !state.chatTurns[aIdx - 1].serverTurnId) {
       state.chatTurns[aIdx - 1].localOnly = true;
     }
-    showToast(err.message, true);
+    showToast(run.note() || err.message, true);
   } finally {
     assistantTurn.streaming = false;
     state.chatStreaming = false;
+    run.end();
     sigkvCtrl?.syncComposerStreamingMode(false);
     renderChatMessages();
     refreshLightState().catch(() => {});
@@ -706,6 +728,23 @@ async function regenerateAssistantTurn(idx) {
   await streamAssistantReply(prompt, turn);
 }
 
+/** The question of an answer that was stopped before its first word: back into the box, or sent once more. */
+async function askAgain(idx, send) {
+  if (state.chatStreaming || state.changingThread) return;
+  const question = state.chatTurns[idx - 1];
+  const input = $("chat-input");
+  if (question.localOnly) {
+    state.chatTurns.splice(idx - 1, 2);
+    input.value = question.content;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+    renderChatMessages();
+  } else {
+    await messageActions.handleAction("edit_rewind", idx - 1);
+  }
+  if (send && !state.chatTurns.includes(question)) $("chat-form").requestSubmit();
+}
+
 async function handleSendChat(evt) {
   evt.preventDefault();
   if (state.changingThread) return;
@@ -716,12 +755,21 @@ async function handleSendChat(evt) {
 
   // Inline SIGKV mid-<think> steering while streaming without aborting!
   if (state.chatStreaming) {
+    const ending = stopper.ending();
+    if (ending) { // nobody is left to steer: it becomes the next question
+      await ending;
+      return handleSendChat(evt);
+    }
     if (input) {
       input.value = "";
       input.style.height = "auto";
     }
     syncComposerButtons();
-    await sigkvCtrl?.sendNudge(msg);
+    const res = await sigkvCtrl?.sendNudge(msg);
+    if (!res?.ok && input) { // it has not arrived, so it goes back into the box
+      input.value = [msg, input.value].filter(Boolean).join("\n");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
     return;
   }
 
@@ -1552,6 +1600,11 @@ function wireEvents() {
   });
 
   $("chat-form")?.addEventListener("submit", handleSendChat);
+  $("chat-messages")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ask-again]");
+    if (b) askAgain(Number(b.dataset.idx), b.dataset.askAgain === "send");
+  });
+  stopper.wire();
   $("chat-input")?.addEventListener("input", (e) => {
     e.target.style.height = "auto";
     e.target.style.height = `${Math.min(160, e.target.scrollHeight)}px`;

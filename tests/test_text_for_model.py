@@ -92,7 +92,6 @@ brick_fronts.py:FrontStore._claim
 brick_fronts.py:FrontStore._write
 brick_fronts.py:FrontStore.text
 catalog.py:StudioCatalog.refresh_receipts
-cloud_models.py:open_here
 cloud_providers.py:CloudProviderManager._load_settings
 cloud_providers.py:TieredSecretStore._get_or_create_master_key
 cloud_providers.py:TieredSecretStore._read_file_vault
@@ -173,6 +172,7 @@ server.py:_page_build_stamp
 second_reader.py:SecondReader.connect
 second_try.py:Note.claim
 second_try.py:Note.read
+stopping.py:urlopen
 """
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {
@@ -185,7 +185,7 @@ TWICE = {
     "kernel.py:StudioKernel.text_for_model": 2, "kernel.py:StudioKernel.list_files": 2,
     "memory_core.py:save_checkpoint": 3, "memory_core.py:load_checkpoint": 2,
     "mission_control_plugin.py:MissionControlPluginRegistry.queue_action": 2, "pipeline_topology.py:read_platoear_adapter_metadata": 2,
-    "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6,
+    "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6, "stopping.py:urlopen": 2,
 }
 
 

@@ -248,6 +248,10 @@
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
                 </button>
 
+                <button type="button" id="btn-chat-stop" class="pill-send-btn is-hidden" data-stop-answer title="Stop answer (Esc)" aria-label="Stop answer">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>
+                </button>
+
                 <button type="submit" id="btn-chat-send" class="pill-send-btn is-hidden" title="Send message" aria-label="Send message">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
                 </button>
@@ -619,6 +623,7 @@
               <div id="workspace-chat-feed" class="workspace-chat-feed"></div>
               <form id="workspace-chat-form" class="workspace-chat-form">
                 <input id="workspace-chat-input" class="input" placeholder="Ask KVDeck about this workspace…" />
+                <button type="button" class="pill-send-btn is-hidden" data-stop-answer title="Stop answer (Esc)" aria-label="Stop answer"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg></button>
                 <button type="submit" class="btn btn-primary btn-sm">Send</button>
               </form>
             </aside>

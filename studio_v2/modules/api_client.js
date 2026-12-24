@@ -598,7 +598,9 @@ export const api = {
       headers: buildHeaders(true),
       body: JSON.stringify(body),
       cache: "no-store",
+      signal: handlers.signal,
     });
+    handlers.onNamed?.(resp.headers?.get("X-KVDeck-Answer"));
 
     if (!resp.ok || !resp.body) {
       const txt = await resp.text().catch(() => "");

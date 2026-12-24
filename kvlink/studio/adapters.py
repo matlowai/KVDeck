@@ -40,6 +40,7 @@ from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Proto
 
 from kvlink import host_memory
 from kvlink.refused_call import refused_call
+from kvlink.studio import stopping
 from kvlink.studio.brick_fronts import LateText
 from kvlink.studio.chat_stream import LOST, SILENT, ChatStream
 from kvlink.studio.cloud_models import (
@@ -1769,14 +1770,14 @@ class HeliosAdapter:
         end = time.monotonic() + timeout_s
         for pause in (*BUSY_PAUSES, None):
             try:
-                return urllib.request.urlopen(req, timeout=max(1.0, end - time.monotonic()))
+                return stopping.urlopen(req, max(1.0, end - time.monotonic()))
             except urllib.error.HTTPError as e:
                 raw = e.read()
                 if e.code != 503 or SERVER_BUSY not in raw.decode("utf-8", errors="replace"):
                     raise urllib.error.HTTPError(req.full_url, e.code, e.reason, e.headers, io.BytesIO(raw)) from None
             if pause is None or time.monotonic() + pause >= end:
                 raise ServerBusyError()
-            time.sleep(pause)
+            stopping.sleep(pause)
         raise AssertionError("unreachable")
 
     def _post_once(self, path: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
@@ -3157,7 +3158,7 @@ class OpenAIFallbackAdapter:
     def _open(self, req: urllib.request.Request, timeout: float) -> Any:
         """A server may send a request on, but the key goes to no other server than the one that was named for it."""
         if not self.api_key:
-            return urllib.request.urlopen(req, timeout=timeout)
+            return stopping.urlopen(req, timeout)
         try:
             return open_here(req, timeout, same_server=True)
         except urllib.error.HTTPError as exc:

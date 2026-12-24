@@ -96,7 +96,7 @@ from kvlink.studio.brick_mount_guard import (
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio import full_card, line_ends, renames, second_reader, second_try
+from kvlink.studio import full_card, line_ends, renames, second_reader, second_try, stopping
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
@@ -413,6 +413,11 @@ _INCOGNITO_TOOLS = frozenset((
 
 
 _MARK = cuts.MARKS
+
+
+def _files_changed_by(tool_calls: Sequence[Mapping[str, Any]]) -> list[str]:
+    results = [r for c in tool_calls if isinstance(r := (c["result"] or {}).get("result"), Mapping)]
+    return [str(p) for r in results for p in r.get("mutated_paths") or ()]
 
 
 def _same_version(expected: str, text: Optional[str]) -> bool:
@@ -982,6 +987,7 @@ class StudioKernel:
 
         # Single-use approvals bound to (call_id, args_sha256)
         self.pending_approvals: dict[str, dict[str, Any]] = {}
+        self.answers = stopping.Answers()
 
         # Undoable StudioEvent log
         self.undo_stack: list[dict[str, Any]] = []
@@ -2565,7 +2571,7 @@ class StudioKernel:
         tid = thread_id or self.active_thread_id
         with self._lock:
             runner = self._active_coding_runners.get(tid) if tid else None
-        if runner is None:
+        if runner is None or runner._aborted:
             return {
                 "ok": False,
                 "code": "NO_ACTIVE_RUNNER",
@@ -2591,7 +2597,7 @@ class StudioKernel:
         tid = thread_id or self.active_thread_id
         with self._lock:
             runner = self._active_coding_runners.get(tid) if tid else None
-        if runner is None:
+        if runner is None or runner._aborted:
             return {"ok": False, "code": "NO_ACTIVE_RUNNER", "error": f"No active coding agent turn running on thread {tid!r}"}
         depth = runner.queue_follow_up(clean)
         self.time_machine.record_standalone_span(
@@ -2703,7 +2709,7 @@ class StudioKernel:
         final_receipt: dict[str, Any] = {}
         deferred_done_payload: Optional[dict[str, Any]] = None
         try:
-            for ev_name, payload in runner.run(message, prior_turns=prior_turns):
+            for ev_name, payload in runner.run(message, prior_turns=stopping.as_told(prior_turns)):
                 if scope is not None and scope.is_cancelled:
                     runner.abort()
                 if ev_name == "done":
@@ -2765,6 +2771,7 @@ class StudioKernel:
                     "coding_agent": True,
                     "session_id": session_id or self._default_session_id,
                     "aborted": bool(final_receipt.get("aborted")),
+                    **({"stopped": stopping.mark([p for e in final_receipt.get("tool_events") or [] for p in e.get("mutated_paths") or []], final_receipt.get("not_read"))} if final_receipt.get("aborted") else {}),
                     "timed_out": bool(final_receipt.get("timed_out")),
                     "timeout_s": final_receipt.get("timeout_s"),
                     "max_rounds_reached": bool(final_receipt.get("max_rounds_reached")),
@@ -10058,6 +10065,7 @@ class StudioKernel:
                             self._active_brick_keys.pop(b["id"], None)
                     t_ex = time.perf_counter()
                     extract = plan.extract if plan else self.adapter.extract_brick
+                    stopping.check()
                     try:
                         info = extract(
                             brick_id=b["id"],
@@ -12444,8 +12452,10 @@ class StudioKernel:
                     "args_sha256": args_hash,
                     "tool_name": tool_name,
                 }
-            ev.wait(timeout=approval_timeout_s)
+            stopping.wait(ev, approval_timeout_s)
             with self._lock:
+                if stopping.stopped():
+                    record["status"] = "stopped"
                 final_status = self.pending_approvals.get(approval_id, {}).get("status", "timed_out")
             if final_status != "approved":
                 return {
@@ -12514,7 +12524,7 @@ class StudioKernel:
                 "arguments": arguments,
                 "owner_id": owner_id,
             })
-            got = ev.wait(timeout=webmcp_timeout_s)
+            got = stopping.wait(ev, webmcp_timeout_s)
             with self._lock:
                 slot = self._pending_webmcp.pop(call_id, None) or {}
             if not got:
@@ -13107,8 +13117,10 @@ class StudioKernel:
             "arguments": args_dict,
         })
         self.emit("state_sync", {"reason": "approval_required", "approval_id": approval_id})
-        ev.wait(timeout=max(1.0, float(timeout_s)))
+        stopping.wait(ev, max(1.0, float(timeout_s)))
         with self._lock:
+            if stopping.stopped():
+                record["status"] = "stopped"
             final_status = self.pending_approvals.get(approval_id, {}).get("status", "timed_out")
         return final_status == "approved"
 
@@ -14513,7 +14525,7 @@ class StudioKernel:
         if eff_mode == "legacy":
             with self._lock:
                 thr = self.threads.get(tid) or {}
-                linear_turns = list(thr.get("turns") or [])
+                linear_turns = stopping.as_told(thr.get("turns") or [])
             tools_section = self._build_tools_prompt_block() if enable_tools else ""
             messages: list[dict[str, Any]] = []
             sys_chunks = [c for c in (ephemeral_system_text, tools_section.strip()) if c]
@@ -14547,7 +14559,7 @@ class StudioKernel:
             if eff_auto_page:
                 active_turns = []
             else:
-                active_turns = [t for t in (thr.get("turns") or []) if not t.get("paged_out")]
+                active_turns = stopping.as_told([t for t in (thr.get("turns") or []) if not t.get("paged_out")])
             tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
         foreign = [eid for eid, ent in self.graph.entities.items() if (ent.meta or {}).get("thread_id") not in (None, tid)]
         tombstones = [t for t in tombstones if not any(f"({eid})" in t for eid in foreign)]
@@ -14700,9 +14712,9 @@ class StudioKernel:
             chat_view = self._effective_chat_view(tid, view=view)
 
         def _is_cancelled() -> bool:
-            return bool(scope is not None and scope.is_cancelled)
+            return stopping.stopped() or bool(scope is not None and scope.is_cancelled)
 
-        if _is_cancelled():
+        if scope is not None and scope.is_cancelled:
             reason = str(scope.metadata.get("cancel_reason") or "cancelled") if scope else "cancelled"
             yield ("cancelled", {"session_id": scope.session_id if scope else None, "thread_id": tid, "context_mode": eff_mode, "reason": reason})
             yield ("done", {"ok": False, "cancelled": True, "session_id": scope.session_id if scope else None, "thread_id": tid, "context_mode": eff_mode})
@@ -14731,7 +14743,7 @@ class StudioKernel:
                 use_native_kv = False
 
         health = active_adapter.health()
-        if not health.get("live"):
+        if not health.get("live") and not stopping.stopped():
             yield ("error", {"error": f"Backend ({active_adapter.name}) offline: {health.get('error', 'unreachable')}", "lane_id": lane_id})
             yield ("done", {"ok": False, "context_mode": eff_mode, "lane_id": lane_id})
             return
@@ -14779,6 +14791,8 @@ class StudioKernel:
         }
         cancelled = False
         broke: Optional[BrokeOff] = None
+        content_acc: list[str] = []
+        stream_req_id = live_chat_sid = ""
 
         try:
             adapter_supports_brick_ids = False
@@ -14886,7 +14900,7 @@ class StudioKernel:
                     cur_bricks = composed["bricks"]
                     messages = composed["messages"]
 
-                    content_acc: list[str] = []
+                    content_acc = []
                     call_filter = ToolCallStreamFilter() if enable_tools else None
                     native_calls: list[dict[str, Any]] = []
                     stream_req_id = f"{turn_id}_r{round_idx}"
@@ -15072,6 +15086,8 @@ class StudioKernel:
                     stream.close()  # ends the requests on the server too, also after "stop"
                     if not stream_finished:
                         self.perf.abort_stream(stream_req_id)
+                if stopping.stopped() and not stream_finished:
+                    cancelled, broke = True, None
 
                 if cancelled:
                     self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "cancelled"}, session_id=session_id)
@@ -15155,13 +15171,16 @@ class StudioKernel:
                 full_content = "".join(content_acc)
                 if full_content.strip():
                     shown_rounds.append(full_content)
+                content_acc = []
                 final_answer = full_content if full_content.strip() else "\n\n".join(shown_rounds)
 
                 if calls and not last_round:
                     for tc in calls:
                         tname = str(tc["name"])
                         targs = names_meant(tc.get("arguments"), self.workspace_root, PATH_ARGUMENTS)
+                        stopping.check()
                         yield ("tool_call", {"name": tname, "arguments": targs})
+                        stopping.check()
                         refusal = None
                         if not self._is_chat_tool(tname):
                             refusal = ("unknown_tool", f"Unknown tool: {tname}. Use only the tools listed for this chat.")
@@ -15172,6 +15191,8 @@ class StudioKernel:
                         else:
                             with self._chat_scope(tid, is_ephemeral):
                                 tres = self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
+                        if not tres.get("ok"):
+                            stopping.check()  # its question to the person was open, or it was left behind
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         read_now = self.in_the_project(files_read_by(tname, targs, tres.get("result"))) if tres.get("ok") else set()
                         found_files |= read_now
@@ -15268,6 +15289,12 @@ class StudioKernel:
                         )
                     continue
                 break
+        except Exception:
+            if not stopping.stopped():
+                raise
+            cancelled = True  # Stop has ended what was waited for
+            self.perf.abort_stream(stream_req_id)
+            self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "cancelled"}, session_id=session_id)
         finally:
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
@@ -15278,7 +15305,9 @@ class StudioKernel:
             if use_native_kv:
                 self._arm_front_refresh()
 
-        if cancelled:
+        if cancelled and stopping.stopped():  # by the person: what was written so far is kept as a turn
+            final_answer = "\n\n".join(filter(str.strip, [*shown_rounds, "".join(content_acc)]))
+        elif cancelled:
             reason = str(scope.metadata.get("cancel_reason") or "cancelled") if scope else "cancelled"
             yield ("cancelled", {
                 "session_id": scope.session_id if scope else None,
@@ -15398,6 +15427,7 @@ class StudioKernel:
             "persisted": not is_ephemeral,
             **({"second_reader": second_note} if second_note else {}),
             **({"broke_off": str(broke)} if broke else {}),
+            **({"stopped": stopping.mark(_files_changed_by(tool_calls_log))} if cancelled else {}),
         }
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
@@ -15446,9 +15476,11 @@ class StudioKernel:
             )
             turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
         self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
+        if cancelled:
+            self.emit("state_sync", {"reason": "answer_stopped", "thread_id": tid}, session_id=session_id)
 
         yield ("done", {
-            "ok": broke is None,
+            "ok": broke is None and not cancelled,
             "ephemeral": is_ephemeral,
             "persisted": not is_ephemeral,
             "turn": turn_record,

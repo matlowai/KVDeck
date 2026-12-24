@@ -2307,6 +2307,7 @@ function renderChatHistory(st) {
           </div>
           <div class="msg-bubble msg-assistant">
             <div class="assistant-md">${renderChatMarkdown(t.assistant)}</div>
+            ${t.receipt?.stopped ? `<span class="muted-label">Stopped</span>` : ""}
             <div class="turn-footer">
               <div class="turn-forensics-meta">
                 <span>${r.ttft_ms ? `TTFT ${r.ttft_ms}ms · ` : ""}${r.decode_tps ? `${r.decode_tps} tok/s · ` : ""}${r.completion_tokens || 0}t · max ${r.max_tokens || 65536}${r.cutoff ? " · ⚠ CUTOFF" : ""}</span>
@@ -2383,6 +2384,8 @@ function renderChatHistory(st) {
   host.scrollTop = host.scrollHeight;
 }
 
+let chatAnswerId = null; // the chat answer that is running, for Stop
+
 async function sendChatMessage(explicitMsg = null) {
   const input = $("#chat-input");
   // Without empty lines before and white space behind. The first line keeps its indentation: it may be code.
@@ -2436,6 +2439,10 @@ async function sendChatMessage(explicitMsg = null) {
     await sdk.chat.send(
       msg,
       {
+        named(id) {
+          chatAnswerId = id;
+          $("#btn-abort-agent")?.classList.toggle("hidden", !id);
+        },
         inline_commands(d) {
           const acts = d.actions || [];
           showBreadcrumb(`Inline commands: ${acts.map((a) => `${a.cmd}:${a.target}${a.ok ? "" : ` failed (${a.error || "no reason given"})`}`).join(", ")}`);
@@ -2521,7 +2528,7 @@ async function sendChatMessage(explicitMsg = null) {
           } else if (contentAcc.trim()) {
             contentEl.classList.add("assistant-md");
             contentEl.innerHTML = renderChatMarkdown(contentAcc);
-            if (voiceWizardCtrl) {
+            if (voiceWizardCtrl && !d.turn?.receipt?.stopped) {
               voiceWizardCtrl.onAssistantDone({ content: contentAcc, thinkTokens: lastThinkTokens });
             }
           }
@@ -2530,6 +2537,7 @@ async function sendChatMessage(explicitMsg = null) {
             if (r.kvlink_loop) updateLoopPill(r.kvlink_loop);
             const loopStr = r.p_loop !== null && r.p_loop !== undefined ? ` · p_loop ${Number(r.p_loop).toFixed(2)}` : "";
             metaEl.textContent = `TTFT ${r.ttft_ms}ms · ${r.decode_tps} tok/s · ${r.completion_tokens}t · compose ${r.compose_ms}ms${loopStr}`;
+            if (r.stopped) metaEl.textContent = `Stopped · ${metaEl.textContent}`;
             if (r.second_reader?.note) metaEl.textContent = `${r.second_reader.note} ${metaEl.textContent}`;
           }
           window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: true, content: contentAcc, receipt: r || null } }));
@@ -2545,6 +2553,8 @@ async function sendChatMessage(explicitMsg = null) {
     window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: false, error: err?.message || String(err) } }));
   } finally {
     activeChatTurnStreaming = false;
+    if (chatAnswerId) $("#btn-abort-agent")?.classList.add("hidden");
+    chatAnswerId = null;
   }
 }
 
@@ -2790,7 +2800,7 @@ function renderShell(st) {
     modelSel.innerHTML = opts.map((m) => `<option value="${esc(m)}" ${m === mid ? "selected" : ""}>${esc(m)}</option>`).join("");
   }
   const activeCoding = (st.activeCodingThreads || []).includes(st.activeThreadId);
-  $("#btn-abort-agent")?.classList.toggle("hidden", !activeCoding);
+  $("#btn-abort-agent")?.classList.toggle("hidden", !activeCoding && !chatAnswerId);
   $("#btn-followup-agent")?.classList.toggle("hidden", !activeCoding);
   renderContextRibbon(st);
   renderApprovalsChrome(st);
@@ -3096,6 +3106,11 @@ function wireEvents() {
 
   $("#btn-abort-agent")?.addEventListener("click", async () => {
     try {
+      if (chatAnswerId) {
+        const res = await sdk.chat.stop(chatAnswerId);
+        showBreadcrumb(res.running ? "Stopped. One step could not be interrupted and is still ending." : "Stopped");
+        return;
+      }
       await sdk.agentControl.abort(sdk.getState()?.activeThreadId);
       showBreadcrumb("⏹ Requested clean abort of coding agent");
     } catch (err) {

@@ -1184,6 +1184,8 @@ export function createStudioSDK() {
           body: { turn_id: turnId, save_episode: saveEpisode, thread_id: threadId },
         }),
 
+      stop: (answerId) => apiFetch("/api/studio/chat/stop", { method: "POST", body: { answer_id: answerId } }),
+
       async send(message, handlers = {}, opts = {}) {
         const reqModel = typeof opts.model === "string" ? opts.model.trim() : "";
         const payload = {
@@ -1204,6 +1206,7 @@ export function createStudioSDK() {
           body: JSON.stringify(payload),
           credentials: "same-origin",
         });
+        handlers.named?.(resp.headers.get("X-KVDeck-Answer"));
         if (!resp.ok || !resp.body) {
           throw new Error(`Chat HTTP ${resp.status}`);
         }

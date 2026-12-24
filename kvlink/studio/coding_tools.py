@@ -261,6 +261,7 @@ class CodingToolbox:
         self._edits_made = EditsMade()
         self.log: Optional[RunLog] = None  # only while a second try is possible (`second_try`)
         self._running: Optional[subprocess.Popen[str]] = None
+        self._stopped = False
         self.bash_refreshed_files: list[str] = []
         self.command_run_count: int = 0
         self.mutated_paths_since_last_test: set[str] = set()
@@ -1148,7 +1149,7 @@ class CodingToolbox:
                 start_new_session=True,
             )
             self._running = proc
-            if again and self.log.stopped:
+            if self._stopped:
                 self.stop()
             try:
                 if callable(self.on_command_chunk):
@@ -1257,10 +1258,10 @@ class CodingToolbox:
         }
 
     def stop(self) -> None:
-        """Stop does not wait for a command of a second try, or the files would stay in between for so long."""
-        if self.log is None or not self.log.second:
-            return
-        self.log.stopped, proc = True, self._running
+        """The person pressed Stop: a command that runs ends now, with everything it has started."""
+        if self.log is not None and self.log.second:
+            self.log.stopped = True
+        self._stopped, proc = True, self._running
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # it has its own group (`start_new_session`)

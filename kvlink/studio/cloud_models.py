@@ -18,6 +18,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
+from kvlink.studio import stopping
+
 CLAUDE = "anthropic"
 GEMINI = "gemini"
 OPENAI = "openai"
@@ -109,7 +111,7 @@ def open_here(req: urllib.request.Request, timeout: float, *, same_server: bool 
     """`urlopen` for requests with a key: a server that sends on to another address does not take the key there.
 
     `same_server`: being sent on within one server stays possible."""
-    return urllib.request.build_opener(_SameServer if same_server else _NoRedirect).open(req, timeout=timeout)
+    return stopping.urlopen(req, timeout, _SameServer if same_server else _NoRedirect)
 
 
 def who_answers(service: str, address: str, path: str = "") -> str:

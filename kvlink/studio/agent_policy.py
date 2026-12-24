@@ -54,6 +54,7 @@ from kvlink.studio.coding_tools import (
 )
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio import second_try as second
+from kvlink.studio import stopping
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.typed_text import as_typed
 
@@ -2373,6 +2374,7 @@ class CodingAgentRunner:
         self._pending_amendment: Optional[tuple[str, str]] = None
         self._follow_up_queue: list[str] = []
         self._aborted: bool = False
+        self._answer = stopping.current()
 
     def queue_amendment(self, new_request: str, note: str = "") -> None:
         """Queue a mid-turn request amendment applied cleanly at the next round boundary."""
@@ -2389,6 +2391,8 @@ class CodingAgentRunner:
         """Request clean cancellation of the active coding agent loop."""
         self._aborted = True
         self.toolbox.stop()
+        if self._answer is not None:
+            self._answer.stop()
 
     def run(
         self,
@@ -2447,8 +2451,8 @@ class CodingAgentRunner:
                     if expired():
                         return
                     yield event
-            except (TimeoutError, urllib.error.URLError, BrokeOff):
-                if not expired():
+            except Exception as exc:
+                if not self._aborted and not (isinstance(exc, (TimeoutError, urllib.error.URLError, BrokeOff)) and expired()):
                     raise
             finally:
                 close = getattr(stream, "close", None)
@@ -2781,6 +2785,7 @@ class CodingAgentRunner:
             answer.close()  # ends the request on the server too, also after a stop
 
             if self._aborted or expired():
+                final_text = "".join(content_parts) if self._aborted and "".join(content_parts).strip() else final_text
                 _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "warn"})
                 if live_out_sid:
                     _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_out_sid, "status": "warn"})
@@ -3093,7 +3098,7 @@ class CodingAgentRunner:
         # Publish already-written sources on exit. Defer GPU extraction after timeout.
         flush_errors: list[dict[str, str]] = []
         if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy) and self.policy._freeze_h_bus_mid_turn:
-            flush_end = self.policy.flush_dirty_bricks(sync=not timed_out)
+            flush_end = self.policy.flush_dirty_bricks(sync=not timed_out and not self._aborted)
             flush_errors = list(flush_end.get("failed_files") or [])
             if (
                 flush_end.get("flushed_files")
@@ -3209,4 +3214,7 @@ class CodingAgentRunner:
             "thinking_text": "".join(thinking_parts),
             "final_text": "" if timed_out else final_text,
         }
+        if self._aborted:  # what was written so far stays, but no half tool call
+            receipt["final_text"] = final_text.split("<tool_call", 1)[0].rstrip()
+            receipt["not_read"] = [*(self._pending_amendment or ())[:1], *self._follow_up_queue]  # goes back to the person
         yield ("done", receipt)
