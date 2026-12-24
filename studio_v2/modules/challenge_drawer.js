@@ -142,7 +142,7 @@ export function createChallengeDrawerController({ state } = {}) {
 
   function openForTurn(turn, mode = "4-core") {
     const raw = typeof turn === "string" ? turn : String(turn?.content || "");
-    activeSubject = stripThinkBlocksForSpeech(raw).slice(0, 1200);
+    activeSubject = stripThinkBlocksForSpeech(raw);
     lastBatch = null;
     lastError = null;
     setOpen(true);

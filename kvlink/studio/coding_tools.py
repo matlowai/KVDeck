@@ -841,7 +841,7 @@ class CodingToolbox:
         remaining = self.turn_deadline - time.perf_counter()
         if remaining <= 0:
             return False
-        approved = self.kernel.request_tool_approval_blocking(tool, arguments, timeout_s=min(60, remaining))
+        approved = self.kernel.request_tool_approval_blocking(tool, arguments, timeout_s=remaining)
         return approved and time.perf_counter() < self.turn_deadline
 
     def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, bool]:
@@ -1104,14 +1104,16 @@ class CodingToolbox:
                 return {"ok": False, "tool": "run_command", "error": "term.run_command denied by Studio guardrails", "mutated_paths": []}
             if pol == "confirm" and not own:
                 if self.interactive_approvals and hasattr(self.kernel, "request_tool_approval_blocking"):
-                    approved = self._request_approval("term.run_command", {"command": cmd_str, "timeout": int(timeout)})
+                    asked = {"command": cmd_str, "timeout": int(timeout)}
+                    approved = self._request_approval("term.run_command", asked)
                     if not approved:
                         return {
                             "ok": False,
                             "tool": "run_command",
                             "approval_required": True,
                             "denied": True,
-                            "error": "Human rejected term.run_command in Studio approval queue.",
+                            "error": "Human rejected term.run_command in Studio approval queue." if self.kernel.was_answered("term.run_command", asked) else
+                            "Nobody answered the question whether term.run_command may run. It was not run. That is not a no.",
                             "mutated_paths": [],
                         }
                 else:

@@ -320,7 +320,6 @@ function renderSidebarLists() {
   if (sessHost) {
     if (threads.length) {
       sessHost.innerHTML = threads
-        .slice(0, 16)
         .map((t) => {
           const title = t.title || t.name || t.id || "Session";
           const active = t.id === activeTid ? " is-active" : "";

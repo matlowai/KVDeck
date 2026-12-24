@@ -34,7 +34,7 @@ except Exception:  # pragma: no cover - defensive fallback
 
 
 SCHEMA_VERSION = 2
-MAX_ARCHIVED_BLOB_CHARS = 250_000
+MAX_ARCHIVED_BLOB_CHARS = 8_000_000  # a longer text is not kept here; a part of it would look like a file that lost its end
 
 
 def _sha256_short(text: str, length: int = 16) -> str:
@@ -79,8 +79,8 @@ def capture_workspace_tree_oid(workspace_root: Path, rel_paths: Sequence[str] = 
                 fp = workspace_root / clean
                 if fp.is_file():
                     valid_paths.append(clean)
-            if valid_paths:
-                git_safe.run(workspace_root, "add", "--", *valid_paths[:200], env=env, timeout=4)
+            for at in range(0, len(valid_paths), 200):  # a command line has a longest length
+                git_safe.run(workspace_root, "add", "--", *valid_paths[at : at + 200], env=env, timeout=4)
             wt = git_safe.run(workspace_root, "write-tree", env=env, timeout=3)
             if wt.returncode == 0:
                 oid = wt.stdout.decode().strip()
@@ -911,11 +911,12 @@ class StudioTimeMachineDB:
     def archive_blob(self, content: str, path_hint: str = "") -> str:
         text = str(content or "")
         sha = _sha256_short(text, 24)
-        stored = text[:MAX_ARCHIVED_BLOB_CHARS]
+        if len(text) > MAX_ARCHIVED_BLOB_CHARS:
+            return sha
         with self._lock:
             self._conn.execute(
                 "INSERT OR IGNORE INTO content_blobs(blob_sha, path_hint, content, created_at) VALUES(?, ?, ?, ?)",
-                (sha, str(path_hint or ""), stored, round(time.time(), 3)),
+                (sha, str(path_hint or ""), text, round(time.time(), 3)),
             )
             self._conn.commit()
         return sha

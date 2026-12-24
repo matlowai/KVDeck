@@ -930,6 +930,29 @@ class AgentLoop:
                 break
         th.join(timeout=1.0)
 
+    def _window(self) -> int:
+        return int(getattr(self.runtime, "context_window_tokens", 0) or 131_072)
+
+    def _read_room(self) -> int:
+        """Characters of one `read` that the model gets: a fiftieth of its window, and never less than of other tools."""
+        return max(4800, self._window() * 4 // 50)
+
+    def _observed(self, rounds: Sequence[str], prompt: str) -> str:
+        """What the rounds so far have found. The oldest leave only when half of the window is full, and the model is told."""
+        count = getattr(self.runtime, "estimate_context_tokens", None)
+        used = int(count(prompt)) if callable(count) else len(prompt) // 4
+        room = 4 * max(self._window() // 8, self._window() // 2 - used)
+        first = len(rounds) - 1
+        size = len(rounds[-1])
+        while first > 0 and size + len(rounds[first - 1]) + 2 <= room:
+            first -= 1
+            size += len(rounds[first]) + 2
+        gone = "" if not first else (
+            f"[{'Round 1 is' if first == 1 else f'Rounds 1 to {first} are'} not shown any more: this model has no room for them. "
+            "Call a tool again if you need its result.]\n\n"
+        )
+        return gone + "\n\n".join(rounds[first:])
+
     def run(
         self,
         user_prompt: str,
@@ -1067,7 +1090,7 @@ class AgentLoop:
                     round_history.append(
                         f"#### Round {round_idx}\n" + (f"Assistant draft:\n{said}\n\n" if said else "") + f"[TOOL_PARSE_ERROR] {for_the_model(refused)}"
                     )
-                    history_block = "\n\n".join(round_history[-8:])
+                    history_block = self._observed(round_history, f"{schema_block}{active_prompt}")
                     prefix = f"{schema_block}\n\n" if schema_block else ""
                     current_prompt = (
                         f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
@@ -1085,7 +1108,7 @@ class AgentLoop:
                         '<tool_call>{"name": "...", "arguments": {...}}</tool_call>, or valid <patch> hunk).'
                     )
                     round_history.append(f"#### Round {round_idx}\n{err_obs}")
-                    history_block = "\n\n".join(round_history[-8:])
+                    history_block = self._observed(round_history, f"{schema_block}{active_prompt}")
                     prefix = f"{schema_block}\n\n" if schema_block else ""
                     current_prompt = (
                         f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
@@ -1112,7 +1135,7 @@ class AgentLoop:
                             + "\n".join(steer_lines)
                         )
                         round_history.append(round_entry)
-                        history_block = "\n\n".join(round_history[-8:])
+                        history_block = self._observed(round_history, f"{schema_block}{active_prompt}")
                         prefix = f"{schema_block}\n\n" if schema_block else ""
                         current_prompt = (
                             f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
@@ -1200,7 +1223,10 @@ class AgentLoop:
                         )
                     else:
                         compact_res = {k: v for k, v in res.items() if k != "mount"}
-                        shown = _bash_for_model(compact_res) if tname == "bash" else _clip_head_tail(json.dumps(with_shown_names(compact_res), ensure_ascii=False))
+                        room_here = self._read_room() if tname == "read" else 4800
+                        shown = _bash_for_model(compact_res) if tname == "bash" else _clip_head_tail(
+                            json.dumps(with_shown_names(compact_res), ensure_ascii=False), max_chars=room_here, head=room_here * 11 // 24, tail=room_here // 2
+                        )
                         obs_txt = f"[TOOL_RESULT tool={tname}]\n{shown}"
 
                     yield {"type": "tool_result", "round": round_idx, "tool": tname, "result": res}
@@ -1245,7 +1271,7 @@ class AgentLoop:
                             }
                     history_block = "\n\n".join(round_history)
                 else:
-                    history_block = "\n\n".join(round_history[-8:])
+                    history_block = self._observed(round_history, f"{schema_block}{active_prompt}")
                 prefix = f"{schema_block}\n\n" if schema_block else ""
                 continue_note = (
                     "Apply the LIVE USER STEERING instructions above, then continue solving the request."
@@ -1262,6 +1288,10 @@ class AgentLoop:
                 # Max rounds reached, given up, or the answer broke off: persist node cleanly
                 why = "[answer broke off]" if broke else "[tool call not readable]" if gave_up else f"[max_rounds={cap_rounds}]"
                 gave_up = gave_up or broke is not None
+                if not gave_up:
+                    line = f"(Stopped after {cap_rounds} rounds of tool calls, before a final answer. What was done so far stays.)"
+                    final_text = f"{final_text}\n\n{line}".lstrip()
+                    yield {"type": "content", "delta": f"\n\n{line}"}
                 node = self.runtime.session_tree.append_node(
                     kind="turn",
                     user_text=active_prompt,

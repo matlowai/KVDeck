@@ -535,7 +535,7 @@ class KVDeckDaemon:
                 "keystone_balance": float(self._keystone_balance),
                 "keystone_anchor_brick": self._keystone_anchor_brick,
                 "gdn_damping_gamma": float(self._gdn_damping_gamma),
-                "context_window": DEFAULT_FLARE_CONTEXT_WINDOW,
+                "context_window": self._backend_max_model_len or DEFAULT_FLARE_CONTEXT_WINDOW,
                 "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
                 "min_max_tokens": MIN_THINKING_MAX_TOKENS,
                 "backend_url": self.backend_url,
@@ -2200,7 +2200,7 @@ class KVDeckDaemon:
                         "id": self.default_model,
                         "object": "model",
                         "owned_by": "kvdeck-flare",
-                        "context_window": DEFAULT_FLARE_CONTEXT_WINDOW,
+                        "context_window": self._backend_max_model_len or DEFAULT_FLARE_CONTEXT_WINDOW,
                         "max_tokens": DEFAULT_THINKING_MAX_TOKENS,
                     }
                 ],
@@ -2577,7 +2577,7 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
         enable_time_machine=not args.no_time_machine,
         enable_pytest_memo=True,
         enable_incremental_l3_patch=bool(args.enable_l3_patch),
-        context_window_tokens=DEFAULT_FLARE_CONTEXT_WINDOW,
+        context_window_tokens=(discovered.max_model_len if discovered is not None else None) or DEFAULT_FLARE_CONTEXT_WINDOW,
         no_session=bool(getattr(args, "no_session", False)),
         state_dir=eff_state_dir,
     )

@@ -67,6 +67,7 @@ from kvlink.chimera.flare_audio_bridge import (
     DEFAULT_MUTE_GATE_MS,
     DUPLEX_JEPA_V5_TICK_MS,
     FLARE_AUDIO_HIDDEN_SIZE,
+    FLARE_AUDIO_MAX_TOKENS,
     FLARE_AUDIO_PLACEHOLDER_TOKEN_ID,
     FLARE_AUDIO_SHM_DIR,
     FLARE_AUDIO_SHM_PREFIX,
@@ -110,6 +111,8 @@ ATOMIC_WS_FRAME_MS = 20
 ATOMIC_WS_FRAME_SAMPLES = (ATOMIC_WS_SAMPLE_RATE * ATOMIC_WS_FRAME_MS) // 1000  # 320 samples
 ATOMIC_WS_FRAME_BYTES = ATOMIC_WS_FRAME_SAMPLES * 2  # 640 bytes PCM16 LE mono
 REFLEX_BLOCK_BYTES = 2_560  # 80 ms at 16 kHz
+# As much as the ear gives the model of one turn (12.5 tokens a second): about 21 minutes. Was 20 seconds, and the beginning of a longer turn was lost.
+MAX_UTTERANCE_BYTES = FLARE_AUDIO_MAX_TOKENS * 2 * ATOMIC_WS_SAMPLE_RATE * 2 // 25
 MAX_REMEMBERED_TURNS = 12
 MAX_REMEMBERED_AUDIO_TOKENS = 1_500  # about two minutes of the user's speech
 SPOKEN_WORDS_PER_S = 2.7
@@ -1836,8 +1839,8 @@ class DirectAudioSkydiveSession:
                 self._capturing_speech = True
                 self._capture_silence_ticks = 0
                 self._utterance_pcm.extend(tick_pcm)
-                if len(self._utterance_pcm) > 640_000:
-                    del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                if len(self._utterance_pcm) > MAX_UTTERANCE_BYTES:
+                    del self._utterance_pcm[: len(self._utterance_pcm) - MAX_UTTERANCE_BYTES]
                 continue
 
             sad_dec = self.ear_bridge.evaluate_sad_gate(
@@ -1867,8 +1870,8 @@ class DirectAudioSkydiveSession:
                 self._capturing_speech = True
                 self._capture_silence_ticks = 0
                 self._utterance_pcm.extend(tick_pcm)
-                if len(self._utterance_pcm) > 640_000:
-                    del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                if len(self._utterance_pcm) > MAX_UTTERANCE_BYTES:
+                    del self._utterance_pcm[: len(self._utterance_pcm) - MAX_UTTERANCE_BYTES]
             elif duplex_probs_override is not None:
                 self._utterance_pcm.extend(tick_pcm)
             elif not self.is_audible:
@@ -1888,8 +1891,8 @@ class DirectAudioSkydiveSession:
                                 self._utterance_pcm.extend(pre_chunk)
                             self._pre_roll_pcm.clear()
                         self._utterance_pcm.extend(tick_pcm)
-                        if len(self._utterance_pcm) > 640_000:
-                            del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                        if len(self._utterance_pcm) > MAX_UTTERANCE_BYTES:
+                            del self._utterance_pcm[: len(self._utterance_pcm) - MAX_UTTERANCE_BYTES]
                     elif decision.should_trigger_brain:
                         # Final endpointing tick right as box0 resets `in_speech` -> keep buffer for commit!
                         if self._capturing_speech:
@@ -1914,8 +1917,8 @@ class DirectAudioSkydiveSession:
                                 self._utterance_pcm.extend(pre_chunk)
                             self._pre_roll_pcm.clear()
                         self._utterance_pcm.extend(tick_pcm)
-                        if len(self._utterance_pcm) > 640_000:
-                            del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                        if len(self._utterance_pcm) > MAX_UTTERANCE_BYTES:
+                            del self._utterance_pcm[: len(self._utterance_pcm) - MAX_UTTERANCE_BYTES]
                     elif self._capturing_speech:
                         self._capture_silence_ticks += 1
                         if self._capture_silence_ticks > 75 and not decision.should_trigger_brain:
@@ -1926,8 +1929,8 @@ class DirectAudioSkydiveSession:
                             self._pre_roll_pcm.append(tick_pcm)
                         else:
                             self._utterance_pcm.extend(tick_pcm)
-                            if len(self._utterance_pcm) > 640_000:
-                                del self._utterance_pcm[: len(self._utterance_pcm) - 640_000]
+                            if len(self._utterance_pcm) > MAX_UTTERANCE_BYTES:
+                                del self._utterance_pcm[: len(self._utterance_pcm) - MAX_UTTERANCE_BYTES]
                     else:
                         self._pre_roll_pcm.append(tick_pcm)
             else:

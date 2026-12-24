@@ -289,7 +289,6 @@ export function createLayoutModesController({
           const collapsed = collapsedProjects.has(proj.id);
           const rowsHtml = proj.threads.length
             ? proj.threads
-                .slice(0, 14)
                 .map((t) => {
                   const active = t.id === activeTid ? " is-active" : "";
                   return `

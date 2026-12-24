@@ -62,7 +62,7 @@ DEFAULT_MIN_THINKING_MAX_TOKENS = 65_536
 DEFAULT_OUTPUT_ALLOWANCE = 262_144
 PKCE_TTL_SECONDS = 600
 OPENROUTER_CATALOG_TTL_SECONDS = 600
-CLAUDE_TIMEOUT_S = 600  # the answer comes in one piece, and newer models always think first
+ANSWER_TIMEOUT_S = 600  # the answer comes in one piece, and newer models always think first
 SETTINGS_VERSION = 3  # a default that ends and that KVDeck had saved itself has been replaced: 2 for Claude, 3 for OpenAI
 
 OPENROUTER_AUTH_BASE = "https://openrouter.ai/auth"
@@ -1046,7 +1046,7 @@ class CloudProviderManager:
                     ceiling_receipt.update(effective_max_tokens=named, provider_ceiling=named, provider_clamped=True)
                 req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
                 try:
-                    with open_here(req, timeout=CLAUDE_TIMEOUT_S) as resp:
+                    with open_here(req, timeout=ANSWER_TIMEOUT_S) as resp:
                         raw = json.loads(resp.read().decode("utf-8"))
                     if named:
                         limits.keep(chosen_model, named)
@@ -1098,7 +1098,7 @@ class CloudProviderManager:
                         ceiling_receipt.update(effective_max_tokens=sent, provider_ceiling=sent, provider_clamped=True)
                 req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
                 try:
-                    with open_here(req, timeout=60) as resp:
+                    with open_here(req, timeout=ANSWER_TIMEOUT_S) as resp:
                         raw = json.loads(resp.read().decode("utf-8"))
                     if named:
                         self._openai_limits.keep(chosen_model, named)

@@ -1747,7 +1747,7 @@ export async function mount(sdk, container, ctx) {
         }
         await sdk.comments.add({
           path: targetPath,
-          text: String(lane.assistant || "").trim().slice(0, 4000),
+          text: String(lane.assistant || "").trim(),
           category,
           author: lane.label || lane.id,
         });

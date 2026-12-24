@@ -40,6 +40,7 @@ from kvlink.studio.cloud_models import (
     GEMINI_DEFAULT_MODEL,
     OFFICIAL_ADDRESSES,
     OPENAI,
+    is_official,
     shown_address,
     usual_address,
 )
@@ -53,6 +54,7 @@ from .backend_discovery import (
     classify_url_network_scope,
     compute_effective_max_tokens,
     discover_backend,
+    query_max_model_len,
     discover_sidecar,
 )
 from .boot_canary import run_boot_canary
@@ -271,6 +273,15 @@ def prepare_prompt_with_attachments(
     if clean_stdin:
         sections.append(clean_stdin)
     return "\n\n".join(sections).strip()
+
+
+def _window_of(adapter: Any) -> int:
+    """How many tokens the model takes, as its server says it. A cloud service is not asked."""
+    url = str(getattr(adapter, "base_url", "") or "")
+    known = getattr(adapter, "_max_model_len", None)
+    if not known and url and not isinstance(adapter, CloudAdapter) and not is_official(OPENAI, url):
+        known = query_max_model_len(url, model=getattr(adapter, "default_model", None))
+    return int(known or 131_072)
 
 
 def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[Any]]:
@@ -1231,6 +1242,7 @@ def _main_legacy(
         session_path=sess_path,
         watch_mode=args.watch_mode,
         vram_token_budget=args.vram_budget,
+        context_window_tokens=_window_of(eff_adapter),
         rules_dir=args.rules_dir,
         tier=None if args.tier == "auto" else args.tier,
         oracle_adapter=eff_oracle,

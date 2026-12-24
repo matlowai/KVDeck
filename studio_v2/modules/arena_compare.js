@@ -261,18 +261,20 @@ export function createArenaCompareController({ state, onRefreshCore }) {
   function renderFiles() {
     const host = $("compare-file-chips");
     if (!host) return;
-    const files = (state.files || []).slice(0, 12);
+    const files = state.files || [];
     if (!files.length) {
       host.innerHTML = `<span class="muted-xs">${workspaceFilesEmptyText(state.filesStatus)}</span>`;
       return;
     }
-    host.innerHTML = files
+    const open = host.querySelector("details")?.open;
+    const chips = files
       .map((f) => {
         const p = typeof f === "string" ? f : f.path;
         const checked = state.compareSelectedFiles.has(p) ? " checked" : "";
         return `<label class="file-chip"><input type="checkbox" data-compare-file="${escapeHtml(p)}"${checked} /><span>${escapeHtml(p)}</span></label>`;
-      })
-      .join("");
+      });
+    host.innerHTML = chips.slice(0, 12).join("") + (chips.length > 12
+      ? `<details${open ? " open" : ""}><summary class="muted-xs">${chips.length - 12} more files</summary>${chips.slice(12).join("")}</details>` : "");
   }
 
   function renderAll() {

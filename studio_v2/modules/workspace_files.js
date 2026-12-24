@@ -10,6 +10,8 @@ export function resolveWorkspaceFileTierLabel(file) {
   return file?.mounted ? "Mounted" : "—";
 }
 
+const FILES_SHOWN = 250; // the page stays quick; the list says how many more there are
+
 /** Why a file list is empty: still loading, failed, or really empty. `status` is loading | error | ready. */
 export function workspaceFilesEmptyText(status = "ready") {
   if (status === "loading") return "Loading workspace files…";
@@ -45,12 +47,13 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
       return !needle || p.toLowerCase().includes(needle);
     });
     if (!items.length) {
-      const why = there.size.length ? "No matching files." : workspaceFilesEmptyText(filesStatus);
+      const why = there.size ? "No matching files." : workspaceFilesEmptyText(filesStatus);
       listEl.innerHTML = `<div class="muted-xs" style="padding:10px;">${why}</div>`;
       return;
     }
+    const more = items.length - FILES_SHOWN;
     listEl.innerHTML = items
-      .slice(0, 250)
+      .slice(0, FILES_SHOWN)
       .map((f) => {
         const p = String(f.path || f || "");
         const activeCls = p === activeFilePath ? " is-active" : "";
@@ -62,7 +65,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
         const mark = unsaved.includes(p) ? `<span class="ws-file-dot is-unsaved" role="img" aria-label="Not saved yet" title="Not saved yet"></span>` : "";
         return `<button type="button" class="ws-file-item${activeCls}" data-ws-open-file="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="ws-file-name">${escapeHtml(p)}</span>${mark}${dot}</button>`;
       })
-      .join("");
+      .join("") + (more > 0 ? `<div class="muted-xs" style="padding:10px;">${more} more ${more === 1 ? "file" : "files"}. Type a part of the name above to find ${more === 1 ? "it" : "them"}.</div>` : "");
   }
 
   async function sync(showForIde) {

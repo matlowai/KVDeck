@@ -929,18 +929,19 @@ class KVOSRuntime:
             self._t0_text = force_text
         elif not self._t0_text:
             _skip_dirs = {".git", ".kv_os", ".kvstudio", ".kvcore", ".kvdeck", "node_modules", "__pycache__", ".venv", "venv"}
-            files = []
+            files, more = [], ""
             for rel in files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _skip_dirs and self.tools.may_enter(folder)):
                 if rel.rsplit("/", 1)[-1] in _skip_dirs or not self.tools.may_load(rel):
                     continue
-                files.append(rel)
-                if len(files) >= 200:
+                if len(files) >= 200:  # not how many: the anchor would change with every new file, and all bricks stand behind it
+                    more = "\n(Only the first 200 files are listed here, there are more. Look for others with `bash`, for instance `ls` or `grep -rl`.)"
                     break
+                files.append(rel)
             listing = "\n".join(f"- {shown_name(f)}" for f in files) or "- (empty workspace)"
             t0_sections = [
                 "# IMMUTABLE WORKSPACE T0 ANCHOR (SLOT 0)\n"
                 f"Workspace: {shown_name(self.workspace_root.name)}\n"
-                f"Files:\n{listing}"
+                f"Files:\n{listing}{more}"
             ]
             ctx_section = render_context_files_section(self.context_files)
             if ctx_section:

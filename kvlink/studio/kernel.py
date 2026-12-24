@@ -193,7 +193,7 @@ STUDIO_SYS_PROMPT = (
 _CALL_OPEN, _CALL_CLOSE, _NATIVE_OPEN = "<tool_call>", "</tool_call>", "assistant to="
 _SPECIAL_TOKEN_RE = re.compile(r"<\|([A-Za-z_]{1,32})\|>")
 _NATIVE_HEADER_RE = re.compile(r"(<\|start\|>\s*)?assistant(?:\s+to=([\w.\-]+))?\s*<\|message\|>")
-_MAX_CALLS_PER_REPLY = 8
+_MAX_CALLS_PER_REPLY = 100  # against a reply that goes round in circles; the model is told what did not run
 _MALFORMED_CALL_NOTE = "(A tool call came through malformed and was not run.)"
 
 
@@ -230,6 +230,7 @@ class ToolCallStreamFilter:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.not_kept = 0  # calls after the most that one reply may have
         self.malformed = False
         self._buf = ""
         self._out = ""
@@ -375,6 +376,8 @@ class ToolCallStreamFilter:
         if name and isinstance(args, dict):
             if len(self.calls) < _MAX_CALLS_PER_REPLY:
                 self.calls.append({"name": name, "arguments": args})
+            else:
+                self.not_kept += 1
             self._buf = rest[end:]
             self._mode = "after"
         elif self._to or '"name"' in rest[:end]:
@@ -8053,7 +8056,7 @@ class StudioKernel:
         if gone:
             lines.append(
                 "TAKEN_OUT (not in your context, their text cannot be read now; earlier replies about them may be out of date): "
-                + "; ".join(map(shown_name, gone[-24:]))
+                + "; ".join(map(shown_name, gone[-24:])) + (f"; and {len(gone) - 24} more, taken out earlier" if len(gone) > 24 else "")
             )
         if aside := self.files_aside(eff_view):
             lines.append(full_card.put_aside_line(aside))
@@ -11598,9 +11601,9 @@ class StudioKernel:
             "entity_id": ent_id,
             "start_line": int(start_line) if start_line is not None else None,
             "end_line": int(end_line) if end_line is not None else None,
-            "quote": str(quote or "")[:500],
+            "quote": str(quote or ""),
             "category": cat,
-            "text": clean_text[:4000],
+            "text": clean_text,
             "author": str(author or eff_view.view_id or eff_view.principal)[:80],
             "clearance_rank": eff_view.horizon_rank,
             "view_id": eff_view.view_id,
@@ -13121,8 +13124,18 @@ class StudioKernel:
         with self._lock:
             if stopping.stopped():
                 record["status"] = "stopped"
-            final_status = self.pending_approvals.get(approval_id, {}).get("status", "timed_out")
-        return final_status == "approved"
+            unanswered = record["status"] == "pending"
+            if unanswered:  # the caller goes on without it, so a later click must not look as if it had done something
+                record["status"] = "timed_out"
+        if unanswered:
+            self.emit("state_sync", {"reason": "approval_timed_out", "approval_id": approval_id})
+        return record["status"] == "approved"
+
+    def was_answered(self, tool_name: str, arguments: Mapping[str, Any]) -> bool:
+        """Whether a person said yes or no the last time this call was asked about."""
+        with self._lock:
+            asked = [a for a in self.pending_approvals.values() if a.get("tool_name") == tool_name and a.get("arguments") == dict(arguments)]
+        return not asked or asked[-1].get("status") != "timed_out"
 
     def _limits_of(self, thread_id: Optional[str]) -> dict[str, Any]:
         """What a conversation may not see, for one that is opened in its place."""
@@ -13569,8 +13582,8 @@ class StudioKernel:
         def _safe_reader(rel_path: str) -> Optional[str]:
             try:
                 if actor == "agent":
-                    return self.text_for_model(rel_path, actor=actor, max_bytes=250_000)[0]
-                txt, _, _, _ = self.guardrails.safe_read_text(rel_path, actor=actor, max_bytes=250_000)
+                    return self.text_for_model(rel_path, actor=actor)[0]
+                txt, _, _, _ = self.guardrails.safe_read_text(rel_path, actor=actor, max_bytes=None)
                 return txt
             except Exception:
                 return None
@@ -13767,6 +13780,18 @@ class StudioKernel:
         tl["lens_patch"] = self.compute_lens_patch_recommendation(tl.get("spans") or [])
         return tl
 
+    def _fit_for_helper(self, docs: Sequence[dict[str, Any]], health: Mapping[str, Any], least: int) -> None:
+        """Cut the files for a helper so that they fit its model beside the answer. A short file leaves its room to the others.
+
+        `least`: characters of each file if the server does not say how much its model takes.
+        """
+        ask = getattr(self.adapter, "_resolve_max_model_len", None)
+        window = int(health.get("max_model_len") or (ask() if callable(ask) else 0) or 0)
+        room = int(3.5 * max(window - MIN_THINKING_MAX_TOKENS - 2_048, window // 4)) if window else least * len(docs)
+        for left, d in zip(range(len(docs), 0, -1), sorted(docs, key=lambda d: len(d["content"]))):
+            d["content"] = cut_at_line(d["content"], room // left, of="this file")
+            room -= len(d["content"])
+
     def run_blindspot_scout(
         self,
         *,
@@ -13853,13 +13878,13 @@ class StudioKernel:
         # Read allowed scout files safely through Layer-1 guardrails
         since = self.texts_so_far()
         scout_docs: list[dict[str, Any]] = []
-        for rel in candidates[:5]:
+        for rel in candidates:
             try:
-                txt, rel_posix = self.read_for_model(rel, eff_view, max_bytes=120_000)
+                txt, rel_posix = self.read_for_model(rel, eff_view)
                 scout_docs.append({
                     "path": rel_posix,
                     "tokens": max(32, estimate_tokens(txt)),
-                    "content": cut_at_line(txt, 24_000, of="this file"),
+                    "content": txt,
                 })
             except Exception:
                 continue
@@ -13883,6 +13908,7 @@ class StudioKernel:
 
         # Run transient inference if backend is live (respecting hard >= 65536 ceiling!), else deterministic AST/symbol digest
         health = self.adapter.health()
+        self._fit_for_helper(scout_docs, health, 12_000)
         finding_text = ""
         think_text = ""
         mode_used = "structural_fallback"
@@ -13909,7 +13935,7 @@ class StudioKernel:
                     try:
                         scout_primer = self._stable_calibration_primer(view=eff_view)
                         scout_bodies = [
-                            self._whole_pages(f"### UNMOUNTED FILE: {shown_name(d['path'])}\n{cut_at_line(d['content'], 12000, of='this file')}\n") for d in scout_docs
+                            self._whole_pages(f"### UNMOUNTED FILE: {shown_name(d['path'])}\n{d['content']}\n") for d in scout_docs
                         ]
                         for d, s_body, s_front in zip(scout_docs, scout_bodies, bf.fronts_for_texts(self._whole_pages(scout_primer, STUDIO_SYS_PROMPT), scout_bodies)):
                             sbid = f"scout_{_content_hash(d['path'] + d['content'])[:12]}"
@@ -13929,7 +13955,7 @@ class StudioKernel:
                     except Exception:
                         scout_ckpt = None
                 mode_used = "live_kv_remix_scout" if scout_ckpt else "live_text_prefill_scout"
-                file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {shown_name(d['path'])}\n```\n{cut_at_line(d['content'], 12000, of='this file')}\n```" for d in scout_docs)
+                file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {shown_name(d['path'])}\n```\n{d['content']}\n```" for d in scout_docs)
                 scout_sys = (
                     "You are a transient read-only Blind-Spot Scout in KVDeck Studio. "
                     "Inspect ONLY the provided unmounted files and report concise, high-signal contracts, "
@@ -14069,14 +14095,16 @@ class StudioKernel:
         since = self.texts_so_far()
         ctx_docs: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for rel in list(paths or [])[:6]:
+        for rel in list(paths or []):
             clean = without_dot_slash(str(rel or "").strip())
             if not clean or clean in seen:
                 continue
             try:
-                txt, rp = self.read_for_model(clean, eff_view, max_bytes=100_000)
+                txt, rp = self.read_for_model(clean, eff_view)
+                if rp in seen:
+                    continue
                 seen.add(rp)
-                ctx_docs.append({"path": rp, "tokens": max(32, estimate_tokens(txt)), "content": cut_at_line(txt, 16_000, of="this file")})
+                ctx_docs.append({"path": rp, "tokens": max(32, estimate_tokens(txt)), "content": txt})
             except Exception:
                 continue
         with self._lock:
@@ -14085,9 +14113,10 @@ class StudioKernel:
                 fp = b.get("file")
                 if fp and fp not in seen and len(ctx_docs) < 6:
                     seen.add(fp)
-                    ctx_docs.append({"path": fp, "tokens": int(b.get("tokens") or 64), "content": cut_at_line(str(b.get("content") or ""), 12_000, of="this file")})
+                    ctx_docs.append({"path": fp, "tokens": int(b.get("tokens") or 64), "content": str(b.get("content") or "")})
 
         health = self.adapter.health()
+        self._fit_for_helper(ctx_docs, health, 10_000)
         output_text = ""
         think_text = ""
         mode_used = "offline_summary"
@@ -14111,7 +14140,7 @@ class StudioKernel:
                 if supports_kv and ctx_docs:
                     try:
                         sub_primer = self._stable_calibration_primer(view=eff_view)
-                        sub_bodies = [self._whole_pages(f"### FILE: {shown_name(d['path'])}\n{cut_at_line(d['content'], 10000, of='this file')}\n") for d in ctx_docs]
+                        sub_bodies = [self._whole_pages(f"### FILE: {shown_name(d['path'])}\n{d['content']}\n") for d in ctx_docs]
                         for d, s_body, s_front in zip(ctx_docs, sub_bodies, bf.fronts_for_texts(self._whole_pages(sub_primer, STUDIO_SYS_PROMPT), sub_bodies)):
                             sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
                             ex = self.adapter.extract_brick(
@@ -14130,7 +14159,7 @@ class StudioKernel:
                     except Exception:
                         sub_ckpt = None
                 mode_used = "live_shared_vram_subagent" if sub_ckpt else "live_text_prefill_subagent"
-                bundle = "\n\n".join(f"### FILE: {shown_name(d['path'])}\n```\n{cut_at_line(d['content'], 10000, of='this file')}\n```" for d in ctx_docs)
+                bundle = "\n\n".join(f"### FILE: {shown_name(d['path'])}\n```\n{d['content']}\n```" for d in ctx_docs)
                 sub_sys = f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) in KVDeck Studio. Be concise and cite exact paths/lines."
                 msgs = [
                     {"role": "system", "content": sub_sys},
@@ -15156,7 +15185,9 @@ class StudioKernel:
                     calls = call_filter.calls + [
                         {"name": str(c.get("name")), "arguments": dict(c.get("arguments") or {})} for c in native_calls if c.get("name")
                     ]
-                    calls = list({json.dumps(c, sort_keys=True): c for c in calls}.values())[:_MAX_CALLS_PER_REPLY]
+                    calls = list({json.dumps(c, sort_keys=True): c for c in calls}.values())
+                    not_run = call_filter.not_kept + max(0, len(calls) - _MAX_CALLS_PER_REPLY)
+                    calls = calls[:_MAX_CALLS_PER_REPLY]
                     last_round = round_idx + 1 >= eff_max_rounds
                     if calls and last_round:
                         tail += "\n\n(Stopped at the tool round limit; the last tool call was not run.)"
@@ -15287,6 +15318,8 @@ class StudioKernel:
                             f"\n\n[Tool Executed: {tname} -> mounted as T3 brick `{t3_ent['id']}` (ttl={ttl}). "
                             "Use the mounted T3 brick content above to continue answering the user request cleanly.]\n"
                         )
+                    if not_run:
+                        tool_transcript += f"\n\n[{not_run} more tool calls of that reply were not run: one reply can have {_MAX_CALLS_PER_REPLY}. Make them again if you still need them.]\n"
                     continue
                 break
         except Exception:

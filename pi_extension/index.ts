@@ -6,6 +6,7 @@ const KVDECKD_URL = (process.env.KVDECKD_URL || "http://127.0.0.1:18740").replac
 const DEFAULT_CONTEXT_WINDOW = 1_048_576;
 const DEFAULT_MAX_TOKENS = 262_144;
 const MIN_THINKING_MAX_TOKENS = 65_536;
+const ANSWER_TIMEOUT_MS = 600_000; // a model that thinks answers in one piece; the daemon itself waits as long
 const STATUS_KEY = "kvdeck";
 const CHECK_WIDGET_KEY = "kvdeck-check";
 const ORACLE_TEMPLATES = ["prove_or_refute", "hypothesis_drop", "adversarial_cheater"] as const;
@@ -284,7 +285,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
   pi.registerCommand("check", {
     description: "Run blind clean-room Ritual #4 red-team audit on a file or workspace git diff (/check [file_or_diff])",
     handler: async (args, ctx) => {
-      const resp = await kvRequest<CheckResp>("POST", "/v1/kvdeck/check", { target: args.trim() || undefined }, undefined, 60_000);
+      const resp = await kvRequest<CheckResp>("POST", "/v1/kvdeck/check", { target: args.trim() || undefined }, undefined, ANSWER_TIMEOUT_MS);
       if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok && !resp.verdict) return ctx.ui.notify(resp.error || "Blind /check audit failed", "error");
@@ -392,7 +393,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
       for (const tpl of ORACLE_TEMPLATES) {
         if (raw.startsWith(`${tpl}:`)) { template = tpl; question = raw.slice(tpl.length + 1).trim(); break; }
       }
-      const resp = await kvRequest<OracleResp>("POST", "/v1/kvdeck/oracle", { question, template }, undefined, 60_000);
+      const resp = await kvRequest<OracleResp>("POST", "/v1/kvdeck/oracle", { question, template }, undefined, ANSWER_TIMEOUT_MS);
       if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok) return ctx.ui.notify(resp.error || "Oracle escalation unavailable", "warning");
@@ -416,7 +417,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const resp = await kvRequest<OracleResp>("POST", "/v1/kvdeck/oracle", {
         question: params.question, template: params.template, failing_traceback: params.failing_traceback, budget_tokens: params.budget_tokens,
-      }, signal, 60_000);
+      }, signal, ANSWER_TIMEOUT_MS);
       if (!resp) return { content: [{ type: "text", text: `KVDeck daemon offline at ${KVDECKD_URL}` }], details: { offline: true }, isError: true };
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok) return { content: [{ type: "text", text: resp.error || "Oracle escalation failed" }], details: { dossier: resp.dossier }, isError: true };

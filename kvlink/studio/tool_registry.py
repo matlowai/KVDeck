@@ -295,7 +295,7 @@ class StudioToolRegistry:
                 children = sorted(sroot.iterdir())
             except OSError:
                 continue
-            for child in children[:64]:
+            for child in children:
                 sm = child / "SKILL.md"
                 if not sm.is_file():
                     continue
@@ -482,9 +482,10 @@ class StudioToolRegistry:
         elif mcp_servers:
             lines.append(f"- Configured MCP Servers (disconnected): {', '.join(s['id'] for s in mcp_servers)}")
         if exts["tools"]:
-            lines.append(f"- Pi Extensions: {', '.join(t['name'] for t in exts['tools'][:12])}")
+            lines.append(f"- Pi Extensions: {', '.join(t['name'] for t in exts['tools'])}")
         if sk["skills"]:
-            lines.append("- Skills (SKILL.md): " + "; ".join(f"{shown_name(s['name'])} ({s['description'][:48]})" for s in sk["skills"][:10]))
+            lines.append("- Skills (SKILL.md): " + "; ".join(f"{shown_name(s['name'])} ({s['description'][:48]})" for s in sk["skills"][:10])
+                         + ("; and by name only: " + ", ".join(shown_name(s["name"]) for s in sk["skills"][10:]) if len(sk["skills"]) > 10 else ""))
         if sk["rules"]:
             lines.append("- Workspace Rules: " + ", ".join(r["name"] for r in sk["rules"]))
 
@@ -717,7 +718,7 @@ class StudioToolRegistry:
                     if hasattr(self.kernel, "request_tool_approval_blocking"):
                         approved = self.kernel.request_tool_approval_blocking(tname, args)
                         if not approved:
-                            return {"ok": False, "tool": tname, "approval_required": True, "denied": True, "error": f"Human rejected MCP tool {tname}"}
+                            return {"ok": False, "tool": tname, "approval_required": True, "denied": True, "error": f"Human rejected MCP tool {tname}" if self.kernel.was_answered(tname, args) else f"Nobody answered the question whether {tname} may run. It was not run. That is not a no."}
                 return stopping.leave_behind(lambda: self.mcp_client.call_tool(sid, raw_tool, args))
 
         return None
