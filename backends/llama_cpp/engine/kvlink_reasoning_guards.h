@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <fstream>
 #include <string>
@@ -609,6 +610,33 @@ inline uint64_t read_host_mem_available_bytes() {
 #endif
     // Fallback on non-Linux hosts where /proc/meminfo is unavailable
     return 64ULL * 1024ULL * 1024ULL * 1024ULL;
+}
+
+constexpr double GIB_BYTES = 1024.0 * 1024.0 * 1024.0;
+
+inline uint64_t ram_floor_bytes_from_gib(double gib) {
+    return (uint64_t) (std::max(0.0, gib) * GIB_BYTES);
+}
+
+// The floor when nobody gave one, as kvlink/host_memory.py works it out: 16 % of the total memory, to one decimal
+// of a GiB, at most 14 GiB. 14 GiB when the total cannot be read (no /proc/meminfo outside Linux).
+inline uint64_t host_ram_floor_bytes(const char * meminfo_path = "/proc/meminfo") {
+    std::ifstream f(meminfo_path);
+    std::string line;
+    while (std::getline(f, line)) {
+        unsigned long long kb = 0;
+        if (std::sscanf(line.c_str(), "MemTotal: %llu", &kb) == 1 && kb > 0) {
+            const double share_gib = 0.16 * ((double) kb / (1024.0 * 1024.0));
+            return ram_floor_bytes_from_gib(std::min(14.0, std::round(share_gib * 10.0) / 10.0));
+        }
+    }
+    return ram_floor_bytes_from_gib(14.0);
+}
+
+inline std::string ram_floor_message(uint64_t floor_bytes) {
+    char msg[96];
+    std::snprintf(msg, sizeof(msg), "host RAM headroom below %g GiB floor", (double) floor_bytes / GIB_BYTES);
+    return msg;
 }
 
 } // namespace kvlink

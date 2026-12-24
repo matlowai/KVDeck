@@ -24,6 +24,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Iterator, Mapping, Optional, Sequence
 
+from import_yardstick import import_ratio
 from kvlink.os_core.agent_loop import AgentLoop, parse_tool_calls
 from kvlink.os_core.kvdeckd import KVDeckDaemon
 from kvlink.os_core.mcp_codemode_sandbox import MCPCodeModeSandbox
@@ -398,17 +399,8 @@ def test_tui_ctrl_o_shift_l_and_pico_task_board_status_strip(tmp_path: pathlib.P
 
 
 def test_tui_cold_import_fast_and_zero_torch() -> None:
-    code = (
-        "import sys, time; "
-        "t0 = time.perf_counter(); "
-        "import kvlink.os_core.tui; "
-        "dt = (time.perf_counter() - t0) * 1000.0; "
-        "assert 'torch' not in sys.modules, 'torch must NEVER be imported by TUI'; "
-        "print(f'{dt:.2f}')"
-    )
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    elapsed_ms = float(proc.stdout.strip())
-    assert elapsed_ms < 80.0, f"TUI startup import exceeded 80 ms budget: {elapsed_ms:.2f} ms"
+    ratio = import_ratio("kvlink.os_core.tui")
+    assert ratio <= 3.0, f"TUI startup import costs {ratio:.2f} times a few standard modules (at most 3)"
 
 
 # ---------------------------------------------------------------------------

@@ -226,6 +226,34 @@ static void test_gdsf_and_tbw_policy() {
     std::cout << "[PASS] test_gdsf_and_tbw_policy\n";
 }
 
+static void test_host_ram_floor() {
+    const double GiB = kvlink::GIB_BYTES;
+    const std::string path = "test_ram_floor_meminfo.tmp";
+    // MemTotal in kB as 8, 16, 32 and 92 GB computers report it: 16 % to one decimal, at most 14 GiB
+    const struct { const char * total_kb; double floor_gib; } cases[] = {
+        {"8100000", 1.2}, {"16374000", 2.5}, {"32780000", 5.0}, {"96154000", 14.0}, {"263000000", 14.0},
+        {"0", 14.0}, {"many", 14.0},
+    };
+    for (const auto & c : cases) {
+        {
+            std::ofstream f(path, std::ios::trunc);
+            f << "MemTotal: " << c.total_kb << " kB\nMemAvailable: 1 kB\n";
+        }
+        assert(kvlink::host_ram_floor_bytes(path.c_str()) == (uint64_t) (c.floor_gib * GiB));
+    }
+    std::remove(path.c_str());
+    assert(kvlink::host_ram_floor_bytes(path.c_str()) == (uint64_t) (14.0 * GiB)); // nothing to read
+
+    // What a person says is taken exactly, fractions and 0 included
+    assert(kvlink::ram_floor_bytes_from_gib(2.5) == 2684354560ULL);
+    assert(kvlink::ram_floor_bytes_from_gib(0.0) == 0ULL);
+    assert(kvlink::ram_floor_bytes_from_gib(-1.0) == 0ULL);
+    assert(kvlink::ram_floor_message(kvlink::ram_floor_bytes_from_gib(2.5)) == "host RAM headroom below 2.5 GiB floor");
+    assert(kvlink::ram_floor_message(kvlink::ram_floor_bytes_from_gib(14.0)) == "host RAM headroom below 14 GiB floor");
+    assert(kvlink::ram_floor_message(0) == "host RAM headroom below 0 GiB floor");
+    std::cout << "[PASS] test_host_ram_floor\n";
+}
+
 int main(int argc, char ** argv) {
     if (argc == 3 && std::string(argv[1]) == "--export-kvb3") {
         test_kvb3_write_read_fail_closed_and_odirect(argv[2]);
@@ -248,6 +276,7 @@ int main(int argc, char ** argv) {
     test_epyc_thread_cap_and_portable_cuda_stub();
     test_kvb3_write_read_fail_closed_and_odirect();
     test_reasoning_guards_and_wait_governor();
+    test_host_ram_floor();
     test_gdsf_and_tbw_policy();
     std::cout << "ALL_CPP_TESTS_PASSED\n";
     return 0;

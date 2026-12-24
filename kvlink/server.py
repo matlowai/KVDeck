@@ -1483,7 +1483,10 @@ def main() -> None:
     ap.add_argument("--kv-type", choices=["q8_0", "f16", "bf16"], default="q8_0")
     ap.add_argument("--nvme-offload-dir", default="", help="Opt-in NVMe offload directory (empty = SSD=OFF default)")
     ap.add_argument("--max-write-gb-per-day", type=float, default=20.0)
-    ap.add_argument("--ram-floor-gib", type=float, default=14.0)
+    ap.add_argument(
+        "--ram-floor-gib", type=float, default=None,
+        help="Host RAM to keep free, in GiB (not given: 16 %% of this computer's memory, at most 14)",
+    )
     ap.add_argument("--default-lora", default="")
     ap.add_argument("--micro-loop-weights", default="")
     ap.add_argument("--micro-loop-pack-dir", default="", help="Directory of Stage 30 per-language 5.25 KiB detector JSONs")

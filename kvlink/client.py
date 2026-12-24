@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
+from kvlink import host_memory
+
 HARD_MIN_MAX_NEW = 65536
 DEFAULT_DAEMON_BIN = os.environ.get(
     "KVLINK_DAEMON_BIN",
@@ -37,7 +39,7 @@ class KVLinkDaemonClient:
         kv_type: str = "q8_0",
         nvme_offload_dir: str = "",
         max_write_gb_per_day: float = 20.0,
-        ram_floor_gib: float = 14.0,
+        ram_floor_gib: Optional[float] = None,  # None: this computer's floor
         micro_loop_weights: str = "",
         micro_loop_pack_dir: str = "",
     ) -> None:
@@ -52,6 +54,9 @@ class KVLinkDaemonClient:
                 "(see backends/llama_cpp/README.md in a checkout), then ./scripts/build_daemon.sh; "
                 "set KVLINK_DAEMON_BIN to the binary."
             )
+
+        if ram_floor_gib is None:
+            ram_floor_gib = host_memory.ram_floor_gib()
 
         env = os.environ.copy()
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"

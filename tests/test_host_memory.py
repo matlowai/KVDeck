@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from kvlink import host_memory
+from kvlink import client, host_memory, server
 from kvlink.chimera.chimerad import ChimeraDaemon
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.studio.adapters import HeliosAdapter, _read_host_meminfo
@@ -119,3 +120,38 @@ def test_the_page_dot_warns_below_the_servers_floor():
     assert fine["showAlert"] is False
     assert low["showAlert"] is True and "< 2.5 GiB floor" in low["title"]
     assert unreported["showAlert"] is True and "< 14 GiB floor" in unreported["title"]
+
+
+@pytest.mark.parametrize("given,passed", [(None, "2.5"), (0.0, "0.0"), (2.5, "2.5"), (14.0, "14.0")])
+def test_the_daemon_gets_this_computers_floor_or_what_was_said(monkeypatch, tmp_path, given, passed):
+    pretend(monkeypatch, tmp_path, 16_374_000)
+    started = []
+
+    class Started(Exception):
+        pass
+
+    def popen(cmd, **_):
+        started.extend(cmd)
+        raise Started
+
+    monkeypatch.setattr(client.subprocess, "Popen", popen)
+    daemon = tmp_path / "daemon"
+    daemon.write_text("", encoding="utf-8")
+    with pytest.raises(Started):
+        client.KVLinkDaemonClient(daemon_bin=str(daemon), ram_floor_gib=given)
+    assert started[started.index("--ram-floor-gib") + 1] == passed
+
+
+@pytest.mark.parametrize("said,given", [([], None), (["--ram-floor-gib", "0"], 0.0), (["--ram-floor-gib", "2.5"], 2.5)])
+def test_the_server_passes_on_only_what_was_said(monkeypatch, said, given):
+    seen = {}
+
+    def no_daemon(**kwargs):
+        seen.update(kwargs)
+        raise FileNotFoundError("no daemon in a test")
+
+    monkeypatch.setattr(server, "KVLinkDaemonClient", no_daemon)
+    monkeypatch.setattr(sys, "argv", ["kvlink-server", *said])
+    with pytest.raises(SystemExit):
+        server.main()
+    assert seen["ram_floor_gib"] == given

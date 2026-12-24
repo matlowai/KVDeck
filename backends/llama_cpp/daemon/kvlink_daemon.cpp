@@ -605,7 +605,8 @@ int main(int argc, char ** argv) {
     std::string kv_type_str       = "q8_0";
     std::string nvme_offload_dir; // Empty = SSD=OFF default (matches Helios Phase 3B!)
     double      max_write_gb_day  = 20.0;
-    double      ram_floor_gib     = 14.0;
+    double      ram_floor_gib     = 0.0;
+    bool        ram_floor_given   = false; // not given: this computer's floor
     std::string default_mlp_path;
     std::string mlp_pack_dir;
 
@@ -618,7 +619,7 @@ int main(int argc, char ** argv) {
         else if (a == "--kv-type" && i + 1 < argc) kv_type_str = argv[++i];
         else if (a == "--nvme-offload-dir" && i + 1 < argc) nvme_offload_dir = argv[++i];
         else if (a == "--max-write-gb-per-day" && i + 1 < argc) max_write_gb_day = std::atof(argv[++i]);
-        else if (a == "--ram-floor-gib" && i + 1 < argc) ram_floor_gib = std::atof(argv[++i]);
+        else if (a == "--ram-floor-gib" && i + 1 < argc) { ram_floor_gib = std::atof(argv[++i]); ram_floor_given = true; }
         else if (a == "--micro-loop-weights" && i + 1 < argc) default_mlp_path = argv[++i];
         else if (a == "--micro-loop-pack-dir" && i + 1 < argc) mlp_pack_dir = argv[++i];
     }
@@ -762,10 +763,9 @@ int main(int argc, char ** argv) {
     llama_kv_brick * primer_recr_s = nullptr;
     std::unordered_map<std::string, BrickEntry> bricks;
     double gdsf_clock_h = 0.0;
-    const uint64_t ram_floor_bytes = (uint64_t) std::max(0.0, ram_floor_gib) * 1024ULL * 1024ULL * 1024ULL;
-    char ram_floor_msg[64];
-    std::snprintf(ram_floor_msg, sizeof(ram_floor_msg), "host RAM headroom below %g GiB floor",
-                  (double) (ram_floor_bytes >> 30));
+    const uint64_t ram_floor_bytes = ram_floor_given ? kvlink::ram_floor_bytes_from_gib(ram_floor_gib)
+                                                     : kvlink::host_ram_floor_bytes();
+    const std::string ram_floor_msg = kvlink::ram_floor_message(ram_floor_bytes);
     kvlink::RollingTbwLedger tbw_ledger;
     tbw_ledger.cap_bytes = (max_write_gb_day > 0.0)
         ? (uint64_t) (max_write_gb_day * 1024.0 * 1024.0 * 1024.0)
