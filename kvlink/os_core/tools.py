@@ -585,7 +585,10 @@ class WorkspaceKVTools:
             return {"ok": True, "tool": "edit", "path": rel_str, "replaced": 0, "note": ALREADY.format(path=rel_str)}
         count = before.count(old_text)
         if count == 0:
-            raise ValueError(_format_edit_not_found_error(rel_str, before, old_text))
+            from kvlink.studio.edit_miss import edit_miss
+
+            said = edit_miss(before, rel_str, old_text, new_text, tool="edit", read="read")
+            raise ValueError(said or _format_edit_not_found_error(rel_str, before, old_text))
         if count > 1:
             raise ValueError(_format_edit_collision_error(rel_str, before, old_text, count))
         after = before.replace(old_text, new_text, 1)

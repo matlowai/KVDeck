@@ -29,6 +29,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
 from kvlink.studio.cuts import CutUnclear
+from kvlink.studio.edit_miss import edit_miss
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.studio.line_ends import plain
 from kvlink.os_core.behavioral_digest import (
@@ -869,20 +870,23 @@ class CodingToolbox:
         count = beside["count"] if beside else cur_content.count(old_text)
         if count == 0:
             self.stale_edit_count += 1
+            said = edit_miss(cur_content, rel_posix, old_text, new_text)
             return {
                 "ok": False,
                 "tool": "edit_file",
                 "path": rel_posix,
                 "stale_edit": True,
-                "error": f"old_text not found in {rel_posix} (current hash={cur_hash}); re-read the file first.",
+                "error": said or f"old_text not found in {rel_posix} (current hash={cur_hash}); re-read the file first.",
                 "mutated_paths": [],
+                **({"raw_text": said} if said else {}),  # the model reads the lines as they are, not escaped
             }
         if count > 1:
             return {
                 "ok": False,
                 "tool": "edit_file",
                 "path": rel_posix,
-                "error": f"old_text matched {count} times in {rel_posix}; provide more surrounding lines to make it unique.",
+                "error": edit_miss(cur_content, rel_posix, old_text, new_text)
+                or f"old_text matched {count} times in {rel_posix}; provide more surrounding lines to make it unique.",
                 "mutated_paths": [],
             }
 
