@@ -34,6 +34,7 @@ import tempfile
 import time
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -1322,7 +1323,7 @@ class EpisodicHistory:
                     missing_anchors = [a for a in ev.pinned_anchors if a not in ev.change_summary and a != ev.target]
                     anchor_suffix = f" [anchors: {', '.join(missing_anchors)}]" if missing_anchors else ""
                     parts.append(
-                        f"[STC:{kind} | turn={ev.turn_id} | {ev.target or eid}] {ev.change_summary}{anchor_suffix}"
+                        f"[STC:{kind} | turn={ev.turn_id} | {shown_name(ev.target or eid)}] {ev.change_summary}{anchor_suffix}"
                     )
                 if ev.do_not_revert:
                     parts.append(f"Do-Not-Revert: {'; '.join(ev.do_not_revert)}")
@@ -1540,14 +1541,14 @@ class EpisodicHistory:
             lines.append("(no active episodic events recorded)" if not include_superseded else "(no episodic events recorded)")
         else:
             for ev in selected:
-                brick_part = f" brick={ev.brick_id}" if ev.brick_id else ""
+                brick_part = f" brick={shown_name(ev.brick_id)}" if ev.brick_id else ""
                 sup_part = ""
                 if ev.tainted:
                     reason = ev.taint_reason or "tombstoned"
                     sup_part = f" [SUPERSEDED: {reason}]"
                 lines.append(
                     f"- [Turn {ev.turn_id} | rev={ev.rev} | {ev.source_tag}{brick_part}]{sup_part} "
-                    f"`{ev.target}`: {ev.change_summary}"
+                    f"`{shown_name(ev.target)}`: {ev.change_summary}"
                 )
                 if ev.why:
                     lines.append(f"  - Why: {ev.why}")
@@ -1585,12 +1586,12 @@ class EpisodicHistory:
             lines.append("(no superseded or tombstoned episodic events)")
         else:
             for ev in selected:
-                brick_part = f" brick={ev.brick_id}" if ev.brick_id else ""
+                brick_part = f" brick={shown_name(ev.brick_id)}" if ev.brick_id else ""
                 eid_part = f" id={ev.event_id}" if ev.event_id else ""
                 reason = ev.taint_reason or "tombstoned"
                 lines.append(
                     f"- [Turn {ev.turn_id} | rev={ev.rev} | {ev.source_tag}{brick_part}{eid_part}] "
-                    f"[SUPERSEDED: {reason}] `{ev.target}`: {ev.change_summary}"
+                    f"[SUPERSEDED: {reason}] `{shown_name(ev.target)}`: {ev.change_summary}"
                 )
                 if ev.why:
                     lines.append(f"  - Why: {ev.why}")
@@ -2889,11 +2890,11 @@ class DualCoreSessionRunner:
 
         # Append structured CausalEvent into each session's isolated EpisodicHistory
         summary_a = (
-            f"{ev_a_cow['action']} on {path or brick_id} "
+            f"{ev_a_cow['action']} on {shown_name(path or brick_id)} "
             f"(preserved={ev_a_cow['preserved_bricks_pct']}%, soul={self.core_a.soul.soul_id})"
         )
         summary_b = (
-            f"{ev_b_cow['action']} on {path or brick_id} "
+            f"{ev_b_cow['action']} on {shown_name(path or brick_id)} "
             f"(preserved={ev_b_cow['preserved_bricks_pct']}%, soul={self.core_b.soul.soul_id})"
         )
 
@@ -2901,9 +2902,9 @@ class DualCoreSessionRunner:
         dnr_a = list(do_not_revert)
         dnr_b = list(do_not_revert)
         if not ev_a_cow["cosmetic"] and "ast_invariants" in self.core_a.soul.growth_policy.delta_harvest_focus:
-            dnr_a.append(f"ast_hash:{path or brick_id}={ev_a_cow['new_ast_hash'][:16]}")
+            dnr_a.append(f"ast_hash:{shown_name(path or brick_id)}={ev_a_cow['new_ast_hash'][:16]}")
         if not ev_b_cow["cosmetic"] and "ast_invariants" in self.core_b.soul.growth_policy.delta_harvest_focus:
-            dnr_b.append(f"ast_hash:{path or brick_id}={ev_b_cow['new_ast_hash'][:16]}")
+            dnr_b.append(f"ast_hash:{shown_name(path or brick_id)}={ev_b_cow['new_ast_hash'][:16]}")
 
         ledger_a = self.core_a.history.append_event(
             brick_id=brick_id,

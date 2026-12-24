@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS
 
 from kvlink.os_core.behavioral_digest import classify_file_change, compute_file_digest
@@ -163,11 +164,11 @@ class PiKVOSv3Orchestrator:
         lines = ["### KV-OS v3 SHARED WORKSPACE MAP (Ring 1 Immutable Anchor)"]
         for idx, rel in enumerate(sorted(self.kernel.sources.keys()), 1):
             if rel in self.mutable_paths:
-                lines.append(f"  - Slot #{idx:02d}: `{rel}` — live-mutable contract (read mounted slot directly)")
+                lines.append(f"  - Slot #{idx:02d}: `{shown_name(rel)}` — live-mutable contract (read mounted slot directly)")
             else:
                 dig = self.kernel.digests.get(rel)
                 syms = ", ".join(sorted(dig.symbols.keys())[:6]) if dig else ""
-                lines.append(f"  - Slot #{idx:02d}: `{rel}` — symbols: {syms}")
+                lines.append(f"  - Slot #{idx:02d}: `{shown_name(rel)}` — symbols: {syms}")
         lines.append("")
         lines.append(render_topology_brick(self.topology_mode, codeowners=self.codeowners))  # type: ignore[arg-type]
         return "\n".join(lines) + "\n"

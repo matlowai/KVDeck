@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Collection, Iterable, Mapping, Optional
 
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import ServerBusyError
 
 STATE_PAGES = 92  # what a brick takes beside its text on Qwen4-35B, asked from the server where it can say
@@ -24,7 +25,7 @@ class CardFullError(ServerBusyError):
 
 
 def put_aside_line(names: list[str]) -> str:
-    return PUT_ASIDE + "; ".join(names[-40:]) + (f"; and {len(names) - 40} more" if len(names) > 40 else "")
+    return PUT_ASIDE + "; ".join(map(shown_name, names[-40:])) + (f"; and {len(names) - 40} more" if len(names) > 40 else "")
 
 
 def pages_of(brick: Mapping[str, Any], page: int) -> int:

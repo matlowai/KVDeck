@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
+from kvlink.shown_name import name_meant, names_meant, shown_name
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.edit_miss import edit_miss
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
@@ -144,6 +145,7 @@ def _expand_glob_braces(pattern: str) -> list[str]:
 
 def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
     lines = content.splitlines()
+    name = shown_name(rel_path)
     real_syms = {
         qn: sd
         for qn, sd in (digest.symbols or {}).items()
@@ -155,7 +157,7 @@ def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
             for qn, sd in sorted(real_syms.items(), key=lambda kv: (kv[1].lineno, kv[0]))[:24]
         ]
         more = f" (+{len(real_syms) - 24} more)" if len(real_syms) > 24 else ""
-        return f"{rel_path} ({len(lines)} lines, {len(real_syms)} symbols): " + ", ".join(syms) + more
+        return f"{name} ({len(lines)} lines, {len(real_syms)} symbols): " + ", ".join(syms) + more
     try:
         from kvlink.join_table import extract_file_join_entry
 
@@ -163,10 +165,10 @@ def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
         if "(data/config)" not in entry:
             idx_sym = entry.find("symbols:")
             if idx_sym >= 0:
-                return f"{rel_path} ({len(lines)} lines): {entry[idx_sym:]}"
+                return f"{name} ({len(lines)} lines): {entry[idx_sym:]}"
     except Exception:
         pass
-    return f"{rel_path} ({len(lines)} lines, {len(content)} chars)"
+    return f"{name} ({len(lines)} lines, {len(content)} chars)"
 
 
 def _scrubbed_shell_env() -> dict[str, str]:
@@ -555,8 +557,9 @@ class CodingToolbox:
         return st.st_mtime_ns, st.st_size, st.st_ino
 
     def execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
-        from kvlink.studio.kernel import files_read_by
+        from kvlink.studio.kernel import PATH_ARGUMENTS, files_read_by
 
+        args = names_meant(args, self.workspace_root, PATH_ARGUMENTS)
         before = {f: self._state_of(f) for f in self.read_files}
         result = self._execute(name, args)
         tname = str(name or "").strip()
@@ -651,8 +654,8 @@ class CodingToolbox:
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
             if patterns and not any(
-                fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel.rpartition("/")[2], pat)
-                for pat in patterns
+                fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(name.rpartition("/")[2], pat)
+                for name in {rel, shown_name(rel)} for pat in patterns
             ):
                 continue
             if not os.path.exists(os.path.join(root, rel)) or not self._may_see(rel, view):
@@ -661,12 +664,12 @@ class CodingToolbox:
                 more = True
                 break
             matched.append(rel)
-        summary = f"Found {len(matched)} file(s)" + (f" in {sub}" if sub else "")
+        summary = f"Found {len(matched)} file(s)" + (f" in {shown_name(sub)}" if sub else "")
         return {
             "ok": True,
             "tool": "list_files",
             "files": matched,
-            "raw_text": ("\n".join(matched) if matched else "(no matching files)")
+            "raw_text": ("\n".join(map(shown_name, matched)) if matched else "(no matching files)")
             + (f"\n[Cut here: more files match than the {len(matched)} shown. Narrow the pattern or the folder.]" if more else "")
             + ("\n[Cut here: this folder is too large to look through all of it, so there may be more files that match.]" if too_large else ""),
             "summary": summary,
@@ -718,7 +721,7 @@ class CodingToolbox:
                     line = ln.strip()
                     if len(line) > 220:
                         line = f"{line[:220]} [first 220 of {len(line)} characters]"
-                    hits.append(f"{rel}:{idx}: {line}")
+                    hits.append(f"{shown_name(rel)}:{idx}: {line}")
                     found.add(rel)
             if more:
                 break
@@ -728,7 +731,7 @@ class CodingToolbox:
         if too_large:
             raw_out += "\n[Cut here: this folder is too large to search all of it. Name a subdir to search in.]"
         if waiting:
-            raw_out += f"\n(not searched, because the person has to decide about a cut in them: {', '.join(waiting[:20])})"
+            raw_out += f"\n(not searched, because the person has to decide about a cut in them: {', '.join(map(shown_name, waiting[:20]))})"
         return {
             "ok": True,
             "tool": "grep_code",
@@ -753,10 +756,10 @@ class CodingToolbox:
             actor=self.actor,
         )
         if not resolved.is_file() or not self._may_see(rel_posix):
-            return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"File not found: {rel_posix}", "mutated_paths": []}
+            return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"File not found: {shown_name(rel_posix)}", "mutated_paths": []}
         raw = resolved.read_bytes()
         if _is_binary_bytes(raw):
-            return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"Binary file not readable as text: {rel_posix}", "mutated_paths": []}
+            return {"ok": False, "tool": "read_file", "path": rel_posix, "error": f"Binary file not readable as text: {shown_name(rel_posix)}", "mutated_paths": []}
         try:
             content = self.kernel.as_model_reads(rel_posix, raw.decode("utf-8", errors="replace"))
         except CutUnclear:
@@ -778,7 +781,7 @@ class CodingToolbox:
             "path": rel_posix,
             "content": content,
             "window_text": window_text,
-            "raw_text": f"### FILE: {rel_posix} (lines {lo}..{hi} of {len(all_lines)}, hash={chash})\n{numbered}",
+            "raw_text": f"### FILE: {shown_name(rel_posix)} (lines {lo}..{hi} of {len(all_lines)}, hash={chash})\n{numbered}",
             "outline": outline,
             "summary": outline,
             "content_hash": chash,
@@ -843,7 +846,8 @@ class CodingToolbox:
             if call.get("name") != "edit_file" or not a.get("old_text"):
                 return None
             try:
-                rel = self.kernel.guardrails.check_file_access(str(a.get("path") or ""), op="read", actor="agent")[1]
+                path = name_meant(str(a.get("path") or ""), self.workspace_root)
+                rel = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")[1]
                 return None if not self._may_see(rel) or self.kernel.has_cut(rel) else (rel, str(a["old_text"]), str(a.get("new_text") or ""))  # edits beside a cut are looked at one by one
             except Exception:
                 return None  # the edit itself says what is wrong
@@ -864,7 +868,7 @@ class CodingToolbox:
         resolved, rel_posix, allowed = self._check_write_access(path)
         write_actor = "human" if allowed else self.actor
         if not resolved.exists() or not resolved.is_file():
-            return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": f"File not found: {rel_posix}", "mutated_paths": []}
+            return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": f"File not found: {shown_name(rel_posix)}", "mutated_paths": []}
         if not old_text:
             return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": "old_text must be non-empty", "mutated_paths": []}
 
@@ -875,19 +879,19 @@ class CodingToolbox:
                 return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": beside["error"], "mutated_paths": []}
         cur_content = beside["seen"] if beside else resolved.read_text(encoding="utf-8", errors="replace")
         if self._edits_made.stands(rel_posix, cur_content, old_text, new_text):
-            note = ALREADY.format(path=rel_posix)
+            note = ALREADY.format(path=shown_name(rel_posix))
             return {"ok": True, "tool": "edit_file", "path": rel_posix, "summary": note, "raw_text": note, "mutated_paths": []}
         cur_hash = _sha256_text(cur_content)
         count = beside["count"] if beside else cur_content.count(old_text)
         if count == 0:
             self.stale_edit_count += 1
-            said = edit_miss(cur_content, rel_posix, old_text, new_text)
+            said = edit_miss(cur_content, shown_name(rel_posix), old_text, new_text)
             return {
                 "ok": False,
                 "tool": "edit_file",
                 "path": rel_posix,
                 "stale_edit": True,
-                "error": said or f"old_text not found in {rel_posix} (current hash={cur_hash}); re-read the file first.",
+                "error": said or f"old_text not found in {shown_name(rel_posix)} (current hash={cur_hash}); re-read the file first.",
                 "mutated_paths": [],
                 **({"raw_text": said} if said else {}),  # the model reads the lines as they are, not escaped
             }
@@ -896,8 +900,8 @@ class CodingToolbox:
                 "ok": False,
                 "tool": "edit_file",
                 "path": rel_posix,
-                "error": edit_miss(cur_content, rel_posix, old_text, new_text)
-                or f"old_text matched {count} times in {rel_posix}; provide more surrounding lines to make it unique.",
+                "error": edit_miss(cur_content, shown_name(rel_posix), old_text, new_text)
+                or f"old_text matched {count} times in {shown_name(rel_posix)}; provide more surrounding lines to make it unique.",
                 "mutated_paths": [],
             }
 
@@ -940,8 +944,8 @@ class CodingToolbox:
             difflib.unified_diff(
                 cur_content.splitlines(),
                 updated.splitlines(),
-                fromfile=f"a/{rel_posix}",
-                tofile=f"b/{rel_posix}",
+                fromfile=f"a/{shown_name(rel_posix)}",
+                tofile=f"b/{shown_name(rel_posix)}",
                 lineterm="",
                 n=2,
             )
@@ -949,7 +953,7 @@ class CodingToolbox:
         diff_txt = "\n".join(diff_lines[:60])
         diff_left = f"\n[Cut here: {len(diff_lines) - 60} more lines of the diff are not shown.]" if len(diff_lines) > 60 else ""
         summary = (
-            f"Edited {rel_posix} (rev {res.get('revision')}, "
+            f"Edited {shown_name(rel_posix)} (rev {res.get('revision')}, "
             f"class={delta['classification']}, silent={delta['should_silent_swap']})"
         )
         a3_notice = (
@@ -1014,7 +1018,7 @@ class CodingToolbox:
         self.file_digests[rel_posix] = new_digest
         self.last_read_hashes[rel_posix] = _sha256_text(content)
         self.mutated_paths_since_last_test.add(rel_posix)
-        summary = f"Wrote {rel_posix} ({len(content.splitlines())} lines, rev {res.get('revision')}, class={classification})"
+        summary = f"Wrote {shown_name(rel_posix)} ({len(content.splitlines())} lines, rev {res.get('revision')}, class={classification})"
         return {
             "ok": True,
             "tool": "write_file",
@@ -1279,7 +1283,7 @@ class CodingToolbox:
                 target_bid = b["id"]
                 break
         if not target_bid:
-            return {"ok": False, "tool": "kv_offload", "path": rel, "error": f"No active brick mounted for {rel}", "mutated_paths": []}
+            return {"ok": False, "tool": "kv_offload", "path": rel, "error": f"No active brick mounted for {shown_name(rel)}", "mutated_paths": []}
         supports_offload = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         ram_offloaded = False
         if supports_offload and hasattr(self.kernel, "apply_ids"):
@@ -1308,7 +1312,7 @@ class CodingToolbox:
             "supports_offload": supports_offload,
             "ram_warm": ram_offloaded,
             "residency": "RAM_WARM" if ram_offloaded else "TEXT_ONLY",
-            "raw_text": f"Brick {rel} {action_label}.",
-            "summary": f"Offloaded {rel}" if ram_offloaded else f"Evicted {rel} to Vault",
+            "raw_text": f"Brick {shown_name(rel)} {action_label}.",
+            "summary": f"Offloaded {shown_name(rel)}" if ram_offloaded else f"Evicted {shown_name(rel)} to Vault",
             "mutated_paths": [],
         }

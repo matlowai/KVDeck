@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.join_table import estimate_tokens
+from kvlink.shown_name import shown_name
 from kvlink.studio.brick_fronts import fronts_for_texts
 
 from .backend_bridge import BackendBridge
@@ -301,11 +302,11 @@ def _format_candidate_payload(action_kind: str, payload: Mapping[str, Any]) -> s
     if action_kind == "bash":
         lines.append(f"Command:\n```bash\n{_render_auditable_text(str(payload.get('command', '')))}\n```")
     elif action_kind == "edit":
-        lines.append(f"Path: {payload.get('path', '')}")
+        lines.append(f"Path: {shown_name(payload.get('path', ''))}")
         lines.append(f"Old text:\n```\n{_render_auditable_text(str(payload.get('old_text', '')), 16384)}\n```")
         lines.append(f"New text:\n```\n{_render_auditable_text(str(payload.get('new_text', '')), 16384)}\n```")
     elif action_kind == "write":
-        lines.append(f"Path: {payload.get('path', '')}")
+        lines.append(f"Path: {shown_name(payload.get('path', ''))}")
         lines.append(f"Content:\n```\n{_render_auditable_text(str(payload.get('content', '')))}\n```")
     else:
         lines.append(_render_auditable_text(json.dumps(dict(payload), ensure_ascii=False, indent=2)))

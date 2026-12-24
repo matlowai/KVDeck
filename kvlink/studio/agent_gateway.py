@@ -50,6 +50,7 @@ from kvlink.os_core.coherency_kernel import (
     extract_changed_ast_signature,
     format_declarative_tool_notice,
 )
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -1583,14 +1584,14 @@ def scan_cross_brick_dependencies(
 
     sym_preview = ", ".join(f"`{s}`" for s in mutated_syms[:8]) if mutated_syms else "(none)"
     body_lines: list[str] = [
-        f"Changed: `{norm_changed}` | Mutated/Exported: {sym_preview}",
+        f"Changed: `{shown_name(norm_changed)}` | Mutated/Exported: {sym_preview}",
         f"Scanned {scanned} sibling bricks -> {len(impacted)} impacted ({total_refs} refs).",
     ]
     if impacted:
         for entry in impacted:
             syms_used = list(dict.fromkeys(list(entry.imported_symbols) + list(entry.called_or_referenced_symbols)))
             sym_list = ", ".join(f"`{s}`" for s in syms_used[:6])
-            line = f"- `{entry.file_path}` ({entry.ref_count} refs): {sym_list}"
+            line = f"- `{shown_name(entry.file_path)}` ({entry.ref_count} refs): {sym_list}"
             if entry.sample_lines:
                 line += f" | e.g. `{entry.sample_lines[0][:80]}`"
             body_lines.append(line)
@@ -1619,6 +1620,7 @@ def scan_cross_brick_dependencies(
 
 
 def _extract_l3_section(concept_map_md: str, norm_path: str) -> str:
+    norm_path = shown_name(norm_path)
     start_mark = f"<!-- l3-brick: {norm_path} -->"
     end_mark = f"<!-- /l3-brick: {norm_path} -->"
     s_idx = concept_map_md.find(start_mark)
@@ -1637,6 +1639,7 @@ def splice_l3_concept_map_section(
     """Splice ONLY `file_path`'s fenced section in `l3_concept_map.md` (0 mutation on sibling bricks)."""
     norm_path = normalize_rel_path(file_path) or str(file_path or "").strip()
     body = str(new_section_body or "").strip()
+    norm_path = shown_name(norm_path)
     start_mark = f"<!-- l3-brick: {norm_path} -->"
     end_mark = f"<!-- /l3-brick: {norm_path} -->"
     fenced = f"{start_mark}\n## {norm_path}\n{body}\n{end_mark}" if not body.startswith(f"## {norm_path}") else f"{start_mark}\n{body}\n{end_mark}"
@@ -1681,7 +1684,7 @@ def build_incremental_l3_patch_prompt(
         else ""
     )
     user_prompt = (
-        f"[Incremental Single-Brick L3 Patch — File: {norm_path} | Diff: {classification}]\n\n"
+        f"[Incremental Single-Brick L3 Patch — File: {shown_name(norm_path)} | Diff: {classification}]\n\n"
         f"{sig_line}"
         "### Prior L3 Section (SUPERSEDED where contradicted by new source):\n"
         f"{prior_block}\n\n"

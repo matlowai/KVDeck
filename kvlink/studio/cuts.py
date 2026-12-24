@@ -38,6 +38,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio import line_ends
 
 try:
@@ -72,7 +73,7 @@ class CutUnclear(Exception):
     """A cut in this file does not fit any more, so the file is not loaded. `found` says what was found, never the text."""
 
     def __init__(self, path: str, reason: str, found: Iterable[dict[str, Any]] = ()) -> None:
-        super().__init__(f"{path} is not loaded: {reason}")
+        super().__init__(f"{shown_name(path)} is not loaded: {reason}")
         self.path, self.reason, self.found = path, reason, list(found)
 
 

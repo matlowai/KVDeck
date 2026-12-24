@@ -60,6 +60,7 @@ from kvlink import (
 )
 from kvlink.client import KVLinkDaemonError
 from kvlink.join_table import ensure_warm_manifold_floor
+from kvlink.shown_name import shown_name
 from kvlink.systems import IN_DOMAIN_WARM_FLOOR_PROTOCOL
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -91,7 +92,7 @@ def _build_resident_repo_map(files_by_id: Dict[str, str], order: List[str]) -> s
         body = files_by_id.get(fid, "")
         defs = re.findall(r"^(?:class|def)\s+([A-Za-z0-9_]+)", body, re.M)[:6]
         consts = re.findall(r"^([A-Z][A-Z0-9_]{4,})\s*=", body, re.M)[:6]
-        lines.append(f"  - {fid} | consts={','.join(consts)} | defs={','.join(defs)}")
+        lines.append(f"  - {shown_name(fid)} | consts={','.join(consts)} | defs={','.join(defs)}")
     return "\n".join(lines) + "\n"
 
 

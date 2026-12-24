@@ -4,6 +4,8 @@ A cut that is not said makes a model believe that it has seen everything. Text t
 """
 from __future__ import annotations
 
+from kvlink.shown_name import shown_name
+
 MARK = "[Cut here:"
 
 
@@ -70,4 +72,4 @@ def read_window(path: str, numbered: str, *, first: int, last: int, total: int, 
         note += (f"Lines {upto + 1} to {last} of the range you asked for are not shown. "
                  f"Read on with start_line={upto + 1}. ")
     shown = shown.replace(f"(lines {first}..{last} of ", f"(lines {first}..{upto} of ", 1)
-    return f"[READ_WINDOW {path} {title}]\n{shown}\n{MARK} {note}The file has {total} lines.]"
+    return f"[READ_WINDOW {shown_name(path)} {title}]\n{shown}\n{MARK} {note}The file has {total} lines.]"

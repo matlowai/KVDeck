@@ -33,6 +33,7 @@ from kvlink.os_core.coherency_kernel import (
     route_hotswap_regime,
 )
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
+from kvlink.shown_name import shown_name, with_shown_names
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -581,7 +582,7 @@ class LegacyLinearPolicy:
 
     def record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any]) -> None:
         tname = str(call.get("name") or "")
-        body = str(result.get("raw_text") or json.dumps(result, ensure_ascii=False))
+        body = str(result.get("raw_text") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.messages.append({"role": "user", "content": f"[TOOL_RESULT {tname}]\n{body}"})
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
@@ -837,10 +838,10 @@ class KVOSPolicy:
             if not p:
                 continue
             if p in self.mutable_paths:
-                lines.append(f"- {p} (mutable — read live brick for current signatures)")
+                lines.append(f"- {shown_name(p)} (mutable — read live brick for current signatures)")
             else:
                 out = str((outlines or {}).get(p) or "").strip()
-                lines.append(f"- {p}: {out}" if out else f"- {p}")
+                lines.append(f"- {shown_name(p)}: {out}" if out else f"- {shown_name(p)}")
         return "\n".join(lines)
 
     def choose_hotswap_action(
@@ -980,11 +981,11 @@ class KVOSPolicy:
                             rel_p = str(parsed.get("path") or "")
                             loc = str(parsed.get("content") or "").count("\n") + 1
                             loc_tag = "in VRAM_ACTIVE" if rel_p in vram_files else "on disk"
-                            notes.append(f"wrote {rel_p} ({loc}L, {loc_tag})")
+                            notes.append(f"wrote {shown_name(rel_p)} ({loc}L, {loc_tag})")
                         elif fname == "edit_file" and isinstance(parsed, dict):
-                            notes.append(f"edited {parsed.get('path') or '?'}")
+                            notes.append(f"edited {shown_name(parsed.get('path') or '?')}")
                         elif fname == "read_file" and isinstance(parsed, dict):
-                            notes.append(f"read {parsed.get('path') or '?'}")
+                            notes.append(f"read {shown_name(parsed.get('path') or '?')}")
                         elif fname == "run_command" and isinstance(parsed, dict):
                             cmd_s = re.sub(r"\s+", " ", str(parsed.get("command") or "")).strip()[:72]
                             notes.append(f"ran `{cmd_s}`")
@@ -1170,7 +1171,7 @@ class KVOSPolicy:
 
         # Format each member with a clean `### FILE:` header for cohesive packing
         formatted_pairs: list[tuple[str, str]] = [
-            (rel, f"### FILE: {rel}\n{txt.rstrip()}\n")
+            (rel, f"### FILE: {shown_name(rel)}\n{txt.rstrip()}\n")
             for rel, txt in sorted(member_texts.items())
         ]
         packed_groups = pack_cohesive_files(
@@ -1381,6 +1382,7 @@ class KVOSPolicy:
             has_window = call_args.get("start_line") is not None or call_args.get("end_line") is not None
             window_txt = str(result.get("window_text") or "")
             raw_numbered = str(result.get("raw_text") or window_txt or content)
+            name = shown_name(rel)
             is_ephemeral = is_ephemeral_scratch_path(rel)
 
             if rel:
@@ -1493,7 +1495,7 @@ class KVOSPolicy:
                 self._touch_file_lru(rel)
 
             if rel:
-                self.mutation_notices = [n for n in self.mutation_notices if rel not in n]
+                self.mutation_notices = [n for n in self.mutation_notices if shown_name(rel) not in n]
 
             has_t0_already = any(
                 b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"
@@ -1503,47 +1505,47 @@ class KVOSPolicy:
                 entry = read_window(
                     rel, raw_numbered, first=int(result.get("start_line") or 1), last=int(result.get("end_line") or 0),
                     total=int(result.get("total_lines") or 0), max_chars=8000,
-                ) or f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{raw_numbered}"
+                ) or f"[READ_WINDOW {name} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{raw_numbered}"
                 self.round_trace.append(entry)
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif is_ephemeral:
                 excerpt = format_head_tail(raw_numbered, max_chars=6000)
-                entry = f"[SCRATCH FILE {rel} (not hot-mounted)]\n{excerpt}"
-                self.round_trace.append(f"[READ_SCRATCH {rel}] {result.get('summary')}")
+                entry = f"[SCRATCH FILE {name} (not hot-mounted)]\n{excerpt}"
+                self.round_trace.append(f"[READ_SCRATCH {name}] {result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif already_vram_unchanged and repeat_read_n >= 3:
                 # Thrash circuit-breaker: stop 18x redundant full-file re-reads on unchanged VRAM-pinned files!
-                outline = str(result.get("outline") or result.get("summary") or rel)
-                loc_str = f"crate `{existing_b.get('title')}`" if in_crate and existing_b else "VRAM_ACTIVE"
+                outline = str(result.get("outline") or result.get("summary") or name)
+                loc_str = f"crate `{shown_name(existing_b.get('title'))}`" if in_crate and existing_b else "VRAM_ACTIVE"
                 entry = (
-                    f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX · READ {repeat_read_n}x UNCHANGED: {rel} ({loc_str}, hash={chash})]\n"
+                    f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX · READ {repeat_read_n}x UNCHANGED: {name} ({loc_str}, hash={chash})]\n"
                     f"Outline: {outline}\n"
                     "This exact unchanged file is pinned in your live KV context for this turn. "
                     "Do NOT call read_file on it again — immediately call edit_file/write_file to apply your changes or run_command to verify (use start_line/end_line only if you need specific line numbers)."
                 )
-                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · repeat #{repeat_read_n}]")
+                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {name} · repeat #{repeat_read_n}]")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif already_vram_unchanged and (has_t0_already or not self._tools_in_bricks):
                 rev = existing_b.get("rev", 1) if existing_b else 1
-                loc_tag = f"inside {existing_b.get('title')}" if in_crate and existing_b else f"pinned {existing_b.get('tier', 'T1') if existing_b else 'VRAM'}"
+                loc_tag = f"inside {shown_name(existing_b.get('title'))}" if in_crate and existing_b else f"pinned {existing_b.get('tier', 'T1') if existing_b else 'VRAM'}"
                 body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
-                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]\n{body_out}"
-                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {rel} · rev {rev} ({est_tok}t, {loc_tag})]")
+                entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {name} · rev {rev} ({est_tok}t, {loc_tag})]\n{body_out}"
+                self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {name} · rev {rev} ({est_tok}t, {loc_tag})]")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif reloaded_from_ram:
                 body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
-                entry = f"[RAM_WARM RELOADED -> VRAM_ACTIVE: {rel} ({est_tok}t, 0 prefill)]\n{body_out}"
-                self.round_trace.append(f"[RAM_RELOAD {rel}] {est_tok}t")
+                entry = f"[RAM_WARM RELOADED -> VRAM_ACTIVE: {name} ({est_tok}t, 0 prefill)]\n{body_out}"
+                self.round_trace.append(f"[RAM_RELOAD {name}] {est_tok}t")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif self._freeze_h_bus_mid_turn or (rel and (not supports_kv or len(content) < 900 or (self._tools_in_bricks and not has_t0_already))):
                 body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
-                entry = f"[READ_FILE {rel} ({est_tok}t)]\n{body_out}" if self._freeze_h_bus_mid_turn else body_out
-                self.round_trace.append(f"[READ_FILE {rel}] {result.get('outline') or result.get('summary')}")
+                entry = f"[READ_FILE {name} ({est_tok}t)]\n{body_out}" if self._freeze_h_bus_mid_turn else body_out
+                self.round_trace.append(f"[READ_FILE {name}] {result.get('outline') or result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             else:
                 body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
-                entry = f"[KV_BRICK MOUNTED: {rel} ({est_tok}t, VRAM_ACTIVE)]\n{body_out}"
-                self.round_trace.append(f"[KV_BRICK MOUNTED: {rel}] {result.get('outline') or result.get('summary')}")
+                entry = f"[KV_BRICK MOUNTED: {name} ({est_tok}t, VRAM_ACTIVE)]\n{body_out}"
+                self.round_trace.append(f"[KV_BRICK MOUNTED: {name}] {result.get('outline') or result.get('summary')}")
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             return
 
@@ -1607,7 +1609,7 @@ class KVOSPolicy:
             self._append_tail_tool_result(tool_call_id, tname, tail_cmd)
             return
 
-        body = str(result.get("raw_text") or result.get("summary") or json.dumps(result, ensure_ascii=False))
+        body = str(result.get("raw_text") or result.get("summary") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.round_trace.append(f"[TOOL_RESULT {tname}] {cut_at_line(body, 1600, of='this result')}")
         self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, 3500, of="this result"))
 
@@ -1702,12 +1704,13 @@ class KVOSPolicy:
             toks_b = int(b.get("tokens") or 0)
             sl_tag = ", AST_SLICED" if b.get("sliced") else ""
             if b.get("kind") == "crate":
-                mem_list = ", ".join(str(m) for m in (b.get("members") or [])[:12])
-                lbl = f"{b.get('title') or b['id']} [{mem_list}]"
+                mem_list = ", ".join(shown_name(m) for m in (b.get("members") or [])[:12])
+                lbl = f"{shown_name(b.get('title') or b['id'])} [{mem_list}]"
                 tier_lbl = f"{b.get('tier', 'T1')} &T"
             else:
                 lbl = str(b.get("file") or b.get("title") or b["id"])
                 tier_lbl = f"{b.get('tier', 'T1')} &mut" if lbl in self._mut_borrows else str(b.get("tier", "T1"))
+                lbl = shown_name(lbl)
             if not supports_kv:
                 text_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
             elif b["id"] in gpu_ids:
@@ -1733,7 +1736,7 @@ class KVOSPolicy:
         ]
         files |= {str(f) for b in (*mounted_bricks, *ram_warm) for f in (b.get("file"), *(b.get("members") or ())) if f}
         if ram_warm:
-            rw_list = [f"{b.get('file') or b.get('title') or b['id']} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
+            rw_list = [f"{shown_name(b.get('file') or b.get('title') or b['id'])} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
             mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
         if aside:
             mem_table_lines.append(put_aside_line(aside))
@@ -1742,7 +1745,7 @@ class KVOSPolicy:
             rw_pats = g_snap.get("rw_patterns") or []
             def_mode = g_snap.get("default_file_mode", "ro")
             if rw_pats:
-                mem_table_lines.append("WRITABLE_PATHS (rw): " + ", ".join(str(p) for p in rw_pats[:10]) + f" (default: {def_mode})")
+                mem_table_lines.append("WRITABLE_PATHS (rw): " + ", ".join(shown_name(p) for p in rw_pats[:10]) + f" (default: {def_mode})")
         except Exception:
             pass
         mem_table_block = "\n".join(mem_table_lines)
@@ -1823,15 +1826,16 @@ class KVOSPolicy:
                 except (FileNotFoundError, AccessDeniedByGuardrail):
                     continue
                 except CutUnclear:
-                    snippets.append(f"#### NOT LOADED: {rel}\nThe person cut something out of this file, and the file has changed since. "
+                    snippets.append(f"#### NOT LOADED: {shown_name(rel)}\nThe person cut something out of this file, and the file has changed since. "
                                     "Do not guess what is in it. The person has to decide in Studio.")
                     continue
                 # With a checkpoint the adapter puts the text of these bricks in front of the request, so not again here.
                 if eff_checkpoint_id and any(b["id"] in gpu_ids and rel in (b.get("file"), *(b.get("members") or ())) for b in mounted_bricks):
                     continue
                 files.add(rel)
-                shown = cut_at_line(text, 12000, of=rel, more=f"Read on with read_file path={rel} start_line={{next}}.")
-                snippets.append(f"#### MOUNTED BRICK: {rel}\n{shown}")
+                name = shown_name(rel)
+                shown = cut_at_line(text, 12000, of=name, more=f"Read on with read_file path={name} start_line={{next}}.")
+                snippets.append(f"#### MOUNTED BRICK: {name}\n{shown}")
             if snippets:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 
@@ -2025,10 +2029,10 @@ class KVOSPolicy:
                 there[bid] = "beginning" if room >= 900 else "nothing"
             if there[bid] == "nothing":
                 continue
-            rel = str(b.get("file") or "")
+            rel = shown_name(b.get("file") or "")
             more = f"Read on with read_file path={rel} start_line={{next}}." if rel and not b.get("sliced") else "read_file returns the rest."
             kind = "INLINE MICRO-BRICK" if there[bid] == "small" else "LOADED FILE"
-            texts.append(f"#### {kind}: {rel or b.get('title') or bid}\n{cut_at_line(body, room, of=rel or 'this group of files', more=more)}")
+            texts.append(f"#### {kind}: {rel or shown_name(b.get('title') or bid)}\n{cut_at_line(body, room, of=rel or 'this group of files', more=more)}")
             room -= min(len(body), room)
         return texts, there
 

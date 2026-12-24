@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 
 try:
@@ -350,7 +351,7 @@ def _mark(data: Optional[bytes]) -> str:
 
 
 def _names(files: Collection[str]) -> str:
-    return next(iter(files)) + (f" and {len(files) - 1} more" if len(files) > 1 else "")
+    return shown_name(next(iter(files))) + (f" and {len(files) - 1} more" if len(files) > 1 else "")
 
 
 # --- when KVDeck ends in the middle ---
@@ -504,9 +505,9 @@ def _reason(exc: Exception) -> str:
     if files := [c["path"] for c in getattr(exc, "conflicts", ())]:
         return f"{_names(files)} changed meanwhile"
     if isinstance(exc, AccessDeniedByGuardrail):
-        return f"{exc.target}: {exc.reason}"
+        return f"{shown_name(exc.target)}: {exc.reason}"
     if isinstance(exc, OSError) and exc.filename:
-        return f"{exc.strerror}: {Path(str(exc.filename)).name.split('.kvstudio.')[0]}"
+        return f"{exc.strerror}: {shown_name(Path(str(exc.filename)).name.split('.kvstudio.')[0])}"
     return str(exc)
 
 

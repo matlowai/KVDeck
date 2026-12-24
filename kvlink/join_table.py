@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 
+from kvlink.shown_name import shown_name
+
 WARM_MANIFOLD_MIN_TOKENS: int = 512
 MIN_BRICK_TOKENS: int = 256
 MIN_BRICK_CHARS: int = 1024
@@ -242,12 +244,12 @@ def ensure_warm_manifold_floor(
         fid, src_code, q = file_queues[idx]
         pos = cursor[idx]
         if pos < len(q):
-            lines.append(f"  [{fid}] {q[pos]}")
+            lines.append(f"  [{shown_name(fid)}] {q[pos]}")
             cursor[idx] += 1
         elif all(cursor[j] >= len(file_queues[j][2]) for j in range(len(file_queues))):
             classes, funcs, _ = parse_file_ast(src_code, file_id=fid)
             summary_bits = [f"class {c[0]}" for c in classes] + [f"def {f[0]}" for f in funcs]
-            lines.append(f"  [{fid}] summary: {', '.join(summary_bits) if summary_bits else q[0]}")
+            lines.append(f"  [{shown_name(fid)}] summary: {', '.join(summary_bits) if summary_bits else q[0]}")
         idx = (idx + 1) % len(file_queues)
         safety += 1
     result = "\n".join(lines).rstrip() + "\n"
@@ -283,7 +285,7 @@ def extract_file_join_entry(
             _names_known.clear()
         names = _names_known[key] = _names_in(file_id, source, *limits)
     stale_str = f" [STALE: {stale_reason}]" if stale_reason else ""
-    return f"- [{file_id}]{stale_str} symbols: {names}"
+    return f"- [{shown_name(file_id)}]{stale_str} symbols: {names}"
 
 
 def _names_in(
@@ -573,7 +575,7 @@ def build_balanced_brick0(
     mounted_bases = {Path(p).stem for p, _ in files}
     parsed = [(fp, parse_file_ast(code, mounted_bases, file_id=fp)) for fp, code in files]
 
-    blocks: List[List[str]] = [[f"## {fp}"] for fp, _ in parsed]
+    blocks: List[List[str]] = [[f"## {shown_name(fp)}"] for fp, _ in parsed]
     queues: List[List[str]] = []
     for _, (classes, funcs, imports) in parsed:
         q: List[str] = []
@@ -589,7 +591,7 @@ def build_balanced_brick0(
         queues.append(q)
 
     header = [
-        f"### MOUNTED REPOSITORY INDEX ({repo}, {len(files)} mounted files)",
+        f"### MOUNTED REPOSITORY INDEX ({shown_name(repo)}, {len(files)} mounted files)",
         "Every file listed below is mounted verbatim in the context that follows.",
         "",
     ]
@@ -662,6 +664,7 @@ def verify_referential_integrity(
     min_symbol_coverage: float = 0.0,
 ) -> IntegrityReport:
     """Engine Law #9 audit: verify zero phantom files/symbols and zero starved files or callables."""
+    mounted_files = [(shown_name(fid), src) for fid, src in mounted_files]
     mounted_map = {fid: src for fid, src in mounted_files}
     mounted_set = set(mounted_map.keys())
     phantom_files: List[str] = []

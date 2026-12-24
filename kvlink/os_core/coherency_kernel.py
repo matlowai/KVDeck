@@ -27,6 +27,8 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from kvlink.shown_name import shown_name
+
 from .behavioral_digest import FileDigest, classify_file_change, compute_file_digest
 
 ArchKind = Literal["pure_attention", "hybrid_gdn"]
@@ -435,7 +437,7 @@ def format_declarative_tool_notice(
 ) -> str:
     """Law #15: Calm third-person tool-result register + SBAR anchor (zero imperative/STALE/KV words)."""
     status_suffix = " · tests pass" if tests_verified else ""
-    lines = [f"[file_changed {path} rev {rev} · {committer}{status_suffix}]"]
+    lines = [f"[file_changed {shown_name(path)} rev {rev} · {committer}{status_suffix}]"]
     if new_signature and not blind_mode:
         lines.append(new_signature)
     tail = f"Earlier quotes of this file in this reasoning are from rev {max(1, rev - 1)}."

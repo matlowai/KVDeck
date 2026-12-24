@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
     AUTO_COMPOSE_MODE,
     COMPOSE_MODES,
@@ -139,7 +140,7 @@ def _merge_gates(first: GateDecision, second: GateDecision) -> GateDecision:
 
 
 def _brick_body(rel_path: str, content: str) -> str:
-    return f"# FILE: {rel_path}\n{content}\n"
+    return f"# FILE: {shown_name(rel_path)}\n{content}\n"
 
 
 class _Compiled(NamedTuple):
@@ -938,10 +939,10 @@ class KVOSRuntime:
                 files.append(rel)
                 if len(files) >= 200:
                     break
-            listing = "\n".join(f"- {f}" for f in files) or "- (empty workspace)"
+            listing = "\n".join(f"- {shown_name(f)}" for f in files) or "- (empty workspace)"
             t0_sections = [
                 "# IMMUTABLE WORKSPACE T0 ANCHOR (SLOT 0)\n"
-                f"Workspace: {self.workspace_root.name}\n"
+                f"Workspace: {shown_name(self.workspace_root.name)}\n"
                 f"Files:\n{listing}"
             ]
             ctx_section = render_context_files_section(self.context_files)
@@ -1214,7 +1215,7 @@ class KVOSRuntime:
                 except (CutWaits, FileNotLoaded, OSError) as exc:
                     if lid in self._mounted:
                         self.yoink_brick(lid, keep_in_ram=False)
-                    self._pending_notices.append(f"{lid} is not loaded any more. {WAITS}" if isinstance(exc, CutWaits) else str(exc))
+                    self._pending_notices.append(f"{shown_name(lid)} is not loaded any more. {WAITS}" if isinstance(exc, CutWaits) else str(exc))
         finally:
             self._following = False
 
@@ -1341,7 +1342,7 @@ class KVOSRuntime:
             target=rel_path,
             reason=cow_ev.classification,
         )
-        syms_desc = ", ".join(cow_ev.changed_symbols) if cow_ev.changed_symbols else rel_path
+        syms_desc = ", ".join(map(shown_name, cow_ev.changed_symbols)) if cow_ev.changed_symbols else shown_name(rel_path)
         self.memory_core.history.append_event(
             brick_id=rel_path,
             rev=rev,
@@ -1356,7 +1357,7 @@ class KVOSRuntime:
         if cow_ev.declarative_notice:
             self._pending_notices.append(cow_ev.declarative_notice)
             self._dirty_diffs.append(
-                f"{rel_path} (rev {rev}, {cow_ev.classification}): {cow_ev.new_signature or syms_desc}"
+                f"{shown_name(rel_path)} (rev {rev}, {cow_ev.classification}): {cow_ev.new_signature or syms_desc}"
             )
             self._dirty_diffs = self._dirty_diffs[-32:]
 
@@ -1610,7 +1611,7 @@ class KVOSRuntime:
             except FileNotLoaded as exc:  # hidden since then
                 not_loaded.append(str(exc))
         not_loaded.extend(
-            f"{lid} was put aside when the card was full. /mount {lid} loads it."
+            f"{shown_name(lid)} was put aside when the card was full. /mount {shown_name(lid)} loads it."
             for lid in manifest.get("put_aside") or () if lid not in self._handles and self.tools.may_refresh(lid.partition("::")[0])
         )
         want_ram = set(manifest.get("ram_warm_bricks") or [])
@@ -2303,8 +2304,8 @@ class KVOSRuntime:
         """Engine Law #10 + Law #3 + Law #15: keep LIVE OS MEMORY TABLE, W0 board, AST notices, and Join-Table strictly in tail."""
         parts = [
             "### LIVE KV-OS MEMORY TABLE",
-            f"VRAM_ACTIVE: {', '.join(self._mounted) if self._mounted else '(none)'}",
-            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(sorted(self._ram_warm.difference(self.room.aside()))) or '(none)'}",
+            f"VRAM_ACTIVE: {', '.join(map(shown_name, self._mounted)) if self._mounted else '(none)'}",
+            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, sorted(self._ram_warm.difference(self.room.aside())))) or '(none)'}",
             *self.room.lines_for_model(),
         ]
         w0_md = self.compactor.render_w0_markdown()
@@ -2330,8 +2331,8 @@ class KVOSRuntime:
         )
         mem_lines = [
             "### LIVE KV-OS MEMORY TABLE",
-            f"VRAM_ACTIVE: {', '.join(self._mounted) if self._mounted else '(none)'}",
-            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(sorted(self._ram_warm)) if self._ram_warm else '(none)'}",
+            f"VRAM_ACTIVE: {', '.join(map(shown_name, self._mounted)) if self._mounted else '(none)'}",
+            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, sorted(self._ram_warm))) if self._ram_warm else '(none)'}",
         ]
         if self._last_join_table:
             mem_lines.append(self._last_join_table.rstrip())
@@ -2722,16 +2723,16 @@ class KVOSRuntime:
                     rel_str, full = self.tools.resolve_safe_path(target, person=True)
                     if full.is_file():
                         artifact_text = cut_at_line(self.tools.text_of(rel_str, full), 65_536, of="this file")
-                        artifact_label = rel_str
+                        artifact_label = shown_name(rel_str)
                     else:
-                        return {"ok": False, "error": f"File not found: {rel_str}"}
+                        return {"ok": False, "error": f"File not found: {shown_name(rel_str)}"}
                 except Exception as exc:
                     return {"ok": False, "error": str(exc)}
             else:
                 # Inspect mounted files or fallback static check on workspace manifest
                 if self._mounted:
                     chunks = [
-                        f"# FILE: {lid}\n{cut_at_line(self._file_sources.get(lid, ''), 8192, of='this file')}"
+                        f"# FILE: {shown_name(lid)}\n{cut_at_line(self._file_sources.get(lid, ''), 8192, of='this file')}"
                         for lid in self._mounted[:4]
                     ]
                     artifact_text = "\n\n".join(chunks)

@@ -28,6 +28,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import estimate_tokens
+from kvlink.shown_name import name_behind, shown_name, with_shown_names
 from kvlink.studio.cut_note import cut_at_line
 
 try:
@@ -332,6 +333,7 @@ class StudioToolRegistry:
         key = str(name or "").strip()
         self.refresh_skills_and_rules()
         with self._lock:
+            key = key if key in self._skills_cache else name_behind(key)
             target = self._skills_cache.get(key)
             if target is None:
                 # Match case-insensitively or against rules (AGENTS.md / CLAUDE.md)
@@ -357,8 +359,8 @@ class StudioToolRegistry:
                 "tier": eff_tier,
                 "tokens": target["est_tokens"],
                 "brick_id": mounted.get("brick", {}).get("id") if isinstance(mounted, dict) else None,
-                "raw_text": f"Mounted skill/rule '{target['name']}' ({target['path']}, ~{target['est_tokens']}t) as {eff_tier} brick.",
-                "summary": f"Loaded {target['name']} ({eff_tier})",
+                "raw_text": f"Mounted skill/rule '{shown_name(target['name'])}' ({shown_name(target['path'])}, ~{target['est_tokens']}t) as {eff_tier} brick.",
+                "summary": f"Loaded {shown_name(target['name'])} ({eff_tier})",
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -481,7 +483,7 @@ class StudioToolRegistry:
         if exts["tools"]:
             lines.append(f"- Pi Extensions: {', '.join(t['name'] for t in exts['tools'][:12])}")
         if sk["skills"]:
-            lines.append("- Skills (SKILL.md): " + "; ".join(f"{s['name']} ({s['description'][:48]})" for s in sk["skills"][:10]))
+            lines.append("- Skills (SKILL.md): " + "; ".join(f"{shown_name(s['name'])} ({s['description'][:48]})" for s in sk["skills"][:10]))
         if sk["rules"]:
             lines.append("- Workspace Rules: " + ", ".join(r["name"] for r in sk["rules"]))
 
@@ -597,7 +599,7 @@ class StudioToolRegistry:
             return self.describe_tools(list(raw_names or []))
         if tname == "skills.list":
             sk = self.list_skills_and_rules()
-            lines = [f"- skill `{s['name']}` ({s['est_tokens']}t): {s['description']}" for s in sk["skills"]]
+            lines = [f"- skill `{shown_name(s['name'])}` ({s['est_tokens']}t): {s['description']}" for s in sk["skills"]]
             lines += [f"- rule `{r['name']}` ({r['est_tokens']}t): {r['summary']}" for r in sk["rules"]]
             return {
                 "ok": True,
@@ -611,7 +613,7 @@ class StudioToolRegistry:
             eff_view = self.kernel.resolve_view(view, actor=actor)
             res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), view=eff_view)
             hits = res.get("hits") or []
-            txt = "\n".join(f"- {h.get('path')} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" for h in hits)
+            txt = "\n".join(f"- {shown_name(h.get('path'))} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" for h in hits)
             return {"ok": True, "tool": "mem.search", "hits": hits, "raw_text": txt or "No hits.", "summary": f"{len(hits)} mem.search hit(s)", "mutated_paths": []}
         if tname == "catalog.query":
             eff_view = self.kernel.resolve_view(view, actor=actor)
@@ -622,7 +624,7 @@ class StudioToolRegistry:
                     plan={"from": str(args.get("from") or args.get("table") or "bricks"), "limit": int(args.get("limit") or 20)},
                     view=eff_view,
                 )
-            return {"ok": bool(res.get("ok", True)), "tool": "catalog.query", "raw_text": cut_at_line(json.dumps(res, ensure_ascii=False), 8000, of="this result"), "summary": f"Catalog rows: {res.get('total', 0)}", "mutated_paths": []}
+            return {"ok": bool(res.get("ok", True)), "tool": "catalog.query", "raw_text": cut_at_line(json.dumps(with_shown_names(res), ensure_ascii=False), 8000, of="this result"), "summary": f"Catalog rows: {res.get('total', 0)}", "mutated_paths": []}
         if tname == "kv.mount_subdoc":
             skey = args.get("slice_key") or args.get("json_key") or args.get("query")
             res = self.kernel.mount_subdoc(
@@ -634,7 +636,7 @@ class StudioToolRegistry:
                 actor=actor,
                 view=view,
             )
-            return {"ok": True, "tool": "kv.mount_subdoc", "raw_text": cut_at_line(json.dumps(res, ensure_ascii=False), 4000, of="this result"), "summary": f"Mounted subdoc from {args.get('path')}", "mutated_paths": []}
+            return {"ok": True, "tool": "kv.mount_subdoc", "raw_text": cut_at_line(json.dumps(with_shown_names(res), ensure_ascii=False), 4000, of="this result"), "summary": f"Mounted subdoc from {shown_name(args.get('path'))}", "mutated_paths": []}
         if tname == "kv.update_memory":
             raw_ops = args.get("ops")
             if not isinstance(raw_ops, list) or not raw_ops:
@@ -659,7 +661,7 @@ class StudioToolRegistry:
                 target=str(args.get("target") or "ram"),
                 actor=actor,
             )
-            return {"ok": bool(res.get("ok", True)), "tool": "kv.apply_ids", "result": res, "raw_text": cut_at_line(json.dumps(res, ensure_ascii=False), 4000, of="this result"), "summary": f"kv.apply_ids({action}) on {len(ids)} id(s)", "mutated_paths": []}
+            return {"ok": bool(res.get("ok", True)), "tool": "kv.apply_ids", "result": res, "raw_text": cut_at_line(json.dumps(with_shown_names(res), ensure_ascii=False), 4000, of="this result"), "summary": f"kv.apply_ids({action}) on {len(ids)} id(s)", "mutated_paths": []}
         if tname == "docs_kb.search":
             kb = getattr(self.kernel, "docs_kb", None)
             if kb is not None and hasattr(kb, "search"):

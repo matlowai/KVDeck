@@ -41,6 +41,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled
 
 
@@ -299,7 +300,7 @@ class AccessDeniedByGuardrail(PermissionError):
         self.reason = reason
         self.actor = actor
         self.mode = mode
-        super().__init__(f"AccessDeniedByGuardrail({mode}): {target} — {reason}")
+        super().__init__(f"AccessDeniedByGuardrail({mode}): {shown_name(target)} — {reason}")
 
 
 def canonical_args_sha256(arguments: Any) -> str:

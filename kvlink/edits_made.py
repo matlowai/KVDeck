@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 from typing import Callable, Optional, Sequence
 
+from kvlink.shown_name import shown_name
+
 ALREADY = "Nothing was changed: this same edit was already made, and {path} has the new text. To make it a second time, take more lines around it."
 
 TWICE = "Left out: this same edit stands more than once in the answer. It counts once."
@@ -25,7 +27,7 @@ def _misfit(edits: Sequence[Edit], read: Callable[[str], Optional[str]]) -> str:
         text = now[path] if path in now else read(path)
         count = text.count(old) if text is not None and old else 0
         if text is None or count != 1:
-            return f"In {path} the old text of an edit stands {count} times." if text is not None else f"{path} cannot be read."
+            return f"In {shown_name(path)} the old text of an edit stands {count} times." if text is not None else f"{shown_name(path)} cannot be read."
         now[path] = text.replace(old, new, 1)
     return ""
 

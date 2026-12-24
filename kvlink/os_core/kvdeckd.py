@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink import git_safe
+from kvlink.shown_name import name_meant, shown_name
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.keystone_kvb import (
     DEFAULT_GDN_DAMPING_GAMMA,
@@ -645,8 +646,8 @@ class KVDeckDaemon:
             concept_map = frozen[0] if frozen else rt._l3_concept_map
             mem_lines = [
                 "### LIVE KV-OS MEMORY TABLE",
-                f"VRAM_ACTIVE: {', '.join(rt._mounted) if rt._mounted else '(none)'}",
-                f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(sorted(rt._ram_warm)) if rt._ram_warm else '(none)'}",
+                f"VRAM_ACTIVE: {', '.join(map(shown_name, rt._mounted)) if rt._mounted else '(none)'}",
+                f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, sorted(rt._ram_warm))) if rt._ram_warm else '(none)'}",
             ]
             two_plane = TwoPlanePromptBuilder.build(
                 system_prompt=base_sys,
@@ -883,7 +884,7 @@ class KVDeckDaemon:
                             "not_loaded": str(exc), "status": self.get_status(),
                         }
                     except FileHidden:
-                        self._hidden_touched.add(rt.tools.locate(raw_path)[0])
+                        self._hidden_touched.add(rt.tools.locate(name_meant(raw_path, rt.workspace_root))[0])
                     except (WorkspaceSecurityError, OSError, ValueError):
                         pass
 
@@ -912,7 +913,7 @@ class KVDeckDaemon:
                 try:
                     rel_str, full = rt.tools.resolve_safe_path(raw_path)
                 except FileHidden:  # Pi has written it with its own tool. Nothing of it is loaded, and there is nothing to say
-                    self._hidden_touched.add(rt.tools.locate(raw_path)[0])
+                    self._hidden_touched.add(rt.tools.locate(name_meant(raw_path, rt.workspace_root))[0])
                     return {
                         "ok": True,
                         "tool_name": tool_name,
@@ -1368,7 +1369,7 @@ class KVDeckDaemon:
             mounted_now: list[str] = []
             if isinstance(raw_paths, list):
                 for raw_p in raw_paths:
-                    rel_clean = _strip_leading_at(str(raw_p or "").strip())
+                    rel_clean = name_meant(_strip_leading_at(str(raw_p or "").strip()), rt.workspace_root)
                     if not rel_clean:
                         continue
                     try:
@@ -1383,7 +1384,7 @@ class KVDeckDaemon:
                     if hidden or not cand.is_file():
                         return {
                             "ok": False,
-                            "error": f"File not found: {rel_clean if hidden else rel_str}",
+                            "error": f"File not found: {shown_name(rel_clean if hidden else rel_str)}",
                             "status": self.get_status(),
                         }
                     text = cand.read_text(encoding="utf-8", errors="replace")
@@ -1529,7 +1530,7 @@ class KVDeckDaemon:
                 f"- **Workspace:** `{rt.workspace_root}`",
                 f"- **Tier / Model:** `{status['tier']}` / `{status['model']}` (`max_tokens={status['max_tokens']}`)",
                 f"- **Active Soul:** `{status['soul']}` (`.kvcore` SHA-256: `{status['core_sha256'][:16]}`)",
-                f"- **Mounted Bricks ({status['mounted_bricks_count']}):** {', '.join(status['mounted_bricks']) if status['mounted_bricks'] else '(none)'}",
+                f"- **Mounted Bricks ({status['mounted_bricks_count']}):** {', '.join(map(shown_name, status['mounted_bricks'])) if status['mounted_bricks'] else '(none)'}",
             ]
             if operator_note:
                 lines.append(f"- **Operator Note:** {operator_note}")
@@ -1757,16 +1758,16 @@ class KVDeckDaemon:
                 except WorkspaceSecurityError as exc:
                     return {"ok": False, "error": str(exc), "status": self.get_status()}
                 if not full.is_file():
-                    return {"ok": False, "error": f"Target file not found: {rel_str}", "status": self.get_status()}
+                    return {"ok": False, "error": f"Target file not found: {shown_name(rel_str)}", "status": self.get_status()}
                 try:
                     artifact = cut_at_line(self.runtime.tools.text_of(rel_str, full), 65_536, of="this file")
                 except CutWaits as exc:
                     return {"ok": False, "error": str(exc), "status": self.get_status()}
-                artifact_label = rel_str
+                artifact_label = shown_name(rel_str)
             else:
                 artifact, artifact_label = self._read_workspace_git_diff()
                 if self._not_checked:
-                    left_out = f"Not in this check, because something is cut out of it: {', '.join(sorted(self._not_checked))}."
+                    left_out = f"Not in this check, because something is cut out of it: {', '.join(map(shown_name, sorted(self._not_checked)))}."
                 if left_out and not artifact.strip():
                     return {"ok": False, "error": left_out, "status": self.get_status()}
 

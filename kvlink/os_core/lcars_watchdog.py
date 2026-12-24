@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from kvlink import host_memory
+from kvlink.shown_name import shown_name
 
 ALERT_GREEN: str = "GREEN"
 ALERT_YELLOW: str = "YELLOW"
@@ -538,7 +539,7 @@ class LCARSWatchdog:
                         code="tool_loop_detected",
                         severity=ALERT_YELLOW,
                         message=(
-                            f"Tool-loop stagnation: {t_name}({t_target}) repeated "
+                            f"Tool-loop stagnation: {t_name}({shown_name(t_target)}) repeated "
                             f"{self._consecutive_tool_repeats} consecutive times"
                         ),
                         recommendation="Break tool loop: inspect obstruction, pivot approach, or run /beam-back.",

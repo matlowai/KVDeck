@@ -14,6 +14,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -241,13 +242,13 @@ def prepare_prompt_with_attachments(
             where, rest = "lines, not loaded", "they are not loaded"
         raw_text = os_rt.tools.text_of(rel_str, full)
         if len(raw_text) <= _MAX_INLINE_ATTACH_CHARS:
-            sections.append(f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} lines)\n{raw_text}")
+            sections.append(f"# ATTACHED FILE: {shown_name(rel_str)} ({read_res['total_lines']} lines)\n{raw_text}")
         else:
             head = raw_text[: _MAX_INLINE_ATTACH_CHARS // 2]
             tail = raw_text[-(_MAX_INLINE_ATTACH_CHARS // 2) :]
             omitted = len(raw_text) - len(head) - len(tail)
             sections.append(
-                f"# ATTACHED FILE: {rel_str} ({read_res['total_lines']} {where})\n"
+                f"# ATTACHED FILE: {shown_name(rel_str)} ({read_res['total_lines']} {where})\n"
                 f"{head}\n... [{omitted} chars omitted; {rest}] ...\n{tail}"
             )
 

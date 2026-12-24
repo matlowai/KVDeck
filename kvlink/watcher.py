@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 
+from kvlink.shown_name import shown_name
+
 from .ecs import TableKind, WorldKernel, sha256_short
 
 
@@ -158,7 +160,8 @@ class ResidentDirectorySync:
 
     @staticmethod
     def format_file(rel_path: str, raw: str) -> str:
-        return f"\n=== FILE: {rel_path} ===\n{raw.rstrip()}\n=== END FILE: {rel_path} ===\n"
+        name = shown_name(rel_path)
+        return f"\n=== FILE: {name} ===\n{raw.rstrip()}\n=== END FILE: {name} ===\n"
 
     def _iter_files(self) -> Iterable[Path]:
         for dirpath, dirnames, filenames in os.walk(self.root_dir):

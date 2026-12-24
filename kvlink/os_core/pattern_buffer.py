@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from kvlink import git_safe
+from kvlink.shown_name import shown_name
 
 # Folders that are not listed at the save. What lies in them counts as having been there.
 UNLISTED = frozenset({
@@ -216,7 +217,7 @@ class Aside:
 
 
 def _names(files: Sequence[str]) -> str:
-    return ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    return ", ".join(map(shown_name, files[:5])) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
 
 
 def _note(left: Sequence[str], aside: Aside) -> str:
@@ -575,7 +576,7 @@ class TransporterPatternBuffer:
         eff_reason = str(reason or "").strip() or "Transporter pattern-buffer rollback"
         eff_obstruction = str(obstruction or "").strip() or eff_reason
         eff_pivot = str(pivot or "").strip() or f"Restored pattern {snap.pattern_id} ({snap.label}); pivot away from failed path"
-        affected_preview = ", ".join([f for f in restored_files + removed_files if may_name(f)][:6]) or "(workspace clean)"
+        affected_preview = ", ".join([shown_name(f) for f in restored_files + removed_files if may_name(f)][:6]) or "(workspace clean)"
         attempt_str = f"Post-{snap.label} edits ({affected_preview})"
         witness_str = (
             f"beam_back={snap.pattern_id} restored={len(restored_files)} "

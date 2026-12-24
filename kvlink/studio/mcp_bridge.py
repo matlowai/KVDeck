@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from kvlink import __version__
+from kvlink.shown_name import name_meant
 
 MCP_PROTOCOL_VERSION: str = "2025-03-26"
 
@@ -504,7 +505,7 @@ class StudioMCPBridge:
                 files = self.kernel.list_files(prefix=prefix, actor="agent", view=self.kernel.model_view())
                 payload = {"ok": True, "files": files, "count": len(files)}
             elif name == "kvlink_workspace_mount_brick":
-                rel_path = str(args["path"]).strip()
+                rel_path = name_meant(str(args["path"]).strip(), self.kernel.workspace_root)
                 tier = str(args.get("tier") or "T1")
                 if_rev = args.get("if_revision")
                 cur_rev = int(self.kernel.bus_revision)

@@ -18,6 +18,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
     AUTO_COMPOSE_MODE,
     COMPOSE_MODES,
@@ -180,7 +181,7 @@ class TwoPlanePromptBuilder:
         if readonly_files:
             ro_chunks: list[str] = []
             for path in sorted(readonly_files.keys()):
-                ro_chunks.append(f"# READONLY FILE: {path}\n{readonly_files[path]}")
+                ro_chunks.append(f"# READONLY FILE: {shown_name(path)}\n{readonly_files[path]}")
             if ro_chunks:
                 p2_parts.append("### PINNED READ-ONLY FILES\n" + "\n\n".join(ro_chunks))
         l3_prefix = "\n\n".join(p2_parts)

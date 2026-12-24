@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Protoco
 
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
+from kvlink.shown_name import shown_name
 from kvlink.studio import renames
 from kvlink.studio.link_tables import Entities, LinkTables, Table
 from kvlink.studio.project_class import Check, ProjectClass, Rules
@@ -93,7 +94,7 @@ class CodeDomainIndexer:
         strip_summaries: bool = False,
     ) -> list[str]:
         classes, funcs, imports = parse_file_ast(content, file_id=rel_path)
-        out = [f"## {rel_path}"]
+        out = [f"## {shown_name(rel_path)}"]
         if imports:
             out.append("  imports: " + "; ".join(imports[:6]))
         for cname, cdoc, meths in classes[:6]:
@@ -211,7 +212,7 @@ class MarkdownProseIndexer:
         """
         idx = self.index_document(rel_path, content)
         fm = idx["frontmatter"]
-        out = [f"## {rel_path}"]
+        out = [f"## {shown_name(rel_path)}"]
         meta_bits: list[str] = []
         if fm.get("pov"):
             meta_bits.append(f"POV: {fm['pov']}")

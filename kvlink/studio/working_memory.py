@@ -15,6 +15,7 @@ import time
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.join_table import estimate_tokens
+from kvlink.shown_name import shown_name
 
 SECTIONS: tuple[str, ...] = (
     "turn_capsules",
@@ -421,7 +422,7 @@ class WorkingMemoryBoard:
                     lines.append("- (none)")
                     continue
                 for it in items:
-                    src = f" [{it['source_file']}]" if it.get("source_file") else ""
+                    src = f" [{shown_name(it['source_file'])}]" if it.get("source_file") else ""
                     st = f" ({it['status']})" if it.get("status") else ""
                     lines.append(f"- [{it['id']}]{st} {it['text']}{src}")
             text = "\n".join(lines) + "\n"

@@ -46,6 +46,7 @@ from kvlink.join_table import (
 from kvlink.studio import brick_fronts as bf
 from kvlink.studio import cuts
 from kvlink.studio.cut_note import cut_at_line
+from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
 from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
 from kvlink.typed_text import as_typed, take_out_files
 from kvlink.studio.adapters import (
@@ -464,7 +465,7 @@ class RevisionConflictError(RuntimeError):
         self.expected_hash = expected_hash
         self.current_hash = current_hash
         self.conflicts = list(conflicts or [])
-        super().__init__(f"RevisionConflict on {target}: expected {expected}, actual {actual}")
+        super().__init__(f"RevisionConflict on {shown_name(target)}: expected {expected}, actual {actual}")
 
 
 def _format_brick_body(brick: dict[str, Any]) -> str:
@@ -475,7 +476,7 @@ def _format_brick_body(brick: dict[str, Any]) -> str:
     stripped = txt.lstrip()
     if stripped.startswith(("### FILE:", "### BRICK:", "### EPISODE", "### TOOL:", "### MOUNTED")):
         return txt if txt.endswith("\n") else (txt + "\n")
-    return f"### FILE: {name}\n{txt}\n"
+    return f"### FILE: {shown_name(name)}\n{txt}\n"
 
 
 @functools.lru_cache(maxsize=64)
@@ -642,6 +643,13 @@ READING_TOOLS = frozenset((
     "read_file", "read_workspace_file", "edit_file", "grep_code", "mem.search", "kv.mount_subdoc", "kv.scout_blindspots", "spawn_subagent",
     "kv_mount_file", "kv_excise_range",
 ))
+
+
+# Arguments of tools that name files. Names of files that are written with escapes are put back there first of all.
+PATH_ARGUMENTS = frozenset({
+    "path", "file", "from_path", "to_path", "source_path", "target_path", "paths", "scout_paths", "prefix", "subdir", "node_id_or_path", "ids",
+    "brick_id", "brick_ids", "seed_entities",
+})
 
 
 def files_read_by(tool: str, args: Mapping[str, Any], result: Any) -> set[str]:
@@ -5123,7 +5131,7 @@ class StudioKernel:
                 after = self._look_once(name, files)[1]
                 parts[member] = after.text
                 gaps += after.gaps
-            body = "\n".join(f"### FILE: {m}\n{t.rstrip()}\n" for m, t in parts.items()) + "\n"
+            body = "\n".join(f"### FILE: {shown_name(m)}\n{t.rstrip()}\n" for m, t in parts.items()) + "\n"
             return {"content": body, "member_contents": parts, "member_hashes": {m: _content_hash(t) for m, t in parts.items()}, "gaps": gaps}
         name, (whole, after) = names[0], self._look_once(names[0], files)
         if brick.get("kind") != "subdoc" and not brick.get("sliced"):
@@ -5157,7 +5165,7 @@ class StudioKernel:
             part_id = slugify_id("subdoc", f"{rel}_{label}")
             named = {"id": part_id, "entity_id": part_id, "slice_key": label, "asked": {"slice_key": None, "start_char": c0, "end_char": c1}}
         return {
-            "content": f"### BRICK: {rel} [{label}]\n{body}\n", "gaps": [g for g in after.gaps if g[0] < b and g[1] > a],
+            "content": f"### BRICK: {shown_name(rel)} [{shown_name(label)}]\n{body}\n", "gaps": [g for g in after.gaps if g[0] < b and g[1] > a],
             "slice_label": label, "title": f"{Path(rel).name} [{label}]",
             **({"file_range": [a, b], "file_hash": seen} if a < b else {}), **named,
         }
@@ -5948,7 +5956,7 @@ class StudioKernel:
                 if p.suffix.lower() not in TEXT_ENDINGS and fn not in TEXT_NAMES:
                     continue  # asked first: the rules below take far longer
                 rel = self.guardrails.name_in_project(str(p))
-                if rel is None or rel in ignored or (pref and pref not in rel.lower()):
+                if rel is None or rel in ignored or (pref and pref not in rel.lower() and pref not in shown_name(rel).lower()):
                     continue
                 mode = self._mode_in_view(rel, eff_view)
                 if mode is None:
@@ -6970,7 +6978,7 @@ class StudioKernel:
                     after = next((members.index(m) for m in order[order.index(name) + 1 :] if m in members), len(members))
                     members.insert(after, name)
                     texts = {**((here or {}).get("member_contents") or {}), name: shown}
-                    body = "\n".join(f"### FILE: {m}\n{texts[m].rstrip()}\n" for m in members) + "\n"
+                    body = "\n".join(f"### FILE: {shown_name(m)}\n{texts[m].rstrip()}\n" for m in members) + "\n"
                     crate = here or old
                     self._new_text(
                         crate, body, members=members, member_contents=texts, member_hashes={m: _content_hash(t) for m, t in texts.items()},
@@ -7079,7 +7087,7 @@ class StudioKernel:
                 siblings = [m for m in order if m != rel]
                 group = next((b for b in self.active_bricks if b["id"] == group_id
                               and b.get("kind") == "crate" and b["members"] == siblings), None)
-                if group and len(group["content"]) + len(f"### FILE: {rel}\n{text.rstrip()}\n\n") <= restore_limit:
+                if group and len(group["content"]) + len(f"### FILE: {shown_name(rel)}\n{text.rstrip()}\n\n") <= restore_limit:
                     self.active_bricks.remove(old)
                     self._pending_patch_ids.discard(old["id"])
                     self.vault_bricks.pop(old["id"], None)
@@ -7097,7 +7105,7 @@ class StudioKernel:
                 else:
                     bodies[rel] = text
                 if members:
-                    body = "\n".join(f"### FILE: {m}\n{bodies[m].rstrip()}\n" for m in members) + "\n"
+                    body = "\n".join(f"### FILE: {shown_name(m)}\n{bodies[m].rstrip()}\n" for m in members) + "\n"
                     updated.update(
                         members=members, member_contents=bodies,
                         member_hashes={m: _content_hash(bodies[m]) for m in members},
@@ -7184,7 +7192,7 @@ class StudioKernel:
                     crates_to_drop.append(cb["id"])
                 else:
                     rebuilt_body = "\n\n".join(
-                        f"### FILE: {m}\n{m_contents.get(m, '')}" for m in new_members
+                        f"### FILE: {shown_name(m)}\n{m_contents.get(m, '')}" for m in new_members
                     ).rstrip() + "\n"
                     self._new_text(
                         cb, rebuilt_body, rev=int(cb.get("rev", 1)) + 1, members=new_members, member_contents=m_contents, member_hashes=m_hashes,
@@ -7266,7 +7274,7 @@ class StudioKernel:
         """
         blocks = [self._anchor_symbols(name, source).splitlines() for name, source in pairs]
         lines = [
-            f"### WORKSPACE NAMES ({self.workspace_root.name}, {len(blocks)} files)",
+            f"### WORKSPACE NAMES ({shown_name(self.workspace_root.name)}, {len(blocks)} files)",
             "Names only. A name here does not mean the file is mounted: "
             "the live memory table near the end of the prompt says what is mounted now.",
             "",
@@ -7315,7 +7323,7 @@ class StudioKernel:
         # Project to identifiers first, also for sibling files and non-Python sources.
         classes, funcs, _ = parse_file_ast(source, file_id=path)
         names = [entry[0].partition("(")[0].strip() for entry in (*classes, *funcs)]
-        return "\n".join([path] + [name for name in names if name.isidentifier()][:24])
+        return "\n".join([shown_name(path)] + [name for name in names if name.isidentifier()][:24])
 
     def _t0_view_key(self, eff_view: CallerView) -> tuple[Any, ...]:
         return (
@@ -7566,8 +7574,10 @@ class StudioKernel:
 
     def _map_visible(self, text: str, view: CallerView) -> bool:
         names = bf.names_in_map(text)
+        real = {name_behind(n) for n in names}  # the rules look at the file, not at how its name is written
+        real |= {n for n in names if "\\" in n and os.path.lexists(self.workspace_root / n)}
         with self.guardrails.one_look():
-            return bool(names) and all(self.is_path_visible_in_view(name, view) for name in names)
+            return bool(names) and all(self.is_path_visible_in_view(name, view) for name in real)
 
     def _slot0_visible(self, brick: Mapping[str, Any], view: CallerView) -> bool:
         """May this caller see what stands first: a file that the person put "always first", or the map of names?"""
@@ -7930,7 +7940,7 @@ class StudioKernel:
         lines = ["### LIVE KV-GRAPHRAG OS MEMORY TABLE"]
         def _items(bricks: Sequence[Mapping[str, Any]]) -> str:
             return "; ".join(
-                f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('tier', 'T1')})"
+                f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}, {int(b.get('tokens') or 0)}t, {b.get('tier', 'T1')})"
                 for b in bricks
             )
 
@@ -7945,13 +7955,13 @@ class StudioKernel:
         if gone:
             lines.append(
                 "TAKEN_OUT (not in your context, their text cannot be read now; earlier replies about them may be out of date): "
-                + "; ".join(gone[-24:])
+                + "; ".join(map(shown_name, gone[-24:]))
             )
         if aside := self.files_aside(eff_view):
             lines.append(full_card.put_aside_line(aside))
         if ram_warm:
             rw_items = [
-                f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
+                f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
                 for b in ram_warm
             ]
             lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_items))
@@ -8466,7 +8476,7 @@ class StudioKernel:
                 try:
                     body, label, _, chars = self._slice_of(rel_posix, text or "", **asked)
                     new_parts[sub_id] = {
-                        "content": f"### BRICK: {rel_posix} [{label}]\n{body}\n", "slice_label": label, "title": f"{Path(rel_posix).name} [{label}]",
+                        "content": f"### BRICK: {shown_name(rel_posix)} [{shown_name(label)}]\n{body}\n", "slice_label": label, "title": f"{Path(rel_posix).name} [{label}]",
                         **({"file_range": list(chars), "file_hash": _content_hash(text or "")} if chars else {}),
                     }
                 except (KeyError, ValueError):
@@ -8603,7 +8613,7 @@ class StudioKernel:
         if chars and raw_text == after.text:  # else something was cut or written since; then the part is found by what was asked for
             place = {"file_range": list(after.in_file(*chars)), "file_hash": _content_hash(whole)}
         sub_id = slugify_id("subdoc", f"{rel_posix}_{slice_label}")
-        content = f"### BRICK: {rel_posix} [{slice_label}]\n{slice_body}\n"
+        content = f"### BRICK: {shown_name(rel_posix)} [{shown_name(slice_label)}]\n{slice_body}\n"
 
         # Check entity-level guardrails inheriting source file's URI & tags
         parent_ent = self.graph.ensure_file_entity(rel_posix)
@@ -9220,7 +9230,7 @@ class StudioKernel:
             at = 0
             for member, name in zip(brick["members"], names):
                 body = str(brick["member_contents"][member])
-                begin = at + len(f"### FILE: {member}\n")
+                begin = at + len(f"### FILE: {shown_name(member)}\n")
                 stop = begin + len(body.rstrip())
                 if begin <= start and end <= stop:
                     whole, after = files[name]
@@ -12176,6 +12186,8 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Route a Core KV/Catalog or WebMCP tool call through Layer 1 Guardrails (`auto` / `confirm` / `deny`) and `CallerView`."""
         eff_view = self.resolve_view(view, actor=actor)
+        if eff_view.principal == "agent":
+            arguments = names_meant(arguments, self.workspace_root, PATH_ARGUMENTS)
         tier = self.guardrails.get_webmcp_tier(tool_name)
         call_id = f"call_{uuid.uuid4().hex[:10]}"
         args_hash = canonical_args_sha256(arguments)
@@ -13655,7 +13667,7 @@ class StudioKernel:
                     try:
                         scout_primer = self._stable_calibration_primer(view=eff_view)
                         scout_bodies = [
-                            self._whole_pages(f"### UNMOUNTED FILE: {d['path']}\n{cut_at_line(d['content'], 12000, of='this file')}\n") for d in scout_docs
+                            self._whole_pages(f"### UNMOUNTED FILE: {shown_name(d['path'])}\n{cut_at_line(d['content'], 12000, of='this file')}\n") for d in scout_docs
                         ]
                         for d, s_body, s_front in zip(scout_docs, scout_bodies, bf.fronts_for_texts(self._whole_pages(scout_primer, STUDIO_SYS_PROMPT), scout_bodies)):
                             sbid = f"scout_{_content_hash(d['path'] + d['content'])[:12]}"
@@ -13675,7 +13687,7 @@ class StudioKernel:
                     except Exception:
                         scout_ckpt = None
                 mode_used = "live_kv_remix_scout" if scout_ckpt else "live_text_prefill_scout"
-                file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {d['path']}\n```\n{cut_at_line(d['content'], 12000, of='this file')}\n```" for d in scout_docs)
+                file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {shown_name(d['path'])}\n```\n{cut_at_line(d['content'], 12000, of='this file')}\n```" for d in scout_docs)
                 scout_sys = (
                     "You are a transient read-only Blind-Spot Scout in KVDeck Studio. "
                     "Inspect ONLY the provided unmounted files and report concise, high-signal contracts, "
@@ -13685,8 +13697,8 @@ class StudioKernel:
                 scout_user_body = (
                     (f"{scout_sys}\n\n" if scout_ckpt else "")
                     + f"Main agent task: {eff_task}\n"
-                    + f"Files ALREADY visible to main agent: {', '.join(visible_files) or '(none)'}\n"
-                    + f"Files ONLY visible to you (scout target): {', '.join(d['path'] for d in scout_docs)}\n\n"
+                    + f"Files ALREADY visible to main agent: {', '.join(map(shown_name, visible_files)) or '(none)'}\n"
+                    + f"Files ONLY visible to you (scout target): {', '.join(shown_name(d['path']) for d in scout_docs)}\n\n"
                     + ("" if scout_ckpt else f"{file_bundle}\n\n")
                     + "Return bullet points of exact invariants/signatures/callers the main agent should know, citing file paths."
                 )
@@ -13730,7 +13742,7 @@ class StudioKernel:
             bullets = []
             for d in scout_docs:
                 defs = [ln.strip() for ln in d["content"].splitlines() if ln.strip().startswith(("def ", "class ", "async def ", "export ", "function "))][:6]
-                bullets.append(f"- `{d['path']}` (~{d['tokens']}t): " + ("; ".join(defs) if defs else "non-code context file"))
+                bullets.append(f"- `{shown_name(d['path'])}` (~{d['tokens']}t): " + ("; ".join(defs) if defs else "non-code context file"))
             finding_text = (
                 f"Offline structural blind-spot scan for task '{eff_task[:80]}' across {len(scout_docs)} unmounted file(s):\n"
                 + "\n".join(bullets)
@@ -13857,7 +13869,7 @@ class StudioKernel:
                 if supports_kv and ctx_docs:
                     try:
                         sub_primer = self._stable_calibration_primer(view=eff_view)
-                        sub_bodies = [self._whole_pages(f"### FILE: {d['path']}\n{cut_at_line(d['content'], 10000, of='this file')}\n") for d in ctx_docs]
+                        sub_bodies = [self._whole_pages(f"### FILE: {shown_name(d['path'])}\n{cut_at_line(d['content'], 10000, of='this file')}\n") for d in ctx_docs]
                         for d, s_body, s_front in zip(ctx_docs, sub_bodies, bf.fronts_for_texts(self._whole_pages(sub_primer, STUDIO_SYS_PROMPT), sub_bodies)):
                             sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
                             ex = self.adapter.extract_brick(
@@ -13876,7 +13888,7 @@ class StudioKernel:
                     except Exception:
                         sub_ckpt = None
                 mode_used = "live_shared_vram_subagent" if sub_ckpt else "live_text_prefill_subagent"
-                bundle = "\n\n".join(f"### FILE: {d['path']}\n```\n{cut_at_line(d['content'], 10000, of='this file')}\n```" for d in ctx_docs)
+                bundle = "\n\n".join(f"### FILE: {shown_name(d['path'])}\n```\n{cut_at_line(d['content'], 10000, of='this file')}\n```" for d in ctx_docs)
                 sub_sys = f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) in KVDeck Studio. Be concise and cite exact paths/lines."
                 msgs = [
                     {"role": "system", "content": sub_sys},
@@ -13917,7 +13929,7 @@ class StudioKernel:
 
         ctx_docs = [d for d in ctx_docs if self.model_may_see(d["path"], eff_view)]
         if not output_text:
-            output_text = f"[{clean_role}] Inspected {len(ctx_docs)} shared file(s) ({', '.join(d['path'] for d in ctx_docs)}) for: {clean_task[:160]}"
+            output_text = f"[{clean_role}] Inspected {len(ctx_docs)} shared file(s) ({', '.join(shown_name(d['path']) for d in ctx_docs)}) for: {clean_task[:160]}"
 
         dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         toks = sum(d["tokens"] for d in ctx_docs)
@@ -14342,7 +14354,7 @@ class StudioKernel:
         ends = {1: " (first)", len(names): " (last)"} if len(names) > 1 else {}
         order_section = (
             f"\n### MOUNTED NOW, IN THIS ORDER ({len(names)})\n"
-            + "".join(f"{i}{ends.get(i, '')}: {name}\n" for i, name in enumerate(names, 1))
+            + "".join(f"{i}{ends.get(i, '')}: {shown_name(name)}\n" for i, name in enumerate(names, 1))
         ) if names else ""
         user_tail = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}{hist_section}{order_section}\n### USER REQUEST\n{message}{tool_transcript}"
         messages = []
@@ -14905,7 +14917,7 @@ class StudioKernel:
                 if calls and not last_round:
                     for tc in calls:
                         tname = str(tc["name"])
-                        targs = dict(tc.get("arguments") or {})
+                        targs = names_meant(tc.get("arguments"), self.workspace_root, PATH_ARGUMENTS)
                         yield ("tool_call", {"name": tname, "arguments": targs})
                         refusal = None
                         if not self._is_chat_tool(tname):
@@ -14932,7 +14944,7 @@ class StudioKernel:
                                 "rows": list(raw_payload.get("rows") or []),
                                 "mapped_receipts": (raw_payload.get("coverage") or {}).get("mapped_count"),
                             }
-                            t_summary = json.dumps(concise, ensure_ascii=False)
+                            t_summary = json.dumps(with_shown_names(concise), ensure_ascii=False)
                         elif tname == "mem.search" and isinstance(raw_payload, dict) and "hits" in raw_payload:
                             concise = {
                                 "query": raw_payload.get("query"),
@@ -14951,9 +14963,9 @@ class StudioKernel:
                                     for h in (raw_payload.get("hits") or [])
                                 ],
                             }
-                            t_summary = json.dumps(concise, ensure_ascii=False)
+                            t_summary = json.dumps(with_shown_names(concise), ensure_ascii=False)
                         else:
-                            t_summary = json.dumps(raw_payload, ensure_ascii=False)
+                            t_summary = json.dumps(with_shown_names(raw_payload), ensure_ascii=False)
 
                         # Stored bricks only for a kept turn's own data; anything else lives in this request's prompt.
                         if not use_native_kv or is_ephemeral or refusal or self._is_ui_tool(tname):

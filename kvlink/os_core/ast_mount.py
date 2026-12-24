@@ -34,6 +34,7 @@ from kvlink.join_table import (
     parse_file_ast,
     rank_files_by_prompt_overlap,
 )
+from kvlink.shown_name import shown_name
 from kvlink.studio.mem_search import (
     EDGE_WEIGHTS,
     StudioMemSearchIndex,
@@ -856,7 +857,7 @@ class ASTSymbolIndex:
                     merged[-1] = (merged[-1][0], max(merged[-1][1], b))
                 else:
                     merged.append((a, b))
-            chunks_txt: list[str] = [f"# SURGICAL AST SLICE: {rel_path}"]
+            chunks_txt: list[str] = [f"# SURGICAL AST SLICE: {shown_name(rel_path)}"]
             for idx_sec, (a, b) in enumerate(merged, start=1):
                 if idx_sec > 1:
                     chunks_txt.append("# ... (elided) ...")
@@ -964,11 +965,11 @@ class ASTQuickLinker:
         files_listing = [p for p, _ in mounted_pairs] or sorted(self.index.files.keys())[:100]
         primer = recommend_canonical_primer_for_files(files_listing)
         parts = [
-            f"### IMMUTABLE WORKSPACE T0 ANCHOR ({repo_name})",
+            f"### IMMUTABLE WORKSPACE T0 ANCHOR ({shown_name(repo_name)})",
             primer.text.strip(),
         ]
         if files_listing:
-            parts.append("## Workspace Files\n" + "\n".join(f"- {f}" for f in files_listing[:64]))
+            parts.append("## Workspace Files\n" + "\n".join(f"- {shown_name(f)}" for f in files_listing[:64]))
         t0_text = "\n\n".join(parts) + "\n"
         if mounted_pairs and estimate_tokens(t0_text) < min_tokens:
             t0_text = ensure_warm_manifold_floor(t0_text, mounted_pairs, min_tokens=min_tokens)

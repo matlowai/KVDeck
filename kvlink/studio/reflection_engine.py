@@ -35,6 +35,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio import line_ends
 
 if TYPE_CHECKING:
@@ -666,7 +667,7 @@ def plan_micro_challenge(
     if failure_summary:
         evidence_parts.append(f"Failure / Anomaly Summary:\n{failure_summary}")
     if touched_files:
-        files_str = ", ".join(str(f) for f in touched_files if str(f or "").strip())
+        files_str = ", ".join(shown_name(f) for f in touched_files if str(f or "").strip())
         if files_str:
             evidence_parts.append(f"Touched Files: {files_str}")
     if evidence:
@@ -1258,7 +1259,7 @@ class SessionReflectionEngine:
             ts_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
             delta_lines = [f"## Session `{sess.session_id}` ({ts_str})"]
             if sess.modified_files:
-                delta_lines.append(f"- **Modified files:** {', '.join(f'`{f}`' for f in sess.modified_files)}")
+                delta_lines.append(f"- **Modified files:** {', '.join(f'`{shown_name(f)}`' for f in sess.modified_files)}")
             for item in added_lessons:
                 delta_lines.append(f"- {item}")
             lessons_delta = "\n".join(delta_lines) + "\n"
@@ -1290,7 +1291,7 @@ class SessionReflectionEngine:
         # 4. Clean-KV 16-mode (or requested pack) SWR review batch for idle-GPU C8 dispatch
         evidence_lines: list[str] = [
             f"Session ID: {sess.session_id}",
-            f"Modified files ({len(sess.modified_files)}): {', '.join(sess.modified_files) or 'none'}",
+            f"Modified files ({len(sess.modified_files)}): {', '.join(map(shown_name, sess.modified_files)) or 'none'}",
             f"Tests: {sum(1 for t in sess.test_outcomes if t.passed)}/{len(sess.test_outcomes)} passed",
             f"Cutoffs: {sess.cutoffs} | Holds: {len(sess.holds)} | Distractor flips: {distractor_flip_count}",
         ]

@@ -28,6 +28,7 @@ from typing import Any, Iterator, Mapping, Optional, Sequence
 import uuid
 
 from kvlink.join_table import estimate_tokens
+from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import enforce_thinking_max_tokens
 from kvlink.studio.guardrails import CallerView
 from kvlink.studio.portable_api import (
@@ -688,7 +689,7 @@ class ArenaEngine:
                 if rel not in self.sprawl_pasted_files and self.kernel.model_may_see(finfo["path"], content=finfo["content"]):
                     self.sprawl_pasted_files.add(str(rel))
                     text = self.kernel.text_for_model(finfo["path"], actor="human")[0]
-                    pasted_file_blocks.append(f"### FILE: {finfo['path']}\n{text}\n")
+                    pasted_file_blocks.append(f"### FILE: {shown_name(finfo['path'])}\n{text}\n")
                 mres = self.kernel.mount_file(str(rel), tier="T1", actor="human")
                 mounted_delta.append({
                     "id": mres["brick"]["id"],
@@ -1178,7 +1179,7 @@ class ArenaEngine:
                         try:
                             txt, rel_posix = self.kernel.read_for_model(rel)
                             pasted_files.add(rel_posix)
-                            blocks.append(f"### FILE: {rel_posix}\n{txt}\n")
+                            blocks.append(f"### FILE: {shown_name(rel_posix)}\n{txt}\n")
                         except Exception:
                             pass
                     user_text = ("\n".join(blocks) + "\n" + tspec["prompt"]) if blocks else tspec["prompt"]

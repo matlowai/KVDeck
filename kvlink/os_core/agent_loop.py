@@ -20,6 +20,7 @@ import threading
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.shown_name import name_meant, with_shown_names
 from kvlink.typed_text import as_typed
 from kvlink.studio.cut_note import cut_at_line
 
@@ -248,6 +249,7 @@ def _fit_json(text: str, room: int) -> str:
 
 def _bash_for_model(result: Mapping[str, Any]) -> str:
     """The result of a command as JSON. If it is too long, the end of both outputs stays, where a test run has its errors."""
+    result = with_shown_names(result)
     whole = json.dumps(result, ensure_ascii=False)
     if len(whole) <= 4800:
         return whole
@@ -677,6 +679,13 @@ class AgentLoop:
             })
         return out
 
+    def _brick_meant(self, given: Any) -> Any:
+        """The real name for a file or a part of one (`file.py::name`) that the model gives."""
+        if not isinstance(given, str) or "\\" not in given:
+            return given
+        path, sep, part = given.partition("::")
+        return name_meant(path, self.runtime.workspace_root) + sep + part
+
     def dispatch_tool(
         self,
         name: str,
@@ -694,6 +703,9 @@ class AgentLoop:
         args, repair_meta, repair_err = self._prepare_tool_arguments(tname, arguments)
         if repair_err is not None:
             return repair_err
+        for key in ("path", "file_path", "open_tabs", "pinned"):  # before any gate looks at them
+            if key in args:
+                args[key] = [self._brick_meant(v) for v in args[key]] if isinstance(args[key], (list, tuple)) else self._brick_meant(args[key])
 
         gate_payload: dict[str, Any] = {"tool": tname, "arguments": args, "round": round_idx}
         if tname == "mcp_call":
@@ -1154,7 +1166,7 @@ class AgentLoop:
                         )
                     else:
                         compact_res = {k: v for k, v in res.items() if k != "mount"}
-                        shown = _bash_for_model(compact_res) if tname == "bash" else _clip_head_tail(json.dumps(compact_res, ensure_ascii=False))
+                        shown = _bash_for_model(compact_res) if tname == "bash" else _clip_head_tail(json.dumps(with_shown_names(compact_res), ensure_ascii=False))
                         obs_txt = f"[TOOL_RESULT tool={tname}]\n{shown}"
 
                     yield {"type": "tool_result", "round": round_idx, "tool": tname, "result": res}

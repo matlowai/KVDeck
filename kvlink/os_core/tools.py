@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from kvlink.edits_made import ALREADY, EditsMade, not_to_make
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names, walk_place
+from kvlink.shown_name import name_meant, shown_name
 
 from .extensions import GateDecision
 from .footprint_memoizer import PytestSubprocessMemoizer, parse_memoizable_pytest_command
@@ -71,7 +72,7 @@ class FileNotLoaded(RuntimeError):
                 else "the loaded files fill the model's context. Take one out with /yoink FILE, then load it again."
             )
         self.rel_path = rel_path
-        super().__init__(f"{rel_path} is not loaded: {why}")
+        super().__init__(f"{shown_name(rel_path)} is not loaded: {why}")
 
 
 class WorkspaceSecurityError(PermissionError):
@@ -248,7 +249,7 @@ def _format_edit_not_found_error(rel_str: str, before: str, old_text: str) -> st
                     f"Exact target string not found in {rel_str}. Closest line(s):\n"
                     + "\n".join(hints)
                 )
-    return f"Exact target string not found in {rel_str}"
+    return f"Exact target string not found in {shown_name(rel_str)}"
 
 
 def _hash_file_bytes(path: Path) -> Optional[str]:
@@ -307,7 +308,7 @@ class CutWaits(WorkspaceSecurityError):
 
     def __init__(self, rel_path: str, reason: str) -> None:
         self.reason = f"{reason}. Open this folder in KVDeck Studio, Memory Lab asks what to do."
-        super().__init__(f"{rel_path} is not loaded: {self.reason}")
+        super().__init__(f"{shown_name(rel_path)} is not loaded: {self.reason}")
 
 
 class WorkspaceKVTools:
@@ -372,7 +373,7 @@ class WorkspaceKVTools:
 
     def why_not(self, path: str) -> str:
         """For the person: what keeps this file out."""
-        return self.rules.refuses_by_name(path) or f"your Guardrails or KVDeck's own list hide it from models. /mount {path} loads it."
+        return self.rules.refuses_by_name(path) or f"your Guardrails or KVDeck's own list hide it from models. /mount {shown_name(path)} loads it."
 
     # Passages that the person cut out of a file in the studio. A cut counts in the whole file as it is on disk, so every text
     # that is loaded or shown is read again from there and goes through `without_cuts` once.
@@ -449,11 +450,12 @@ class WorkspaceKVTools:
         """As `locate`, for a file that is allowed. `person`: the person has typed this name, it is not a model that asks.
 
         A model may also have what the person has named before: who loads a file and says "change it" means that file."""
+        rel_path = name_meant(str(rel_path or ""), self.workspace_root)
         rel_str, candidate = self.locate(rel_path)
-        raw = str(rel_path).strip()
+        raw = rel_path.strip()
         if not self.may_load(raw, person=person or rel_str in self.named):
             name = os.path.relpath(os.path.normpath(self.workspace_root / raw), self.workspace_root)  # not where a link leads
-            raise FileHidden(f"{name} is not loaded: {self.why_not(raw)}" if person else f"Workspace file not found: {name}")
+            raise FileHidden(f"{shown_name(name)} is not loaded: {self.why_not(raw)}" if person else f"Workspace file not found: {shown_name(name)}")
         return rel_str, candidate
 
     def read(
@@ -469,10 +471,10 @@ class WorkspaceKVTools:
         """Read a workspace file and mount it directly onto the live KV bus (supports opt-in `hashline` mode)."""
         rel_str, full = self.resolve_safe_path(path, person=person)
         if not full.exists() or not full.is_file():
-            raise FileNotFoundError(f"Workspace file not found: {rel_str}")
+            raise FileNotFoundError(f"Workspace file not found: {shown_name(rel_str)}")
         raw_bytes = full.read_bytes()
         if b"\x00" in raw_bytes[:4096]:
-            raise ValueError(f"Refusing to mount binary file: {rel_str}")
+            raise ValueError(f"Refusing to mount binary file: {shown_name(rel_str)}")
         try:
             text = self.without_cuts(rel_str, raw_bytes.decode("utf-8", errors="replace"))
         except CutWaits:
@@ -573,7 +575,7 @@ class WorkspaceKVTools:
             raise ValueError("edit requires either (old_text, new_text) or hashline_edits")
         rel_str, full = self.resolve_safe_path(path)
         if not full.exists():
-            raise FileNotFoundError(f"Workspace file not found: {rel_str}")
+            raise FileNotFoundError(f"Workspace file not found: {shown_name(rel_str)}")
         from kvlink.studio.line_ends import plain, text_of
 
         raw = full.read_bytes()
@@ -582,15 +584,15 @@ class WorkspaceKVTools:
         if beside is not None:
             before = beside["seen"]  # the file with its gaps
         if self._edits_made.stands(rel_str, before, old_text, new_text):
-            return {"ok": True, "tool": "edit", "path": rel_str, "replaced": 0, "note": ALREADY.format(path=rel_str)}
+            return {"ok": True, "tool": "edit", "path": rel_str, "replaced": 0, "note": ALREADY.format(path=shown_name(rel_str))}
         count = before.count(old_text)
         if count == 0:
             from kvlink.studio.edit_miss import edit_miss
 
-            said = edit_miss(before, rel_str, old_text, new_text, tool="edit", read="read")
-            raise ValueError(said or _format_edit_not_found_error(rel_str, before, old_text))
+            said = edit_miss(before, shown_name(rel_str), old_text, new_text, tool="edit", read="read")
+            raise ValueError(said or _format_edit_not_found_error(shown_name(rel_str), before, old_text))
         if count > 1:
-            raise ValueError(_format_edit_collision_error(rel_str, before, old_text, count))
+            raise ValueError(_format_edit_collision_error(shown_name(rel_str), before, old_text, count))
         after = before.replace(old_text, new_text, 1)
 
         if self._on_before_edit is not None:
@@ -664,7 +666,7 @@ class WorkspaceKVTools:
         """Apply drift-proof `line:hash| text` edits (verifying every line hash before gating & writing)."""
         rel_str, full = self.resolve_safe_path(path)
         if not full.exists():
-            raise FileNotFoundError(f"Workspace file not found: {rel_str}")
+            raise FileNotFoundError(f"Workspace file not found: {shown_name(rel_str)}")
         if self.has_cut(rel_str):
             raise WorkspaceSecurityError("The person cut something out of this file. Change it with old_text and new_text, not by line numbers.")
         if not edits:
@@ -689,11 +691,11 @@ class WorkspaceKVTools:
                 raise ValueError(f"hashline edit #{idx} requires 'anchor' ('line:hash') or ('line', 'hash')")
 
             if s_ln < 1 or s_ln > len(lines):
-                raise ValueError(f"hashline edit #{idx}: line {s_ln} out of range (1..{len(lines)}) in {rel_str}")
+                raise ValueError(f"hashline edit #{idx}: line {s_ln} out of range (1..{len(lines)}) in {shown_name(rel_str)}")
             actual_s_hash = compute_line_hash(lines[s_ln - 1])
             if actual_s_hash != s_hash:
                 raise ValueError(
-                    f"hashline mismatch in {rel_str} at line {s_ln}: expected {s_ln}:{s_hash}, "
+                    f"hashline mismatch in {shown_name(rel_str)} at line {s_ln}: expected {s_ln}:{s_hash}, "
                     f"current line is `{s_ln}:{actual_s_hash}| {lines[s_ln - 1]}`"
                 )
 
@@ -701,12 +703,12 @@ class WorkspaceKVTools:
                 e_ln, e_hash = parse_hashline_anchor(str(item["end_anchor"]))
                 if e_ln < s_ln or e_ln > len(lines):
                     raise ValueError(
-                        f"hashline edit #{idx}: end_anchor line {e_ln} out of range ({s_ln}..{len(lines)}) in {rel_str}"
+                        f"hashline edit #{idx}: end_anchor line {e_ln} out of range ({s_ln}..{len(lines)}) in {shown_name(rel_str)}"
                     )
                 actual_e_hash = compute_line_hash(lines[e_ln - 1])
                 if actual_e_hash != e_hash:
                     raise ValueError(
-                        f"hashline end_anchor mismatch in {rel_str} at line {e_ln}: expected {e_ln}:{e_hash}, "
+                        f"hashline end_anchor mismatch in {shown_name(rel_str)} at line {e_ln}: expected {e_ln}:{e_hash}, "
                         f"current line is `{e_ln}:{actual_e_hash}| {lines[e_ln - 1]}`"
                     )
             else:
@@ -725,7 +727,7 @@ class WorkspaceKVTools:
         for i in range(1, len(sorted_check)):
             if sorted_check[i][0] <= sorted_check[i - 1][1]:
                 raise ValueError(
-                    f"Overlapping hashline edits in {rel_str}: lines {sorted_check[i - 1][0]}-{sorted_check[i - 1][1]} "
+                    f"Overlapping hashline edits in {shown_name(rel_str)}: lines {sorted_check[i - 1][0]}-{sorted_check[i - 1][1]} "
                     f"and {sorted_check[i][0]}-{sorted_check[i][1]}"
                 )
 

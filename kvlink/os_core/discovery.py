@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+from kvlink.shown_name import shown_name
+
 _CONTEXT_FILENAMES: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md")
 _SKILL_SKIP_DIRS: frozenset[str] = frozenset({
     ".git",
@@ -173,7 +175,7 @@ def render_context_files_section(files: Sequence[ContextFile]) -> str:
         return ""
     blocks = ["### WORKSPACE CONTEXT FILES (ROOT-TO-LEAF)"]
     for cf in files:
-        blocks.append(f"#### {cf.filename} ({cf.rel_display})\n{cf.content}")
+        blocks.append(f"#### {cf.filename} ({shown_name(cf.rel_display)})\n{cf.content}")
     return "\n\n".join(blocks)
 
 
@@ -325,7 +327,7 @@ def render_skill_index(skills: Sequence[SkillEntry]) -> str:
     ]
     for s in visible:
         one_line = " ".join(s.description.splitlines()).strip()
-        lines.append(f"- `{s.name}`: {one_line} (`{s.rel_path}`)")
+        lines.append(f"- `{shown_name(s.name)}`: {one_line} (`{shown_name(s.rel_path)}`)")
     return "\n".join(lines)
 
 
