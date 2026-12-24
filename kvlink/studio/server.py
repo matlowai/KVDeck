@@ -20,6 +20,7 @@ import mimetypes
 import os
 import queue
 import signal
+import socket
 import re
 import threading
 import time
@@ -282,6 +283,13 @@ def _studio_v2_dir() -> Path:
     return checkout if (checkout / "index.html").is_file() else here.parents[1] / "_studio_v2_assets"
 
 
+def _spatial_lens_dir() -> Path:
+    """The 3D view: `tools/spatial_lens/` in a checkout, `kvlink/_spatial_lens_assets/` in an installed package."""
+    here = Path(__file__).resolve()
+    checkout = here.parents[2] / "tools" / "spatial_lens"
+    return checkout if (checkout / "index.html").is_file() else here.parents[1] / "_spatial_lens_assets"
+
+
 class StudioHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -362,7 +370,21 @@ class StudioHTTPServer(ThreadingHTTPServer):
         self.last_saved_core_dir: Optional[str] = None
         self.tutorial_audio_default = bool(tutorial_audio_default)
         self.tutorial_audio_explicit = bool(tutorial_audio_explicit)
+        self.voice_sockets: dict[socket.socket, threading.Thread] = {}
         super().__init__(server_address, StudioRequestHandler)
+
+    def shutdown(self) -> None:
+        # An open voice socket waits for the browser in a pool thread, and Python waits for that thread before it exits.
+        open_now = list(self.voice_sockets.items())
+        for sock, _thread in open_now:
+            try:
+                sock.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass
+        deadline = time.monotonic() + 1.5
+        for _sock, thread in open_now:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        super().shutdown()  # last: what follows serve_forever() saves and closes, after the voice sessions have ended
 
     def server_close(self) -> None:
         try:
@@ -1721,15 +1743,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             enable_tcp_nodelay(self.connection)
             self.close_connection = True
-            serve_rfc6455_direct_audio_connection(
-                self.connection,
-                ws_key,
-                session_factory=lambda: voice_session(
-                    self.server.chimera, self.kernel, (qs.get("cockpit_client") or [None])[0]
-                ),
-                on_session_open=self.server.chimera.register_ws_session,
-                on_session_close=self.server.chimera.unregister_ws_session,
-            )
+            self.server.voice_sockets[self.connection] = threading.current_thread()
+            try:
+                serve_rfc6455_direct_audio_connection(
+                    self.connection,
+                    ws_key,
+                    session_factory=lambda: voice_session(
+                        self.server.chimera, self.kernel, (qs.get("cockpit_client") or [None])[0]
+                    ),
+                    on_session_open=self.server.chimera.register_ws_session,
+                    on_session_close=self.server.chimera.unregister_ws_session,
+                )
+            finally:
+                self.server.voice_sockets.pop(self.connection, None)
             return
 
         if path == "/api/studio/chimera/status":
@@ -2267,7 +2293,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         # Serve already-vendored 3D Bus (`tools/spatial_lens/`) lazily on demand (0% idle GPU)
         if path == "/tools/spatial_lens" or path.startswith("/tools/spatial_lens/"):
-            lens_root = (Path(__file__).resolve().parents[2] / "tools" / "spatial_lens").resolve()
+            lens_root = _spatial_lens_dir().resolve()
             rel_lens = (
                 "index.html"
                 if path in ("/tools/spatial_lens", "/tools/spatial_lens/")
@@ -5584,6 +5610,8 @@ def main() -> None:
         if not _stop_once.is_set():
             _stop_once.set()
             threading.Thread(target=srv.shutdown, name="studio-shutdown", daemon=True).start()
+        else:
+            os._exit(128 + _signum)  # asked twice: go now
 
     for _sig in (signal.SIGTERM, signal.SIGINT):
         try:
@@ -5599,6 +5627,10 @@ def main() -> None:
             srv.kernel.close()
         finally:
             srv.server_close()
+            if _stop_once.is_set():  # all is saved; a call to a model server that is still waiting must not hold the process
+                last = threading.Timer(1.0, os._exit, (0,))
+                last.daemon = True
+                last.start()
 
 
 if __name__ == "__main__":

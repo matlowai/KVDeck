@@ -21,7 +21,7 @@ export function timeLabel(utc, forceStale=false) {
 export function toolbar(s,ui) {
   const providers = s.plugins?.registered || [];
   const labels = {compact:"Compact",console:"Console",media:"Media Theater"};
-  return `${ui.mode!=="media"?'<a class="cp-skip" href="#cp-inbox">Skip to Waiting on Dylan</a>':""}
+  return `${ui.mode!=="media"?'<a class="cp-skip" href="#cp-inbox">Skip to Waiting for you</a>':""}
     <div class="cp-toolbar">
       <div role="group" aria-label="Cockpit view" class="cp-tabs">${Object.entries(labels).map(([id,name]) =>
       btn("mode",name,id,`aria-pressed="${id===ui.mode}"`)).join("")}</div>
@@ -99,7 +99,7 @@ export function inbox(s,ui) {
       </article>`;
   }
   return `<section class="cp-panel" aria-labelledby="cp-inbox">
-    <div class="cp-between"><h2 id="cp-inbox" tabindex="-1">Waiting on Dylan</h2>${tag(work.length+" pending","warn")}</div>
+    <div class="cp-between"><h2 id="cp-inbox" tabindex="-1">Waiting for you</h2>${tag(work.length+" pending","warn")}</div>
     ${work.map(card).join("")||'<p>No pending decisions in this snapshot.</p>'}
     ${held.length?`<details ${held.some(i=>i.decision_id===ui.selected)?"open":""}><summary>Deferred · ${held.length}</summary>${held.map(card).join("")}</details>`:""}
     ${s.waiting_human.some(i=>i.resolved)?`<details><summary>Previous decisions</summary>${s.waiting_human.filter(i=>i.resolved).map(i=>`<p>${text(i.title)} · ${text(i.resolution?.choice||"Resolved")}</p>`).join("")}</details>`:""}

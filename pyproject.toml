@@ -93,6 +93,8 @@ packages = [
   "kvlink._studio_v2_assets.vendor",
   "kvlink._docs_assets",
   "kvlink._pi_extension",
+  "kvlink._spatial_lens_assets",
+  "kvlink._spatial_lens_assets.vendor",
 ]
 
 [tool.setuptools.package-dir]
@@ -101,9 +103,12 @@ kvlink = "kvlink"
 "kvlink._studio_v2_assets" = "studio_v2"
 "kvlink._docs_assets" = "docs"
 "kvlink._pi_extension" = "pi_extension"
+"kvlink._spatial_lens_assets" = "tools/spatial_lens"
 
 [tool.setuptools.package-data]
 "kvlink._pi_extension" = ["*.ts", "*.json", "*.md"]
+"kvlink._spatial_lens_assets" = ["*.html", "*.js", "*.css"]
+"kvlink._spatial_lens_assets.vendor" = ["*.js"]
 "kvlink._studio_assets" = [
   "*.html",
   "*.js",

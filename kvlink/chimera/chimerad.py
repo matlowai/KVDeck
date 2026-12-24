@@ -795,7 +795,7 @@ def build_voice_greeting_llm_request(
         f"{reasoning_clause}{persona_str} "
         "Respond with a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
     )
-    user_prompt = "Give Dylan a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
+    user_prompt = "Greet the person with a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
 
     if raw_url.endswith("/generate"):
         assistant_suffix = (
