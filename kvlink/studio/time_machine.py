@@ -1560,6 +1560,14 @@ class StudioTimeMachineDB:
                 "receipt": _json_loads(row["receipt_json"], {}),
             }
 
+    def set_answer(self, frame_id: str, assistant_text: str, receipt: Mapping[str, Any]) -> None:
+        """Another version of an answer is the one that counts now (see `second_look`)."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE turn_frames SET assistant_text = ?, receipt_json = ? WHERE frame_id = ?", (assistant_text, _json_dumps(dict(receipt)), str(frame_id)),
+            )
+            self._conn.commit()
+
     def get_thread_frames(self, thread_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

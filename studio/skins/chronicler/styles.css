@@ -30,6 +30,7 @@
 }
 
 /* Shared Toolbar */
+#scriv-btn-redo[hidden] { display: none; }
 .scriv-toolbar {
   display: flex;
   align-items: center;
@@ -1510,3 +1511,14 @@
   #scriv-checks-host .scriv-check-open { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; padding-block: 8px; }
 }
 @media (max-width: 340px) { #scriv-btn-toggle-binder .scriv-binder-word { display: none; } }
+
+/* A second version of the scene (Look at it again) */
+.scriv-look { flex: 0 1 auto; max-height: 70%; overflow-y: auto; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 14px; line-height: 1.6; }
+.scriv-look[hidden] { display: none; }
+.scriv-look > span { margin-right: 12px; }
+.scriv-look .look-both { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; }
+.scriv-look .look-one { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.scriv-look .look-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.scriv-look .look-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.scriv-look .look-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; }
+.scriv-look .look-notes { margin-top: 8px; }

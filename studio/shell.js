@@ -2308,6 +2308,7 @@ function renderChatHistory(st) {
           <div class="msg-bubble msg-assistant">
             <div class="assistant-md">${renderChatMarkdown(t.assistant)}</div>
             ${t.receipt?.stopped ? `<span class="muted-label">Stopped</span>` : ""}
+            ${r.answered_by ? `<span class="muted-label">${esc(`${r.answered_by.name} · ${r.answered_by.model}`)}</span>` : ""}
             <div class="turn-footer">
               <div class="turn-forensics-meta">
                 <span>${r.ttft_ms ? `TTFT ${r.ttft_ms}ms · ` : ""}${r.decode_tps ? `${r.decode_tps} tok/s · ` : ""}${r.completion_tokens || 0}t · max ${r.max_tokens || 65536}${r.cutoff ? " · ⚠ CUTOFF" : ""}</span>
@@ -3255,13 +3256,13 @@ function wireEvents() {
 
   input?.addEventListener("input", () => {
     const val = input.value;
-    const m = val.match(/@([a-zA-Z0-9_./-]*)$/);
+    const m = val.match(/@("[^"\n]*|[a-zA-Z0-9_./-]*)$/);
     const pop = $("#composer-autocomplete");
     if (!m) {
       pop.classList.add("hidden");
       return;
     }
-    const q = m[1].toLowerCase();
+    const q = m[1].replace(/^"/, "").toLowerCase();
     const matches = cachedFiles.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 8);
     if (!matches.length) {
       pop.classList.add("hidden");
@@ -3273,7 +3274,8 @@ function wireEvents() {
       .join("");
     pop.querySelectorAll(".ac-item").forEach((el) => {
       const pick = () => {
-        input.value = val.replace(/@([a-zA-Z0-9_./-]*)$/, `@${el.dataset.ac} `);
+        const name = el.dataset.ac; // one with blanks needs quotes, or only its first word would count
+        input.value = `${val.slice(0, m.index)}@${/\s/.test(name) ? `"${name}"` : name} `;
         pop.classList.add("hidden");
         input.focus();
       };

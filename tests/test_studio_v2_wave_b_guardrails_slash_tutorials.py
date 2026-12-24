@@ -57,6 +57,7 @@ def test_wave_b_guardrails_slash_atpath_and_palette_logic():
         import {
           SLASH_COMMANDS,
           filterSlashCommands,
+          atName,
           extractAtPathQuery,
           filterWorkspacePaths,
           parseSlashInvocation,
@@ -71,6 +72,9 @@ def test_wave_b_guardrails_slash_atpath_and_palette_logic():
         const slashMount = filterSlashCommands("/mo");
         const parsed = parseSlashInvocation("/mount src/main.py");
         const atMatch = extractAtPathQuery("Please inspect @src/ma", 22);
+        const inQuotes = extractAtPathQuery('See @"my pl');
+        if (inQuotes.query !== "my pl" || inQuotes.startIndex !== 4) throw new Error(JSON.stringify(inQuotes));
+        if (atName("my plan.md") !== '@"my plan.md"' || atName("a.md") !== "@a.md") throw new Error("atName");
         const atFiltered = filterWorkspacePaths([{ path: "src/main.py" }, { path: "README.md" }], atMatch.query);
 
         const pal = fuzzyFilterCommands(

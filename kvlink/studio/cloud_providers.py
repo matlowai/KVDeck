@@ -34,13 +34,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from kvlink.studio.cloud_models import (
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
     DEFAULT_MODELS,
     GAVE_UP,
+    GEMINI,
+    NAMES,
     OFFICIAL_ADDRESSES,
     OLD_SAVED_CLAUDE_DEFAULT,
     OLD_SAVED_OPENAI_DEFAULT,
@@ -71,11 +73,13 @@ OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 
-VALID_PROVIDERS = ("openrouter", "openai_compat", "anthropic")
+VALID_PROVIDERS = ("openrouter", "openai_compat", "anthropic", "gemini")
+SERVICE_OF = {"anthropic": CLAUDE, "gemini": GEMINI, "openai_compat": OPENAI}  # those that can answer in Studio's chat
 PROVIDER_ENV_VARS = {
     "openrouter": "OPENROUTER_API_KEY",
     "openai_compat": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
 }
 FEATURED_OPENROUTER_MODELS = [
     "prime-intellect/intellect-4:free",
@@ -390,7 +394,7 @@ class TieredSecretStore:
         """Retrieve (secret, storage_backend) checking Env -> OS Keyring -> Encrypted File."""
         env_var = PROVIDER_ENV_VARS.get(provider)
         if env_var:
-            env_val = os.environ.get(env_var, "").strip()
+            env_val = os.environ.get(env_var, "").strip() or (os.environ.get("GOOGLE_API_KEY", "").strip() if provider == GEMINI else "")
             if env_val:
                 return env_val, "env"
 
@@ -658,6 +662,7 @@ class CloudProviderManager:
         self._catalog_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
         self._claude_limits: dict[str, OutputLimits] = {}  # by address
         self._openai_limits = OutputLimits(OPENAI)
+        self._chat_adapters: dict[tuple[str, ...], Any] = {}
         self._settings: dict[str, Any] = self._load_settings()
 
     def _default_settings(self) -> dict[str, Any]:
@@ -684,6 +689,13 @@ class CloudProviderManager:
                 "anthropic": {
                     "base_url": OFFICIAL_ADDRESSES[CLAUDE] + CLAUDE_PATH,
                     "default_model": CLAUDE_DEFAULT_MODEL,
+                    "session_request_cap": 0,
+                    "session_spend_cap_usd": 0.0,
+                    "requests_used": 0,
+                },
+                "gemini": {
+                    "base_url": OFFICIAL_ADDRESSES[GEMINI],
+                    "default_model": DEFAULT_MODELS[GEMINI],
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
                     "requests_used": 0,
@@ -777,7 +789,68 @@ class CloudProviderManager:
                 "orchestrator_model": str(self._settings.get("orchestrator_model") or "local:default"),
                 "executor_model": str(self._settings.get("executor_model") or "local:default"),
                 "providers": providers_out,
+                "answerers": self._answerers(providers_out),
             }
+
+    def _address(self, provider: str, key_from: Optional[str]) -> str:
+        """Where the chat's questions to a service go, without the path, which the adapters add themselves."""
+        pconf = self._settings["providers"][provider]
+        if provider == CLAUDE:
+            return self._claude_address(pconf, key_from).rstrip("/").removesuffix(CLAUDE_PATH)
+        url = str(pconf.get("base_url") or "").rstrip("/")
+        if provider == GEMINI:
+            return usual_address(GEMINI) if key_from == "env" and is_official(GEMINI, url) else url
+        return url.removesuffix(OPENAI_PATH)
+
+    def _answerers(self, providers: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """The connected models that a person can choose for a conversation."""
+        if not self._settings.get("enable_cloud_models"):
+            return []
+        return [
+            {"choice": f"{pid}:{p['default_model']}", "model": p["default_model"], **self.named(pid, self._address(pid, p["storage_backend"]))}
+            for pid, p in providers.items() if pid in SERVICE_OF and p["connected"]
+        ]
+
+    @staticmethod
+    def named(provider: str, address: str) -> dict[str, Any]:
+        """`name` as the page shows it; `away`: what is sent there leaves this computer."""
+        service, host = SERVICE_OF[provider], urllib.parse.urlsplit(address).netloc.rsplit("@", 1)[-1]
+        return {
+            "name": NAMES[service] if is_official(service, address) or service != OPENAI else host,
+            "address": host, "away": (urllib.parse.urlsplit(address).hostname or "") not in LOOPBACK_HOSTS,
+        }
+
+    def answerer(self, choice: str, *, asks: bool = True) -> Any:
+        """The adapter for `provider:model`, as a conversation keeps it. Raises in plain words if it cannot answer.
+
+        `asks`: for a question, which counts towards the person's own limit."""
+        pid, _, model = str(choice).partition(":")
+        if pid not in SERVICE_OF or not model.strip():
+            raise ValueError(f"KVDeck does not know the model {choice!r}. Nothing was sent.")
+        what = f"{NAMES[SERVICE_OF[pid]]} is chosen for this conversation, but"
+        if not self.enable_cloud_models:
+            raise PermissionError(f"{what} cloud models are turned off (Settings, Models & Cloud). Nothing was sent.")
+        key, key_from = self.secret_store.get_secret(pid)
+        if not key:
+            raise PermissionError(f"{what} it is not connected (Settings, Models & Cloud). Nothing was sent.")
+        from kvlink.studio.adapters import AnthropicAdapter, GeminiAdapter, OpenAIFallbackAdapter
+
+        with self._lock:
+            address = self._address(pid, key_from)
+            conf = self._settings["providers"][pid]
+            if pid == "openai_compat" and not str(conf.get("base_url") or "").rstrip("/").endswith(OPENAI_PATH):
+                raise ValueError(f"The address of the OpenAI-compatible endpoint must end with {OPENAI_PATH} to answer here. Nothing was sent.")
+            cap, used = int(conf.get("session_request_cap") or 0), int(conf.get("requests_used") or 0)
+            if cap and used >= cap:
+                raise PermissionError(f"{what} your own limit of {cap} questions is reached. Nothing was sent.")
+            conf["requests_used"] = used + asks
+            this = (pid, address, model, hashlib.sha256(key.encode()).hexdigest())
+            if this not in self._chat_adapters:  # kept, because it learns the limits of its service
+                make = {CLAUDE: AnthropicAdapter, GEMINI: GeminiAdapter}.get(pid, OpenAIFallbackAdapter)
+                adapter = make(base_url=address, api_key=key, default_model=model)
+                adapter.answers_as = {"choice": choice, "service": SERVICE_OF[pid], "model": model, **self.named(pid, address)}
+                self._chat_adapters[this] = adapter
+            return self._chat_adapters[this]
 
     def update_config(self, body: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -997,6 +1070,8 @@ class CloudProviderManager:
         pid = str(provider or "").strip().lower()
         if pid not in VALID_PROVIDERS:
             raise ValueError(f"Unknown cloud provider: {pid!r}")
+        if pid == GEMINI:
+            raise ValueError("Gemini answers only as the chosen model of a conversation (`answer_with`), not on this way")
 
         secret, backend = self.secret_store.get_secret(pid)
         if not secret and pid == CLAUDE:

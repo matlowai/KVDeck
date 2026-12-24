@@ -184,6 +184,16 @@
 
   .pill-send-btn:hover:not(:disabled) { opacity: 0.9; transform: translateY(-1px); }
   .pill-send-btn:disabled, .pill-send-btn[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+  .msg-versions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .msg-versions .is-active { color: var(--emerald-hi); border-color: var(--emerald-hi); }
+  .look-both { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; }
+  .look-one { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
+  .look-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; margin-bottom: 6px; font-size: 13px; }
+  .look-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .look-text mark { background: color-mix(in srgb, var(--emerald-hi) 22%, transparent); color: inherit; border-radius: 3px; }
+  .look-notes { margin-top: 8px; font-size: 13px; color: var(--text-2); }
+  .cloud-note { flex-wrap: wrap; padding: 10px 14px; border-color: var(--border-strong); background: var(--rail); font-size: 13px; line-height: 1.5; }
+  .cloud-note > span { flex: 1 1 260px; }
   .msg-stopped { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 
   .model-chip {

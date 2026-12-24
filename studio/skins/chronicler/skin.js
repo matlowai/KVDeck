@@ -16,6 +16,7 @@
  */
 
 import { mountSaveConflict } from "/save_conflict.js";
+import { mountUndo } from "/undo_here.js";
 
 const TYPESET_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;">`;
@@ -703,7 +704,10 @@ export async function mount(sdk, container, ctx) {
             <button data-fold id="scriv-btn-mount-lore" class="btn btn-xs" title="Mount linked character & location lore as T1">🧭 Mount Linked Lore</button>
             <button data-fold id="scriv-btn-hot-t2" class="btn btn-xs btn-emerald" title="Promote active scene to Hot T2">🔥 Hot T2</button>
             <button data-fold id="scriv-btn-split" class="btn btn-xs" title="Split scene at cursor (Ctrl+Alt+K) — select text to use as Part 2 title">✂ Split</button>
+            <button data-fold id="scriv-btn-look" class="btn btn-xs" title="The local model reads this scene again, notes at most three weak places and writes a second version. Yours stays, and you choose. Tried out with creative texts that had a task.">Look at it again</button>
             <button data-fold id="scriv-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV">✂ Excise Selection</button>
+            <button id="scriv-btn-undo" class="btn btn-xs" aria-label="Undo" disabled>↶<span class="scriv-wide-only"> Undo</span></button>
+            <button id="scriv-btn-redo" class="btn btn-xs" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" hidden>↷</button>
             <button id="scriv-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)">💾 Save</button>
           </div>
         </div>
@@ -724,6 +728,7 @@ export async function mount(sdk, container, ctx) {
             </div>
 
             <div id="scriv-save-conflict" class="scriv-save-conflict" role="alert" hidden></div>
+            <div id="scriv-look" class="scriv-look" hidden></div>
 
             <!-- Single-Scene Empty State -->
             <div id="scriv-empty-wrap" class="scriv-empty-wrap"></div>
@@ -964,6 +969,12 @@ export async function mount(sdk, container, ctx) {
   function setStatus(msg) {
     if (statusLeft) statusLeft.textContent = msg;
   }
+
+  const undoHere = mountUndo({
+    textarea, undoButton: container.querySelector("#scriv-btn-undo"), redoButton: container.querySelector("#scriv-btn-redo"),
+    file: () => currentScene, settled: () => saving, lastStep: sdk.files.lastStep, takeBack: sdk.files.takeBack,
+    open: openScene, say: setStatus, tell: (message) => sdk.ui.emitLocal("toast", { message }),
+  });
 
   function findBrickForPath(st, relPath) {
     if (!st || !relPath) return null;
@@ -1211,7 +1222,7 @@ export async function mount(sdk, container, ctx) {
       btn.classList.toggle("active", btn.dataset.proseMode === proseMode);
     });
 
-    const singleOnlyRight = ["#scriv-btn-font", "#scriv-btn-mount-lore", "#scriv-btn-hot-t2", "#scriv-btn-split", "#scriv-btn-excise", "#scriv-btn-save"];
+    const singleOnlyRight = ["#scriv-btn-font", "#scriv-btn-mount-lore", "#scriv-btn-hot-t2", "#scriv-btn-split", "#scriv-btn-look", "#scriv-btn-excise", "#scriv-btn-undo", "#scriv-btn-redo", "#scriv-btn-save"];
     const showSingleActions = proseMode === "single";
     for (const sel of singleOnlyRight) {
       container.querySelector(sel)?.classList.toggle("scriv-hidden", !showSingleActions);
@@ -1256,6 +1267,7 @@ export async function mount(sdk, container, ctx) {
     if (!scene || scene.text === undefined || (scene === currentScene && scene.text === textarea.value)) return;
     currentScene = scene;
     textarea.value = scene.text;
+    undoHere.note();
     saveConflict.close();
     saveConflict.showKept();
     syncFrontmatterInspectorFromText();
@@ -1575,6 +1587,7 @@ export async function mount(sdk, container, ctx) {
           currentScene.contentHash = info?.content_hash || currentScene.contentHash;
           currentScene.revision = info?.revision || currentScene.revision + 1;
           textarea.value = edit.content;
+          undoHere.opened();
         }
       }
       await sdk.refreshState();
@@ -2122,6 +2135,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         saveConflict.close();
         saveConflict.showKept();
       }
+      undoHere.opened();
       showScenesList(false);
       highlightInfo = null;
       renderHighlightBanner();
@@ -2187,12 +2201,14 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         expectedHash: hash,
       });
       docMetaCache.delete(scene.path);
+      const from = scene.path;
       scene.path = to;
       scene.originalContent = content;
       scene.revision = res.revision || scene.revision + 1;
       scene.contentHash = res.content_hash;
       docMetaCache.delete(to);
       saveConflict.saved(scene);
+      undoHere.saved(scene, from);
       await sdk.refreshState();
       await scanManuscriptWorkspace(false);
       updateHeader(sdk.getState());
@@ -3778,11 +3794,63 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     };
     textarea.value = applyFrontmatterPatch(textarea.value || "", patch);
     saveConflict.note(currentScene, textarea.value);
+    undoHere.note();
     updateHeader(sdk.getState());
     updateProseStats();
     if (proseMode === "typeset") renderTypesetPreview();
     setStatus("Frontmatter updated in editor (press Ctrl+S to save)");
   });
+
+  // Look at it again: a second version of the scene beside the first, and the person chooses
+  let looking = null; // {stop} while the model reads
+  async function lookAtScene() {
+    const scene = currentScene;
+    const host = container.querySelector("#scriv-look");
+    if (!scene || looking || !host.hidden) return;
+    const text = textarea.value;
+    const { body } = parseFrontmatter(text);
+    const at = text.lastIndexOf(body);
+    if (!body.trim() || at < 0) return setStatus("There is no text to look at yet");
+    const { lookAgain, bothHtml } = await import("/v2/modules/look_again.js");
+    const ctl = new AbortController();
+    let name = "";
+    const close = () => {
+      host.hidden = true;
+      host.replaceChildren();
+    };
+    looking = { stop: () => (name ? sdk.chat.stop(name).catch(() => ctl.abort()) : ctl.abort()) };
+    const line = document.createElement("span");
+    const stop = document.createElement("button");
+    stop.className = "btn btn-xs";
+    stop.textContent = "Stop";
+    stop.addEventListener("click", () => looking?.stop());
+    line.textContent = "The model reads it again…";
+    host.replaceChildren(line, stop);
+    host.hidden = false;
+    let res;
+    try {
+      res = await lookAgain({ draft: body.trim() }, { who: "The model", progress: (t) => (line.textContent = t), signal: ctl.signal, onNamed: (id) => (name = id || ""), send: sdk.chat.look });
+    } catch (err) {
+      res = { error: ctl.signal.aborted ? "" : err.message };
+    }
+    looking = null;
+    if (!res.look) {
+      close();
+      return setStatus(res.error || (res.nothing ? "The model found nothing to change" : "Stopped. Your text is as it was"));
+    }
+    const { texts, notes } = res.look;
+    host.innerHTML = bothHtml({ texts, notes }, -1);
+    host.querySelectorAll("[data-look]").forEach((btn) => btn.addEventListener("click", () => {
+      close();
+      if (btn.dataset.look === "0") return setStatus("Your text stays as it is");
+      if (currentScene?.path !== scene.path || textarea.value !== text) return setStatus("Not taken over: the text in the editor is another one by now");
+      const start = at + body.length - body.trimStart().length;
+      textarea.value = text.slice(0, start) + texts[1] + text.slice(start + body.trim().length);
+      textarea.dispatchEvent(new Event("input"));
+      setStatus("The second version is in the editor, not saved yet. Undo brings yours back");
+    }));
+  }
+  container.querySelector("#scriv-btn-look")?.addEventListener("click", lookAtScene);
 
   // Inline Add Margin Comment form
   const submitMarginComment = async () => {
@@ -3827,8 +3895,9 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     renderHighlightBanner();
   });
 
-  textarea.addEventListener("input", () => {
+  textarea.addEventListener("input", (ev) => {
     saveConflict.note(currentScene, textarea.value);
+    undoHere.note(ev?.inputType);
     updateProseStats();
     updateHeader(sdk.getState());
   });
@@ -3843,7 +3912,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     } else if ((ev.ctrlKey || ev.metaKey) && ev.altKey && ev.key.toLowerCase() === "k") {
       ev.preventDefault();
       splitCurrentScene();
-    }
+    } else undoHere.key(ev);
   });
 
   // Cards (Corkboard) controls
@@ -4127,7 +4196,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     }
   });
   const unsubSseSync = sdk.onEvent("state_sync", (ev) => {
-    if (ev?.reason === "undo" || ev?.reason === "file_split" || ev?.reason === "files_commit") {
+    if (String(ev?.reason).startsWith("undo") || ev?.reason === "file_split" || ev?.reason === "files_commit") {
       docMetaCache.clear();
       scanManuscriptWorkspace(true)
         .then(async () => {

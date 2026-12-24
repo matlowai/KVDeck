@@ -36,13 +36,18 @@ export function extractAtPathQuery(text = "", cursorPos = null) {
   const s = String(text || "");
   const pos = cursorPos == null ? s.length : Math.min(s.length, Math.max(0, Number(cursorPos)));
   const before = s.slice(0, pos);
-  const m = before.match(/(?:^|\s)@([^\s@]*)$/);
+  const m = before.match(/(?:^|\s)@("[^"\n]*|[^\s@]*)$/);
   if (!m) return null;
   return {
-    query: m[1] || "",
+    query: m[1].replace(/^"/, ""),
     startIndex: pos - m[1].length - 1,
     endIndex: pos,
   };
+}
+
+/** How a file is named in a question. One with blanks in it needs quotes, or only its first word would count. */
+export function atName(path) {
+  return /\s/.test(path) ? `@"${path}"` : `@${path}`;
 }
 
 export function filterWorkspacePaths(files = [], query = "") {
@@ -150,7 +155,7 @@ export function createSlashComposerController({
     if (mode === "at" && lastAtRange) {
       const before = input.value.slice(0, lastAtRange.startIndex);
       const after = input.value.slice(lastAtRange.endIndex);
-      input.value = `${before}@${picked} ${after}`.trimStart();
+      input.value = `${before}${atName(picked)} ${after}`.trimStart();
       hide();
       input.focus();
       onSyncComposerButtons?.();

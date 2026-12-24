@@ -8,13 +8,16 @@
 
 import { authFetch, buildHeaders } from "./api_client.js";
 
-export async function streamPostSse(url, body, handlers) {
-  const resp = await authFetch(url, {
+/** `handlers` may have `signal`, and `onNamed` for the name of the answer (Stop). `send`: for a page with a session of its own. */
+export async function streamPostSse(url, body, handlers, send = authFetch) {
+  const resp = await send(url, {
     method: "POST",
     headers: buildHeaders(true),
     body: JSON.stringify(body || {}),
     cache: "no-store",
+    signal: handlers?.signal,
   });
+  handlers?.onNamed?.(resp.headers?.get("X-KVDeck-Answer"));
   if (!resp.ok || !resp.body) {
     const txt = await resp.text().catch(() => "");
     throw new Error(txt || `SSE HTTP ${resp.status} on ${url}`);

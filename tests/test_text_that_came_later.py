@@ -379,6 +379,7 @@ const guard = cut("  const saveConflict = ", "\n\n");
 const page = SKIN === "code_ide"
   ? new Function("mountSaveConflict", "container", "textarea", "statusLeft", "sdk", "nothing",
       `let currentFile = null, highlightRange, activeTab = "editor"; const updateEditorHeader = nothing, renderGutter = nothing, refreshPreview = nothing;
+      const undoHere = { opened() {}, saved() {} };  // has its own tests
       ${guard}\n${cut("  async function openFile", "  async function exciseSelection")}
       return { open: openFile, save: saveCurrentFile, file: () => currentFile };`)(mountSaveConflict, container, textarea, statusLeft, sdk, nothing)
   : new Function("mountSaveConflict", "container", "textarea", "setStatus", "sdk", "nothing", "later",
@@ -386,6 +387,7 @@ const page = SKIN === "code_ide"
       const showScenesList = nothing, renderHighlightBanner = nothing, updateProseStageVisibility = nothing, syncFrontmatterInspectorFromText = nothing,
         updateProseStats = nothing, loadCommentsForCurrentScene = later, parseFrontmatter = () => ({}), onPhone = () => false, updateHeader = nothing,
         renderBinderList = nothing, scanManuscriptWorkspace = later;
+      const undoHere = { opened() {}, saved() {} };  // has its own tests
       ${guard}\n${cut("  async function openScene", "  function renderHighlightBanner")}
       return { open: openScene, save: saveCurrentScene, file: () => currentScene };`)(mountSaveConflict, container, textarea, setStatus, sdk, nothing, later);
 const disk = (n = "a.md") => { try { return fs.readFileSync(`${WS}/${n}`, "utf8"); } catch { return null; } };

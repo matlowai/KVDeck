@@ -224,13 +224,17 @@ def resolve_session_path(
 
 
 def parse_positional_prompt_args(prompt_args: Sequence[str]) -> tuple[list[str], str]:
-    """Split positional CLI arguments into `(at_file_refs, message_text)`."""
+    """Split positional CLI arguments into `(at_file_refs, message_text)`.
+
+    Files in front of the question are only attached. One inside a sentence (`Explain @a.py to me`) keeps its name there."""
     file_refs: list[str] = []
     msg_parts: list[str] = []
     for tok in prompt_args:
         s = str(tok)
         if s.startswith("@") and len(s) > 1:
             file_refs.append(s[1:])
+            if msg_parts:
+                msg_parts.append(f'"{s[1:]}"' if " " in s else s[1:])
         else:
             msg_parts.append(s)
     return file_refs, " ".join(msg_parts).strip()

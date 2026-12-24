@@ -25,6 +25,7 @@ import {
   serializeSwarmPromote,
   streamPostSse,
 } from "./sdk_serializers.js";
+import { files } from "./skin_sdk_files.js";
 
 export const IFRAME_RESERVED_WEBMCP_NAMESPACES = new Set([
   "ui",
@@ -207,38 +208,7 @@ export function createSkinSdkShim({
         return () => localListeners.get(name)?.delete(fn);
       },
     },
-    files: {
-      list: (prefix = "") => requestJson(`/api/studio/files?prefix=${encodeURIComponent(prefix)}`),
-      read: (path) => requestJson(`/api/studio/file?path=${encodeURIComponent(path)}`),
-      write: (path, content, opts = {}) =>
-        requestJson("/api/studio/file", {
-          method: "PUT",
-          body: {
-            path,
-            content,
-            auto_mount_hot: opts.autoMountHot !== false,
-            expected_revision: opts.expectedRevision ?? null,
-            expected_hash: opts.expectedHash ?? null,
-            preserve_slot: opts.preserveSlot !== undefined ? opts.preserveSlot : null,
-          },
-        }),
-      commit: (edits, opts = {}) =>
-        requestJson("/api/studio/files/commit", {
-          method: "POST",
-          body: { edits, auto_mount_hot: Boolean(opts.autoMountHot) },
-        }),
-      split: ({ path, splitOffset, newPath = null, newTitle = null, expectedHash = null } = {}) =>
-        requestJson("/api/studio/files/split", {
-          method: "POST",
-          body: {
-            path,
-            split_offset: splitOffset,
-            new_path: newPath,
-            new_title: newTitle,
-            expected_hash: expectedHash,
-          },
-        }),
-    },
+    files,
     checks: {
       list: () => requestJson("/api/studio/checks"),
       run: () => requestJson("/api/studio/checks/run", { method: "POST", body: {} }),
@@ -334,6 +304,8 @@ export function createSkinSdkShim({
           method: "POST",
           body: { thread_id: threadId, title, turn_index: turnIndex, harness_overrides: harnessOverrides },
         }),
+      look: (body, handlers) => streamPostSse("/api/studio/chat/look_again", body, handlers),
+      stop: (answerId) => requestJson("/api/studio/chat/stop", { method: "POST", body: { answer_id: answerId } }),
     },
     perf: { get: () => requestJson("/api/studio/perf") },
     sigkv: {

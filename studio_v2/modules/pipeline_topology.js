@@ -100,6 +100,8 @@ export function renderBackbonePopover(
     onBackboneSelected = () => {},
     onProbeUpdated = () => {},
     onOpenSettings = () => {},
+    whoHtml = "",
+    onAnswerWith = () => {},
   } = {},
 ) {
   if (!popoverEl) return;
@@ -132,7 +134,7 @@ export function renderBackbonePopover(
     })
     .join("");
 
-  popoverEl.innerHTML = `
+  popoverEl.innerHTML = `${whoHtml}
     <div class="popover-section">
       <div class="popover-label-row">
         <span class="popover-label">LLM Backbone (Live Hot-Swap)</span>
@@ -152,6 +154,12 @@ export function renderBackbonePopover(
       <button type="button" class="btn btn-ghost btn-xs" data-pop-open-pipeline="1">Full Pipeline Settings…</button>
     </div>
   `;
+
+  popoverEl.querySelectorAll("[data-answer-with]").forEach((btn) => btn.addEventListener("click", () => onAnswerWith(btn.dataset.answerWith)));
+  popoverEl.querySelector("[data-connect-cloud]")?.addEventListener("click", () => {
+    popoverEl.classList.add("is-hidden");
+    onOpenSettings("models_cloud");
+  });
 
   popoverEl.querySelectorAll("[data-pop-policy]").forEach((btn) => {
     btn.addEventListener("click", () => onSelectPolicy(btn.dataset.popPolicy));

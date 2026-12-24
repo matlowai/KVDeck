@@ -142,6 +142,7 @@ export function createCloudProvidersUiController({
     const orp = cs.providers?.openrouter || {};
     const oai = cs.providers?.openai_compat || {};
     const ant = cs.providers?.anthropic || {};
+    const gem = cs.providers?.gemini || {};
 
     host.innerHTML = `
       <div class="subcard">
@@ -231,8 +232,25 @@ export function createCloudProvidersUiController({
               ${ant.connected ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-cloud-disconnect="anthropic">Disconnect</button>` : ""}
             </div>
           </form>
-        </div>`
-          : `<div class="muted-xs" style="padding:4px 2px;">Cloud providers are hidden while local-only mode is active. Toggle Enable Cloud Models above to configure OpenRouter, OpenAI-compatible, or Anthropic endpoints.</div>`
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>Google Gemini API</span>
+            <span class="pill ${gem.connected ? "pill-emerald" : "pill-mono"}">${gem.connected ? `${escapeHtml(gem.masked_key)} · ${escapeHtml(formatStorageBackendBadge(gem.storage_backend))}` : "Disconnected"}</span>
+          </div>
+          ${gem.base_url ? `<div class="muted-xs">Questions go to ${escapeHtml(gem.base_url)}</div>` : ""}
+          <form id="cloud-gem-form" class="form-stack">
+            <div class="form-row">
+              <input id="cloud-gem-model" class="input input-sm mono" value="${escapeHtml(gem.default_model || "")}" placeholder="Model ID" />
+              <input id="cloud-gem-key" type="password" autocomplete="off" class="input input-sm mono" placeholder="Gemini API key (server-side only)" />
+              <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+              ${gem.connected ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-cloud-disconnect="gemini">Disconnect</button>` : ""}
+            </div>
+          </form>
+        </div>
+        <div class="muted-xs" style="padding:4px 2px;">A connected Claude, Gemini or OpenAI model answers only where you choose it: in the chat, at the model's name.</div>`
+          : `<div class="muted-xs" style="padding:4px 2px;">Cloud providers are hidden while local-only mode is active. Toggle Enable Cloud Models above to configure OpenRouter, OpenAI-compatible, Anthropic or Gemini endpoints.</div>`
       }
     `;
 
@@ -374,23 +392,25 @@ export function createCloudProvidersUiController({
       }
     });
 
-    host.querySelector("#cloud-ant-form")?.addEventListener("submit", async (ev) => {
-      ev.preventDefault();
-      const key = host.querySelector("#cloud-ant-key")?.value?.trim();
-      const payload = {
-        provider: "anthropic",
-        default_model: host.querySelector("#cloud-ant-model")?.value?.trim(),
-      };
-      if (key) payload.api_key = key;
-      try {
-        cloudState = await api.updateCloudProviders(payload);
-        state.cloudProviders = cloudState;
-        renderInto(host);
-        showToast("Saved Anthropic provider (key stored server-side)");
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
+    for (const [short, provider, name] of [["ant", "anthropic", "Anthropic"], ["gem", "gemini", "Gemini"]]) {
+      host.querySelector(`#cloud-${short}-form`)?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const key = host.querySelector(`#cloud-${short}-key`)?.value?.trim();
+        const payload = {
+          provider,
+          default_model: host.querySelector(`#cloud-${short}-model`)?.value?.trim(),
+        };
+        if (key) payload.api_key = key;
+        try {
+          cloudState = await api.updateCloudProviders(payload);
+          state.cloudProviders = cloudState;
+          renderInto(host);
+          showToast(`Saved ${name} provider (key stored server-side)`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      });
+    }
 
     host.querySelectorAll("[data-cloud-disconnect]").forEach((btn) => {
       btn.addEventListener("click", async () => {

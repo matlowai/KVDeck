@@ -55,6 +55,8 @@ import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./m
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
+import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
+import { answeredLine, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
 
 // Back-compat re-exports for existing unit tests & consumers
 export {
@@ -244,13 +246,21 @@ function renderChrome() {
   if ($("conn-dot")) $("conn-dot").className = `status-dot ${live ? "dot-live" : "dot-warn"}`;
   if ($("cursor-badge")) $("cursor-badge").textContent = `c${state.latestCursor}`;
 
-  const shortModel = modelId.length > 22 ? `${modelId.slice(0, 20)}…` : modelId;
+  const cloud = chosenModel(state);
+  const answers = modelLabel(state) || modelId;
+  const shortModel = answers.length > 22 ? `${answers.slice(0, 20)}…` : answers;
   if ($("composer-model-label")) $("composer-model-label").textContent = shortModel;
   if ($("composer-policy-tag")) {
-    $("composer-policy-tag").textContent = state.policyMode === "legacy" ? "Flat" : "KV-OS";
+    $("composer-policy-tag").textContent = cloud ? "Cloud" : state.policyMode === "legacy" ? "Flat" : "KV-OS";
   }
   if ($("hero-subtitle")) {
-    $("hero-subtitle").textContent = `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
+    $("hero-subtitle").textContent = cloud ? [cloud.name, cloud.model].filter(Boolean).join(" · ") : `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
+  }
+  const cloudNote = $("cloud-note");
+  if (cloudNote) {
+    const said = noteHtml(state);
+    if (cloudNote.dataset.said !== said) cloudNote.innerHTML = cloudNote.dataset.said = said;
+    cloudNote.classList.toggle("is-hidden", !said);
   }
   document.querySelectorAll(".chip-btn[data-policy]").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.policy === state.policyMode);
@@ -348,7 +358,8 @@ function syncComposerButtons() {
   stopper.show();
 }
 
-function renderChatMessages() {
+/** `stay`: something changed within an answer, so the page does not jump to the end. */
+function renderChatMessages({ stay = false } = {}) {
   const stage = $("chat-stage");
   const host = $("chat-messages");
   if (!stage || !host) return;
@@ -360,6 +371,8 @@ function renderChatMessages() {
     renderWorkspaceChatFeed();
     return;
   }
+  const mixed = isMixed(state);
+  const at = host.scrollTop;
   host.innerHTML = state.chatTurns
     .map((t, idx) => {
       const actionBar = renderMessageActionBarHtml(t, idx);
@@ -383,9 +396,13 @@ function renderChatMessages() {
         if (effMax) parts.push(`${fmtNum(effMax)} max`);
         metaLine = `<div class="msg-meta-line dev-only">${escapeHtml(parts.join(" · "))}</div>`;
       } else if (t.streaming) {
-        metaLine = `<div class="msg-meta-line">Generating… (type in composer to steer mid-thought via SIGKV)</div>`;
+        metaLine = t.answerWith
+          ? `<div class="msg-meta-line">${escapeHtml(t.answerWith)} is writing…</div>`
+          : `<div class="msg-meta-line">Generating… (type in composer to steer mid-thought via SIGKV)</div>`;
       }
       const readAgain = t.receipt?.second_reader?.note;
+      const who = t.streaming ? "" : answeredLine(t, mixed);
+      const whoLine = who ? `<div class="msg-meta-line msg-who">${escapeHtml(who)}</div>` : "";
       const stopped = stoppedLine(t);
       const askAgain = stopped && !t.content && state.chatTurns[idx - 1]?.role === "user"
         ? `<button type="button" class="msg-act-btn" data-ask-again="edit" data-idx="${idx}">Edit question</button><button type="button" class="msg-act-btn" data-ask-again="send" data-idx="${idx}">Send again</button>`
@@ -405,9 +422,12 @@ function renderChatMessages() {
             </div>
             <div class="msg-assistant-content">
               ${thinkBlock}
-              <div class="msg-body">${renderedBody}</div>
+              ${t.comparing && t.receipt?.second_look
+                ? bothHtml(t.receipt.second_look, t.receipt.second_look.shown, `data-idx="${idx}"`)
+                : `<div class="msg-body">${renderedBody}</div>`}
+              ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
-              ${cardLine}${stoppedRow}${metaLine}
+              ${cardLine}${stoppedRow}${whoLine}${metaLine}
               ${actionBar}
             </div>
           </div>
@@ -415,7 +435,7 @@ function renderChatMessages() {
       `;
     })
     .join("");
-  host.scrollTop = host.scrollHeight;
+  host.scrollTop = stay ? at : host.scrollHeight;
   renderWorkspaceChatFeed();
 }
 
@@ -427,7 +447,7 @@ function renderWorkspaceChatFeed() {
         .slice(-24)
         .map(
           (t) =>
-            `<div class="kv-mini"><div class="kv-mini-label">${escapeHtml(t.role === "user" ? "You" : "KVDeck")}</div><div class="kv-mini-val" style="white-space:pre-wrap;">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div></div>`,
+            `<div class="kv-mini"><div class="kv-mini-label">${escapeHtml(t.role === "user" ? "You" : t.receipt?.answered_by?.name || t.answerWith || "KVDeck")}</div><div class="kv-mini-val" style="white-space:pre-wrap;">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div></div>`,
         )
         .join("")
     : `<div class="muted-xs">Chat turns appear here while working inside Chronicler, Code IDE, Graph, or 3D Bus.</div>`;
@@ -541,14 +561,29 @@ function toggleEphemeralMode() {
   showToast(msg);
 }
 
+/** For this conversation, from the next question on. */
+async function answerWith(choice) {
+  try {
+    if (state.privateDraft) state.draftAnswerWith = choice;
+    else await requestJson("/api/studio/threads/answer_with", { method: "POST", body: { thread_id: state.studioState?.activeThreadId, choice } });
+    $("backbone-popover")?.classList.add("is-hidden");
+    await refreshLightState();
+    renderChatMessages();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
 async function streamAssistantReply(msg, assistantTurn) {
   const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
   const reqIncognito = Boolean(state.ephemeralMode);
   const streamThreadId = state.studioState?.activeThreadId || assistantTurn.threadId || null;
   const isMultiSwipe = Array.isArray(assistantTurn.swipes) && assistantTurn.swipes.length > 1;
+  const choice = choiceOf(state);
+  assistantTurn.answerWith = choice && (chosenModel(state).name || modelLabel(state));
   state.chatStreaming = true;
   const run = stopper.begin();
-  sigkvCtrl?.syncComposerStreamingMode(true);
+  if (!choice) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
   renderChatMessages();
 
   try {
@@ -562,6 +597,7 @@ async function streamAssistantReply(msg, assistantTurn) {
         ephemeral: reqIncognito,
         incognito: reqIncognito,
         codingAgent: Boolean(state.codingAgentMode),
+        answerWith: choice,
       },
       {
         signal: run.signal,
@@ -690,6 +726,66 @@ async function streamAssistantReply(msg, assistantTurn) {
   }
 }
 
+/** Another version of an answer is shown, and counts for the next question. */
+function showVersion(turn, content, receipt) {
+  ensureTurnSwipes(turn);
+  Object.assign(turn, { content, receipt });
+  Object.assign(turn.swipes[turn.activeSwipe], { content, receipt });
+}
+
+async function lookAtAnswerAgain(idx) {
+  if (state.chatStreaming || state.changingThread) return showToast("Wait for the current answer to finish", true);
+  const turn = state.chatTurns[idx];
+  const choice = choiceOf(state);
+  const who = choice ? chosenModel(state).name || modelLabel(state) : "The model";
+  const question = state.chatTurns.slice(0, idx).reverse().find((t) => t.role === "user")?.content || "";
+  const kept = turn.serverTurnId && !turn.localOnly;
+  const progress = (text) => {
+    turn.looking = text;
+    renderChatMessages({ stay: true });
+  };
+  state.chatStreaming = true;
+  const run = stopper.begin();
+  progress(`${who} reads it again…`);
+  try {
+    const res = await lookAgain({
+      thread_id: turn.threadId || state.studioState?.activeThreadId, context_mode: state.ephemeralMode ? "legacy" : state.policyMode, answer_with: choice,
+      ...(kept ? { turn_id: turn.serverTurnId } : { task: question, draft: turn.content }),
+    }, { who, progress, signal: run.signal, onNamed: run.named });
+    if (res.look) showVersion(turn, res.look.texts[1], res.turn?.receipt || { ...turn.receipt, second_look: res.look });
+    else showToast(res.error || (res.nothing ? `${who} found nothing to change.` : "Stopped. The answer is as it was."), Boolean(res.error));
+  } catch (err) {
+    showToast(run.note() || err.message, true);
+  } finally {
+    turn.looking = "";
+    state.chatStreaming = false;
+    run.end();
+    renderChatMessages({ stay: true });
+    refreshLightState().catch(() => {});
+  }
+}
+
+/** `what`: "again", "both", or the number of a version. */
+async function pickVersion(idx, what) {
+  if (what === "again") return lookAtAnswerAgain(idx);
+  const turn = state.chatTurns[idx];
+  const look = turn?.receipt?.second_look;
+  if (!look || state.chatStreaming) return;
+  turn.comparing = what === "both" && !turn.comparing;
+  const shown = Number(what);
+  if (what !== "both" && shown !== look.shown) {
+    try {
+      const res = turn.localOnly ? null : await requestJson("/api/studio/chat/look_again/choose", {
+        method: "POST", body: { thread_id: turn.threadId, turn_id: turn.serverTurnId, shown },
+      });
+      showVersion(turn, look.texts[shown], res?.turn?.receipt || { ...turn.receipt, second_look: { ...look, shown } });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+  renderChatMessages({ stay: true });
+}
+
 async function regenerateAssistantTurn(idx) {
   if (state.chatStreaming) return;
   const turn = state.chatTurns[idx];
@@ -759,6 +855,9 @@ async function handleSendChat(evt) {
       await ending;
       return handleSendChat(evt);
     }
+    const looking = state.chatTurns.some((t) => t.looking);
+    const writing = looking ? "The model" : state.chatTurns.find((t) => t.streaming)?.answerWith;
+    if (writing) return showToast(`${writing} cannot be steered ${looking ? "while it looks at an answer" : "while it writes"}. Your text stays in the box; stop it or wait.`);
     if (input) {
       input.value = "";
       input.style.height = "auto";
@@ -784,6 +883,7 @@ async function handleSendChat(evt) {
     return;
   }
 
+  slashComposer?.hide();
   if (state.clearPromptOnSubmit) {
     input.value = "";
     input.style.height = "auto";
@@ -895,6 +995,8 @@ function renderBackboneMenu() {
   renderBackbonePopover($("backbone-popover"), state.topology, {
     policyMode: state.policyMode,
     probeMap: state.probeMap,
+    whoHtml: whoSectionHtml(state, state.topology?.brain?.active?.model_id || state.capabilities?.deployment?.model_id || ""),
+    onAnswerWith: answerWith,
     onSelectPolicy(pol) {
       state.policyMode = pol;
       renderChrome();
@@ -924,6 +1026,7 @@ async function changeThread(threadId = null, projectId = null) {
   if (!threadId && state.ephemeralMode) {
     // A new incognito conversation must not create a persistent thread.
     state.privateDraft = true;
+    state.draftAnswerWith = "";
     state.chatTurns = [];
     switchDoor("chat");
     renderChatMessages();
@@ -1529,6 +1632,13 @@ function wireEvents() {
   layoutModes.wire();
   threadMenu.wire();
   cloudProvidersUi.wire();
+  cloudProvidersUi.refreshCloudState();
+  $("cloud-note")?.addEventListener("click", async (ev) => {
+    if (ev.target.closest("[data-answer-with]")) await answerWith("");
+    if (!ev.target.closest("[data-cloud-told]")) return;
+    await requestJson("/api/studio/threads/answer_with", { method: "POST", body: { told: true } }).catch((err) => showToast(err.message, true));
+    await refreshLightState();
+  });
   appearancePrefs.wire();
   deskCtrl.wire();
 
@@ -1603,6 +1713,8 @@ function wireEvents() {
   $("chat-messages")?.addEventListener("click", (e) => {
     const b = e.target.closest("[data-ask-again]");
     if (b) askAgain(Number(b.dataset.idx), b.dataset.askAgain === "send");
+    const version = e.target.closest("[data-look]");
+    if (version) pickVersion(Number(version.dataset.idx), version.dataset.look);
   });
   stopper.wire();
   $("chat-input")?.addEventListener("input", (e) => {
@@ -1675,6 +1787,7 @@ function wireEvents() {
     e.stopPropagation();
     $("plus-popover")?.classList.add("is-hidden");
     renderBackboneMenu();
+    cloudProvidersUi.refreshCloudState().then(renderBackboneMenu);
     const closed = $("backbone-popover")?.classList.toggle("is-hidden");
     $("btn-policy-chip")?.setAttribute("aria-expanded", String(!closed));
   });

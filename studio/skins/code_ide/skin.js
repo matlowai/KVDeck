@@ -19,6 +19,7 @@ import { mountTimelineDawPanel } from "/viz_timeline_daw.js";
 import { renderVirtualAddressRuler, renderConservationSparkline } from "/viz_addr_ruler.js";
 import { createSwarmGanttController } from "/viz_swarm_gantt.js";
 import { mountSaveConflict } from "/save_conflict.js";
+import { mountUndo } from "/undo_here.js";
 
 const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
@@ -332,6 +333,8 @@ export async function mount(sdk, container, ctx) {
             <button data-fold id="ide-btn-mount-hot" class="btn btn-xs btn-emerald" title="Mount as Hot T2 on GPU" disabled>🔥 Hot T2</button>
             <button data-fold id="ide-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV" disabled>✂ Excise Selection</button>
             <button data-fold id="ide-btn-wrap" class="btn btn-xs" title="Toggle line soft-wrap">↩ Wrap</button>
+            <button id="ide-btn-undo" class="btn btn-xs" aria-label="Undo" disabled>↶<span class="ide-wide-only"> Undo</span></button>
+            <button id="ide-btn-redo" class="btn btn-xs" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" hidden>↷</button>
             <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)" disabled><span>💾 Save<span class="ide-wide-only"> (Ctrl+S)</span></span></button>
           </div>
         </div>
@@ -552,6 +555,12 @@ export async function mount(sdk, container, ctx) {
     file: () => currentFile, changed: (paths) => sdk.ui.emitLocal("unsaved_files", { paths }),
   });
 
+  const undoHere = mountUndo({
+    textarea, undoButton: container.querySelector("#ide-btn-undo"), redoButton: container.querySelector("#ide-btn-redo"),
+    file: () => currentFile, settled: () => saving, lastStep: sdk.files.lastStep, takeBack: sdk.files.takeBack,
+    open: openFile, say: (text) => (statusLeft.textContent = text), tell: (message) => sdk.ui.emitLocal("toast", { message }),
+  });
+
   const arenaCtrl = mountArenaPanel(sdk, container.querySelector("#ide-arena-host"), {
     onActivateArenaTab: () => sdk.ui.openTab("arena"),
   });
@@ -681,6 +690,7 @@ export async function mount(sdk, container, ctx) {
       const isProseFile = /\.(md|markdown|mdx|txt)$/i.test(data.path || "");
       textarea.classList.toggle("soft-wrap", isProseFile);
       container.querySelector("#ide-btn-wrap")?.classList.toggle("btn-accent", isProseFile);
+      undoHere.opened();
       updateEditorHeader(sdk.getState());
       renderGutter();
       if (activeTab === "preview") refreshPreview();
@@ -709,12 +719,14 @@ export async function mount(sdk, container, ctx) {
         preserveSlot: true,
         expectedHash: hash,
       });
+      const from = file.path;
       file.path = to;
       file.originalContent = content;
       file.contentHash = res.content_hash;
       file.revision = res.revision || file.revision + 1;
       file.brick_id = res.brick?.id || file.brick_id;
       saveConflict.saved(file);
+      undoHere.saved(file, from);
       const mbr = res.mid_bus_receipt;
       if (mbr && mbr.back_count > 0) {
         statusLeft.textContent = `✓ MID-BUS PATCHED ${file.path} (slot #${mbr.slot_num}/${mbr.total_bricks} · ${mbr.patch_extract_ms}ms) · ${mbr.front_count} front + ${mbr.back_count} back UNTOUCHED (0ms · RoPE ${mbr.compose_ms}ms)`;
@@ -1821,8 +1833,9 @@ export async function mount(sdk, container, ctx) {
   document.addEventListener("click", onDocClick);
 
   // Editor events & Ctrl+S
-  textarea.addEventListener("input", () => {
+  textarea.addEventListener("input", (ev) => {
     saveConflict.note(currentFile, textarea.value);
+    undoHere.note(ev?.inputType);
     renderGutter();
     updateEditorHeader(sdk.getState());
   });
@@ -1833,7 +1846,10 @@ export async function mount(sdk, container, ctx) {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
       saveCurrentFile();
-    }
+    } else undoHere.key(ev);
+  });
+  const unsubUndo = sdk.onEvent("state_sync", (ev) => { // Undo from another place, in the chat for example
+    if (String(ev?.reason).startsWith("undo:") && currentFile && !saveConflict.kept(currentFile.path)) openFile(currentFile.path);
   });
 
   container.querySelector("#ide-btn-save").addEventListener("click", () => saveCurrentFile());
@@ -2858,6 +2874,7 @@ export async function mount(sdk, container, ctx) {
       unsubTab();
       unsubTheme();
       unsubOpen();
+      unsubUndo();
       unsubMemOpen();
       unsubPerf();
       unsubSwarmTick();

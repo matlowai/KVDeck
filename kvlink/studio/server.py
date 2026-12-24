@@ -38,7 +38,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
-from kvlink.studio import second_try, stopping
+from kvlink.studio import cloud_chat, second_look, second_try, stopping
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -1276,6 +1276,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     after_cursor = None
             sid = (qs.get("session_id") or [None])[0]
             self._handle_sse_events(view=view, after_cursor=after_cursor, session_id=sid)
+            return
+
+        if path == "/api/studio/undo":  # what an editor's Undo would take back in this file
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Only the person sees the steps"})
+                return
+            try:
+                self.send_json(200, {"ok": True, "step": self.kernel.last_step_in((qs.get("path") or [""])[0])})
+            except (PermissionError, ValueError) as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/files":
@@ -4177,6 +4188,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/threads/answer_with":  # which model answers in a conversation; `told`: the person has read what leaves
+            choice = str(body.get("choice") or "").strip()
+            try:
+                if view.principal != "human":
+                    raise PermissionError("Only the person chooses which model answers")
+                if body.get("told"):
+                    self.kernel.time_machine.set_meta("cloud_told", "1")
+                    self.send_json(200, {"ok": True})
+                    return
+                if choice:
+                    self.server.cloud_manager.answerer(choice, asks=False)
+                self.send_json(200, self.kernel.answer_with(str(body.get("thread_id") or self.kernel.active_thread_id), choice))
+            except PermissionError as e:
+                self.send_json(403, {"ok": False, "error": str(e)})
+            except (KeyError, ValueError) as e:
+                self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
         if path == "/api/studio/threads/rename":
             if "horizon_rank" in body:
                 self.send_json(400, {"ok": False, "error": "horizon_rank is immutable and cannot be modified", "code": "IMMUTABLE_HORIZON"})
@@ -5082,6 +5111,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(400, build_cockpit_error("INVALID_MISSION_CONTROL_RESOLVE", str(e)))
             return
 
+        if path == "/api/studio/chat/look_again":
+            with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")):
+                self._handle_look_again(body, view=view)
+            return
+
+        if path == "/api/studio/chat/look_again/choose":
+            try:
+                turn = second_look.choose(self.kernel, str(body.get("thread_id") or ""), str(body.get("turn_id") or ""), int(body.get("shown") or 0))
+                self.send_json(200, {"ok": True, "turn": turn})
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e.args[0])})
+            return
+
         if path == "/api/studio/chat":
             with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")):
                 self._handle_streaming_chat(body, view=view)
@@ -5249,7 +5291,41 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if (answer := stopping.current()) is not None:
             self.send_header(stopping.HEADER, answer.id)
 
+    def _answerer(self, choice: str, view: Optional[CallerView]) -> tuple[Any, str]:
+        """The page sends the choice that it shows. If that model cannot answer, no other one does in its place: (None, why)."""
+        try:
+            if view is not None and view.principal != "human":
+                raise PermissionError("Only the person can send a question to a cloud model. Nothing was sent.")
+            return self.server.cloud_manager.answerer(choice), ""
+        except (PermissionError, ValueError) as exc:
+            return None, f"{exc} No other model has answered in its place."
+
+    def _handle_look_again(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
+        choice = str(body.get("answer_with") or "").strip()
+        answerer, not_there = self._answerer(choice, view) if choice else (None, "")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self._name_the_answer()
+        self.end_headers()
+        try:
+            if not_there:
+                raise PermissionError(not_there)
+            for ev_name, payload in second_look.look_again(
+                self.kernel, thread_id=str(body.get("thread_id") or self.kernel.active_thread_id), turn_id=str(body.get("turn_id") or ""),
+                task=str(body.get("task") or ""), draft=str(body.get("draft") or ""), answerer=answerer, view=view,
+                context_mode=body.get("context_mode"), max_tokens=int(body.get("max_tokens") or 262144),
+            ):
+                self._send_sse(ev_name, payload)
+        except Exception as e:
+            said = str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)
+            self._send_sse("error", {"error": said if answerer is None else cloud_chat.in_words(answerer, e)})
+            self._send_sse("done", {"ok": False})
+
     def _handle_streaming_chat(self, body: dict[str, Any], view: Optional[CallerView] = None) -> None:
+        choice = str(body.get("answer_with") or "").strip()
+        answerer, not_there = self._answerer(choice, view) if choice else (None, "")
         raw_cloud_provider = str(body.get("cloud_provider") or "").strip().lower()
         raw_model_arg = str(body.get("model_override") or body.get("model") or "").strip()
         if not raw_cloud_provider and ":" in raw_model_arg:
@@ -5258,7 +5334,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 raw_cloud_provider = prefix.lower()
                 raw_model_arg = rest.strip()
 
-        if raw_cloud_provider:
+        if raw_cloud_provider and not choice:
             if not self.server.cloud_manager.enable_cloud_models:
                 self.send_json(
                     403,
@@ -5394,6 +5470,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         try:
+            if not_there:
+                raise PermissionError(not_there)
             is_ephemeral = bool(body.get("ephemeral", False) or body.get("incognito", False))
             for ev_name, payload in self.kernel.stream_chat(
                 message=str(body.get("message") or ""),
@@ -5410,6 +5488,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 backend_url_override=str(raw_backend_override).strip() if raw_backend_override else None,
                 lane_id=str(body["lane_id"]).strip() if body.get("lane_id") else None,
                 ephemeral=is_ephemeral,
+                **({"answerer": answerer} if answerer is not None else {}),
             ):
                 try:
                     self._send_sse(ev_name, payload)
@@ -5417,7 +5496,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     if not stopping.stopped():
                         raise
         except Exception as e:
-            self._send_sse("error", {"error": str(e)})
+            self._send_sse("error", {"error": str(e) if answerer is None else cloud_chat.in_words(answerer, e)})
             self._send_sse("done", {"ok": False})
 
 

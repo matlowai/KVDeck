@@ -7,6 +7,7 @@
  *  - 1-Click Export: Markdown, JSONL, Self-Contained HTML, and `.kvcore/` bundle
  */
 import { api } from "./api_client.js";
+import { lookButton } from "./look_again.js";
 import { downloadJson, escapeHtml, showToast } from "./utils.js";
 
 const DISPLAY_FILTERS_KEY = "kvdeck_v2_display_filters";
@@ -246,6 +247,7 @@ export function renderMessageActionBarHtml(turn, idx) {
     <div class="msg-hover-bar" role="toolbar" aria-label="Assistant message actions">
       ${swipePager}
       <button type="button" class="msg-act-btn" data-msg-act="regenerate" data-msg-idx="${idx}">Regenerate</button>
+      ${lookButton(turn, idx)}
       <button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}">Fork</button>
       <button type="button" class="msg-act-btn" data-msg-act="inspect" data-msg-idx="${idx}">Inspect</button>
       <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}">Episode</button>

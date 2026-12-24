@@ -279,6 +279,8 @@ export function createStudioSDK() {
 
     files: {
       list: (prefix = "") => apiFetch(`/api/studio/files?prefix=${encodeURIComponent(prefix)}`),
+      lastStep: (path) => apiFetch(`/api/studio/undo?path=${encodeURIComponent(path)}`).then((r) => r.step),
+      takeBack: (eventId) => apiFetch("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
       read: (path) => apiFetch(`/api/studio/file?path=${encodeURIComponent(path)}`),
       write: (path, content, opts = {}) =>
         apiFetch("/api/studio/file", {
@@ -1224,6 +1226,11 @@ export function createStudioSDK() {
         }),
 
       stop: (answerId) => apiFetch("/api/studio/chat/stop", { method: "POST", body: { answer_id: answerId } }),
+
+      async look(body, handlers) {
+        const { streamPostSse } = await import("/v2/modules/sdk_serializers.js");
+        await streamPostSse("/api/studio/chat/look_again", body, handlers, authFetch);
+      },
 
       async send(message, handlers = {}, opts = {}) {
         const reqModel = typeof opts.model === "string" ? opts.model.trim() : "";

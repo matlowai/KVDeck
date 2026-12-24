@@ -19,6 +19,7 @@
 }
 .ide-panel.active { display: flex; }
 
+#ide-btn-redo[hidden] { display: none; }
 .ide-toolbar {
   display: flex;
   align-items: center;

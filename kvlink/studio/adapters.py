@@ -3139,6 +3139,15 @@ class HeliosAdapter:
         yield done_ev
 
 
+def _named(tokens_in: int, from_cache: int, tokens_out: int) -> dict[str, Any]:
+    """What a service itself says that it has counted, all input together; nothing if it names no numbers.
+
+    The names of the fields, read on December 24, 2026: https://platform.claude.com/docs/en/build-with-claude/context-windows (three
+    parts of the input), https://aistudio.google.com/api-reference/generate-content (the prompt includes what was cached; thinking
+    apart) and https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create."""
+    return {"named_usage": {"in": tokens_in, "from_cache": from_cache, "out": tokens_out}} if tokens_in else {}
+
+
 class OpenAIFallbackAdapter:
     """Standard OpenAI-compatible prompt-assembly adapter with delimited `sl_{brick_id}_` keys."""
 
@@ -3842,6 +3851,7 @@ class OpenAIFallbackAdapter:
             "dpo_scale": payload.get("dpo_scale", self.dpo_scale),
             "dpo_scale_applied": bool("dpo_scale" in payload),
             "dpo_scale_mode": "live",
+            **_named(int(usage.get("prompt_tokens") or 0), extract_cached_tokens(usage) or 0, int(usage.get("completion_tokens") or 0)),
         }
         if last_loop_ev is not None:
             done_ev["kvlink_loop"] = {k: v for k, v in last_loop_ev.items() if k != "type"}
@@ -3947,7 +3957,7 @@ def _paired_turns(messages: Sequence[Mapping[str, Any]], clean_id: Callable[[str
                 call["failed"] = _tool_failed(call["name"], call["result"])
                 if call["failed"] and not call["result"].strip():
                     call["result"] = "The tool failed and said nothing."
-        turns.append({"role": role, "text": text, "calls": calls})
+        turns.append({"role": role, "text": text, "calls": calls, "cache": bool(msg.get("cache"))})
     return turns
 
 
@@ -4085,6 +4095,7 @@ class CloudAdapter(OpenAIFallbackAdapter):
     """What Claude and Gemini have in common: a limit of the output for each model, an official address, plain words."""
 
     _limits: OutputLimits
+    _MODELS_AT: str  # the path of the service's list of models, which names their limits
     chosen_allowance: int = 0  # for an address of their own: the allowance that a person has typed, above the table's
 
     @property
@@ -4121,6 +4132,28 @@ class CloudAdapter(OpenAIFallbackAdapter):
         asked = enforce_thinking_max_tokens(wanted) if self.is_thinking_model or wanted is None else max(1, int(wanted))
         return min(asked, self._limits.of(model, 0 if self.official else self.chosen_allowance))
 
+    def _input_limit_in(self, model: str, said: Mapping[str, Any]) -> int:
+        raise NotImplementedError
+
+    def input_limit(self, model: str) -> Optional[int]:
+        """The input tokens that one request may have, as the service's list of models says it now. None: it does not say.
+
+        Only the model's name goes there. It is asked once for each model, and again if there was no answer."""
+        known = self.__dict__.setdefault("_input_limits", {})
+        if model not in known:
+            name = urllib.parse.quote(model.removeprefix("models/"), safe="")
+            try:
+                with open_here(urllib.request.Request(f"{self.base_url}/{self._MODELS_AT}/{name}", headers=self.build_headers()), 5.0) as resp:
+                    said = json.loads(resp.read())
+                known[model] = max(0, self._input_limit_in(model, said if isinstance(said, dict) else {}))
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:  # a server that has no such list; anything else may pass
+                    return None
+                known[model] = 0
+            except (http.client.HTTPException, OSError, TypeError, ValueError):
+                return None  # the question itself will tell what is wrong
+        return known[model] or None
+
     def capability(self) -> BackendCapability:
         most = self.output_allowance(self.default_model)
         return replace(super().capability(), default_max_tokens=most, min_max_tokens=min(MIN_THINKING_MAX_TOKENS, most))
@@ -4134,6 +4167,13 @@ class AnthropicAdapter(CloudAdapter):
     """Native Anthropic Messages API (`/v1/messages`) adapter with real `cache_control` breakpoints and SSE parsing."""
 
     name: str = "anthropic"
+    _MODELS_AT = "v1/models"
+
+    def _input_limit_in(self, model: str, said: Mapping[str, Any]) -> int:
+        """https://platform.claude.com/docs/en/api/models/retrieve: `max_input_tokens`, "number or null", is the size of the window.
+        The answer counts in it too (.../build-with-claude/context-windows). Both read on December 24, 2026."""
+        window, answer = int(said.get("max_input_tokens") or 0), self.output_allowance(model)
+        return window - answer if window > answer else window
 
     def __init__(
         self,
@@ -4278,7 +4318,9 @@ class AnthropicAdapter(CloudAdapter):
         for turn in _paired_turns(chat, lambda i: re.sub(r"[^a-zA-Z0-9_-]", "_", i)):
             calls = turn.get("calls") or []
             if not calls:
-                add("assistant" if turn["role"] == "assistant" else "user", turn["text"])
+                marked = turn.get("cache") and turn["text"].strip()  # all up to here stays the same in the next question
+                add("assistant" if turn["role"] == "assistant" else "user",
+                    [{"type": "text", "text": turn["text"], "cache_control": {"type": "ephemeral"}}] if marked else turn["text"])
                 continue
             if not ant_tools:  # nothing says that calls are taken when no tool is declared
                 called = "\n".join(f"[Called {c['name']} with {json.dumps(c['arguments'], ensure_ascii=False)}]" for c in calls)
@@ -4538,6 +4580,7 @@ class AnthropicAdapter(CloudAdapter):
             "max_tokens": int(max_tokens),
             "cache_read_input_tokens": cache_read_tokens,
             "cache_creation_input_tokens": cache_create_tokens,
+            **_named(prompt_tokens + cache_read_tokens + cache_create_tokens, cache_read_tokens, completion_tokens),
         }
 
     def stream_completion(
@@ -4625,6 +4668,11 @@ class GeminiAdapter(CloudAdapter):
 
     name: str = "gemini"
 
+    def _input_limit_in(self, model: str, said: Mapping[str, Any]) -> int:
+        """https://aistudio.google.com/api-reference/models: "Maximum number of input tokens allowed for this model", read on
+        December 24, 2026."""
+        return int(said.get("inputTokenLimit") or 0)
+
     def __init__(
         self,
         *,
@@ -4647,6 +4695,7 @@ class GeminiAdapter(CloudAdapter):
         )
         self.api_key = eff_key
         self.api_version = str(api_version or "v1beta").strip("/")
+        self._MODELS_AT = f"{self.api_version}/models"
         self._memory = _ReplyMemory()
         self._limits = OutputLimits(GEMINI)
 
@@ -4816,6 +4865,7 @@ class GeminiAdapter(CloudAdapter):
         prompt_tokens = 0
         completion_tokens = 0
         reported_think_tokens = 0
+        cached_tokens = 0
         finish_reason: Optional[str] = None
         ended = False
         collected_calls: list[dict[str, Any]] = []
@@ -4855,6 +4905,7 @@ class GeminiAdapter(CloudAdapter):
                 completion_tokens = int(usage["candidatesTokenCount"])
             if usage.get("thoughtsTokenCount") is not None:
                 reported_think_tokens = int(usage["thoughtsTokenCount"])
+            cached_tokens = int(usage.get("cachedContentTokenCount") or cached_tokens)
 
             candidates = ev.get("candidates") or []
             if not candidates:
@@ -4923,6 +4974,7 @@ class GeminiAdapter(CloudAdapter):
             "finish_reason": norm_reason,
             "cutoff": norm_reason == "length",
             "max_tokens": int(max_tokens),
+            **_named(prompt_tokens, cached_tokens, completion_tokens + reported_think_tokens),  # Google counts thinking apart
         }
 
     def stream_completion(

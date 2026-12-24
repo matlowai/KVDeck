@@ -44,13 +44,14 @@ from kvlink.join_table import (
     estimate_tokens,
 )
 from kvlink.studio import brick_fronts as bf
+from kvlink.studio import cloud_chat
 from kvlink.studio import conversation
 from kvlink.studio import cuts
 from kvlink.studio import last_step
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
 from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
-from kvlink.typed_text import as_typed, take_out_files
+from kvlink.typed_text import as_typed, load_named_files
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
     DEFAULT_LOOP_BREAKER_MODE,
@@ -4814,6 +4815,21 @@ class StudioKernel:
         then = "" if one else " Press Undo again for the step before." if self._next_undo(None)[0] else " There is no other step to undo."
         return {"ok": False, "code": "CHANGED_SINCE", "error": f"{shown_name(files[0])} was {what} after this step, so Undo leaves {it}.{then}"}
 
+    def last_step_in(self, rel_path: str) -> Optional[dict[str, Any]]:
+        """What Undo in an editor would take back: the last step that changed the text of this file. None: there is none, or the
+        file itself was made then."""
+        rel = self.guardrails.check_file_access(rel_path, op="read", actor="human")[1]
+        with self._lock:
+            for e in reversed(self.undo_stack):
+                files = {} if e["reverted"] else self._files_before(e)
+                if rel in files:
+                    rev = e["revert"]
+                    return None if files[rel] is None else {
+                        "event_id": e["id"], "label": e["label"], "ts": e["ts"], "files": [f for f in files if f != rel],
+                        "agent": bool(rev.get("in_a_run") or rev.get("agent")),
+                    }
+        return None
+
     def undo_event(self, event_id: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
         """Take one step back. What an agent loaded or took out on its way goes along, so one press is one step that a person knows."""
         while True:
@@ -6414,7 +6430,10 @@ class StudioKernel:
         self._push_undo(
             "file_write",
             f"Saved {rel_posix}",
-            {"path": rel_posix, "previous_bytes": prev_bytes, "wrote": {rel_posix: second_try._mark(new_bytes)}, "in_a_run": before_write is not None},
+            {
+                "path": rel_posix, "previous_bytes": prev_bytes, "wrote": {rel_posix: second_try._mark(new_bytes)},
+                "in_a_run": before_write is not None, "agent": actor == "agent",
+            },
         )
 
         new_hash = _content_hash(content)
@@ -12876,6 +12895,9 @@ class StudioKernel:
                     self.active_lens_id = str(act_thr["project_id"])
                 if isinstance(act_thr.get("w0_snapshot"), dict) and act_thr["w0_snapshot"]:
                     self.working_memory.restore_snapshot(act_thr["w0_snapshot"])
+                for tid, thr in self.threads.items():
+                    if choice := self.time_machine.get_meta(f"answer_with:{tid}"):
+                        thr["answer_with"] = choice
         else:
             with self._lock:
                 main_thr = self.threads.get(self.active_thread_id)
@@ -13376,6 +13398,18 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "thread_moved", "thread_id": tid, "project_id": pid})
         return {"ok": True, "thread": updated}
 
+    def answer_with(self, thread_id: str, choice: str) -> dict[str, Any]:
+        """Which model answers in this conversation from now on: `provider:model` of a service, or empty for the local one."""
+        with self._lock:
+            if thread_id not in self.threads:
+                raise KeyError(f"Unknown thread: {thread_id}")
+            self.threads[thread_id].pop("answer_with", None)
+            if choice:
+                self.threads[thread_id]["answer_with"] = choice
+        self.time_machine.set_meta(f"answer_with:{thread_id}", choice or None)
+        self.emit("state_sync", {"reason": "answer_with", "thread_id": thread_id})
+        return {"ok": True, "thread_id": thread_id, "answer_with": choice}
+
     def delete_thread(self, thread_id: str) -> dict[str, Any]:
         tid = str(thread_id or "").strip()
         with self._lock:
@@ -13392,6 +13426,7 @@ class StudioKernel:
             else:
                 next_tid = self.active_thread_id
         self.time_machine.delete_thread(tid)
+        self.time_machine.set_meta(f"answer_with:{tid}", None)
         self.time_machine.set_meta("active_thread_id", next_tid)
         self.emit("state_sync", {"reason": "thread_deleted", "deleted_id": tid, "active_thread_id": next_tid})
         return {"ok": True, "deleted_id": tid, "active_thread_id": next_tid}
@@ -13631,6 +13666,8 @@ class StudioKernel:
         self._apply_thread_harness_overrides(overrides)
 
         self.time_machine.save_thread(child)
+        if choice := parent_snap.get("answer_with"):
+            self.answer_with(new_id, choice)
         self.time_machine.set_meta("active_thread_id", new_id)
         self.time_machine.copy_frames_for_fork(parent_id, new_id, eff_idx)
         self.time_machine.record_standalone_span(
@@ -14474,7 +14511,8 @@ class StudioKernel:
         Mythos 5.2 fix: hazardous `-brick` substring sniffing (where `-py` evicted the first brick
         containing `py`) is completely removed.
 
-        Everything else reaches the model as it was typed, line breaks and indentation too: messages contain code.
+        Everything else reaches the model as it was typed, line breaks and indentation too: messages contain code. A loaded
+        file's name stays in the sentence.
         """
         actions: list[dict[str, Any]] = []
         raw = as_typed(user_msg)
@@ -14557,7 +14595,7 @@ class StudioKernel:
             except Exception as e:
                 return e
 
-        cleaned, tried = take_out_files(raw, mount)
+        cleaned, tried = load_named_files(raw, mount)
         for rel, error in tried:
             actions.append({"cmd": "mount", "target": rel, "ok": error is None, **({"error": str(error)} if error else {})})
         cleaned = as_typed(cleaned)
@@ -14611,6 +14649,7 @@ class StudioKernel:
         *,
         soul_preset: Optional[str] = None,
         system_prompt_override: Optional[str] = None,
+        history: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
 
@@ -14644,7 +14683,7 @@ class StudioKernel:
         if eff_mode == "legacy":
             with self._lock:
                 thr = self.threads.get(tid) or {}
-                linear_turns = stopping.as_told(thr.get("turns") or [])
+                linear_turns = stopping.as_told((thr.get("turns") or []) if history is None else history)
             tools_section = self._build_tools_prompt_block() if enable_tools else ""
             messages: list[dict[str, Any]] = []
             sys_chunks = [c for c in (ephemeral_system_text, tools_section.strip()) if c]
@@ -14672,7 +14711,7 @@ class StudioKernel:
             if eff_auto_page:
                 active_turns = []
             else:
-                active_turns = stopping.as_told([t for t in (thr.get("turns") or []) if not t.get("paged_out")])
+                active_turns = stopping.as_told([t for t in ((thr.get("turns") or []) if history is None else history) if not t.get("paged_out")])
             tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
         foreign = [eid for eid, ent in self.graph.entities.items() if (ent.meta or {}).get("thread_id") not in (None, tid)]
         tombstones = [t for t in tombstones if not any(f"({eid})" in t for eid in foreign)]
@@ -14772,8 +14811,15 @@ class StudioKernel:
         lane_id: Optional[str] = None,
         ephemeral: bool = False,
         incognito: bool = False,
+        answerer: Any = None,
+        history: Optional[Sequence[Mapping[str, Any]]] = None,
+        as_it_is: bool = False,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Streaming Studio chat with policy-based execution (`kv_os` | `legacy`), per-session isolation, and normalized receipts."""
+        """Streaming Studio chat with policy-based execution (`kv_os` | `legacy`), per-session isolation, and normalized receipts.
+
+        `answerer`: the adapter of a cloud service that the person has chosen for this question (see `cloud_chat`).
+        `history`: these turns in place of the conversation so far. `as_it_is`: `@file` and commands in the message are only text.
+        """
         is_ephemeral = bool(ephemeral or incognito)
         eff_max_tokens = enforce_thinking_max_tokens(
             max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
@@ -14834,7 +14880,7 @@ class StudioKernel:
             yield ("done", {"ok": False, "cancelled": True, "session_id": scope.session_id if scope else None, "thread_id": tid, "context_mode": eff_mode})
             return
 
-        cleaned_msg, inline_actions = self._apply_inline_composer_commands(message, view=view)
+        cleaned_msg, inline_actions = (message, []) if as_it_is else self._apply_inline_composer_commands(message, view=view)
         if inline_actions:
             yield ("inline_commands", {"actions": inline_actions})
         if not cleaned_msg:
@@ -14855,8 +14901,11 @@ class StudioKernel:
                     default_model=str(model or getattr(self.adapter, "default_model", "qwen4") or "qwen4"),
                 )
                 use_native_kv = False
+        if answerer is not None:
+            active_adapter, use_native_kv, model = answerer, False, answerer.answers_as["model"]
 
-        health = active_adapter.health()
+        # A service is not asked beforehand whether it is there: its answer to the question itself says it.
+        health = active_adapter.health() if answerer is None else {"live": True, "model_id": model}
         if not health.get("live") and not stopping.stopped():
             yield ("error", {"error": f"Backend ({active_adapter.name}) offline: {health.get('error', 'unreachable')}", "lane_id": lane_id})
             yield ("done", {"ok": False, "context_mode": eff_mode, "lane_id": lane_id})
@@ -14908,6 +14957,9 @@ class StudioKernel:
         broke: Optional[BrokeOff] = None
         content_acc: list[str] = []
         stream_req_id = live_chat_sid = ""
+        composed: dict[str, Any] = {}
+        so_far = {} if history is None else {"history": history}
+        ended_rounds: list[dict[str, Any]] = []
 
         try:
             adapter_supports_brick_ids = False
@@ -14939,7 +14991,7 @@ class StudioKernel:
                 for attempt in range(MOST_ATTEMPTS):
                     before = self.texts_so_far()
                     said = (health.get("gpu_metrics") or {}) if use_native_kv and round_idx == attempt == 0 else None
-                    room = self.room_for_question(gen_id, named | found_files, chat_view, said, eff_max_tokens)
+                    room = self.room_for_question(gen_id, named | found_files, chat_view, said, eff_max_tokens) if answerer is None else contextlib.nullcontext()
                     if not use_native_kv:
                         with room:
                             files = self.loaded_files(chat_view) | read_files
@@ -15010,7 +15062,13 @@ class StudioKernel:
                             auto_page_turns=eff_auto_page,
                             soul_preset=soul_preset,
                             system_prompt_override=system_prompt_override,
+                            **so_far,
+                        ) if answerer is None else cloud_chat.compose(
+                            self, cleaned_msg, answerer, thread_id=tid, view=chat_view, named=named, enable_tools=enable_tools,
+                            tool_transcript=tool_transcript, soul_preset=soul_preset, system_prompt_override=system_prompt_override, **so_far,
                         )
+                    if answerer is not None:
+                        files = {*composed["files"], *composed["behind"], *read_files}
 
                     cur_bricks = composed["bricks"]
                     messages = composed["messages"]
@@ -15176,6 +15234,7 @@ class StudioKernel:
                         elif etype == "done":
                             round_stats = dict(ev)
                             last_stats = round_stats
+                            ended_rounds.append(round_stats)
                             stream_finished = True
                             ev_ttft_val = float(ev.get("ttft_ms") or 0.0)
                             if use_native_kv and ev_ttft_val > 0.0:
@@ -15556,6 +15615,7 @@ class StudioKernel:
             "ephemeral": is_ephemeral,
             "persisted": not is_ephemeral,
             **({"second_reader": second_note} if second_note else {}),
+            **({"answered_by": cloud_chat.receipt(answerer, ended_rounds, composed, read_files)} if answerer is not None else {}),
             **({"broke_off": str(broke)} if broke else {}),
             **({"last_step": why_last} if why_last else {}),
             **({"stopped": stopping.mark(_files_changed_by(tool_calls_log))} if cancelled else {}),
@@ -17607,6 +17667,10 @@ class StudioKernel:
                         rcpt = turn.get("receipt")
                         if isinstance(rcpt, dict) and isinstance(rcpt.get("mounted_bricks"), list):
                             rcpt["mounted_bricks"] = [bid for bid in rcpt["mounted_bricks"] if bid in vis_ids]
+                        if isinstance(rcpt, dict):
+                            rcpt.pop("second_look", None)
+                        if isinstance(rcpt, dict) and rcpt.get("answered_by"):
+                            rcpt["answered_by"] = {k: v for k, v in rcpt["answered_by"].items() if k not in ("files", "left_out")}
                     threads_pub.append(thr)
                 active_tid = (
                     self.active_thread_id
@@ -17692,6 +17756,7 @@ class StudioKernel:
             ),
             "threads": threads_pub,
             "activeThreadId": active_tid,
+            "cloudTold": bool(self.time_machine.get_meta("cloud_told")),
             "webmcpTools": webmcp_pub,
             "pendingApprovals": approvals_pub,
             "undoStack": undo_pub,

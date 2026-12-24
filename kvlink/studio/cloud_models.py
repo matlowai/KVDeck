@@ -63,6 +63,27 @@ SMALLER_OUTPUT_LIMITS = {
     OPENAI: ((r"gpt-4o", 16_384), (r"gpt-4\.1", 32_768)),  # end on January 14, 2027, but people have saved them
 }
 
+# How much a question may have. Claude and Gemini say it themselves (`CloudAdapter.input_limit`). OpenAI's list of models names no
+# limit, so these are from each model's own page, https://developers.openai.com/api/docs/models/NAME, read on December 24, 2026.
+# For any other model there is no number: the service then says itself what is too long.
+_OPENAI_INPUT = dict.fromkeys(("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"), 922_000)  # "Maximum input tokens"
+_OPENAI_WINDOW = {  # "context window", for question and answer together; these pages name no maximum for the question alone
+    **dict.fromkeys(("gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano"), 1_047_576), **dict.fromkeys(("gpt-4o", "gpt-4o-mini"), 128_000),
+}
+# To guess a text's tokens before it is sent. "1M tokens is roughly [...] 2.5M Unicode characters on the current tokenizer":
+# https://platform.claude.com/docs/en/models/overview. Google and OpenAI name about 4 characters for a token, so 2.5 counts too many
+# there rather than too few: https://aistudio.google.com/docs/tokens and
+# https://help.openai.com/en/articles/4936856-what-are-tokens-and-how-to-count-them. All read on December 24, 2026.
+CHARS_PER_TOKEN = 2.5
+
+
+def openai_input_limit(model: str) -> Optional[int]:
+    name = re.sub(r"-\d{4}-\d\d-\d\d$", "", model)
+    if window := _OPENAI_WINDOW.get(name):
+        return window - OutputLimits(OPENAI).of(model)  # as many as the request asks for
+    return _OPENAI_INPUT.get(name)
+
+
 # What OpenAI's own API takes differently from the servers that only speak its language (`body_for_openai`).
 _NOT_OPENAIS = ("top_k", "min_p", "repetition_penalty", "dpo_scale")
 _SAMPLING = ("temperature", "top_p", "presence_penalty")

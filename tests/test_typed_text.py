@@ -7,6 +7,7 @@ from typing import Iterator
 
 import pytest
 
+from kvlink.os_core.cli import parse_positional_prompt_args
 from kvlink.studio.adapters import OpenAIFallbackAdapter
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
@@ -101,24 +102,59 @@ def test_an_at_sign_in_code_is_only_text(k: StudioKernel, text: str) -> None:
 @pytest.mark.parametrize(
     ("text", "left"),
     [
-        ("Explain @src/main.py to me", "Explain to me"),
-        ("@src/main.py explain", "explain"),
-        ("Look at @src/main.py, then:\n    a  =  1\n", "Look at then:\n    a  =  1"),
-        ("What is in @src/main.py?", "What is in?"),
-        ("Read\n  @src/main.py  now\n\tx", "Read\n   now\n\tx"),
-        ("One\n@src/main.py\nTwo", "One\n\nTwo"),
-        ("@src/main.py\n    a = 1", "    a = 1"),
+        ("Explain @src/main.py to me", "Explain src/main.py to me"),
+        ("Explain @src/main.py", "Explain src/main.py"),
+        ("@src/main.py explain", "src/main.py explain"),
+        ("Look at @src/main.py, then:\n    a  =  1\n", "Look at src/main.py, then:\n    a  =  1"),
+        ("What is in @src/main.py?", "What is in src/main.py?"),
+        ("Read\n  @src/main.py  now\n\tx", "Read\n  src/main.py  now\n\tx"),
+        ("One\n@src/main.py\nTwo", "One\nsrc/main.py\nTwo"),
+        ("@src/main.py\n    a = 1", "src/main.py\n    a = 1"),
     ],
 )
-def test_a_mounted_file_is_cut_out_and_nothing_else(k: StudioKernel, text: str, left: str) -> None:
+def test_a_mounted_file_keeps_its_name_and_loses_only_the_sign(k: StudioKernel, text: str, left: str) -> None:
     sent, actions = say(k, text)
     assert sent == left and files(k) == {"src/main.py"} and [(a["target"], a["ok"]) for a in actions] == [("src/main.py", True)]
 
 
 def test_a_file_that_is_not_there_is_named_and_stays(k: StudioKernel) -> None:
     sent, actions = say(k, "Compare @src/main.py @src/gone.py  and @notes.md")
-    assert sent == "Compare @src/gone.py  and" and files(k) == {"src/main.py", "notes.md"}
+    assert sent == "Compare src/main.py @src/gone.py  and notes.md" and files(k) == {"src/main.py", "notes.md"}
     assert [(a["target"], a["ok"]) for a in actions] == [("src/main.py", True), ("src/gone.py", False), ("notes.md", True)]
+
+
+def test_a_name_with_blanks_goes_in_quotes(k: StudioKernel) -> None:
+    (k.workspace_root / "my plan.md").write_text("Plan.\n", encoding="utf-8")
+    sent, actions = say(k, 'Explain @"my plan.md", please. And @"no plan.md"')
+    assert sent == 'Explain "my plan.md", please. And @"no plan.md"' and files(k) == {"my plan.md"}
+    assert [(a["target"], a["ok"]) for a in actions] == [("my plan.md", True), ("no plan.md", False)]
+    assert say(k, 'var a = @"C:\\temp\\x y.txt";') == ('var a = @"C:\\temp\\x y.txt";', [])
+
+
+def test_a_hidden_file_is_not_loaded_and_the_page_says_so(k: StudioKernel) -> None:
+    rules = {**k.guardrails.get_policy(), "rules": [{"pattern": "src/main.py", "mode": "deny"}]}
+    k.update_guardrails_policy(rules, headers={"X-Studio-Human-Token": k.guardrails.human_token}, actor="human")
+    sent, actions = say(k, "Explain @src/main.py to me")
+    assert sent == "Explain @src/main.py to me" and files(k) == set() and [a["ok"] for a in actions] == [False]
+
+
+@pytest.mark.parametrize("text", ["@src/main.py", "@src/main.py, @notes.md\n", '@"src/main.py"'])
+def test_files_alone_are_loaded_and_nothing_is_asked(k: StudioKernel, text: str) -> None:
+    _, actions = say(k, text)
+    assert k.sent == [] and "src/main.py" in files(k) and all(a["ok"] for a in actions)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("typed", "refs", "text"),
+    [
+        (["@a.py", "what is this?"], ["a.py"], "what is this?"),
+        (["Explain", "@a.py", "to", "me"], ["a.py"], "Explain a.py to me"),
+        (["Compare", "@a.py", "@my plan.md"], ["a.py", "my plan.md"], 'Compare a.py "my plan.md"'),
+        (["Explain @a.py to me"], [], "Explain @a.py to me"),
+    ],
+)
+def test_in_the_terminal_a_file_inside_a_sentence_keeps_its_name(typed: list[str], refs: list[str], text: str) -> None:
+    assert parse_positional_prompt_args(typed) == (refs, text)
 
 
 def test_what_stands_behind_a_command_keeps_its_lines(k: StudioKernel) -> None:

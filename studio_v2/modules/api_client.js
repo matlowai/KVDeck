@@ -570,6 +570,7 @@ export const api = {
       incognito = false,
       codingAgent = false,
       cloudProvider = null,
+      answerWith = "",
     },
     handlers = {},
   ) {
@@ -589,6 +590,7 @@ export const api = {
     }
     if (codingAgent) body.coding_agent = true;
     if (cloudProvider) body.cloud_provider = cloudProvider;
+    if (answerWith) body.answer_with = answerWith;
     if (sessionId) body.session_id = sessionId;
     if (model) body.model = model;
     if (modelOverride) body.model_override = modelOverride;
