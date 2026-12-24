@@ -1471,6 +1471,13 @@ _TAG_WORDS = {
 _TAG_RE = re.compile(rf"(</?)({'|'.join(_TAG_WORDS)})(>)")
 
 
+def _size_of(row: Mapping[str, Any]) -> tuple[int, int]:
+    """Tokens and pages of a brick in the server's list. 0: it does not say."""
+    def first(*names: str) -> int:
+        return next((int(row[n]) for n in names if isinstance(row.get(n), (int, float)) and row[n] > 0), 0)
+    return first("n_tokens", "body_tokens", "tokens"), first("n_pages", "pages")
+
+
 class _ReaderPlan:
     """Pin candidate handles until a Studio kernel publishes or abandons its plan."""
 
@@ -1489,7 +1496,7 @@ class _ReaderPlan:
         try:
             info = self.adapter.extract_brick(**kwargs, **({"before": self.before} if self.before else {}))
             handle = info["helios_brick_id"]
-            if self.before and not info["cached"]:
+            if self.before and (not info["cached"] or info.get("found")):
                 self.made[kwargs["brick_id"]] = handle
             with self.adapter._reader_lock:
                 self.handles.add(handle)
@@ -1521,6 +1528,7 @@ class HeliosAdapter:
         self.weights_dir = Path(weights_dir) if weights_dir else DEFAULT_WEIGHTS_DIR
         self.nvme_root = Path(nvme_root) if nvme_root else DEFAULT_NVME_ROOT
         self.brick_ns = brick_ns
+        self._found: dict[str, dict[str, Any]] = {}  # bricks of an earlier Studio that are still on the server (`look_for_old_bricks`)
         self.resident_weight_bytes, self.engram_ram_bytes, self._weights_provenance = _measure_weight_bytes(self.weights_dir)
         self._gpu = GpuReading()
         self._cache_lock = threading.Lock()
@@ -2461,6 +2469,21 @@ class HeliosAdapter:
             return {"steering_scale": 0.0}
         return None
 
+    def look_for_old_bricks(self) -> None:
+        """After a restart: what the server still holds is used again. The handle of a brick names its text, what stands in
+        front of it, the model and the system prompt, so the same handle is the same brick."""
+        inventory = self.list_engine_bricks()
+        rows = inventory.get("data", inventory).get("bricks")
+        found = {
+            str(row.get("brick_id")): row for row in rows if isinstance(row, dict) and row.get("tier", "vram") == "vram" and _size_of(row)[0] > 0
+        } if isinstance(rows, list) else {}
+        with self._cache_lock:
+            self._found = found
+
+    def forget_old_bricks(self) -> None:
+        with self._cache_lock:
+            self._found = {}
+
     def begin_plan(self) -> _ReaderPlan:
         """Check the remote registry before reusing any locally cached handles."""
         with self._reader_lock:
@@ -2587,6 +2610,18 @@ class HeliosAdapter:
 
             if before:
                 before(brick_id)
+            with self._cache_lock:
+                old = self._found.pop(helios_bid, None)
+                if old:
+                    toks, pages = _size_of(old)
+                    info = {
+                        "helios_brick_id": helios_bid, "tokens": toks, "pages": pages or max(1, (toks + 63) // 64),
+                        "tokens_provenance": "measured", "pages_provenance": "measured" if pages else "derived",
+                        "extract_ms": 0.0, "wall_ms": 0.0, "body_sha": b_hash, "primer_sha": p_hash, "model_id": eff_model, "cached": False,
+                    }
+                    self._extracted_cache[cache_key] = info
+                    self._id_to_key[helios_bid] = cache_key
+                    return {**info, "cached": True, "found": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
             payload: dict[str, Any] = {
                 "brick_id": helios_bid,
                 "body_text": safe_body,
@@ -2802,6 +2837,9 @@ class HeliosAdapter:
         with self._cache_lock:  # until the server has said how it went, none of them counts as loaded
             unsure = {hid: self._away.get(hid) for hid in handles if hid in self._id_to_key}
             self._away.update(dict.fromkeys(unsure, {"unfit": True}))
+        with self._cache_lock:
+            for h in handles:
+                self._found.pop(h, None)
         st, res = self._post("/v1/kv/evict", {"brick_ids": handles}, timeout=30)
         if st == 200:
             self.invalidate_cache_ids(handles, retired=True)

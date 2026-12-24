@@ -309,6 +309,7 @@ class RunLog:
         with self.kernel._lock:
             self._undo = list(self.kernel.undo_stack)
             self.kernel.undo_stack = [e for e in self._undo if not self._mine(e)]
+        self.kernel.undo_kept.keep()
         if self._note is not None:
             with contextlib.suppress(OSError):
                 self._note.add({}, {f: [_mark(d)] for f, d in self.now.items()})
@@ -318,6 +319,7 @@ class RunLog:
         with self.kernel._lock:
             known = {e["id"] for e in self._undo}
             self.kernel.undo_stack = [*self._undo, *(e for e in self.kernel.undo_stack if e["id"] not in known and not self._mine(e))][-80:]
+        self.kernel.undo_kept.keep()
 
     def _mine(self, event: Mapping[str, Any]) -> bool:
         return event["id"] not in self._older and event["revert"].get("in_a_run") and event["revert"].get("path") in self.now

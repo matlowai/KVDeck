@@ -106,6 +106,8 @@ from kvlink.studio.guardrails import (
     GuardrailsEngine,
     canonical_args_sha256,
 )
+from kvlink.studio.deck_again import DeckAgain
+from kvlink.studio.undo_kept import UndoKept, not_kept
 from kvlink.studio.docs_kb import CompanionKBIndex
 from kvlink.studio.hardware import (
     build_hf_install_proposal,
@@ -864,6 +866,8 @@ class StudioKernel:
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
         self._asked_in_a_row = 0  # questions since the last repair, while files wait for one
         self._closed = False
+        self.deck: Optional[DeckAgain] = None  # what comes back after a restart
+        self._doing = threading.local()  # of this thread: whether an agent works in it (`steps_of_an_agent`), and `quietly`
         self._pending_patch_ids: set[str] = set()
         self._brick_rev_ledger: dict[str, tuple[int, Optional[str]]] = {}  # brick id -> (highest rev, its text hash)
         self._last_mounted_brick_ids: list[str] = []
@@ -995,7 +999,6 @@ class StudioKernel:
 
         # Undoable StudioEvent log
         self.undo_stack: list[dict[str, Any]] = []
-        self._doing = threading.local()  # whether an agent works in this thread (`steps_of_an_agent`)
 
         # External derived SQLite catalog
         self.catalog = StudioCatalog(
@@ -1089,7 +1092,11 @@ class StudioKernel:
         )
         self.tool_registry = StudioToolRegistry(self, mcp_client=self.mcp_client)
         self._hydrate_persisted_threads()
-        self._fronts.tidy(keep=self.vault_bricks)
+        self.deck = DeckAgain(self)
+        self.undo_kept = UndoKept(self, self.state_dir / f"undo_{ws_sha}.db" if self.auto_persist else None)
+        self.undo_stack = self.undo_kept.load()
+        self.undo_kept.keep(look=True)  # a rule may have come meanwhile
+        self._fronts.tidy(keep={*self.vault_bricks, *self.deck.ids(), bf.MAP_ID, "t0_repo_anchor"})
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -1127,7 +1134,7 @@ class StudioKernel:
 
     def _save_persisted_vault(self) -> bool:
         """False: the file on disk is still the one from before."""
-        if not self.auto_persist:
+        if not self.auto_persist or getattr(self._doing, "quiet", False):
             return True
         self._hold_vault()
         with self._lock:
@@ -4224,6 +4231,7 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Update Layer 1 Guardrails and immediately purge newly denied rows from SQLite catalog & Vault."""
         updated = self.guardrails.update_policy(new_policy, headers=headers, actor=actor)
+        self.undo_kept.keep(look=True)
         notice = ""
         if copy_path := self.guardrails.kept_copy:
             notice = f"The rules file was damaged. It is kept as {copy_path}. Look there for locks and rules that are missing now."
@@ -4340,6 +4348,9 @@ class StudioKernel:
         session_id: Optional[str] = None,
         turn_id: Optional[str] = None,
     ) -> dict[str, Any]:
+        if getattr(self._doing, "quiet", False):
+            return {}
+        self._note_deck()
         now_ts = round(time.time(), 3)
         payload = {"ts": now_ts, **data}
         eff_sid = str(session_id).strip() if session_id is not None and str(session_id).strip() else None
@@ -4599,6 +4610,17 @@ class StudioKernel:
         finally:
             self._doing.agent = before
 
+    @contextlib.contextmanager
+    def quietly(self) -> Iterator[None]:
+        """For loading many files in this thread as one step: no undo entries, no events, one graph, nothing joined.
+        Whoever calls it does at the end what is needed once."""
+        self._doing.quiet = True
+        try:
+            with self.defer_kv_sync(), self.graph.many_files():
+                yield
+        finally:
+            self._doing.quiet = False
+
     def _push_undo(self, kind: str, label: str, revert_data: dict[str, Any]) -> dict[str, Any]:
         ev = {
             "id": f"ev_{uuid.uuid4().hex[:10]}",
@@ -4610,10 +4632,13 @@ class StudioKernel:
         }
         if kind in ("kv_mount", "kv_evict") and getattr(self._doing, "agent", False):
             ev["aside"] = True
+        if getattr(self._doing, "quiet", False):
+            return ev
         with self._lock:
             self.undo_stack.append(ev)
             if len(self.undo_stack) > 80:
                 self.undo_stack = self.undo_stack[-80:]
+            self.undo_kept.keep()
         self.emit("undo_event", {"event": {k: v for k, v in ev.items() if k != "revert"}})
         return ev
 
@@ -4733,6 +4758,10 @@ class StudioKernel:
         for e in reversed(self.undo_stack):
             if e["reverted"]:
                 continue
+            if e.get("lost"):
+                if event_id in (None, "", e["id"]):
+                    return e, [] if event_id else left_out, files
+                continue
             rev = e["revert"]
             own = list(self._files_before(e))
             later = [rel for rel, mark in (rev.get("wrote") or {}).items() if second_try._mark(second_try._on_disk(self, rel)) != mark]
@@ -4772,6 +4801,7 @@ class StudioKernel:
             for rel, e in steps.items():
                 if newest.get(rel) is e:
                     e["revert"]["wrote"][rel] = second_try._mark(second_try._on_disk(self, rel))
+        self.undo_kept.keep()
 
     def _undo_left_out(self, steps: Sequence[dict[str, Any]], files: Sequence[str], one: bool) -> dict[str, Any]:
         """What the person is told. `one`: they asked for this step and not for the last one, so there is no step before it."""
@@ -4789,6 +4819,7 @@ class StudioKernel:
                 step, left_out, _ = self._next_undo(event_id)
             along = not event_id and not left_out and step is not None and bool(step.get("aside"))
             res = self._undo_event(event_id, actor)
+            self.undo_kept.keep()
             if not (along and res["ok"]):
                 return res
             with self._lock:
@@ -4802,6 +4833,9 @@ class StudioKernel:
                 return self._undo_left_out(left_out, files, bool(event_id))
             if not target:
                 return {"ok": False, "error": "No undoable event found"}
+            if target.get("lost"):
+                target["reverted"] = True  # said once
+                return not_kept(target, self._next_undo(None)[0] is not None)
             rev = target["revert"]
             kind = target["kind"]
             if kind == "kv_excise":
@@ -4815,6 +4849,10 @@ class StudioKernel:
                                 "Take it back in the list of cuts.", "code": "NO_SUCH_CUT"}
                     self._cuts.drop(rev["cut_ids"])
 
+        missed: list[str] = []
+        if "rows" in rev:
+            now, missed = self.undo_kept.deck_of(rev)
+            target = {**target, "revert": {**{a: b for a, b in rev.items() if a not in ("rows", "vault_ids")}, **now}}
         before = self._files_before(target)
         unknown: dict[str, Optional[bytes]] = {}  # what a step takes away that does not know what it wrote
         if before and not rev.get("wrote"):
@@ -4831,14 +4869,15 @@ class StudioKernel:
                 self._index_file(rel, "")  # a file that is gone links to nothing
 
         with self._lock:
-            target["reverted"] = True
+            next(e for e in self.undo_stack if e["id"] == target["id"])["reverted"] = True
             if unknown:
                 self._push_undo("multi_file_commit", f"What stood in {second_try._names(unknown)} before Undo", {
                     "files": [{"path": rel, "previous_bytes": now} for rel, now in unknown.items()],
                     "wrote": {rel: second_try._mark(before[rel]) for rel in unknown},
                 })
         self.emit("state_sync", {"reason": f"undo:{kind}", "event_id": target["id"]})
-        return {"ok": True, "undone_id": target["id"], "label": target["label"] + (". The next Undo brings back what stood there" if unknown else "")}
+        more = ". The next Undo brings back what stood there" if unknown else f". Not loaded: {', '.join(map(shown_name, missed))}" if missed else ""
+        return {"ok": True, "undone_id": target["id"], "label": target["label"] + more}
 
     def _undo_step(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]], marks: Mapping[str, str]) -> None:
         """Take this step back. `before`: its files as they were, `marks`: what must stand there now (see `_put_files`)."""
@@ -7964,6 +8003,7 @@ class StudioKernel:
                         ev["revert"][key] = [b for b in kept if b.get("id") != brick_id]
                     elif isinstance(kept, dict):
                         kept.pop(brick_id, None)
+            self.undo_kept.keep()
             hit = self._fronts.forget(brick_id, [rel] if rel else [])
             for i in (brick_id, *hit):
                 self._parked.pop(i, None)
@@ -10459,7 +10499,13 @@ class StudioKernel:
             with self._lock:
                 self._defer_kv_sync_depth = max(0, self._defer_kv_sync_depth - 1)
 
+    def _note_deck(self) -> None:
+        if self.deck is not None and self.deck.noted != (self.bus_revision, self.active_thread_id):
+            self.deck.note()
+
     def _try_sync_kv_nonfatal(self) -> dict[str, Any]:
+        if self.deck is not None:
+            self.deck.note()  # every change of the deck ends here; some raise the number before they load
         with self._lock:
             self._hold_cuts()
             if self._defer_kv_sync_depth > 0:
@@ -13018,6 +13064,7 @@ class StudioKernel:
             thr["updated_at"] = round(time.time(), 3)
             snap = copy.deepcopy(thr)
         self.time_machine.save_thread(snap)
+        self.deck.note()
 
     def _restore_bricks_for_context(
         self,
@@ -13274,20 +13321,21 @@ class StudioKernel:
             prev_tid = self.active_thread_id
         if prev_tid and prev_tid != tid and prev_tid in self.threads:
             self._persist_thread_context(prev_tid)
-        with self._lock:
-            self.active_thread_id = tid
-            thr = copy.deepcopy(self.threads[tid])
-        self.time_machine.set_meta("active_thread_id", tid)
-        ctx_res = {"mounted_count": 0, "compose_ms": 0.0, "total_tokens": 0}
-        if restore_context:
-            self._fronts.open_thread(tid)
-            ctx_res = self._restore_bricks_for_context(
-                project_id=thr.get("project_id") or thr.get("lens_id"),
-                mounted_targets=[*(thr.get("mounted_brick_ids") or []), *self._thread_files(tid)[1]],
-                hot_target=thr.get("hot_brick_id"),
-                w0_snapshot=thr.get("w0_snapshot"),
-            )
-            self._apply_thread_harness_overrides(thr.get("harness_overrides"))
+        with self.deck.on_the_way():
+            with self._lock:
+                self.active_thread_id = tid
+                thr = copy.deepcopy(self.threads[tid])
+            self.time_machine.set_meta("active_thread_id", tid)
+            ctx_res = {"mounted_count": 0, "compose_ms": 0.0, "total_tokens": 0}
+            if restore_context:
+                self._fronts.open_thread(tid)
+                ctx_res = self._restore_bricks_for_context(
+                    project_id=thr.get("project_id") or thr.get("lens_id"),
+                    mounted_targets=[*(thr.get("mounted_brick_ids") or []), *self._thread_files(tid)[1]],
+                    hot_target=thr.get("hot_brick_id"),
+                    w0_snapshot=thr.get("w0_snapshot"),
+                )
+                self._apply_thread_harness_overrides(thr.get("harness_overrides"))
         self.emit("state_sync", {"reason": "thread_select", "thread_id": tid, **ctx_res})
         missing: list[str] = []  # for the person, so not in the event; each is named once
         if restore_context:
@@ -14729,6 +14777,8 @@ class StudioKernel:
         eff_max_tokens = enforce_thinking_max_tokens(
             max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
         )
+        self.deck.wait()
+        self.deck.asked()
         scope = self.get_session(session_id, create=True) if session_id is not None else None
         tid = thread_id or (scope.active_thread_id if scope and scope.active_thread_id else self.active_thread_id)
         if context_mode is not None:
@@ -17479,6 +17529,7 @@ class StudioKernel:
         return [text for text in (
             self.guardrails.damage(), self.guardrails.odd_words(), self.guardrails.not_followed(),
             f"The model server still holds the text of {', '.join(waiting)}. Studio tries again with every question." if waiting else "",
+            *self.deck.lines(),
         ) if text]
 
     def get_state(
@@ -18201,6 +18252,8 @@ class StudioKernel:
 
     def close(self) -> None:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
+        self.deck.note()
+        self.undo_kept.close()
         with self._lock:
             self._closed = True
             if self._front_timer is not None:

@@ -1258,6 +1258,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/state":
+            self.kernel.deck.wait(0.5)  # most decks are read by then; for a large one the page is not kept waiting and hears of it later
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_state(actor=view.principal, view=view))
             return
@@ -2470,6 +2471,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": f"Invalid JSON: {e}"})
             return
 
+        self.kernel.deck.wait()
         if path == "/api/studio/file":
             rel = str(body.get("path") or "")
             content = str(body.get("content") or "")
@@ -2626,6 +2628,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": f"Invalid JSON: {e}"})
             return
 
+        self.kernel.deck.wait()
         view = self._resolve_caller_view(qs, body)
 
         if path == "/api/studio/files/commit":
@@ -5502,6 +5505,7 @@ def create_server(
         arena_traces_dir=arena_traces_dir,
     )
     kernel.default_max_tokens = enforce_thinking_max_tokens(default_max_tokens)
+    kernel.deck.start()
     return StudioHTTPServer(
         (host, port),
         kernel,

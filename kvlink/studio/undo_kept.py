@@ -1,0 +1,260 @@
+"""Undo goes on after a restart: the steps of `StudioKernel.undo_stack` that were not taken back lie in a file of the state folder.
+
+A step on files keeps the bytes that stood there, as in memory; the checks before it is taken back are the same. A step on the
+deck keeps names and places only (`deck_again.row_of`), and its files are read again. The text of a file that models may not
+see now is not kept: such a step stays as a line without texts, and Undo says that it cannot be taken back.
+
+The texts may take 1 % of what is free on that disk, the oldest steps leave first. 80 ordinary steps are far below it (80 saves
+of a file of 100 kB: 8 MB, less when packed), and a disk that runs full loses at most a hundredth of its rest to them.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import zlib
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Mapping, Optional
+
+from kvlink.paths import owner_only
+from kvlink.shown_name import shown_name
+from kvlink.studio.deck_again import _is_row, row_of
+
+if TYPE_CHECKING:
+    from kvlink.studio.kernel import StudioKernel
+
+SHARE = 100
+FILES = ("file_write", "multi_file_commit", "file_split")
+DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
+PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete")
+HIDDEN = "a file in it is hidden from models now, and its text is not kept"
+SESSION = "it belonged to the session before the restart"
+
+
+class UndoKept:
+    def __init__(self, kernel: StudioKernel, path: Optional[Path]) -> None:
+        self.kernel, self._db, self._owner = kernel, None, None
+        self._said: dict[str, tuple[Any, ...]] = {}  # step -> what of it is on the disk
+        if path is None:
+            return
+        try:
+            self._own(path)
+            self._db = self._open(path)
+        except (OSError, sqlite3.Error):
+            self._db = None  # Undo works as long as Studio runs
+
+    def _own(self, path: Path) -> None:
+        """Only one Studio at a time: two would throw out each other's steps."""
+        with contextlib.suppress(ImportError):
+            import fcntl
+
+            fd = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                raise
+            self._owner = fd
+
+    @staticmethod
+    def _open(path: Path) -> sqlite3.Connection:
+        for again in (False, True):
+            owner_only(path)
+            db = sqlite3.connect(str(path), check_same_thread=False, timeout=2.0)
+            try:
+                for line in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA secure_delete=ON",
+                             "CREATE TABLE IF NOT EXISTS steps(id TEXT PRIMARY KEY, n INTEGER, said TEXT, texts TEXT)",
+                             "CREATE TABLE IF NOT EXISTS texts(sha TEXT PRIMARY KEY, data BLOB)",
+                             "SELECT id, n, said, texts FROM steps LIMIT 1", "SELECT sha, data FROM texts LIMIT 1"):
+                    db.execute(line).fetchall()
+                return db
+            except sqlite3.DatabaseError:
+                db.close()
+                if again:
+                    raise
+                os.replace(path, path.with_suffix(".damaged"))  # kept, and a new one is begun
+                for end in ("-wal", "-shm"):
+                    with contextlib.suppress(OSError):
+                        os.replace(f"{path}{end}", f"{path}.damaged{end}")
+        raise AssertionError
+
+    # -- writing
+
+    def _hidden(self, rel: str) -> bool:
+        k = self.kernel
+        return not k.is_path_visible_in_view(rel, k.resolve_view(None, actor="agent"))
+
+    def _row(self, e: Mapping[str, Any], texts: dict[str, bytes]) -> str:
+        kind, rev = e["kind"], e["revert"]
+        out = {key: e[key] for key in ("id", "kind", "label", "ts", "told", "aside", "lost") if e.get(key)}
+        if e.get("lost"):
+            return json.dumps(out)
+
+        def plain(value: Any) -> Any:
+            if isinstance(value, bytes):
+                sha = hashlib.sha256(value).hexdigest()
+                texts[sha] = value
+                return {"$bytes": sha}
+            if isinstance(value, Mapping):
+                return {str(a): plain(b) for a, b in value.items()}
+            return [plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+        if kind in FILES:
+            if any(self._hidden(rel) for rel in self.kernel._files_before(e)):
+                out["lost"] = HIDDEN
+            else:
+                out["revert"] = plain(rev)
+        elif kind in DECK:
+            deck = rev["rows"] if "rows" in rev else [row_of(b) for b in rev["active_bricks"] if not b.get("auto_generated") and b.get("ttl_turns") is None]
+            out["revert"] = {"rows": deck, "vault_ids": list(rev["vault_ids"] if "rows" in rev else rev["vault_bricks"]),
+                             **{key: rev[key] for key in ("active_lens_id", "cut_ids") if key in rev}}
+        elif kind in PLAIN:
+            out["revert"] = rev
+        else:
+            out["lost"] = SESSION
+        try:
+            return json.dumps(out)
+        except (TypeError, ValueError):
+            return json.dumps({**{a: b for a, b in out.items() if a != "revert"}, "lost": SESSION})
+
+    def keep(self, look: bool = False) -> None:
+        """Bring the file up to the list in memory. `look`: the rules may have changed, so every step on files is asked again."""
+        k = self.kernel
+        if self._db is None:
+            return
+        with k._lock:
+            steps = {e["id"]: e for e in k.undo_stack if not e["reverted"]}
+            gone = [i for i in self._said if i not in steps]
+            try:
+                with self._db:
+                    for n, (i, e) in enumerate(steps.items()):
+                        rev = e["revert"]
+                        now = (n, e.get("told"), json.dumps(rev.get("wrote")), len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
+                        if self._said.get(i) == now and not (look and e["kind"] in FILES):
+                            continue
+                        old = self._said.get(i)
+                        if old and old[1:] == now[1:] and not look:
+                            self._db.execute("UPDATE steps SET n=? WHERE id=?", (n, i))
+                        else:
+                            texts: dict[str, bytes] = {}
+                            said = self._row(e, texts)
+                            for sha, data in texts.items():
+                                if not self._db.execute("SELECT 1 FROM texts WHERE sha=?", (sha,)).fetchone():
+                                    self._db.execute("INSERT INTO texts VALUES(?,?)", (sha, zlib.compress(data, 1)))
+                            self._db.execute("INSERT OR REPLACE INTO steps VALUES(?,?,?,?)", (i, n, said, json.dumps(list(texts))))
+                            gone += [""] if old else []
+                        self._said[i] = now
+                    for i in gone:
+                        self._said.pop(i, None)
+                        self._db.execute("DELETE FROM steps WHERE id=?", (i,))
+                    self._fit()
+                    swept = self._sweep() if gone or look else 0
+                if swept:
+                    self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()  # the text is not in the journal either
+            except (sqlite3.Error, OSError, RecursionError):
+                self._said.clear()  # a full disk is no reason to refuse the save; the next step tries all again
+
+    def _fit(self) -> None:
+        assert self._db is not None
+        size = self._db.execute("SELECT COALESCE(SUM(LENGTH(data)),0) FROM texts").fetchone()[0]
+        room = (shutil.disk_usage(self.kernel.state_dir).free + size) // SHARE
+        while size > room:
+            oldest = self._db.execute("SELECT id FROM steps WHERE texts != '[]' ORDER BY n LIMIT 1").fetchone()
+            if oldest is None:
+                break
+            self._db.execute("DELETE FROM steps WHERE id=?", oldest)  # it stays in memory as long as Studio runs
+            self._sweep()
+            size = self._db.execute("SELECT COALESCE(SUM(LENGTH(data)),0) FROM texts").fetchone()[0]
+
+    def _sweep(self) -> int:
+        assert self._db is not None
+        used = {sha for (row,) in self._db.execute("SELECT texts FROM steps") for sha in json.loads(row)}
+        old = [(sha,) for (sha,) in self._db.execute("SELECT sha FROM texts").fetchall() if sha not in used]
+        self._db.executemany("DELETE FROM texts WHERE sha=?", old)
+        return len(old)
+
+    # -- reading
+
+    def load(self) -> list[dict[str, Any]]:
+        if self._db is None:
+            return []
+        steps: list[dict[str, Any]] = []
+        try:
+            for (said,) in self._db.execute("SELECT said FROM steps ORDER BY n").fetchall():
+                with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError, RecursionError, zlib.error):
+                    steps.append(self._step(json.loads(said)))
+        except sqlite3.Error:
+            pass
+        return steps[-80:]
+
+    def _step(self, said: dict[str, Any]) -> dict[str, Any]:
+        def back(value: Any) -> Any:
+            if isinstance(value, dict):
+                if set(value) == {"$bytes"}:
+                    data = zlib.decompress(self._db.execute("SELECT data FROM texts WHERE sha=?", (value["$bytes"],)).fetchone()[0])
+                    if hashlib.sha256(data).hexdigest() != value["$bytes"]:
+                        raise ValueError("another text")
+                    return data
+                return {a: back(b) for a, b in value.items()}
+            return [back(v) for v in value] if isinstance(value, list) else value
+
+        e = {"id": str(said["id"]), "kind": str(said["kind"]), "label": str(said["label"]), "ts": float(said["ts"]), "reverted": False, "revert": {}}
+        e.update({key: said[key] for key in ("told", "aside", "lost") if said.get(key)})
+        if e.get("lost"):
+            return e
+        rev = e["revert"] = back(said["revert"])
+        if e["kind"] in DECK:
+            rev["rows"], rev["vault_ids"] = [r for r in rev["rows"] if _is_row(r)], [str(i) for i in rev["vault_ids"]]
+        elif e["kind"] in FILES:
+            files = self.kernel._files_before(e)
+            if not files or not rev.get("wrote") and e["kind"] != "file_split" or not all(isinstance(d, (bytes, type(None))) for d in files.values()):
+                raise ValueError("not a step")
+            if any(self._hidden(rel) for rel in files):
+                e["revert"], e["lost"] = {}, HIDDEN
+        elif e["kind"] not in PLAIN:
+            raise ValueError("not a step")
+        return e
+
+    def deck_of(self, rev: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """The deck of a step from before the restart, with the files as they are now, and the names of what did not come."""
+        import copy
+
+        k, missed = self.kernel, []
+        rows = rev["rows"]
+        names = {r["file"]: r["id"] if r["kind"] != "subdoc" else "" for r in rows if r.get("file")}
+        names.update({m: "" for r in rows for m in r.get("members") or ()})
+        now = dict(zip(names, k._files_now([(i, n) for n, i in names.items()])))
+        order: list[tuple[str, dict[str, Any]]] = []
+        with k.deck.on_the_way(), k.quietly():
+            k.deck._left = {}
+            for row in rows:
+                here = next((b for b in k.active_bricks if b["id"] == row["id"]), None)
+                try:
+                    order.append((row["id"] if here is not None else k.deck._load(row, now), row))
+                except Exception:
+                    missed.append(k.deck._name(row))
+            with k._lock:
+                pool = {**k.vault_bricks, **{str(b["id"]): b for b in k.active_bricks}}
+                active = [dict(copy.deepcopy(pool[i]), tier=row["tier"], pinned=bool(row.get("pinned"))) for i, row in order if i in pool]
+                active = [b for b in k.active_bricks if b.get("auto_generated")] + active
+                own = {str(b["id"]) for b in active}
+                vault = {i: dict(copy.deepcopy(b), tier="T4") for i, b in pool.items() if i not in own and not b.get("auto_generated") and b.get("ttl_turns") is None}
+        return {"active_bricks": active, "vault_bricks": vault}, missed + [n for rows_ in k.deck._left.values() for n in rows_]
+
+    def close(self) -> None:
+        self.keep()
+        with self.kernel._lock:
+            if self._db is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    self._db.close()
+            if self._owner is not None:
+                os.close(self._owner)
+            self._db = self._owner = None
+
+
+def not_kept(step: Mapping[str, Any], more: bool) -> dict[str, Any]:
+    return {"ok": False, "code": "NOT_KEPT", "error": f"“{shown_name(step['label'])}” cannot be taken back: {step['lost']}."
+            + (" Press Undo again for the step before." if more else " There is no other step to undo.")}
