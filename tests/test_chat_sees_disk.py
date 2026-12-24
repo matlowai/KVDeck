@@ -10,9 +10,9 @@ import random
 import re
 import shutil
 import statistics
-import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 import pytest
@@ -342,22 +342,24 @@ def test_a_whole_file_that_somebody_deleted(rt: Any, ws: Path) -> None:  # noqa:
 # --- a file that is being saved, and many at once ---
 
 
-def test_half_a_file_is_not_taken_for_the_whole(rt: Any, ws: Path) -> None:  # noqa: F811
-    new = source(A, 99)
-    begun = threading.Event()
+def while_it_waits(monkeypatch: Any, act: Callable[[], Any]) -> None:
+    """The look at the disk waits once for a save that is going on. `act` happens in that moment, however slow the machine is."""
+    todo = [act]
 
-    def save() -> None:
-        with open(ws / A, "w") as f:
-            f.write(new[:300])
-            f.flush()
-            begun.set()
-            time.sleep(.04)
-            f.write(new[300:])
-    t = threading.Thread(target=save)
-    t.start()
-    begun.wait()
-    files, _, lines = asked(rt)
-    t.join()
+    def sleep(seconds: float) -> None:
+        if todo:
+            todo.pop()()
+        time.sleep(seconds)
+    monkeypatch.setattr("kvlink.os_core.disk_look.time", SimpleNamespace(monotonic=time.monotonic, time_ns=time.time_ns, sleep=sleep))
+
+
+def test_half_a_file_is_not_taken_for_the_whole(rt: Any, ws: Path, monkeypatch: Any) -> None:  # noqa: F811
+    new = source(A, 99)
+    with open(ws / A, "w") as f:
+        f.write(new[:300])
+        f.flush()
+        while_it_waits(monkeypatch, lambda: (f.write(new[300:]), f.flush()))
+        files, _, lines = asked(rt)
     assert files[A].startswith(new) and lines == ["alpha.py: changed on disk, read again."]
 
 
@@ -368,12 +370,10 @@ def test_a_slow_save_is_read_again_by_the_next_question(rt: Any, ws: Path) -> No
     assert asked(rt)[0][A].startswith(source(A, 99))
 
 
-def test_an_editor_that_moves_the_old_file_away_first(rt: Any, ws: Path) -> None:  # noqa: F811
+def test_an_editor_that_moves_the_old_file_away_first(rt: Any, ws: Path, monkeypatch: Any) -> None:  # noqa: F811
     (ws / A).rename(ws / f"{A}~")
-    t = threading.Timer(.03, lambda: (ws / A).write_text(source(A, 99)))
-    t.start()
+    while_it_waits(monkeypatch, lambda: (ws / A).write_text(source(A, 99)))
     files, _, lines = asked(rt)
-    t.join()
     assert "hidden_size = 99" in files[A] and f"{A}~" not in files and lines == ["alpha.py: changed on disk, read again."]
 
 

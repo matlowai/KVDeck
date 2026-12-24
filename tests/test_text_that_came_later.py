@@ -252,10 +252,11 @@ def test_undo_of_a_closed_note_keeps_the_notes_that_came_later(k) -> None:
     k.resolve_comment(one)
     k.add_comment("a.md", "And no boats", actor="human")
     assert k.undo_event()["ok"]
-    assert [(c["text"], c["resolved"]) for c in k.list_comments(actor="human")] == [("Too much rain", False), ("And no boats", False)]
+    # sorted: notes made in the same millisecond stand in any order
+    assert sorted((c["text"], c["resolved"]) for c in k.list_comments(actor="human")) == [("And no boats", False), ("Too much rain", False)]
     k.resolve_comment(one, delete=True)
     k.undo_event()
-    assert [c["text"] for c in k.list_comments(actor="human")] == ["Too much rain", "And no boats"]
+    assert sorted(c["text"] for c in k.list_comments(actor="human")) == ["And no boats", "Too much rain"]
 
 
 # --- An agent that writes a whole file --------------------------------------------------------------
