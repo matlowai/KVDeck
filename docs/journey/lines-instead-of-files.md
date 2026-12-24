@@ -41,7 +41,7 @@ In ordinary code there is little to win: files seldom look alike, so KVDeck toda
 
 **These are seconds under heavy load:** eight sessions, and the card's memory full. With one session alone, 15 questions in each of the three look-alike projects, the first word came after 0.3 seconds in the middle case, 0.7 on average and 8.1 at worst. KVDeck today: 2.4, 2.6 and 5.1.
 
-"KVDeck today" means here: as its coding agent asks. All bricks are ready before the question. The ordinary chat waits two seconds at most and sends the rest as plain text. We did not time that.
+"KVDeck today" means here: as its coding agent asks. All bricks are ready before the question. The ordinary chat sends what is not ready as plain text. We did not time that.
 
 **A fourth project, Space Station 14, stands apart,** because it ran before we made room in memory in time. The engine refused bricks there with both ways, and one session of KVDeck today broke off. Of the 108 questions both have, lines got 99 right, KVDeck today 101. Lines had the better middle case, 0.4 against 19.3 seconds, but the worse worst case, 65 against 47.
 

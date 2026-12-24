@@ -110,7 +110,7 @@ The terminal program and the file watcher followed on December 23. The `kvdeckd`
 
 A brick stores wording that also stood in front of it as "the same as before". Take the file in front away, and the wording cannot be quoted any more. Facts are not hit.
 
-Since the afternoon of December 22, Studio looks for this. When a file leaves, or an edit removes the wording, every brick that shared at least 16 words in a row with it is compiled again. A question waits two seconds for that, or a little longer if a compile is already running. What is not ready then goes along as plain text, for that question only. If the file comes back, the old version of the brick is still there.
+Since the afternoon of December 22, Studio looks for this. When a file leaves, or an edit removes the wording, every brick that shared at least 16 words in a row with it is compiled again. Until December 24 a question waited two seconds for that, and what was not ready went along as plain text. Now it waits only for a compile that is already running. The rest goes along as text and is compiled after the answer. After five questions without a pause, the next one waits up to two seconds, as before. If the file comes back, the old version of the brick is still there.
 
 Copies of 6 lines or a paragraph after the first half of the files was taken out, asked through Studio, thinking on, one run:
 
@@ -168,7 +168,7 @@ On the lists the note was better in 11 of the 21 sets and worse in 1 (sign test 
 
 **Then we built it into KVDeck, and there it was not enough.** Same sets plus six control sets, 562 answers through KVDeck itself: 530 right without the note, 544 with it, 555 with plain text. Counted by set of files it was better in 9 and worse in 4 (p = 0.27), and the gain could be anywhere from -0.4 to +6.2 points. On 619 other questions, where it should change nothing, it had 592 right against 596. A change has to be better with nothing worse, so **the note stays out** for now.
 
-For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question then waits its two seconds, and what is not ready goes along as text.
+For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question takes them along as text, and they are compiled after its answer.
 
 **What it does not cover:** import lines after a removal, and reworded text.
 
@@ -211,7 +211,7 @@ In these sessions small files share a brick. KVDeck itself keeps every file as a
 
 Right answers in these sessions, of 210: 195, 196 and 195 on December 22, and 196 and 194 for the first two on December 23. An estimate that stood here before was too high for KVDeck in the lower four projects, and too low for normal reading.
 
-**So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: after two seconds it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. The [echo chain](echo-chain.md) needs hardly any repairs, because a file keeps the similar lines of *all* earlier files. It is not in KVDeck yet: in projects of hundreds of files its fronts need a limit, and on files it had never seen it was 1.1 points behind normal reading. Both are being worked on.
+**So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. The [echo chain](echo-chain.md) needs hardly any repairs, because a file keeps the similar lines of *all* earlier files. It is not in KVDeck yet: in projects of hundreds of files its fronts need a limit, and on files it had never seen it was 1.1 points behind normal reading. Both are being worked on.
 
 **What this last repair adds:** a few more files are read again after a swap, in ordinary projects almost none. In Space Station the first word right after a swap came after 2.3 seconds in place of 0.9 (December 22, on the hot card), and what was not ready went along as text. With files that were taken out and put back, 200 of 204 answers were right with the repair, 193 before and 198 with plain text (one run).
 

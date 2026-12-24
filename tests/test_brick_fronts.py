@@ -10,6 +10,7 @@ import os
 import random
 import re
 import threading
+import time
 import urllib.error
 from pathlib import Path
 
@@ -769,7 +770,7 @@ def test_an_older_front_is_not_used_beside_a_brick_with_the_same_one(alike: Stud
     assert behind(k, "ash") == ["fir"] and behind(k, "fir") == [] and k._front_waiting == []
 
 
-def ask(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], str]:
+def ask(k: StudioKernel, monkeypatch: pytest.MonkeyPatch, question: str = "hi") -> tuple[list[str], str]:
     """One question. Returns the bricks and the text that reach the model."""
     sent: list = []
 
@@ -783,31 +784,105 @@ def ask(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], st
 
     monkeypatch.setattr(k.adapter, "stream_completion", stream)
     monkeypatch.setattr(k.adapter, "health", lambda *a, **kw: {"ok": True, "live": True, "model_id": "m"})
-    list(k.stream_chat("hi", thread_id=k.create_thread(select=False)["id"], enable_tools=False, context_mode="kv_os", allow_native_bricks=True))
+    list(k.stream_chat(question, thread_id=k.create_thread(select=False)["id"], enable_tools=False, context_mode="kv_os", allow_native_bricks=True))
     return sent[0]
 
 
-def test_a_question_repairs_first(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_question_does_not_repair(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
     k = alike
-    a, b, c = add(k, "ash", "birch", "cedar")
-    k.evict_brick(a)
-    ids, text = ask(k, monkeypatch)
-    assert ids == [k._active_helios_ids[i] for i in (bf.MAP_ID, b, c)] and HOUSE not in text
-    assert not any("MARK-ash" in held(k, [h]) for h in ids)
-
-
-def test_what_is_not_ready_goes_as_text_for_this_question(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
-    k = alike
+    k.adapter._last_model_id = "m"  # as after a first question; for another model all is compiled again
     a, b, c, f = add(k, "ash", "birch", "cedar", "fir")
     k.evict_brick(a)
-    monkeypatch.setattr(bf, "WAIT_SECONDS", 0.0)
-    ids, text = ask(k, monkeypatch)
-    assert ids == [k._active_helios_ids[i] for i in (bf.MAP_ID, f)]
+    k.sent.clear()
+    ids, text = ask(k, monkeypatch, "What does birch.md say?")  # that it is named changes nothing
+    assert k.sent == [] and ids == [k._active_helios_ids[i] for i in (bf.MAP_ID, f)]
     assert text.count("MARK-birch-r0") == text.count("MARK-cedar-r0") == 1 and "MARK-fir" not in text and "MARK-ash" not in text
     assert {b, c} <= set(k._active_helios_ids)  # still joined, only not in this question
     assert repair_all(k) == [b, c]
     ids, text = ask(k, monkeypatch)
     assert len(ids) == 4 and HOUSE not in text
+
+
+def test_questions_without_a_pause_do_not_wait_for_ever(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    a, *_ = add(k, "ash", "birch", "cedar", "elm")
+    ask(k, monkeypatch)
+    k.evict_brick(a)
+    repair, done = k._repair_front, []
+    monkeypatch.setattr(bf, "WAIT_SECONDS", 0.05)  # the first repair uses it up
+    monkeypatch.setattr(k, "_repair_front", lambda *a, **kw: (done.append(n), repair(*a, **kw), time.sleep(0.06))[1])
+    for n in range(1, 25):
+        ask(k, monkeypatch)
+    assert done == [6, 12, 18] and k._front_waiting == []
+
+
+def test_a_quiet_moment_starts_the_count_again(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    a, *_ = add(k, "ash", "birch", "cedar", "elm")
+    for _ in range(20):
+        ask(k, monkeypatch)  # nothing waits, so these do not count
+    k.evict_brick(a)
+    for left in (3, 2, 1):
+        for _ in range(bf.QUESTIONS_IN_A_ROW):
+            ask(k, monkeypatch)
+        assert len(k._front_waiting) == left
+        k.repair_next_front()
+
+
+def test_the_rounds_of_one_question_count_once(alike: StudioKernel) -> None:
+    k = alike
+    a, *_ = add(k, "ash", "birch", "cedar")
+    k.evict_brick(a)
+    view = k.resolve_view(None, actor="agent")
+    for _ in range(4 * bf.QUESTIONS_IN_A_ROW):
+        with k.room_for_question("one run of the coding agent", (), view):
+            assert len(k.sync_kv(for_question=True)["as_text_ids"]) == 2
+
+
+def test_a_server_that_cannot_leave_a_brick_out_repairs_first(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    a, *_ = add(k, "ash", "birch", "cedar")
+    k.evict_brick(a)
+    monkeypatch.setattr(k.adapter, "supports_brick_ids", False, raising=False)
+    assert k.sync_kv(for_question=True)["waiting_ids"] == [] and behind(k, "birch") == []
+
+
+def test_a_question_waits_for_the_running_repair_only(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    k.adapter._last_model_id = "m"
+    a, b, c, d = add(k, "ash", "birch", "cedar", "elm")
+    k.evict_brick(a)
+    runs, go, post = threading.Event(), threading.Event(), k.adapter._post
+
+    def slow(path, body, timeout=0):
+        if path == "/v1/kv/extract":
+            runs.set()
+            assert go.wait(20)
+        return post(path, body)
+
+    monkeypatch.setattr(k.adapter, "_post", slow)
+    k.sent.clear()
+    quiet = threading.Thread(target=k._refresh_when_idle)
+    quiet.start()
+    assert runs.wait(20)
+    threading.Timer(0.3, go.set).start()
+    ids, text = ask(k, monkeypatch)
+    quiet.join(20)
+    assert len(k.sent) == 1 and k._front_waiting == [c, d]
+    assert k._active_helios_ids[b] in ids and "MARK-birch" not in text and "MARK-cedar-r0" in text
+
+
+def test_no_repair_begins_while_a_question_is_put_together(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k = alike
+    k.adapter._last_model_id = "m"
+    a, *_ = add(k, "ash", "birch", "cedar")
+    k.evict_brick(a)
+    k.sent.clear()
+    settle = k._settle_fronts
+    monkeypatch.setattr(k, "_settle_fronts", lambda **kw: (k._refresh_when_idle(), settle(**kw))[1])  # the second is over just now
+    ids, _ = ask(k, monkeypatch)
+    assert k.sent == [] and len(ids) == 1  # slot 0
+    assert k._front_timer.interval == bf.REPAIR_SECONDS  # after the answer
 
 
 def test_files_that_come_and_go_do_not_compile_for_ever(alike: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:

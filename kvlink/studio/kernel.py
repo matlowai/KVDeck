@@ -853,6 +853,7 @@ class StudioKernel:
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
+        self._asked_in_a_row = 0  # questions since the last repair, while files wait for one
         self._closed = False
         self._pending_patch_ids: set[str] = set()
         self._brick_rev_ledger: dict[str, tuple[int, Optional[str]]] = {}  # brick id -> (highest rev, its text hash)
@@ -7759,7 +7760,7 @@ class StudioKernel:
     def _refresh_when_idle(self) -> None:
         with self._lock:
             self._front_timer = None
-            busy = bool(self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
+            busy = bool(self._asking or self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
         if busy:
             self._arm_front_refresh(bf.IDLE_SECONDS)
         elif not self.repair_next_front() and not self.repair_old_lines():
@@ -7848,6 +7849,7 @@ class StudioKernel:
                     return None, None
                 if bid in self._front_waiting:  # else another question had it done while this one waited for the lock
                     self._repairs[bid].append(time.monotonic())
+                self._asked_in_a_row = 0
                 self._compile_again = bid
             return bid, self._sync_kv_once(**sync_args)
         except Exception:
@@ -7857,17 +7859,26 @@ class StudioKernel:
             self._front_lock.release()
 
     def _settle_fronts(self, **sync_args: Any) -> dict[str, Any]:
-        """Join for a question: repair for at most WAIT_SECONDS, then leave out what is not ready, to go as text."""
+        """Join for a question, without the files that wait to be compiled again: they go as text, and are compiled when nobody waits.
+
+        They are compiled first, for at most WAIT_SECONDS, when question follows question without a pause (QUESTIONS_IN_A_ROW),
+        and for a mounted checkpoint, which cannot leave a brick out.
+        """
         end = time.monotonic() + bf.WAIT_SECONDS
         res = self._sync_kv_once(**sync_args)
-        while res.get("waiting_ids") and time.monotonic() < end:
+        as_text = getattr(self.adapter, "supports_brick_ids", False)
+        with self._lock:
+            if all(self._rest_left(i) > 0 for i in res.get("waiting_ids") or ()):
+                self._asked_in_a_row = 0
+            first = not as_text or self._asked_in_a_row > bf.QUESTIONS_IN_A_ROW
+        while first and res.get("waiting_ids") and time.monotonic() < end:
             _, again = self._repair_front(res["waiting_ids"], **sync_args)
             if again is None:
                 break
             res = again
         out = set(res.get("waiting_ids") or ())
-        if not out or not getattr(self.adapter, "supports_brick_ids", False):
-            return res  # a mounted checkpoint cannot leave a brick out
+        if not out or not as_text:
+            return res
         meta = [m for m in res["brick_meta"] if m["id"] not in out]
         return {
             **res, "brick_meta": meta, "helios_brick_ids": [m["helios_brick_id"] for m in meta], "as_text_ids": sorted(out),
@@ -9512,8 +9523,8 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans.
 
-        `for_question`: a request follows at once, so bricks that lack wording of a file that left are compiled again
-        first, or left out of the result so that the caller sends them as text. A coding run always asks this way.
+        `for_question`: a request follows at once, so bricks that lack wording of a file that left are left out of the
+        result and the caller sends them as text (see `_settle_fronts`). A coding run always asks this way.
         """
         if self._not_forgotten:
             self._finish_forgetting()
@@ -9636,6 +9647,7 @@ class StudioKernel:
                 aside = [i for i, b in self.vault_bricks.items() if b.get("aside")]
                 back = [i for i in aside if set(_files_of(self.vault_bricks[i])) & set(files)]
                 needed = {b["id"] for b in self.active_bricks if set(_files_of(b)) & set(files)} | set(back)
+                self._asked_in_a_row += key not in self._needed_now  # not for every round
                 self._needed_now[key] = needed
             self._touch(sorted(needed))
             if said is not None or aside:

@@ -37,7 +37,10 @@ KEEP_VERSIONS = 2  # versions of one brick, each behind another front; the first
 KEEP_SPARES = 64  # so many second versions stay on the model server; they go first when its memory is full
 OLD_LINES_SECONDS = 5.0  # after the last change or answer, so that saving again and again compiles nothing
 REPAIR_SECONDS = 1.0  # after the last change, so that a row of changes is repaired once
-WAIT_SECONDS = 2.0  # so long a question waits for repairs; what is left goes along as plain text for this question
+# A question takes files that wait for a repair along as plain text, and they are repaired in the quiet time after the answer: the first
+# word came 3 seconds sooner that way, with as many right answers. If this many questions in a row left no quiet time, the next one
+# repairs first, for so many seconds. Otherwise the text grows with every edit, and is read again and again.
+QUESTIONS_IN_A_ROW, WAIT_SECONDS = 5, 2.0
 MAX_REPAIRS, REPAIR_WINDOW = 4, 600.0  # so many repairs of a brick in so many seconds, then plain text until it rests
 KEEP_TAKEN_OUT = 8  # so many taken-out bricks stay on the model server, so putting one back compiles nothing
 
