@@ -66,6 +66,7 @@ from kvlink.studio.adapters import (
     enforce_thinking_max_tokens,
     extract_cached_tokens,
     infer_backend_capability,
+    came_without_state,
     select_compose_mode_for_k,
     validate_dpo_scale,
     validate_loop_breaker_mode,
@@ -798,6 +799,7 @@ class StudioKernel:
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
         self._active_brick_keys: dict[str, tuple[str, ...]] = {}
+        self._in_memory: set[str] = set()  # handles this Studio has moved to the computer's memory
         self._default_brick_system_prompt: Optional[str] = None
         self._coding_files_lru: list[str] = []
         self._defer_kv_sync_depth: int = 0
@@ -8493,6 +8495,10 @@ class StudioKernel:
                             "restored_vram_bytes": n_bytes,
                             "source": recalled["last_mount_source"],
                         })
+                    else:  # gone or refused: compiled with the next sync, not left out
+                        recalled["residency"] = "TEXT_ONLY"
+                        for key in ("helios_brick_id", "last_mount_source", "state_kind"):
+                            recalled.pop(key, None)
                 if eff_tier == "T2":
                     for b in self.active_bricks:
                         if b.get("tier") == "T2":
@@ -9122,6 +9128,28 @@ class StudioKernel:
             }
             return list(self._parked.values())
 
+    def _note_lost(self, there: Optional[Collection[str]]) -> list[str]:
+        """Bricks the server has meanwhile deleted from the computer's memory: plain text again, compiled when needed."""
+        with self._lock:
+            lost = [
+                b for b in self.vault_bricks.values()
+                if there is not None and b.get("residency") == "RAM_WARM" and str(b.get("helios_brick_id")) not in there
+            ]
+            for b in lost:
+                b["residency"] = "TEXT_ONLY"
+                for key in ("helios_brick_id", "last_mount_source", "state_kind", "ram_bytes"):
+                    b.pop(key, None)
+        return [str(b["id"]) for b in lost]
+
+    def _drop_old_copies(self) -> None:
+        """Let go of copies in the computer's memory whose file has changed or left."""
+        with self._lock:
+            self._in_memory -= set(self._active_helios_ids.values())  # back on the card
+            old = self._in_memory - {str(v.get("helios_brick_id")) for v in self.vault_bricks.values()}
+            self._in_memory -= old
+        for h in old:
+            self.adapter.evict_brick(h, exact=True)
+
     def _keep_spare(self, brick_id: str, handle: Optional[str]) -> None:
         """Note the handle a brick had until now, before another front takes its place."""
         rec = self._fronts.recs.get(brick_id)
@@ -9177,6 +9205,7 @@ class StudioKernel:
         narrowed = view is not None and (view.horizon_rank is not None or view.strip_summaries)
         plan = adapter.begin_plan() if isinstance(adapter, HeliosAdapter) and not narrowed else None
         published = None
+        self._note_lost(plan.resident if plan else None)
         try:
             result = self._sync_kv(override_bricks, model_id, view, skip_mount, system_prompt, plan)
             if plan is not None:
@@ -9209,6 +9238,8 @@ class StudioKernel:
         finally:
             if plan is not None:
                 plan.adapter.finish_plan(plan, self, published)
+                if published is not None:
+                    self._drop_old_copies()
         return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries)
 
     def _sync_kv(
@@ -9430,6 +9461,7 @@ class StudioKernel:
                     str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
                     and bool(reloaded_hid)
                     and self._handle_keys.get(reloaded_hid) == cur_key  # the same text behind the same front
+                    and reloaded_hid not in getattr(self.adapter, "_away", ())  # and with its state
                     and (plan is None or plan.resident is None or reloaded_hid in plan.resident)
                     and not is_patch_pending
                 )
@@ -9476,6 +9508,8 @@ class StudioKernel:
                     # Only a changed text is an edit; the same text behind another front is a plain compile.
                     text_changed = bool(prev_hid) and prev_key is not None and prev_key[0] != cur_key[0]
                     ex_kind = "patch" if (is_patch_pending or text_changed) else "extract"
+                    if isinstance(self.adapter, HeliosAdapter) and b.pop("last_mount_source", None):
+                        b.pop("state_kind", None)  # whole again
                 with self._lock:
                     self._active_brick_keys[b["id"]] = cur_key
                     self._handle_keys[new_hid] = cur_key
@@ -9523,11 +9557,7 @@ class StudioKernel:
                 })
             try:
                 t_mb = time.perf_counter()
-                has_stripped = any(
-                    str(b.get("state_kind") or "").upper() == "STRIPPED"
-                    or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
-                    for b in gpu_bricks
-                )
+                has_stripped = any(came_without_state(b) for b in gpu_bricks)
                 # Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2);
                 # 3..7 bricks (or RAM/NVMe-reloaded STRIPPED bricks) use decay_blend;
                 # K >= compose_mode_k_threshold (default 8) switches automatically to jepa_gdn_ortho_sym_norm,
@@ -9654,7 +9684,10 @@ class StudioKernel:
                     self._active_helios_ids[m["id"]] = m["helios_brick_id"]
 
                 # Update residency on active_bricks without erasing human-mounted bricks outside policy view
+                anew = {b["id"] for b in gpu_bricks if "last_mount_source" not in b}
                 for b in self.active_bricks:
+                    if b["id"] in anew and b.pop("last_mount_source", None):
+                        b.pop("state_kind", None)
                     b["lookalike"] = b["id"] in twins
                     if b["id"] in page_map:
                         pm = page_map[b["id"]]
@@ -11085,13 +11118,18 @@ class StudioKernel:
             est_bytes = _estimate_bricks_bytes(clean_ids)
             h_ids = self._resolve_helios_ids_for_studio_ids(clean_ids)
             t_dma = time.perf_counter()
-            eff_strip = bool(tgt == "ram")
-            res = self.adapter.offload_bricks(
-                h_ids,
-                target=tgt,
-                immutable=(True if tgt == "nvme" else bool(immutable)),
-                strip_state=eff_strip,
-            )
+            there: Optional[dict[str, dict[str, Any]]] = None
+            if tgt == "ram" and isinstance(self.adapter, HeliosAdapter):
+                res = self.adapter.park_bricks(h_ids, immutable=bool(immutable))
+                there, eff_strip = res.pop("there"), not res["whole"]
+            else:
+                eff_strip = bool(tgt == "ram")
+                res = self.adapter.offload_bricks(
+                    h_ids,
+                    target=tgt,
+                    immutable=(True if tgt == "nvme" else bool(immutable)),
+                    strip_state=eff_strip,
+                )
             dma_ms = (time.perf_counter() - t_dma) * 1000.0
             if res.get("ok"):
                 raw_res = res.get("result") if isinstance(res.get("result"), dict) else res
@@ -11141,6 +11179,12 @@ class StudioKernel:
                                 self.vault_bricks[bid]["helios_brick_id"] = saved_hid
                             if eff_strip:
                                 self.vault_bricks[bid]["state_kind"] = "STRIPPED"
+                        row = (there or {}).get(str((self.vault_bricks.get(bid) or {}).get("helios_brick_id")))
+                        if row:
+                            self._in_memory.add(row["brick_id"])
+                            self.vault_bricks[bid]["state_kind"] = "STRIPPED" if row.get("state_stripped") else "WHOLE"
+                            self.vault_bricks[bid]["ram_bytes"] = int(row.get("ram_bytes") or 0)
+                    lost = self._note_lost(there)
                     self._ensure_t0_anchor_if_needed()
                     if not [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"]:
                         self._active_helios_ids.clear()
@@ -11185,6 +11229,7 @@ class StudioKernel:
                     "target": tgt,
                     "residency": new_res,
                     "strip_state": eff_strip,
+                    "lost": lost,
                     "elapsed_ms": round(dma_ms, 2),
                     "bytes": n_bytes,
                 })
@@ -17269,6 +17314,7 @@ class StudioKernel:
         handles: set[str] = set()
         with self._lock:
             handles.update(h for h in self._active_helios_ids.values() if h)
+            handles.update(self._in_memory)
             self._active_helios_ids.clear()
             self._active_brick_keys.clear()
             self.brick_page_map.clear()

@@ -11,11 +11,11 @@ RAM_FLOOR_CAP_GIB = 14.0
 RAM_FLOOR_SHARE = 0.16
 
 
-def total_ram_gib(meminfo_path: Optional[str] = None) -> Optional[float]:
+def total_ram_gib(meminfo_path: Optional[str] = None, line_start: str = "MemTotal:") -> Optional[float]:
     try:
         with open(meminfo_path or MEMINFO_PATH, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if line.startswith("MemTotal:"):
+                if line.startswith(line_start):
                     gib = float(line.split()[1]) / (1024.0 * 1024.0)
                     return gib if gib > 0 else None
     except (OSError, ValueError, IndexError):
@@ -28,6 +28,12 @@ def ram_floor_gib(meminfo_path: Optional[str] = None) -> float:
     if total is None:
         return RAM_FLOOR_CAP_GIB
     return round(min(RAM_FLOOR_CAP_GIB, RAM_FLOOR_SHARE * total), 1)
+
+
+def room_above_floor(need_bytes: int) -> bool:
+    """Whether so much more can be used here and the floor stays free. Not if the free memory cannot be read."""
+    free = total_ram_gib(line_start="MemAvailable:")
+    return free is not None and free - need_bytes / 2**30 >= ram_floor_gib()
 
 
 def ram_yellow_gib(floor_gib: float) -> float:

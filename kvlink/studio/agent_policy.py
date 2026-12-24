@@ -36,6 +36,7 @@ from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
     extract_cached_tokens,
+    came_without_state,
     select_compose_mode_for_k,
 )
 from kvlink.studio.cut_note import cut_at_line, read_window
@@ -1905,11 +1906,7 @@ class KVOSPolicy:
 
         # #376 Bug #2 client-side guard: unstripped primer-conditioned [b0, f1] (len <= 2) already holds
         # exact GDN(b0 + f1) -> use naive_last; use decay_blend when >= 3 bricks OR a reloaded brick is STRIPPED.
-        has_stripped = any(
-            str(b.get("state_kind") or "").upper() == "STRIPPED"
-            or str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
-            for b in mounted_bricks
-        )
+        has_stripped = any(came_without_state(b) for b in mounted_bricks)
         setting = getattr(self.kernel, "compose_setting", None)  # what the workspace has chosen
         eff_compose_mode = select_compose_mode_for_k(
             len(brick_ids), k_threshold=None, stripped=has_stripped, setting=setting() if callable(setting) else None

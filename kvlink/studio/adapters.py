@@ -98,6 +98,12 @@ COMPOSE_MODES: dict[str, str] = {
 AUTO_COMPOSE_MODE = "auto"  # nothing chosen: every place keeps its own rule
 
 
+def came_without_state(brick: Mapping[str, Any]) -> bool:
+    """Whether a brick on the card lacks its recurrent state, or came back from a server that does not say."""
+    kind = str(brick.get("state_kind") or "").upper()
+    return kind == "STRIPPED" or (kind != "WHOLE" and str(brick.get("last_mount_source") or "") in ("ram_reload", "nvme_reload"))
+
+
 def select_compose_mode_for_k(
     k_bricks: int,
     requested: Optional[str] = None,
@@ -1499,6 +1505,7 @@ class HeliosAdapter:
         self.fits_pages: Optional[bool] = None  # whether the server has a tokenizer; None: not known yet
         self._page_fits: dict[tuple[str, Optional[str]], str] = {}  # hash of a text -> what is added at its end, never the text
         self._reloaded: set[str] = set()
+        self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
         self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
         self._extracted_cache: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -1775,6 +1782,39 @@ class HeliosAdapter:
             return {"supported": False, "status": 404, "reason": self._offload_status_reason}
         return {"supported": False, "status": st, "error": data.get("error", f"HTTP {st}")}
 
+    def _rows(self) -> Optional[dict[str, dict[str, Any]]]:
+        """The server's list of bricks by handle. None: no list."""
+        said = self.list_engine_bricks()
+        rows = said.get("data", said).get("bricks")
+        return {str(r["brick_id"]): r for r in rows} if isinstance(rows, list) else None
+
+    def park_bricks(self, handles: list[str], immutable: bool = True) -> dict[str, Any]:
+        """Move bricks to the computer's memory with their recurrent states, so that the same bricks come back.
+
+        They leave without the states when memory would fall under its reserve or the server refuses, and are then compiled
+        again before their next use. `there` is the server's list afterwards: short of memory, it deletes bricks silently.
+        """
+        before = self._rows() or {}
+        sizes = [int((before.get(h) or {}).get("vram_bytes") or 0) for h in handles]
+        here = urllib.parse.urlparse(self.base_url).hostname in ("127.0.0.1", "localhost", "::1")
+        whole = all(sizes) and (not here or host_memory.room_above_floor(sum(sizes)))  # elsewhere only the server can tell
+        res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=not whole)
+        if whole and not res["ok"] and res["status"] != 404:
+            res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=True)
+            whole = False
+        there = self._rows()
+        for h in handles:
+            now = (there or {}).get(h) or {"tier": "ram", "state_stripped": not whole}
+            if now.get("tier") != "vram":
+                self._away[h] = {**before.get(h, now), "unfit": bool(now.get("state_stripped"))}
+        return {**res, "whole": whole, "there": there}
+
+    def _bring_back(self, handle: str) -> bool:
+        """False: it is gone, has no state or is not the brick that left. Then it has to be compiled."""
+        if self._away[handle].get("unfit"):
+            return False
+        return self.reload_bricks([handle])["ok"] and handle not in self._away
+
     def offload_bricks(
         self,
         brick_ids: list[str],
@@ -1858,6 +1898,15 @@ class HeliosAdapter:
                         self._reloaded.discard(hid)
                     else:
                         self._reloaded.add(hid)
+            rows = self._rows() if self._away.keys() & set(brick_ids) else None
+            for h in self._away.keys() & set(brick_ids):  # the handle is made of its text, front, opening and model
+                left, now = self._away[h], (rows or {}).get(h) or {"state_stripped": True}
+                if now.get("tier") == "vram" and not now.get("state_stripped") and all(
+                    now.get(key) == left.get(key) for key in ("n_tokens", "n_pages", "orig_pos_offset", "core_parameters_digest")
+                ):
+                    del self._away[h]
+                else:
+                    left["unfit"] = True
         return {"ok": st == 200, "status": st, "supported": True, "elapsed_ms": wall_ms, "result": res}
 
     def register_kvb3(
@@ -2381,12 +2430,15 @@ class HeliosAdapter:
                 known = set(self._id_to_key)
             plan = _ReaderPlan(self)
             known.update(self._pinned())
-            known.update(self._reloaded)
+            known.update(self._reloaded, self._away)
             if known:
                 inventory = self.list_engine_bricks()
                 rows = inventory.get("data", inventory).get("bricks")
                 if isinstance(rows, list):
                     plan.resident = {row["brick_id"] for row in rows}
+                    for row in rows:
+                        if row["brick_id"] in known and row.get("tier", "vram") != "vram":
+                            self._away.setdefault(row["brick_id"], row)
                     missing = known - plan.resident
                     if missing:
                         self.invalidate_cache_ids(list(missing))
@@ -2460,15 +2512,15 @@ class HeliosAdapter:
 
         with self._cache_lock:
             cached = self._extracted_cache.get(cache_key)
-            if cached:
+            if cached and helios_bid not in self._away:
                 return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
             key_lock = self._inflight_extract_locks.setdefault(cache_key, threading.Lock())
 
         with key_lock:
             with self._cache_lock:
                 cached = self._extracted_cache.get(cache_key)
-                if cached:
-                    return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+            if cached and (helios_bid not in self._away or self._bring_back(helios_bid)):
+                return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
 
             payload: dict[str, Any] = {
                 "brick_id": helios_bid,
@@ -2531,6 +2583,7 @@ class HeliosAdapter:
             with self._cache_lock:
                 self._extracted_cache[cache_key] = info
                 self._id_to_key[helios_bid] = cache_key
+                self._away.pop(helios_bid, None)
             self.brick_health_linter.record_extract(
                 brick_id=brick_id,
                 helios_brick_id=helios_bid,
@@ -2668,6 +2721,7 @@ class HeliosAdapter:
                     self._inflight_extract_locks.pop(key, None)
                 self._managed.discard(hid)
                 self._reloaded.discard(hid)
+                self._away.pop(hid, None)
 
     def _evict_handles(self, handles: list[str]) -> dict[str, Any]:
         # Only exact IDs are safe. Prefixes also match siblings such as api_helpers.
