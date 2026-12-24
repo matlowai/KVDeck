@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
+from kvlink.studio.git_reading import git_may_change
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 
 try:
@@ -36,7 +37,6 @@ IN_A_SECOND_TRY = frozenset({
 })
 MOST_BYTES = 8_000_000  # of the files that are set aside
 MOST_EDITS = 40_000  # characters of the failed edits that are shown
-_GIT = re.compile(r"\bgit\s+(?!(?:status|diff|log|show|blame|grep|ls-files|rev-parse)\b)")
 _TEST = re.compile(r"\b(?:pytest|unittest|cargo\s+test|npm\s+test|vitest)\b")
 _READS = re.compile(r"\s*(?:tail|cat|head|less|more|grep|rg|sed|awk|wc|ls|echo)\b")
 _COLOUR = re.compile(r"\x1b\[[0-9;]*m")
@@ -241,7 +241,7 @@ class RunLog:
             self.cannot(f"{moved[0]} changed while a command ran, and KVDeck cannot take that back")
         elif not all_seen:
             self.cannot("this folder is too large to see what commands change in it")
-        elif _GIT.search(command):
+        elif git_may_change(command, self.kernel.workspace_root):
             self.cannot("a command had git in it, and KVDeck cannot take back what git does")
         else:
             self.allowed.setdefault(command, timeout)

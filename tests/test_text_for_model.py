@@ -70,6 +70,7 @@ kernel.py:StudioKernel.write_file
 kernel.py:StudioKernel._put_files
 kernel.py:StudioKernel.undo_event
 second_try.py:_on_disk
+git_reading.py:git_may_change
 kernel.py:StudioKernel.cut_from_editor
 arena.py:ArenaEngine.stream_turn
 portable_api.py:build_immutable_workspace_manifest

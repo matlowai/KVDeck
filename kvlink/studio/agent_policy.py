@@ -33,6 +33,7 @@ from kvlink.os_core.coherency_kernel import (
     route_hotswap_regime,
 )
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
+from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.shown_name import shown_name, with_shown_names
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
@@ -2392,6 +2393,7 @@ class CodingAgentRunner:
         cutoff_recoveries = 0
         tool_names = [str(sp.get("name") or "") for sp in self.toolbox.tool_specs(include_kv_tools=True)]
         unreadable_in_a_row = 0
+        refused_in_a_row = 0
         unreadable_tool_calls = 0
         unreadable_reply = ""
         failure_reason = ""
@@ -2763,7 +2765,13 @@ class CodingAgentRunner:
 
             # A tool call nobody could read is not an answer: never let the turn end on it as a success.
             unreadable_at: Optional[int] = None
-            if not calls and not round_cut:
+            refused = last_stats.get("refused_call")  # the server could not read it either
+            if refused:
+                calls, parse_errors = [], []
+                unreadable_at = find_unreadable_tool_call(reply, tool_names)
+                if unreadable_at is None:
+                    unreadable_at = len(reply)
+            elif not calls and not round_cut:
                 unreadable_at = find_unreadable_tool_call(reply, tool_names)
                 if unreadable_at is None and not reply.strip():
                     # Some models leave the call inside their thinking and then say nothing.
@@ -2782,6 +2790,18 @@ class CodingAgentRunner:
             if self.shadow is not None:
                 self.shadow.record_assistant_reply(reply)
 
+            if refused:
+                refused_in_a_row += 1
+                unreadable_tool_calls += 1
+                unreadable_reply = reply
+                will_retry = refused_in_a_row <= MOST_REFUSALS and (self.max_rounds is None or round_idx < self.max_rounds)
+                yield ("tool_parse_error", {"round": round_idx, "errors": [for_the_model(refused)], "will_retry": will_retry})
+                if will_retry:
+                    self.policy.record_parse_errors([for_the_model(refused)])
+                    continue
+                failure_reason = "refused_tool_call"
+                final_text = f"{kept_reply}\n\n{for_the_person(refused_in_a_row)}".lstrip()
+                break
             if unreadable_at is not None:
                 unreadable_in_a_row += 1
                 unreadable_tool_calls += 1
@@ -2822,7 +2842,7 @@ class CodingAgentRunner:
                         continue
                     incomplete_cutoff = True
                     break
-                consecutive_cutoffs = 0
+                consecutive_cutoffs = refused_in_a_row = 0
                 if self._follow_up_queue and take_follow_ups:
                     next_fu = self._follow_up_queue.pop(0)
                     notice = self.policy.apply_amendment(next_fu, note="queued follow-up")
@@ -2830,7 +2850,7 @@ class CodingAgentRunner:
                     continue
                 completed_reply = bool(reply.strip())
                 break
-            consecutive_cutoffs = 0
+            consecutive_cutoffs = refused_in_a_row = 0
 
             if parse_errors:
                 self.policy.record_parse_errors(parse_errors)

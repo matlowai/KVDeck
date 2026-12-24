@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory
+from kvlink.refused_call import refused_call
 from kvlink.studio.brick_fronts import LateText
 from kvlink.studio.cloud_models import (
     CLAUDE,
@@ -2962,6 +2963,7 @@ class HeliosAdapter:
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
+        refused: Optional[str] = None  # what was wrong with a tool call of the model
 
         with (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
             for raw_line in resp:
@@ -2972,6 +2974,7 @@ class HeliosAdapter:
                 if chunk == "[DONE]" or not chunk:
                     continue
                 ev = json.loads(chunk)
+                refused = refused or refused_call(ev)
                 if ev.get("usage"):
                     usage = ev["usage"]
 
@@ -3032,7 +3035,7 @@ class HeliosAdapter:
                     if fn.get("arguments"):
                         slot["arguments_raw"] += str(fn["arguments"])
 
-        if tool_calls_acc:
+        if tool_calls_acc and refused is None:  # nothing of a reply with a broken call runs
             parsed_tcs: list[dict[str, Any]] = []
             for idx in sorted(tool_calls_acc):
                 slot = tool_calls_acc[idx]
@@ -3089,6 +3092,8 @@ class HeliosAdapter:
             done_ev["loop_hits"] = int(last_loop_ev.get("loop_hits") or 0)
             if last_loop_ev.get("h_top20") is not None:
                 done_ev["h_top20"] = last_loop_ev.get("h_top20")
+        if refused is not None:
+            done_ev["refused_call"] = refused
         yield done_ev
 
 
@@ -3626,6 +3631,7 @@ class OpenAIFallbackAdapter:
         finish_reason: Optional[str] = None
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
+        refused: Optional[str] = None  # what was wrong with a tool call of the model
 
         resp_ctx = None
         retried_max = False
@@ -3679,6 +3685,7 @@ class OpenAIFallbackAdapter:
                 if chunk == "[DONE]" or not chunk:
                     continue
                 ev = json.loads(chunk)
+                refused = refused or refused_call(ev)
                 if ev.get("usage"):
                     usage = ev["usage"]
                 loop_ev = extract_loop_telemetry_event(ev)
@@ -3721,7 +3728,7 @@ class OpenAIFallbackAdapter:
                         slot["name"] += str(fn["name"])
                     if fn.get("arguments"):
                         slot["arguments_raw"] += str(fn["arguments"])
-        if tool_calls_acc:
+        if tool_calls_acc and refused is None:  # nothing of a reply with a broken call runs
             parsed_tcs: list[dict[str, Any]] = []
             for idx in sorted(tool_calls_acc):
                 slot = tool_calls_acc[idx]
@@ -3775,6 +3782,8 @@ class OpenAIFallbackAdapter:
             done_ev["loop_hits"] = int(last_loop_ev.get("loop_hits") or 0)
             if last_loop_ev.get("h_top20") is not None:
                 done_ev["h_top20"] = last_loop_ev.get("h_top20")
+        if refused is not None:
+            done_ev["refused_call"] = refused
         yield done_ev
 
 

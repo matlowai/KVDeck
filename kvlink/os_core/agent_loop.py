@@ -20,6 +20,7 @@ import threading
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.shown_name import name_meant, with_shown_names
 from kvlink.typed_text import as_typed
 from kvlink.studio.cut_note import cut_at_line
@@ -953,6 +954,8 @@ class AgentLoop:
             final_node_id: Optional[str] = None
             rounds_executed = 0
             turn_completed_naturally = False
+            refused_in_a_row = 0
+            gave_up = False  # the model wrote calls that the server could not read, again and again
 
             for round_idx in range(1, cap_rounds + 1):
                 if self.is_aborted():
@@ -1041,6 +1044,30 @@ class AgentLoop:
                 final_text = raw_reply
                 calls = native_calls if native_calls else parse_tool_calls(raw_reply, include_patch_fallback=True)
                 r4_errors = _detect_r4_parse_errors(raw_reply, calls) if not native_calls else []
+
+                refused = last_done_ev.get("refused_call")
+                refused_in_a_row = refused_in_a_row + 1 if refused else 0
+                if refused:  # nothing of this reply runs, and what the person has read of it stays
+                    calls = []
+                    if refused_in_a_row > MOST_REFUSALS or round_idx >= cap_rounds:
+                        line = for_the_person(refused_in_a_row)
+                        final_text = f"{raw_reply}\n\n{line}".lstrip()
+                        yield {"type": "content", "delta": f"\n\n{line}" if raw_reply else line}
+                        gave_up = True
+                        break
+                    yield {"type": "parse_error_r4", "round": round_idx, "errors": [for_the_model(refused)]}
+                    said = cut_at_line(raw_reply.strip(), 800, of="that reply")
+                    round_history.append(
+                        f"#### Round {round_idx}\n" + (f"Assistant draft:\n{said}\n\n" if said else "") + f"[TOOL_PARSE_ERROR] {for_the_model(refused)}"
+                    )
+                    history_block = "\n\n".join(round_history[-8:])
+                    prefix = f"{schema_block}\n\n" if schema_block else ""
+                    current_prompt = (
+                        f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
+                        f"### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}\n\n"
+                        "Continue solving the request using tools or provide your final answer."
+                    )
+                    continue
 
                 if not calls and r4_errors and round_idx < cap_rounds:
                     yield {"type": "parse_error_r4", "round": round_idx, "errors": r4_errors}
@@ -1225,30 +1252,30 @@ class AgentLoop:
                 )
 
             if not turn_completed_naturally:
-                # Max rounds reached — persist node cleanly
+                # Max rounds reached, or given up: persist node cleanly
                 node = self.runtime.session_tree.append_node(
                     kind="turn",
                     user_text=active_prompt,
                     assistant_text=final_text,
-                    turn_summary=f"[max_rounds={cap_rounds}] {active_prompt[:48]}",
+                    turn_summary=f"{'[tool call not readable]' if gave_up else f'[max_rounds={cap_rounds}]'} {active_prompt[:48]}",
                     tool_events=tool_events,
                     kv_manifest=self.runtime.kv_manifest(),
                 )
                 final_node_id = node.node_id
                 self.runtime.extensions.emit(
                     "on_turn_commit",
-                    {"node_id": node.node_id, "user_text": active_prompt, "assistant_text": final_text, "max_rounds_reached": True},
+                    {"node_id": node.node_id, "user_text": active_prompt, "assistant_text": final_text, "max_rounds_reached": not gave_up},
                 )
                 self.runtime.extensions.emit(
                     "on_after_turn",
-                    {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text, "max_rounds_reached": True},
+                    {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text, "max_rounds_reached": not gave_up},
                 )
                 yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
                 yield {
                     "type": "loop_done",
-                    "ok": True,
+                    "ok": not gave_up,
                     "rounds": rounds_executed,
-                    "max_rounds_reached": True,
+                    "max_rounds_reached": not gave_up,
                     "follow_ups_executed": follow_ups_executed,
                     "node_id": final_node_id,
                     "final_text": final_text,
