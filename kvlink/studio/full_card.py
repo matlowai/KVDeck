@@ -6,7 +6,7 @@ needed. A server that does not say how much room it has is left alone.
 from __future__ import annotations
 
 import re
-from typing import Any, Collection, Iterable, Mapping, Optional
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import ServerBusyError
@@ -14,6 +14,7 @@ from kvlink.studio.adapters import ServerBusyError
 STATE_PAGES = 92  # what a brick takes beside its text on Qwen4-35B, asked from the server where it can say
 SPARE_PAGES = 5_000  # stay free for compiling and for others at the same server
 SPARE_SHARE = 6  # a small card keeps this part of its pages free for the answer and others, not more
+MOST_NAMES = 200
 PUT_ASIDE = "PUT ASIDE (no room left, you cannot see these files now; read_file shows one again): "
 
 
@@ -25,7 +26,14 @@ class CardFullError(ServerBusyError):
 
 
 def put_aside_line(names: list[str]) -> str:
-    return PUT_ASIDE + "; ".join(map(shown_name, names[-40:])) + (f"; and {len(names) - 40} more" if len(names) > 40 else "")
+    return PUT_ASIDE + "; ".join(map(shown_name, names[-MOST_NAMES:])) + (f"; and {len(names) - MOST_NAMES} more" if len(names) > MOST_NAMES else "")
+
+
+def left_out_text(names: Sequence[str]) -> str:
+    """For the person, when the coding agent does not have all loaded files in front of it."""
+    few = ", ".join(map(shown_name, names[:3])) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    one = len(names) == 1
+    return f"{few} {'is' if one else 'are'} not, or not whole, in front of the agent. It knows {'its name' if one else 'their names'} and can read {'it' if one else 'them'}."
 
 
 def pages_of(brick: Mapping[str, Any], page: int) -> int:

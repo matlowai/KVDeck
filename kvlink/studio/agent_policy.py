@@ -44,7 +44,7 @@ from kvlink.studio.adapters import (
 )
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.cut_note import cut_at_line, read_window
-from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, put_aside_line
+from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, left_out_text, named_in, put_aside_line
 from kvlink.studio.coding_tools import (
     COMMAND_MAX_CHARS,
     MATCHED_FILE_TOOLS,
@@ -683,6 +683,8 @@ class KVOSPolicy:
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self._opening_files: set[str] = set()  # loaded files that the kept opening message tells about
         self._opening_joined: set[str] = set()  # bricks that the kept opening message says are joined
+        self._not_whole: set[str] = set()  # loaded bricks that are cut or only named in the opening message
+        self.left_out: list[str] = []  # files the model does not have whole: put aside, cut or only named. For the person
         self.n_ctx = int(n_ctx)
         self.output_floor = int(output_floor)
         self.compact_scope = compact_scope
@@ -796,6 +798,12 @@ class KVOSPolicy:
             cold_missing = [p for p in missing if _is_cold_eviction_candidate(p)]
             hot_missing = [p for p in missing if not _is_cold_eviction_candidate(p)]
             self.mounted_files_lru[:0] = cold_missing + hot_missing
+
+    def _needed_files(self) -> set[str]:
+        """What the task names and what the agent has read or edited in this run. These are the last to be left out."""
+        with self.kernel._lock:
+            here = {str(f) for b in (*self.kernel.active_bricks, *self.kernel.vault_bricks.values()) for f in (b.get("file"), *(b.get("members") or ())) if f}
+        return self._turn_borrows | set(named_in(self.user_request, here))
 
     def start_request(self, user_prompt: str, prior_turns: Sequence[Mapping[str, Any]] = ()) -> None:
         if self._freeze_h_bus_mid_turn and hasattr(self.kernel, "enable_coding_symbol_anchor"):
@@ -1415,7 +1423,7 @@ class KVOSPolicy:
             self._read_counts[read_key] = self._read_counts.get(read_key, 0) + 1
             repeat_read_n = self._read_counts[read_key]
             is_dirty_in_tail = rel in self._dirty_files
-            if is_dirty_in_tail:
+            if is_dirty_in_tail or (existing_b is not None and existing_b["id"] in self._not_whole):
                 already_vram_unchanged = False
                 already_mounted_unchanged = False
 
@@ -1648,8 +1656,15 @@ class KVOSPolicy:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
             room = getattr(self.kernel, "room_for_question", None)
             in_use = self._turn_borrows | set(self._mut_borrows[-2:])
+            if self._opening_user_text is None:
+                in_use |= self._needed_files()  # one that was put aside comes back now, with the new opening message
+            else:  # not in the middle of a run: what was read of it is in the talk, and all would be read again
+                with self.kernel._lock:
+                    in_use -= {b.get("file") for b in self.kernel.vault_bricks.values() if b.get("aside") == "agent"} - files
             with room(self, in_use, view, answer=self.output_floor) if room else contextlib.nullcontext():
                 sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
+                if self._opening_user_text is None and self._compile_until_the_rest_fits(sync_res, view=view, **sync_kw):
+                    sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
         except Exception:
             # Never use an old bus after a failed registry check or extraction.
             if supports_kv and supports_bids:
@@ -1706,7 +1721,8 @@ class KVOSPolicy:
             toks_b = int(b.get("tokens") or 0)
             sl_tag = ", AST_SLICED" if b.get("sliced") else ""
             if b.get("kind") == "crate":
-                mem_list = ", ".join(shown_name(m) for m in (b.get("members") or [])[:12])
+                most = None if as_text.get(b["id"]) in ("nothing", "beginning") else 12
+                mem_list = ", ".join(shown_name(m) for m in (b.get("members") or [])[:most])
                 lbl = f"{shown_name(b.get('title') or b['id'])} [{mem_list}]"
                 tier_lbl = f"{b.get('tier', 'T1')} &T"
             else:
@@ -1865,6 +1881,7 @@ class KVOSPolicy:
             ]
             opening_text = "\n\n".join(s for s in sections if s)
             self._opening_user_text, self._opening_files, self._opening_joined = opening_text, set(files), set(gpu_ids)
+            self._note_left_out(mounted_bricks, as_text, aside)
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._sys_prompt},
                 {"role": "user", "content": opening_text},
@@ -1894,6 +1911,7 @@ class KVOSPolicy:
                 ]
                 self._opening_user_text, self._opening_files = "\n\n".join(s for s in opening_sections if s), set(files)
                 self._opening_joined = set(gpu_ids)
+                self._note_left_out(mounted_bricks, as_text, aside)
             tail_msgs = [dict(m) for m in self.session_tail]
             if self._freeze_h_bus_mid_turn:
                 delta_parts = [p for p in self.mutation_notices[-4:] if p]
@@ -2012,20 +2030,52 @@ class KVOSPolicy:
         if left:
             self.kernel.tell_aside(left)
 
+    def _text_room(self) -> int:
+        """Characters for loaded files that go as text: what the context holds beside the answer and the talk, 4 for a token."""
+        return max(12_000, 4 * (self.n_ctx - self.output_floor - self.compact_high_water))
+
+    def _compile_until_the_rest_fits(self, res: Mapping[str, Any], **sync_args: Any) -> bool:
+        """Files that wait for a new compile go as text. If that is too much text, compile as many as needed now; a brick takes no room of it.
+
+        Only when all loaded files then fit and some room for the talk is left. With more, the talk would be folded again and again.
+        """
+        loaded, done = self._loaded_bricks(), False
+        if not res.get("as_text_ids") or sum(int(b.get("tokens") or 0) for b in loaded) + 2 * TARGET_TAIL_TOKENS > self.compact_high_water:
+            return False
+        while waiting := set(res.get("waiting_ids") or ()):
+            joined = {m["id"] for m in res["brick_meta"]} - waiting
+            if sum(len(str(b.get("content") or "")) for b in loaded if b["id"] not in joined) <= self._text_room():
+                break
+            _, again = self.kernel._repair_front(res["waiting_ids"], **sync_args)
+            if again is None:
+                break
+            res, done = again, True
+        return done
+
+    def _note_left_out(self, bricks: Sequence[Mapping[str, Any]], as_text: Mapping[str, str], aside: Sequence[str]) -> None:
+        cut = [b for b in bricks if as_text.get(str(b["id"])) in ("nothing", "beginning")]
+        self._not_whole = {str(b["id"]) for b in cut}
+        self.left_out = [*(str(f) for b in cut for f in (b.get("members") or [b.get("file") or b.get("title")])), *aside]
+
     def _loaded_as_text(self, bricks: Sequence[Mapping[str, Any]], joined: Collection[str]) -> tuple[list[str], dict[str, str]]:
         """The texts of the loaded bricks that are not joined, and for each such brick how much of it is there:
 
         "small" and "whole" are complete, of "beginning" the end is missing, "nothing" had no room.
         """
-        # what the context holds beside the answer and the talk, 4 characters for a token
-        room = max(12_000, 4 * (self.n_ctx - self.output_floor - self.compact_high_water))
-        texts: list[str] = []
+        room = self._text_room()
+        texts: dict[str, str] = {}
         there: dict[str, str] = {}
-        for b in bricks:
+        bodies = {
+            str(b["id"]): str(b.get("content") or "").strip() or "(empty)" for b in bricks
+            if b.get("tier") != "T0" and str(b["id"]) not in ("t0_repo_anchor", "w0_working_memory") and str(b["id"]) not in joined
+        }
+        waiting = [b for b in bricks if str(b["id"]) in bodies]
+        if sum(map(len, bodies.values())) > room:  # what this run needs takes its room first
+            needed = self._needed_files()
+            waiting.sort(key=lambda b: not needed & {b.get("file"), *(b.get("members") or ())})
+        for b in waiting:
             bid = str(b["id"])
-            if b.get("tier") == "T0" or bid in ("t0_repo_anchor", "w0_working_memory") or bid in joined:
-                continue
-            body = str(b.get("content") or "").strip() or "(empty)"
+            body = bodies[bid]
             there[bid] = "small" if len(body) < 900 else "whole"
             if len(body) > room:
                 there[bid] = "beginning" if room >= 900 else "nothing"
@@ -2034,9 +2084,9 @@ class KVOSPolicy:
             rel = shown_name(b.get("file") or "")
             more = f"Read on with read_file path={rel} start_line={{next}}." if rel and not b.get("sliced") else "read_file returns the rest."
             kind = "INLINE MICRO-BRICK" if there[bid] == "small" else "LOADED FILE"
-            texts.append(f"#### {kind}: {rel or shown_name(b.get('title') or bid)}\n{cut_at_line(body, room, of=rel or 'this group of files', more=more)}")
+            texts[bid] = f"#### {kind}: {rel or shown_name(b.get('title') or bid)}\n{cut_at_line(body, room, of=rel or 'this group of files', more=more)}"
             room -= min(len(body), room)
-        return texts, there
+        return [texts[i] for i in bodies if i in texts], there
 
     def active_file_brick_count(self) -> int:
         return sum(
@@ -2046,6 +2096,30 @@ class KVOSPolicy:
             and b.get("tier") not in ("T0", "W0")
             and b.get("id") not in ("t0_repo_anchor", "w0_working_memory")
         )
+
+    def _remember_aside(self, brick: Mapping[str, Any]) -> None:
+        """Every later request names these files, also when the brick is lost, and one that is needed comes back.
+
+        A group comes apart here: the next group of its folder gets the same id, and its texts could grow old.
+        """
+        vault = self.kernel.vault_bricks
+        with self.kernel._lock:
+            if brick.get("kind") != "crate":
+                files = [vault.get(brick["id"])]
+            else:
+                vault.pop(brick["id"], None)
+                files = []
+                for name, text in (brick.get("member_contents") or {}).items():
+                    eid = self.kernel.graph.ensure_file_entity(name, content=text)["id"]
+                    vault[eid] = {
+                        "id": eid, "entity_id": eid, "title": Path(name).name, "file": name, "tier": "T4", "kind": "file", "residency": "TEXT_ONLY", "rev": 1,
+                        "pinned": False, "tokens": max(64, estimate_tokens(text)), "content": text, "content_hash": _sha16(text), "tags": [], "excised_ranges": [],
+                    }
+                    files.append(vault[eid])
+            for b in files:
+                if b is not None:
+                    b["aside"] = "agent"
+        self.kernel._save_persisted_vault()
 
     def relieve(self, *, force: bool = False) -> dict[str, Any]:
         """KV-OS 'turn-aware Hot Working-Set MMU relief: offload coldest unborrowed brick to RAM Warm."""
@@ -2071,8 +2145,9 @@ class KVOSPolicy:
         # Rust 'turn borrow pinning: NEVER evict a file actively borrowed in this turn (nor the 2 hottest
         # LRU/mut-borrowed files) unless `force=True` under hard context-window overflow!
         protected: set[str] = set()
+        needed = self._needed_files()
         if not force:
-            protected.update(self._turn_borrows)
+            protected.update(needed)
             protected.update(self._mut_borrows[-2:])
             if len(self.mounted_files_lru) > 2 or self.room_ctx is not None:
                 protected.update(self.mounted_files_lru[-2:])
@@ -2084,6 +2159,7 @@ class KVOSPolicy:
             and p not in protected
             and (force or not brick_by_file[p].get("pinned"))
         ]
+        candidates = [p for p in candidates if p not in needed] or candidates  # with `force` these go last
 
         target_b: Optional[dict[str, Any]] = None
         victim: Optional[str] = None
@@ -2109,7 +2185,7 @@ class KVOSPolicy:
                 if not force and cb.get("pinned"):
                     continue
                 mems = set(cb.get("members") or ())
-                if not force and (mems & self._turn_borrows):
+                if not force and mems & needed:
                     continue
                 target_b = cb
                 victim = str(cb.get("title") or cb["id"])
@@ -2138,6 +2214,8 @@ class KVOSPolicy:
                 self.kernel.evict_brick(target_b["id"], to_vault=True)
             except Exception:
                 pass
+        if self.room_ctx is None:  # else `tell_aside` does it
+            self._remember_aside(target_b)
         self.offloads += 1
         return {
             "action": "offload_ram_warm" if ram_offloaded else "evict_and_reextract",
@@ -2378,6 +2456,7 @@ class CodingAgentRunner:
                     close()
 
         room_seen = len(getattr(self.kernel, "room_told", []))
+        told_left_out: set[str] = set()
         self.kernel.read_changed_files()
         self.toolbox.knows_what_is_loaded()
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
@@ -2547,6 +2626,10 @@ class CodingAgentRunner:
             for line in getattr(self.kernel, "room_told", [])[room_seen:]:
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "card_full", "honest_label": line["text"], **line})
             room_seen = len(getattr(self.kernel, "room_told", []))
+            left_out = getattr(self.policy, "left_out", [])
+            if set(left_out) - told_left_out:
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": list(left_out), "honest_label": left_out_text(left_out)})
+            told_left_out |= set(left_out)
             shadow_snap = self.shadow.record_round(req.prompt_tokens) if self.shadow is not None else None
             yield ("mount", {
                 "round": round_idx,
