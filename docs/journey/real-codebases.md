@@ -127,6 +127,34 @@ The slip is real: in 26 answers only normal reading was right, in 4 only the new
 
 In the first runs, copies of a passage were right 72 of 72 times with bricks and 70 of 72 times with normal reading, over all three sets.
 
+## Everyday work, timed fairly
+
+*December 24, 2026. Qwen4-35B-A3B on Flare, RTX PRO 6000 Max-Q (300 W) next to a second busy card, one run in each of two server modes, one seed.*
+
+**In everyday work a whole answer takes about as long with KVDeck as with normal reading and a prompt cache that works.** KVDeck is ahead when files come and go, and behind right after an edit.
+
+One earlier table ([seconds in whole sessions](how-a-perfect-law-fell.md)) gave normal reading less help than it can have. The server can only go on from the end of a message or from a place it was told to remember, and there our program had named no such place. This time it named one after every file, and before each part of normal reading we emptied the card, so that nothing of KVDeck's was in the way.
+
+One to three people work on four real projects (Flask, pytest, Django, image-to-3dlab), about 17,000 tokens a question. Seconds from the change of files to the first word, mean:
+
+| What happened before the question | Questions | KVDeck | Normal, working cache | Normal, no cache |
+|---|---:|---:|---:|---:|
+| Nothing | 53 | 0.06 / 0.07 | 0.08 / 0.06 | 1.52 / 1.64 |
+| A file came in or went | 19 | **0.21 / 0.23** | 0.83 / 0.87 | 1.50 / 1.66 |
+| A file was edited | 8 | 0.95 / 1.09 | **0.50 / 0.39** | 1.60 / 1.69 |
+| All together | 80 | 0.18 / 0.21 | 0.30 / 0.29 | 1.53 / 1.65 |
+| All together, to the end of the answer | 80 | 0.78 / 0.85 | 0.76 / 0.74 | 2.05 / 2.18 |
+
+The first number is the server mode that KVDeck starts (`throughput`), the second the server's own default (`balanced`). For "all together" the difference could be chance in both modes.
+
+**What KVDeck needs beforehand:** it had read every project once, 8 to 38 seconds each. That is not in the table.
+
+**After an edit** KVDeck reads the file again, behind the files in front of it, and today it starts only when the question comes. We are trying to start when the file is saved.
+
+**Eight people at once:** in ordinary work 0.43 / 0.39 s with KVDeck and 0.69 / 0.80 s with the cache, which could be chance too (56 questions). In projects full of look-alikes, with half the files changed before every question, KVDeck is clearly slower: 17.5 / 19.5 s against 8.6 / 10.1 s (27 questions). This is the case we do worst.
+
+**Right answers:** in the run these sessions come from, KVDeck had 802 of 862 right and normal reading 801. When we read the misses after an edit, half of them were faults of our own test: right answers refused for their wording, or questions without a sensible answer. Counted again without those it is 808 and 811 of 845.
+
 ## And the speed?
 
 A separate test on the same day. Eight agents each hold eight files out of a shared set of 24, about 315,000 tokens in all. One file is edited, then all eight answer. Mean of 5 runs, thinking on. The wait for the edited file is inside. This first table is from December 22 on a 450 W card (RTX PRO 6000):
