@@ -8,12 +8,12 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://matlowai.github.io/KVDeck/" />
   <meta property="og:title" content="KVDeck: Composable Virtual Memory for LLM Context" />
-  <meta property="og:description" content="Editable, relocatable KV-cache blocks for long-context LLMs — 26× fewer tokens recomputed across 8 parallel agents, 86 ms whole-codebase mid-context swap, live SIGKV mid-decode hot-swap, and 9 free Colab notebooks." />
+  <meta property="og:description" content="Keep your files loaded instead of reading them again. On four real projects KVDeck answered 802 of 862 questions right, normal reading 801. When a file comes or goes, the first word came after 0.2 s, with a working prompt cache after 0.8 s. Open source, with free Colab notebooks." />
   <meta property="og:image" content="https://matlowai.github.io/KVDeck/assets/kvlink_flagship_composable_memory_poster.jpg" />
   <meta property="og:image:alt" content="KVDeck Archmage Penguin showcasing composable KV-cache blocks vs fragile prefix caching" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="KVDeck: Composable Virtual Memory for LLM Context" />
-  <meta name="twitter:description" content="Treat GPU KV cache like editable RAM: 26× less fleet recompute, 86 ms whole-codebase swap, live mid-decode VRAM hot-swap, 5 architectures, and 9 free Colab notebooks." />
+  <meta name="twitter:description" content="Keep your files loaded instead of reading them again. On four real projects KVDeck answered 802 of 862 questions right, normal reading 801. When a file comes or goes, the first word came after 0.2 s, with a working prompt cache after 0.8 s. Open source, with free Colab notebooks." />
   <meta name="twitter:image" content="https://matlowai.github.io/KVDeck/assets/kvlink_flagship_composable_memory_poster.jpg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -1638,7 +1638,7 @@
 
         <div class="tab-panel active" id="panel-hero-launch" role="tabpanel" aria-labelledby="tab-hero-launch">
           <div class="hero-video-stage">
-            <video controls playsinline preload="metadata" poster="assets/kvlink_flagship_composable_memory_poster.jpg" aria-label="KVDeck 1080p Flagship Composable Memory Overview: 8-agent 317.6k-token blast radius (26x less recompute), 3-issue SymPy paging race, pure-RoPE CacheBlend and EPIC comparison, single-NVMe vs RAID 0 storage pipe, and coding parity">
+            <video controls playsinline preload="metadata" poster="assets/kvlink_flagship_composable_memory_poster.jpg" aria-label="KVDeck 1080p Flagship Composable Memory Overview: 8-agent 317.6k-token blast radius (26x fewer tokens recomputed after one shared edit), 3-issue SymPy paging race, pure-RoPE CacheBlend and EPIC comparison, single-NVMe vs RAID 0 storage pipe, and coding parity">
               <source src="assets/kvlink_flagship_composable_memory_1080p.mp4" type="video/mp4" />
               <track kind="captions" srclang="en" label="English" src="assets/kvlink_flagship_composable_memory_1080p.en.vtt" />
               Your browser does not support HTML5 video. Download <a href="assets/kvlink_flagship_composable_memory_1080p.mp4">kvlink_flagship_composable_memory_1080p.mp4</a> directly.
@@ -1658,6 +1658,9 @@
               <a class="hero-replay-cta" href="demo/kv_os_arena_replay.html">&#9889; Scrub Interactive 3-Issue SymPy Replay &rarr;</a>
               <a class="hero-replay-cta" href="papers/kvdeck_technical_report_preview.pdf" target="_blank" rel="noopener">&#128196; Technical Report Preview PDF &rarr;</a>
             </div>
+            <p class="hero-replay-note">
+              <strong>What the 26&times; is:</strong> tokens not computed again after one edit in a file that eight agents share, with an older way of compiling. It is not time. In everyday work a whole answer takes about as long as with a prompt cache that works; KVDeck is ahead when files come and go, and behind right after an edit: <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/real-codebases.md#everyday-work-timed-fairly" target="_blank" rel="noopener">everyday work, timed fairly</a>.
+            </p>
             <p class="hero-replay-note">
               Narrated 2:14 flagship demo driven strictly from committed JSON receipts: <strong>(1)</strong> 8 concurrent agents mounting overlapping 8-file subsets across a <code>317.6k</code>-token, <code>24</code>-file Python pool on Helios FP8 (<code>WARMIND-Qwen4-35B-A3B</code>) — editing 1 shared file recomputes <code>16,432</code> vs. <code>426,529</code> tokens (<code>26.0&times;</code> less; <code>21.2&times;</code> less than a best-case sorted prefix bound; honest warm-unchanged concession shown); <strong>(2)</strong> 3-issue SymPy virtual-memory paging race (<code>114,951 &rarr; 21,440</code> active tokens, <code>&minus;81%</code>, <code>3/3</code> real <code>pytest</code> PASS); <strong>(3)</strong> pure-RoPE head-to-head on <code>Qwen2.5-14B-Instruct</code> (<code>8k&rarr;30k</code>, <code>n=24/scale</code> = <code>72</code> synthetic canary probes/arm: KVDeck <code>69/72</code> at <code>48 ms</code> vs. EPIC-style <code>58/72</code>, CacheBlend-style 15% <code>55/72</code> at <code>3.04 s</code>, Naive <code>55/72</code>); <strong>(4)</strong> cold <code>2 GiB</code> <code>KVB3 O_DIRECT</code> load on <code>1&times;</code> Gen5 NVMe (<code>0.25 s</code>) vs. <code>2&times;</code> RAID 0 (<code>0.14 s</code>) vs. naive <code>ifstream</code> (<code>1.36 s</code>); and <strong>(5)</strong> paired same-run coding parity at a <code>64k</code> budget across Qwen4 and Inkling 2 plus Gemma 4 &amp; Olmicro controls. Want to re-run it on your own SSD, free Colab T4, or local GPU? Follow <a href="https://github.com/matlowai/KVDeck/blob/main/experiments/REPRODUCE_FLAGSHIP_VIDEO.md"><code>experiments/REPRODUCE_FLAGSHIP_VIDEO.md</code></a>. <em>Voice ref: CSTR VCTK p302 (CC BY 4.0) &middot; Bookend cutaways steered locally with <a href="https://github.com/matlowai/ComfyUI-Dials">ComfyUI-Dials</a> + Pika H3 Flex.</em>
             </p>

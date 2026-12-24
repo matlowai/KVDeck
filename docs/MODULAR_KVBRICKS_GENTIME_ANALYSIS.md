@@ -138,6 +138,7 @@ Receipts: [`codebench_swebench_flare_p0.json`](../experiments/results/codebench_
 | `Flare WARMIND v2` Native *(stock cold)* | 8/12 (67%) | 9/12 | 3/12 | `—` *(1.11s/turn)* | 1,105.3 ms (**3.5×**) | 521.2 (**3.33×**) | `23,658` / `65,536` | 53.7s (2.08×) | 31.8s (2.86×) |
 | **`Flare WARMIND v2` + KVDeck Laws #7/#8/#9** | **9/12 (75% — TIE!)** | **11/12** | **1/12** | `—` *(~1.1s once `.kvb` wired)* | **951.7 ms (4.0×)** | **533.0 (3.41×)** *(peak **804.1**!)* | **`16,735`** / `65,536` | **38.0s (2.95×!)** | **27.3s (3.33×!)** |
 
+- **Not like for like:** Flare wrote these answers with draft tokens (DFlash2). We found no sign that llama.cpp did, so the times and tokens per second compare two set-ups, not two engines (noted December 24, 2026).
 - **Key Proof:** Stock PTQ `Flare WARMIND v2` dropped to `8/12` with `3/12` `65k` cutoffs (`23,658` MeanGen), whereas applying **KVDeck Laws #7/#8/#9 + `H2` Balanced Rich Join-Table** immediately restored **`9/12 (75%)` (`6/6` `sympy` clean sweep!)**, slashed cutoffs `3/12 → 1/12`, cut `MeanGen` **`-29%` (`23,658 → 16,735`)**, and achieved **`38.0s` mean (`2.95×` faster than `llama.cpp` Gold!) / `27.3s` median (`3.33×` faster!) full end-to-end wall clock** — BEFORE even plugging in `backends/flare/` L1 Resident / `KVB2-FP8` brick mounting and Phase 1's Helios Loop-Breaker!
 
 ---
