@@ -198,6 +198,7 @@ def test_many_saves_few_compiles(k: StudioKernel) -> None:
         save(k, "birch", 200 + n)
         time.sleep(2 * REST)
     assert until(lambda: "209" in limits(k), 30)
+    quiet(k)  # the outdated one goes after the new one is stored
     assert len(limits(k)) <= 4
     held = [h for h in k.server.held if "birch" in h or h in k.on_save._ready.values()]
     ask(k)
