@@ -40,6 +40,7 @@ from kvlink.os_core.coherency_kernel import (
     extract_changed_ast_signature,
     format_declarative_tool_notice,
 )
+from kvlink.folder_walk import LIST_LIMIT, PICTURE_LIMIT, SEARCH_LIMIT, walk_names, walk_place
 
 _SCAN_SKIP_DIRS = frozenset({
     ".git",
@@ -191,6 +192,16 @@ MATCHED_FILE_TOOLS = frozenset({"read_file", "list_files", "edit_file", "write_f
 
 
 OWN_CHANGES = ("write_file", "edit_file", "run_command")
+
+
+class _Picture(dict):
+    """`(mtime_ns, size)` of the files that the model may see, taken before or after a command."""
+
+    end: Optional[list] = None  # where the walk stopped, if the folder was too large for it
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hidden: dict[str, tuple[int, int]] = {}
 
 
 class CodingToolbox:
@@ -361,32 +372,32 @@ class CodingToolbox:
         """The one question for listing, searching, reading and writing."""
         return self.kernel.model_may_see(rel_posix, view or self.kernel.model_view(self.thread_id))
 
-    def _snapshot_stat(self, max_files: int = 2500) -> dict[str, tuple[int, int]]:
-        """Fast `(mtime_ns, size)` sweep across visible workspace files."""
-        snap: dict[str, tuple[int, int]] = {}
-        count = 0
+    def _snapshot_stat(self, max_files: Optional[int] = None, since: Optional[Mapping[str, tuple[int, int]]] = None) -> _Picture:
+        """The picture of the folder. `since`: the picture from before, then only what differs is asked about again."""
+        root = str(self.workspace_root)
         view = self.kernel.model_view(self.thread_id)
-        for dirpath, dirnames, filenames in os.walk(self.workspace_root):
-            dirnames[:] = sorted(
-                d for d in dirnames if d not in _SCAN_SKIP_DIRS and not d.startswith(".kv")
-            )
-            for fname in sorted(filenames):
-                if count >= max_files:
-                    return snap
-                full = Path(dirpath) / fname
-                try:
-                    rel_posix = full.relative_to(self.workspace_root).as_posix()
-                except ValueError:
-                    continue
-                if not self._may_see(rel_posix, view):
-                    continue
-                try:
-                    st = full.stat()
-                except OSError:
-                    continue
-                snap[rel_posix] = (int(st.st_mtime_ns), int(st.st_size))
-                count += 1
-        return snap
+        names, more = walk_names(root, _SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files)
+        picture = _Picture()
+        if more and names:
+            picture.end = walk_place(names[-1])
+        if since is not None:
+            seen = set(names)  # what was there before is looked for, also if the walk does not get there this time
+            names += [n for n in since if n not in seen]
+        hidden_before = getattr(since, "hidden", {})
+        for rel in names:
+            try:
+                st = os.stat(os.path.join(root, rel))
+            except OSError:
+                continue
+            state = (int(st.st_mtime_ns), int(st.st_size))
+            if since is not None and since.get(rel) == state:
+                picture[rel] = state
+            elif since is None or hidden_before.get(rel) != state:
+                if self._may_see(rel, view):
+                    picture[rel] = state
+                else:
+                    picture.hidden[rel] = state
+        return picture
 
     def _sync_external_mutations(
         self,
@@ -399,12 +410,18 @@ class CodingToolbox:
         deleted: list[str] = []
         notices: list[str] = []
 
+        end = getattr(before_snap, "end", None)
+        if end is not None or getattr(after_snap, "end", None) is not None:
+            notices.append("This folder has too many files to watch all of them: a new or changed file among those that "
+                           "were not looked at is not noticed.")
         all_paths = sorted(set(before_snap.keys()) | set(after_snap.keys()))
         for rel_posix in all_paths:
             old_st = before_snap.get(rel_posix)
             new_st = after_snap.get(rel_posix)
             if old_st == new_st:
                 continue
+            if old_st is None and end is not None and walk_place(rel_posix) > end:
+                continue  # it may have been there all along
 
             if new_st is None and (self.workspace_root / rel_posix).exists():
                 continue  # not deleted: it was hidden in the meantime
@@ -601,20 +618,25 @@ class CodingToolbox:
             return {"ok": False, "tool": tname, "error": str(exc)}
 
     def list_files(self, *, subdir: str = "", pattern: str = "", limit: int = 200) -> dict[str, Any]:
-        snap = self._snapshot_stat(max_files=max(1, min(limit * 4, 2500)))
         sub = subdir.strip().strip("/")
         patterns = _expand_glob_braces(pattern)
+        most = max(1, min(limit, 500))
+        root = str(self.workspace_root)
+        view = self.kernel.model_view(self.thread_id)
+        names, too_large = walk_names(root, _SCAN_SKIP_DIRS, LIST_LIMIT)
         matched: list[str] = []
         more = False
-        for rel in sorted(snap.keys()):
+        for rel in sorted(names):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
             if patterns and not any(
-                fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(Path(rel).name, pat)
+                fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel.rpartition("/")[2], pat)
                 for pat in patterns
             ):
                 continue
-            if len(matched) >= max(1, min(limit, 500)):
+            if not os.path.exists(os.path.join(root, rel)) or not self._may_see(rel, view):
+                continue
+            if len(matched) >= most:
                 more = True
                 break
             matched.append(rel)
@@ -624,7 +646,8 @@ class CodingToolbox:
             "tool": "list_files",
             "files": matched,
             "raw_text": ("\n".join(matched) if matched else "(no matching files)")
-            + (f"\n[Cut here: more files match than the {len(matched)} shown. Narrow the pattern or the folder.]" if more else ""),
+            + (f"\n[Cut here: more files match than the {len(matched)} shown. Narrow the pattern or the folder.]" if more else "")
+            + ("\n[Cut here: this folder is too large to look through all of it, so there may be more files that match.]" if too_large else ""),
             "summary": summary,
             "mutated_paths": [],
         }
@@ -637,28 +660,35 @@ class CodingToolbox:
         except re.error as exc:
             return {"ok": False, "tool": "grep_code", "error": f"Invalid regex: {exc}", "mutated_paths": []}
 
-        snap = self._snapshot_stat()
         sub = subdir.strip().strip("/")
         hits: list[str] = []
         found: set[str] = set()
         waiting: list[str] = []
         cap = max(1, min(max_matches, 200))
         more = False
-        for rel in sorted(snap.keys()):
+        view = self.kernel.model_view(self.thread_id)
+        names, too_large = walk_names(str(self.workspace_root), _SCAN_SKIP_DIRS, SEARCH_LIMIT)
+        for rel in sorted(names):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
-            full = self.workspace_root / rel
+            full = os.path.join(self.workspace_root, rel)
+            if not os.path.isfile(full) or not self._may_see(rel, view):  # a pipe would never end
+                continue
             try:
-                raw = full.read_bytes()
+                with open(full, "rb") as f:
+                    raw = f.read(4096)
+                    if _is_binary_bytes(raw):
+                        continue
+                    raw += f.read()
             except OSError:
                 continue
-            if _is_binary_bytes(raw):
-                continue
-            try:
-                text = self.kernel.as_model_reads(rel, raw.decode("utf-8", errors="replace"))
-            except CutUnclear:
-                waiting.append(rel)
-                continue
+            text = raw.decode("utf-8", errors="replace")
+            if not self.kernel._cuts.empty():  # looked up on disk each time; then no path has to be worked out
+                try:
+                    text = self.kernel.as_model_reads(rel, text)
+                except CutUnclear:
+                    waiting.append(rel)
+                    continue
             for idx, ln in enumerate(text.splitlines(), start=1):
                 if rx.search(ln):
                     if len(hits) >= cap:
@@ -674,6 +704,8 @@ class CodingToolbox:
         raw_out = "\n".join(hits) if hits else f"(0 matches for {pattern!r})"
         if more:
             raw_out += f"\n[Cut here: there are more matches than the {cap} shown. Narrow the pattern or the folder.]"
+        if too_large:
+            raw_out += "\n[Cut here: this folder is too large to search all of it. Name a subdir to search in.]"
         if waiting:
             raw_out += f"\n(not searched, because the person has to decide about a cut in them: {', '.join(waiting[:20])})"
         return {
@@ -1037,7 +1069,7 @@ class CodingToolbox:
                             pipe.close()
                     except Exception:
                         pass
-            after_snap = self._snapshot_stat()
+            after_snap = self._snapshot_stat(since=before_snap)
             rescan = self._sync_external_mutations(before_snap, after_snap)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
+from kvlink.folder_walk import PICTURE_LIMIT, walk_names, walk_place
+
 from .extensions import GateDecision
 from .footprint_memoizer import PytestSubprocessMemoizer, parse_memoizable_pytest_command
 
@@ -49,6 +51,12 @@ _BASH_SCAN_SKIP_DIRS = frozenset({
     "dist",
     "build",
 })
+
+
+class _Stats(dict):
+    """`(mtime_ns, size)` of the files of the workspace, taken before or after a command."""
+
+    end: Optional[list] = None  # where the walk stopped, if the folder was too large for it
 
 
 class FileNotLoaded(RuntimeError):
@@ -739,35 +747,37 @@ class WorkspaceKVTools:
                 continue
         return safe_paths
 
-    def _snapshot_workspace_stats(self, max_files: int = 2000) -> dict[str, Optional[tuple[int, int]]]:
+    def _snapshot_workspace_stats(
+        self, max_files: Optional[int] = None, since: Optional[Mapping[str, Any]] = None,
+    ) -> "_Stats":
         """Fast stat-only (mtime_ns, size) sweep to avoid 2x full-workspace SHA-256 reads on every bash()."""
         tracked = set(self._collect_tracked_rel_paths())
-        stats: dict[str, Optional[tuple[int, int]]] = {}
-        for rel in tracked:
+        stats = _Stats()
+        for rel in {*tracked, *(since or ())}:  # what was there before is looked for, wherever the walk stops
             p = self.workspace_root / rel
             try:
                 st = p.stat()
                 stats[rel] = (int(st.st_mtime_ns), int(st.st_size)) if p.is_file() else None
             except OSError:
                 stats[rel] = None
-        scanned = 0
-        for dirpath, dirnames, filenames in os.walk(self.workspace_root):
-            dirnames[:] = [d for d in dirnames if d not in _BASH_SCAN_SKIP_DIRS and not d.startswith(".kv")]
-            for fname in filenames:
-                if scanned >= max_files:
-                    return stats
-                full = Path(dirpath) / fname
+        root = str(self.workspace_root)
+        names, more = walk_names(root, _BASH_SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files)
+        if more and names:
+            stats.end = walk_place(names[-1])
+        for rel in names:
+            full = os.path.join(root, rel)
+            if os.path.islink(full):  # under the name of where it leads, if that is in the workspace
                 try:
-                    rel_str, safe_path = self.locate(str(full.relative_to(self.workspace_root)))
-                except (ValueError, WorkspaceSecurityError):
+                    rel = self.locate(rel)[0]
+                except (OSError, WorkspaceSecurityError):
                     continue
-                scanned += 1
-                if rel_str not in stats:
-                    try:
-                        st = safe_path.stat()
-                        stats[rel_str] = (int(st.st_mtime_ns), int(st.st_size))
-                    except OSError:
-                        stats[rel_str] = None
+                full = os.path.join(root, rel)
+            if stats.get(rel) is None:
+                try:
+                    st = os.stat(full)
+                    stats[rel] = (int(st.st_mtime_ns), int(st.st_size))
+                except OSError:
+                    stats[rel] = None
         return stats
 
     @staticmethod
@@ -1010,6 +1020,8 @@ class WorkspaceKVTools:
                     }
 
         before_stats = self._snapshot_workspace_stats()
+        # asked now: a file that is gone afterwards can no longer say by its tags that it was hidden
+        hidden_before = {rel for rel in before_stats if not self.may_refresh(rel)}
         tracked_before_hashes = {
             rel: _hash_file_bytes(self.workspace_root / rel)
             for rel in self._collect_tracked_rel_paths()
@@ -1057,7 +1069,7 @@ class WorkspaceKVTools:
                 abort_event=abort_event,
             )
 
-        after_stats = self._snapshot_workspace_stats()
+        after_stats = self._snapshot_workspace_stats(since=before_stats)
         all_rels = sorted(set(before_stats.keys()) | set(after_stats.keys()))
         refreshed_files: list[str] = []
         created_files: list[str] = []
@@ -1068,8 +1080,10 @@ class WorkspaceKVTools:
             new_st = after_stats.get(rel)
             if new_st is None and old_st is None:
                 continue
+            if old_st is None and before_stats.end is not None and walk_place(rel) > before_stats.end:
+                continue  # it may have been there all along
             if new_st is None:
-                if self.may_refresh(rel):  # these lists go to the model
+                if rel not in hidden_before and self.may_refresh(rel):  # these lists go to the model
                     deleted_files.append(rel)
                 if self._on_file_deleted is not None:
                     self._on_file_deleted(rel)
@@ -1118,6 +1132,9 @@ class WorkspaceKVTools:
             "created_files": created_files,
             "deleted_files": deleted_files,
         }
+        if before_stats.end is not None or after_stats.end is not None:
+            res_out["not_watched"] = ("This folder has too many files to watch all of them: a new or changed file among those "
+                                      "that were not looked at is not noticed.")
         if not_loaded:
             res_out["not_loaded"] = not_loaded
         if memo_run is not None:
