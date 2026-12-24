@@ -53,7 +53,9 @@ button(2).onclick(); where.push(on());
 for (let i = 0; i < 5; i++) button(seen().indexOf(on())).onclick();
 where.push(on());
 n.add("not yet", "b1"); n.add("other", "b2"); n.add("done", "b1"); log();
-console.log(JSON.stringify([out, where]));
+const words = (b) => { const x = createNotices(doc); x.setStanding([], [{ text: "t", ...b }]); return doc.getElementById("studio-notices").kids[0].kids.slice(1).map((e) => e.textContent); };
+const said = [words({ button: "Show them", close_button: "All right" }), words({ close_button: "All right" }), words({ button: "Show it" })];
+console.log(JSON.stringify([out, where, said]));
 """
 
 
@@ -62,7 +64,8 @@ def test_the_list_of_notices() -> None:
     got = subprocess.run(["node", "--input-type=module", "-e", PROGRAM], capture_output=True, text=True, timeout=30,
                          env={"PATH": "/usr/bin:/bin:/usr/local/bin:" + str(Path(shutil.which("node")).parent), "MODULE": (ROOT / "studio_v2/modules/notices.js").as_uri()})
     assert got.returncode == 0, got.stderr
-    texts, keyboard = json.loads(got.stdout)
+    texts, keyboard, said = json.loads(got.stdout)
+    assert said == [["All right", "Show them"], ["All right"], ["Close", "Show it"]]
     assert keyboard == ["elsewhere", "x5", "x5", "x6", "input"]
     assert texts == [
         ["damaged"], ["damaged", "a tag"], ["damaged", "a tag"],

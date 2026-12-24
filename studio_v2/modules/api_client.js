@@ -306,6 +306,10 @@ export const api = {
     return requestJson("/api/studio/guardrails");
   },
 
+  showHiddenFiles(paths) {
+    return requestJson("/api/studio/guardrails/show_it", { method: "PUT", body: { paths } });
+  },
+
   updateGuardrails(policy) {
     return requestJson("/api/studio/guardrails", { method: "PUT", body: policy });
   },

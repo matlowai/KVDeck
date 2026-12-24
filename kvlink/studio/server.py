@@ -1442,6 +1442,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {
                 "summary": self.kernel.guardrails.get_summary(),
                 "policy": self.kernel.guardrails.get_policy(),
+                "found": self.kernel.guardrails.found_names(),
                 "recent_audit": self.kernel.guardrails.recent_audit(limit=50),
             })
             return
@@ -2527,6 +2528,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             try:
                 self.kernel.guardrails.take_over_files()
             except ValueError as e:
+                self.send_json(409, {"ok": False, "error": str(e), "code": "BAD_RULES"})
+                return
+            self.kernel.emit("state_sync", {"reason": "guardrails_updated"})
+            self.send_json(200, {"ok": True})
+            return
+
+        if path == "/api/studio/guardrails/show_it" or path == "/api/studio/guardrails/seen":  # of a hidden file that was renamed
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                paths = body.get("paths")
+                if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+                    raise ValueError("paths has to be a list of names")
+                (self.kernel.guardrails.seen_followed if path.endswith("/seen") else self.kernel.guardrails.show_it)(paths)
+            except (OSError, ValueError) as e:
                 self.send_json(409, {"ok": False, "error": str(e), "code": "BAD_RULES"})
                 return
             self.kernel.emit("state_sync", {"reason": "guardrails_updated"})

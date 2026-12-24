@@ -430,6 +430,7 @@ export function createSkinHostController({
     timeline, mountWorkspace, unmountWorkspace, selectWorkspaceTab, broadcastTheme,
     refreshSkinsManifests, notifyState, dispatchSseEvent,
     getActiveWorkspaceId: () => activeWorkspaceId,
+    loadFiles: () => workspaceFilesDrawer.load(),
     getDiscoveredSkins: () => [...discoveredSkins],
     getRegisteredSkinTools: () => sdk.webmcp.listTools(),
     wire,

@@ -15,10 +15,12 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import hmac
 import json
 import math
 import os
 import re
+import secrets
 import threading
 import time
 import uuid
@@ -463,6 +465,23 @@ def _still_there(value: Any, shown: str) -> Any:
     return value
 
 
+def _key_in(file: Path) -> bytes:
+    """The key that is kept there, made if there is none. If it cannot be kept, one for now: marks end with the program then."""
+    key = secrets.token_bytes(32)
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = file.with_name(f"{file.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(key)
+        with contextlib.suppress(FileExistsError):
+            os.link(tmp, file)  # whole or not at all, also between two programs
+        tmp.unlink()
+        there = file.read_bytes()
+        return there if len(there) == 32 else key
+    except OSError:
+        return key
+
+
 class StudioGraph:
     """Persistent Layer 2 Entity/Edge graph, Context Lenses, and Ephemeral T3 manager."""
 
@@ -480,6 +499,8 @@ class StudioGraph:
         self.indexers = indexers or IndexerRegistry()
         self._lock = threading.RLock()
         self._waits = threading.local()  # see saving_can_wait
+        self._hides: Callable[[], Callable[[str], bool]] = lambda: lambda path: False
+        self._mark_key = b""  # see keep_out
         self.project_class = ProjectClass(self.kvstudio_dir / "class.json")
         self._links_later: Optional[set[str]] = None  # see many_files
         self._tables: Optional[LinkTables] = None  # what the texts say; made anew when the rules of the project change
@@ -578,12 +599,59 @@ class StudioGraph:
                 raise
             failed.append(e.strerror or type(e).__name__)
 
+    # The graph file lies in the project, and a commit can take it along. So it has no headings of files that are hidden from
+    # models, and of the text of any file only a mark that tells nothing without the key, which is kept outside.
+
+    def keep_out(self, hides: Callable[[], Callable[[str], bool]], key_file: Path) -> None:
+        """`hides`: makes the question whether a file is hidden by the rules of now. A file from before is changed at once. No text is read for that."""
+        with self._lock:
+            self._hides, self._mark_key = hides, _key_in(key_file)
+            old, hidden = False, hides()
+            for ent in self.entities.values():
+                if ent.uri.startswith("file://") and set(ent.meta) - {"path", "ext"}:
+                    old = old or hidden(ent.uri[7:])
+                if not ent.seen:
+                    continue
+                kept = ent.seen.pop("kept", None)
+                old = old or "mark" in ent.seen
+                if kept and (mark := self._turned(ent, str(kept), back=True)):
+                    ent.seen["mark"] = mark
+                    self.entities.touch(ent.id)
+            if old and self.auto_persist:
+                with self.saving_can_wait():
+                    self.save_graph()
+
+    def _turned(self, ent: Entity, mark: str, back: bool = False) -> str:
+        """The mark of a text as it stands in the file, or `back`. Another key, as on another computer: nothing."""
+        name = hmac.new(self._mark_key, b"name", hashlib.sha256).hexdigest()[:8]
+        if not self._mark_key or back and not mark.startswith(name):
+            return ""
+        once = f"{ent.uri}\0{(ent.seen or {}).get('at')}\0{(ent.seen or {}).get('size')}".encode("utf-8", errors="replace")
+        pad = int(hmac.new(self._mark_key, once, hashlib.sha256).hexdigest()[:16], 16)
+        try:
+            other = f"{int(mark[8:] if back else mark, 16) ^ pad:016x}"
+        except ValueError:
+            return ""
+        return other if back else name + other
+
+    def _for_file(self, ent: Entity, hidden: Callable[[str], bool]) -> dict[str, Any]:
+        out = ent.to_dict()
+        if ent.kind != "file" or not ent.uri.startswith("file://"):
+            return out
+        if hidden(ent.uri[7:]):
+            out["meta"] = {k: v for k, v in ent.meta.items() if k in ("path", "ext")}
+        if "mark" in out.get("seen", {}):
+            mark = self._turned(ent, out["seen"].pop("mark"))
+            out["seen"].update({"kept": mark} if mark else {})
+        return out
+
     def _write_graph(self) -> None:
         with self._lock:
             self.kvstudio_dir.mkdir(parents=True, exist_ok=True)
+            hidden = self._hides()
             payload = {
                 "version": 1,
-                "entities": {eid: ent.to_dict() for eid, ent in self.entities.items()},
+                "entities": {eid: self._for_file(ent, hidden) for eid, ent in self.entities.items()},
                 "edges": [e.to_dict() for e in self.edges],
             }
             tmp = self.graph_path.with_suffix(f".json.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")  # another window may write too

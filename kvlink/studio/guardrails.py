@@ -42,7 +42,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
+from kvlink.studio.cuts import state_folder
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled
+from kvlink.studio.hidden_marks import HiddenMarks, beside
 
 
 @dataclass(frozen=True)
@@ -380,15 +382,29 @@ def glob_match(rel_posix: str, pattern: str) -> bool:
     return False
 
 
-@lru_cache(maxsize=1 << 14)
+@lru_cache(maxsize=256)
+def _all_as_one(patterns: tuple[str, ...]) -> re.Pattern[str]:
+    """One pattern that fits what any of these fits by `glob_match`, so that a file is asked about once and not 57 times."""
+    plain = [p for p in (unicodedata.normalize("NFC", p).strip().replace("\\", "/").strip("/") for p in patterns) if p]
+    either = [f"(?s:{_compile_glob(p).pattern})" for p in plain] + [re.escape(p[:-3]) + r"\Z" for p in plain if p.endswith("/**")]
+    return re.compile("|".join(either) or "(?!)")
+
+
+@lru_cache(maxsize=1 << 17)  # more than two questions for each file of a large project, or a list throws out what the next one needs
 def fits_any(rel_posix: str, patterns: tuple[str, ...]) -> bool:
-    return any(glob_match(rel_posix, p) for p in patterns)
+    return _all_as_one(patterns).match(unicodedata.normalize("NFC", rel_posix).replace("\\", "/").strip("/")) is not None
 
 
 # `.env.example` and the like say which settings there are, without the secrets. They are made to be read, so our own
 # patterns for `.env` do not count for them. What the person has written counts.
 ENV_TEMPLATE = re.compile(r"(.*/)?\.env\.(example|sample|template|dist)", re.I)
 ENV_PATTERNS = frozenset({".env*", "**/.env*"})
+
+
+@lru_cache(maxsize=1 << 17)
+def in_our_list(rel_posix: str) -> bool:
+    """Whether our own list for agents hides this name."""
+    return fits_any(rel_posix.lower(), HIDDEN_BUT_ENV if ENV_TEMPLATE.fullmatch(rel_posix) else AGENT_HIDDEN)
 
 
 def _is_shipped_deny(rule: Mapping[str, Any]) -> bool:
@@ -436,15 +452,20 @@ class HiddenNames:
     """Locks and deny rules as models meet them, made ready once and not for every file.
 
     A name means the file, or everything in the folder. Brackets in it can also be just brackets (`app/[id]`). A name that
-    leads through a link means what the link leads to, and a second name (hard link) of a locked file is locked too.
+    leads through a link means what the link leads to, and a second name (hard link) of a locked file is locked too. So are
+    the backups that programs lay beside it. `follow`: whether a file is a hidden one that got another name. `shown`: files
+    and folders that the person has opened. For them neither of these two counts, unless `follow` is asked about them with
+    True and says that another hidden file has taken their place.
     """
 
-    def __init__(self, root: Path, patterns: Iterable[str]) -> None:
+    def __init__(self, root: Path, patterns: Iterable[str], follow: Callable[[str, bool, Optional[os.stat_result]], bool] = lambda *a: False, shown: Iterable[str] = ()) -> None:
         self.root = str(root)
+        self._follow, self.shown = follow, frozenset(shown)
         self.names: set[str] = set()
         self.globs: list[re.Pattern[str]] = []
         self.files: set[tuple[int, int]] = set()
         self._named: dict[str, bool] = {}
+        self._beside: dict[str, bool] = {}
         self._looked_at = time.time_ns()
         self._looked_in: dict[str, Any] = {}  # folders that were passed on the way: a link made or changed later shows there
         for pattern in dict.fromkeys(patterns):
@@ -503,16 +524,31 @@ class HiddenNames:
             self._named[rel_posix] = known
         return known
 
+    def _by_name_beside(self, rel_posix: str) -> bool:
+        known = self._beside.get(rel_posix)
+        if known is None:
+            first = beside(rel_posix)
+            known = bool(first) and self._by_name(first)
+            if len(self._beside) >= 1 << 16:
+                self._beside.clear()
+            self._beside[rel_posix] = known
+        return known
+
     def __contains__(self, rel_posix: str) -> bool:
+        return self.hides(rel_posix)
+
+    def hides(self, rel_posix: str, st: Optional[os.stat_result] = None) -> bool:
+        """`st`: how the file is, if the caller has just looked. A look at each file is most of what this takes."""
         if self._by_name(rel_posix):
             return True
         if self.files:
-            try:
-                st = os.stat(os.path.join(self.root, rel_posix))
-                return (st.st_dev, st.st_ino) in self.files
-            except (OSError, ValueError):
-                pass
-        return False
+            with contextlib.suppress(OSError, ValueError):
+                st = st or os.stat(os.path.join(self.root, rel_posix))
+                if (st.st_dev, st.st_ino) in self.files:
+                    return True
+        if self.shown and any(up in self.shown for name in (plain_path(rel_posix),) for up in (name, beside(name), *(p.as_posix() for p in Path(name).parents))):
+            return self._follow(rel_posix, True, st)
+        return self._by_name_beside(rel_posix) or self._follow(rel_posix, False, st)
 
 
 def _no_link_in(path: str) -> bool:
@@ -544,8 +580,11 @@ def plain_path(path: str) -> str:
 
 KNOWN_KEYS = frozenset((
     "version", "default_file_mode", "rules", "deny_tags", "horizon_rank", "locked_paths", "rank_overrides", "entity_ranks", "rank_keys",
-    "lens_policy", "webmcp_policy", "mcp_policy", "immutable_paths", "deny_paths",
+    "lens_policy", "webmcp_policy", "mcp_policy", "immutable_paths", "deny_paths", "followed", "shown_paths",
 ))
+# Written by KVDeck and not by hand. `followed`: a hidden file that another program renamed -> the name in the rule. The new name
+# is in `locked_paths` too. `shown_paths`: files that the person has opened with "Show it". They are not followed.
+FOUND_KEYS = ("locked_paths", "followed", "shown_paths")
 
 
 def _as_list(value: Any, name: str) -> list[Any]:
@@ -576,7 +615,7 @@ def _checked(raw: Any) -> dict[str, Any]:
             if meant not in raw:
                 raise ValueError(f"{key!r} is not known, it has to be {meant!r}")
     out = {k: v for k, v in raw.items() if v is not None}
-    for key in ("lens_policy", "webmcp_policy", "mcp_policy", "rank_overrides", "entity_ranks"):
+    for key in ("lens_policy", "webmcp_policy", "mcp_policy", "rank_overrides", "entity_ranks", "followed"):
         if not isinstance(out.get(key, {}), Mapping):
             raise ValueError(f"{key} has to be an object in braces")
     if "webmcp_policy" in out:
@@ -587,10 +626,10 @@ def _checked(raw: Any) -> dict[str, Any]:
     if "deny_paths" in out:  # the name in the first design of Studio
         paths = _as_list(out.pop("deny_paths"), "deny_paths")
         out["rules"] = [*_as_list(out.get("rules"), "rules"), *({"pattern": p, "mode": "deny"} for p in paths)]
-    for key in ("rules", "locked_paths", "deny_tags", "immutable_paths"):
+    for key in ("rules", "locked_paths", "deny_tags", "immutable_paths", "shown_paths"):
         if key in out:
             out[key] = _as_list(out[key], key)
-    for key in ("locked_paths", "deny_tags", "immutable_paths"):
+    for key in ("locked_paths", "deny_tags", "immutable_paths", "shown_paths"):
         for one in out.get(key, []):
             if not isinstance(one, str):
                 raise ValueError(f"{key} has to be a list of words in quotes, and this is none: {json.dumps(one)[:80]}")
@@ -738,12 +777,17 @@ class GuardrailsEngine:
         self._heads = HeadReader()
         self._own: Optional[OwnRules] = None
         self._own_from: tuple[Any, ...] = ()
+        self._marks = HiddenMarks(self.workspace_root, state_folder(self.audit_path))
+        self._not_written = ""
+        self._lost: set[str] = set()  # names in the rules that fitted no file while all files were asked about
         self.kept_copy: Optional[Path] = None  # of a damaged rules file that was replaced by saving in Studio
         self._floor: dict[str, Any] = self._load_floor()
         self._policy: dict[str, Any] = self._normalize_workspace_policy(
             policy if policy is not None else self._load_workspace_policy_from_disk()
         )
         self._well_read()
+        self._hidden_now()  # what is hidden by name is known from the start on, not from the first question
+        self._marks.tidy(self.policy_path)
 
     def _well_read(self) -> None:
         self._read_well |= {str(p) for p in (self.floor_path, self.policy_path)} - set(self._damaged)
@@ -849,7 +893,8 @@ class GuardrailsEngine:
             now = self._on_disk.get(name) or {}
             if name in self._damaged or now == before:
                 continue
-            out += [str(p) for p in before.get("locked_paths") or [] if p not in (now.get("locked_paths") or [])]
+            ours = before.get("followed") or {}  # such a name can go with a branch, and the file is followed again
+            out += [str(p) for p in before.get("locked_paths") or [] if p not in (now.get("locked_paths") or []) and p not in ours]
             left = [r.get("pattern") for r in now.get("rules") or [] if r.get("mode") == "deny"]
             out += [str(r.get("pattern")) for r in before.get("rules") or [] if r.get("mode") == "deny" and r.get("pattern") not in left]
             out += [f"tag {t}" for t in before.get("deny_tags") or [] if t not in (now.get("deny_tags") or [])]
@@ -872,6 +917,7 @@ class GuardrailsEngine:
             self._policy = self._normalize_workspace_policy(self._on_disk.get(str(self.policy_path)) or copy.deepcopy(DEFAULT_WORKSPACE_POLICY))
             self._also, self._hidden = [], None
             self._accepted = {n: copy.deepcopy(r) for n, r in self._on_disk.items()}
+            self._marks.keep_only(self._names_to_follow())
         self.record_audit("guardrails_update", "human", ".kvstudio/guardrails.json", "allow", "Rules on disk taken over")
 
     def add_hiding(self, raw: Mapping[str, Any]) -> None:
@@ -884,6 +930,8 @@ class GuardrailsEngine:
             ):
                 old = self._policy.get(key) or []
                 self._policy[key] = [*old, *(v for v in value if v not in old)]
+            if raw.get("followed"):
+                self._policy["followed"] = {**raw["followed"], **(self._policy.get("followed") or {})}
 
     def _tighten(self, raw: Mapping[str, Any], default: str) -> None:
         """From now on both hold, the rules so far and these: of each the one that allows less."""
@@ -936,6 +984,7 @@ class GuardrailsEngine:
         for path in (self.floor_path, self.policy_path):
             if self._read_at.get(str(path)) == (self._stamp(path), True):
                 continue
+            before_it = self._on_disk.get(str(path)) or {}
             raw = self._read_rules(path)
             if str(path) in self._damaged or raw is None:
                 continue
@@ -950,6 +999,8 @@ class GuardrailsEngine:
             elif first:
                 before, self._policy = self._policy, self._normalize_workspace_policy(raw)
                 self.add_hiding({k: before.get(k) or [] for k in ("rules", "deny_tags", "locked_paths", "immutable_paths")})
+            elif all(raw.get(k) == before_it.get(k) for k in {*raw, *before_it} - set(FOUND_KEYS)):  # a file was followed
+                self.add_hiding({k: raw[k] for k in FOUND_KEYS if k in raw})
             else:
                 self._tighten(raw, str(DEFAULT_WORKSPACE_POLICY["default_file_mode"]))
 
@@ -1047,7 +1098,220 @@ class GuardrailsEngine:
             if tool_name not in deny_list:
                 deny_list.append(tool_name)
         wpol["deny"] = deny_list
+
+        # What was followed goes with the rule that it came from
+        followed = {plain_path(k): plain_path(str(v)) for k, v in (raw.get("followed") or {}).items()}
+        own = [p for p in merged["locked_paths"] if p not in followed]
+        denied = [str(r.get("pattern") or "") for r in (*merged["rules"], *(self._floor.get("rules") or [])) if r.get("mode") == "deny"]
+        rules = HiddenNames(self.workspace_root, [*own, *denied]) if followed else None
+        followed = {k: v for k, v in followed.items() if k and rules is not None and rules._by_name(v)}
+        merged["locked_paths"] = [*own, *followed]
+        for key, value in (("followed", followed), ("shown_paths", list(dict.fromkeys(self._clean_locks(raw.get("shown_paths")))))):
+            if value:
+                merged[key] = value
         return merged
+
+    # --- a hidden file that another program gives another name, see `hidden_marks` ---
+
+    def _names_to_follow(self) -> list[str]:
+        """The files and folders that the person's rules name. Our own list goes by names alone."""
+        denied = [str(r.get("pattern") or "") for rules, _ in self._rule_sets() for r in rules if r.get("mode") == "deny" and not _is_shipped_deny(r)]
+        names = [plain_path(p).removesuffix("/**") for p in (*(self._policy.get("locked_paths") or []), *denied)]
+        return [n for n in names if n and not re.search(r"[*?]", n) and n.split("/")[0] not in (".git", ".kvstudio", ".kv_os")]
+
+    def _hidden_names(self, patterns: Iterable[str]) -> HiddenNames:
+        self._marks.use(self._names_to_follow())
+        self._marks.look()
+        return HiddenNames(self.workspace_root, patterns, self._is_followed, self._policy.get("shown_paths") or ())
+
+    def _is_followed(self, name: str, shown: bool, st: Optional[os.stat_result]) -> bool:
+        if not self._marks.names:
+            return False
+        with self._lock:
+            found = self._marks.is_another(name) if shown else self._marks.find(name, st)
+            if found is None:
+                return False
+            if not found.copy and (not found.same or found.was == found.name):  # the second: an older rules file came back
+                self._add_followed(plain_path(found.name), self._first_name(found.was))
+            return True
+
+    def _first_name(self, name: str) -> str:
+        return str((self._policy.get("followed") or {}).get(name) or self._marks.first_name(name))
+
+    def _add_followed(self, name: str, was: str) -> None:
+        """The new name stands in the rules from now on, so it stays hidden however the file is edited, and on another computer."""
+        locks = self._policy.get("locked_paths") or []
+        if name in locks or name == was:
+            return
+        self._marks.found_as(name, was)
+        if "*" in name:  # as a rule it would hide others too. In the notes it is followed all the same
+            return
+        self._policy["locked_paths"] = [*locks, name]
+        self._policy["followed"] = {**(self._policy.get("followed") or {}), name: was}
+        opened = name in (self._policy.get("shown_paths") or [])  # another file has this name now
+        if opened:
+            self._policy["shown_paths"] = [p for p in self._policy["shown_paths"] if p != name]
+        self.record_audit("file_followed", "kernel", name, "deny", f"It was {was}, which a rule hides")
+        try:
+            with self._marks.locked("rules"):
+                raw = self._rules_on_disk()
+                shown = _as_list((raw or {}).get("shown_paths"), "shown_paths")
+                if raw is not None and (opened or name not in shown):
+                    if opened and name in shown:
+                        raw["shown_paths"] = [p for p in shown if p != name]
+                    raw["locked_paths"] = list(dict.fromkeys([*_as_list(raw.get("locked_paths"), "locked_paths"), name]))
+                    raw["followed"] = {**(raw.get("followed") or {}), name: was}
+                    self._write_rules(raw)
+        except (OSError, ValueError, TypeError) as why:
+            self._not_written = f"{self.policy_path} cannot be written ({why}), so {name} stays hidden here, but not in a copy of the project."
+
+    def _rules_on_disk(self) -> Optional[dict[str, Any]]:
+        try:
+            raw = json.loads(self.policy_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else None
+        except FileNotFoundError:
+            return {"version": 1}
+        except ValueError:
+            return None  # `damage` says so
+
+    def _write_rules(self, rules: Mapping[str, Any]) -> None:
+        self.kvstudio_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.policy_path.with_suffix(f".json.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+        try:
+            tmp.write_text(json.dumps(rules, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, self.policy_path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    @contextlib.contextmanager
+    def _writing_rules(self) -> Iterator[None]:
+        """While the person changes the rules no other program of KVDeck writes them."""
+        with contextlib.ExitStack() as stack:
+            with contextlib.suppress(OSError):
+                stack.enter_context(self._marks.locked("rules"))
+            yield
+
+    def show_it(self, paths: Iterable[str]) -> None:
+        """Models may see these files, although they are hidden ones under another name, or backups of one. Callers make sure
+        that it is the person who asks. A rule that names a file itself still counts."""
+        names = [n for n in dict.fromkeys(map(plain_path, paths)) if n]
+        if not names:
+            return
+        with self._lock, self._writing_rules():
+            self._look_again()
+            if self._damaged:
+                raise ValueError(self.damage())
+
+            def shown(raw: dict[str, Any]) -> dict[str, Any]:
+                found = raw.get("followed") or {}
+                out = {**raw, "shown_paths": list(dict.fromkeys([*(raw.get("shown_paths") or []), *names]))}
+                if found:
+                    out["followed"] = {k: v for k, v in found.items() if k not in names}
+                    out["locked_paths"] = [p for p in raw.get("locked_paths") or [] if p not in found or p not in names]
+                return out
+
+            now = shown(_checked(self._rules_on_disk() or {}))
+            self._marks.show({n: self._first_name(n) for n in names})  # first, or another program takes one of them for a second hidden file
+            self._write_rules(now)
+            self._policy, self._hidden = shown(self._policy), None
+            self._note_read(self.policy_path)
+            self._on_disk[str(self.policy_path)] = copy.deepcopy(now)
+            self._accepted[str(self.policy_path)] = shown(self._accepted.get(str(self.policy_path)) or {})
+            self._read_well.add(str(self.policy_path))
+        for name in names:
+            self.record_audit("guardrails_update", "human", name, "allow", "The person wants models to see this file")
+
+    def is_shown(self, rel_posix: str) -> bool:
+        with self._lock:
+            return plain_path(rel_posix) in (self._policy.get("shown_paths") or [])
+
+    def found_names(self) -> dict[str, Any]:
+        """For the person: hidden files under another name, and names in the rules that fit no file."""
+        with self._lock:
+            self._hidden_now()
+            found = self._policy.get("followed") or {}
+            followed = [
+                {"path": k, "was": v, "text": f"{shown_name(k)} stays hidden from models. It was {shown_name(v)}."}
+                for k, v in found.items() if self._marks.is_there(k)
+            ]
+            now = [(f["was"] + "/", shown_name(f["path"])) for f in followed]
+            gone = [n for n in self._marks.missing() if n not in found]
+            return {"followed": followed, "no_file": [{"rule": n, "now": [path for was, path in now if was.startswith(n + "/")]} for n in gone]}
+
+    def followed_notices(self) -> list[dict[str, Any]]:
+        """A line for each hidden file that was found under another name or was not found any more, until the person has closed it."""
+        with self._lock:
+            marks = self._marks
+            new = [f for f in self.found_names()["followed"] if marks.told(f["path"]) != f["was"]]
+            lost = [n for n in sorted(self._lost & self._without_file()) if marks.is_lost(n)]
+        at = "/api/studio/guardrails/"
+
+        def line(text: str, paths: list[str], button: str = "") -> dict[str, Any]:
+            show = {"button": button, "call": at + "show_it"} if button else {}
+            return {"text": text, **show, "close": at + "seen", "body": {"paths": paths}, **({} if button == "Show it" else {"close_button": "All right"})}
+
+        def some(paths: list[str]) -> str:
+            return f"{', '.join(map(shown_name, paths[:2]))} and {len(paths) - 2} more"
+
+        out = []
+        if len(paths := [f["path"] for f in new]) > 2:
+            out.append(line(f"{len(paths)} files stay hidden from models under other names: {some(paths)}. Guardrails lists them.", paths, "Show them"))
+        else:
+            out += [line(f["text"], [f["path"]], "Show it") for f in new]
+        if len(lost) > 2:
+            out.append(line(f"{len(lost)} hidden files are gone, and KVDeck found them under no other name: {some(lost)}. If one has another name now, models can see it: hide it under that name.", lost))
+        else:
+            out += [line(f"{shown_name(n)} is gone, and KVDeck found it under no other name. If it has one, models can see it: hide it under that name.", [n]) for n in lost]
+        return out
+
+    def seen_followed(self, paths: Iterable[str]) -> None:
+        with self._lock:
+            found = self._policy.get("followed") or {}
+            self._marks.tell({p: found.get(p, "") for p in paths})
+
+    def not_followed(self) -> str:
+        """Why files may not be followed as they should be, or nothing."""
+        with self._lock:
+            return " ".join(filter(None, (self._marks.trouble, self._not_written)))
+
+    def sign_hidden(self, rows: Iterable[dict[str, Any]], there: Mapping[str, os.stat_result], all_files: bool = False) -> None:
+        """Put the reason at each file of a list for the person that is hidden from models by its name. `there`: how the files are."""
+        lost = self._without_file() if all_files else set()
+        with self.one_look():
+            for row in rows:
+                if why := self.why_hidden(row["path"], there.get(row["path"])):
+                    row["hidden"] = why
+        if all_files:
+            self._lost = lost & self._without_file()
+
+    def _without_file(self) -> set[str]:
+        return {n["rule"] for n in self.found_names()["no_file"] if not n["now"]}
+
+    def misses_a_file(self) -> bool:
+        """Whether a hidden file is gone and not all files have been asked about since."""
+        with self._lock:
+            return any(self._marks.is_lost(n) for n in self._without_file() - self._lost)
+
+    def why_hidden(self, rel_posix: str, st: Optional[os.stat_result] = None) -> str:
+        """For the person: that this file is hidden from models by its name, and why. Else nothing."""
+        if not self.is_locked_path(rel_posix, st):
+            return ""
+        name = plain_path(rel_posix)
+        with self._lock:
+            followed = self._policy.get("followed") or {}
+            for up in (name, *(p.as_posix() for p in Path(name).parents)) if followed else ():
+                if up in followed:
+                    here = "It" if up == name else shown_name(up)
+                    return f"Hidden from models. {here} was {shown_name(followed[up])}."
+            hidden = self._hidden_now()
+            if hidden is None or hidden._by_name(name):
+                return "Hidden from models."
+            if (first := beside(name)) and hidden._by_name(first):
+                return f"Hidden from models, as {shown_name(first)} is."
+            if (found := self._marks.find(name)) and found.copy:
+                return f"Hidden from models: it has the same text as {shown_name(self._first_name(found.was))}. It opens when you change it."
+        return "Hidden from models."
 
     def _keep_damaged_file(self) -> Optional[Path]:
         """The person saves rules in Studio, and the file so far cannot be read. It may hold locks, so a copy stays beside it."""
@@ -1267,22 +1531,26 @@ class GuardrailsEngine:
             self.record_audit("guardrails_update", actor, ".kvstudio/guardrails.json", "deny", reason)
             raise AccessDeniedByGuardrail(".kvstudio/guardrails.json", reason, actor=actor, mode="deny")
 
-        normalized = self._normalize_workspace_policy(new_policy)
-        with self._lock:
+        with self._lock, self._writing_rules():
             self._look_again()
+            # A page can have read the rules before a file was followed or shown.
+            shown = self._policy.get("shown_paths") or []
+            followed = {**(self._policy.get("followed") or {}), **(new_policy.get("followed") or {})}
+            normalized = self._normalize_workspace_policy({
+                **new_policy, "shown_paths": shown, "followed": {k: v for k, v in followed.items() if k not in shown},
+                "locked_paths": [p for p in _as_list(new_policy.get("locked_paths"), "locked_paths") if p not in followed],
+            })
             self.kept_copy = self._keep_damaged_file()
             self._policy = normalized
             self._also = []
             self._read_well.add(str(self.policy_path))
-            self.kvstudio_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self.policy_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(normalized, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, self.policy_path)
+            self._write_rules(normalized)
             self._note_read(self.policy_path)
             self._damaged.pop(str(self.policy_path), None)
             self._odd.pop(str(self.policy_path), None)
             self._on_disk[str(self.policy_path)] = copy.deepcopy(normalized)
             self._accepted[str(self.policy_path)] = copy.deepcopy(normalized)
+            self._marks.keep_only(self._names_to_follow())
         self.record_audit("guardrails_update", "human", ".kvstudio/guardrails.json", "allow", "Policy updated via verified human token")
         return self.get_policy()
 
@@ -1344,13 +1612,18 @@ class GuardrailsEngine:
             self._look_again()
             return plain_path(rel_posix) in (self._policy.get("locked_paths") or [])
 
-    def is_locked_path(self, rel_posix: str) -> bool:
+    def hidden_by_name(self) -> Callable[[str], bool]:
+        """The question whether a name is hidden, for many files at once: by the names in the rules as they are now, without a look at the files."""
+        hidden = self._hidden_now()
+        return lambda name: hidden is None or hidden._by_name(name) or in_our_list(name)
+
+    def is_locked_path(self, rel_posix: str, st: Optional[os.stat_result] = None) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")
-        if fits_any(norm.lower(), HIDDEN_BUT_ENV if ENV_TEMPLATE.fullmatch(norm) else AGENT_HIDDEN):
+        if in_our_list(norm):
             return True
         hidden = self._once("hidden", self._hidden_now)
-        return hidden is None or norm in hidden
+        return hidden is None or hidden.hides(norm, st)
 
     def _hidden_now(self) -> Optional[HiddenNames]:
         """Locks and deny rules, made ready. None: nobody knows what the rules hide, so everything is hidden."""
@@ -1358,12 +1631,14 @@ class GuardrailsEngine:
             self._look_again()
             if self._blind():
                 return None
-            parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also))
+            parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also), self._policy.get("shown_paths"))
             if self._hidden is None or any(a is not b for a, b in zip(parts, self._hidden_from)) or not self._hidden.still_right():
                 rules = [*(parts[1] or []), *(parts[2] or []), *(r for also, _ in self._also for r in also)]
                 denied = [str(r.get("pattern") or "") for r in rules if r.get("mode") == "deny"]
                 self._hidden_from = parts
-                self._hidden = HiddenNames(self.workspace_root, [*(parts[0] or []), *(p for p in denied if p not in FILES_ONLY)])
+                self._hidden = self._hidden_names([*(parts[0] or []), *(p for p in denied if p not in FILES_ONLY)])
+            else:
+                self._marks.look()  # also when a hidden file is asked for by its name: this is when its text is noted
             return self._hidden
 
     def hidden_by_own_rule(self, rel_posix: str) -> bool:
@@ -1391,7 +1666,8 @@ class GuardrailsEngine:
         with self._lock:
             locks = list(self._policy.get("locked_paths") or [])
         denied = [str(r.get("pattern") or "") for rules, _ in sets for r in rules if r.get("mode") == "deny"]
-        hidden = HiddenNames(self.workspace_root, [*locks, *(p for p in denied if p not in FILES_ONLY)])
+        with self._lock:
+            hidden = self._hidden_names([*locks, *(p for p in denied if p not in FILES_ONLY)])
         return any(name in hidden for name in names)
 
     # ------------------------------------------------------------------
@@ -1435,9 +1711,10 @@ class GuardrailsEngine:
         with self._lock:
             self._look_again()
             files = [self._on_disk.get(str(p), _NOTHING) for p in (self.floor_path, self.policy_path)]
+            self._marks.look()
             now = (
-                self._floor, self._policy, *(self._policy.get(k) for k in ("rules", "deny_tags", "locked_paths", "immutable_paths")),
-                *files, len(self._also), self._blind(),
+                self._floor, self._policy, *(self._policy.get(k) for k in ("rules", "deny_tags", "locked_paths", "immutable_paths", "shown_paths")),
+                self._marks.state, *files, len(self._also), self._blind(),
             )
             if self._own is None or len(now) != len(self._own_from) or any(a is not b for a, b in zip(now, self._own_from)) or not self._own.hidden.still_right():
                 # rules that allow something say something only where everything else is denied
@@ -1445,10 +1722,10 @@ class GuardrailsEngine:
                 denied = [str(r.get("pattern") or "") for rules, _ in sets for r in rules if r.get("mode") == "deny"]
                 locks = self._policy.get("locked_paths") or []
                 self._own = OwnRules(
-                    self._blind(), sets, HiddenNames(self.workspace_root, [*locks, *(p for p in denied if p not in FILES_ONLY)]), self._own_tags(files),
+                    self._blind(), sets, self._hidden_names([*locks, *(p for p in denied if p not in FILES_ONLY)]), self._own_tags(files),
                     tuple(p for p in self._policy.get("immutable_paths") or () if p not in MANDATORY_IMMUTABLE_PATHS),
                 )
-                self._own_from = now
+                self._own_from = (*now[:7], self._marks.state, *now[8:])  # the names may have been new to the marks
             return self._own
 
     def _own_tags(self, files: Sequence[Mapping[str, Any]]) -> frozenset[str]:

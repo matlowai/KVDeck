@@ -30,6 +30,13 @@ export function workspaceFileOptionsHtml(files, status = "ready") {
     .join("");
 }
 
+/** A small sign at a file that is hidden from models. Why, if it is not simply named in a rule, stands below: a finger cannot hover. */
+export function hiddenSignHtml(why) {
+  if (!why) return "";
+  const more = why === "Hidden from models." ? "" : `<span class="ws-file-why">${escapeHtml(why)}</span>`;
+  return `<span class="ws-file-hidden" title="${escapeHtml(why)}">hidden</span>${more}`;
+}
+
 export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
   const $ = (id) => document.getElementById(id);
   let filesCache = [];
@@ -63,7 +70,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
           ? `<span class="ws-file-dot" data-kv-tier="${escapeHtml(badgeLabel)}" title="${tier ? `Mounted in KV (${escapeHtml(tier)})` : "Mounted in KV"}"></span>`
           : "";
         const mark = unsaved.includes(p) ? `<span class="ws-file-dot is-unsaved" role="img" aria-label="Not saved yet" title="Not saved yet"></span>` : "";
-        return `<button type="button" class="ws-file-item${activeCls}" data-ws-open-file="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="ws-file-name">${escapeHtml(p)}</span>${mark}${dot}</button>`;
+        return `<button type="button" class="ws-file-item${activeCls}" data-ws-open-file="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="ws-file-name">${escapeHtml(p)}</span>${mark}${dot}${hiddenSignHtml(f?.hidden)}</button>`;
       })
       .join("") + (more > 0 ? `<div class="muted-xs" style="padding:10px;">${more} more ${more === 1 ? "file" : "files"}. Type a part of the name above to find ${more === 1 ? "it" : "them"}.</div>` : "");
   }
@@ -79,6 +86,10 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
       filesStatus = "loading";
       render();
     }
+    await load();
+  }
+
+  async function load() {
     try {
       const res = await api.listFiles();
       filesCache = Array.isArray(res?.files) ? res.files : [];
@@ -113,5 +124,5 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
     render($("workspace-files-filter")?.value || "");
   }
 
-  return { sync, wire, render, setUnsaved };
+  return { sync, load, wire, render, setUnsaved };
 }

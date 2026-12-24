@@ -77,6 +77,7 @@ arena.py:ArenaEngine.stream_turn
 portable_api.py:build_immutable_workspace_manifest
 server.py:StudioRequestHandler.do_POST
 time_machine.py:StudioTimeMachineDB.inspect_turn_frame_with_drift
+hidden_marks.py:HiddenMarks._text
 """
 # No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
 OWN = """
@@ -173,6 +174,10 @@ second_reader.py:SecondReader.connect
 second_try.py:Note.claim
 second_try.py:Note.read
 stopping.py:urlopen
+graph.py:_key_in
+guardrails.py:GuardrailsEngine._rules_on_disk
+hidden_marks.py:HiddenMarks._load
+hidden_marks.py:HiddenMarks.locked
 """
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {
@@ -186,6 +191,7 @@ TWICE = {
     "memory_core.py:save_checkpoint": 3, "memory_core.py:load_checkpoint": 2,
     "mission_control_plugin.py:MissionControlPluginRegistry.queue_action": 2, "pipeline_topology.py:read_platoear_adapter_metadata": 2,
     "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6, "stopping.py:urlopen": 2,
+    "graph.py:_key_in": 3, "hidden_marks.py:HiddenMarks._load": 2,
 }
 
 

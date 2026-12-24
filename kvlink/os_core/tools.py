@@ -399,7 +399,7 @@ class WorkspaceKVTools:
         """What to tell the person at the start: rules or cuts that cannot be read, one line each."""
         lost = self.damaged_cuts()
         shut = f"{self.cuts.closed[0].upper()}{self.cuts.closed[1:]}. If you cut something out of a file in KVDeck Studio, it is loaded here." if self.cuts.closed else ""
-        return [line for line in (self.rules.damage(), lost, shut) if line]
+        return [line for line in (self.rules.damage(), lost, shut, self.rules.not_followed()) if line]
 
     def damaged_cuts(self) -> str:
         self.cuts.look()
@@ -485,6 +485,7 @@ class WorkspaceKVTools:
         if not full.exists() or not full.is_file():
             raise FileNotFoundError(f"Workspace file not found: {shown_name(rel_str)}")
         raw_bytes = full.read_bytes()
+        self.resolve_safe_path(path, person=person)  # it can have become another file since it was asked for
         if b"\x00" in raw_bytes[:4096]:
             raise ValueError(f"Refusing to mount binary file: {shown_name(rel_str)}")
         try:

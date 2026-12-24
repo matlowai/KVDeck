@@ -35,14 +35,14 @@ export function createNotices(doc = globalThis.document) {
     box.replaceChildren(...shown.map((notice) => {
       const row = doc.createElement("div");
       row.style.cssText =
-        "display:flex;gap:12px;align-items:flex-start;padding:10px 14px;border-radius:8px;background:#222;color:#fff;" +
+        "display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:10px 14px;border-radius:8px;background:#222;color:#fff;" +
         "border:1px solid #e0a030;font-size:13px;line-height:1.45;overflow-wrap:anywhere;";
       const text = doc.createElement("span");
-      text.style.cssText = "flex:1;min-width:0;";
+      text.style.cssText = `flex:1 1 ${notice.button?.button ? 250 : 190}px;min-width:0;`; // on a phone two buttons go below the text
       text.textContent = notice.text;
       const button = doc.createElement("button");
       button.type = "button";
-      button.textContent = "Close";
+      button.textContent = notice.button?.close_button || "Close";
       button.onclick = () => {
         closed.add(notice.text);
         notice.button?.close?.(); // the reason itself goes with it
@@ -50,7 +50,7 @@ export function createNotices(doc = globalThis.document) {
         render();
       };
       row.append(text, button);
-      if (notice.button) {
+      if (notice.button?.button) {
         const act = doc.createElement("button");
         act.type = "button";
         act.textContent = notice.button.button;

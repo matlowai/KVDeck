@@ -1162,6 +1162,7 @@ export async function mount(sdk, container, ctx) {
               folder: folderOfPath(f.path),
               size_bytes: f.size_bytes,
               mode: f.mode,
+              hidden: f.hidden || "",
               entityId,
               ...parsed,
               spoilerLocked,
@@ -2064,6 +2065,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
                 ${d.meta?.pov ? `<span class="scriv-pill scriv-pill-pov">${escHtml(d.meta.pov)}</span>` : ""}
                 ${status ? `<span class="scriv-pill ${statusCls}">${escHtml(status)}</span>` : ""}
                 <span>${d.wordCount.toLocaleString()}w</span>
+                ${d.hidden ? `<span>${escHtml(d.hidden)}</span>` : ""}
               </div>
             </button>
           `;

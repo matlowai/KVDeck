@@ -40,6 +40,34 @@ export function buildUpdatedGuardrailPolicy(
   return next;
 }
 
+/** Hidden files that another program renamed, and names in the rules that fit no file any more. Empty: nothing to say. */
+export function foundFilesHtml(found) {
+  const followed = found?.followed || [];
+  const gone = found?.no_file || [];
+  if (!followed.length && !gone.length) return "";
+  const rows = [
+    ...(followed.length > 2 ? [`
+      <div class="fact-row">
+        <div>${followed.length} files</div>
+        <button type="button" class="btn btn-secondary btn-xs" data-gr-show-all>Show them</button>
+      </div>`] : []),
+    ...followed.map((f) => `
+      <div class="fact-row">
+        <div>${escapeHtml(f.text)}</div>
+        <button type="button" class="btn btn-secondary btn-xs" data-gr-show="${escapeHtml(f.path)}">Show it</button>
+      </div>`),
+    ...gone.map((g) => `
+      <div class="fact-row">
+        <div>${escapeHtml(g.now.length ? `No file is named ${g.rule} now. The rule goes on for ${g.now.slice(0, 2).join(", ")}${g.now.length > 2 ? ` and ${g.now.length - 2} more` : ""}.` : `No file is named ${g.rule} now, so this rule hides nothing. If the file has another name, add a rule for that.`)}</div>
+      </div>`),
+  ];
+  return `
+    <div class="subcard" style="margin-top:10px;">
+      <div class="subcard-title"><span>Hidden files under another name</span></div>
+      <div class="item-list">${rows.join("")}</div>
+    </div>`;
+}
+
 export function createGuardrailsController({ state, getWebMCPTools = () => [] } = {}) {
   const $ = (id) => document.getElementById(id);
   let lastPayload = null;
@@ -80,6 +108,7 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
       state.guardrailsData = lastPayload;
       renderDoor();
       showToast(toastMsg);
+      refresh(); // which rules fit a file can be another answer now
     } catch (err) {
       showToast(`Guardrail update failed: ${err.message}`, true);
     }
@@ -144,6 +173,8 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
               }
             </div>
           </div>
+
+          ${foundFilesHtml(payload.found)}
 
           <div class="subcard" style="margin-top:10px;">
             <div class="subcard-title"><span>Deny Patterns &amp; Deny Tags</span><span class="pill pill-amber">${denyTags.length} tags</span></div>
@@ -226,6 +257,16 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
       if (modeBtn && lastPayload?.policy) {
         const next = buildUpdatedGuardrailPolicy(lastPayload.policy, { defaultMode: modeBtn.dataset.grMode });
         savePolicy(next, `Guardrails default mode → ${modeBtn.dataset.grMode}`);
+        return;
+      }
+      const showBtn = ev.target.closest("[data-gr-show], [data-gr-show-all]");
+      if (showBtn) {
+        showBtn.disabled = true;
+        const one = showBtn.dataset.grShow;
+        api.showHiddenFiles(one ? [one] : (lastPayload || state.guardrailsData).found.followed.map((f) => f.path)).then(refresh, (err) => {
+          showBtn.disabled = false;
+          showToast(err.message, true);
+        });
         return;
       }
       const delBtn = ev.target.closest("[data-gr-del-rule]");

@@ -712,6 +712,7 @@ class StudioKernel:
         self.workspace_root = Path(workspace_root).resolve(strict=False)
         self.guardrails = guardrails or GuardrailsEngine(self.workspace_root)
         self.graph = graph or StudioGraph(self.workspace_root, auto_persist=auto_persist)
+        self.graph.keep_out(self.guardrails.hidden_by_name, cuts.state_folder(self.guardrails.audit_path) / "hidden" / "graph.key")
         self.adapter: KVBackendAdapter = adapter or HeliosAdapter()
         self.studio_ui_dir = Path(studio_ui_dir) if studio_ui_dir else _resolve_default_studio_ui_dir()
         self.auto_persist = auto_persist
@@ -4269,6 +4270,9 @@ class StudioKernel:
             except Exception:
                 pass
         self._save_persisted_vault()
+        if self.graph.auto_persist:
+            with self.graph.saving_can_wait():
+                self.graph.save_graph()  # what it said of a file that is hidden now leaves it
         purged = self.catalog.purge_denied(extra_deny_tags=extra_deny)
         mem_purged = self.mem_search.purge_denied()
         with self._lock:
@@ -5720,7 +5724,7 @@ class StudioKernel:
         uri = f"file://{rel_posix}"
         with self.graph._lock:
             for ent in self.graph.entities.at(uri):
-                if any(self.guardrails.is_locked_by_name(p) for p in ent.also):
+                if any(self.guardrails.is_locked_by_name(p) for p in ent.also) and not self.guardrails.is_shown(rel_posix):
                     return True, "The file was locked under the name that it had before"
                 hit = sorted({plain_tag(t) for t in (ent.tags or [])} & denied_tags)
                 if hit:
@@ -6117,6 +6121,10 @@ class StudioKernel:
                 })
                 if limit is not None and limit > 0 and len(results) >= limit:
                     return results
+        if eff_view.principal == "human":
+            self.guardrails.sign_hidden(results, there, all_files=not (pref or max_file_bytes or ignored))
+            if ignored and self.guardrails.misses_a_file():  # perhaps Git ignores it under the name that it has now
+                self.list_files(actor="human", include_hashes=False)
         if eff_view.principal == "human" and self._follow_renamed(there):
             for row in results:
                 if brick := self._find_brick_by_path(row["path"]):
@@ -17462,14 +17470,14 @@ class StudioKernel:
         text = self.guardrails.looser_on_disk()
         rules = [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
         broken_off = second_try.notice(self)
-        return [*rules, *([broken_off] if broken_off else [])]
+        return [*rules, *([broken_off] if broken_off else []), *self.guardrails.followed_notices()]
 
     def standing_notices(self) -> list[str]:
         """What the person has to know as long as it holds. Not for models: it can name hidden files."""
         with self._lock:
             waiting = sorted({self._forgotten_titles.get(i, i) for i in self._not_forgotten.values()} if self._told_not_forgotten else ())
         return [text for text in (
-            self.guardrails.damage(), self.guardrails.odd_words(),
+            self.guardrails.damage(), self.guardrails.odd_words(), self.guardrails.not_followed(),
             f"The model server still holds the text of {', '.join(waiting)}. Studio tries again with every question." if waiting else "",
         ) if text]
 
