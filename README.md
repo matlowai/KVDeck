@@ -470,7 +470,7 @@ See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full archit
 | [`experiments/`](experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
 | [`tests/`](tests/) | Zero-GPU unit & security test suites ([`tests/test_kvlink_unit.py`](tests/test_kvlink_unit.py), [`tests/test_studio_unit.py`](tests/test_studio_unit.py)). |
 
-Documents: [technical report](docs/index.html) ([PDF preview](docs/papers/kvdeck_technical_report_preview.pdf)) · [scoreboard](docs/SCOREBOARD.md) · [engineering journey](docs/KVLINK_ENGINEERING_JOURNEY.md) · [Studio design](docs/KVLINK_STUDIO_RFC.md) · [backend contract](docs/CROSS_BACKEND_CONTRACT.md) · [Flare blueprint](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) · [BPE seam audit](docs/BPE_SEAM_AUDIT.md) · [Inkling 2 Mini](docs/STAGE33E_INKLING2_CODING.md) · [Gemma 4 control](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md) · [roadmap](ROADMAP.md)
+Documents: [to do](docs/TODO.md) · [technical report](docs/index.html) ([PDF preview](docs/papers/kvdeck_technical_report_preview.pdf)) · [scoreboard](docs/SCOREBOARD.md) · [engineering journey](docs/KVLINK_ENGINEERING_JOURNEY.md) · [Studio design](docs/KVLINK_STUDIO_RFC.md) · [backend contract](docs/CROSS_BACKEND_CONTRACT.md) · [Flare blueprint](docs/FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) · [BPE seam audit](docs/BPE_SEAM_AUDIT.md) · [Inkling 2 Mini](docs/STAGE33E_INKLING2_CODING.md) · [Gemma 4 control](docs/STAGE34_GEMMA4_PROPROPE_CONTROL.md) · [roadmap](ROADMAP.md)
 
 ## License & Citation
 
