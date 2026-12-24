@@ -252,6 +252,14 @@ def _format_edit_not_found_error(rel_str: str, before: str, old_text: str) -> st
     return f"Exact target string not found in {shown_name(rel_str)}"
 
 
+def text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:12]
+
+
+def is_text(raw: bytes) -> bool:
+    return b"\x00" not in raw[:4096]
+
+
 def _hash_file_bytes(path: Path) -> Optional[str]:
     if not path.exists() or not path.is_file():
         return None
@@ -344,6 +352,7 @@ class WorkspaceKVTools:
         self._mcp_registry = mcp_registry
         self._on_before_mcp_call = on_before_mcp_call
         self._touched_files: set[str] = set()
+        self.known: dict[str, str] = {}  # file -> `text_sha` of the text that the model had of it last: read, loaded or written by itself
         self._edits_made = EditsMade()
         self.enable_pytest_memo: bool = bool(enable_pytest_memo)
         self.pytest_memoizer: Optional[PytestSubprocessMemoizer] = (
@@ -488,6 +497,8 @@ class WorkspaceKVTools:
             raise WorkspaceSecurityError(WAITS) from None
         lines = text.splitlines()
         self._touched_files.add(rel_str)
+        if not person:
+            self.known[rel_str] = text_sha(text)
 
         kv_info: Optional[dict[str, Any]] = None
         if person and not self.may_load(rel_str):  # one that is hidden only later is not meant by this
@@ -525,11 +536,43 @@ class WorkspaceKVTools:
             res["hashline"] = True
         return res
 
-    def _put(self, rel_str: str, full: Path, old: Optional[bytes], text: str, sync_kv: bool) -> tuple[int, Optional[dict[str, Any]]]:
-        """Write `text` over `old`. Lines that did not change keep their bytes, and the brick gets the text as it is in the file."""
+    def _knows(self, rel_str: str, raw: bytes) -> bool:
+        """Whether the model had this very text of the file. Line ends do not count."""
+        from kvlink.studio.line_ends import plain, text_of
+
+        text = text_of(raw)
+        return self.known.get(rel_str) in (text_sha(text), text_sha(plain(text)))
+
+    def _knows_now(self, rel_str: str) -> bool:
+        try:
+            return self._knows(rel_str, (self.workspace_root / rel_str).read_bytes())
+        except OSError:
+            return False
+
+    def _learn(self, rel_str: str) -> None:
+        try:
+            self.known[rel_str] = text_sha((self.workspace_root / rel_str).read_bytes().decode("utf-8", errors="replace"))
+        except OSError:
+            self.known.pop(rel_str, None)
+
+    def _refuse_unseen_change(self, rel_str: str, raw: Optional[bytes]) -> None:
+        """Before the model writes a whole file: what somebody else changed since it had the file would be lost."""
+        if rel_str not in self.known or raw is not None and self._knows(rel_str, raw):
+            return
+        if raw is None:
+            del self.known[rel_str]  # so that it can be made anew
+            raise ValueError(f"{shown_name(rel_str)} was deleted or renamed since you read it, not by you. Nothing is written. If it is to exist again, write it once more.")
+        raise ValueError(f"{shown_name(rel_str)} has changed since you read it, not by you. Nothing is written. Read it again, then write it.")
+
+    def _put(
+        self, rel_str: str, full: Path, old: Optional[bytes], text: str, sync_kv: bool, *, whole: bool = False,
+    ) -> tuple[int, Optional[dict[str, Any]]]:
+        """Write `text` over `old`. Lines that did not change keep their bytes, and the brick gets the text as it is in the file.
+        `whole`: the model has written all of it."""
         from kvlink.studio.line_ends import as_before, text_of
 
         data = as_before(old, text)
+        knows = whole or old is not None and self._knows(rel_str, old)
         try:
             full.write_bytes(data)
         except OSError:
@@ -537,6 +580,8 @@ class WorkspaceKVTools:
                 full.write_bytes(old)
             raise
         self._touched_files.add(rel_str)
+        if knows:
+            self.known[rel_str] = text_sha(text_of(data))
         return len(data), self._on_patch_file(rel_str, text_of(data)) if sync_kv else None
 
     def write(self, path: str, content: str, *, sync_kv: bool = True) -> dict[str, Any]:
@@ -551,8 +596,10 @@ class WorkspaceKVTools:
             if veto is not None:
                 return veto
 
+        old = full.read_bytes() if full.is_file() else None
+        self._refuse_unseen_change(rel_str, old)
         full.parent.mkdir(parents=True, exist_ok=True)
-        size, kv_info = self._put(rel_str, full, full.read_bytes() if full.is_file() else None, content, sync_kv)
+        size, kv_info = self._put(rel_str, full, old, content, sync_kv, whole=True)
         return {
             "ok": True,
             "tool": "write",
@@ -1068,6 +1115,8 @@ class WorkspaceKVTools:
             for rel in self._collect_tracked_rel_paths()
         }
 
+        as_known = [rel for rel in self.known if self._knows_now(rel)]
+
         env = dict(os.environ)
         for _tk in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
             try:
@@ -1110,6 +1159,9 @@ class WorkspaceKVTools:
                 abort_event=abort_event,
             )
 
+        for rel in as_known:  # what the model's own command has changed is no surprise to it
+            if not self._knows_now(rel):
+                self._learn(rel)
         after_stats = self._snapshot_workspace_stats(since=before_stats)
         all_rels = sorted(set(before_stats.keys()) | set(after_stats.keys()))
         refreshed_files: list[str] = []

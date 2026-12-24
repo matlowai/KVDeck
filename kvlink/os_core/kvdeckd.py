@@ -587,6 +587,8 @@ class KVDeckDaemon:
                 return {"ok": True, "flare_extra_body": self._fields_for_pi(body.get("max_tokens")), "status": self.get_status()}
             rt.ensure_t0_anchor()
             rt.follow_cuts()
+            rt.disk.look()
+            rt.room.told()  # lines for the person of `kvdeck chat`; Pi has no place for them
             incoming_messages = body.get("messages")
             messages_in: list[dict[str, Any]] = (
                 [dict(m) for m in incoming_messages if isinstance(m, Mapping)]

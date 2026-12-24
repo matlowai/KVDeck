@@ -248,3 +248,21 @@ def test_what_is_aside_survives_gc_and_is_named_after_a_restart(rt, tmp_path) ->
     assert rt.session_tree.nodes[node].kv_manifest["put_aside"] == ["tree00.py"]
     again: Any = KVOSRuntime(rt.workspace_root, rt.adapter, state_dir=tmp_path / "state", tier="kv_native", enable_time_machine=False, no_context_files=True)
     assert "tree00.py was put aside when the card was full. /mount tree00.py loads it." in again.handle_slash_command(f"/switch {node}")["output"]
+
+
+def test_all_files_change_on_disk_while_the_card_is_full(rt) -> None:
+    short_of(rt, 2)
+    say(rt, "hello")
+    aside = rt.room.aside()
+    for n in NAMES:
+        path = rt.workspace_root / n
+        path.write_text("changed = 1\n" + path.read_text())
+    full(rt, 3)
+    seen = say(rt, "what does tree03.py do?")
+    fits_again(rt)
+    seen += say(rt, f"what does {aside[0]} do?")
+    assert "changed on disk" in seen and aside[0] in rt._mounted
+    for n in rt._mounted:
+        assert rt._compiled[rt._handles[n]].content.startswith("changed = 1\n"), n
+    for n in rt.room.aside():
+        assert rt.handle_slash_command(f"/reload-brick {n}")["ok"] and rt._compiled[rt._handles[n]].content.startswith("changed = 1\n")

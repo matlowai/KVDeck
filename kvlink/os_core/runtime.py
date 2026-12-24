@@ -18,7 +18,6 @@ Unites:
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import queue
@@ -113,16 +112,13 @@ from .discovery import (
     render_context_files_section,
     render_skill_index,
 )
+from .disk_look import DiskLook
 from .extensions import ExtensionManager, GateDecision
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
 from .session_tree import SessionNode, SessionTree
-from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError
+from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError, text_sha as _sha12
 from .watcher import ConstitutionalWatcher, WatchReport
-
-
-def _sha12(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
 
 def _merge_gates(first: GateDecision, second: GateDecision) -> GateDecision:
@@ -319,6 +315,7 @@ class KVOSRuntime:
         self._compiled: dict[str, _Compiled] = {}  # engine_handle -> its text and what it was compiled behind
         self.repairs = QuietRepair(self)
         self.room = CardRoom(self)
+        self.disk = DiskLook(self)
         self.last_not_loaded: list[str] = []  # after a switch or a fork: one line for each file that could not be compiled
         self._mounted: list[str] = []  # ordered logical IDs active in VRAM (excluding t0)
         self._ram_warm: set[str] = set()  # logical IDs offloaded in Host CPU RAM
@@ -697,12 +694,8 @@ class KVOSRuntime:
         return sorted(set(self._mounted) | set(self._ram_warm) | set(self._handles.keys()))
 
     def _handle_deleted_file(self, rel_path: str) -> None:
-        if rel_path in self._handles:
-            old_h = self._handles[rel_path]
-            if self.session_tree.is_handle_referenced(old_h):
-                self.yoink_brick(rel_path, keep_in_ram=True)
-            else:
-                self.yoink_brick(rel_path, keep_in_ram=False)
+        for lid in [lid for lid in self._handles if lid.partition("::")[0] == rel_path]:
+            self.disk.put_out(lid)
 
     # ------------------------------------------------------------------
     # Live Mid-Turn Steering, Follow-Up Queue, Abort, Discovery & /model Hot-Swap
@@ -1289,7 +1282,7 @@ class KVOSRuntime:
         self.ensure_t0_anchor()
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
-        if rel_path in self.room.aside() and self._content_shas.get(rel_path) == sha and not self._before_a_cut(old_handle or ""):
+        if rel_path in self.room.aside() and self.disk.has_text(rel_path, content) and not self._before_a_cut(old_handle or ""):
             return self.reload_brick(rel_path)  # the same brick, not another one behind the files of now
 
         if not self._uses_adapter_brick_store():
@@ -1329,6 +1322,7 @@ class KVOSRuntime:
         self._last_join_table = ""
 
         mount_res = self._sync_bus_view()
+        self.disk.loaded(rel_path, content)
         self.extensions.emit("on_brick_mount", {"path": rel_path, "info": info, "mount": mount_res})
         return {**info, "mount": mount_res}
 
@@ -1470,6 +1464,7 @@ class KVOSRuntime:
         self._last_join_table = ""
 
         mount_res = self._sync_bus_view()
+        self.disk.loaded(rel_path, content)
         self._record_tm_span(
             track="memory",
             kind="ast_cow_refresh",
@@ -1560,11 +1555,14 @@ class KVOSRuntime:
     def reload_brick(self, rel_path: str) -> dict[str, Any]:
         """DMA-reload an offloaded brick from Host CPU RAM back into VRAM (0 prefill!).
 
-        If a mounted file was compiled behind the same text meanwhile, the brick is compiled again behind the others.
+        If a mounted file was compiled behind the same text meanwhile, the brick is compiled again behind the others. If the
+        file has another text by now, that one is loaded.
         """
         if rel_path not in self._handles:
             raise KeyError(f"Brick not known (hard-evicted or never read): {rel_path!r}")
         self._refuse_hidden(rel_path)  # it may have been hidden while it was parked
+        if self.disk.newer(rel_path):
+            return {"ok": True, "recompiled": True, "changed_on_disk": True, **self.disk._load_now(rel_path)}
         hid = self._handles[rel_path]
         if self._before_a_cut(hid):
             return {"ok": True, "recompiled": True, **self.mount_file_text(rel_path, self._text_now(rel_path))}
@@ -1821,6 +1819,7 @@ class KVOSRuntime:
 
         self._last_join_table = ""
         self.last_not_loaded = not_loaded
+        other_on_disk = self.disk.keep_what_is_loaded()
         mount_res = self._sync_bus_view()
         return {
             "ok": True,
@@ -1832,6 +1831,7 @@ class KVOSRuntime:
             "reloaded_count": len(to_reload_pairs),
             "re_extracted": re_extracted,
             "not_loaded": not_loaded,
+            "other_on_disk": other_on_disk,
             "w0_revision": w0_snap.get("revision", 0),
             "mount": mount_res,
         }
@@ -2483,6 +2483,7 @@ class KVOSRuntime:
             self.room.new_question(user_prompt)
         self.ensure_t0_anchor()
         self.follow_cuts()
+        self.disk.look()
         self.room.before_question()
         self.extensions.emit("on_before_turn", {"prompt": user_prompt, "manifest": self.kv_manifest()})
         yield from self._card_lines()
@@ -2497,6 +2498,8 @@ class KVOSRuntime:
         if self._pending_notices:
             self._last_delivered_notices = list(self._pending_notices)
             self._pending_notices.clear()
+        if self.capability().native_kv_bricks:  # else only names of files are sent
+            self.disk.was_shown()
 
         content_parts: list[str] = []
         done_ev: dict[str, Any] = {}
@@ -2954,7 +2957,10 @@ class KVOSRuntime:
             res = self.yoink_brick(arg, keep_in_ram=True)
             return {**res, "output": f"Yoinked {arg} -> RAM_WARM (0 VRAM cost)"}
         if cmd == "reload-brick":
+            self.disk.take_the_disk(arg)
             res = self.reload_brick(arg)
+            if res.get("changed_on_disk"):
+                return {**res, "output": f"Loaded {arg} as it is on disk now"}
             if res.get("recompiled"):
                 return {**res, "output": f"Compiled {arg} again, behind the files that are mounted now"}
             return {**res, "output": f"Reloaded {arg} from RAM_WARM -> VRAM"}
