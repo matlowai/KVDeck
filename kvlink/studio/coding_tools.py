@@ -793,20 +793,21 @@ class CodingToolbox:
         approved = self.kernel.request_tool_approval_blocking(tool, arguments, timeout_s=min(60, remaining))
         return approved and time.perf_counter() < self.turn_deadline
 
-    def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, str]:
-        """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals."""
+    def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, bool]:
+        """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals.
+        The last value: a person allowed this write, so it is made with their rights."""
         # Always run agent-level read check first so denied/hidden paths (.env, .kv_os, .git) stay 100% invisible & blocked!
         resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
         if resolved.exists() and not self._may_see(rel_posix):
             raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=self.actor, mode="deny")
-        write_actor = "human" if self.auto_approve_writes else self.actor
         try:
-            return self.kernel.guardrails.check_file_access(
+            resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(
                 path,
                 op="write",
-                actor=write_actor,
+                actor="human" if self.auto_approve_writes else self.actor,
                 approval_granted=self.auto_approve_writes,
             )
+            return resolved, rel_posix, self.auto_approve_writes
         except Exception as exc:
             if (
                 not self.auto_approve_writes
@@ -816,12 +817,12 @@ class CodingToolbox:
             ):
                 approved = self._request_approval(tool_name, {"path": str(path)})
                 if approved:
-                    return self.kernel.guardrails.check_file_access(
-                        path,
-                        op="write",
-                        actor="human",
-                        approval_granted=True,
-                    )
+                    # The question may have stood for a while: what was hidden or locked meanwhile stays so.
+                    resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
+                    if resolved.exists() and not self._may_see(rel_posix):
+                        raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=self.actor, mode="deny")
+                    self.kernel.guardrails.check_file_access(path, op="write", actor="human", approval_granted=True)
+                    return resolved, rel_posix, True
             raise
 
     def edits_not_to_make(self, calls: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, Any]]:
@@ -850,8 +851,8 @@ class CodingToolbox:
         }
 
     def edit_file(self, *, path: str, old_text: str, new_text: str) -> dict[str, Any]:
-        resolved, rel_posix, _mode = self._check_write_access(path)
-        write_actor = "human" if self.auto_approve_writes else self.actor
+        resolved, rel_posix, allowed = self._check_write_access(path)
+        write_actor = "human" if allowed else self.actor
         if not resolved.exists() or not resolved.is_file():
             return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": f"File not found: {rel_posix}", "mutated_paths": []}
         if not old_text:
@@ -898,7 +899,7 @@ class CodingToolbox:
             updated,
             beside_cuts=bool(beside),
             actor=write_actor,
-            approval_granted=self.auto_approve_writes,
+            approval_granted=allowed,
             auto_mount_hot=(self.mode == "kv_os" and not self.defer_brick_refresh),
             expected_hash=expected_hash,
             defer_brick_refresh=self.defer_brick_refresh,
@@ -967,8 +968,8 @@ class CodingToolbox:
         }
 
     def write_file(self, *, path: str, content: str) -> dict[str, Any]:
-        resolved, rel_posix, _mode = self._check_write_access(path)
-        write_actor = "human" if self.auto_approve_writes else self.actor
+        resolved, rel_posix, allowed = self._check_write_access(path)
+        write_actor = "human" if allowed else self.actor
         if resolved.exists() and self.kernel.has_cut(rel_posix):
             return {"ok": False, "tool": "write_file", "path": rel_posix, "error": self.kernel.CUT_WHOLE, "mutated_paths": []}
         prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
@@ -982,7 +983,7 @@ class CodingToolbox:
             rel_posix,
             content,
             actor=write_actor,
-            approval_granted=self.auto_approve_writes,
+            approval_granted=allowed,
             auto_mount_hot=(
                 self.mode == "kv_os"
                 and not self.defer_brick_refresh

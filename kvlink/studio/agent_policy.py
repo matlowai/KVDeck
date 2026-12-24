@@ -1598,9 +1598,9 @@ class KVOSPolicy:
                 if notice and notice not in self.mutation_notices:
                     self.mutation_notices.append(str(notice))
             self.mutation_notices = self.mutation_notices[-4:]
-            self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary')}")
+            self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary') or result.get('error')}")
             # The errors of a test run stand at the end, so what does not fit is left out in the middle.
-            tail_cmd = str(result.get("for_model") or format_head_tail(raw_txt, max_chars=COMMAND_MAX_CHARS) or result.get("summary") or "")
+            tail_cmd = str(result.get("for_model") or format_head_tail(raw_txt, max_chars=COMMAND_MAX_CHARS) or result.get("summary") or result.get("error") or "")
             if rescan.get("notices"):
                 tail_cmd += "\n" + "\n".join(str(n) for n in rescan["notices"][:3])
             self._append_tail_tool_result(tool_call_id, tname, tail_cmd)
