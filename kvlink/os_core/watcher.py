@@ -30,6 +30,7 @@ from typing import Any, Mapping, Optional, Sequence
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
 from kvlink.studio.brick_fronts import fronts_for_texts
+from kvlink.studio.cloud_models import BrokeOff
 
 from .backend_bridge import BackendBridge
 from .extensions import ExtensionManager, GateDecision
@@ -481,20 +482,23 @@ class ConstitutionalWatcher:
         content_parts: list[str] = []
         done_ev: dict[str, Any] = {}
         t0 = time.perf_counter()
-        for ev in self.bridge.stream_completion(
-            messages=[{"role": "user", "content": prompt}],
-            brick_ids=brick_ids,
-            compose_mode=compose_mode,
-            tail_only=True,
-            max_tokens=max_tokens,
-            is_classifier=True,
-            lane=f"watcher:{lane_name}",
-            adapter=self.adapter,
-        ):
-            if ev.get("type") == "content":
-                content_parts.append(str(ev.get("delta") or ""))
-            elif ev.get("type") == "done":
-                done_ev = ev
+        try:
+            for ev in self.bridge.stream_completion(
+                messages=[{"role": "user", "content": prompt}],
+                brick_ids=brick_ids,
+                compose_mode=compose_mode,
+                tail_only=True,
+                max_tokens=max_tokens,
+                is_classifier=True,
+                lane=f"watcher:{lane_name}",
+                adapter=self.adapter,
+            ):
+                if ev.get("type") == "content":
+                    content_parts.append(str(ev.get("delta") or ""))
+                elif ev.get("type") == "done":
+                    done_ev = ev
+        except BrokeOff:
+            done_ev = {"cutoff": True}  # half a verdict counts like one that ran out of tokens
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         raw_text = "".join(content_parts)
         passed, violations, parse_mode = _parse_verdict_text(raw_text, rule_ids)

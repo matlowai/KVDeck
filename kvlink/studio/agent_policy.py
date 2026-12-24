@@ -42,6 +42,7 @@ from kvlink.studio.adapters import (
     came_without_state,
     select_compose_mode_for_k,
 )
+from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.cut_note import cut_at_line, read_window
 from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, put_aside_line
 from kvlink.studio.coding_tools import (
@@ -2368,7 +2369,7 @@ class CodingAgentRunner:
                     if expired():
                         return
                     yield event
-            except (TimeoutError, urllib.error.URLError):
+            except (TimeoutError, urllib.error.URLError, BrokeOff):
                 if not expired():
                     raise
             finally:
@@ -2617,7 +2618,16 @@ class CodingAgentRunner:
             })
             if "timeout_s" in sig_params:
                 stream_kwargs["timeout_s"] = max(0.001, deadline - time.perf_counter())
-            for ev in stream_until_deadline(req, stream_kwargs):
+            broke: Optional[BrokeOff] = None
+            answer = stream_until_deadline(req, stream_kwargs)
+            while True:
+                try:
+                    ev = next(answer, None)
+                except BrokeOff as exc:
+                    broke = exc
+                    last_stats = {"finish_reason": "broke_off"}
+                if broke or ev is None:
+                    break
                 for line in getattr(self.kernel, "room_told", [])[room_seen:]:  # the server had no room for this request
                     yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "card_full", "honest_label": line["text"], **line})
                 room_seen = len(getattr(self.kernel, "room_told", []))
@@ -2684,6 +2694,7 @@ class CodingAgentRunner:
                     _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "error"})
                     yield ("error", {"round": round_idx, "error": str(ev.get("error") or "adapter error")})
                     return
+            answer.close()  # ends the request on the server too, also after a stop
 
             if self._aborted or expired():
                 _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "warn"})
@@ -2748,16 +2759,26 @@ class CodingAgentRunner:
             _emit_tl("timeline_span_end", {
                 "thread_id": getattr(self.kernel, "active_thread_id", None),
                 "span_id": live_th_sid,
-                "status": "error" if round_cut else "ok",
+                "status": "error" if round_cut or broke else "ok",
                 "tokens": think_tok,
             })
             if live_out_sid:
                 _emit_tl("timeline_span_end", {
                     "thread_id": getattr(self.kernel, "active_thread_id", None),
                     "span_id": live_out_sid,
-                    "status": "error" if round_cut else "ok",
+                    "status": "error" if round_cut or broke else "ok",
                     "tokens": gen_tok,
                 })
+
+            if broke:  # no tool call of half an answer runs, and the server is not asked again by itself
+                failure_reason = "broke_off"
+                yield ("token", {"delta": f"\n\n{broke}" if reply else str(broke), "round": round_idx})
+                final_text = f"{reply[: find_unreadable_tool_call(reply, tool_names)]}\n\n{broke}".lstrip()
+                if hasattr(self.policy, "record_assistant_turn"):
+                    self.policy.record_assistant_turn(final_text, [])
+                else:
+                    self.policy.record_assistant_reply(final_text)
+                break
 
             calls, parse_errors = parse_coding_tool_calls(reply)
             if native_tool_calls:

@@ -93,6 +93,7 @@ from kvlink.studio.brick_mount_guard import (
     compute_keyed_2r_mac,
     is_zero_filled_qsa_payload,
 )
+from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio import full_card, line_ends, second_reader, second_try
@@ -14548,6 +14549,7 @@ class StudioKernel:
             "vram_map": {},
         }
         cancelled = False
+        broke: Optional[BrokeOff] = None
 
         try:
             adapter_supports_brick_ids = False
@@ -14834,6 +14836,9 @@ class StudioKernel:
                                 max_tokens=eff_max_tokens,
                                 label=stream_label,
                             )
+                except BrokeOff as exc:
+                    broke = exc
+                    round_stats = {"finish_reason": "broke_off"}
                 finally:
                     stream.close()  # ends the requests on the server too, also after "stop"
                     if not stream_finished:
@@ -14888,11 +14893,20 @@ class StudioKernel:
                     },
                 )
                 chat_round_timings.append(norm_rr)
-                self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "ok"}, session_id=session_id)
+                span_status = "error" if broke else "ok"
+                self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": span_status}, session_id=session_id)
                 if live_out_sid:
-                    self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": "ok"}, session_id=session_id)
+                    self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": span_status}, session_id=session_id)
 
-                if call_filter is not None:
+                if broke:  # what was written stays, with the reason; no tool call of half an answer runs
+                    rest = call_filter.flush() if call_filter else ""
+                    tail = f"{rest}\n\n{broke}" if content_acc or rest else str(broke)
+                    if not content_acc and shown_rounds:
+                        yield ("content", {"delta": "\n\n"})
+                    content_acc.append(tail)
+                    yield ("content", {"delta": tail})
+                    calls, last_round = [], True
+                elif call_filter is not None:
                     tail = call_filter.flush()
                     calls = call_filter.calls + [
                         {"name": str(c.get("name")), "arguments": dict(c.get("arguments") or {})} for c in native_calls if c.get("name")
@@ -15154,6 +15168,7 @@ class StudioKernel:
             "ephemeral": is_ephemeral,
             "persisted": not is_ephemeral,
             **({"second_reader": second_note} if second_note else {}),
+            **({"broke_off": str(broke)} if broke else {}),
         }
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
@@ -15204,7 +15219,7 @@ class StudioKernel:
         self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
 
         yield ("done", {
-            "ok": True,
+            "ok": broke is None,
             "ephemeral": is_ephemeral,
             "persisted": not is_ephemeral,
             "turn": turn_record,
@@ -16239,7 +16254,7 @@ class StudioKernel:
                     "id": lid,
                     "label": lbl,
                     "ok": False,
-                    "assistant": "",
+                    "assistant": "".join(content_parts) if isinstance(e, BrokeOff) else "",
                     "thinking": "",
                     "compose_ms": round(compose_ms, 2),
                     "ttft_ms": 0.0,

@@ -30,6 +30,7 @@ import uuid
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import enforce_thinking_max_tokens
+from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.guardrails import CallerView
 from kvlink.studio.portable_api import (
     build_comparison_isolation_receipt,
@@ -844,6 +845,14 @@ class ArenaEngine:
                             "kvlink_loop": ev.get("kvlink_loop"),
                         }, lane="sprawl")
                         out_q.put(("done", done_rec))
+            except BrokeOff as exc:
+                delta = f"\n\n{exc}" if sprawl_acc else str(exc)
+                sprawl_acc.append(delta)
+                with self._lock:
+                    self.last_sprawl_answer = "".join(sprawl_acc)
+                    self.sprawl_messages.append({"role": "assistant", "content": self.last_sprawl_answer})
+                out_q.put(("content", self._record_event("content", {"delta": delta}, lane="sprawl")))
+                out_q.put(("done", self._record_event("done", {"ok": False, "broke_off": str(exc)}, lane="sprawl")))
             except Exception as exc:
                 out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="sprawl")))
             finally:
@@ -901,7 +910,7 @@ class ArenaEngine:
                             self.last_kvos_answer = clean_ans
                             if turn_idx > 1:
                                 self.kvos_paged_turns += 1
-                        if kv_commit_obj:
+                        if kv_commit_obj and not receipt_obj.get("broke_off"):
                             commit_res = self.kernel.commit_turn(
                                 turn_index=turn_idx,
                                 turn_summary=str(kv_commit_obj.get("turn_summary") or ""),
@@ -1251,6 +1260,10 @@ class ArenaEngine:
                                 "kvlink_loop": ev.get("kvlink_loop"),
                             }, lane="sprawl")))
                 _record_lane_finish("sprawl")
+            except BrokeOff as exc:  # the later turns would go on from half an answer
+                delta = f"\n\n{exc}" if ans_acc else str(exc)
+                out_q.put(("content", self._record_event("content", {"turn_index": tidx, "delta": delta}, lane="sprawl")))
+                out_q.put(("done", self._record_event("done", {"ok": False, "turn_index": tidx, "broke_off": str(exc)}, lane="sprawl")))
             except Exception as exc:
                 out_q.put(("error", self._record_event("error", {"error": str(exc)}, lane="sprawl")))
             finally:
@@ -1327,7 +1340,7 @@ class ArenaEngine:
                                 self.last_kvos_answer = clean_ans
                                 if tidx > 1:
                                     self.kvos_paged_turns += 1
-                            if kv_commit_obj:
+                            if kv_commit_obj and not receipt_obj.get("broke_off"):
                                 commit_res = self.kernel.commit_turn(
                                     turn_index=tidx,
                                     turn_summary=str(kv_commit_obj.get("turn_summary") or ""),

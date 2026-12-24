@@ -187,6 +187,13 @@ class CloudTrouble(RuntimeError):
     """Why there is no answer, or no whole one, from Claude or Gemini, in plain words for the person."""
 
 
+GAVE_UP = ("error", "abort")  # reasons for the end with which vLLM, SGLang and OpenRouter say that they gave up on an answer
+
+
+class BrokeOff(CloudTrouble):
+    """An answer of any server that ended in the middle. What was written stays; no tool call of it runs; nothing is asked again."""
+
+
 def no_key(service: str) -> CloudTrouble:
     return CloudTrouble(
         f"There is no key for {NAMES[service]}, so nothing was sent. Set {KEY_VARIABLES[service]} before you start KVDeck. "
@@ -198,11 +205,11 @@ def declined(who: str, about: str) -> str:
     return f"{who} declined to answer this{f' ({about})' if about else ''}. Put it differently, or try another model."
 
 
-def broke_off(who: str, error: Any, key: str, *, has_answer: bool) -> CloudTrouble:
+def broke_off(who: str, error: Any, key: str, *, has_answer: bool) -> BrokeOff:
     """An answer that ended in the middle. `error`: the server's own error, or a sentence of KVDeck."""
     message = error if isinstance(error, str) else _error(json.dumps({"error": error}).encode())[1]
-    rest = "What it had written until then is not the whole answer." if has_answer else "It had not written anything yet."
-    return CloudTrouble(f"{who} broke off: {redact_secrets(message, key)[:600] or 'no reason given'}. {rest}")
+    rest = "What it had written until then is not the whole answer." if has_answer else "The answer had not begun yet."
+    return BrokeOff(f"{who} broke off: {redact_secrets(message, key)[:600].strip().rstrip('.') or 'no reason given'}. {rest}")
 
 
 class CloudRefusal(urllib.error.HTTPError):

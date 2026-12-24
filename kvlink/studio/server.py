@@ -5321,7 +5321,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self._send_sse(
                     "done",
                     {
-                        "ok": True,
+                        "ok": not res.get("broke_off"),
                         "ephemeral": ephemeral,
                         "persisted": kept,
                         "turn": turn_payload,

@@ -39,7 +39,10 @@ from typing import Any, Optional
 from kvlink.studio.cloud_models import (
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
+    GAVE_UP,
     OFFICIAL_ADDRESSES,
+    OPENAI,
+    broke_off,
     open_here,
     usual_address,
     OLD_SAVED_CLAUDE_DEFAULT,
@@ -993,7 +996,7 @@ class CloudProviderManager:
             raise ValueError(f"No model specified for provider '{pid}'")
 
         t0 = time.monotonic()
-        notice, withdrawn = "", False
+        notice, withdrawn, broke = "", False, False
         if pid == "anthropic":
             url = self._claude_address(pconf)
             headers = {
@@ -1073,6 +1076,13 @@ class CloudProviderManager:
                 "usage": raw.get("usage") if isinstance(raw.get("usage"), dict) else {},
                 "stop_reason": str((choice or {}).get("finish_reason") or "stop"),
             }
+            error = raw.get("error") or (choice or {}).get("error")
+            if error or parsed["stop_reason"] in GAVE_UP:
+                broke, has_answer = True, bool(parsed["content"].strip())
+                who = "OpenRouter" if pid == "openrouter" else who_answers(OPENAI, url, "/v1/chat/completions")
+                notice = str(broke_off(who, error or "", secret, has_answer=has_answer))
+                if not has_answer:
+                    raise RuntimeError(notice)
 
         wall_ms = round((time.monotonic() - t0) * 1000.0, 1)
         return {
@@ -1086,6 +1096,7 @@ class CloudProviderManager:
             "stop_reason": parsed["stop_reason"],
             "notice": notice,
             "withdrawn": withdrawn,
+            "broke_off": broke,
             "receipt": {
                 "context_mode": f"cloud:{pid}",
                 "provider": pid,

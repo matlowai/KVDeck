@@ -921,6 +921,18 @@ class KVDeckTUI:
             state.answer_chunks.append(chunk)
             self._write(chunk)
 
+        def _finish() -> None:
+            for seg_kind, seg_txt in splitter.flush():
+                if seg_kind == "think":
+                    _emit_think_chunk(seg_txt)
+                else:
+                    _emit_answer_chunk(seg_txt)
+            _close_think_banner_if_needed()
+            if state.answer_chunks:
+                self._write("\n")
+            self.last_thinking_text = "".join(state.thinking_chunks)
+            self.last_answer_text = "".join(state.answer_chunks)
+
         try:
             for ev in events:
                 et = str(ev.get("type") or "")
@@ -987,14 +999,10 @@ class KVDeckTUI:
                 elif et == "aborted":
                     self._write(_style(f"\n[paused/aborted] round={ev.get('round')}\n", ANSI_YELLOW, enabled=self.ansi))
 
-            for seg_kind, seg_txt in splitter.flush():
-                if seg_kind == "think":
-                    _emit_think_chunk(seg_txt)
-                else:
-                    _emit_answer_chunk(seg_txt)
-            _close_think_banner_if_needed()
-            if state.answer_chunks:
-                self._write("\n")
+            _finish()
+        except (OSError, RuntimeError):  # the caller says why; what came until then stays
+            _finish()
+            raise
         except KeyboardInterrupt:
             interrupted = True
             self.runtime.abort()

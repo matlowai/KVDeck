@@ -65,6 +65,7 @@ from kvlink.studio.cloud_models import (
     NAMES,
     OFFICIAL_ADDRESSES,
     OPENAI,
+    BrokeOff,
     is_official,
     shown_address,
     usual_address,
@@ -2442,6 +2443,7 @@ class KVOSRuntime:
 
         content_parts: list[str] = []
         done_ev: dict[str, Any] = {}
+        broke: Optional[BrokeOff] = None
         try:
             for ev in stream:
                 if self.is_aborted():
@@ -2454,6 +2456,8 @@ class KVOSRuntime:
                 elif ev.get("type") == "done":
                     ev = done_ev = {**ev, "compose_mode": eff_compose}
                 yield ev
+        except BrokeOff as exc:
+            broke = exc
         finally:
             close_fn = getattr(stream, "close", None)
             if callable(close_fn):
@@ -2468,9 +2472,14 @@ class KVOSRuntime:
 
         raw_assistant = "".join(content_parts)
         if not record_session_node:
+            if broke:
+                raise broke
             return
 
-        cleaned_assistant, commit_diff = self.compactor.ingest_assistant_output(raw_assistant)
+        if broke:  # what was written stays, with the reason, and nothing in it counts
+            cleaned_assistant, commit_diff = f"{raw_assistant}\n\n{broke}".lstrip(), None
+        else:
+            cleaned_assistant, commit_diff = self.compactor.ingest_assistant_output(raw_assistant)
         if commit_diff is not None:
             self.extensions.emit("on_turn_commit", {"diff": commit_diff, "source": "kv_commit_block"})
             yield {"type": "w0_commit", "diff": commit_diff}
@@ -2488,10 +2497,12 @@ class KVOSRuntime:
             done_ev=done_ev,
             rounds=1,
             tool_count=0,
-            outcome_ok=True,
+            outcome_ok=broke is None,
         )
         self.extensions.emit("on_after_turn", {"node_id": node.node_id, "done": done_ev})
         yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
+        if broke:
+            raise broke
 
     def run_agent_loop(
         self,

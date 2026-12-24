@@ -42,6 +42,8 @@ from kvlink.studio.adapters import (
     validate_loop_breaker_mode,
     validate_loop_detector_profile,
 )
+from kvlink.studio.chat_stream import ChatStream
+from kvlink.studio.cloud_models import OPENAI, who_answers
 
 
 class LlamaCppAdapter:
@@ -636,14 +638,8 @@ class LlamaCppAdapter:
         last_loop_ev: Optional[dict[str, Any]] = None
 
         with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                chunk = line[5:].strip()
-                if chunk == "[DONE]" or not chunk:
-                    continue
-                ev = json.loads(chunk)
+            told = ChatStream(resp)
+            for ev in told:
                 if ev.get("usage"):
                     usage = ev["usage"]
                 loop_ev = extract_loop_telemetry_event(ev)
@@ -672,6 +668,7 @@ class LlamaCppAdapter:
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
                     yield {"type": "content", "delta": ct}
+        told.must_be_whole(who_answers(OPENAI, self.base_url))
 
         t_end = time.perf_counter()
         ttft_ms = ((first_t - t0) * 1000.0) if first_t else ((t_end - t0) * 1000.0)

@@ -41,6 +41,7 @@ from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Proto
 from kvlink import host_memory
 from kvlink.refused_call import refused_call
 from kvlink.studio.brick_fronts import LateText
+from kvlink.studio.chat_stream import LOST, SILENT, ChatStream
 from kvlink.studio.cloud_models import (
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
@@ -2966,14 +2967,8 @@ class HeliosAdapter:
         refused: Optional[str] = None  # what was wrong with a tool call of the model
 
         with (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                chunk = line[5:].strip()
-                if chunk == "[DONE]" or not chunk:
-                    continue
-                ev = json.loads(chunk)
+            told = ChatStream(resp)
+            for ev in told:
                 refused = refused or refused_call(ev)
                 if ev.get("usage"):
                     usage = ev["usage"]
@@ -3035,6 +3030,8 @@ class HeliosAdapter:
                     if fn.get("arguments"):
                         slot["arguments_raw"] += str(fn["arguments"])
 
+        if refused is None:
+            told.must_be_whole(who_answers(OPENAI, self.base_url))
         if tool_calls_acc and refused is None:  # nothing of a reply with a broken call runs
             parsed_tcs: list[dict[str, Any]] = []
             for idx in sorted(tool_calls_acc):
@@ -3677,14 +3674,8 @@ class OpenAIFallbackAdapter:
                 raise urllib.error.HTTPError(req.full_url, exc.code, detail, exc.headers, None) from None
 
         with resp_ctx as resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                chunk = line[5:].strip()
-                if chunk == "[DONE]" or not chunk:
-                    continue
-                ev = json.loads(chunk)
+            told = ChatStream(resp)
+            for ev in told:
                 refused = refused or refused_call(ev)
                 if ev.get("usage"):
                     usage = ev["usage"]
@@ -3728,6 +3719,8 @@ class OpenAIFallbackAdapter:
                         slot["name"] += str(fn["name"])
                     if fn.get("arguments"):
                         slot["arguments_raw"] += str(fn["arguments"])
+        if refused is None:
+            told.must_be_whole(who_answers(OPENAI, self.base_url), self.api_key)
         if tool_calls_acc and refused is None:  # nothing of a reply with a broken call runs
             parsed_tcs: list[dict[str, Any]] = []
             for idx in sorted(tool_calls_acc):
@@ -4041,8 +4034,8 @@ class CloudAdapter(OpenAIFallbackAdapter):
                 for event in parse(stream):
                     has_answer = has_answer or event["type"] == "content"
                     yield event
-            except (http.client.HTTPException, ConnectionError):
-                raise self._broke_off("the connection was lost", has_answer=has_answer) from None
+            except (http.client.HTTPException, OSError) as exc:
+                raise self._broke_off(SILENT if isinstance(exc, TimeoutError) else LOST, has_answer=has_answer) from None
 
     def output_allowance(self, model: str, wanted: Optional[int] = None) -> int:
         """The output tokens to ask for: as many as KVDeck always wants, but never more than the model allows."""

@@ -1600,9 +1600,12 @@ export async function mount(sdk, container, ctx) {
         const thinkHtml = lane.thinking
           ? `<details class="think-details"><summary>Thinking trace (${lane.thinking.length} chars)</summary><div class="think-body">${escHtml(lane.thinking)}</div></details>`
           : "";
-        const bodyHtml = lane.ok
+        const written = lane.ok || lane.assistant
           ? `<div class="swarm-response-body assistant-md">${formatSwarmResponseHtml(lane.assistant)}</div>`
-          : `<div class="swarm-error-banner">Lane failed: ${escHtml(lane.error || "Unknown error")}</div>`;
+          : "";
+        const bodyHtml = lane.ok
+          ? written
+          : `${written}<div class="swarm-error-banner">Lane failed: ${escHtml(lane.error || "Unknown error")}</div>`;
 
         return `
           <article class="swarm-card ${isPromoted ? "swarm-card-promoted" : ""}" data-lane-id="${escHtml(lane.id)}">

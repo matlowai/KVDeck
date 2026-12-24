@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
+from kvlink.studio.cloud_models import BrokeOff
 from kvlink.shown_name import name_meant, with_shown_names
 from kvlink.typed_text import as_typed
 from kvlink.studio.cut_note import cut_at_line
@@ -956,6 +957,7 @@ class AgentLoop:
             turn_completed_naturally = False
             refused_in_a_row = 0
             gave_up = False  # the model wrote calls that the server could not read, again and again
+            broke: Optional[BrokeOff] = None
 
             for round_idx in range(1, cap_rounds + 1):
                 if self.is_aborted():
@@ -1028,6 +1030,8 @@ class AgentLoop:
                             inp = ev.get("input") if isinstance(ev.get("input"), Mapping) else {}
                             native_calls.append({"name": str(ev["name"]).strip(), "arguments": dict(inp)})
                         yield ev
+                except BrokeOff as exc:
+                    broke = exc
                 finally:
                     close_fn = getattr(turn_stream, "close", None)
                     if callable(close_fn):
@@ -1042,6 +1046,9 @@ class AgentLoop:
 
                 raw_reply = "".join(content_parts)
                 final_text = raw_reply
+                if broke:  # no tool call of half an answer runs
+                    final_text = f"{raw_reply}\n\n{broke}".lstrip()
+                    break
                 calls = native_calls if native_calls else parse_tool_calls(raw_reply, include_patch_fallback=True)
                 r4_errors = _detect_r4_parse_errors(raw_reply, calls) if not native_calls else []
 
@@ -1252,12 +1259,14 @@ class AgentLoop:
                 )
 
             if not turn_completed_naturally:
-                # Max rounds reached, or given up: persist node cleanly
+                # Max rounds reached, given up, or the answer broke off: persist node cleanly
+                why = "[answer broke off]" if broke else "[tool call not readable]" if gave_up else f"[max_rounds={cap_rounds}]"
+                gave_up = gave_up or broke is not None
                 node = self.runtime.session_tree.append_node(
                     kind="turn",
                     user_text=active_prompt,
                     assistant_text=final_text,
-                    turn_summary=f"{'[tool call not readable]' if gave_up else f'[max_rounds={cap_rounds}]'} {active_prompt[:48]}",
+                    turn_summary=f"{why} {active_prompt[:48]}",
                     tool_events=tool_events,
                     kv_manifest=self.runtime.kv_manifest(),
                 )
@@ -1282,6 +1291,8 @@ class AgentLoop:
                     "tool_events": tool_events,
                     "telemetry": self.runtime.bridge.telemetry(),
                 }
+                if broke:
+                    raise broke  # whoever shows the answer says it, as with any other trouble of the server
                 return
 
             # Turn completed naturally: check follow-up queue seamlessly!
