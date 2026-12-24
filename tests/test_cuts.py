@@ -692,6 +692,9 @@ def test_a_cut_made_after_a_split_stays_when_the_split_is_undone(k: StudioKernel
     if edited:
         k.write_file(where, (k.workspace_root / where).read_text(encoding="utf-8") + "more\n", actor="human")
     event = split_event(k)
+    if edited:  # the later text is not written over; it is taken back first
+        assert k.undo_event(event)["code"] == "CHANGED_SINCE" and (k.workspace_root / where).read_text(encoding="utf-8").endswith("more\n")
+        assert k.undo_event()["ok"]
     assert k.undo_event(event, actor="agent")["ok"]
     k.mount_file("a.md")
     assert brick(k)["content"] == BOTH.replace(word, marker(len(word))).replace("intro line of the file", marker(22))

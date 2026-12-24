@@ -16,6 +16,7 @@ Key Mythos 5.2 fixes built in from Day 1:
 """
 from __future__ import annotations
 
+import contextlib
 import difflib
 import fnmatch
 import hashlib
@@ -254,6 +255,7 @@ class CodingToolbox:
 
         # Per-session read-set hashes & 3-hash FileDigests for CAS + behavioral classification
         self.last_read_hashes: dict[str, str] = {}
+        self._knows: dict[str, str] = {}  # the text that the model had last of a file, or made itself, as a hash. "": the file was gone
         self.file_digests: dict[str, FileDigest] = {}
         self.stale_edit_count: int = 0
         self._edits_made = EditsMade()
@@ -419,6 +421,41 @@ class CodingToolbox:
                 else:
                     picture.hidden[rel] = state
         return picture
+
+    def _text_now(self, rel_posix: str) -> Optional[str]:
+        """What the model would read there now. None: there is no such file, or it waits for the person."""
+        try:
+            return self.kernel.as_model_reads(rel_posix, (self.workspace_root / rel_posix).read_bytes().decode("utf-8", errors="replace"))
+        except (OSError, CutUnclear):
+            return None
+
+    def _changed_by_others(self, rel_posix: str, text: Optional[str]) -> bool:
+        """Whether `text` is another one than the model had last or wrote. Of a file that it never had: no."""
+        from kvlink.studio.kernel import _same_version
+
+        return rel_posix in self._knows and not _same_version(self._knows[rel_posix], text)
+
+    def knows_what_is_loaded(self) -> None:
+        """At the start of a run: the model has the loaded files without reading them with a tool."""
+        if self.mode != "kv_os":
+            return
+        loaded: dict[str, str] = {}
+        with self.kernel._lock:
+            for b in self.kernel.active_bricks:
+                if b.get("kind") == "crate":
+                    loaded.update(b.get("member_contents") or {})
+                elif b.get("kind") != "subdoc" and self.kernel._is_text_of(b, str(b.get("file") or "")):
+                    loaded[str(b["file"])] = str(b.get("content") or "")
+        self._knows.update({f: _sha256_text(text) for f, text in loaded.items() if text == self._text_now(f)})
+
+    def stands_again(self, files: Mapping[str, Optional[bytes]]) -> None:
+        """KVDeck itself has exchanged the texts of these files between two tries of the model."""
+        self._knows.update({f: "" if data is None else _sha256_text(data.decode("utf-8", errors="replace")) for f, data in files.items()})
+
+    def _read_it_again(self, rel_posix: str) -> dict[str, Any]:
+        say = (f"{shown_name(rel_posix)} changed after you last read it, and writing the whole file would delete that change. "
+               "Nothing was written. Read the file again, then write it with that change kept.")
+        return {"ok": False, "tool": "write_file", "path": rel_posix, "error": say, "mutated_paths": []}
 
     def _sync_external_mutations(
         self,
@@ -765,7 +802,7 @@ class CodingToolbox:
         except CutUnclear:
             return {"ok": False, "tool": "read_file", "path": rel_posix, "error": self.kernel.CUT_WAITS, "mutated_paths": []}
         chash = _sha256_text(content)
-        self.last_read_hashes[rel_posix] = chash
+        self.last_read_hashes[rel_posix] = self._knows[rel_posix] = chash
         digest = compute_file_digest(rel_posix, content)
         self.file_digests[rel_posix] = digest
 
@@ -882,6 +919,7 @@ class CodingToolbox:
             note = ALREADY.format(path=shown_name(rel_posix))
             return {"ok": True, "tool": "edit_file", "path": rel_posix, "summary": note, "raw_text": note, "mutated_paths": []}
         cur_hash = _sha256_text(cur_content)
+        seen_whole = not self._changed_by_others(rel_posix, cur_content)
         count = beside["count"] if beside else cur_content.count(old_text)
         if count == 0:
             self.stale_edit_count += 1
@@ -938,6 +976,8 @@ class CodingToolbox:
         )
         self.file_digests[rel_posix] = new_digest
         self.last_read_hashes[rel_posix] = _sha256_text(updated)
+        if seen_whole:  # else the rest of the file is still new to the model
+            self._knows[rel_posix] = self.last_read_hashes[rel_posix] if beside else res["content_hash"]
         self.mutated_paths_since_last_test.add(rel_posix)
 
         diff_lines = list(
@@ -985,31 +1025,43 @@ class CodingToolbox:
         }
 
     def write_file(self, *, path: str, content: str) -> dict[str, Any]:
+        from kvlink.studio.kernel import RevisionConflictError
+
+        with contextlib.suppress(AccessDeniedByGuardrail):  # before anybody is asked for a yes
+            named = self.kernel.guardrails.canonicalize_path(path)[1]
+            if (text := self._text_now(named)) is not None and self._changed_by_others(named, text) and self._may_see(named):
+                return self._read_it_again(named)
         resolved, rel_posix, allowed = self._check_write_access(path)
         write_actor = "human" if allowed else self.actor
         if resolved.exists() and self.kernel.has_cut(rel_posix):
             return {"ok": False, "tool": "write_file", "path": rel_posix, "error": self.kernel.CUT_WHOLE, "mutated_paths": []}
-        prev_content = resolved.read_text(encoding="utf-8", errors="replace") if resolved.exists() else None
+        text = self._text_now(rel_posix)
+        if text is not None and self._changed_by_others(rel_posix, text):
+            return self._read_it_again(rel_posix)
+        prev_content = None if text is None else plain(text)
         prev_digest = compute_file_digest(rel_posix, prev_content) if prev_content is not None else None
         expected_hash = (
             _sha256_text(prev_content)
             if prev_content is not None
-            else None
+            else ""
         )
-        res = self.kernel.write_file(
-            rel_posix,
-            content,
-            actor=write_actor,
-            approval_granted=allowed,
-            auto_mount_hot=(
-                self.mode == "kv_os"
-                and not self.defer_brick_refresh
-                and not is_ephemeral_scratch_path(rel_posix)
-            ),
-            expected_hash=expected_hash,
-            defer_brick_refresh=self.defer_brick_refresh,
-            before_write=self.log.will_write if self.log is not None else None,
-        )
+        try:
+            res = self.kernel.write_file(
+                rel_posix,
+                content,
+                actor=write_actor,
+                approval_granted=allowed,
+                auto_mount_hot=(
+                    self.mode == "kv_os"
+                    and not self.defer_brick_refresh
+                    and not is_ephemeral_scratch_path(rel_posix)
+                ),
+                expected_hash=expected_hash,
+                defer_brick_refresh=self.defer_brick_refresh,
+                before_write=self.log.will_write if self.log is not None else None,
+            )
+        except RevisionConflictError:  # in this very moment
+            return self._read_it_again(rel_posix)
         if self.log is not None:
             self.log.wrote("write_file", {"path": rel_posix, "content": content}, asked=allowed and not self.auto_approve_writes)
         self.kernel.written_by_agent(rel_posix, content)
@@ -1017,6 +1069,7 @@ class CodingToolbox:
         classification = "CREATED" if prev_digest is None else classify_file_change(prev_digest, new_digest)["classification"]
         self.file_digests[rel_posix] = new_digest
         self.last_read_hashes[rel_posix] = _sha256_text(content)
+        self._knows[rel_posix] = res["content_hash"]
         self.mutated_paths_since_last_test.add(rel_posix)
         summary = f"Wrote {shown_name(rel_posix)} ({len(content.splitlines())} lines, rev {res.get('revision')}, class={classification})"
         return {
@@ -1070,6 +1123,8 @@ class CodingToolbox:
                     }
 
         before_snap = self._snapshot_stat()
+        known = {f for f in self._knows if not self._changed_by_others(f, self._text_now(f))}
+        steps = self.kernel.steps_that_stand()
         env = _scrubbed_shell_env()
         t0 = time.perf_counter()
         wait_s = max(1, int(timeout))
@@ -1151,6 +1206,8 @@ class CodingToolbox:
                         pass
             after_snap = self._snapshot_stat(since=before_snap)
             rescan = self._sync_external_mutations(before_snap, after_snap)
+            self._knows.update({f: _sha256_text(text) if (text := self._text_now(f)) is not None else "" for f in known})  # its own doing
+            self.kernel.command_belongs_to(steps)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         self.command_run_count += 1

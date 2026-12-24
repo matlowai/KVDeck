@@ -42,6 +42,23 @@
   color: var(--text);
 }
 
+.ide-save-conflict {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--bg-panel);
+  border-bottom: 2px solid var(--warn);
+  color: var(--text);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.ide-save-conflict[hidden] { display: none; }
+.ide-save-conflict > span { flex: 1 1 240px; }
+.ide-save-conflict > .btn.btn-xs { height: auto; min-width: 0; max-width: 100%; padding-block: 6px; justify-content: center; white-space: normal; overflow-wrap: anywhere; }
+@media (max-height: 480px) { .ide-save-conflict { max-height: 50vh; overflow-y: auto; } } /* the keyboard is open: half stays for the text */
+
 .ide-editor-wrap {
   flex: 1;
   min-height: 0;

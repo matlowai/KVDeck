@@ -31,6 +31,7 @@ kernel.py:StudioKernel._text_for_search
 kernel.py:StudioKernel.read_file
 kernel.py:StudioKernel.list_files
 coding_tools.py:CodingToolbox._sync_external_mutations
+coding_tools.py:CodingToolbox._text_now
 coding_tools.py:CodingToolbox.grep_code
 coding_tools.py:CodingToolbox.read_file
 """
@@ -39,7 +40,6 @@ AGENT_TOOLS = """
 coding_tools.py:CodingToolbox.edit_file
 coding_tools.py:CodingToolbox.edits_not_to_make.read
 coding_tools.py:CodingToolbox._execute
-coding_tools.py:CodingToolbox.write_file
 kernel.py:StudioKernel._execute_core_tool
 server.py:StudioRequestHandler.do_GET
 source_views.py:resolve_python_view
@@ -67,9 +67,9 @@ kernel.py:StudioKernel.inspect_turn_frame._safe_reader
 kernel.py:StudioKernel.resolve_comment
 kernel.py:StudioKernel.split_file
 kernel.py:StudioKernel.write_file
-kernel.py:StudioKernel._put_files
-kernel.py:StudioKernel.undo_event
-second_try.py:_on_disk
+kernel.py:StudioKernel._undo_step
+kernel.py:StudioKernel._moved_to.text_of
+second_try.py:_bytes_of
 git_reading.py:git_may_change
 kernel.py:StudioKernel.cut_from_editor
 arena.py:ArenaEngine.stream_turn

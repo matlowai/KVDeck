@@ -96,7 +96,7 @@ from kvlink.studio.brick_mount_guard import (
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio import full_card, line_ends, second_reader, second_try
+from kvlink.studio import full_card, line_ends, renames, second_reader, second_try
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
@@ -865,6 +865,7 @@ class StudioKernel:
         self._chat_ctx = threading.local()
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
+        self._numbers: dict[str, tuple[int, int]] = {}  # of files that the person opened or KVDeck wrote (device, inode)
         self._pinned_generations: dict[str, dict[str, Any]] = {}
         self.runtime_params: dict[str, Any] = {
             "dpo_scale": DEFAULT_DPO_SCALE,
@@ -4590,42 +4591,62 @@ class StudioKernel:
 
     def _put_files(
         self, files: Mapping[str, Optional[bytes]], expected: Optional[Mapping[str, Optional[bytes]]] = None,
+        marks: Optional[Mapping[str, str]] = None,
     ) -> dict[str, Optional[bytes]]:
         """Write all of these files or none (None: the file goes). Returns what stood there.
 
-        `expected`: what must stand there now. If one differs, somebody else changed it: `RevisionConflictError`, and nothing is written.
+        `expected`: what must stand there now, or `marks` of it (`second_try._mark`). If one differs, somebody else changed it:
+        `RevisionConflictError`, and nothing is written.
         """
         with self._lock:
             places = {rel: self.guardrails.check_file_access(rel, op="write", actor="human")[0] for rel in files}
-            was = {rel: p.read_bytes() if p.exists() else None for rel, p in places.items()}
-            other = [rel for rel in files if expected is not None and was[rel] != expected.get(rel)]
+            was = {rel: second_try._bytes_of(p) for rel, p in places.items()}
+            other = [
+                rel for rel in files
+                if expected is not None and was[rel] != expected.get(rel) or marks is not None and second_try._mark(was[rel]) != marks.get(rel)
+            ]
             if other:
-                raise RevisionConflictError(other[0], "the agent's text", "another text", conflicts=[{"path": rel} for rel in other])
+                raise RevisionConflictError(other[0], "the text from before", "another text", conflicts=[{"path": rel} for rel in other])
             done: list[str] = []
             try:
                 for rel, data in files.items():
                     if data != was[rel]:
+                        self._put_file(places[rel], data, was[rel], rel)
                         done.append(rel)
-                        self._put_file(places[rel], data)
-            except OSError:
+            except (OSError, RevisionConflictError):
                 for rel in reversed(done):
-                    with contextlib.suppress(OSError):
-                        self._put_file(places[rel], was[rel])
+                    with contextlib.suppress(OSError, RevisionConflictError):
+                        self._put_file(places[rel], was[rel], files[rel], rel)
                 raise
             for rel in done:
                 self._file_revisions[rel] = self._file_revisions.get(rel, 1) + 1
         return was
 
-    @staticmethod
-    def _put_file(place: Path, data: Optional[bytes]) -> None:
-        if data is None:
-            place.unlink(missing_ok=True)
-            return
-        place.parent.mkdir(parents=True, exist_ok=True)
+    def _note_number(self, rel: str, place: Path) -> None:
+        """Which file this is: its number stays when another program renames it."""
+        with contextlib.suppress(OSError):
+            st = os.stat(place)
+            self._numbers[rel] = st.st_dev, st.st_ino
+
+    def _put_file(self, place: Path, data: Optional[bytes], was: Optional[bytes], rel: str) -> None:
+        """Write this file (None: it goes) if `was` still stands there. Everything slow comes first. What another program writes
+        between the last look and the exchange is lost, but that is a fraction of a millisecond."""
         tmp = place.with_name(f"{place.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
         try:
-            tmp.write_bytes(data)
-            os.replace(tmp, place)
+            if data is not None:
+                place.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_bytes(data)
+            if (now := second_try._bytes_of(place)) != was:
+                before, after = (None if d is None else _content_hash(line_ends.text_of(d)) for d in (was, now))
+                raise RevisionConflictError(
+                    rel, before, after, expected_hash=before, current_hash=after,
+                    conflicts=[{"path": rel, "expected_hash": before, "current_hash": after}],
+                )
+            if data is None:
+                place.unlink(missing_ok=True)
+            else:
+                os.replace(tmp, place)
+                self._note_number(rel, place)
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -4662,38 +4683,82 @@ class StudioKernel:
         except Exception:
             pass  # the files are right; the next question looks at them again (`read_changed_files`)
 
+    @staticmethod
+    def _files_before(event: Mapping[str, Any]) -> dict[str, Optional[bytes]]:
+        """The files that a step wrote, as they were before it."""
+        rev = event["revert"]
+        if event["kind"] == "file_write":
+            return {str(rev["path"]): rev["previous_bytes"]}
+        if event["kind"] == "file_split":
+            return {str(rev["part1_path"]): rev["part1_previous_bytes"], str(rev["part2_path"]): None}
+        return {str(f["path"]): f.get("previous_bytes") for f in rev.get("files") or ()}
+
     def _next_undo(self, event_id: Optional[str]) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]], list[str]]:
         """The step to take back, or the steps that are left out and were not named yet, with their files.
 
-        A step that knows what it wrote (`wrote`) is left out while the file holds something else, and with it every older one on the same
-        files, which may not know: it would write over the same text.
+        A step is left out while its file holds something else than it wrote (`wrote`), and with it every older one on the same files:
+        it would write over the same text.
         """
         left_out: list[dict[str, Any]] = []
         files: list[str] = []
+        blocked: set[str] = set()
         for e in reversed(self.undo_stack):
             if e["reverted"]:
                 continue
             rev = e["revert"]
-            own = [str(p) for p in (rev.get("path"), rev.get("part1_path"), rev.get("part2_path"), *(f["path"] for f in rev.get("files") or ())) if p]
+            own = list(self._files_before(e))
             later = [rel for rel, mark in (rev.get("wrote") or {}).items() if second_try._mark(second_try._on_disk(self, rel)) != mark]
-            if later or set(own) & set(files):
-                files = list(dict.fromkeys([*files, *later, *own]))
+            if later or blocked & set(own):
+                its = list(dict.fromkeys([*later, *(f for f in own if f in blocked), *own]))
+                blocked.update(its)
                 if e["id"] == event_id:
-                    return None, [e], files
+                    return None, [e], its
                 if not e.get("told"):
                     left_out.append(e)
+                    files = list(dict.fromkeys([*files, *its]))
             elif event_id in (None, "", e["id"]):
                 return e, [] if event_id else left_out, files
         return None, [] if event_id else left_out, files
+
+    def _newest_steps(self) -> dict[str, dict[str, Any]]:
+        """The step that wrote each file last, of those that Undo can take back."""
+        newest: dict[str, dict[str, Any]] = {}
+        for e in reversed(self.undo_stack):
+            if not e["reverted"]:
+                for rel in e["revert"].get("wrote") or {}:
+                    newest.setdefault(rel, e)
+        return newest
+
+    def steps_that_stand(self) -> dict[str, dict[str, Any]]:
+        """Before a command of an agent: the newest step of each file that still holds what this step wrote."""
+        with self._lock:
+            return {
+                rel: e for rel, e in self._newest_steps().items() if second_try._mark(second_try._on_disk(self, rel)) == e["revert"]["wrote"][rel]
+            }
+
+    def command_belongs_to(self, steps: Mapping[str, dict[str, Any]]) -> None:
+        """After the command: what it made of these files (a formatter, say) goes with their steps, and one Undo takes both back.
+        A file that had a foreign change before is not among them, and one that was saved in Studio meanwhile has a newer step."""
+        with self._lock:
+            newest = self._newest_steps()
+            for rel, e in steps.items():
+                if newest.get(rel) is e:
+                    e["revert"]["wrote"][rel] = second_try._mark(second_try._on_disk(self, rel))
+
+    def _undo_left_out(self, steps: Sequence[dict[str, Any]], files: Sequence[str], one: bool) -> dict[str, Any]:
+        """What the person is told. `one`: they asked for this step and not for the last one, so there is no step before it."""
+        for e in steps:
+            e["told"] = True
+        what = "changed" if second_try._on_disk(self, files[0]) is not None else "deleted or renamed"
+        it = "it as it is" if len(files) == 1 else f"it and {len(files) - 1} more as they are"
+        then = "" if one else " Press Undo again for the step before." if self._next_undo(None)[0] else " There is no other step to undo."
+        return {"ok": False, "code": "CHANGED_SINCE", "error": f"{shown_name(files[0])} was {what} after this step, so Undo leaves {it}.{then}"}
 
     def undo_event(self, event_id: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
         with self._lock:
             target, left_out, files = self._next_undo(event_id)
             if left_out:
-                for e in left_out:
-                    e["told"] = True
-                return {"ok": False, "code": "CHANGED_SINCE", "error": f"{files[0]} changed after this step, and undoing it would take that away. "
-                        f"It is left out, and so are all older steps on {second_try._names(files)}. The next Undo goes on with the other steps, if there are any."}
+                return self._undo_left_out(left_out, files, bool(event_id))
             if not target:
                 return {"ok": False, "error": "No undoable event found"}
             rev = target["revert"]
@@ -4709,19 +4774,42 @@ class StudioKernel:
                                 "Take it back in the list of cuts.", "code": "NO_SUCH_CUT"}
                     self._cuts.drop(rev["cut_ids"])
 
+        before = self._files_before(target)
+        unknown: dict[str, Optional[bytes]] = {}  # what a step takes away that does not know what it wrote
+        if before and not rev.get("wrote"):
+            unknown = {rel: now for rel, data in before.items() if (now := second_try._on_disk(self, rel)) != data}
+        marks = rev.get("wrote") or {rel: second_try._mark(unknown.get(rel, data)) for rel, data in before.items()}
+        try:
+            self._undo_step(target, before, marks)
+        except RevisionConflictError as e:  # in this very moment
+            return self._undo_left_out([target], [e.path], bool(event_id))
+        except NotImplementedError:
+            return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
+        for rel in [rel for rel, data in before.items() if data is None and kind != "file_split"]:
+            with contextlib.suppress(OSError, AccessDeniedByGuardrail):
+                self._index_file(rel, "")  # a file that is gone links to nothing
+
+        with self._lock:
+            target["reverted"] = True
+            if unknown:
+                self._push_undo("multi_file_commit", f"What stood in {second_try._names(unknown)} before Undo", {
+                    "files": [{"path": rel, "previous_bytes": now} for rel, now in unknown.items()],
+                    "wrote": {rel: second_try._mark(before[rel]) for rel in unknown},
+                })
+        self.emit("state_sync", {"reason": f"undo:{kind}", "event_id": target["id"]})
+        return {"ok": True, "undone_id": target["id"], "label": target["label"] + (". The next Undo brings back what stood there" if unknown else "")}
+
+    def _undo_step(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]], marks: Mapping[str, str]) -> None:
+        """Take this step back. `before`: its files as they were, `marks`: what must stand there now (see `_put_files`)."""
+        rev, kind = target["revert"], target["kind"]
         if kind == "file_write":
-            rel = rev["path"]
-            prev_bytes = rev["previous_bytes"]
-            resolved, rel_posix, _ = self.guardrails.check_file_access(rel, op="write", actor="human")
-            if prev_bytes is None:
-                if resolved.exists():
-                    resolved.unlink()
-            else:
-                resolved.parent.mkdir(parents=True, exist_ok=True)
-                resolved.write_bytes(prev_bytes)
-                self._refresh_mounted_file_brick(rel_posix, line_ends.text_of(prev_bytes), promote_hot=True)
+            self._put_files(before, marks=marks)
+            for rel, data in before.items():
+                if data is not None:
+                    text = line_ends.text_of(data)
+                    self.index_file(rel, text)
+                    self._refresh_mounted_file_brick(rel, text, promote_hot=True)
             with self._lock:
-                self._file_revisions[rel_posix] = self._file_revisions.get(rel_posix, 1) + 1
                 self.bus_revision += 1
             self._try_sync_kv_nonfatal()
         elif kind in ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote"):
@@ -4772,9 +4860,8 @@ class StudioKernel:
                 self.pinned_libraries = copy.deepcopy(rev.get("pinned_libraries") or [])
             self._save_persisted_pinned_libraries()
         elif kind == "multi_file_commit":
-            restored = {str(item["path"]): item.get("previous_bytes") for item in rev.get("files") or []}
-            self._put_files(restored)
-            self._show_files(restored)
+            self._put_files(before, marks=marks)
+            self._show_files(before)
         elif kind == "file_split":
             p1_rel = str(rev["part1_path"])
             p1_prev = line_ends.text_of(rev["part1_previous_bytes"])
@@ -4785,26 +4872,22 @@ class StudioKernel:
 
             # Every cut of the two halves goes along, also one that was made after the split.
             name1, name2 = self._cut_path(rel1), self._cut_path(rel2)
+            cuts_before: dict[str, list[dict[str, Any]]] = {}
             if self._cuts.touches(name1) or self._cuts.touches(name2):
                 now1, now2 = (cuts.on_disk(p) if p.is_file() else "" for p in (res1, res2))
                 at, begin, to = rev["pieces"]
-                self._cuts.rehome({name1: p1_prev, name2: ""}, [
+                cuts_before = self._cuts.rehome({name1: p1_prev, name2: ""}, [
                     (name1, now1, {name1: (0, at, 0) if _content_hash(now1) == rev["part1_hash"] else (0, 0, 0)}, {}),
                     (name2, now2, {name1: (to, to + len(p1_prev) - begin, begin) if _content_hash(now2) == rev["part2_hash"] else (0, 0, 0)}, {}),
                 ])
 
-            # Restore Part 1 exact bytes
-            res1.parent.mkdir(parents=True, exist_ok=True)
-            tmp1 = res1.with_name(res1.name + ".kvstudio.tmp")
-            tmp1.write_bytes(rev["part1_previous_bytes"])
-            os.replace(tmp1, res1)
-
-            # Remove Part 2 from disk
-            if res2.exists():
-                try:
-                    res2.unlink()
-                except OSError:
-                    pass
+            # Part 1 gets its exact bytes, part 2 goes
+            try:
+                self._put_files(before, marks=marks)
+            except (OSError, RevisionConflictError):
+                if cuts_before:
+                    self._cuts.put_rows(cuts_before)
+                raise
 
             # Remove Part 2 from graph & KV bricks
             if p2_eid:
@@ -4825,7 +4908,6 @@ class StudioKernel:
                     if vb.get("file") == rel2 or (p2_eid and vid == p2_eid):
                         self.vault_bricks.pop(vid, None)
                 self._file_revisions.pop(rel2, None)
-                self._file_revisions[rel1] = self._file_revisions.get(rel1, 1) + 1
 
             # Re-index Part 1 and refresh mounted brick if active
             ent1 = self.index_file(rel1, p1_prev)
@@ -4855,19 +4937,16 @@ class StudioKernel:
             self._try_sync_kv_nonfatal()
         elif kind == "comment_update":
             sidecar_path = Path(str(rev["sidecar_path"]))
-            prev_payload = rev.get("previous_payload")
-            with self._comments_lock:
-                if prev_payload is None:
-                    try:
-                        if sidecar_path.exists():
-                            sidecar_path.unlink()
-                    except OSError:
-                        pass
+            prev_payload, cid = rev["previous_payload"], rev["comment_id"]
+            with self._comments_lock:  # only this note goes back: others may have come later
+                was, items = prev_payload["comments"], self._read_sidecar_comments_unlocked(sidecar_path)
+                at = next(i for i, c in enumerate(was) if str(c.get("id")) == cid)
+                here = next((c for c in items if str(c.get("id")) == cid), None)
+                if here is None:
+                    items.insert(at, was[at])
                 else:
-                    sidecar_path.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = sidecar_path.with_name(f".{sidecar_path.name}.{uuid.uuid4().hex[:6]}.tmp")
-                    tmp.write_text(json.dumps(prev_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-                    os.replace(tmp, sidecar_path)
+                    here["resolved"] = was[at].get("resolved", False)
+                self._write_sidecar_comments_unlocked(sidecar_path, str(prev_payload.get("path") or was[at].get("path") or ""), items)
         elif kind == "swarm_promote":
             with self._lock:
                 self.active_bricks = copy.deepcopy(rev["active_bricks"])
@@ -4910,12 +4989,7 @@ class StudioKernel:
             self._persist_thread_context(tid)
             self._try_sync_kv_nonfatal()
         else:
-            return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
-
-        with self._lock:
-            target["reverted"] = True
-        self.emit("state_sync", {"reason": f"undo:{kind}", "event_id": target["id"]})
-        return {"ok": True, "undone_id": target["id"], "label": target["label"]}
+            raise NotImplementedError(kind)
 
     # ------------------------------------------------------------------
     # Single Filter Choke Point (`CallerView`, Ordered-Prefix Horizon, Fail-Closed)
@@ -6142,6 +6216,8 @@ class StudioKernel:
         page_info = self.brick_page_map.get(brick["id"]) if brick else None
         with self._lock:
             rev = self._file_revisions.setdefault(rel_posix, 1)
+        if eff_view.principal == "human":
+            self._note_number(rel_posix, self.workspace_root / rel_posix)
         return {
             "path": rel_posix,
             "name": Path(rel_posix).name,
@@ -6157,6 +6233,32 @@ class StudioKernel:
             "brick_id": brick["id"] if brick else None,
             "page_info": page_info,
         }
+
+    def _moved_to(self, rel_posix: str, text_hash: str, typed: str) -> dict[str, str]:
+        """For the person: where a file is that is gone from this path, if that is sure, and the hash of its text if that is new.
+
+        Sure is the rename that the graph found, or the only file with this text, or the file with the same number. A deleted file's
+        number goes to the next new one, so that one must have the text as well, or half of what the person has in the editor."""
+        rows = {r["path"]: r for r in self.list_files(actor="human")}  # finds renames too
+
+        def text_of(path: str) -> str:
+            return self.guardrails.safe_read_text(path, actor="human", max_bytes=None)[0]
+
+        with contextlib.suppress(OSError, AccessDeniedByGuardrail):
+            now = self.graph.path_now(rel_posix)
+            if now not in rows:
+                number = self._numbers.get(rel_posix)
+                fits = [p for p in rows if number and (st := os.stat(self.workspace_root / p)) and (st.st_dev, st.st_ino) == number]
+                if len(fits) == 1 and not _same_version(text_hash, text := text_of(fits[0])):
+                    runs = _word_runs(typed)
+                    fits = fits if len(runs & _word_runs(text)) >= LOOKALIKE_SHARE * len(runs) else []
+                if len(fits) != 1:
+                    fits = [p for p, r in rows.items() if r["content_hash"] == text_hash and r["size_bytes"] >= renames.SHORTEST]
+                if len(fits) != 1:
+                    return {}
+                now = fits[0]
+            return {"moved_to": now, **({} if _same_version(text_hash, text := text_of(now)) else {"moved_hash": _content_hash(text)})}
+        return {}
 
     def write_file(
         self,
@@ -6186,6 +6288,7 @@ class StudioKernel:
             raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=actor, mode="deny")
         if not beside_cuts:
             self._no_agent_writes_over_a_cut(rel_posix, resolved, actor)
+        moved = self._moved_to(rel_posix, expected_hash, content) if expected_hash and actor == "human" and not resolved.exists() else {}
         with self._lock:
             prev_bytes = resolved.read_bytes() if resolved.exists() else None
             prev_content = line_ends.text_of(prev_bytes) if prev_bytes is not None else None
@@ -6198,30 +6301,23 @@ class StudioKernel:
                     cur_rev,
                     current_hash=current_hash,
                 )
-            if expected_hash is not None and not _same_version(str(expected_hash), prev_content):
+            new_bytes = line_ends.as_before(prev_bytes, content)
+            if expected_hash is not None and new_bytes != prev_bytes and not _same_version(str(expected_hash), prev_content):
                 raise RevisionConflictError(
                     rel_posix,
                     str(expected_hash),
                     current_hash,
                     expected_hash=str(expected_hash),
                     current_hash=current_hash,
-                    conflicts=[{"path": rel_posix, "expected_hash": str(expected_hash), "current_hash": current_hash}],
+                    conflicts=[{
+                        "path": rel_posix, "expected_hash": str(expected_hash), "current_hash": current_hash,
+                        **moved,
+                    }],
                 )
-            new_bytes = line_ends.as_before(prev_bytes, content)
             content = line_ends.text_of(new_bytes)
             if before_write is not None:
                 before_write(rel_posix, prev_bytes, new_bytes)
-            resolved.parent.mkdir(parents=True, exist_ok=True)
-            tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
-            try:
-                tmp.write_bytes(new_bytes)
-                os.replace(tmp, resolved)
-            finally:
-                if tmp.exists():
-                    try:
-                        tmp.unlink()
-                    except OSError:
-                        pass
+            self._put_file(resolved, new_bytes, prev_bytes, rel_posix)
             new_rev = cur_rev + 1
             self._file_revisions[rel_posix] = new_rev
             if not defer_brick_refresh:
@@ -6230,7 +6326,7 @@ class StudioKernel:
         self._push_undo(
             "file_write",
             f"Saved {rel_posix}",
-            {"path": rel_posix, "previous_bytes": prev_bytes, **({"wrote": {rel_posix: second_try._mark(new_bytes)}} if before_write is not None else {})},
+            {"path": rel_posix, "previous_bytes": prev_bytes, "wrote": {rel_posix: second_try._mark(new_bytes)}, "in_a_run": before_write is not None},
         )
 
         new_hash = _content_hash(content)
@@ -6389,7 +6485,6 @@ class StudioKernel:
                         "current_hash": cur_hash,
                     })
                 prepared.append({
-                    "resolved": resolved,
                     "rel_posix": rel_posix,
                     "mode": mode,
                     "prev_bytes": prev_bytes,
@@ -6415,30 +6510,17 @@ class StudioKernel:
             skipped_noop: list[str] = []
             undo_files: list[dict[str, Any]] = []
             evict_ids: list[str] = []
+            changed = [e for e in prepared if e["prev_bytes"] != e["new_bytes"]]
+            self._put_files({e["rel_posix"]: e["new_bytes"] for e in changed}, {e["rel_posix"]: e["prev_bytes"] for e in changed})
 
             for entry in prepared:
                 rel_posix = entry["rel_posix"]
                 if entry["prev_bytes"] == entry["new_bytes"]:
                     skipped_noop.append(rel_posix)
                     continue
-                resolved = entry["resolved"]
                 new_content = entry["new_content"]
                 new_hash = entry["new_hash"]
-
-                resolved.parent.mkdir(parents=True, exist_ok=True)
-                tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
-                try:
-                    tmp.write_bytes(entry["new_bytes"])
-                    os.replace(tmp, resolved)
-                finally:
-                    if tmp.exists():
-                        try:
-                            tmp.unlink()
-                        except OSError:
-                            pass
-
-                new_rev = self._file_revisions.get(rel_posix, 1) + 1
-                self._file_revisions[rel_posix] = new_rev
+                new_rev = self._file_revisions[rel_posix]
 
                 ent = self.index_file(rel_posix, new_content)
                 brick = self._refresh_mounted_file_brick(
@@ -6467,7 +6549,7 @@ class StudioKernel:
                 undo_ev = self._push_undo(
                     "multi_file_commit",
                     f"Committed {len(undo_files)} file(s)",
-                    {"files": undo_files},
+                    {"files": undo_files, "wrote": {e["rel_posix"]: second_try._mark(e["new_bytes"]) for e in changed}},
                 )
 
         for bid in evict_ids:
@@ -6680,18 +6762,9 @@ class StudioKernel:
                 ])
 
             # Atomically write Part 1 and Part 2
-            resolved1.parent.mkdir(parents=True, exist_ok=True)
-            tmp1 = resolved1.with_name(resolved1.name + ".kvstudio.tmp")
-            tmp2 = resolved2.with_name(resolved2.name + ".kvstudio.tmp")
             try:
-                resolved2.parent.mkdir(parents=True, exist_ok=True)
-                tmp1.write_bytes(part1_bytes)
-                tmp2.write_bytes(part2_bytes)
-                os.replace(tmp2, resolved2)
-                os.replace(tmp1, resolved1)
-            except OSError:
-                tmp1.unlink(missing_ok=True)
-                tmp2.unlink(missing_ok=True)
+                self._put_files({rel_posix2: part2_bytes, rel_posix1: part1_bytes}, {rel_posix2: None, rel_posix1: orig_bytes})
+            except (OSError, RevisionConflictError):
                 if cuts_before:
                     self._cuts.put_rows(cuts_before)
                 raise
@@ -6724,8 +6797,7 @@ class StudioKernel:
                     })
                     self.graph.reorder_contains(pid, filtered_order, rel="contains")
 
-            new_rev1 = self._file_revisions.get(rel_posix1, 1) + 1
-            self._file_revisions[rel_posix1] = new_rev1
+            new_rev1 = self._file_revisions.get(rel_posix1, 1)
             new_rev2 = 1
             self._file_revisions[rel_posix2] = new_rev2
 
@@ -6749,6 +6821,7 @@ class StudioKernel:
                     "part2_path": rel_posix2,
                     "part2_entity_id": ent2["id"],
                     "previous_parent_edges": saved_parent_edges,
+                    "wrote": {rel_posix1: second_try._mark(part1_bytes), rel_posix2: second_try._mark(part2_bytes)},
                 },
             )
 
@@ -11519,7 +11592,7 @@ class StudioKernel:
                 ev = self._push_undo(
                     "comment_update",
                     label,
-                    {"sidecar_path": str(fp), "previous_payload": prev_payload},
+                    {"sidecar_path": str(fp), "previous_payload": prev_payload, "comment_id": cid},
                 )
                 self.emit("state_sync", {"reason": "comment_updated", "comment_id": cid, "deleted": bool(delete)})
                 return {

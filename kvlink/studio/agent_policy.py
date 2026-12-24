@@ -2379,6 +2379,7 @@ class CodingAgentRunner:
 
         room_seen = len(getattr(self.kernel, "room_told", []))
         self.kernel.read_changed_files()
+        self.toolbox.knows_what_is_loaded()
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
         if self.shadow is not None:
             self.shadow.start_request(user_prompt, prior_turns=prior_turns)

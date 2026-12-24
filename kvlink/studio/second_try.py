@@ -320,7 +320,7 @@ class RunLog:
             self.kernel.undo_stack = [*self._undo, *(e for e in self.kernel.undo_stack if e["id"] not in known and not self._mine(e))][-80:]
 
     def _mine(self, event: Mapping[str, Any]) -> bool:
-        return event["id"] not in self._older and "wrote" in event["revert"] and event["revert"].get("path") in self.now
+        return event["id"] not in self._older and event["revert"].get("in_a_run") and event["revert"].get("path") in self.now
 
     def _exchange(self) -> None:
         from kvlink.studio.kernel import RevisionConflictError
@@ -329,6 +329,7 @@ class RunLog:
             raise RevisionConflictError(self.others[0], "the agent's text", "another text", conflicts=[{"path": f} for f in self.others])
         self.kernel.exchange_files(self.back, self.now)
         self.back, self.now = self.now, dict(self.back)
+        self.toolbox.stands_again(self.now)
         for folder in sorted(self.folders, reverse=True):
             with contextlib.suppress(OSError):  # it is not empty
                 folder.rmdir()
@@ -341,8 +342,16 @@ class RunLog:
 
 def _on_disk(kernel: Any, rel: str) -> Optional[bytes]:
     try:
-        return (Path(kernel.workspace_root) / rel).read_bytes()
+        return _bytes_of(Path(kernel.workspace_root) / rel)
     except OSError:
+        return None
+
+
+def _bytes_of(place: Path) -> Optional[bytes]:
+    """What stands there. None: there is no such file."""
+    try:
+        return place.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 

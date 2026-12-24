@@ -54,8 +54,9 @@ export function showToast(message, isError = false) {
   const el = document.createElement("div");
   el.className = `toast${isError ? " is-error" : ""}`;
   el.textContent = String(message || "");
+  el.onclick = () => el.remove();
   host.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  setTimeout(() => el.remove(), Math.min(12000, Math.max(3400, 60 * el.textContent.length)));  // long enough to read it
 }
 
 export function formatTierDisplay(capabilities) {

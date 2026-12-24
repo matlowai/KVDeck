@@ -285,7 +285,7 @@ export interface KVStudioSDK {
   files: {
     list(prefix?: string): Promise<{ root: string; files: Array<{ path: string; name: string; mode: GuardrailFileMode }> }>;
     read(path: string): Promise<{ path: string; content: string; revision: number; mode: GuardrailFileMode; brick_id: string | null; page_info: BrickPageInfo | null }>;
-    write(path: string, content: string, opts?: { autoMountHot?: boolean; expectedRevision?: number | null }): Promise<Record<string, unknown>>;
+    write(path: string, content: string, opts?: { autoMountHot?: boolean; expectedRevision?: number | null; expectedHash?: string | null }): Promise<Record<string, unknown>>;
   };
   kv: {
     sync(): Promise<Record<string, unknown>>;

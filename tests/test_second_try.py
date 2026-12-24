@@ -234,7 +234,7 @@ def test_changed_during_the_second_try(k, when: str) -> None:
     assert "calc.py changed meanwhile, so KVDeck set nothing back: calc.py as changed, the others as the second try left them." in done["final_text"]
     said = [k.undo_event() for _ in range(4)]
     assert calc(k) == mine  # only the agent's edit in it, never their text
-    assert any("calc.py changed after this step" in r.get("error", "") for r in said) is (when == "after its edit") and (k.workspace_root / "other.py").read_text() == "x = 1\n"
+    assert any("calc.py was changed after this step" in r.get("error", "") for r in said) is (when == "after its edit") and (k.workspace_root / "other.py").read_text() == "x = 1\n"
 
 
 def test_a_file_that_may_not_be_written_any_more(k) -> None:
@@ -259,10 +259,10 @@ def test_all_files_or_none(k, monkeypatch) -> None:
     (root / "b.py").write_text("b1")
     real = k._put_file
 
-    def full(place, data):
+    def full(place, data, *more):
         if place.name == "b.py" and data == b"b2":
             raise OSError("disk full")
-        real(place, data)
+        real(place, data, *more)
 
     monkeypatch.setattr(k, "_put_file", full)
     with pytest.raises(OSError):
@@ -627,7 +627,7 @@ def test_undo_leaves_out_every_older_step_on_a_file_that_the_person_changed(k) -
     agents, mine = calc(k), "# an hour of my work\n" + CODE
     (k.workspace_root / "calc.py").write_text(mine)
     no = k.undo_event()
-    assert "calc.py changed after this step" in no["error"] and "all older steps on calc.py and 1 more" in no["error"]
+    assert no["error"] == "calc.py was changed after this step, so Undo leaves it and 1 more as they are. Press Undo again for the step before."
     assert not k.undo_event(old)["ok"] and calc(k) == mine
     assert k.undo_event()["ok"] and not (k.workspace_root / "other.py").exists()
     for _ in range(4):

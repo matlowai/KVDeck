@@ -1600,7 +1600,7 @@ function wireEvents() {
     try {
       const res = await api.undoLast();
       if (!res || res.ok === false) {
-        showToast(`Undo unavailable: ${res?.error || res?.reason || "nothing to undo"}`, true);
+        showToast(res?.code === "CHANGED_SINCE" ? res.error : `Undo unavailable: ${res?.error || res?.reason || "nothing to undo"}`, true);
         return;
       }
       showToast(`Undid last mutation${res.event_id ? ` (${res.event_id})` : ""}`);

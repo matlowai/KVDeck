@@ -3,7 +3,7 @@
  *
  * Features:
  *  - Code / Markdown Editor with line numbers, live KV sync gutter (T2 emerald / T1 sky / T0 purple / T4 violet)
- *  - Ctrl+S real save + instant Hot T2 GPU patch + optimistic revision check
+ *  - Ctrl+S real save + instant Hot T2 GPU patch + a check that nobody else changed the file
  *  - Right-click or toolbar selection -> Excise from KV / Mount as Hot T2
  *  - Sandboxed Live HTML / Markdown Preview pane (CSP blocks remote beacons)
  *  - Diff & Ephemeral T3 Tool Output tab with TTL countdown + Pin button
@@ -18,6 +18,7 @@ import { mountSigkvConsole } from "/viz_sigkv_console.js";
 import { mountTimelineDawPanel } from "/viz_timeline_daw.js";
 import { renderVirtualAddressRuler, renderConservationSparkline } from "/viz_addr_ruler.js";
 import { createSwarmGanttController } from "/viz_swarm_gantt.js";
+import { mountSaveConflict } from "/save_conflict.js";
 
 const PREVIEW_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:;">`;
@@ -334,6 +335,7 @@ export async function mount(sdk, container, ctx) {
             <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)" disabled><span>💾 Save<span class="ide-wide-only"> (Ctrl+S)</span></span></button>
           </div>
         </div>
+        <div id="ide-save-conflict" class="ide-save-conflict" role="alert" hidden></div>
         <div class="ide-editor-wrap">
           <div id="ide-gutter" class="ide-gutter"></div>
           <textarea id="ide-textarea" class="ide-textarea" spellcheck="false" placeholder="Select a file from the left rail or ask the agent to open one via ui.open_file…"></textarea>
@@ -545,6 +547,9 @@ export async function mount(sdk, container, ctx) {
   const statusLeft = container.querySelector("#ide-status-left");
   const statusRight = container.querySelector("#ide-status-right");
   const previewFrame = container.querySelector("#preview-iframe");
+  const saveConflict = mountSaveConflict({
+    host: container.querySelector("#ide-save-conflict"), textarea, open: (path) => openFile(path), save: (how) => saveCurrentFile(how),
+  });
 
   const arenaCtrl = mountArenaPanel(sdk, container.querySelector("#ide-arena-host"), {
     onActivateArenaTab: () => sdk.ui.openTab("arena"),
@@ -649,6 +654,7 @@ export async function mount(sdk, container, ctx) {
         path: data.path,
         content: data.content,
         originalContent: data.content,
+        contentHash: data.content_hash || null,
         revision: data.revision || 1,
         mode: data.mode,
         brick_id: data.brick_id,
@@ -656,6 +662,7 @@ export async function mount(sdk, container, ctx) {
       };
       highlightRange = null;
       textarea.value = data.content;
+      saveConflict.close();
       statusLeft.textContent = `Opened ${data.path} (${data.est_tokens}t)`;
       if (mountHot) {
         await sdk.kv.promoteHot(data.path, true);
@@ -674,29 +681,40 @@ export async function mount(sdk, container, ctx) {
     }
   }
 
-  async function saveCurrentFile() {
-    if (!currentFile) return;
+  // One save after the other: the next one has to know what the last one wrote.
+  let saving = Promise.resolve();
+  function saveCurrentFile(how) {
+    const file = currentFile;
+    const content = textarea.value;
+    saving = saving.then(() => file && saveFile(file, content, how));
+    return saving;
+  }
+
+  async function saveFile(file, content, { hash = file.contentHash, to = file.path } = {}) {
     statusLeft.textContent = "Saving + patching KV brick on GPU…";
     try {
-      const res = await sdk.files.write(currentFile.path, textarea.value, {
+      const res = await sdk.files.write(to, content, {
         autoMountHot: true,
         preserveSlot: true,
-        expectedRevision: currentFile.revision,
+        expectedHash: hash,
       });
-      currentFile.originalContent = textarea.value;
-      currentFile.revision = res.revision || currentFile.revision + 1;
-      currentFile.brick_id = res.brick?.id || currentFile.brick_id;
+      file.path = to;
+      file.originalContent = content;
+      file.contentHash = res.content_hash;
+      file.revision = res.revision || file.revision + 1;
+      file.brick_id = res.brick?.id || file.brick_id;
+      if (file === currentFile) saveConflict.close();
       const mbr = res.mid_bus_receipt;
       if (mbr && mbr.back_count > 0) {
-        statusLeft.textContent = `✓ MID-BUS PATCHED ${currentFile.path} (slot #${mbr.slot_num}/${mbr.total_bricks} · ${mbr.patch_extract_ms}ms) · ${mbr.front_count} front + ${mbr.back_count} back UNTOUCHED (0ms · RoPE ${mbr.compose_ms}ms)`;
+        statusLeft.textContent = `✓ MID-BUS PATCHED ${file.path} (slot #${mbr.slot_num}/${mbr.total_bricks} · ${mbr.patch_extract_ms}ms) · ${mbr.front_count} front + ${mbr.back_count} back UNTOUCHED (0ms · RoPE ${mbr.compose_ms}ms)`;
       } else {
         const ms = res.sync?.compose_ms !== undefined ? `${res.sync.compose_ms}ms` : "synced";
-        statusLeft.textContent = `✓ Saved ${currentFile.path} · Hot T2 patched (${ms})`;
+        statusLeft.textContent = `✓ Saved ${file.path} · Hot T2 patched (${ms})`;
       }
       await sdk.refreshState();
       if (activeTab === "preview") refreshPreview();
     } catch (err) {
-      statusLeft.textContent = `Save error: ${err.message}`;
+      statusLeft.textContent = (file === currentFile && saveConflict.show(err, to)) || `Save error: ${err.message}`;
     }
   }
 

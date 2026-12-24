@@ -15,6 +15,8 @@
  *      book.reorder_scenes, book.add_margin_comment
  */
 
+import { mountSaveConflict } from "/save_conflict.js";
+
 const TYPESET_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;">`;
 
@@ -721,6 +723,8 @@ export async function mount(sdk, container, ctx) {
               <button id="scriv-highlight-dismiss" class="btn btn-xs">✕</button>
             </div>
 
+            <div id="scriv-save-conflict" class="scriv-save-conflict" role="alert" hidden></div>
+
             <!-- Single-Scene Empty State -->
             <div id="scriv-empty-wrap" class="scriv-empty-wrap"></div>
 
@@ -952,6 +956,9 @@ export async function mount(sdk, container, ctx) {
   const statusLeft = container.querySelector("#scriv-status-left");
   const statusRight = container.querySelector("#scriv-status-right");
   const typesetFrame = container.querySelector("#scriv-typeset-frame");
+  const saveConflict = mountSaveConflict({
+    host: container.querySelector("#scriv-save-conflict"), textarea, open: (path) => openScene(path), save: (how) => saveCurrentScene(how),
+  });
 
   function setStatus(msg) {
     if (statusLeft) statusLeft.textContent = msg;
@@ -2063,6 +2070,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         brick_id: data.brick_id,
         kv_tier: data.kv_tier,
       };
+      saveConflict.close();
       showScenesList(false);
       highlightInfo = null;
       renderHighlightBanner();
@@ -2107,31 +2115,42 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     }
   }
 
-  async function saveCurrentScene() {
-    if (proseMode === "scrivenings") {
+  // One save after the other: the next one has to know what the last one wrote.
+  let saving = Promise.resolve();
+  function saveCurrentScene(how) {
+    if (proseMode === "scrivenings" && !how) {
       return saveScriveningsAll();
     }
-    if (!currentScene) return { ok: false, error: "No scene open" };
+    const scene = currentScene;
+    if (!scene) return { ok: false, error: "No scene open" };
+    const content = textarea.value;
+    saving = saving.then(() => saveScene(scene, content, how));
+    return saving;
+  }
+
+  async function saveScene(scene, content, { hash = scene.contentHash || null, to = scene.path } = {}) {
     setStatus("Saving scene + patching Hot T2…");
     try {
-      const content = textarea.value;
-      const res = await sdk.files.write(currentScene.path, content, {
+      const res = await sdk.files.write(to, content, {
         autoMountHot: true,
-        expectedRevision: currentScene.revision,
+        expectedHash: hash,
       });
-      currentScene.originalContent = content;
-      currentScene.revision = res.revision || currentScene.revision + 1;
-      if (res.content_hash) currentScene.contentHash = res.content_hash;
-      docMetaCache.delete(currentScene.path);
+      docMetaCache.delete(scene.path);
+      scene.path = to;
+      scene.originalContent = content;
+      scene.revision = res.revision || scene.revision + 1;
+      scene.contentHash = res.content_hash;
+      docMetaCache.delete(to);
+      if (scene === currentScene) saveConflict.close();
       await sdk.refreshState();
       await scanManuscriptWorkspace(false);
       updateHeader(sdk.getState());
       updateProseStats();
       if (proseMode === "typeset") renderTypesetPreview();
-      setStatus(`Saved ${currentScene.path} (rev v${currentScene.revision}) → Hot T2`);
-      return { ok: true, revision: currentScene.revision };
+      setStatus(`Saved ${to} (rev v${scene.revision}) → Hot T2`);
+      return { ok: true, revision: scene.revision };
     } catch (err) {
-      setStatus(err.status === 409 ? `409 Conflict: ${err.message}` : `Save error: ${err.message}`);
+      setStatus((scene === currentScene && saveConflict.show(err, to)) || `Save error: ${err.message}`);
       return { ok: false, error: err.message };
     }
   }
