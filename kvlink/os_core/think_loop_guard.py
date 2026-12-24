@@ -29,6 +29,7 @@ import urllib.parse
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.cut_note import cut_at_line
 
 from .backend_discovery import compute_effective_max_tokens, query_max_model_len
 from .crosscheck import strip_writer_reasoning
@@ -480,7 +481,7 @@ def build_sidecar_rescue_payload(
         json.dumps(gate.to_dict(), ensure_ascii=False),
     ]
     if context_hint.strip():
-        user_parts.extend(["", "=== TASK CONTEXT ===", strip_writer_reasoning(context_hint)[:1000]])
+        user_parts.extend(["", "=== TASK CONTEXT ===", cut_at_line(strip_writer_reasoning(context_hint), 1000, of="the context")])
     user_parts.extend([
         "",
         "=== STALLED REASONING TAIL ===",

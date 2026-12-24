@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink import git_safe
+from kvlink.studio.cut_note import cut_at_line
 from kvlink.keystone_kvb import (
     DEFAULT_GDN_DAMPING_GAMMA,
     DEFAULT_KEYSTONE_BALANCE,
@@ -1729,7 +1730,7 @@ class KVDeckDaemon:
                 proc = git_safe.run(ws, *git_args, timeout=5.0)
                 text = proc.stdout.decode("utf-8", errors="replace")
                 if proc.returncode == 0 and text.strip():
-                    return text[:65_536], label
+                    return cut_at_line(text, 65_536, of="this diff"), label
             except Exception:
                 continue
         return "", "git_diff"
@@ -1756,7 +1757,7 @@ class KVDeckDaemon:
                 if not full.is_file():
                     return {"ok": False, "error": f"Target file not found: {rel_str}", "status": self.get_status()}
                 try:
-                    artifact = self.runtime.tools.text_of(rel_str, full)[:65_536]
+                    artifact = cut_at_line(self.runtime.tools.text_of(rel_str, full), 65_536, of="this file")
                 except CutWaits as exc:
                     return {"ok": False, "error": str(exc), "status": self.get_status()}
                 artifact_label = rel_str

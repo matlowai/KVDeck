@@ -51,6 +51,7 @@ from kvlink.studio.agent_gateway import (
 from kvlink.studio.brick_fronts import RECIPE, RECIPES
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
 from kvlink.studio.cuts import WAITS
+from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.hippocampal_index import HippocampalIndex
 from kvlink.studio.memory_core import (
@@ -2529,7 +2530,7 @@ class KVOSRuntime:
                 try:
                     rel_str, full = self.tools.resolve_safe_path(target, person=True)
                     if full.is_file():
-                        artifact_text = self.tools.text_of(rel_str, full)[:65_536]
+                        artifact_text = cut_at_line(self.tools.text_of(rel_str, full), 65_536, of="this file")
                         artifact_label = rel_str
                     else:
                         return {"ok": False, "error": f"File not found: {rel_str}"}
@@ -2539,7 +2540,7 @@ class KVOSRuntime:
                 # Inspect mounted files or fallback static check on workspace manifest
                 if self._mounted:
                     chunks = [
-                        f"# FILE: {lid}\n{self._file_sources.get(lid, '')[:8192]}"
+                        f"# FILE: {lid}\n{cut_at_line(self._file_sources.get(lid, ''), 8192, of='this file')}"
                         for lid in self._mounted[:4]
                     ]
                     artifact_text = "\n\n".join(chunks)

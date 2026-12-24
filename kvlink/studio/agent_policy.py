@@ -38,6 +38,7 @@ from kvlink.studio.adapters import (
     extract_cached_tokens,
     select_compose_mode_for_k,
 )
+from kvlink.studio.cut_note import cut_at_line, read_window
 from kvlink.studio.coding_tools import (
     MATCHED_FILE_TOOLS,
     CodingToolbox,
@@ -794,8 +795,8 @@ class KVOSPolicy:
         for idx_t, turn in enumerate(list(prior_turns)[-4:], start=1):
             if turn.get("paged_out"):
                 continue
-            u = str(turn.get("user") or "").strip()[:400]
-            a = str(turn.get("assistant") or "").strip()[:1200]
+            u = cut_at_line(str(turn.get("user") or "").strip(), 400, of="that request")
+            a = cut_at_line(str(turn.get("assistant") or "").strip(), 1200, of="that answer")
             if u or a:
                 self.round_trace.append(f"[Prior Turn Capsule #{idx_t}]\nGoal: {u}\nOutcome: {a}")
 
@@ -841,7 +842,9 @@ class KVOSPolicy:
 
     def apply_amendment(self, new_request: str, note: str = "") -> str:
         """KV-OS Power #2: Amend the active request IN PLACE — superseded wording leaves the prompt!"""
-        old_excerpt = self.user_request.strip()[:160]
+        old_excerpt = self.user_request.strip()
+        if len(old_excerpt) > 160:
+            old_excerpt = old_excerpt[:160] + " [the rest is not shown]"
         self.user_request = str(new_request or "").strip()
         self._opening_user_text = None
         notice = format_declarative_tool_notice(
@@ -1057,11 +1060,14 @@ class KVOSPolicy:
     def _append_tail_tool_result(self, tool_call_id: Optional[str], tname: str, content: str) -> None:
         if not tool_call_id:
             return
+        content = str(content or "")
+        if len(content) > 12500:
+            content = cut_at_line(content, 12200, of="this result")
         self.session_tail.append({
             "role": "tool",
             "tool_call_id": str(tool_call_id),
             "name": str(tname),
-            "content": str(content or "")[:12500],
+            "content": content,
         })
 
     def _find_mounted_file(self, rel: str) -> tuple[Optional[dict[str, Any]], bool, str]:
@@ -1482,7 +1488,10 @@ class KVOSPolicy:
                 for b in list(self.kernel.active_bricks)
             )
             if has_window and window_txt:
-                entry = f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{raw_numbered[:8000]}"
+                entry = read_window(
+                    rel, raw_numbered, first=int(result.get("start_line") or 1), last=int(result.get("end_line") or 0),
+                    total=int(result.get("total_lines") or 0), max_chars=8000,
+                ) or f"[READ_WINDOW {rel} L{call_args.get('start_line', 1)}..{call_args.get('end_line', 'EOF')}]\n{raw_numbered}"
                 self.round_trace.append(entry)
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif is_ephemeral:
@@ -1579,15 +1588,15 @@ class KVOSPolicy:
                     self.mutation_notices.append(str(notice))
             self.mutation_notices = self.mutation_notices[-4:]
             self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary')}")
-            tail_cmd = raw_txt[:4500] if raw_txt else str(result.get("summary") or "")
+            tail_cmd = cut_at_line(raw_txt, 4500, of="this command output") if raw_txt else str(result.get("summary") or "")
             if rescan.get("notices"):
                 tail_cmd += "\n" + "\n".join(str(n) for n in rescan["notices"][:3])
             self._append_tail_tool_result(tool_call_id, tname, tail_cmd)
             return
 
         body = str(result.get("raw_text") or result.get("summary") or json.dumps(result, ensure_ascii=False))
-        self.round_trace.append(f"[TOOL_RESULT {tname}] {body[:1600]}")
-        self._append_tail_tool_result(tool_call_id, tname, body[:3500])
+        self.round_trace.append(f"[TOOL_RESULT {tname}] {cut_at_line(body, 1600, of='this result')}")
+        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, 3500, of="this result"))
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:
@@ -1783,9 +1792,11 @@ class KVOSPolicy:
                 body_txt = str(b.get("content") or "").strip()
                 if body_txt:
                     lbl = str(b.get("file") or b.get("title") or b["id"])
-                    micro_snippets.append(f"#### INLINE MICRO-BRICK: {lbl}\n{body_txt[:4000]}")
+                    micro_snippets.append(f"#### INLINE MICRO-BRICK: {lbl}\n{cut_at_line(body_txt, 4000, of='this brick')}")
             if micro_snippets:
                 inline_bricks_block = "### ACTIVE MICRO-BRICKS (<900B)\n" + "\n\n".join(micro_snippets[:8])
+                if len(micro_snippets) > 8:
+                    inline_bricks_block += f"\n\n[Cut here: {len(micro_snippets) - 8} more micro-bricks are not shown.]"
         elif not supports_kv and mounted_files and not self.session_tail:
             snippets: list[str] = []
             for rel in self.mounted_files_lru[-6:]:
@@ -1798,7 +1809,8 @@ class KVOSPolicy:
                                     "Do not guess what is in it. The person has to decide in Studio.")
                     continue
                 files.add(rel)
-                snippets.append(f"#### MOUNTED BRICK: {rel}\n{text[:12000]}")
+                shown = cut_at_line(text, 12000, of=rel, more=f"Read on with read_file path={rel} start_line={{next}}.")
+                snippets.append(f"#### MOUNTED BRICK: {rel}\n{shown}")
             if snippets:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink import __version__
+from kvlink.studio.cut_note import cut_at_line
 
 MCP_CLIENT_PROTOCOL_VERSION = "2025-03-26"
 _SERVER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -530,7 +531,7 @@ class StudioMCPClientManager:
                 "tool": f"mcp.{sid}.{tname}",
                 "server_id": sid,
                 "duration_ms": dur_ms,
-                "raw_text": raw_text[:16_000],
+                "raw_text": cut_at_line(raw_text, 16_000, of="this result"),
                 "summary": raw_text[:200],
                 "result": res,
                 "mutated_paths": [],

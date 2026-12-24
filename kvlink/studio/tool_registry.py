@@ -28,6 +28,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import estimate_tokens
+from kvlink.studio.cut_note import cut_at_line
 
 try:
     from kvlink.os_core.extensions import ExtensionManager as _OsCoreExtensionManager
@@ -566,7 +567,7 @@ class StudioToolRegistry:
             "missing": missing,
             "t3_brick_id": brick_id,
             "schemas": found,
-            "raw_text": schema_doc[:12_000],
+            "raw_text": cut_at_line(schema_doc, 12_000, of="these schemas"),
             "summary": f"Hydrated {len(found)} tool schema(s)" + (f" into {brick_id}" if brick_id else ""),
         }
 
@@ -621,7 +622,7 @@ class StudioToolRegistry:
                     plan={"from": str(args.get("from") or args.get("table") or "bricks"), "limit": int(args.get("limit") or 20)},
                     view=eff_view,
                 )
-            return {"ok": bool(res.get("ok", True)), "tool": "catalog.query", "raw_text": json.dumps(res, ensure_ascii=False)[:8000], "summary": f"Catalog rows: {res.get('total', 0)}", "mutated_paths": []}
+            return {"ok": bool(res.get("ok", True)), "tool": "catalog.query", "raw_text": cut_at_line(json.dumps(res, ensure_ascii=False), 8000, of="this result"), "summary": f"Catalog rows: {res.get('total', 0)}", "mutated_paths": []}
         if tname == "kv.mount_subdoc":
             skey = args.get("slice_key") or args.get("json_key") or args.get("query")
             res = self.kernel.mount_subdoc(
@@ -633,7 +634,7 @@ class StudioToolRegistry:
                 actor=actor,
                 view=view,
             )
-            return {"ok": True, "tool": "kv.mount_subdoc", "raw_text": json.dumps(res, ensure_ascii=False)[:4000], "summary": f"Mounted subdoc from {args.get('path')}", "mutated_paths": []}
+            return {"ok": True, "tool": "kv.mount_subdoc", "raw_text": cut_at_line(json.dumps(res, ensure_ascii=False), 4000, of="this result"), "summary": f"Mounted subdoc from {args.get('path')}", "mutated_paths": []}
         if tname == "kv.update_memory":
             raw_ops = args.get("ops")
             if not isinstance(raw_ops, list) or not raw_ops:
@@ -658,7 +659,7 @@ class StudioToolRegistry:
                 target=str(args.get("target") or "ram"),
                 actor=actor,
             )
-            return {"ok": bool(res.get("ok", True)), "tool": "kv.apply_ids", "result": res, "raw_text": json.dumps(res, ensure_ascii=False)[:4000], "summary": f"kv.apply_ids({action}) on {len(ids)} id(s)", "mutated_paths": []}
+            return {"ok": bool(res.get("ok", True)), "tool": "kv.apply_ids", "result": res, "raw_text": cut_at_line(json.dumps(res, ensure_ascii=False), 4000, of="this result"), "summary": f"kv.apply_ids({action}) on {len(ids)} id(s)", "mutated_paths": []}
         if tname == "docs_kb.search":
             kb = getattr(self.kernel, "docs_kb", None)
             if kb is not None and hasattr(kb, "search"):
@@ -696,7 +697,7 @@ class StudioToolRegistry:
                 try:
                     out = self._ext_mgr.tools[raw_ext].handler(**args)
                     raw_txt = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
-                    return {"ok": True, "tool": tname, "raw_text": raw_txt[:12_000], "summary": raw_txt[:200], "mutated_paths": []}
+                    return {"ok": True, "tool": tname, "raw_text": cut_at_line(raw_txt, 12_000, of="this result"), "summary": raw_txt[:200], "mutated_paths": []}
                 except Exception as exc:
                     return {"ok": False, "tool": tname, "error": str(exc), "mutated_paths": []}
 

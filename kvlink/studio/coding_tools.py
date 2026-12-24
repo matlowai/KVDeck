@@ -605,6 +605,7 @@ class CodingToolbox:
         sub = subdir.strip().strip("/")
         patterns = _expand_glob_braces(pattern)
         matched: list[str] = []
+        more = False
         for rel in sorted(snap.keys()):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
@@ -613,15 +614,17 @@ class CodingToolbox:
                 for pat in patterns
             ):
                 continue
-            matched.append(rel)
             if len(matched) >= max(1, min(limit, 500)):
+                more = True
                 break
+            matched.append(rel)
         summary = f"Found {len(matched)} file(s)" + (f" in {sub}" if sub else "")
         return {
             "ok": True,
             "tool": "list_files",
             "files": matched,
-            "raw_text": "\n".join(matched) if matched else "(no matching files)",
+            "raw_text": ("\n".join(matched) if matched else "(no matching files)")
+            + (f"\n[Cut here: more files match than the {len(matched)} shown. Narrow the pattern or the folder.]" if more else ""),
             "summary": summary,
             "mutated_paths": [],
         }
@@ -640,6 +643,7 @@ class CodingToolbox:
         found: set[str] = set()
         waiting: list[str] = []
         cap = max(1, min(max_matches, 200))
+        more = False
         for rel in sorted(snap.keys()):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
@@ -657,13 +661,19 @@ class CodingToolbox:
                 continue
             for idx, ln in enumerate(text.splitlines(), start=1):
                 if rx.search(ln):
-                    hits.append(f"{rel}:{idx}: {ln.strip()[:220]}")
-                    found.add(rel)
                     if len(hits) >= cap:
+                        more = True
                         break
-            if len(hits) >= cap:
+                    line = ln.strip()
+                    if len(line) > 220:
+                        line = f"{line[:220]} [first 220 of {len(line)} characters]"
+                    hits.append(f"{rel}:{idx}: {line}")
+                    found.add(rel)
+            if more:
                 break
         raw_out = "\n".join(hits) if hits else f"(0 matches for {pattern!r})"
+        if more:
+            raw_out += f"\n[Cut here: there are more matches than the {cap} shown. Narrow the pattern or the folder.]"
         if waiting:
             raw_out += f"\n(not searched, because the person has to decide about a cut in them: {', '.join(waiting[:20])})"
         return {
@@ -843,6 +853,7 @@ class CodingToolbox:
             )
         )
         diff_txt = "\n".join(diff_lines[:60])
+        diff_left = f"\n[Cut here: {len(diff_lines) - 60} more lines of the diff are not shown.]" if len(diff_lines) > 60 else ""
         summary = (
             f"Edited {rel_posix} (rev {res.get('revision')}, "
             f"class={delta['classification']}, silent={delta['should_silent_swap']})"
@@ -869,7 +880,7 @@ class CodingToolbox:
             "new_signature": ast_sig,
             "a3_notice": a3_notice,
             "diff": diff_txt,
-            "raw_text": f"{summary}\n```diff\n{diff_txt}\n```",
+            "raw_text": f"{summary}\n```diff\n{diff_txt}\n```{diff_left}",
             "summary": summary,
             "mutated_paths": [rel_posix],
             "updated_content": updated,

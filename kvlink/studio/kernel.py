@@ -44,6 +44,7 @@ from kvlink.join_table import (
 )
 from kvlink.studio import brick_fronts as bf
 from kvlink.studio import cuts
+from kvlink.studio.cut_note import cut_at_line
 from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
 from kvlink.typed_text import as_typed, take_out_files
 from kvlink.studio.adapters import (
@@ -13089,7 +13090,7 @@ class StudioKernel:
                 scout_docs.append({
                     "path": rel_posix,
                     "tokens": max(32, estimate_tokens(txt)),
-                    "content": txt[:24_000],
+                    "content": cut_at_line(txt, 24_000, of="this file"),
                 })
             except Exception:
                 continue
@@ -13139,7 +13140,7 @@ class StudioKernel:
                     try:
                         scout_primer = self._stable_calibration_primer(view=eff_view)
                         scout_bodies = [
-                            self._whole_pages(f"### UNMOUNTED FILE: {d['path']}\n{d['content'][:12000]}\n") for d in scout_docs
+                            self._whole_pages(f"### UNMOUNTED FILE: {d['path']}\n{cut_at_line(d['content'], 12000, of='this file')}\n") for d in scout_docs
                         ]
                         for d, s_body, s_front in zip(scout_docs, scout_bodies, bf.fronts_for_texts(self._whole_pages(scout_primer, STUDIO_SYS_PROMPT), scout_bodies)):
                             sbid = f"scout_{_content_hash(d['path'] + d['content'])[:12]}"
@@ -13159,7 +13160,7 @@ class StudioKernel:
                     except Exception:
                         scout_ckpt = None
                 mode_used = "live_kv_remix_scout" if scout_ckpt else "live_text_prefill_scout"
-                file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {d['path']}\n```\n{d['content'][:12000]}\n```" for d in scout_docs)
+                file_bundle = "\n\n".join(f"### UNMOUNTED FILE: {d['path']}\n```\n{cut_at_line(d['content'], 12000, of='this file')}\n```" for d in scout_docs)
                 scout_sys = (
                     "You are a transient read-only Blind-Spot Scout in KVDeck Studio. "
                     "Inspect ONLY the provided unmounted files and report concise, high-signal contracts, "
@@ -13306,7 +13307,7 @@ class StudioKernel:
             try:
                 txt, rp = self.read_for_model(clean, eff_view, max_bytes=100_000)
                 seen.add(rp)
-                ctx_docs.append({"path": rp, "tokens": max(32, estimate_tokens(txt)), "content": txt[:16_000]})
+                ctx_docs.append({"path": rp, "tokens": max(32, estimate_tokens(txt)), "content": cut_at_line(txt, 16_000, of="this file")})
             except Exception:
                 continue
         with self._lock:
@@ -13315,7 +13316,7 @@ class StudioKernel:
                 fp = b.get("file")
                 if fp and fp not in seen and len(ctx_docs) < 6:
                     seen.add(fp)
-                    ctx_docs.append({"path": fp, "tokens": int(b.get("tokens") or 64), "content": str(b.get("content") or "")[:12_000]})
+                    ctx_docs.append({"path": fp, "tokens": int(b.get("tokens") or 64), "content": cut_at_line(str(b.get("content") or ""), 12_000, of="this file")})
 
         health = self.adapter.health()
         output_text = ""
@@ -13341,7 +13342,7 @@ class StudioKernel:
                 if supports_kv and ctx_docs:
                     try:
                         sub_primer = self._stable_calibration_primer(view=eff_view)
-                        sub_bodies = [self._whole_pages(f"### FILE: {d['path']}\n{d['content'][:10000]}\n") for d in ctx_docs]
+                        sub_bodies = [self._whole_pages(f"### FILE: {d['path']}\n{cut_at_line(d['content'], 10000, of='this file')}\n") for d in ctx_docs]
                         for d, s_body, s_front in zip(ctx_docs, sub_bodies, bf.fronts_for_texts(self._whole_pages(sub_primer, STUDIO_SYS_PROMPT), sub_bodies)):
                             sbid = f"sub_{_content_hash(d['path'] + d['content'])[:12]}"
                             ex = self.adapter.extract_brick(
@@ -13360,7 +13361,7 @@ class StudioKernel:
                     except Exception:
                         sub_ckpt = None
                 mode_used = "live_shared_vram_subagent" if sub_ckpt else "live_text_prefill_subagent"
-                bundle = "\n\n".join(f"### FILE: {d['path']}\n```\n{d['content'][:10000]}\n```" for d in ctx_docs)
+                bundle = "\n\n".join(f"### FILE: {d['path']}\n```\n{cut_at_line(d['content'], 10000, of='this file')}\n```" for d in ctx_docs)
                 sub_sys = f"You are a focused transient subagent ({clean_role}, read_only={bool(read_only)}) in KVDeck Studio. Be concise and cite exact paths/lines."
                 msgs = [
                     {"role": "system", "content": sub_sys},

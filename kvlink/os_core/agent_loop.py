@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.typed_text import as_typed
+from kvlink.studio.cut_note import cut_at_line
 
 from .mcp_experts import TIER0_MCP_META_TOOLS
 from .session_filters import ConservativeBatchEvictor, EvictionPlan
@@ -1008,7 +1009,7 @@ class AgentLoop:
                         for smsg in late_steers:
                             yield {"type": "steer_applied", "round": round_idx, "message": smsg}
                             steer_lines.append(f"- {smsg}")
-                        reply_excerpt = raw_reply.strip()[:800]
+                        reply_excerpt = cut_at_line(raw_reply.strip(), 800, of="that reply")
                         round_entry = (
                             f"#### Round {round_idx}\n"
                             + (f"Assistant draft:\n{reply_excerpt}\n\n" if reply_excerpt else "")
@@ -1127,7 +1128,7 @@ class AgentLoop:
                     steer_block = "\n\n### LIVE USER STEERING\n" + "\n".join(steer_lines)
 
                 # Preserve multi-round tool & assistant action history across rounds (BUG-06 fix)
-                reply_excerpt = raw_reply.strip()[:800]
+                reply_excerpt = cut_at_line(raw_reply.strip(), 800, of="that reply")
                 round_entry = (
                     f"#### Round {round_idx}\n"
                     + (f"Assistant action:\n{reply_excerpt}\n\n" if reply_excerpt else "")
