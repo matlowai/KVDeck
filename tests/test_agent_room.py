@@ -1,0 +1,205 @@
+"""How much the coding agent keeps loaded: the fixed limits, and behind a switch the room of the connected server.
+
+CPU only, the real kernel and agent loop, with a pretended server that keeps the books of its pages.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from kvlink.studio import adapters
+from kvlink.studio import agent_policy as ap
+from kvlink.studio.coding_tools import CodingToolbox
+from kvlink.studio.kernel import StudioKernel
+
+from test_brick_fronts import FrontAdapter
+
+
+class Server(FrontAdapter):
+    supports_brick_ids = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.context, self.pages, self.others = 1_048_576, 55_872, 0  # what it says; pages that others hold
+        self.held: dict[str, int] = {}
+        self.sent: list[dict] = []
+        self.steps: list[tuple[str, dict]] = []
+
+    def health(self, *a, **k):
+        return {"live": True, "ok": True, "model_id": "m", "max_model_len": self.context}
+
+    def metrics(self):
+        if not self.pages:
+            return {}
+        return {
+            "flare_free_kv_pages": self.pages - self.others - sum(self.held.values()), "flare_kv_page_tokens": 64,
+            "flare_cached_kv_pages_idle": 0, "flare_snapshot_capacity": 494, "flare_free_snapshots": 494 - len(self.held),
+            "flare_snapshot_backing_pages": 92 * len(self.held),
+        }
+
+    def extract_brick(self, brick_id, body_text, *a, **k):
+        out = super().extract_brick(brick_id, body_text, *a, **k)
+        self.held[out["helios_brick_id"]] = len(body_text) // 256 + 1 + 92
+        return out
+
+    def offload_bricks(self, brick_ids, target="ram", **k):
+        for i in brick_ids:
+            self.held.pop(i, None)
+        return {"ok": True, "result": {}}
+
+    def stream_completion(self, *a, **k):
+        self.sent.append({"messages": k["messages"], "bricks": list(k.get("brick_ids") or [])})
+        if self.steps:
+            name, args = self.steps.pop(0)
+            yield {"type": "content", "delta": "<tool_call>" + json.dumps({"name": name, "arguments": args}) + "</tool_call>"}
+        else:
+            yield {"type": "content", "delta": "ok"}
+        yield {"type": "done", "finish_reason": "stop"}
+
+
+@pytest.fixture
+def k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(adapters, "_nvidia_smi_gpu0", lambda: {
+        "gpu_index": 0, "name": None, "used_mib": None, "total_mib": None, "util_pct": None, "provenance": "unavailable", "error": "",
+    })
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(ap, "ROOM_FROM_SERVER", True)
+    (tmp_path / "ws").mkdir()
+    made = StudioKernel(tmp_path / "ws", adapter=Server(), state_dir=tmp_path / "state")
+    yield made
+    made.close()
+
+
+def load(k: StudioKernel, count: int, tokens: int, start: int = 0) -> list[str]:
+    names = [f"f{i:02d}.py" for i in range(start, start + count)]
+    with k.defer_kv_sync():
+        for i, name in enumerate(names, start):
+            line = f"value_{i} = {i}  # the ash of row {i} grows by the river\n"
+            (k.workspace_root / name).write_text(line * (tokens * 4 // len(line)))
+            k.mount_file(name)
+    k.sync_kv(skip_mount=True)
+    k._metrics_cache_ts = 0.0  # asked again
+    return names
+
+
+def loaded(k: StudioKernel) -> list[str]:
+    return sorted(f for b in k.active_bricks for f in ([b["file"]] if b.get("file") else b.get("members") or []))
+
+
+def ask(k: StudioKernel, *steps, **more) -> list[str]:
+    """One request with these tool calls. Returns what was put aside."""
+    k.adapter.steps, k.adapter.sent = list(steps), []
+    k._metrics_cache_ts = 0.0
+    events = list(k.run_coding_agent_turn("repair it", auto_approve_writes=True, **more))
+    assert not [p for e, p in events if e == "error"]
+    return [p["path"] for e, p in events if e == "context_relief" and p.get("freed_tokens")]
+
+
+def opening(k: StudioKernel) -> str:
+    return k.adapter.sent[-1]["messages"][1]["content"]
+
+
+def test_the_switch_is_off_and_then_the_fixed_limits_hold(k, monkeypatch) -> None:
+    monkeypatch.undo()
+    assert ap.ROOM_FROM_SERVER is False
+    assert ap.CodingAgentRunner(k).policy.room_ctx is None and ap.CodingAgentRunner(k).n_ctx == ap.KVOS_CONTEXT_WINDOW
+    load(k, 6, 9_000)
+    policy = ap.KVOSPolicy(k, [])
+    assert [r["path"] for r in policy.make_room()] == ["f00.py", "f01.py"] and policy.put_aside == []
+
+
+def test_a_project_of_400_000_tokens_stays_and_the_talk_is_not_folded(k) -> None:
+    names = load(k, 20, 20_000)
+    assert ask(k, ("read_file", {"path": names[0]}), ("read_file", {"path": names[1]})) == []
+    assert loaded(k) == names
+    assert [len(s["bricks"]) for s in k.adapter.sent] == [21, 21, 21]
+    assert [len(s["messages"]) for s in k.adapter.sent] == [2, 4, 6] and k.adapter.sent[0]["messages"][1] == k.adapter.sent[2]["messages"][1]
+
+
+@pytest.mark.parametrize("silent", ["context", "pages"])
+def test_a_server_that_does_not_say_gets_the_fixed_limits(k, silent) -> None:
+    setattr(k.adapter, silent, 0)
+    load(k, 6, 9_000)
+    assert ask(k) == ["f00.py", "f01.py"]
+
+
+def test_only_as_many_leave_as_must_and_the_longest_unused_first(k) -> None:
+    names = load(k, 12, 12_800)  # each 200 pages, 92 for its state, and 200 for the copy in line
+    ask(k, ("read_file", {"path": "f00.py"}))
+    server = k.adapter
+    server.others = server.pages - sum(server.held.values()) - (4_096 + ap.SPARE_PAGES + 12 * 201 - 900)  # about 900 pages too few
+    assert ask(k) == ["f01.py", "f02.py"]
+    assert loaded(k) == [n for n in names if n not in ("f01.py", "f02.py")]
+    assert "PUT ASIDE" in opening(k) and "f01.py; f02.py\n" in opening(k)
+
+
+def test_what_was_just_asked_for_or_edited_never_leaves(k) -> None:
+    load(k, 6, 12_800)
+    k.adapter.others = 10 ** 6  # no room at all
+    policy = ap.KVOSPolicy(k, [], room_ctx=1_048_576)
+    policy._turn_borrows, policy._mut_borrows = {"f00.py"}, ["f01.py"]
+    assert [r["path"] for r in policy.make_room()] == ["f02.py", "f03.py"]
+    assert loaded(k) == ["f00.py", "f01.py", "f04.py", "f05.py"]  # the last two in line count as in use
+
+
+def test_one_big_file_stays_beside_small_ones(k) -> None:
+    names = [*load(k, 2, 2_000), *load(k, 1, 60_000, start=2)]
+    assert ask(k) == [] and ask(k, ("read_file", {"path": "f02.py"})) == [] and loaded(k) == names
+
+
+def test_the_only_file_stays_when_there_is_no_room(k) -> None:
+    load(k, 1, 60_000)
+    k.adapter.others = 10 ** 6
+    assert ask(k) == [] and loaded(k) == ["f00.py"]
+
+
+def test_a_group_is_as_old_as_its_last_used_file(k) -> None:
+    load(k, 8, 1_000)  # small ones share a brick
+    load(k, 3, 12_800, start=8)
+    ask(k)
+    policy = ap.KVOSPolicy(k, [], room_ctx=1_048_576)
+    group = next(b for b in k.active_bricks if b.get("kind") == "crate")
+    policy._touch_file_lru("f08.py")
+    policy._touch_file_lru(group["members"][0])
+    policy._touch_file_lru("f10.py")
+    policy._touch_file_lru("f09.py")
+    first = [policy.relieve()["path"] for _ in range(2)]
+    assert "f08.py" in first and group["title"] not in first
+
+
+def test_a_hidden_file_that_was_put_aside_is_not_named(k) -> None:
+    load(k, 4, 12_800)
+    policy = ap.KVOSPolicy(k, [], room_ctx=1_048_576)
+    policy.start_request("x")
+    policy.relieve(), policy.relieve()
+    assert "f00.py; f01.py" in policy.compose().messages[1]["content"]
+    k.update_guardrails_policy(
+        {**k.guardrails.get_policy(), "locked_paths": ["f00.py"]}, headers={"X-Studio-Human-Token": k.guardrails.human_token}, actor="human",
+    )
+    said = policy.compose().messages[1]["content"]
+    assert "f00.py" not in said and "f01.py" in said
+
+
+def test_a_window_that_was_chosen_holds(k) -> None:
+    assert ap.CodingAgentRunner(k).n_ctx == 1_048_576
+    chosen = ap.CodingAgentRunner(k, n_ctx=600_000)
+    assert chosen.n_ctx == 600_000 == chosen.policy.room_ctx
+    k.adapter.context = 300_000  # too small for more than the fixed limits
+    assert ap.CodingAgentRunner(k).n_ctx == ap.KVOS_CONTEXT_WINDOW and ap.CodingAgentRunner(k).policy._too_much() is None
+
+
+def test_the_talk_is_folded_at_the_same_length_behind_a_big_deck(k) -> None:
+    policy = ap.KVOSPolicy(k, [], room_ctx=1_048_576)
+    top = ap.CONTEXT_COMPACT_HIGH_WATER
+    assert not policy.checkpoint_due(400_000 + top - 36_000, 0, 400_000)
+    assert policy.checkpoint_due(400_000 + top - 36_000 + 1, 0, 400_000)
+    assert ap.KVOSPolicy(k, []).checkpoint_due(top + 1, 0, 400_000)
+
+
+def test_the_real_adapter_passes_on_what_the_server_says(monkeypatch) -> None:
+    server = adapters.HeliosAdapter("http://127.0.0.1:9")
+    monkeypatch.setattr(server, "_get_json", lambda path, **k: (200, {"data": [{"id": "m", "max_model_len": 1_048_576}]}) if path == "/v1/models" else (404, {}))
+    assert ap.context_of_server(server) == 1_048_576
+    assert ap.context_of_server(object()) is None

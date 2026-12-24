@@ -57,6 +57,10 @@ DEFAULT_CONTEXT_MODE: str = "kv_os"
 # KVDeck-OS checkpoint policy and file working set
 MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
+# Off until a comparison is won. On: what stays loaded follows the room of the connected server (`KVOSPolicy.make_room`).
+ROOM_FROM_SERVER: bool = False
+STATE_PAGES: int = 92  # what a brick takes beside its text on Qwen4-35B, asked from the server where it can say
+SPARE_PAGES: int = 5_000  # stay free for compiling and for others at the same server
 TARGET_TAIL_TOKENS: int = 7_500
 TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
 # Match the absolute trigger in the pi 1.9.0 benchmark (196608 minus 16384).
@@ -103,6 +107,15 @@ def validate_compaction(value: int, scope: str, n_ctx: int, output: int) -> int:
     if value >= n_ctx - max(output, MIN_THINKING_MAX_TOKENS):
         raise ValueError("compact_high_water must leave room for generation and prompt framing in n_ctx")
     return value
+
+
+def context_of_server(adapter: Any) -> Optional[int]:
+    """How many tokens a request to the connected server may have, answer included. None if it does not say."""
+    try:
+        said = adapter.health()
+        return int(said.get("max_model_len") or said.get("n_ctx") or 0) or None
+    except Exception:
+        return None
 
 
 def _sha16(text: str) -> str:
@@ -658,8 +671,11 @@ class KVOSPolicy:
         compact_high_water: Optional[int] = None,
         compact_scope: str = "prompt",
         thread_id: str = "",
+        room_ctx: Optional[int] = None,
     ) -> None:
         self.kernel = kernel
+        self.room_ctx = room_ctx  # the context the server says it has; None: the fixed limits hold
+        self.put_aside: list[str] = []  # files that had to leave in this turn, for the model to know
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self._opening_files: set[str] = set()  # loaded files that the kept opening message tells about
         self.n_ctx = int(n_ctx)
@@ -762,9 +778,10 @@ class KVOSPolicy:
         for b in list(getattr(self.kernel, "active_bricks", []) or []):
             if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
                 continue
-            rel = str(b.get("file") or "").strip()
-            if rel and rel not in active_files:
-                active_files.append(rel)
+            members = b.get("members") or () if self.room_ctx is not None else ()
+            for rel in (str(b.get("file") or "").strip(), *map(str, members)):
+                if rel and rel not in active_files:
+                    active_files.append(rel)
         active_set = set(active_files)
         # Drop evicted/offloaded entries no longer in active_bricks
         self.mounted_files_lru[:] = [p for p in self.mounted_files_lru if p in active_set]
@@ -870,8 +887,10 @@ class KVOSPolicy:
                 tok += estimate_tokens(str(fn.get("name") or "")) + estimate_tokens(str(fn.get("arguments") or "")) + 8
         return tok
 
-    def checkpoint_due(self, prompt_tokens: int, tail_tokens: int) -> bool:
+    def checkpoint_due(self, prompt_tokens: int, tail_tokens: int, brick_tokens: int = 0) -> bool:
         """Use the assembled prompt estimate or just retained tool history, never reasoning length."""
+        if self.room_ctx is not None:  # a big deck is no reason to fold the talk sooner than behind a small one
+            prompt_tokens -= max(0, brick_tokens - MAX_HOT_BRICK_TOKENS)
         tokens = prompt_tokens if self.compact_scope == "prompt" else tail_tokens
         return tokens > self.compact_high_water
 
@@ -1313,20 +1332,7 @@ class KVOSPolicy:
         self._mut_borrows = []
         pack_res = self.pack_immutable_crates()
 
-        offloaded_now = 0
-        for _ in range(4):
-            est_bricks_n = self.active_file_brick_count()
-            est_brick_tok = sum(
-                int(b.get("tokens") or 0)
-                for b in list(getattr(self.kernel, "active_bricks", []) or [])
-                if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
-            )
-            if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
-                break
-            relief = self.relieve(force=False)
-            if relief.get("action") == "none":
-                break
-            offloaded_now += 1
+        offloaded_now = sum(1 for _ in self.make_room())
 
         # Text-only adapters do not implement a Helios brick extraction contract.
         if sync and getattr(self.kernel.adapter, "supports_kv_bricks", False):
@@ -1622,6 +1628,8 @@ class KVOSPolicy:
     def _compose(self, view: CallerView) -> ComposedRequest:
         t0 = time.perf_counter()
         files = self.kernel.loaded_files(view)
+        aside = [f for f in dict.fromkeys(self.put_aside) if f not in files and self.kernel.model_may_see(f, view)]
+        files |= set(aside)
         supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
         sync_res: dict[str, Any] = {}
@@ -1695,6 +1703,11 @@ class KVOSPolicy:
         if ram_warm:
             rw_list = [f"{b.get('file') or b.get('title') or b['id']} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
             mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
+        if aside:
+            mem_table_lines.append(
+                "PUT ASIDE (no room left, you cannot see these files now; read_file shows one again): "
+                + "; ".join(aside[-40:]) + (f"; and {len(aside) - 40} more" if len(aside) > 40 else "")
+            )
         try:
             g_snap = self.kernel.guardrails.get_summary() if hasattr(self.kernel, "guardrails") else {}
             rw_pats = g_snap.get("rw_patterns") or []
@@ -1933,6 +1946,59 @@ class KVOSPolicy:
             joined=gpu_ids,
         )
 
+    def _loaded_bricks(self) -> list[dict[str, Any]]:
+        return [
+            b for b in list(getattr(self.kernel, "active_bricks", []) or [])
+            if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
+        ]
+
+    def _too_much(self) -> Optional[tuple[int, int, int, int]]:
+        """(tokens, pages) that have to go because the server has no room for them, then the pages of a state, tokens of a page.
+
+        None: the server does not say, or it has less room than the fixed limits, which then hold. What it calls free is
+        free now, so what others have loaded or are being answered is already taken off.
+        """
+        room = self.room_ctx - self.output_floor - self.compact_high_water if self.room_ctx is not None else 0
+        said = self.kernel._get_engine_metrics() if room >= MAX_HOT_BRICK_TOKENS else {}
+        free, page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 0)
+        if free is None or page <= 0:
+            return None
+        states = int(said.get("flare_snapshot_capacity") or 0) - int(said.get("flare_free_snapshots") or 0)
+        state = -(-int(said.get("flare_snapshot_backing_pages") or 0) // states) if states > 0 else 0
+        state = state or STATE_PAGES
+        bricks = self._loaded_bricks()
+        need = -(-self.output_floor // page) + SPARE_PAGES
+        for b in bricks:
+            pages = -(-int(b.get("tokens") or 0) // page)
+            need += pages  # the server may lay a copy of every file in line for the request
+            if not b.get("helios_brick_id"):
+                need += pages + state  # still to be compiled
+        tokens = sum(int(b.get("tokens") or 0) for b in bricks)
+        return tokens - room, need - int(free) - int(said.get("flare_cached_kv_pages_idle") or 0), state, page
+
+    def make_room(self) -> Iterator[dict[str, Any]]:
+        """Put files aside, one at a time, until the rest fits. Yields what was done."""
+        over = self._too_much()
+        if over is None:
+            for _ in range(4):
+                if (self.active_file_brick_count() <= MAX_HOT_GPU_BRICKS
+                        and sum(int(b.get("tokens") or 0) for b in self._loaded_bricks()) <= MAX_HOT_BRICK_TOKENS):
+                    return
+                relief = self.relieve(force=False)
+                if relief.get("action") == "none":
+                    return
+                yield relief
+            return
+        tokens, pages, state, page = over  # asked once, then counted: one file more is not worth a question
+        while tokens > 0 or pages > 0:
+            relief = self.relieve(force=False)
+            if relief.get("action") == "none":
+                return
+            tokens -= relief["freed_tokens"]
+            pages -= 2 * -(-relief["freed_tokens"] // page) + state
+            self.kernel._metrics_cache_ts = 0.0  # what was kept of the server's numbers is old now
+            yield relief
+
     def active_file_brick_count(self) -> int:
         return sum(
             1
@@ -1965,7 +2031,7 @@ class KVOSPolicy:
         if not force:
             protected.update(self._turn_borrows)
             protected.update(self._mut_borrows[-2:])
-            if len(self.mounted_files_lru) > 2:
+            if len(self.mounted_files_lru) > 2 or self.room_ctx is not None:
                 protected.update(self.mounted_files_lru[-2:])
 
         candidates = [
@@ -1978,7 +2044,17 @@ class KVOSPolicy:
 
         target_b: Optional[dict[str, Any]] = None
         victim: Optional[str] = None
-        if candidates:
+        if self.room_ctx is not None:  # strictly the longest unused one, a crate counts as its last used member
+            age = {p: i for i, p in enumerate(self.mounted_files_lru)}
+            held = [(b, {str(b.get("file") or ""), *map(str, b.get("members") or ())}) for b in (*brick_by_file.values(), *crate_bricks)]
+            open_to_leave = [(max(age.get(n, -1) for n in names), i) for i, (b, names) in enumerate(held)
+                             if force or not (b.get("pinned") or names & protected)]
+            if open_to_leave:
+                target_b, names = held[min(open_to_leave)[1]]
+                victim = str(target_b.get("file") or target_b.get("title") or target_b["id"])
+                self.put_aside += sorted(names - {""})
+                self._opening_user_text = None  # it says what is loaded
+        elif candidates:
             cold_cands = [p for p in candidates if _is_cold_eviction_candidate(p)]
             victim = cold_cands[0] if cold_cands else candidates[0]
             if victim in self.mounted_files_lru:
@@ -2109,6 +2185,11 @@ class CodingAgentRunner:
         self.max_rounds = None if max_rounds is None else max(1, int(max_rounds))
         self.timeout_s = validate_turn_timeout(timeout_s)
         self.n_ctx = max(MIN_THINKING_MAX_TOKENS + 4096, int(n_ctx))
+        room_ctx = context_of_server(kernel.adapter) if ROOM_FROM_SERVER and self.mode == "kv_os" else None
+        if room_ctx is not None:
+            if self.n_ctx == KVOS_CONTEXT_WINDOW:  # nobody chose a window
+                self.n_ctx = max(self.n_ctx, room_ctx)
+            room_ctx = min(room_ctx, self.n_ctx)
         # Default to 256k (DEFAULT_CODING_MAX_TOKENS); gracefully fit smaller legacy n_ctx while enforcing >= 64k floor.
         if max_tokens is None:
             eff_max_tokens = default_coding_max_tokens_for_ctx(self.n_ctx)
@@ -2160,6 +2241,7 @@ class CodingAgentRunner:
                 compact_high_water=compact_high_water,
                 compact_scope=compact_scope,
                 output_floor=self.max_tokens,
+                room_ctx=room_ctx,
             )
             self.policy._freeze_h_bus_mid_turn = True
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)
@@ -2311,18 +2393,7 @@ class CodingAgentRunner:
                         pack_res = self.policy.pack_immutable_crates()
                         if pack_res.get("action") == "pack_crates":
                             yield ("context_relief", {"round": round_idx, "mode": self.mode, **pack_res})
-                        for _mmu_step in range(4):
-                            est_bricks_n = self.policy.active_file_brick_count()
-                            est_brick_tok = sum(
-                                int(b.get("tokens") or 0)
-                                for b in list(getattr(self.kernel, "active_bricks", []) or [])
-                                if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
-                            )
-                            if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
-                                break
-                            relief = self.policy.relieve(force=False)
-                            if relief.get("action") == "none":
-                                break
+                        for relief in self.policy.make_room():
                             yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
                     elif need_compact_ckpt:
                         flush_res = self.policy.flush_dirty_bricks(sync=False)
@@ -2334,18 +2405,7 @@ class CodingAgentRunner:
                     pack_res = self.policy.pack_immutable_crates()
                     if pack_res.get("action") == "pack_crates":
                         yield ("context_relief", {"round": round_idx, "mode": self.mode, **pack_res})
-                    for _mmu_step in range(4):
-                        est_bricks_n = self.policy.active_file_brick_count()
-                        est_brick_tok = sum(
-                            int(b.get("tokens") or 0)
-                            for b in list(getattr(self.kernel, "active_bricks", []) or [])
-                            if (b.get("file") or b.get("kind") == "crate") and b.get("tier") not in ("T0", "W0")
-                        )
-                        if est_bricks_n <= MAX_HOT_GPU_BRICKS and est_brick_tok <= MAX_HOT_BRICK_TOKENS:
-                            break
-                        relief = self.policy.relieve(force=False)
-                        if relief.get("action") == "none":
-                            break
+                    for relief in self.policy.make_room():
                         yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
                         try:
                             if getattr(self.kernel, "time_machine", None) is not None and getattr(self.kernel, "active_thread_id", None):
@@ -2368,7 +2428,7 @@ class CodingAgentRunner:
 
             req = self.policy.compose()
             if (isinstance(self.policy, KVOSPolicy) and self.policy.compact_scope == "prompt"
-                    and self.policy.session_tail and self.policy.checkpoint_due(req.prompt_tokens, 0)):
+                    and self.policy.session_tail and self.policy.checkpoint_due(req.prompt_tokens, 0, req.brick_tokens)):
                 # Only the recomposed request goes to inference. Count its prompt once.
                 self.policy.cumulative_prompt_tokens -= req.prompt_tokens
                 flush_res = self.policy.flush_dirty_bricks(sync=False)
