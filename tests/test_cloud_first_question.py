@@ -49,7 +49,7 @@ class OneQuestion(CloudCase):
         patched = mock.patch.dict(os.environ, keys)
         patched.start()
         self.addCleanup(patched.stop)
-        for name in ("ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL"):
+        for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL"):
             os.environ.pop(name, None)
         official = mock.patch.dict(cloud_models.OFFICIAL_ADDRESSES, dict.fromkeys(("anthropic", "gemini"), self.service.url))
         official.start()

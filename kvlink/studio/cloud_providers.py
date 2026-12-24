@@ -79,6 +79,7 @@ FEATURED_OPENROUTER_MODELS = [
     "openrouter/auto",
 ]
 CLAUDE_PATH = "/v1/messages"  # behind the official address
+OPENAI_PATH = "/v1/chat/completions"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 
 def mask_api_key(secret: str) -> str:
@@ -670,7 +671,7 @@ class CloudProviderManager:
                     "requests_used": 0,
                 },
                 "openai_compat": {
-                    "base_url": "https://api.openai.com/v1/chat/completions",
+                    "base_url": OFFICIAL_ADDRESSES[OPENAI] + OPENAI_PATH,
                     "default_model": "gpt-4o-mini",
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
@@ -702,11 +703,11 @@ class CloudProviderManager:
             provs = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
             for pid in VALID_PROVIDERS:
                 if isinstance(provs.get(pid), dict):
-                    for k in ("base_url", "default_model", "session_request_cap", "session_spend_cap_usd"):
+                    for k in ("base_url", "key_address", "default_model", "session_request_cap", "session_spend_cap_usd"):
                         if k in provs[pid]:
                             base["providers"][pid][k] = provs[pid][k]
             # After this, whatever stands there is the person's own choice. A server of their own may well have the old name.
-            if not raw.get("version") and is_official(CLAUDE, self._claude_address(base["providers"]["anthropic"]), CLAUDE_PATH):
+            if not raw.get("version") and is_official(CLAUDE, self._claude_address(base["providers"]["anthropic"], self._env_key(CLAUDE)), CLAUDE_PATH):
                 if base["providers"]["anthropic"]["default_model"] == OLD_SAVED_CLAUDE_DEFAULT:
                     base["providers"]["anthropic"]["default_model"] = CLAUDE_DEFAULT_MODEL
                 for role in ("orchestrator_model", "executor_model"):
@@ -716,10 +717,17 @@ class CloudProviderManager:
             pass
         return base
 
-    def _claude_address(self, pconf: dict[str, Any]) -> str:
-        """The address in the settings. KVDeck itself puts the official one there, so that one names nothing."""
+    def _claude_address(self, pconf: dict[str, Any], key_from: Optional[str]) -> str:
+        """The address in the settings. KVDeck itself puts the official one there, so in its place ANTHROPIC_BASE_URL counts, but only
+        for a key from the environment too. A key that was saved here goes where the page said when it was saved."""
         url = str(pconf.get("base_url") or self.anthropic_messages_url)
-        return usual_address(CLAUDE) + CLAUDE_PATH if is_official(CLAUDE, url, CLAUDE_PATH) else url
+        if not is_official(CLAUDE, url, CLAUDE_PATH):
+            return url
+        return usual_address(CLAUDE) + CLAUDE_PATH if key_from == "env" else str(pconf.get("key_address") or url)
+
+    @staticmethod
+    def _env_key(provider: str) -> Optional[str]:
+        return "env" if os.environ.get(PROVIDER_ENV_VARS[provider], "").strip() else None
 
     def _save_settings(self) -> None:
         # Never persist secrets in cloud_settings.json
@@ -743,7 +751,7 @@ class CloudProviderManager:
                     "connected": bool(secret),
                     "storage_backend": backend or "none",
                     "masked_key": mask_api_key(secret) if secret else "",
-                    "base_url": self._claude_address(pconf) if pid == CLAUDE else str(pconf.get("base_url") or ""),
+                    "base_url": self._claude_address(pconf, backend) if pid == CLAUDE else str(pconf.get("base_url") or ""),
                     "default_model": str(pconf.get("default_model") or ""),
                     "session_request_cap": int(pconf.get("session_request_cap") or 0),
                     "session_spend_cap_usd": float(pconf.get("session_spend_cap_usd") or 0.0),
@@ -778,6 +786,7 @@ class CloudProviderManager:
                     if parsed.scheme not in ("http", "https") or not parsed.netloc:
                         raise ValueError("base_url must be a valid http(s) URL")
                     pconf["base_url"] = url
+                    pconf.pop("key_address", None)
                 if body.get("default_model"):
                     pconf["default_model"] = str(body["default_model"]).strip()
                 if "session_request_cap" in body:
@@ -785,6 +794,8 @@ class CloudProviderManager:
                 if "session_spend_cap_usd" in body:
                     pconf["session_spend_cap_usd"] = max(0.0, float(body["session_spend_cap_usd"] or 0.0))
                 if body.get("api_key"):
+                    if provider == CLAUDE:
+                        pconf["key_address"] = self._claude_address(pconf, self._env_key(CLAUDE))  # what the page shows now
                     self.secret_store.set_secret(provider, str(body["api_key"]).strip())
 
             self._save_settings()
@@ -998,7 +1009,7 @@ class CloudProviderManager:
         t0 = time.monotonic()
         notice, withdrawn, broke = "", False, False
         if pid == "anthropic":
-            url = self._claude_address(pconf)
+            url = self._claude_address(pconf, backend)
             headers = {
                 "Content-Type": "application/json",
                 "x-api-key": secret,
@@ -1034,6 +1045,8 @@ class CloudProviderManager:
                         continue
                     refusal = CloudRefusal(CLAUDE, chosen_model, exc, said, address=url, key=secret, path=CLAUDE_PATH)
                     where = " (Settings, Models & Cloud, Anthropic Messages API)" if refusal.instead else ""
+                    if backend != "env" and is_official(CLAUDE, url, CLAUDE_PATH) and not is_official(CLAUDE, usual_address(CLAUDE)):
+                        where += " The key saved in Studio goes only to this address; ANTHROPIC_BASE_URL counts for a key in ANTHROPIC_API_KEY."
                     raise RuntimeError(f"{refusal}{where}") from exc
                 except Exception as exc:
                     raise RuntimeError(redact_secrets(f"{who} gave no answer: {exc}", secret)) from exc
@@ -1079,7 +1092,7 @@ class CloudProviderManager:
             error = raw.get("error") or (choice or {}).get("error")
             if error or parsed["stop_reason"] in GAVE_UP:
                 broke, has_answer = True, bool(parsed["content"].strip())
-                who = "OpenRouter" if pid == "openrouter" else who_answers(OPENAI, url, "/v1/chat/completions")
+                who = "OpenRouter" if pid == "openrouter" else who_answers(OPENAI, url, OPENAI_PATH)
                 notice = str(broke_off(who, error or "", secret, has_answer=has_answer))
                 if not has_answer:
                     raise RuntimeError(notice)

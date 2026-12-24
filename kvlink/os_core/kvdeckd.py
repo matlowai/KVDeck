@@ -2417,7 +2417,7 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--soul", default="strict_systems_engineer", help="Initial .kvcore soul preset")
     parser.add_argument("--core", default=None, help="Optional .kvcore bundle directory")
-    parser.add_argument("--oracle-model", default=None, help=f"Optional cloud oracle: SERVICE/NAME (e.g. anthropic/{CLAUDE_DEFAULT_MODEL}). A name alone is one of OpenAI's, asked at its official address")
+    parser.add_argument("--oracle-model", default=None, help=f"Optional cloud oracle: SERVICE/NAME (e.g. anthropic/{CLAUDE_DEFAULT_MODEL}). A name alone is one of OpenAI's, asked at the address in OPENAI_BASE_URL or else at the official one")
     parser.add_argument("--enable-l3-patch", action="store_true", help="Enable incremental 1-brick L3 concept-map splice on edits")
     parser.add_argument("--no-time-machine", action="store_true", help="Disable SQLite WAL StudioTimeMachineDB")
     parser.add_argument(

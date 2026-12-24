@@ -43,6 +43,7 @@ from kvlink.refused_call import refused_call
 from kvlink.studio.brick_fronts import LateText
 from kvlink.studio.chat_stream import LOST, SILENT, ChatStream
 from kvlink.studio.cloud_models import (
+    ADDRESS_VARIABLES,
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
     GEMINI,
@@ -3099,6 +3100,7 @@ class OpenAIFallbackAdapter:
 
     name: str = "openai_fallback"
     address_found: bool = False  # KVDeck took this address itself (a default, or a search); no person has named it
+    address_by_variable: bool = False  # OPENAI_BASE_URL decided it
 
     def __init__(
         self,
@@ -3138,7 +3140,18 @@ class OpenAIFallbackAdapter:
         """Another model at the same address: what is known about that address stays."""
         self.provider, self.is_thinking_model = before.provider, before.is_thinking_model
         self._supports_prefix_cache_control = before._supports_prefix_cache_control
-        self.address_found = before.address_found
+        self.address_found, self.address_by_variable = before.address_found, before.address_by_variable
+
+    def _open(self, req: urllib.request.Request, timeout: float) -> Any:
+        """A server may send a request on, but the key goes to no other server than the one that was named for it."""
+        if not self.api_key:
+            return urllib.request.urlopen(req, timeout=timeout)
+        try:
+            return open_here(req, timeout, same_server=True)
+        except urllib.error.HTTPError as exc:
+            if 300 <= exc.code < 400:
+                raise CloudRefusal(OPENAI, self.default_model, exc, exc.read(), address=self.base_url, key=self.api_key) from None
+            raise
 
     def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
         val = validate_loop_detector_profile(profile)
@@ -3269,7 +3282,7 @@ class OpenAIFallbackAdapter:
         try:
             headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
             req = urllib.request.Request(f"{self.base_url}/v1/models", headers=headers)
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
+            with self._open(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 first_item = (data.get("data") or [{}])[0] if isinstance(data, dict) else {}
                 mid = first_item.get("id") if isinstance(first_item, dict) and first_item.get("id") else self.default_model
@@ -3525,7 +3538,7 @@ class OpenAIFallbackAdapter:
         try:
             headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
             req = urllib.request.Request(f"{self.base_url}/v1/models", headers=headers)
-            with urllib.request.urlopen(req, timeout=1.5) as resp:
+            with self._open(req, timeout=1.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 for item in (data.get("data") or []) if isinstance(data, dict) else []:
                     if not isinstance(item, dict):
@@ -3640,8 +3653,10 @@ class OpenAIFallbackAdapter:
                 )
             req = _make_req(payload)
             try:
-                resp_ctx = urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s)))
+                resp_ctx = self._open(req, timeout=max(1.0, float(timeout_s)))
                 break
+            except CloudRefusal:
+                raise
             except urllib.error.HTTPError as exc:
                 err_body = ""
                 try:
@@ -4924,7 +4939,7 @@ HOW_NAMES_ARE_READ = (
 )
 OTHER_SERVICES = (
     "With helios/, llama_cpp/, openai/, anthropic/ or gemini/ in front it goes to that service: at the address that you have named for "
-    "it in this talk, or else at its usual one (ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL if set, or the official one). "
+    "it in this talk, or else at its usual one (OPENAI_BASE_URL, ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL if set, or the official one). "
     "--base-url ADDRESS leads elsewhere."
 )
 
@@ -4964,6 +4979,14 @@ def split_model_spec(spec: str, in_use: Any = None) -> tuple[str, str]:
     if in_use is not None and not now:
         raise ValueError(f"A name alone cannot change the model here. Name the service too: {', '.join(NAMES)}, helios or llama_cpp, as in openai/{raw}.")
     return now, raw
+
+
+def outside_service(spec: str) -> str:
+    """OpenAI, Claude or Gemini, if a person has typed its word in front of the model. A name alone says nothing, and `openai/gpt-oss-20b`
+    or `google/gemma-...` is the full name of an open model, which a server at home may have."""
+    word, slash, _ = str(spec or "").strip().partition("/")
+    service = SERVICE_WORDS.get(word.strip().lower(), "")
+    return service if slash and service in OFFICIAL_ADDRESSES and not _FULL_NAME.match(spec.strip()) else ""
 
 
 def create_adapter_from_spec(
@@ -5020,13 +5043,15 @@ def create_adapter_from_spec(
 
     if provider == OPENAI:
         eff_key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
-        return OpenAIFallbackAdapter(
+        adapter = OpenAIFallbackAdapter(
             base_url=base_url or usual_address(OPENAI),
             api_key=eff_key,
             default_model=model_id or "gpt-4o",
             provider="openai",
             is_thinking_model=is_thinking_model,
         )
+        adapter.address_by_variable = not base_url and bool(os.environ.get(ADDRESS_VARIABLES[OPENAI]))
+        return adapter
 
     raise ValueError(
         f"Unsupported provider in model spec {spec!r}; put the service in front, one of "

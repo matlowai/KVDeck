@@ -34,8 +34,8 @@ OFFICIAL_ADDRESSES = {
     OPENAI: "https://api.openai.com",
 }
 # The variables by which the services' own SDKs are told another address. Google's is in its SDK's code, not on its pages.
-ADDRESS_VARIABLES = {CLAUDE: "ANTHROPIC_BASE_URL", GEMINI: "GOOGLE_GEMINI_BASE_URL"}
-KEY_VARIABLES = {CLAUDE: "ANTHROPIC_API_KEY", GEMINI: "GEMINI_API_KEY"}
+ADDRESS_VARIABLES = {CLAUDE: "ANTHROPIC_BASE_URL", GEMINI: "GOOGLE_GEMINI_BASE_URL", OPENAI: "OPENAI_BASE_URL"}
+KEY_VARIABLES = {CLAUDE: "ANTHROPIC_API_KEY", GEMINI: "GEMINI_API_KEY", OPENAI: "OPENAI_API_KEY"}
 KEY_PAGES = {
     CLAUDE: "https://platform.claude.com/docs/en/get-api-key",
     GEMINI: "https://ai.google.dev/gemini-api/docs/api-key",
@@ -70,7 +70,10 @@ def is_official(service: str, address: str, path: str = "") -> bool:
 
 def usual_address(service: str) -> str:
     """Where a service is asked when nobody has named an address: as its own SDK would, by its variable, or officially."""
-    return os.environ.get(ADDRESS_VARIABLES.get(service, ""), "").strip().rstrip("/") or OFFICIAL_ADDRESSES[service]
+    address = os.environ.get(ADDRESS_VARIABLES[service], "").strip().rstrip("/")
+    if service == OPENAI:
+        address = address.removesuffix("/v1")  # there it belongs to the address; KVDeck's adapters add it themselves
+    return address or OFFICIAL_ADDRESSES[service]
 
 
 def shown_address(address: str) -> str:
@@ -80,13 +83,21 @@ def shown_address(address: str) -> str:
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_: Any) -> None:
+    def redirect_request(self, *_: Any) -> Optional[urllib.request.Request]:
         return None  # so it becomes an HTTPError like any other refusal
 
 
-def open_here(req: urllib.request.Request, timeout: float) -> Any:
-    """`urlopen` for requests with a key: a server that sends on to another address does not take the key there."""
-    return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
+class _SameServer(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        before, after = (urllib.parse.urlsplit(url)[:2] for url in (req.full_url, newurl))
+        return super().redirect_request(req, fp, code, msg, headers, newurl) if before == after else None
+
+
+def open_here(req: urllib.request.Request, timeout: float, *, same_server: bool = False) -> Any:
+    """`urlopen` for requests with a key: a server that sends on to another address does not take the key there.
+
+    `same_server`: being sent on within one server stays possible."""
+    return urllib.request.build_opener(_SameServer if same_server else _NoRedirect).open(req, timeout=timeout)
 
 
 def who_answers(service: str, address: str, path: str = "") -> str:
@@ -224,7 +235,7 @@ class CloudRefusal(urllib.error.HTTPError):
         said = redact_secrets(said.decode("utf-8", errors="replace"), key).encode()
         kind, message = _error(said)
         message = message[:600] or str(exc.reason)
-        name, default = NAMES[service], DEFAULT_MODELS[service]
+        name, default = NAMES[service], DEFAULT_MODELS.get(service)
         self.instead: Optional[str] = None
         if is_official(service, address, path) and exc.code == 404 and kind in ("not_found_error", "NOT_FOUND"):
             self.plain = f"{name} does not offer the model {model} any more, or not to you, or the name is misspelled."

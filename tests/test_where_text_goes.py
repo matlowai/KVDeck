@@ -37,7 +37,7 @@ class Talk(CloudCase):
         patched = mock.patch.dict(os.environ, KEYS)
         patched.start()
         self.addCleanup(patched.stop)
-        for name in ("ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_API_KEY"):
+        for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_API_KEY"):
             os.environ.pop(name, None)
 
     def start(self, *args: str, **more: Any) -> KVOSRuntime:
@@ -356,11 +356,54 @@ class TestStudio(StudioWay):
         self.assertIn("second", json.dumps(self.service.requests[-1][1]))
 
     def test_the_variable(self) -> None:
-        with mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": COMPANY}):
-            self.assertEqual(self.manager().get_public_state()["providers"]["anthropic"]["base_url"], f"{COMPANY}/v1/messages")
+        """It counts for a key from the environment. The page shows the address that is asked."""
+        with mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": COMPANY, "ANTHROPIC_API_KEY": "KEY-CLAUDE"}):
+            self.manager().update_config({"enable_cloud_models": True})
+            self.assertEqual(self.asks(), (f"{COMPANY}/v1/messages", COMPANY, "KEY-CLAUDE"))
             m = self.manager()
             m.update_config({"provider": "anthropic", "base_url": f"{HOME}/v1/messages"})
             self.assertEqual(m.get_public_state()["providers"]["anthropic"]["base_url"], f"{HOME}/v1/messages")
+
+    def asks(self) -> tuple[str, str, str]:
+        """The address on the page, the one that is asked, and the key that goes there."""
+        m, out = self.manager(), []
+
+        def catch(_: Any, req: Any, *a: Any, **k: Any) -> Any:
+            out.append((req.full_url.removesuffix("/v1/messages"), req.get_header("X-api-key")))
+            raise urllib.error.URLError("caught")
+
+        with mock.patch("urllib.request.OpenerDirector.open", catch), self.assertRaises(RuntimeError):
+            m.execute_cloud_chat(provider="anthropic", model="x", messages=[{"role": "user", "content": "SECRET-TEXT"}])
+        return (m.get_public_state()["providers"]["anthropic"]["base_url"], *out[0])
+
+    def test_a_saved_key_stays_with_its_address(self) -> None:
+        mine = {"enable_cloud_models": True, "provider": "anthropic", "api_key": "KEY-MINE"}
+        company, official = {"ANTHROPIC_BASE_URL": COMPANY}, self.service.url
+        self.manager().update_config(mine)
+        with mock.patch.dict(os.environ, company):
+            self.assertEqual(self.asks(), (f"{official}/v1/messages", official, "KEY-MINE"))
+            self.manager().update_config(mine)  # saved with the variable set: the page shows the official address
+            self.assertEqual(self.asks(), (f"{official}/v1/messages", official, "KEY-MINE"))
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "KEY-CLAUDE"}):
+                self.assertEqual(self.asks(), (f"{COMPANY}/v1/messages", COMPANY, "KEY-CLAUDE"))
+                self.manager().update_config(mine)  # now the company's address stands beside it
+            self.assertEqual(self.asks(), (f"{COMPANY}/v1/messages", COMPANY, "KEY-MINE"))
+        self.assertEqual(self.asks(), (f"{COMPANY}/v1/messages", COMPANY, "KEY-MINE"))
+        self.manager().update_config({"provider": "anthropic", "base_url": f"{HOME}/v1/messages"})
+        self.assertEqual(self.asks(), (f"{HOME}/v1/messages", HOME, "KEY-MINE"))
+
+    def test_a_refusal_says_why_the_variable_did_not_count(self) -> None:
+        self.manager().update_config({"enable_cloud_models": True, "provider": "anthropic", "api_key": "KEY-MINE"})
+
+        def refuse(_: Any, req: Any, *a: Any, **k: Any) -> Any:
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b'{"error": {"message": "invalid x-api-key"}}'))
+
+        for variable, said in (({"ANTHROPIC_BASE_URL": COMPANY}, True), ({}, False)):
+            with self.subTest(variable), mock.patch.dict(os.environ, variable), mock.patch("urllib.request.OpenerDirector.open", refuse), \
+                    self.assertRaises(RuntimeError) as caught:
+                self.manager().execute_cloud_chat(provider="anthropic", model="x", messages=[{"role": "user", "content": "Hi"}])
+            self.assertIn("invalid x-api-key", str(caught.exception))
+            self.assertEqual("ANTHROPIC_BASE_URL counts for a key in ANTHROPIC_API_KEY" in str(caught.exception), said)
 
     def test_a_name_leads_to_no_service(self) -> None:
         """Studio needs more than a name: the service's word with a colon, cloud models turned on, and a key."""

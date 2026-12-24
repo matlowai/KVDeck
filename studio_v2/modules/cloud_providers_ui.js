@@ -222,7 +222,7 @@ export function createCloudProvidersUiController({
             <span>Anthropic Messages API</span>
             <span class="pill ${ant.connected ? "pill-emerald" : "pill-mono"}">${ant.connected ? `${escapeHtml(ant.masked_key)} · ${escapeHtml(formatStorageBackendBadge(ant.storage_backend))}` : "Disconnected"}</span>
           </div>
-          ${ant.base_url && !ant.base_url.startsWith("https://api.anthropic.com/") ? `<div class="muted-xs">Questions go to ${escapeHtml(ant.base_url)}</div>` : ""}
+          ${ant.base_url ? `<div class="muted-xs">Questions go to ${escapeHtml(ant.base_url)}</div>` : ""}
           <form id="cloud-ant-form" class="form-stack">
             <div class="form-row">
               <input id="cloud-ant-model" class="input input-sm mono" value="${escapeHtml(ant.default_model || "")}" placeholder="Model ID" />

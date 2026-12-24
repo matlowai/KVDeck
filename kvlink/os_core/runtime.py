@@ -781,8 +781,10 @@ class KVOSRuntime:
             service, at = service_of(adapter), str(getattr(adapter, "base_url", "") or "")
             variable = ADDRESS_VARIABLES.get(service, "")
             by_variable = bool(os.environ.get(variable)) and at == usual_address(service)
+            if service == OPENAI:  # many servers at home speak its language too
+                by_variable = getattr(adapter, "address_by_variable", False) and not is_official(service, at)
             own = service in (CLAUDE, GEMINI) and not is_official(service, at)
-            if at and (by_variable if only_by_variable else own or classify_url_network_scope(at)[0] != "loopback"):
+            if at and (by_variable if only_by_variable else own or by_variable or classify_url_network_scope(at)[0] != "loopback"):
                 lines.append(f"{what} to {shown_address(at)}{f' ({variable})' if by_variable else ''}.")
         return " ".join(lines)
 

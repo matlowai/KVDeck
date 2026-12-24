@@ -5,6 +5,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,23 +28,29 @@ from kvlink.studio.adapters import (
     HybridOracleAdapter,
     OpenAIFallbackAdapter,
     create_adapter_from_spec,
+    outside_service,
     split_model_spec,
 )
 from kvlink.studio.cloud_models import (
+    ADDRESS_VARIABLES,
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
+    DEFAULT_MODELS,
     GEMINI,
     GEMINI_DEFAULT_MODEL,
     OFFICIAL_ADDRESSES,
     OPENAI,
+    shown_address,
     usual_address,
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.typed_text import as_typed
 
 from .backend_discovery import (
+    DiscoveredBackend,
     backend_down_message,
     backend_error_message,
+    classify_url_network_scope,
     compute_effective_max_tokens,
     discover_backend,
     discover_sidecar,
@@ -55,8 +62,11 @@ from .tools import FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError
 _MAX_INLINE_ATTACH_CHARS = 32_768
 
 
+_OPENAIS_OWN = re.compile(r"(?:ft:)?(?:gpt-\d|chatgpt|codex|o\d+(?![\w.]))", re.I)
+
+
 class _NotNamed(str):
-    """The backend address that KVDeck takes when the person names none."""
+    """The address that KVDeck takes when the person names none."""
 
 
 class _Typed(int):
@@ -95,7 +105,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--tier", choices=["auto", "text_api", "kv_native", "hybrid"], default="auto")
     ap.add_argument("--backend", default=_NO_BACKEND, help=(
         "Address of the server, or 'auto' to look for one on this computer. Without it: http://127.0.0.1:8010, or for a model of "
-        "Claude or Gemini the address in ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL, or else the official one"
+        "OpenAI, Claude or Gemini the address in OPENAI_BASE_URL, ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL, or else the official one"
     ))
     ap.add_argument("--sidecar", default=None, help="Optional sidecar URL (e.g. Igor :18820) for loop-rescue & /check")
     ap.add_argument("--model", default=None, help=(
@@ -115,7 +125,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--oracle-model", default=None, help=(
         f"Model for /ask, e.g. anthropic/{CLAUDE_DEFAULT_MODEL}. A name alone is asked at --oracle-backend"
     ))
-    ap.add_argument("--oracle-backend", default="https://api.openai.com", help="Address for /ask (default: %(default)s, or the usual one of Claude or Gemini for their models)")
+    ap.add_argument("--oracle-backend", default=_NotNamed(OFFICIAL_ADDRESSES[OPENAI]), help=(
+        "Address for /ask (default: the one in OPENAI_BASE_URL, or else and with --oracle-api-key %(default)s, or the usual one of Claude or Gemini for their models)"
+    ))
     ap.add_argument("--oracle-api-key", default="", help="Cloud oracle API key (or env OPENAI_API_KEY)")
     ap.add_argument("--expose-kv-tools", action="store_true", help="Expose low-level KV tools in model foreground")
     ap.add_argument(
@@ -266,6 +278,11 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
     model_str = str(args.model or "").strip()
     word = model_str.split("/", 1)[0].strip().lower() if "/" in model_str else ""
     named_address = None if isinstance(args.backend, _NotNamed) else args.backend
+    if str(named_address).strip().lower() == "auto" and (args.adapter in (CLAUDE, GEMINI) or args.adapter == "helios" and word in SERVICE_WORDS):
+        service, disc = _service_or_home(_typed_service(args.adapter, model_str), model_str)
+        named_address, args.address_found, args.say_where = None if service else disc.url, disc.source != "env", bool(service)
+        if not service:
+            model_str = _asked_at_home(model_str, args.adapter, disc) or disc.default_model or ""
 
     def cloud_model(service: str) -> str:
         """The name to ask for: without the service's own word, but another word in front belongs to the name."""
@@ -326,7 +343,10 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
     if args.oracle_model:
         typed = str(args.oracle_model).strip()
         low, (service, name) = typed.lower(), split_model_spec(typed)
-        elsewhere = None if args.oracle_backend == OFFICIAL_ADDRESSES[OPENAI] else args.oracle_backend
+        named = None if isinstance(args.oracle_backend, _NotNamed) else args.oracle_backend
+        elsewhere = None if named == OFFICIAL_ADDRESSES[OPENAI] else named
+        # A key that is typed here does not belong to an address that another program's variable names.
+        openai_at = named or (OFFICIAL_ADDRESSES[OPENAI] if args.oracle_api_key else None)
         if "claude" in low or service == CLAUDE:
             oracle_adapter = AnthropicAdapter(
                 base_url=elsewhere or usual_address(CLAUDE),
@@ -340,14 +360,9 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
                 default_model=typed.split("/", 1)[-1] if name else GEMINI_DEFAULT_MODEL,
             )
         elif service and not elsewhere:  # OpenAI by its word, or a server on this computer
-            oracle_adapter = create_adapter_from_spec(typed, api_key=args.oracle_api_key)
+            oracle_adapter = create_adapter_from_spec(typed, base_url=openai_at if service == OPENAI else None, api_key=args.oracle_api_key)
         else:  # a name alone: the oracle is OpenAI's unless --oracle-backend says otherwise
-            oracle_adapter = OpenAIFallbackAdapter(
-                base_url=args.oracle_backend,
-                api_key=args.oracle_api_key,
-                default_model=args.oracle_model,
-                provider="openai",
-            )
+            oracle_adapter = create_adapter_from_spec(f"openai/{args.oracle_model}", base_url=openai_at, api_key=args.oracle_api_key)
         if args.tier in ("auto", "hybrid") and args.adapter not in ("openai", "anthropic", "gemini"):
             adapter = HybridOracleAdapter(adapter, oracle_adapter)
     return adapter, oracle_adapter
@@ -969,6 +984,51 @@ def run_pi_launcher(
                     pass
 
 
+def _typed_service(adapter: str, model: Optional[str]) -> str:
+    """The outside service whose word a person has typed, in front of the model or as the adapter."""
+    return adapter if adapter in (CLAUDE, GEMINI) else outside_service(model or "") if adapter == "helios" else ""
+
+
+def _service_or_home(service: str, model: Optional[str]) -> tuple[str, DiscoveredBackend]:
+    """The service and its address, or no service and the server at home.
+
+    `anthropic/` and `gemini/` name a service, and nothing is searched. `openai/` in front of a name often means only "a server that
+    speaks OpenAI's language", and an adapter alone names only a language: a server on this computer keeps these questions, also if its
+    list does not have the model, for some servers take any name. If none is found, a private name must not lead out because a server
+    happens to be off: only one of OpenAI's own names does, or an address in OPENAI_BASE_URL."""
+    typed, of_openai = str(model or "").strip(), service == OPENAI
+    if str(os.environ.get("KVDECK_BACKEND_URL") or "").strip().lower() not in ("", "auto"):
+        return "", discover_backend("auto", timeout_s=1.2)  # an address that the person has named
+    if service and not of_openai and typed and split_model_spec(typed)[0] == service:
+        return service, _service_as_backend(service)
+    disc = discover_backend("auto", timeout_s=1.2)
+    name = typed.partition("/")[2].strip() if of_openai else typed
+    if service and not disc.reachable:
+        if not name or of_openai and (_OPENAIS_OWN.match(name) or os.environ.get(ADDRESS_VARIABLES[OPENAI])):
+            return service, _service_as_backend(service)
+    if of_openai and not (disc.reachable and _listed(typed, disc)):
+        where = f"The server at {disc.url} on this computer is asked; its list of models does not have {name}." if disc.reachable else "Nothing goes to OpenAI."
+        print(f'{where} To ask OpenAI: kvdeck --model {typed}, without "chat" and without --backend.', file=sys.stderr)
+    return "", disc
+
+
+def _listed(model: str, disc: DiscoveredBackend) -> str:
+    """The name under which a server has `openai/NAME`: the full one or NAME. Ollama leaves out `:latest`."""
+    return next((name for name in (model, model.partition("/")[2].strip()) if name in disc.models or f"{name}:latest" in disc.models), "")
+
+
+def _asked_at_home(model: str, adapter: str, disc: DiscoveredBackend) -> str:
+    """`openai/openai/NAME` for a server that has the model under its full name: one word is taken off on the way."""
+    full = adapter == "helios" and model.lower().startswith("openai/") and _listed(model, disc) == model
+    return f"{OPENAI}/{model}" if full else model
+
+
+def _service_as_backend(service: str) -> DiscoveredBackend:
+    """For the plan of `--dry-run`. Nobody is asked."""
+    at = shown_address(usual_address(service))
+    return DiscoveredBackend(url=at, kind=service, tier="text_api", reachable=False, network_scope=classify_url_network_scope(at)[0], source="service", error="not asked")
+
+
 def run_chat_launcher(
     argv: Sequence[str],
     *,
@@ -990,7 +1050,7 @@ def run_chat_launcher(
     ap.add_argument("--sidecar", "--sidecar-url", dest="sidecar", default=None)
     ap.add_argument("--model", default=None)
     ap.add_argument("--soul", default="strict_systems_engineer")
-    ap.add_argument("--max-tokens", type=int, default=DEFAULT_THINKING_MAX_TOKENS)
+    ap.add_argument("--max-tokens", type=_typed_number, default=DEFAULT_THINKING_MAX_TOKENS)
     ap.add_argument("--no-canary", action="store_true")
     ap.add_argument(
         "--canary",
@@ -1003,10 +1063,21 @@ def run_chat_launcher(
     ap.add_argument("--json", action="store_true")
     args, remainder = ap.parse_known_args(list(argv))
 
-    disc = discover_backend(args.backend, timeout_s=1.2)
+    more = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    more.add_argument("--adapter", default="helios")
+    spoken = more.parse_known_args(remainder)[0].adapter
+    named = str(args.backend or "").strip().lower() not in ("", "auto")
+    service, disc = ("", discover_backend(args.backend, timeout_s=1.2)) if named else _service_or_home(_typed_service(spoken, args.model), args.model)
+    if args.model and not service:
+        args.model = _asked_at_home(str(args.model).strip(), spoken, disc)
+        word, _, name = args.model.partition("/")
+        asked = name if spoken == "helios" and word.lower() == OPENAI else ""
+    else:
+        asked = ""
     eff_sidecar = args.sidecar or os.environ.get("KVDECK_SIDECAR_URL") or None
     is_print_one_shot = any(tok in ("-p", "--print") for tok in remainder)
-    should_run_canary = (not args.no_canary) and (bool(args.canary) or not is_print_one_shot)
+    # The canary looks at a server on this computer.
+    should_run_canary = not service and (not args.no_canary) and (bool(args.canary) or not is_print_one_shot)
     canary_dict: Optional[dict[str, Any]] = None
     canary_ok = True
     if should_run_canary:
@@ -1029,7 +1100,7 @@ def run_chat_launcher(
             "workspace": str(Path(args.workspace).resolve()),
             "backend": disc.to_dict(),
             "sidecar_url": eff_sidecar,
-            "model": args.model or disc.default_model or "qwen4-35b-a3b",
+            "model": asked or args.model or disc.default_model or DEFAULT_MODELS.get(service) or "qwen4-35b-a3b",
             "soul": args.soul,
             "max_tokens": int(args.max_tokens),
             "canary": canary_dict,
@@ -1065,18 +1136,13 @@ def run_chat_launcher(
         except Exception:
             pass
     eff_tier = args.tier if args.tier != "auto" else ("kv_native" if (disc.reachable and disc.has_kvb) else "text_api")
-    forwarded: list[str] = [
-        "--workspace",
-        str(args.workspace),
-        "--backend",
-        disc.url,
-        "--tier",
-        eff_tier,
-        "--soul",
-        str(args.soul),
-        "--max-tokens",
-        str(eff_max_tokens),
-    ]
+    forwarded: list[str] = ["--workspace", str(args.workspace), "--soul", str(args.soul)]
+    if not service:
+        forwarded += ["--backend", disc.url]
+    if not service or args.tier != "auto":
+        forwarded += ["--tier", eff_tier]
+    if not service or isinstance(args.max_tokens, _Typed):  # each outside model has a limit of its own
+        forwarded += ["--max-tokens", str(eff_max_tokens)]
     if args.model or disc.default_model:
         forwarded.extend(["--model", str(args.model or disc.default_model)])
     if eff_sidecar:
@@ -1085,6 +1151,7 @@ def run_chat_launcher(
     return _main_legacy(
         forwarded,
         address_found=disc.source in ("auto_probe", "fallback"),
+        say_where=bool(service),
         adapter=adapter,
         oracle_adapter=oracle_adapter,
         stdin=stdin,
@@ -1132,6 +1199,7 @@ def _main_legacy(
     argv: Optional[Sequence[str]] = None,
     *,
     address_found: bool = False,
+    say_where: bool = False,
     adapter: Optional[Any] = None,
     oracle_adapter: Optional[Any] = None,
     stdin: Optional[TextIO] = None,
@@ -1211,7 +1279,7 @@ def _main_legacy(
                 return 2
             if not prompt:
                 return 0
-            if where := os_rt.where_text_goes(only_by_variable=True):
+            if where := os_rt.where_text_goes(only_by_variable=not (say_where or getattr(args, "say_where", False))):
                 print(where, file=sys.stderr)
             return run_one_shot(
                 os_rt,
