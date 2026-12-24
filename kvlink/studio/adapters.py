@@ -29,12 +29,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import weakref
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory
 from kvlink.studio.brick_fronts import LateText
@@ -3749,6 +3750,199 @@ class OpenAIFallbackAdapter:
         yield done_ev
 
 
+# --- the agent's tool calls for APIs that are not OpenAI's ---
+#
+# KVDeck's agent keeps its calls the way OpenAI does: `tool_calls` on the assistant's turn, then turns with role "tool".
+# Claude and Gemini each want their own form, and refuse a request in which a call and its result are not a pair.
+
+NO_RESULT = "There is no result for this call: the run ended before the tool answered."
+
+
+def _plain_text(content: Any) -> str:
+    if isinstance(content, list):
+        return "\n".join(
+            str(b.get("text") if isinstance(b, Mapping) else b)
+            for b in content
+            if (b.get("text") if isinstance(b, Mapping) else b)
+        )
+    return str(content or "")
+
+
+def _call_arguments(raw: Any) -> dict[str, Any]:
+    """The arguments as an object, which both APIs insist on, also when the model wrote something else."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw, parse_constant=str) if raw.strip() else {}  # NaN is not JSON for anybody else
+        except json.JSONDecodeError:
+            return {"_raw_arguments": raw}
+    if raw is None:
+        return {}
+    return dict(raw) if isinstance(raw, Mapping) else {"value": raw}
+
+
+def _tool_failed(name: str, text: str) -> bool:
+    """Whether KVDeck's own text of a result says that the tool failed (see `KVOSPolicy.record_tool_outcome`)."""
+    if name in ("edit_file", "write_file"):
+        return not text.startswith(f"[{name.upper()} OK]")
+    if name == "run_command":
+        ended = re.search(r"^exit=(-?\d+) elapsed=.*$", text, re.M)
+        return ended is None or ended[1] != "0" or "[TIMEOUT" in ended[0]
+    return text.lstrip().startswith('{"ok": false')
+
+
+def _paired_turns(messages: Sequence[Mapping[str, Any]], clean_id: Callable[[str], str]) -> list[dict[str, Any]]:
+    """The conversation with every result at its call: `{"role", "text", "calls"}`, a call with `result` and `failed`.
+
+    Between a call and its result there may be a notice of KVDeck; it then comes after the results. A call without a
+    result says so in its place. A result whose call was cut from the history becomes text. No id comes twice.
+    """
+    turns: list[dict[str, Any]] = []
+    taken: set[int] = set()
+    ids: set[str] = set()
+    for i, msg in enumerate(messages):
+        if i in taken:
+            continue
+        role = str(msg.get("role") or "user").strip().lower()
+        text = _plain_text(msg.get("content"))
+        if role == "tool":
+            name = str(msg.get("name") or "").strip() or "a tool"
+            turns.append({"role": "user", "text": f"[Result of an earlier call of {name}; the call itself is no longer shown]\n{text}"})
+            continue
+        calls: list[dict[str, Any]] = []
+        for tc in (msg.get("tool_calls") or ()) if role == "assistant" else ():
+            fn = tc.get("function") if isinstance(tc, Mapping) else None
+            name = str(fn.get("name") or "").strip() if isinstance(fn, Mapping) else ""
+            if not name:
+                continue
+            given = str(tc.get("id") or "")
+            wanted = clean_id(given) or "call"
+            own, n = wanted, 1
+            while own in ids:
+                n += 1
+                own = f"{wanted}_{n}"
+            ids.add(own)
+            calls.append({"given_id": given, "id": own, "name": name, "arguments": _call_arguments(fn.get("arguments")),
+                          "result": NO_RESULT, "failed": True})
+        waiting = list(calls)
+        for j in range(i + 1, len(messages) if calls else 0):
+            later = str(messages[j].get("role") or "user").strip().lower()
+            if later == "assistant":
+                break
+            call = next((c for c in waiting if c["given_id"] == str(messages[j].get("tool_call_id") or "")), None) if later == "tool" else None
+            if call is not None:
+                waiting.remove(call)
+                taken.add(j)
+                call["result"] = _plain_text(messages[j].get("content"))
+                call["failed"] = _tool_failed(call["name"], call["result"])
+                if call["failed"] and not call["result"].strip():
+                    call["result"] = "The tool failed and said nothing."
+        turns.append({"role": role, "text": text, "calls": calls})
+    return turns
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _named_calls(calls: Sequence[Mapping[str, Any]], id_key: str) -> list[tuple[str, str, str]]:
+    return [(c[id_key], c["name"], _digest(c["arguments"])) for c in calls]
+
+
+class _ReplyMemory:
+    """What a model wants back together with its tool calls: Claude's thinking blocks, Gemini's thought signatures.
+
+    KVDeck's history has no place for them, so the adapter keeps them itself, by model and id of the first call. Only here
+    in memory, never shown, logged or saved, and only the latest. A request must be valid without them too.
+    """
+
+    def __init__(self, most: int = 256, most_chars: int = 32_000_000) -> None:
+        self._most, self._most_chars, self._chars = most, most_chars, 0
+        self._kept: OrderedDict[tuple[str, str], tuple[int, dict[str, Any]]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        return len(self._kept)
+
+    def keep(self, model: str, calls: Sequence[Mapping[str, Any]], record: Mapping[str, Any]) -> None:
+        named = _named_calls(calls, "id")
+        size = len(json.dumps(record, default=str))
+        with self._lock:
+            self._drop((model, named[0][0]))
+            self._kept[(model, named[0][0])] = (size, {**record, "calls": named})
+            self._chars += size
+            while len(self._kept) > self._most or self._chars > self._most_chars:
+                self._drop(next(iter(self._kept)))
+
+    def find(self, model: str, calls: Sequence[Mapping[str, Any]], *, forget: bool = False) -> Optional[dict[str, Any]]:
+        """The record of the reply that made these calls, if they are still as the model wrote them."""
+        if not calls:
+            return None
+        key = (model, calls[0]["given_id"])
+        with self._lock:
+            if forget:
+                self._drop(key)
+            if key not in self._kept:
+                return None
+            self._kept.move_to_end(key)
+            record = self._kept[key][1]
+        made = record["calls"]
+        return record if _named_calls(calls[: len(made)], "given_id") == made else None
+
+    def _drop(self, key: tuple[str, str]) -> None:
+        if key in self._kept:
+            self._chars -= self._kept.pop(key)[0]
+
+
+def _open_with_memory(
+    build: Callable[[bool], dict[str, Any]], request: Callable[[dict[str, Any]], urllib.request.Request], timeout_s: float
+) -> tuple[Any, dict[str, Any]]:
+    """The open answer and the request it belongs to. `build(True)` puts back what the adapter remembers.
+
+    If the server refuses just that, it is forgotten and the request goes out once more without it."""
+    payload = build(True)
+    try:
+        return urllib.request.urlopen(request(payload), timeout=max(1.0, float(timeout_s))), payload
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        said = exc.read() if exc.fp is not None else b""
+        plain = build(False) if re.search(rb"thinking|signature", said, re.I) else payload
+        if plain == payload:
+            raise urllib.error.HTTPError(exc.url, exc.code, exc.msg, exc.headers, io.BytesIO(said)) from None
+    return urllib.request.urlopen(request(plain), timeout=max(1.0, float(timeout_s))), plain
+
+
+_THINKING_BLOCKS = ("thinking", "redacted_thinking")
+
+
+def _claude_version(model: str) -> Optional[tuple[int, int]]:
+    """(4, 6) of `claude-opus-4-6-20260101`. None: not a name this knows, so nothing is taken for granted."""
+    if "claude-mythos-preview" in model:
+        return (4, 6)  # takes a token budget and has no check of what came before, like 4.6
+    found = re.search(r"claude-(?:[a-z]+-)?(\d{1,2})(?!\d)(?:[-.](\d{1,2})(?!\d))?", model)
+    return (int(found[1]), int(found[2] or 0)) if found else None
+
+
+def _claude_prefixes(payload: Mapping[str, Any]) -> list[str]:
+    """For each message a digest of all that comes before it, and at the end one of the whole request.
+
+    Like the check of the API: `system`, `tools` and the messages count, thinking blocks and cache marks do not."""
+    system = [{k: v for k, v in b.items() if k != "cache_control"} for b in payload.get("system") or ()]
+    so_far = hashlib.sha256(_digest([system, payload.get("tools") or []]).encode())
+    out = [so_far.hexdigest()]
+    for m in payload["messages"]:
+        content = m["content"]
+        if isinstance(content, list):
+            content = [b for b in content if b["type"] not in _THINKING_BLOCKS]
+        so_far.update(_digest([m["role"], content]).encode())
+        out.append(so_far.hexdigest())
+    return out
+
+
+def _seal(block: Mapping[str, Any]) -> str:
+    return str(block.get("signature") or block.get("data") or "")
+
+
 class AnthropicAdapter(OpenAIFallbackAdapter):
     """Native Anthropic Messages API (`/v1/messages`) adapter with real `cache_control` breakpoints and SSE parsing."""
 
@@ -3781,6 +3975,7 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         self.thinking_budget_tokens = (
             int(thinking_budget_tokens) if thinking_budget_tokens is not None else None
         )
+        self._memory = _ReplyMemory()
 
     def build_headers(self) -> dict[str, str]:
         headers = {
@@ -3828,8 +4023,14 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         tools: Optional[Sequence[Mapping[str, Any]]] = None,
         stream: bool = True,
+        with_memory: bool = True,
     ) -> dict[str, Any]:
-        """Build a genuine Anthropic `/v1/messages` payload with `cache_control: ephemeral` on the `t0` system block."""
+        """Build a genuine Anthropic `/v1/messages` payload with `cache_control: ephemeral` on the `t0` system block.
+
+        The agent's calls become `tool_use` blocks, their results `tool_result` blocks at the head of the next user turn,
+        and the thinking that led to a call stands in front of it again (`with_memory=False`: forget it)."""
+        model = model_id or self.default_model
+        ant_tools = self._convert_tools(tools)
         eff_max = (
             enforce_thinking_max_tokens(max_tokens)
             if self.is_thinking_model
@@ -3859,10 +4060,24 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                 chat_messages.append({"role": "user", "content": "\n".join(chunks)})
                 chat_messages.append({"role": "assistant", "content": "Workspace context bricks mounted."})
 
+        def add(role: str, content: str | list[dict[str, Any]]) -> None:
+            if isinstance(content, str) and not content.strip():
+                return  # the API refuses empty text
+            if not chat_messages and role == "assistant":
+                chat_messages.append({"role": "user", "content": "Continue."})  # a conversation begins with the user
+            last = chat_messages[-1] if chat_messages else None
+            if last is None or last["role"] != role:
+                chat_messages.append({"role": role, "content": content})
+            elif isinstance(last["content"], str) and isinstance(content, str):
+                last["content"] = f"{last['content']}\n\n{content}".strip()
+            else:
+                last["content"] = [
+                    b for part in (last["content"], content) for b in ([{"type": "text", "text": part}] if isinstance(part, str) else part)
+                ]
+
         for msg in messages:
-            role = str(msg.get("role") or "user").strip().lower()
             content = msg.get("content")
-            if role == "system":
+            if str(msg.get("role") or "user").strip().lower() == "system":
                 if isinstance(content, list):
                     for blk in content:
                         if isinstance(blk, Mapping):
@@ -3873,21 +4088,32 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                             system_blocks.append({"type": "text", "text": str(blk)})
                 elif str(content or "").strip():
                     system_blocks.append({"type": "text", "text": str(content)})
-                continue
 
-            mapped_role = "assistant" if role == "assistant" else "user"
-            if isinstance(content, list):
-                text_val = "\n".join(
-                    str(b.get("text") if isinstance(b, Mapping) else b)
-                    for b in content
-                    if (b.get("text") if isinstance(b, Mapping) else b)
-                )
-            else:
-                text_val = str(content or "")
-            if chat_messages and chat_messages[-1]["role"] == mapped_role:
-                chat_messages[-1]["content"] = f"{chat_messages[-1]['content']}\n\n{text_val}".strip()
-            else:
-                chat_messages.append({"role": mapped_role, "content": text_val})
+        remembered: dict[int, dict[str, Any]] = {}  # by the place of the message
+        chat = [m for m in messages if str(m.get("role") or "user").strip().lower() != "system"]
+        for turn in _paired_turns(chat, lambda i: re.sub(r"[^a-zA-Z0-9_-]", "_", i)):
+            calls = turn.get("calls") or []
+            if not calls:
+                add("assistant" if turn["role"] == "assistant" else "user", turn["text"])
+                continue
+            if not ant_tools:  # nothing says that calls are taken when no tool is declared
+                called = "\n".join(f"[Called {c['name']} with {json.dumps(c['arguments'], ensure_ascii=False)}]" for c in calls)
+                add("assistant", f"{turn['text']}\n\n{called}".strip())
+                add("user", "\n\n".join(f"[Result of {c['name']}]\n{c['result']}" for c in calls))
+                continue
+            record = self._memory.find(model, calls, forget=not with_memory)
+            if record and chat_messages and chat_messages[-1]["role"] == "user":
+                remembered[len(chat_messages)] = record
+            add("assistant", [
+                *([{"type": "text", "text": turn["text"]}] if turn["text"].strip() else []),
+                *({"type": "tool_use", "id": c["id"], "name": re.sub(r"[^a-zA-Z0-9_-]", "_", c["name"])[:128], "input": c["arguments"]}
+                  for c in calls),
+            ])
+            add("user", [
+                {"type": "tool_result", "tool_use_id": c["id"], **({"content": c["result"]} if c["result"].strip() else {}),
+                 **({"is_error": True} if c["failed"] else {})}
+                for c in calls
+            ])
 
         # Guarantee real `cache_control: {"type": "ephemeral"}` on the immutable t0 plane (first system block)
         if system_blocks and "cache_control" not in system_blocks[0]:
@@ -3895,31 +4121,71 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
 
         if not chat_messages:
             chat_messages = [{"role": "user", "content": ""}]
-        elif chat_messages[0]["role"] != "user":
-            chat_messages.insert(0, {"role": "user", "content": "Continue."})
 
         payload: dict[str, Any] = {
-            "model": model_id or self.default_model,
+            "model": model,
             "max_tokens": eff_max,
             "messages": chat_messages,
             "stream": bool(stream),
         }
         if system_blocks:
             payload["system"] = system_blocks
-        ant_tools = self._convert_tools(tools)
         if ant_tools:
             payload["tools"] = ant_tools
         if self.thinking_budget_tokens is not None and self.is_thinking_model:
-            payload["thinking"] = {"type": "enabled", "budget_tokens": self.thinking_budget_tokens}
+            # From 4.7 on Claude refuses a budget and decides itself how much to think.
+            payload["thinking"] = (
+                {"type": "adaptive"} if (_claude_version(model) or (0, 0)) > (4, 6)
+                else {"type": "enabled", "budget_tokens": self.thinking_budget_tokens}
+            )
+        self._put_thinking_back(payload, remembered)
         return payload
+
+    @staticmethod
+    def _put_thinking_back(payload: dict[str, Any], remembered: Mapping[int, Mapping[str, Any]]) -> None:
+        """Remembered thinking in front of the calls it led to, where the API will take it.
+
+        Models after Claude 5 (5.1, 5.5, ...) refuse a request with thinking in it if anything before that thinking has
+        changed since, or if one block between others is missing. KVDeck does shorten old turns, so there it goes back only
+        where all is as it was, and from the end up to the first gap. Unknown models are treated like these.
+        """
+        if not remembered:
+            return
+        places = sorted(remembered)
+        if (_claude_version(payload["model"]) or (99, 0)) > (5, 0):
+            prefixes = _claude_prefixes(payload)
+            unbroken: list[int] = []
+            for at in reversed([i for i in places if remembered[i]["prefix"] == prefixes[i]]):
+                if unbroken and remembered[unbroken[-1]]["before"] != _seal(remembered[at]["blocks"][-1]):
+                    break
+                unbroken.append(at)
+            places = unbroken
+        for at in places:
+            message = payload["messages"][at]
+            message["content"] = [*(dict(b) for b in remembered[at]["blocks"]), *message["content"]]
+
+    def _remember_thinking(
+        self, sent: Mapping[str, Any], blocks: Sequence[Mapping[str, Any]], calls: Sequence[Mapping[str, Any]]
+    ) -> None:
+        sealed_before = [
+            _seal(b) for m in sent["messages"] if isinstance(m["content"], list) for b in m["content"] if b["type"] in _THINKING_BLOCKS
+        ]
+        self._memory.keep(sent["model"], calls, {
+            "blocks": [dict(b) for b in blocks],
+            "prefix": _claude_prefixes(sent)[-1],
+            "before": sealed_before[-1] if sealed_before else None,
+        })
 
     def parse_sse_lines(
         self,
         lines: Sequence[str | bytes] | Iterator[str | bytes],
         *,
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        sent: Optional[Mapping[str, Any]] = None,
     ) -> Iterator[dict[str, Any]]:
-        """Parse genuine Anthropic SSE frames (`content_block_delta` text/thinking/input_json_delta) into KVDeck events."""
+        """Parse genuine Anthropic SSE frames (`content_block_delta` text/thinking/input_json_delta) into KVDeck events.
+
+        `sent`: the request that this answers; then the thinking in front of tool calls is remembered for the next one."""
         t0 = time.perf_counter()
         first_t: Optional[float] = None
         think_toks = 0
@@ -3931,6 +4197,7 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         stop_reason: Optional[str] = None
         blocks: dict[int, dict[str, Any]] = {}
         completed_tools: list[dict[str, Any]] = []
+        thinking_blocks: dict[int, dict[str, Any]] = {}  # as they came, to go back the same
 
         for raw_line in lines:
             if isinstance(raw_line, (bytes, bytearray)):
@@ -3957,6 +4224,8 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                 idx = int(ev.get("index") or 0)
                 cb = ev.get("content_block") or {}
                 btype = str(cb.get("type") or "text")
+                if btype in _THINKING_BLOCKS:
+                    thinking_blocks[idx] = dict(cb)
                 blocks[idx] = {
                     "type": btype,
                     "id": str(cb.get("id") or f"toolu_{idx}"),
@@ -3976,8 +4245,13 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                             yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                         content_chunks += 1
                         yield {"type": "content", "delta": txt}
+                elif dtype == "signature_delta":
+                    if idx in thinking_blocks:
+                        thinking_blocks[idx]["signature"] = str(thinking_blocks[idx].get("signature") or "") + str(delta.get("signature") or "")
                 elif dtype == "thinking_delta":
                     th = str(delta.get("thinking") or "")
+                    if idx in thinking_blocks:
+                        thinking_blocks[idx]["thinking"] = str(thinking_blocks[idx].get("thinking") or "") + th
                     if th:
                         if first_t is None:
                             first_t = time.perf_counter()
@@ -4038,6 +4312,10 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                 })
 
         if completed_tools:
+            # Thinking stands first in a reply. Where it did not, or is not whole, the next request goes without it.
+            in_front = sorted(thinking_blocks) == sorted(blocks)[: len(thinking_blocks)]
+            if sent and thinking_blocks and in_front and all(_seal(b) for b in thinking_blocks.values()):
+                self._remember_thinking(sent, [thinking_blocks[i] for i in sorted(thinking_blocks)], completed_tools)
             yield {"type": "tool_calls", "tool_calls": completed_tools}
 
         t_end = time.perf_counter()
@@ -4077,22 +4355,28 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
     ) -> Iterator[dict[str, Any]]:
-        payload = self.build_messages_payload(
-            model_id=model_id,
-            messages=messages,
-            checkpoint_id=checkpoint_id,
-            max_tokens=max_tokens,
-            tools=tools,
-            stream=True,
-        )
-        req = urllib.request.Request(
-            f"{self.base_url}/v1/messages",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=self.build_headers(),
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
-            yield from self.parse_sse_lines(resp, max_tokens=payload["max_tokens"])
+        def build(with_memory: bool) -> dict[str, Any]:
+            return self.build_messages_payload(
+                model_id=model_id,
+                messages=messages,
+                checkpoint_id=checkpoint_id,
+                max_tokens=max_tokens,
+                tools=tools,
+                stream=True,
+                with_memory=with_memory,
+            )
+
+        def request(body: dict[str, Any]) -> urllib.request.Request:
+            return urllib.request.Request(
+                f"{self.base_url}/v1/messages",
+                data=json.dumps(body).encode("utf-8"),
+                headers=self.build_headers(),
+                method="POST",
+            )
+
+        resp, payload = _open_with_memory(build, request, timeout_s)
+        with resp as stream:
+            yield from self.parse_sse_lines(stream, max_tokens=payload["max_tokens"], sent=payload)
 
     def health(self) -> dict[str, Any]:
         try:
@@ -4119,6 +4403,15 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                 "error": str(exc),
                 "gpu_metrics": {},
             }
+
+
+_NO_SIGNATURE = "skip_thought_signature_validator"  # Google's own word for a call that did not come from this model
+_OWN_CALL_ID = "gem_fc_"  # an id that KVDeck gave because the API gave none
+
+
+def _gemini_wants_signatures(model: str) -> bool:
+    """Gemini 3 and later refuse a call without its thought signature. The names 2.5 Pro and 2.5 Flash lead to such models now."""
+    return "gemini-" in model and not re.search(r"gemini-(1|2\.0|2\.5-flash-lite)", model)
 
 
 class GeminiAdapter(OpenAIFallbackAdapter):
@@ -4148,6 +4441,7 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         )
         self.api_key = eff_key
         self.api_version = str(api_version or "v1beta").strip("/")
+        self._memory = _ReplyMemory()
 
     def build_headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -4191,8 +4485,14 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         checkpoint_id: Optional[str] = None,
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         tools: Optional[Sequence[Mapping[str, Any]]] = None,
+        with_memory: bool = True,
     ) -> dict[str, Any]:
-        """Build a genuine Gemini `generateContent` / `streamGenerateContent` payload."""
+        """Build a genuine Gemini `generateContent` / `streamGenerateContent` payload.
+
+        The agent's calls become `functionCall` parts, with the thought signature they came with (`with_memory=False`:
+        forget it), and their results `functionResponse` parts of the next user turn, in the same order."""
+        model = str(model_id or self.default_model).strip()
+        gem_tools = self._convert_tools(tools)
         eff_max = (
             enforce_thinking_max_tokens(max_tokens)
             if self.is_thinking_model
@@ -4218,28 +4518,55 @@ class GeminiAdapter(OpenAIFallbackAdapter):
                 contents.append({"role": "user", "parts": [{"text": "\n".join(chunks)}]})
                 contents.append({"role": "model", "parts": [{"text": "Workspace context bricks mounted."}]})
 
+        def add(role: str, parts: list[dict[str, Any]]) -> None:
+            if contents and contents[-1]["role"] == role:
+                contents[-1]["parts"].extend(parts)
+            else:
+                contents.append({"role": role, "parts": parts})
+
+        def add_text(role: str, text: str) -> None:
+            if not text.strip():
+                return
+            answered = contents[-1]["parts"][-1].get("functionResponse") if contents and role == "user" else None
+            if answered:  # what follows a result belongs at the end of it, says Google, not in a part of its own
+                (kind, said), = answered["response"].items()
+                answered["response"] = {kind: f"{said}\n\n{text}"}
+            else:
+                add(role, [{"text": text}])
+
+        chat: list[Mapping[str, Any]] = []
         for msg in messages:
-            role = str(msg.get("role") or "user").strip().lower()
-            content = msg.get("content")
-            if isinstance(content, list):
-                text_val = "\n".join(
-                    str(b.get("text") if isinstance(b, Mapping) else b)
-                    for b in content
-                    if (b.get("text") if isinstance(b, Mapping) else b)
-                )
-            else:
-                text_val = str(content or "")
+            if str(msg.get("role") or "user").strip().lower() != "system":
+                chat.append(msg)
+            elif (text_val := _plain_text(msg.get("content"))).strip():
+                sys_parts.append({"text": text_val})
 
-            if role == "system":
-                if text_val.strip():
-                    sys_parts.append({"text": text_val})
+        declared = {d["name"] for t in gem_tools for d in t["functionDeclarations"]}
+        for turn in _paired_turns(chat, str):
+            calls = turn.get("calls") or []
+            if calls and gem_tools:
+                if not contents:
+                    add("user", [{"text": "Continue."}])  # a call must follow a turn of the user
+                add_text("model", turn["text"])
+                record = self._memory.find(model, calls, forget=not with_memory)
+                signatures = list(record["signatures"]) if record else []
+                if not (signatures and signatures[0]) and _gemini_wants_signatures(model):
+                    signatures[:1] = [_NO_SIGNATURE]
+                names = [c["name"] if c["name"] in declared else re.sub(r"[^a-zA-Z0-9_-]", "_", c["name"])[:128] for c in calls]
+                own_ids = [{} if c["given_id"].startswith(_OWN_CALL_ID) else {"id": c["id"]} for c in calls]
+                add("model", [
+                    {"functionCall": {"name": name, "args": c["arguments"], **own_id}, **({"thoughtSignature": signed} if signed else {})}
+                    for c, name, own_id, signed in zip(calls, names, own_ids, signatures + [None] * len(calls))
+                ])
+                add("user", [
+                    {"functionResponse": {"name": name, "response": {"error" if c["failed"] else "output": c["result"]}, **own_id}}
+                    for c, name, own_id in zip(calls, names, own_ids)
+                ])
                 continue
-
-            gem_role = "model" if role in ("assistant", "model") else "user"
-            if contents and contents[-1]["role"] == gem_role:
-                contents[-1]["parts"].append({"text": text_val})
-            else:
-                contents.append({"role": gem_role, "parts": [{"text": text_val}]})
+            add_text("model" if turn["role"] in ("assistant", "model") else "user", turn["text"])
+            if calls:  # nothing says that calls are taken when no tool is declared
+                add_text("model", "\n".join(f"[Called {c['name']} with {json.dumps(c['arguments'], ensure_ascii=False)}]" for c in calls))
+                add_text("user", "\n\n".join(f"[Result of {c['name']}]\n{c['result']}" for c in calls))
 
         if not contents:
             contents = [{"role": "user", "parts": [{"text": ""}]}]
@@ -4252,7 +4579,6 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         }
         if sys_parts:
             payload["systemInstruction"] = {"parts": sys_parts}
-        gem_tools = self._convert_tools(tools)
         if gem_tools:
             payload["tools"] = gem_tools
         return payload
@@ -4271,8 +4597,11 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         lines: Sequence[str | bytes] | Iterator[str | bytes],
         *,
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        remember_for: Optional[str] = None,
     ) -> Iterator[dict[str, Any]]:
-        """Parse Gemini `streamGenerateContent?alt=sse` SSE chunks into KVDeck events."""
+        """Parse Gemini `streamGenerateContent?alt=sse` SSE chunks into KVDeck events.
+
+        `remember_for`: the model that answers; then the thought signatures of its calls are remembered for the next request."""
         t0 = time.perf_counter()
         first_t: Optional[float] = None
         think_toks = 0
@@ -4282,6 +4611,8 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         reported_think_tokens = 0
         finish_reason: Optional[str] = None
         collected_calls: list[dict[str, Any]] = []
+        signatures: list[Optional[str]] = []
+        reply_id = uuid.uuid4().hex[:12]
 
         for raw_line in lines:
             if isinstance(raw_line, (bytes, bytearray)):
@@ -4330,10 +4661,11 @@ class GeminiAdapter(OpenAIFallbackAdapter):
                             first_t = time.perf_counter()
                             yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                         collected_calls.append({
-                            "id": str(fc.get("id") or f"gem_fc_{len(collected_calls)}"),
+                            "id": str(fc.get("id") or f"{_OWN_CALL_ID}{reply_id}_{len(collected_calls)}"),
                             "name": fname,
                             "arguments": dict(fargs) if isinstance(fargs, Mapping) else {},
                         })
+                        signatures.append(part.get("thoughtSignature") or None)
                 elif part.get("text"):
                     txt = str(part["text"])
                     if first_t is None:
@@ -4347,6 +4679,8 @@ class GeminiAdapter(OpenAIFallbackAdapter):
                         yield {"type": "content", "delta": txt}
 
         if collected_calls:
+            if remember_for and any(signatures):
+                self._memory.keep(remember_for, collected_calls, {"signatures": signatures})
             yield {"type": "tool_calls", "tool_calls": collected_calls}
 
         t_end = time.perf_counter()
@@ -4386,23 +4720,25 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         timeout_s: float = 600.0,
     ) -> Iterator[dict[str, Any]]:
         eff_model = str(model_id or self.default_model).strip()
-        payload = self.build_generate_payload(
-            model_id=eff_model,
-            messages=messages,
-            checkpoint_id=checkpoint_id,
-            max_tokens=max_tokens,
-            tools=tools,
-        )
         encoded_model = urllib.parse.quote(eff_model, safe="-_.:")
         url = f"{self.base_url}/{self.api_version}/models/{encoded_model}:streamGenerateContent?alt=sse"
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=self.build_headers(),
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_s))) as resp:
-            yield from self.parse_sse_lines(resp, max_tokens=payload["generationConfig"]["maxOutputTokens"])
+
+        def build(with_memory: bool) -> dict[str, Any]:
+            return self.build_generate_payload(
+                model_id=eff_model,
+                messages=messages,
+                checkpoint_id=checkpoint_id,
+                max_tokens=max_tokens,
+                tools=tools,
+                with_memory=with_memory,
+            )
+
+        def request(body: dict[str, Any]) -> urllib.request.Request:
+            return urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=self.build_headers(), method="POST")
+
+        resp, payload = _open_with_memory(build, request, timeout_s)
+        with resp as stream:
+            yield from self.parse_sse_lines(stream, max_tokens=payload["generationConfig"]["maxOutputTokens"], remember_for=eff_model)
 
     def health(self) -> dict[str, Any]:
         try:
