@@ -12,8 +12,9 @@ YARDSTICK = "argparse, dataclasses, json, logging, pathlib, subprocess"
 
 
 def import_ratio(module: str, tries: int = 7) -> float:
-    """Best time of `import module` over the best time of the yardstick, each in a fresh Python, taking turns.
+    """Best processor time of `import module` over the best of the yardstick, each in a fresh Python, taking turns.
 
+    Waiting for other programs does not count, so a busy machine changes little.
     Bytecode goes to a folder of its own, so only the first try pays for compiling and the best one never does.
     Fails when the module brings torch with it.
     """
@@ -24,9 +25,9 @@ def import_ratio(module: str, tries: int = 7) -> float:
         def seconds(names: str) -> float:
             code = (
                 "import sys, time\n"
-                "t0 = time.perf_counter()\n"
+                "t0 = time.process_time()\n"
                 f"import {names}\n"
-                "dt = time.perf_counter() - t0\n"
+                "dt = time.process_time() - t0\n"
                 "assert 'torch' not in sys.modules, 'torch must never be imported at start'\n"
                 "print(dt)\n"
             )
