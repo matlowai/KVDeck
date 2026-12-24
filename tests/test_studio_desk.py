@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from kvlink.studio import desk as desk_mod
+from kvlink.studio import desk as desk_mod, on_save
 from kvlink.studio.desk import Desk, DeskError
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.harness_bridge import HarnessBridge, Proc, _tool_questions, asking_part, clean, iso
@@ -596,9 +596,9 @@ def test_change_event_reaches_people_only_and_joins_bursts(served, world, monkey
 @pytest.mark.parametrize("full", [False, True])
 def test_notices_name_the_changed_file(tmp_path, monkeypatch, full):
     if full:  # as if this account had used up its inotify handles
-        real = desk_mod.ctypes.CDLL(None, use_errno=True)
+        real = on_save.ctypes.CDLL(None, use_errno=True)
         real.inotify_init1 = lambda flags: -1
-        monkeypatch.setattr(desk_mod.ctypes, "CDLL", lambda *a, **k: real)
+        monkeypatch.setattr(on_save.ctypes, "CDLL", lambda *a, **k: real)
     n = desk_mod.Notices()
     if n.fd < 0 or not n.add(str(tmp_path)):
         pytest.skip("this system gives no such notifications here")

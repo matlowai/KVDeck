@@ -659,6 +659,18 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "plain text and shows the answer that is ready first."
         ),
     ),
+    ConfigField(
+        key="compile_on_save",
+        group="keystone",
+        label="Get saved files ready at once",
+        kind="select",
+        default="off",
+        choices=("off", "on"),
+        description=(
+            "on: when a loaded file is saved, in whatever editor, it is compiled right away and not only when the next question "
+            "comes. It waits while the server is busy or the card is full. Linux only; elsewhere nothing changes."
+        ),
+    ),
     # --- Lightning-5M (5M-Token Tier) Opt-In ---
     ConfigField(
         key="lightning_5m_enabled",

@@ -1452,6 +1452,9 @@ _TAG_RE = re.compile(rf"(</?)({'|'.join(_TAG_WORDS)})(>)")
 class _ReaderPlan:
     """Pin candidate handles until a Studio kernel publishes or abandons its plan."""
 
+    before: Optional[Callable[[str], None]] = None  # set for a plan that only compiles ahead: asked before every compile, may raise
+    made: dict[str, str]  # brick -> handle, what such a plan has compiled
+
     def __init__(self, adapter: HeliosAdapter) -> None:
         self.adapter = adapter
         self.handles: set[str] = set()
@@ -1462,8 +1465,10 @@ class _ReaderPlan:
         with self.adapter._reader_lock:
             self.adapter._active_extractions += 1
         try:
-            info = self.adapter.extract_brick(**kwargs)
+            info = self.adapter.extract_brick(**kwargs, **({"before": self.before} if self.before else {}))
             handle = info["helios_brick_id"]
+            if self.before and not info["cached"]:
+                self.made[kwargs["brick_id"]] = handle
             with self.adapter._reader_lock:
                 self.handles.add(handle)
                 self.adapter._managed.add(handle)
@@ -2477,6 +2482,11 @@ class HeliosAdapter:
         if to_evict:
             self._evict_handles(to_evict)
 
+    def hold(self, reader: Any, handles: Collection[str], instead_of: Collection[str] = ()) -> None:
+        """Keep bricks that this reader has not joined yet. Its next published plan decides about them."""
+        with self._reader_lock:
+            self._readers[reader] = self._readers.get(reader, set()) - set(instead_of) | set(handles)
+
     def let_go(self, reader: Any, handles: Collection[str]) -> None:
         """This reader does not need these bricks any more. Those that nobody else holds leave the card."""
         with self._reader_lock:
@@ -2515,6 +2525,7 @@ class HeliosAdapter:
         system_prompt: str,
         primer_text: Optional[str] = None,
         model_id: str = "",
+        before: Optional[Callable[[str], None]] = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         promoter_present = has_promoter_header(body_text)
@@ -2552,6 +2563,8 @@ class HeliosAdapter:
             if cached and (helios_bid not in self._away or self._bring_back(helios_bid)):
                 return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
 
+            if before:
+                before(brick_id)
             payload: dict[str, Any] = {
                 "brick_id": helios_bid,
                 "body_text": safe_body,

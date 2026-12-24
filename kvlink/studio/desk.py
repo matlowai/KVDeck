@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import ctypes
 import datetime as dt
 import fcntl
 import hashlib
@@ -25,7 +24,6 @@ import re
 import secrets
 import select
 import stat
-import struct
 import sys
 import threading
 import time
@@ -33,6 +31,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from kvlink.studio.harness_bridge import HarnessBridge, clean, clean_tree, iso
+from kvlink.studio.on_save import Notices
 
 NOT_PERMISSION = ("This is direction, not permission. It does not allow you to push, publish, delete, spend or deploy. "
                   "For any of those, ask the operator in your own terminal.")
@@ -388,70 +387,6 @@ def link_threads(threads: list[dict[str, Any]], agents: list[dict[str, Any]], na
     for a in agents:
         mine = threads_of(a["id"])
         a["thread_id"] = mine[0] if mine else None
-
-
-class Notices:
-    """File notifications for a few folders: inotify, or fanotify when this account has no inotify handles left.
-
-    The usual limit is 128 per account and code editors use many. `fd` is -1 when neither can be had.
-    """
-
-    # written, closed, moved out, moved in, created, deleted: both systems use the same numbers
-    MASK = 0x2 | 0x8 | 0x40 | 0x80 | 0x100 | 0x200
-    LOST, FOLDER = 0x4000, 0x40000000  # too many at once to list; this one is about a folder
-
-    def __init__(self) -> None:
-        self.fd, self._fan, self._wd = -1, False, {}
-        with contextlib.suppress(OSError, AttributeError):
-            self._libc = ctypes.CDLL(None, use_errno=True)
-            self.fd = self._libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-            if self.fd < 0:
-                self.fd = self._libc.fanotify_init(0x1 | 0x2 | 0x400 | 0x800, os.O_RDONLY)  # no wait, name each file
-                self._fan = self.fd >= 0
-
-    def _mark(self, how: int, folder: str) -> int:
-        return self._libc.fanotify_mark(self.fd, how | 0x8, ctypes.c_uint64(self.MASK | self.FOLDER | 0x08000000), -100, os.fsencode(folder))
-
-    def add(self, folder: str) -> bool:
-        if self.fd < 0:
-            return False
-        if self._fan:
-            return self._mark(0x1, folder) == 0
-        wd = self._libc.inotify_add_watch(self.fd, os.fsencode(folder), self.MASK)
-        if wd >= 0:
-            self._wd[folder] = wd
-        return wd >= 0
-
-    def drop(self, folder: str) -> None:
-        if self._fan:
-            self._mark(0x2, folder)
-        elif folder in self._wd:
-            self._libc.inotify_rm_watch(self.fd, self._wd.pop(folder))
-
-    def read(self) -> list[tuple[int, str]]:
-        """Everything that has arrived, as (what happened, file name). Never waits."""
-        out: list[tuple[int, str]] = []
-        with contextlib.suppress(BlockingIOError):
-            while self.fd >= 0:
-                data, at = os.read(self.fd, 65536), 0
-                while at < len(data):
-                    if self._fan:  # a 24-byte head, then a record: 12 bytes, a handle that tells its size, the name
-                        size, _, _, head, what = struct.unpack_from("IBBHQ", data, at)
-                        name = b""
-                        if size > head + 20:
-                            name = data[at + head + 20 + struct.unpack_from("I", data, at + head + 12)[0]:at + size]
-                        at += size
-                    else:
-                        _, what, _, size = struct.unpack_from("iIII", data, at)
-                        name = data[at + 16:at + 16 + size]
-                        at += 16 + size
-                    out.append((what, os.fsdecode(name.split(b"\0")[0])))
-        return out
-
-    def close(self) -> None:
-        if self.fd >= 0:
-            os.close(self.fd)
-            self.fd = -1
 
 
 class Watcher:

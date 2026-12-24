@@ -95,6 +95,7 @@ from kvlink.studio.brick_mount_guard import (
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio import full_card, line_ends, second_reader
+from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
 from kvlink.studio.guardrails import (
@@ -624,6 +625,11 @@ CONVERSATION_GONE = "This conversation does not exist any more. Nothing was sent
 DELETED_MEANWHILE = "This conversation was deleted while the model was answering. The answer is not kept."
 
 
+def _stamp(st: os.stat_result) -> tuple[int, int, int, int]:
+    """What tells one state of a file from the next without reading it."""
+    return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+
+
 def _files_of(brick: Mapping[str, Any]) -> list[str]:
     """The files whose text is in a brick, or in a piece of a front. `from_files`: those that a tool read for it."""
     named = (brick.get("file") or brick.get("source_file"), *(brick.get("members") or ()), *(brick.get("from_files") or ()))
@@ -865,6 +871,11 @@ class StudioKernel:
         self._stale_bleed_eval: Optional[dict[str, Any]] = None
         self._looked_at: dict[str, Any] = {}  # loaded file -> its time, size and number at the last look, and the bricks of then
         self._away: dict[str, list[tuple[dict[str, Any], list[str]]]] = {}  # file that is not on disk now -> its bricks, each with what stood behind it
+        self._read_ahead: dict[str, str] = {}  # file that was read when it was saved -> what came of it; told with the next question
+        self._syncs = 0  # so many joins are under way
+        self._asking: set[str] = set()  # questions between reading the files and the end of their answer
+        self._asked_model: tuple[Any, str] = (None, "")  # the server and the model of the last question
+        self.on_save = OnSave(self)
         self._told_of_cut: dict[str, str] = {}  # file with a cut -> the text on disk that the person was told about
         # P0.7: Per-session isolated event bus, context policy, and cancellation ownership
         self._sessions_lock = threading.RLock()
@@ -2703,6 +2714,7 @@ class StudioKernel:
                 if self._active_coding_runners.get(tid) is runner:
                     self._active_coding_runners.pop(tid, None)
                     self._arm_front_refresh()
+            self.on_save.ring()
 
         if final_receipt:
             thinking_txt = str(final_receipt.get("thinking_text") or "")
@@ -3222,6 +3234,7 @@ class StudioKernel:
         self.hippocampal_index.set_confidence_config(RouterConfidenceConfig.from_config_values(vals))
         self._sync_reflection_monitors(vals)
         self._sync_gateway_config(vals)
+        self._follow_saves()
         self.emit("state_sync", {"reason": "studio_config_updated", "updated": res["updated"]})
         return {"ok": True, **self.get_studio_config(), "updated": res["updated"], "applied_live": res["applied_live"], "requires_restart": res["requires_restart"]}
 
@@ -6695,18 +6708,93 @@ class StudioKernel:
                     return b
         return None
 
-    def read_changed_files(self) -> list[str]:
+    def in_the_way(self) -> bool:
+        """Whether a question, an answer, an agent or a join is under way. Then nothing is read or compiled ahead."""
+        with self._lock:
+            return bool(
+                self._closed or self._syncs or self._asking or self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth
+            )
+
+    def read_saved_files(self, names: Collection[str]) -> list[str]:
+        """These loaded files have been saved: take over their text now. Returns those that were looked at.
+
+        A file that is gone or hidden is left to the question, and the person hears of it all only then.
+        """
+        shown = [n for n in names if self.model_may_see(n)]
+        done = [n for n in names if n not in shown]
+        self.read_changed_files(shown, done)
+        return done
+
+    def compile_ahead(self) -> None:
+        """Compile what the next question would have to, one file after the other. Nothing is joined and no file has to leave.
+
+        The finished bricks wait on the server. Raises NotNow when a question comes or a text is not the newest any more, or
+        when the server is busy or has little room.
+        """
+        adapter = self.adapter
+        if not isinstance(adapter, HeliosAdapter) or not self._adapter_holds_kv():
+            return
+        with self._lock:
+            revision, forgotten, tid = self.bus_revision, self._fronts.forgotten, self.active_thread_id
+            model = self._asked_model[1] if self._asked_model[0] is adapter else ""
+        texts: dict[str, Any] = {}  # brick -> hash of the text that is compiled
+
+        def before(brick_id: str) -> None:
+            with self._lock:
+                brick = next((b for b in self.active_bricks if b["id"] == brick_id), None)
+                if self.in_the_way() or self.bus_revision != revision or brick is None:
+                    raise NotNow
+                seen = {n: self._looked_at.get(n) for n in _files_of(brick)}
+                texts[brick_id] = brick.get("content_hash")
+            for name, look in seen.items():
+                try:
+                    if look and look[0] != _stamp((self.workspace_root / name).stat()):
+                        raise NotNow
+                except OSError:
+                    raise NotNow from None
+            said = adapter.metrics()
+            room = full_card.Room(said)
+            if not room.known or said.get("flare_pending_requests") or int(said.get("flare_active_requests") or 0) > OnSave.MOST_BESIDE:
+                raise NotNow
+            answer = room.for_answer(getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS))
+            if room.for_bricks(self._files_on_card()) + answer > room.free:  # as `make_room` counts for a question
+                raise NotNow
+
+        with self._chat_scope(tid):
+            view = self._effective_chat_view(tid)
+            if view.horizon_rank is not None or view.strip_summaries:
+                return  # such a conversation joins its own bricks and keeps none
+            plan = adapter.begin_plan()
+            plan.before, plan.made = before, {}
+            try:
+                self._sync_kv(None, model, view, True, None, plan)
+            finally:
+                with self._lock:
+                    keep = self._fronts.forgotten == forgotten and not self._closed
+                    here = {b["id"]: b for b in self.active_bricks if keep and b.get("content_hash") == texts.get(b["id"])}
+                    for i, handle in plan.made.items():
+                        if (b := here.get(i)) is None:
+                            self.on_save.nobody_needs_it()
+                            continue
+                        old = self.on_save.compiled(i, handle, _files_of(b))
+                        adapter.hold(self, [handle], {old} - set(self._active_helios_ids.values()) - plan.handles)
+                        b.update(helios_brick_id=handle, residency="VRAM_ACTIVE")
+                adapter.finish_plan(plan, self, None)
+
+    def read_changed_files(self, saved: Optional[Collection[str]] = None, done: Optional[list[str]] = None) -> list[str]:
         """A question is about the files as they are on disk now. Returns the lines that tell what was read again.
 
         Another editor, Git or a command may have changed a loaded file. As long as time, size and number of a file are
         those of the last look, nothing is read. A new text is taken over as if it had been saved in Studio.
+        `saved`: no question, only these files have just been saved (see `read_saved_files`).
         """
+        ahead = saved is not None
         with self._lock:
             left = any(
                 not (self.workspace_root / f).exists() for b in self.active_bricks
                 if b.get("ttl_turns") is None and b.get("kind") in ("file", "subdoc", "crate") for f in _files_of(b)
             )
-        if left:
+        if left and not ahead:
             self.list_files(actor="human", include_hashes=False)  # perhaps it has another name
         with self._lock:
             loaded: dict[str, list[tuple[Any, Any]]] = {}
@@ -6721,13 +6809,17 @@ class StudioKernel:
         with self._lock:
             for name in {f for b in self.active_bricks for f in _files_of(b)} & set(self._away):
                 del self._away[name]  # the person has loaded it again by hand
-        back = [name for name in list(self._away) if self._bring_back(name)]
+        back = [name for name in list(self._away) if self._bring_back(name)] if not ahead else []
         for name, bricks in loaded.items():
+            if ahead and name not in saved:
+                continue
+            if done is not None:
+                done.append(name)
             path = self.workspace_root / name
             try:
                 looked = time.time_ns()
                 st = path.stat()
-                now = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+                now = _stamp(st)
                 if self._looked_at.get(name) == (now, bricks):
                     continue
                 text: Optional[str] = self.guardrails.safe_read_text(name, actor="human", max_bytes=None)[0]
@@ -6735,7 +6827,12 @@ class StudioKernel:
                 text = None
             except (OSError, AccessDeniedByGuardrail):
                 continue  # cannot be read just now: as before
+            if ahead and text is None:
+                continue
             with self._lock:
+                if ahead and self.in_the_way():  # it must not get another text now
+                    done.remove(name)
+                    break
                 what = self._take_over(name, text)
                 if what:
                     self._touch([str(b["id"]) for b in self.active_bricks if name in _files_of(b)])
@@ -6747,10 +6844,17 @@ class StudioKernel:
                     self._looked_at[name] = now, [(i, h) for i, h in bricks] if not what else [
                         (b["id"], b.get("content_hash")) for b in (*self.active_bricks, *self.vault_bricks.values()) if b["id"] in ids
                     ]
+        if ahead:
+            self._read_ahead.update({**dict.fromkeys(again, "again"), **dict.fromkeys(cut, "cut")})
+        else:
+            early, self._read_ahead = self._read_ahead, {}
+            for name, what in early.items():
+                if name in loaded and name not in (*again, *gone, *cut):
+                    (again if what == "again" else cut).append(name)
         lines = [f"{_some(names)} {words}" for names, words in (
             (again, "changed on disk, read again"), (gone, "not on disk now. It comes back by itself when it is there again"), (back, "on disk again, back on the deck"),
             (cut, "changed on disk, and the place of a cut cannot be found any more. The model does not get it until you decide"),
-        ) if names]
+        ) if names and not ahead]
         if again or gone or back:
             self._save_persisted_vault()
             self.emit("state_sync", {"reason": "files_changed_on_disk", "bus_revision": self.bus_revision})
@@ -9249,7 +9353,10 @@ class StudioKernel:
         if self._not_forgotten:
             self._finish_forgetting()
         if override_bricks is None and (for_question or self._active_coding_runners):
-            return self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
+            res = self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
+            self._asked_model = (self.adapter, model_id)
+            self.on_save.asked({str(m["helios_brick_id"]) for m in res["brick_meta"]})
+            return res
         return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
 
     def _sync_kv_once(
@@ -9268,6 +9375,8 @@ class StudioKernel:
         plan = adapter.begin_plan() if isinstance(adapter, HeliosAdapter) and not narrowed else None
         published = None
         self._note_lost(plan.resident if plan else None)
+        with self._lock:
+            self._syncs += 1
         try:
             result = self._sync_kv(override_bricks, model_id, view, skip_mount, system_prompt, plan)
             if plan is not None:
@@ -9303,14 +9412,27 @@ class StudioKernel:
             tries -= 1  # another question made room meanwhile
             override_bricks, refused = None, 0
         finally:
+            with self._lock:
+                self._syncs -= 1
             if plan is not None:
                 plan.adapter.finish_plan(plan, self, published)
                 if published is not None:
                     self._drop_old_copies()
+            self._follow_saves()
         if refused:
             override_bricks = None  # they are on the bus by now, and some of them leave it
             self.make_room(refused=refused)
         return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused)
+
+    def _follow_saves(self) -> None:
+        """Tell the watcher which files are loaded now, and that something has ended."""
+        with self._lock:
+            on = not self._closed and self.config_store.get("compile_on_save") == "on" and isinstance(self.adapter, HeliosAdapter)
+            files = {
+                str(f) for b in self.active_bricks if b.get("ttl_turns") is None and not b.get("cut_and_changed") for f in _files_of(b)
+            } if on else ()
+        self.on_save.follow(files)
+        self.on_save.ring()
 
     # ------------------------------------------------------------------
     # A full card
@@ -9503,6 +9625,8 @@ class StudioKernel:
                 self.bus_revision += 1
                 self._hold_cuts()
 
+        ahead = plan is not None and plan.before is not None  # compile only, and leave everything else to the question
+
         # A local plan can skip extraction only after checking registry liveness.
         fast_key_prefix: Optional[tuple[Any, ...]] = None
         if override_bricks is None and not is_narrowed_view and skip_mount:
@@ -9593,6 +9717,8 @@ class StudioKernel:
         if inline_bricks and (not gpu_bricks or only_one and len(gpu_bricks) == 1 and not self._coding_symbol_anchor):
             gpu_bricks.append(inline_bricks.pop())
 
+        if ahead and not gpu_bricks:
+            return {}
         if not gpu_bricks:
             with self._lock:
                 orphan_ids = list(self._active_helios_ids.keys())
@@ -9665,7 +9791,8 @@ class StudioKernel:
         with self._lock:
             prev_mounted_ids = list(self._last_mounted_brick_ids)
             pending_edit_ctx = self._pending_edit_context
-            self._pending_edit_context = None
+            if not ahead:
+                self._pending_edit_context = None
             if system_prompt is not None and str(system_prompt).strip():
                 self._default_brick_system_prompt = str(system_prompt)
             eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
@@ -9696,7 +9823,7 @@ class StudioKernel:
                 body = self._whole_pages(_format_brick_body(b), eff_sys_prompt if b.get("tier") == "T0" else None)
                 with self._lock:
                     is_patch_pending = b["id"] in self._pending_patch_ids
-                    if is_patch_pending:
+                    if is_patch_pending and not ahead:
                         self._pending_patch_ids.discard(b["id"])
                 eff_primer = None if b.get("tier") == "T0" else fronts[str(b["id"])][0] if fronts else stable_primer
                 cur_key = (
@@ -9764,6 +9891,8 @@ class StudioKernel:
                     ex_kind = "patch" if (is_patch_pending or text_changed) else "extract"
                     if isinstance(self.adapter, HeliosAdapter) and b.pop("last_mount_source", None):
                         b.pop("state_kind", None)  # whole again
+                if ahead:
+                    continue
                 with self._lock:
                     self._active_brick_keys[b["id"]] = cur_key
                     self._handle_keys[new_hid] = cur_key
@@ -9912,6 +10041,8 @@ class StudioKernel:
             return mount_res, meta_list, extract_total_ms
 
         mount_res, brick_meta, extract_total_ms = _do_extract_and_mount()
+        if ahead:
+            return {}
         page_map = {m["id"]: m for m in brick_meta}
 
         # Evict any orphan bricks that were previously tracked on the GPU bus but are no longer active
@@ -14287,9 +14418,15 @@ class StudioKernel:
             model_id = req_model
         else:
             model_id = str(health.get("model_id") or getattr(active_adapter, "default_model", None) or "qwen4")
-        self.read_changed_files()
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
+        with self._lock:
+            self._asking.add(gen_id)  # from here on no file gets another text ahead of the question
+        try:
+            self.read_changed_files()
+        except BaseException:
+            self._asking.discard(gen_id)
+            raise
         w0_before = self.working_memory.snapshot()
         think_acc: list[str] = []
         tool_transcript = ""
@@ -14799,7 +14936,9 @@ class StudioKernel:
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
                 self._pinned_generations.pop(gen_id, None)
+                self._asking.discard(gen_id)
                 self._needed_now.pop(gen_id, None)
+            self.on_save.ring()
             if use_native_kv:
                 self._arm_front_refresh()
 
@@ -17630,6 +17769,7 @@ class StudioKernel:
                 self._front_timer.cancel()
             self._parked.clear()
             self._spares.clear()
+        self.on_save.close()
         self._fronts.close()
         try:
             self.evict_mounted_bricks()
