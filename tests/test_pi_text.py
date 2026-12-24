@@ -51,19 +51,36 @@ def test_the_pretended_engine_is_as_strict_as_the_real_one() -> None:
 
 
 @pytest.fixture
-def daemon(tmp_path: Path, serve: Any, monkeypatch: Any) -> Any:  # noqa: F811
+def new_daemon(tmp_path: Path, serve: Any, monkeypatch: Any) -> Any:  # noqa: F811
+    """Each call ends the one before, as `kvdeck pi` does when Pi ends."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     ws = tmp_path / "ws"
     ws.mkdir()
     for name, size in (("alpha.py", 7), ("beta.py", 17)):
         (ws / name).write_text(source(name, size))
     engine, url = serve()
-    rt, d = build_daemon_from_args(build_kvdeckd_arg_parser().parse_args(["--workspace", str(ws), "--port", "0", "--backend", url]))
-    d.engine = engine
-    d.start()
-    yield d
-    d.stop()
-    rt.close()
+    running: list[Any] = []
+
+    def end() -> None:
+        while running:
+            d = running.pop()
+            d.stop()
+            d.runtime.close()
+
+    def new(*args: str) -> Any:
+        end()
+        d: Any = build_daemon_from_args(build_kvdeckd_arg_parser().parse_args(["--workspace", str(ws), "--port", "0", "--backend", url, *args]))[1]
+        d.engine = engine
+        d.start()
+        running.append(d)
+        return d
+    yield new
+    end()
+
+
+@pytest.fixture
+def daemon(new_daemon: Any) -> Any:
+    return new_daemon()
 
 
 class Pi:
@@ -218,6 +235,59 @@ def test_pi_compacts_the_conversation(pi: Pi) -> None:
     pi.read("beta.py")
     pi.request()
     assert grows(pi.sent)
+
+
+def test_another_daemon_goes_on_with_the_conversation(pi: Pi, new_daemon: Any) -> None:
+    """`pi -c`: Pi's own file has nothing of what was appended to its requests."""
+    pi.read("alpha.py")
+    pi.request()
+    pi.edit("alpha.py", "class Config:", "class Config(Base):")
+    pi.d.runtime._pending_notices.append("beta.py is not loaded any more.")
+    pi.request()
+    pi.add("assistant", "Done.")
+    pi.d.runtime._pending_notices.append("nobody has heard this yet")
+    pi.d = new_daemon()
+    pi.add("user", "Go on")
+    text = pi.request()
+    assert "no longer holds" not in text and text.count("SIGNATURE_BREAKING") == 1  # this daemon does not know, and says nothing
+    assert text.count("beta.py is not loaded any more.") == text.count("nobody has heard this yet") == 1 and grows(pi.sent)
+    pi.d = new_daemon()
+    pi.add("assistant", "Done.")
+    pi.add("user", "And now?")
+    assert pi.request().count("nobody has heard this yet") == 1 and grows(pi.sent)
+    for old, new, times in (("(Base)", "(Other)", 2), ("(Other)", "(Third)", 3)):  # its numbers begin anew, so the words may be the same
+        pi.edit("alpha.py", f"class Config{old}:", f"class Config{new}:")
+        pi.request()
+        assert pi.request().count("SIGNATURE_BREAKING") >= times and grows(pi.sent)
+
+
+@pytest.mark.parametrize("why", ["another conversation", "damaged", "no session"])
+def test_what_another_daemon_does_not_say(pi: Pi, new_daemon: Any, why: str) -> None:
+    more = ["--no-session"] if why == "no session" else []
+    if more:
+        pi.d = new_daemon(*more)
+    pi.d.runtime._pending_notices.append("a note")
+    assert "a note" in pi.request()
+    pi.d.runtime._pending_notices.append("a later note")
+    pi.d = new_daemon(*more)
+    folder = pi.ws / ".kv_os/pi_told"
+    if why == "no session":
+        assert not folder.exists()
+    elif why == "damaged":
+        for f in folder.iterdir():
+            f.write_text('{"began": 3}')
+    else:
+        pi.messages.pop()
+        pi.add("user", "What is hidden_size?")  # the same words at another time
+    assert "a note" not in pi.request() and "a later note" not in pi.request()
+
+
+def test_a_conversation_without_anything_to_say_leaves_no_file(pi: Pi, new_daemon: Any) -> None:
+    pi.request()
+    pi.read("alpha.py")
+    pi.request()
+    pi.d = new_daemon()
+    assert not (pi.ws / ".kv_os/pi_told").exists()
 
 
 @pytest.mark.parametrize("cut", ["the middle", "another branch"])

@@ -25,7 +25,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
@@ -413,6 +413,14 @@ class ConstitutionalWatcher:
     def compiled_rule_handles(self) -> set[str]:
         with self._lock:
             return {r.brick_handle for r in self.rules.values() if r.brick_handle}
+
+    def forget_lost(self, there: Collection[str]) -> None:
+        """The server was started anew: rules that it does not have are compiled again before their next use."""
+        with self._lock:
+            lost = [r for r in self.rules.values() if r.brick_handle and r.brick_handle not in there]
+        for pack in lost:
+            self.adapter.evict_exact_handle(pack.brick_handle)  # or the adapter would take it for loaded
+            pack.brick_handle = None
 
     def compile_rules(
         self,

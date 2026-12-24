@@ -1817,7 +1817,7 @@ class HeliosAdapter:
             return {"supported": False, "status": 404, "reason": self._offload_status_reason}
         return {"supported": False, "status": st, "error": data.get("error", f"HTTP {st}")}
 
-    def _rows(self) -> Optional[dict[str, dict[str, Any]]]:
+    def brick_rows(self) -> Optional[dict[str, dict[str, Any]]]:
         """The server's list of bricks by handle. None: no list."""
         said = self.list_engine_bricks()
         rows = said.get("data", said).get("bricks")
@@ -1829,7 +1829,7 @@ class HeliosAdapter:
         They leave without the states when memory would fall under its reserve or the server refuses, and are then compiled
         again before their next use; with `strip=False` they then stay where they are. `there` is the server's list afterwards: short of memory, it deletes bricks silently.
         """
-        before = self._rows() or {}
+        before = self.brick_rows() or {}
         sizes = [int((before.get(h) or {}).get("vram_bytes") or 0) for h in handles]
         here = urllib.parse.urlparse(self.base_url).hostname in ("127.0.0.1", "localhost", "::1")
         whole = all(sizes) and (not here or host_memory.room_above_floor(sum(sizes)))  # elsewhere only the server can tell
@@ -1839,7 +1839,7 @@ class HeliosAdapter:
         if strip and whole and not res["ok"] and res["status"] != 404:
             res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=True)
             whole = False
-        there = self._rows()
+        there = self.brick_rows()
         for h in handles:
             now = (there or {}).get(h) or {"tier": "ram", "state_stripped": not whole}
             if now.get("tier") != "vram":
@@ -1939,7 +1939,7 @@ class HeliosAdapter:
                         self._reloaded.discard(hid)
                     else:
                         self._reloaded.add(hid)
-            rows = self._rows() if self._away.keys() & set(brick_ids) else None
+            rows = self.brick_rows() if self._away.keys() & set(brick_ids) else None
             for h in self._away.keys() & set(brick_ids):  # the handle is made of its text, front, opening and model
                 left, now = self._away[h], (rows or {}).get(h) or {"state_stripped": True}
                 if now.get("tier") == "vram" and not now.get("state_stripped") and all(
@@ -2804,9 +2804,18 @@ class HeliosAdapter:
                     if cached is not None:
                         expected_pages += _coerce_nonneg_int(cached.get("pages"), 0)
         before = self.metrics()
+        with self._cache_lock:  # until the server has said how it went, none of them counts as loaded
+            unsure = {hid: self._away.get(hid) for hid in handles if hid in self._id_to_key}
+            self._away.update(dict.fromkeys(unsure, {"unfit": True}))
         st, res = self._post("/v1/kv/evict", {"brick_ids": handles}, timeout=30)
         if st == 200:
             self.invalidate_cache_ids(handles, retired=True)
+        elif st < 500:  # it has refused, and they are as they were
+            with self._cache_lock:
+                for hid, was in unsure.items():
+                    self._away.pop(hid, None)
+                    if was is not None:
+                        self._away[hid] = was
         after = self.metrics()
         leaked_pages = 0
         if isinstance(res, dict) and res.get("leaked_pages") is not None:

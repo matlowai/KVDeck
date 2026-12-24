@@ -388,10 +388,13 @@ class WorkspaceKVTools:
 
     def damage(self) -> list[str]:
         """What to tell the person at the start: rules or cuts that cannot be read, one line each."""
-        self.cuts.look()
-        lost = f"{self.cuts.damage[0].upper()}{self.cuts.damage[1:]}, so no file is loaded. Open this folder in KVDeck Studio to decide." if self.cuts.damage else ""
+        lost = self.damaged_cuts()
         shut = f"{self.cuts.closed[0].upper()}{self.cuts.closed[1:]}. If you cut something out of a file in KVDeck Studio, it is loaded here." if self.cuts.closed else ""
         return [line for line in (self.rules.damage(), lost, shut) if line]
+
+    def damaged_cuts(self) -> str:
+        self.cuts.look()
+        return f"{self.cuts.damage[0].upper()}{self.cuts.damage[1:]}, so no file is loaded. Open this folder in KVDeck Studio to decide." if self.cuts.damage else ""
 
     def _cut_name(self, rel_path: str) -> str:
         from kvlink.studio.cuts import one_name
@@ -540,9 +543,9 @@ class WorkspaceKVTools:
         """Write/overwrite a file inside workspace (gated before disk write) and CoW hot-patch its KV brick."""
         rel_str, full = self.resolve_safe_path(path)
         if full.is_file() and self.has_cut(rel_str):  # the model does not know the whole text and would delete the rest
-            from kvlink.studio.cuts import WHOLE
+            from kvlink.studio.cuts import WAITS, WHOLE
 
-            raise WorkspaceSecurityError(WHOLE.format("edit"))
+            raise WorkspaceSecurityError(WAITS if self.cuts.damage else WHOLE.format("edit"))
         if self._on_before_write is not None:
             veto = _extract_veto(self._on_before_write(rel_str, content), "write", {"path": rel_str})
             if veto is not None:
@@ -668,7 +671,9 @@ class WorkspaceKVTools:
         if not full.exists():
             raise FileNotFoundError(f"Workspace file not found: {shown_name(rel_str)}")
         if self.has_cut(rel_str):
-            raise WorkspaceSecurityError("The person cut something out of this file. Change it with old_text and new_text, not by line numbers.")
+            from kvlink.studio.cuts import WAITS
+
+            raise WorkspaceSecurityError(WAITS if self.cuts.damage else "The person cut something out of this file. Change it with old_text and new_text, not by line numbers.")
         if not edits:
             raise ValueError("hashline_edits must be a non-empty list of edits")
 

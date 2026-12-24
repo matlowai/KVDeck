@@ -45,6 +45,11 @@ class CardRoom:
         self._aside.discard(lid)
         self._stay.discard(lid)
 
+    def tell(self, line: str) -> None:
+        """For the person, with what comes next on the screen."""
+        if line and line not in self._untold:
+            self._untold.append(line)
+
     def told(self) -> list[str]:
         """The lines for the person that were not shown yet."""
         lines, self._untold = self._untold, []

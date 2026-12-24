@@ -27,6 +27,7 @@ import shlex
 import tempfile
 import threading
 import time
+import urllib.error
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
@@ -1039,17 +1040,32 @@ class KVOSRuntime:
 
     def _compile_file(self, rel_path: str, content: str, *, replace: bool = False) -> dict[str, Any]:
         """Compile one file behind its front. `replace` lets the server drop all older versions of the file."""
-        body = self.bridge.whole_pages(_brick_body(rel_path, content))
         try:
+            body = self.bridge.whole_pages(_brick_body(rel_path, content))  # asks the server too
             return self.room.fit(  # the front is asked for each time: files in it may have made room
                 lambda: self._compile_behind(rel_path, body, content, self._front_for(rel_path), replace=replace),
                 lid=rel_path, tokens=estimate_tokens(body),
             )
         except RuntimeError as exc:
             alone = not self._front_for(rel_path)
+            had = self._compiled.get(self._handles.get(rel_path, ""))
             if rel_path in self._mounted:  # its brick is gone or has an old text
                 self.yoink_brick(rel_path, keep_in_ram=False)
+            if had is not None and had.content != content and rel_path in self._handles:
+                self._drop_old_text(rel_path)
             raise FileNotLoaded(rel_path, exc, alone=alone) from exc
+
+    def _drop_old_text(self, rel_path: str) -> None:
+        """A parked file has another text by now. /reload-brick must not bring the old one back; a saved branch may still use it."""
+        old = self._handles.pop(rel_path)
+        self._content_shas.pop(rel_path, None)
+        self._ram_warm.discard(rel_path)
+        self.room.forget(rel_path)
+        if not self.session_tree.is_handle_referenced(old):
+            self._evict_exact_handle_safe(old)
+            self._ram_handles.discard(old)
+            self._handle_to_logical.pop(old, None)
+            self._handle_tokens.pop(old, None)
 
     def _compile_behind(self, rel_path: str, body: str, content: str, front: tuple[tuple[str, str], ...], *, replace: bool = False) -> dict[str, Any]:
         """Compile this text behind slot 0 and these files, given as (name, text), and note how the brick was made."""
@@ -1063,11 +1079,8 @@ class KVOSRuntime:
         handle = str(info["helios_brick_id"])
         if not info.get("cached"):
             self._stripped_handles.discard(handle)
-        elif handle in self._ram_handles:  # the very brick that was parked
-            if not hasattr(self.adapter, "park_bricks"):
-                self.adapter.reload_bricks([handle])
-            elif not self._bring_back(handle):
-                return self._compile_behind(rel_path, body, content, front, replace=replace)
+        elif handle in self._ram_handles and not self._bring_back(handle):  # the very brick that was parked
+            return self._compile_behind(rel_path, body, content, front, replace=replace)
         self._compiled = {h: made for h, made in self._compiled.items() if h in self._handle_to_logical}
         self._compiled[handle] = _Compiled(front, body, content, self.tools.cuts.look(), self._t0_text)
         return info
@@ -1109,7 +1122,7 @@ class KVOSRuntime:
     def _park_handles(self, handles: list[str], *, strip: bool) -> dict[str, Any]:
         """Move bricks to host RAM and remember which of them lost their recurrent state."""
         res = self.adapter.offload_bricks(handles, target="ram", strip_state=strip)
-        if strip and res.get("ok", True):
+        if strip and res.get("status") != 404:  # after any other error it may have been done all the same
             self._stripped_handles.update(handles)
         return res
 
@@ -1126,7 +1139,11 @@ class KVOSRuntime:
 
     def _bring_back(self, handle: str) -> bool:
         """A parked brick is on the card again as it was. False: it is lost or has no state, and has to be compiled."""
-        if handle not in self._stripped_handles and self.adapter.bring_back(handle):
+        if not hasattr(self.adapter, "park_bricks"):
+            back = self.adapter.reload_bricks([handle]).get("ok", True)
+        else:
+            back = handle not in self._stripped_handles and self.adapter.bring_back(handle)
+        if back:
             return True
         self._evict_exact_handle_safe(handle)  # or the adapter would take it for loaded
         self._ram_handles.discard(handle)
@@ -1208,6 +1225,7 @@ class KVOSRuntime:
         if self._following or self.tools.cuts.empty():
             return
         self._following = True
+        out = False
         try:
             files_first = sorted(self._mounted, key=lambda lid: not self.tools.has_cut(lid.partition("::")[0]))  # then those behind them
             for lid in files_first:
@@ -1216,11 +1234,41 @@ class KVOSRuntime:
                 try:
                     self.mount_file_text(lid, self._text_now(lid))
                 except (CutWaits, FileNotLoaded, OSError) as exc:
+                    out = True
                     if lid in self._mounted:
                         self.yoink_brick(lid, keep_in_ram=False)
                     self._pending_notices.append(f"{shown_name(lid)} is not loaded any more. {WAITS}" if isinstance(exc, CutWaits) else str(exc))
         finally:
             self._following = False
+            if out and self.tools.cuts.damage:  # damaged while the chat runs: once, not for every file
+                self.room.tell(self.tools.damaged_cuts())
+
+    def _load_what_the_server_lost(self) -> bool:
+        """The server has refused a question. Load again what it does not have, or has not as KVDeck thinks: it was started
+        anew, or a request before has gone wrong halfway. False: that was not the reason."""
+        rows = self.adapter.brick_rows() if hasattr(self.adapter, "brick_rows") else None
+        if rows is None:
+            return False
+        lost = {
+            h for h in self._active_engine_ids()
+            if (row := rows.get(h)) is None or row.get("tier", "vram") != "vram" or row.get("state_stripped") and h not in self._stripped_handles
+        }
+        for h in lost:
+            self._evict_exact_handle_safe(h)  # or the adapter would take it for loaded
+            self._vram_handles.discard(h)
+        self.watcher.forget_lost(rows)
+        if self._t0_handle in lost:
+            self._t0_handle = None
+            self.ensure_t0_anchor()
+        for lid in [lid for lid in self._mounted if self._handles.get(lid) in lost]:
+            try:
+                self.mount_file_text(lid, self._compiled[self._handles[lid]].content)
+            except FileNotLoaded as exc:
+                if lid in self._mounted:
+                    self.yoink_brick(lid, keep_in_ram=False)
+                self._pending_notices.append(str(exc))
+                self.room.tell(str(exc))
+        return bool(lost)
 
     def _has_any_referenced_handle_for(self, rel_path: str) -> bool:
         """True if ANY historical or active handle for `rel_path` is pinned by SessionTree."""
@@ -1521,8 +1569,8 @@ class KVOSRuntime:
         if self._before_a_cut(hid):
             return {"ok": True, "recompiled": True, **self.mount_file_text(rel_path, self._text_now(rel_path))}
         clashes = self.capability().native_kv_bricks and rel_path not in self._mounted and self._front_clashes(rel_path)
-        knows = hasattr(self.adapter, "park_bricks")  # and says whether the same brick came back
-        if clashes or knows and hid in self._ram_handles and not self.room.fit(
+        knows = hasattr(self.adapter, "park_bricks") or self.capability().native_kv_bricks  # whether the same brick came back
+        if clashes or knows and hid not in self._vram_handles and not self.room.fit(
             lambda: self._bring_back(hid), lid=rel_path, tokens=self._handle_tokens.get(hid, 0)
         ):
             old = hid
@@ -1679,9 +1727,7 @@ class KVOSRuntime:
                 missing_lids.append(lid)
 
         to_reload = [th for _, th in to_reload_pairs]
-        if to_reload and not hasattr(self.adapter, "park_bricks"):
-            self.adapter.reload_bricks(to_reload)
-        elif to_reload:
+        if to_reload and (hasattr(self.adapter, "park_bricks") or not self.adapter.reload_bricks(to_reload).get("ok", True)):
             for pair in list(to_reload_pairs):
                 try:
                     back = self._bring_back(pair[1])
@@ -2411,6 +2457,15 @@ class KVOSRuntime:
 
         return whole()
 
+    def _ask_with_all(self, *question: Any) -> Iterator[dict[str, Any]]:
+        """`_ask`, and once more if the server has said no because it did not have all that is loaded."""
+        try:
+            return self._ask(*question)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (400, 409) or not self._load_what_the_server_lost():  # it does not know a brick; it is parked
+                raise
+        return self._ask(*question)
+
     def run_turn(
         self,
         user_prompt: str,
@@ -2432,7 +2487,7 @@ class KVOSRuntime:
         self.extensions.emit("on_before_turn", {"prompt": user_prompt, "manifest": self.kv_manifest()})
         yield from self._card_lines()
         try:
-            stream = self.room.fit(lambda: self._ask(user_prompt, max_tokens, tools))
+            stream = self.room.fit(lambda: self._ask_with_all(user_prompt, max_tokens, tools))
         except ServerBusyError:
             yield from self._card_lines()
             raise

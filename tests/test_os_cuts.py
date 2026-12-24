@@ -278,6 +278,26 @@ def test_the_list_of_cuts(ws: Path, home: Path, start: Any, serve: Any, capsys: 
     assert "open.py is not loaded: " in out and "open_word" not in str(engine.requests) and "AGENTS_WORD" not in str(engine.requests)
 
 
+def test_the_list_is_damaged_while_a_chat_runs(ws: Path, home: Path, start: Any, serve: Any) -> None:  # noqa: F811
+    lists = [f for f in (home / ".local/state/kvlink/cuts").iterdir() if f.suffix == ".json"]
+    good, before = lists[0].read_bytes(), {n: (ws / n).read_bytes() for n in ("door.py", "open.py")}
+    engine, url = serve()
+    rt = KVOSRuntime(ws, HeliosAdapter(base_url=url), offline=True, enable_time_machine=False)
+    for name in ("door.py", "open.py"):
+        assert tool(rt, "read", path=name)["ok"]
+    lists[0].write_text("{}")
+    said = [ev["text"] for _ in range(2) for ev in rt.run_turn("Well?") if ev["type"] == "card_full"]
+    assert len(said) == 1 and "The list of cuts is damaged" in said[0]  # one sentence, whatever the number of files
+    assert rt._mounted == [] and "hunter2" not in str(engine.requests)
+    for name, args in (("write", {"content": "x"}), ("edit", {"old_text": "1", "new_text": "2"}), ("edit", {"hashline_edits": [{"anchor": "1:ab", "new_text": ""}]})):
+        res = tool(rt, name, path="open.py", **args)
+        assert not res["ok"] and "cannot be read now" in res["error"] and "cut something out of this file" not in res["error"]
+    assert lists[0].read_text() == "{}" and {n: (ws / n).read_bytes() for n in before} == before  # nothing is written over
+    lists[0].write_bytes(good)
+    assert tool(rt, "read", path="open.py")["ok"] and tool(rt, "read", path="door.py")["ok"] and "hunter2" not in str(engine.requests)
+    rt.close()
+
+
 def test_files_that_the_program_looks_up_itself(ws: Path, start: Any) -> None:
     def body(word: str) -> str:
         return f"---\nname: {word}\ndescription: about {word}\n---\n" + "".join(f"Line {i} for {word} here.\n" for i in range(20)) + f"SECRET of {word} is long enough.\n" + "The end of it all.\n" * 3

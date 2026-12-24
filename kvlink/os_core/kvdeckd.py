@@ -301,6 +301,10 @@ class KVDeckDaemon:
         self._not_checked: set[str] = set()
         self._added: dict[str, tuple[str, list[str]]] = {}  # message -> what was appended to it when it was the last one, and the events in that
         self._began: dict[str, tuple[str, str]] = {}  # first message -> (concept map, events) as the system prompt has them
+        self._talk = ""  # the first message of the conversation that Pi has open, if it is kept for `pi -c`
+        self._kept: dict[str, dict[str, tuple[str, list[str]]]] = {}  # such a conversation -> its part of `_added`
+        self._unsaved = self._recalled = False
+        self._from_before: set[str] = set()  # events that another daemon has told and this one does not know: they are not over
         self._hidden_touched: set[str] = set()  # hidden files that Pi has read or written: only the snapshots know them
         self._ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = ephemeral_dir
 
@@ -640,8 +644,13 @@ class KVDeckDaemon:
                         if user_text:
                             break
 
+            first = next((m for m in messages_in if m.get("role") != "system"), None)
+            begins = _message_key(first) if first else ""
+            # without a time in it the first message of another conversation could be the same
+            self._talk = begins if first and first.get("timestamp") and not rt.no_session else ""
+            if self._talk and begins not in self._began:
+                self._recall_told(begins)
             pending_notices = [n for n in rt._pending_notices if str(n or "").strip()]
-            begins = next((_message_key(m) for m in messages_in if m.get("role") != "system"), "")
             frozen = self._began.get(begins)
             concept_map = frozen[0] if frozen else rt._l3_concept_map
             mem_lines = [
@@ -715,6 +724,8 @@ class KVDeckDaemon:
             self.watchdog.record_prepare_turn(two_plane.t0_prefix_sha256, is_tool_turn=has_tool_results)
             if begins and frozen is None:
                 self._began[begins] = (concept_map, events)
+            if self._unsaved:
+                self._save_told()
             return {
                 "ok": True,
                 "system_prompt": eff_system_prompt,
@@ -749,20 +760,54 @@ class KVDeckDaemon:
         if last < 0 or messages[last].get("role") not in _APPENDABLE or not isinstance(messages[last].get("content"), (str, list)):
             return events, added, False
         told, now = [*_entries(events), *(e for _, entries in before.values() for e in entries)], _entries(events_now)
-        known = set(told)
+        if self._recalled:
+            self._from_before |= set(told) - set(now)
+            self._recalled = False
+        known = set(told) - self._from_before
         news = [e for e in dict.fromkeys(now) if e not in known]
-        over = [f"- no longer holds: {e.splitlines()[0].removeprefix('- ')}" for e in told if e not in now and "no longer holds: " not in e]
+        over = [f"- no longer holds: {e.splitlines()[0].removeprefix('- ')}" for e in told if e not in now and e in known and "no longer holds: " not in e]
         news += [e for e in dict.fromkeys(over) if e not in known]
         texts = [_extract_text_from_content(m.get("content")) for m in messages]
         texts += [a["text"] for a in added]
         fresh = [n.strip() for n in notices if not any(n.strip() in t for t in texts)]  # the result of an edit has it
+        self._from_before -= set(news)
         blocks = [f"{title}\n" + "\n".join(lines) for title, lines in (("### DECLARATIVE FILE NOTICES", fresh), ("### NEW L3 EVENTS", news)) if lines]
         if blocks:
             text, entries = before.get(last, ("", []))
             text = "\n\n".join([*filter(None, [text]), *blocks])
             self._added[_message_key(messages[last])] = text, [*entries, *news]
+            if self._talk:
+                self._kept.setdefault(self._talk, {}).update((key, self._added[key]) for i in {*before, last} if (key := _message_key(messages[i])))
+                self._unsaved = True
             added = [a for a in added if a["index"] != last] + [{"index": last, "text": text}]
         return events, added, True
+
+    # Pi's own file of a conversation does not have what was appended here. Another daemon that goes on with it (`pi -c`) reads
+    # it from the state folder, or the model would not learn that a file has changed or was put aside.
+
+    def _told_path(self, begins: str) -> Path:
+        return self.runtime._state_dir / "pi_told" / f"{begins[:32]}.json"
+
+    def _save_told(self, waiting: Sequence[str] = ()) -> None:
+        self._unsaved = False
+        kept = {"began": self._began[self._talk], "added": self._kept.get(self._talk, {}), "waiting": list(waiting)}
+        try:
+            self.runtime._atomic_write_bytes(self._told_path(self._talk), json.dumps(kept).encode())
+        except OSError:
+            pass  # only another daemon misses it
+
+    def _recall_told(self, begins: str) -> None:
+        try:
+            kept = json.loads(self._told_path(begins).read_bytes())
+            (concept_map, events), waiting = kept["began"], [str(n) for n in kept["waiting"]]
+            added = {str(key): (str(text), [str(e) for e in entries]) for key, (text, entries) in kept["added"].items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return
+        self._began[begins] = str(concept_map), str(events)
+        self._kept[begins] = added
+        self._added.update(added)
+        self._recalled = True
+        self.runtime._pending_notices[:0] = waiting
 
     def _fields_for_pi(self, requested_max_tokens: Any) -> dict[str, Any]:
         """What Pi puts into its request for the engine."""
@@ -2346,6 +2391,12 @@ class KVDeckDaemon:
     def stop(self) -> None:
         srv = self._server
         self._server = None
+        if self._lock.acquire(timeout=1.0):  # not behind a long command
+            try:
+                if self._talk in self._began and (waiting := [n for n in self.runtime._pending_notices if str(n or "").strip()]):
+                    self._save_told(waiting)  # nobody has asked since
+            finally:
+                self._lock.release()
         if srv is not None:
             try:
                 srv.shutdown()
