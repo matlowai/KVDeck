@@ -647,6 +647,18 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "(one seed set, one model), too close to call."
         ),
     ),
+    ConfigField(
+        key="second_reader",
+        group="keystone",
+        label="Second reader",
+        kind="select",
+        default="off",
+        choices=("off", "on"),
+        description=(
+            "on: if the model keeps going round in circles over loaded files, KVDeck also asks the same question with the files as "
+            "plain text and shows the answer that is ready first."
+        ),
+    ),
     # --- Lightning-5M (5M-Token Tier) Opt-In ---
     ConfigField(
         key="lightning_5m_enabled",

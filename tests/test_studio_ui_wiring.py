@@ -715,7 +715,7 @@ class TestStudioV051FrontendHooksAndRenderers(unittest.TestCase):
             "5.96 GiB FP8 @ 5M tok",
             "4.1–11.1 ms SM120 scan",
             "25.2 µs virtual MRoPE scatter",
-            "cfg-field-compose_mode",
+            "cfg-field-${key}",
             "strict_systems_engineer_starter",
             "exploratory_architect_starter",
             "B10 Cascading Tombstones",

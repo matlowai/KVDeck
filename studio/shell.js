@@ -2511,6 +2511,7 @@ async function sendChatMessage(explicitMsg = null) {
             if (r.kvlink_loop) updateLoopPill(r.kvlink_loop);
             const loopStr = r.p_loop !== null && r.p_loop !== undefined ? ` · p_loop ${Number(r.p_loop).toFixed(2)}` : "";
             metaEl.textContent = `TTFT ${r.ttft_ms}ms · ${r.decode_tps} tok/s · ${r.completion_tokens}t · compose ${r.compose_ms}ms${loopStr}`;
+            if (r.second_reader?.note) metaEl.textContent = `${r.second_reader.note} ${metaEl.textContent}`;
           }
           window.dispatchEvent(new CustomEvent("kvlink:chat-done", { detail: { msg, ok: true, content: contentAcc, receipt: r || null } }));
         },

@@ -274,24 +274,25 @@ export function createSettingsModalController({
     }
   }
 
-  /** How loaded files are joined in this workspace. Names and text come from the server, so a new way needs no change here. */
-  async function renderComposeModeRow(row) {
+  /** A setting of this workspace with a few choices. Names and text come from the server, so a new choice needs no change here. */
+  async function renderChoiceRow(row, key) {
+    const id = `set-${key.replaceAll("_", "-")}`;
     const show = (config) => {
-      const field = (config.schema || []).find((f) => f.key === "compose_mode");
+      const field = (config.schema || []).find((f) => f.key === key);
       if (!field?.choices) return;
-      const now = config.values.compose_mode;
+      const now = config.values[key];
       row.innerHTML = `
         <div>
-          <label class="setting-row-title" for="set-compose-mode">${escapeHtml(field.label)}</label>
+          <label class="setting-row-title" for="${id}">${escapeHtml(field.label)}</label>
           <div class="setting-row-desc">${escapeHtml(field.description)}</div>
         </div>
-        <select id="set-compose-mode" class="select select-sm" style="flex:0 0 auto;">
+        <select id="${id}" class="select select-sm" style="flex:0 0 auto;">
           ${field.choices.map((c) => `<option value="${escapeHtml(c)}"${c === now ? " selected" : ""}>${escapeHtml(c)}</option>`).join("")}
         </select>`;
       row.hidden = false;
       row.querySelector("select").addEventListener("change", async (ev) => {
         try {
-          show(await requestJson("/api/studio/config", { method: "POST", body: { compose_mode: ev.target.value } }));
+          show(await requestJson("/api/studio/config", { method: "POST", body: { [key]: ev.target.value } }));
           row.querySelector("select").focus();
         } catch (err) {
           ev.target.value = now;
@@ -334,8 +335,10 @@ export function createSettingsModalController({
         </div>
       </div>
       <div id="set-compose-mode-row" class="setting-row" hidden></div>
+      <div id="set-second-reader-row" class="setting-row" hidden></div>
     `;
-    renderComposeModeRow(host.querySelector("#set-compose-mode-row"));
+    renderChoiceRow(host.querySelector("#set-compose-mode-row"), "compose_mode");
+    renderChoiceRow(host.querySelector("#set-second-reader-row"), "second_reader");
 
     host.querySelector("#set-shy-sleep")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;

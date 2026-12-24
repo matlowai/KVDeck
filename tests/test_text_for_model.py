@@ -164,6 +164,7 @@ pipeline_topology.py:read_platoear_adapter_metadata
 reflection_engine.py:SessionReflectionEngine.run_session_reflection
 server.py:StudioRequestHandler._serve_static
 server.py:_page_build_stamp
+second_reader.py:SecondReader.connect
 """
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {

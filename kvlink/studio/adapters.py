@@ -2059,6 +2059,14 @@ class HeliosAdapter:
             pass
         return out
 
+    def has_room_for(self, tokens: int) -> bool:
+        """Whether one more request of this size can start now and nobody waits. No, if the server does not say."""
+        m = self.metrics()
+        if not {"flare_free_request_slots", "flare_pending_requests", "flare_free_kv_pages", "flare_kv_page_tokens"} <= m.keys():
+            return False
+        free = m["flare_free_kv_pages"] * m["flare_kv_page_tokens"]
+        return m["flare_free_request_slots"] > 0 and m["flare_pending_requests"] == 0 and free >= tokens
+
     def _inspect_models_dpo_capability(self, models_payload: dict[str, Any]) -> None:
         """Inspect `/v1/models` for `flare.core_parameters` (baked core vs live dpo_scale)."""
         items = models_payload.get("data") or []
@@ -2803,7 +2811,9 @@ class HeliosAdapter:
         compose_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
+        line: Any = None,
     ) -> Iterator[dict[str, Any]]:
+        """`line` opens the connection instead (`second_reader.SecondReader`): asked once, and it can be ended from outside."""
         payload = self.build_completion_payload(
             model_id=model_id,
             messages=messages,
@@ -2834,7 +2844,7 @@ class HeliosAdapter:
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
 
-        with self._open_stream(req, float(timeout_s)) as resp:
+        with (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):

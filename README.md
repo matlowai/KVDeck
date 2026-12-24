@@ -446,6 +446,9 @@ kvlink-studio --backend http://127.0.0.1:8010 --workspace .
 `auto`, the default, uses `decay_blend` and in chats changes to `jepa_gdn_ortho_sym_norm` at 8 bricks; Studio's coding agent always uses `decay_blend`.
 With 9 and 17 bricks `decay_blend` got 778 and `jepa_gdn_ortho_sym_norm` 763 of 1,120 answers right (+1.3 points, 95% range -0.5 to +3.3), with 9 alone +3.4 (+1.1 to +6.1). One seed set, one model.
 
+**Second reader** (off by default, beside the setting above, Studio's chat only): now and then a model keeps going round in circles over files that are loaded as bricks. If it is on, KVDeck then asks the same question once more with the files as plain text and shows the answer that is ready first. An answer that has begun to appear always stays.
+Replayed on 1,737 saved answers, not yet measured live: it started for 16 of them. The longest wait went from 690 to 14 seconds with 24,000 tokens loaded, but the 690 seconds were one single answer that never ended; the mean wait went from 1.3 to 0.9 seconds. It needs a free place on a server that reports its free places and memory; Flare/Helios does.
+
 See [`docs/KVLINK_STUDIO_RFC.md`](docs/KVLINK_STUDIO_RFC.md) for the full architecture, security model, and skin authoring guide.
 
 ## Repository Layout

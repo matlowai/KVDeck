@@ -376,6 +376,8 @@ function renderChatMessages() {
       } else if (t.streaming) {
         metaLine = `<div class="msg-meta-line">Generating… (type in composer to steer mid-thought via SIGKV)</div>`;
       }
+      const readAgain = t.receipt?.second_reader?.note;
+      const sourceLine = readAgain ? `<div class="msg-meta-line">${escapeHtml(readAgain)}</div>` : "";
       const renderedBody = t.content
         ? applyDisplayRenderFilters(t.content, state.displayFilters)
         : t.streaming
@@ -390,6 +392,7 @@ function renderChatMessages() {
             <div class="msg-assistant-content">
               ${thinkBlock}
               <div class="msg-body">${renderedBody}</div>
+              ${sourceLine}
               ${metaLine}
               ${actionBar}
             </div>

@@ -316,7 +316,7 @@ export function renderV051StatusBarHtml({ values = {}, corePresets = null } = {}
 /**
  * Pure helper: render Panel 1 (Keystone-KVB A9-Prod & gamma_gdn) + Panel 3 (Compose Mode Selector).
  */
-export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}, composeField = {}) {
+export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}, composeField = {}, readerField = null) {
   const autoboostOn = Boolean(values.keystone_autoboost_enabled);
   const boostB = Number.isFinite(Number(values.keystone_boost_b)) ? Number(values.keystone_boost_b) : 1.5;
   const bayramOn = values.keystone_bayram_nope_exclusion !== undefined ? Boolean(values.keystone_bayram_nope_exclusion) : true;
@@ -326,6 +326,19 @@ export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {},
   const isDirty = (k) => savedValues[k] !== undefined && savedValues[k] !== values[k];
   const isGamma1 = Math.abs(gamma - 1.0) <= 0.05;
   const isGamma05 = Math.abs(gamma - 0.5) <= 0.05;
+  const choiceCard = (key, field, now) => `
+    <div id="cfg-${key.replaceAll("_", "-")}-panel" class="config-feature-card ${isDirty(key) ? "is-dirty" : ""}" data-panel="${key}" data-field-key="${key}">
+      <div class="config-feature-hdr">
+        <div class="config-feature-title-wrap">
+          <label class="config-feature-title" for="cfg-field-${key}">${esc(field.label || key)}</label>
+          <span class="badge badge-emerald">live</span>
+        </div>
+        <select id="cfg-field-${key}" class="select-compact config-control" data-config-key="${key}">
+          ${(field.choices || [now]).map((ch) => `<option value="${esc(ch)}" ${now === String(ch) ? "selected" : ""}>${esc(ch)}</option>`).join("")}
+        </select>
+      </div>
+      <span class="config-seg-desc">${esc(field.description || "")}</span>
+    </div>`;
 
   return `
     <div id="cfg-keystone-panel" class="config-feature-card" data-panel="keystone_kvb">
@@ -445,20 +458,8 @@ export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {},
       </div>
     </div>
 
-    <div id="cfg-compose-mode-panel" class="config-feature-card ${isDirty("compose_mode") ? "is-dirty" : ""}" data-panel="compose_mode" data-field-key="compose_mode">
-      <div class="config-feature-hdr">
-        <div class="config-feature-title-wrap">
-          <label class="config-feature-title" for="cfg-field-compose_mode">How loaded files are joined</label>
-          <span class="badge badge-emerald">live</span>
-        </div>
-        <select id="cfg-field-compose_mode" class="select-compact config-control" data-config-key="compose_mode">
-          ${(composeField.choices || [composeMode])
-            .map((ch) => `<option value="${esc(ch)}" ${composeMode === String(ch) ? "selected" : ""}>${esc(ch)}</option>`)
-            .join("")}
-        </select>
-      </div>
-      <span class="config-seg-desc">${esc(composeField.description || "")}</span>
-    </div>
+    ${choiceCard("compose_mode", composeField, composeMode)}
+    ${readerField ? choiceCard("second_reader", readerField, String(values.second_reader)) : ""}
   `;
 }
 
@@ -1109,7 +1110,7 @@ export function initConfigAndReflectionUI({
           return `
             <section class="config-group-section" data-group-id="keystone">
               <h3 class="config-group-title">${esc(grp.label)}</h3>
-              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {}, schema.find((f) => f.key === "compose_mode"))}
+              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {}, ...["compose_mode", "second_reader"].map((k) => schema.find((f) => f.key === k)))}
             </section>`;
         }
         if (grp.id === "lightning") {

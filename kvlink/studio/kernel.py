@@ -92,7 +92,7 @@ from kvlink.studio.brick_mount_guard import (
 )
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio import line_ends
+from kvlink.studio import line_ends, second_reader
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
 from kvlink.studio.guardrails import (
@@ -821,6 +821,7 @@ class StudioKernel:
         self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
         self._front_timer: Optional[threading.Timer] = None
         self._front_lock = threading.RLock()  # one repair at a time
+        self._second_reading = threading.Lock()  # one second reader at a time
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
         self._old_lines_failed = (-1, 0)  # state of the deck, and how often in a row a compile failed there
@@ -13845,6 +13846,29 @@ class StudioKernel:
             "messages": messages,
         }
 
+    def _read_directly(
+        self, adapter: Any, view: CallerView, files: Collection[str], joined: Collection[str], since: tuple[int, int],
+        bricks: Sequence[dict[str, Any]], system_prompt: str, first: Mapping[str, Any], line: second_reader.SecondReader,
+    ) -> Iterator[dict[str, Any]]:
+        """The question of `first` again, with the texts of its bricks in front of it in place of the bricks (see `second_reader`).
+
+        The texts are the copies the first request was made from, so what was hidden or cut then is not in them. If anything
+        was hidden, cut or forgotten since, `send_to_model` sends nothing.
+        """
+        if not self._second_reading.acquire(blocking=False):
+            raise second_reader.NoPlace
+        try:
+            *before, last = first["messages"]
+            system = "\n\n".join([system_prompt, *(str(m["content"]) for m in before)])
+            text = "".join(_sanitize_brick_body_text(_format_brick_body(b)) for b in bricks) + str(last["content"])
+            if not adapter.has_room_for(estimate_tokens(system + text) + second_reader.ANSWER_ROOM):
+                raise second_reader.NoPlace
+            messages = [{"role": "system", "content": system}, {**last, "content": text}]
+            plain = {"messages": messages, "brick_ids": None, "compose_mode": None, "checkpoint_id": None, "tail_only": False}
+            yield from self.send_to_model(adapter, view, files, joined, since=since, **{**first, **plain, "line": line})
+        finally:
+            self._second_reading.release()
+
     def stream_chat(
         self,
         message: str,
@@ -13973,6 +13997,7 @@ class StudioKernel:
         eff_max_rounds = max(1, int(max_rounds)) if enable_tools else 1
         final_answer = ""
         last_stats: dict[str, Any] = {}
+        second_note: dict[str, Any] = {}  # filled when the second reader is wanted
         last_round_mount_info: dict[str, Any] = {
             "bus_revision": self.bus_revision,
             "checkpoint_id": None,
@@ -14138,13 +14163,22 @@ class StudioKernel:
                         "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
                     )
                 round_stats: dict[str, Any] = {}
+                stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
+                if round_idx == 0 and lane_id is None and stream_kwargs.get("brick_ids") and self.config_store.get("second_reader") == "on":
+                    joined = {b["id"]: b for b in cur_bricks if b["id"] in gpu_ids}
+                    if hasattr(active_adapter, "has_room_for") and len(joined) == len(gpu_ids) and any(b.get("tier") != "T0" for b in joined.values()):
+                        ask_directly = functools.partial(
+                            self._read_directly, active_adapter, chat_view, files, gpu_ids, before,
+                            [joined[m["id"]] for m in mount_info["brick_meta"]], self._default_brick_system_prompt or STUDIO_SYS_PROMPT, stream_kwargs,
+                        )
+                        stream = second_reader.race(stream, ask_directly, second_note)
                 try:
                     last_h20_seen: Optional[float] = None
                     round_think_chunks = 0
                     round_first_content_ms: Optional[float] = None
                     live_out_sid: Optional[str] = None
                     round_p_loop_series: list[float] = []
-                    for ev in self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs):
+                    for ev in stream:
                         if _is_cancelled():
                             cancelled = True
                             break
@@ -14196,6 +14230,8 @@ class StudioKernel:
                                 think_acc.append(str(ev["delta"]))
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
                             yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
+                        elif etype == "second_reader":
+                            think_acc = [ev["thinking"]]  # what is kept belongs to the answer that is shown
                         elif etype == "content":
                             stream_tok_chunks += 1
                             delta_txt = str(ev.get("delta") or "")
@@ -14247,6 +14283,7 @@ class StudioKernel:
                                 label=stream_label,
                             )
                 finally:
+                    stream.close()  # ends the requests on the server too, also after "stop"
                     if not stream_finished:
                         self.perf.abort_stream(stream_req_id)
 
@@ -14560,6 +14597,7 @@ class StudioKernel:
             "config_receipt": config_receipt,
             "ephemeral": is_ephemeral,
             "persisted": not is_ephemeral,
+            **({"second_reader": second_note} if second_note else {}),
         }
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
