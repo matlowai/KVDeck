@@ -253,7 +253,7 @@
     .sidebar { width: 216px; flex-basis: 216px; }
   }
 
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
     .sidebar {
       position: fixed;
       top: 0;

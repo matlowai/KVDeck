@@ -788,3 +788,27 @@ body:not(.standalone) .brand-mark { flex-shrink:0 }
 body:not(.standalone) .brand-sub { max-width:260px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 body:not(.standalone) .topbar { overflow-x:auto }
 body:not(.standalone) .mode-btn { white-space:nowrap }
+
+/* A phone: the picture on top, the words under it. */
+@media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
+  .topbar { height: 52px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
+  .brand > :last-child, .brand { min-width: 0; flex: none; }
+  .brand > :last-child { display: none; }
+  .mode-switch, .topbar-right { flex: none; }
+  .mode-btn, .pill-btn, .cam-btn, .action-btn, .dock-tab { min-height: 44px; font-size: 13px; white-space: nowrap; }
+  .ambient-strip { padding: 0 8px; font-size: 12px; scrollbar-width: none; }
+  .workspace { display: flex; flex-direction: column; height: calc(100dvh - 88px); overflow-y: auto; }
+  .chat-pane { order: 1; flex: none; height: auto; border-right: 0; border-top: 1px solid var(--border); }
+  .lens-pane { flex: none; height: auto; min-height: 58dvh; overflow: visible; }
+  #canvas-host { position: relative; inset: auto; height: 58dvh; }
+  .brick-inspector, .right-dock { position: static; width: auto; margin: 8px; }
+  .pane-header { padding: 8px 12px; }
+  .lens-note { margin: 0; }
+  .hud-top { left: 8px; right: 8px; top: 8px; }
+  .cam-presets { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .cam-btn { flex: none; }
+  .hud-top { flex-direction: column; align-items: stretch; height: calc(58dvh - 8px); justify-content: space-between; }
+  .telemetry-card { min-width: 0; padding: 5px 8px; margin-bottom: 6px; display: flex; gap: 0 14px; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+  .telemetry-card > * { flex: none; }
+  .tel-row { margin: 0; gap: 6px; }
+}

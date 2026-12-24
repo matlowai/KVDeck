@@ -1395,3 +1395,100 @@
 .scriv-mem-err {
   color: var(--danger);
 }
+
+/* On a phone: first the list of scenes, then the text over the whole width. The same rule as in studio_v2/styles/phone.css. */
+@media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
+  .scriv-wide-only { display: none; }
+  .scriv-toolbar, .scriv-subbar { gap: 6px; padding: 4px 8px; }
+  /* one row, where the page has folded the other tools away (studio_v2/modules/phone.js); elsewhere they wrap */
+  :is(.scriv-toolbar:has(> .phone-tools-btn), .scriv-subbar) { flex-wrap: nowrap; }
+  :is(.scriv-toolbar:has(> .phone-tools-btn), .scriv-subbar) .scriv-toolbar-left { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; }
+  :is(.scriv-toolbar:has(> .phone-tools-btn), .scriv-subbar) .scriv-toolbar-right { flex: none; flex-wrap: nowrap; }
+  .scriv-doc-title { flex: 1 1 auto; min-width: 0; max-width: none; font-size: 15px; }
+  .scriv-toolbar :is(select, input), .scriv-subbar select { flex: 1 1 0; min-width: 0; width: auto !important; }
+  /* "0 unsaved" is no news; anything else is */
+  #scriv-scriv-dirty-pill:not(.scriv-pill-warn, .scriv-pill-spoiler) { display: none; }
+  #scriv-typeset-stage .scriv-subbar .scriv-toolbar-left { display: none; }
+  #scriv-typeset-stage .scriv-subbar .scriv-toolbar-right { flex: 1 1 0; min-width: 0; }
+  .scriv-horizon-controls .btn { white-space: normal; text-align: left; }
+  .scriv-pill, .scriv-tier-badge, .scriv-doc-path, .scriv-binder-item-meta, .scriv-binder-group-hdr, .scriv-fm-field label { font-size: 12.5px; }
+  .scriv-pill-pov { color: var(--text); }
+
+  .scriv-manuscript-grid, .scriv-manuscript-grid.binder-collapsed { display: block; }
+  .scriv-binder-rail, .scriv-editor-col { height: 100%; border: 0; }
+  .scriv-manuscript-grid.binder-collapsed .scriv-binder-rail { display: none; }
+  .scriv-manuscript-grid:not(.binder-collapsed) .scriv-editor-col { display: none; }
+  /* no scene yet: what one can do here stands under the list */
+  .scriv-manuscript-grid:not(.binder-collapsed):has(#scriv-empty-wrap:not(.scriv-hidden)) { overflow-y: auto; }
+  .scriv-manuscript-grid:not(.binder-collapsed):has(#scriv-empty-wrap:not(.scriv-hidden)) :is(.scriv-binder-rail, .scriv-editor-col) { display: flex; height: auto; }
+  .scriv-binder-item { min-height: 56px; padding: 8px 12px; }
+  .scriv-binder-item-title { font-size: 15.5px; }
+  .scriv-binder-search { min-height: 44px; border-radius: 9px; }
+
+  .scriv-prose-textarea, .scriv-prose-textarea.font-sans, .scriv-scriv-textarea { padding: 14px 16px; font-size: 17px !important; line-height: 1.65; overscroll-behavior: contain; }
+  .scriv-prose-textarea:focus-visible, .scriv-scriv-textarea:focus-visible { outline: none; }
+  .scriv-scrivenings-scroll { padding: 8px 8px 32px; }
+  .scriv-scene-crop-divider, .scriv-scene-crop-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .scriv-scene-crop-meta { flex: 0 1 auto; display: block; }
+  .scriv-scene-crop-line { min-width: 12px; }
+  .scriv-empty-wrap { padding: 12px 8px; }
+  .scriv-empty-card { padding: 16px; min-width: 0; }
+  .scriv-empty-card .btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left; }
+  .scriv-card-actions-group { flex-wrap: wrap; }
+
+  /* facts and notes about the scene: closed until wanted, then most of the screen */
+  .scriv-inspector-strip { max-height: 64%; flex: none; padding: 4px 8px 10px; overscroll-behavior: contain; }
+  .scriv-inspector-strip.collapsed { max-height: 53px; }
+  .scriv-inspector-strip.collapsed #scriv-btn-apply-fm { display: none; }
+  .scriv-inspector-hdr { gap: 6px; position: sticky; top: -4px; z-index: 1; background: var(--bg-panel); padding-block: 4px; margin-block: -4px; }
+  .scriv-insp-tabs { flex: 1 1 calc(100% - 50px); min-width: 0; }
+  .scriv-insp-tab { overflow: hidden; flex: 0 1 auto; min-width: 0; padding: 0 9px; font-size: 12.5px; white-space: nowrap; }
+  .scriv-inspector-hdr .scriv-card-actions-group { display: contents; }
+  .scriv-inspector-hdr #scriv-btn-apply-fm { order: 1; }
+  .scriv-inspector-hdr #scriv-btn-toggle-inspector { min-width: 44px; justify-content: center; }
+  .scriv-fm-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .scriv-fm-field { min-width: 0; }
+  .scriv-fm-input { min-height: 44px; min-width: 0; width: 100%; }
+  .scriv-comment-form .scriv-fm-input { flex: 1 1 100% !important; }
+  .scriv-statusbar { padding: 3px 12px; font-size: 12px; }
+  .scriv-statusbar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .scriv-statusbar span:first-child { flex: 1 1 0; }
+  .scriv-statusbar span:last-child { flex: 0 1 auto; max-width: 45%; }
+  @media (max-height: 480px) {
+    .scriv-editor-col:has(textarea:focus) :is(.scriv-inspector-strip, .scriv-statusbar) { display: none; }
+    .scriv-editor-col:has(.scriv-inspector-strip:not(.collapsed, .scriv-hidden)) .scriv-prose-stage { display: none; }
+    .scriv-inspector-strip:not(.collapsed) { max-height: none; flex: 1 1 0; }
+  }
+
+  .scriv-seg-group { max-width: 100%; }
+  .scriv-seg-btn { flex: 1 1 auto; font-size: 13.5px; }
+  .phone-sheet-body .scriv-seg-group { display: flex; border-radius: 10px; }
+  .scriv-scroll-pane { padding: 10px 8px 24px; overscroll-behavior: contain; }
+  .scriv-corkboard-grid, .scriv-lore-grid, .scriv-shield-lists { grid-template-columns: minmax(0, 1fr); }
+  .scriv-card-synopsis, .scriv-lore-summary { font-size: 14px; min-height: 0; }
+  .scriv-card-title, .scriv-lore-name { font-size: 16px; }
+  .scriv-index-card { cursor: default; }
+  .scriv-pov-rail-track { scroll-snap-type: x proximity; }
+  .scriv-pov-rail-track .scriv-index-card { flex-basis: min(250px, 78vw); scroll-snap-align: start; }
+
+  /* a table row becomes a card */
+  .scriv-outliner-wrap { border: 0; background: none; overflow: visible; flex: none; }
+  .scriv-outliner-table, .scriv-outliner-table tbody { display: block; }
+  .scriv-outliner-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* sorting is in the tools */
+  .scriv-outliner-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev); }
+  .scriv-outliner-table td { padding: 0; border: 0; font-size: 14px; }
+  .scriv-outliner-table td:has(> :is(.scriv-doc-path, .scriv-tier-badge:not([class*=" T"])):only-child) { display: none; }
+  .scriv-outliner-table .scriv-outliner-title-cell { flex: 1 1 100%; max-width: 100%; min-width: 0; }
+  .scriv-outliner-title { font-size: 15.5px; }
+  .scriv-outliner-syn { max-width: 100%; font-size: 13.5px; white-space: normal; }
+  .scriv-outliner-table .scriv-num-cell::after { content: " words"; }
+  .scriv-outliner-table td:last-child { margin-left: auto; }
+  .scriv-outliner-table .scriv-outliner-group-row { padding: 6px 4px 0; margin: 0; border: 0; background: none; }
+  .scriv-outliner-table .scriv-outliner-group-row td { margin: 0; background: none; font-size: 13px; }
+  #scriv-checks-host .scriv-outliner-table td { flex: 1 1 100%; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  #scriv-checks-host .scriv-outliner-table td:first-child { font-weight: 700; }
+  #scriv-checks-host .scriv-outliner-table td:last-child { display: flex; flex-wrap: wrap; gap: 6px; }
+  #scriv-checks-host .scriv-check-answer { flex: 1 1 auto; justify-content: center; }
+  #scriv-checks-host .scriv-check-open { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; padding-block: 8px; }
+}
+@media (max-width: 340px) { #scriv-btn-toggle-binder .scriv-binder-word { display: none; } }

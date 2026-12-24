@@ -697,6 +697,27 @@
       color: var(--text-muted);
       font-size: 12px;
     }
+
+    /* a phone: one row to choose the scene, one row of views */
+    @media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
+      .shield-badge, #stat-status:not(.warn):not(.danger) { display: none; }
+      .header, .toolbar { padding: 4px 8px; gap: 4px 6px; }
+      .header-left { flex: none; }
+      .header-right { flex: 1 1 100%; min-width: 0; max-width: 100%; flex-wrap: nowrap; }
+      .header-right .btn { flex: none; }
+      .header-right .select { flex: 1 1 0; min-width: 0; max-width: none !important; }
+      .toolbar-group { min-width: 0; max-width: 100%; }
+      .toolbar-group[role="group"] { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+      .toolbar-group .btn { flex: none; }
+      .btn, .btn-xs, .input, .select { min-height: 44px; font-size: 14px; }
+      .input, .select { font-size: 16px; min-width: 0; max-width: 100%; }
+      .stat-pill, th, .metric-sub { font-size: 12px; }
+      .stat-pill { max-width: 100%; white-space: normal; }
+      .day-pill { width: 40px; height: 44px; }
+      .focus-stage, .scroll-body { padding: 10px 8px 28px; }
+      .focus-page { padding: 18px 16px; }
+      .targets-top-grid { grid-template-columns: minmax(0, 1fr); }
+    }
   </style>
 </head>
 <body>

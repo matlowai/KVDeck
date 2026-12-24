@@ -683,25 +683,25 @@ export async function mount(sdk, container, ctx) {
     <div class="scriv-root">
       <!-- Tab 1: Prose (Single Scene | Scrivenings | Inline Typeset + Frontmatter & Margin Comments) -->
       <div class="scriv-panel ${activeTab === "binder" ? "active" : ""}" data-scriv-panel="binder">
-        <div class="scriv-toolbar">
+        <div class="scriv-toolbar" data-fold-bar="Scene tools">
           <div class="scriv-toolbar-left">
-            <button id="scriv-btn-toggle-binder" class="btn btn-xs" title="Toggle Manuscript Binder">☰ Binder</button>
-            <div class="scriv-seg-group" role="tablist" aria-label="Prose Mode">
+            <button id="scriv-btn-toggle-binder" class="btn btn-xs" title="Toggle Manuscript Binder"><span>☰<span class="scriv-binder-word"> Binder</span></span></button>
+            <div class="scriv-seg-group" role="tablist" aria-label="Prose Mode" data-fold>
               <button class="scriv-seg-btn ${proseMode === "single" ? "active" : ""}" data-prose-mode="single" title="Edit active scene">Single Scene</button>
               <button class="scriv-seg-btn ${proseMode === "scrivenings" ? "active" : ""}" data-prose-mode="scrivenings" title="Multi-scene Scrivenings scroll with atomic commit">Scrivenings</button>
               <button class="scriv-seg-btn ${proseMode === "typeset" ? "active" : ""}" data-prose-mode="typeset" title="CSP-sandboxed serif book preview">✒ Typeset</button>
             </div>
             <span id="scriv-doc-title" class="scriv-doc-title">Manuscript Workbench</span>
-            <span id="scriv-doc-tier" class="scriv-tier-badge">unmounted</span>
+            <span data-fold id="scriv-doc-tier" class="scriv-tier-badge">unmounted</span>
             <span id="scriv-doc-spoiler" class="scriv-pill scriv-pill-spoiler scriv-hidden">🛡️ Spoiler-Shield</span>
           </div>
           <div class="scriv-toolbar-right">
-            <button id="scriv-btn-book-lens" class="btn btn-xs" title="Create or activate spoiler-safe Book Manuscript lens">✨ Create Book Lens</button>
-            <button id="scriv-btn-font" class="btn btn-xs" title="Toggle Serif / Sans prose font">Aa Serif</button>
-            <button id="scriv-btn-mount-lore" class="btn btn-xs" title="Mount linked character & location lore as T1">🧭 Mount Linked Lore</button>
-            <button id="scriv-btn-hot-t2" class="btn btn-xs btn-emerald" title="Promote active scene to Hot T2">🔥 Hot T2</button>
-            <button id="scriv-btn-split" class="btn btn-xs" title="Split scene at cursor (Ctrl+Alt+K) — select text to use as Part 2 title">✂ Split</button>
-            <button id="scriv-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV">✂ Excise Selection</button>
+            <button data-fold id="scriv-btn-book-lens" class="btn btn-xs" title="Create or activate spoiler-safe Book Manuscript lens">✨ Create Book Lens</button>
+            <button data-fold id="scriv-btn-font" class="btn btn-xs" title="Toggle Serif / Sans prose font">Aa Serif</button>
+            <button data-fold id="scriv-btn-mount-lore" class="btn btn-xs" title="Mount linked character & location lore as T1">🧭 Mount Linked Lore</button>
+            <button data-fold id="scriv-btn-hot-t2" class="btn btn-xs btn-emerald" title="Promote active scene to Hot T2">🔥 Hot T2</button>
+            <button data-fold id="scriv-btn-split" class="btn btn-xs" title="Split scene at cursor (Ctrl+Alt+K) — select text to use as Part 2 title">✂ Split</button>
+            <button data-fold id="scriv-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV">✂ Excise Selection</button>
             <button id="scriv-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)">💾 Save</button>
           </div>
         </div>
@@ -733,13 +733,13 @@ export async function mount(sdk, container, ctx) {
             <div id="scriv-scrivenings-stage" class="scriv-scrivenings-stage scriv-hidden">
               <div class="scriv-subbar">
                 <div class="scriv-toolbar-left">
-                  <span class="scriv-doc-path">Scrivenings Group:</span>
+                  <span class="scriv-doc-path scriv-wide-only">Scrivenings Group:</span>
                   <select id="scriv-scriv-group" class="select-compact"></select>
                   <span id="scriv-scriv-dirty-pill" class="scriv-pill">0 unsaved</span>
                 </div>
                 <div class="scriv-toolbar-right">
-                  <button id="scriv-scriv-reload" class="btn btn-xs" title="Reload all scenes from disk">↻ Reload</button>
-                  <button id="scriv-scriv-save-all" class="btn btn-xs btn-accent" title="Atomic multi-file commit (Ctrl+S)">💾 Save All (Ctrl+S)</button>
+                  <button id="scriv-scriv-reload" class="btn btn-xs" title="Reload all scenes from disk"><span>↻<span class="scriv-wide-only"> Reload</span></span></button>
+                  <button id="scriv-scriv-save-all" class="btn btn-xs btn-accent" title="Atomic multi-file commit (Ctrl+S)"><span>💾 Save All<span class="scriv-wide-only"> (Ctrl+S)</span></span></button>
                 </div>
               </div>
               <div id="scriv-scrivenings-scroll" class="scriv-scrivenings-scroll"></div>
@@ -749,9 +749,9 @@ export async function mount(sdk, container, ctx) {
             <div id="scriv-typeset-stage" class="scriv-typeset-stage scriv-hidden">
               <div class="scriv-subbar">
                 <div class="scriv-toolbar-left">
-                  <span id="scriv-typeset-title" class="scriv-doc-title">✒ Typeset Book Preview</span>
-                  <span id="scriv-typeset-meta" class="scriv-pill">0 words</span>
-                  <span class="badge badge-emerald">CSP Sandboxed</span>
+                  <span id="scriv-typeset-title" class="scriv-doc-title scriv-wide-only">✒ Typeset Book Preview</span>
+                  <span id="scriv-typeset-meta" class="scriv-pill scriv-wide-only">0 words</span>
+                  <span class="badge badge-emerald scriv-wide-only">CSP Sandboxed</span>
                 </div>
                 <div class="scriv-toolbar-right">
                   <select id="scriv-typeset-size" class="select-compact" title="Book font size">
@@ -864,15 +864,15 @@ export async function mount(sdk, container, ctx) {
 
       <!-- Tab 2: Cards (Linear Grid | POV Swimlanes + Telling Order | Story Time) -->
       <div class="scriv-panel ${activeTab === "corkboard" ? "active" : ""}" data-scriv-panel="corkboard">
-        <div class="scriv-toolbar">
+        <div class="scriv-toolbar" data-fold-bar="Card tools">
           <div class="scriv-toolbar-left">
-            <span class="scriv-doc-title">🗂 Scene Cards</span>
+            <span class="scriv-doc-title scriv-wide-only">🗂 Scene Cards</span>
             <select id="scriv-cork-group" class="select-compact"></select>
-            <div class="scriv-seg-group" aria-label="Cards Layout">
+            <div class="scriv-seg-group" aria-label="Cards Layout" data-fold>
               <button class="scriv-seg-btn active" data-cork-mode="grid">Linear Grid</button>
               <button class="scriv-seg-btn" data-cork-mode="swimlanes">POV Swimlanes</button>
             </div>
-            <div class="scriv-seg-group" aria-label="Scene Order">
+            <div class="scriv-seg-group" aria-label="Scene Order" data-fold>
               <button class="scriv-seg-btn active" data-cork-order="telling">Telling Order</button>
               <button class="scriv-seg-btn" data-cork-order="story_time">🕒 Story Time</button>
             </div>
@@ -880,8 +880,8 @@ export async function mount(sdk, container, ctx) {
             <span id="scriv-cork-lint" class="scriv-pill scriv-pill-warn scriv-hidden"></span>
           </div>
           <div class="scriv-toolbar-right">
-            <span id="scriv-cork-hint" class="scriv-doc-path">Drag cards or use ← / → to reorder</span>
-            <button id="scriv-cork-refresh" class="btn btn-xs">↻ Refresh</button>
+            <span data-fold id="scriv-cork-hint" class="scriv-doc-path">Drag cards or use ← / → to reorder</span>
+            <button data-fold id="scriv-cork-refresh" class="btn btn-xs">↻ Refresh</button>
           </div>
         </div>
         <div class="scriv-scroll-pane">
@@ -891,11 +891,11 @@ export async function mount(sdk, container, ctx) {
 
       <!-- Tab 3: Table (Sortable Outliner Tree-Spreadsheet) -->
       <div class="scriv-panel ${activeTab === "outliner" ? "active" : ""}" data-scriv-panel="outliner">
-        <div class="scriv-toolbar">
+        <div class="scriv-toolbar" data-fold-bar="Table tools">
           <div class="scriv-toolbar-left">
-            <span class="scriv-doc-title">📊 Manuscript Outliner</span>
+            <span class="scriv-doc-title scriv-wide-only">📊 Manuscript Outliner</span>
             <input id="scriv-outliner-search" class="scriv-binder-search" style="width:210px;" placeholder="Search title, POV, status, path…" />
-            <select id="scriv-outliner-sort" class="select-compact" title="Sort column">
+            <select data-fold id="scriv-outliner-sort" class="select-compact" title="Sort column">
               <option value="order">Sort: Order</option>
               <option value="title">Sort: Title</option>
               <option value="pov">Sort: POV</option>
@@ -904,14 +904,14 @@ export async function mount(sdk, container, ctx) {
               <option value="words">Sort: Words</option>
               <option value="tier">Sort: KV Tier</option>
             </select>
-            <button id="scriv-outliner-dir" class="btn btn-xs" title="Toggle ascending / descending">↑ Asc</button>
-            <button id="scriv-outliner-group-toggle" class="btn btn-xs btn-accent" title="Group rows by folder with rollups">📁 Grouped</button>
+            <button data-fold id="scriv-outliner-dir" class="btn btn-xs" title="Toggle ascending / descending">↑ Asc</button>
+            <button data-fold id="scriv-outliner-group-toggle" class="btn btn-xs btn-accent" title="Group rows by folder with rollups">📁 Grouped</button>
           </div>
           <div class="scriv-toolbar-right">
             <span id="scriv-outliner-lint" class="scriv-pill scriv-pill-warn scriv-hidden"></span>
-            <span id="scriv-outliner-stats" class="scriv-pill">0 scenes</span>
+            <span data-fold id="scriv-outliner-stats" class="scriv-pill">0 scenes</span>
             <button id="scriv-checks-run" class="btn btn-xs scriv-hidden" title="Run the checks of this project">Checks</button>
-            <button id="scriv-outliner-refresh" class="btn btn-xs">↻ Refresh</button>
+            <button data-fold id="scriv-outliner-refresh" class="btn btn-xs">↻ Refresh</button>
           </div>
         </div>
         <div class="scriv-scroll-pane">
@@ -1183,6 +1183,14 @@ export async function mount(sdk, container, ctx) {
   // Prose Mode Switching (Single Scene | Scrivenings | Typeset)
   // -------------------------------------------------------------------------
 
+  // On a phone the scenes and the text take turns. The rule is the one of the @media blocks in styles.css.
+  const onPhone = () => Boolean(globalThis.matchMedia?.("(max-width: 768px), (max-height: 480px) and (pointer: coarse)").matches);
+  function showScenesList(show) {
+    if (!onPhone()) return;
+    binderCollapsed = !show;
+    container.querySelector("#scriv-manuscript-grid")?.classList.toggle("binder-collapsed", binderCollapsed);
+  }
+
   function updateProseStageVisibility() {
     const emptyWrap = container.querySelector("#scriv-empty-wrap");
     const proseStage = container.querySelector("#scriv-prose-stage");
@@ -1235,6 +1243,7 @@ export async function mount(sdk, container, ctx) {
 
   async function setProseMode(mode) {
     if (!["single", "scrivenings", "typeset"].includes(mode)) return;
+    if (mode !== "single" || currentScene) showScenesList(false);
     proseMode = mode;
     updateProseStageVisibility();
     if (mode === "scrivenings") {
@@ -2054,6 +2063,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         brick_id: data.brick_id,
         kv_tier: data.kv_tier,
       };
+      showScenesList(false);
       highlightInfo = null;
       renderHighlightBanner();
       textarea.value = data.content || "";
@@ -2072,7 +2082,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         inspEl?.classList.remove("collapsed");
         if (togBtn) togBtn.textContent = "▾";
         setInspectorTab("comments");
-      } else if (!hasFrontmatter && currentSceneComments.length === 0) {
+      } else if (onPhone() || (!hasFrontmatter && currentSceneComments.length === 0)) {
         // Give full vertical writing room on plain Markdown/RFC docs without frontmatter or comments
         inspectorCollapsed = true;
         inspEl?.classList.add("collapsed");

@@ -149,7 +149,7 @@ body.timeline-focus-mode .timeline-surface:is(#memory-timeline-host,#ide-timelin
 }
 .workspace-stage-tabs {overflow-x:auto; min-width:0}
 .workspace-stage-tabs .ws-tab {flex:none}
-@media(max-width:768px) {
+@media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
   .workspace-topbar {flex-wrap:wrap; height:auto; gap:6px; padding:10px 8px}
   .workspace-topbar .workspace-stage-tabs {flex-wrap:nowrap; padding-block:4px}
   .workspace-topbar .workspace-topbar-left {gap:10px}

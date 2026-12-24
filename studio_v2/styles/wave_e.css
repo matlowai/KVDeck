@@ -80,7 +80,7 @@
   }
   .right-split-pane.is-hidden { display: none; }
 
-  @media (max-width: 768px) {
+  @media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
     .chat-stage {
       padding: 58px 12px 16px;
     }

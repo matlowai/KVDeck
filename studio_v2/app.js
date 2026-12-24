@@ -53,6 +53,7 @@ import { showCutNotes } from "./modules/cut_notes.js";
 import { requestJson } from "./modules/api_client.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
+import { isPhone, startPhone } from "./modules/phone.js";
 
 // Back-compat re-exports for existing unit tests & consumers
 export {
@@ -784,7 +785,7 @@ function switchDoor(door) {
     return;
   }
   if (state.activeDoor === "mission-control" && door !== "mission-control") missionControlCtrl?.close();
-  if (window.innerWidth <= 768) setSidebarCollapsed(true);
+  if (isPhone()) setSidebarCollapsed(true);
   if (door !== "desk") deskCtrl?.hide();
   if (door !== state.activeDoor) skinHost?.timeline.close();
   if (door !== "chat" && state.voiceModeActive) voiceStage?.exitVoiceMode();
@@ -1478,11 +1479,11 @@ function wireEvents() {
   deskCtrl.wire();
 
   let restoreSidebar = false;
-  let wasMobileViewport = typeof window !== "undefined" && window.innerWidth <= 768;
+  let wasMobileViewport = isPhone();
   if (wasMobileViewport) setSidebarCollapsed(true);
   if (typeof window !== "undefined") {
     window.addEventListener("resize", () => {
-      const isMobile = window.innerWidth <= 768;
+      const isMobile = isPhone();
       if (isMobile && !wasMobileViewport) {
         restoreSidebar = !state.sidebarCollapsed;
         setSidebarCollapsed(true);
@@ -1669,6 +1670,7 @@ function wireEvents() {
 }
 
 if (typeof document !== "undefined") {
+  startPhone();
   wireEvents();
   bootstrap();
 }

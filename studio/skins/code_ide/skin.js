@@ -321,17 +321,17 @@ export async function mount(sdk, container, ctx) {
     <div class="ide-root">
       <!-- Tab 1: Code / Markdown Editor -->
       <div class="ide-panel ${activeTab === "editor" ? "active" : ""}" data-ide-panel="editor">
-        <div class="ide-toolbar">
+        <div class="ide-toolbar" data-fold-bar="File tools">
           <div class="ide-toolbar-left">
             <span id="ide-filepath" class="ide-filepath">No file open — select one on the left</span>
-            <span id="ide-tier-badge" class="badge">unmounted</span>
-            <span id="ide-mode-badge" class="badge">ro</span>
+            <span data-fold id="ide-tier-badge" class="badge">unmounted</span>
+            <span data-fold id="ide-mode-badge" class="badge">ro</span>
           </div>
           <div class="ide-toolbar-right">
-            <button id="ide-btn-mount-hot" class="btn btn-xs btn-emerald" title="Mount as Hot T2 on GPU" disabled>🔥 Hot T2</button>
-            <button id="ide-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV" disabled>✂ Excise Selection</button>
-            <button id="ide-btn-wrap" class="btn btn-xs" title="Toggle line soft-wrap">↩ Wrap</button>
-            <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)" disabled>💾 Save (Ctrl+S)</button>
+            <button data-fold id="ide-btn-mount-hot" class="btn btn-xs btn-emerald" title="Mount as Hot T2 on GPU" disabled>🔥 Hot T2</button>
+            <button data-fold id="ide-btn-excise" class="btn btn-xs btn-danger" title="Excise selected text from GPU KV" disabled>✂ Excise Selection</button>
+            <button data-fold id="ide-btn-wrap" class="btn btn-xs" title="Toggle line soft-wrap">↩ Wrap</button>
+            <button id="ide-btn-save" class="btn btn-xs btn-accent" title="Save + Patch Hot T2 (Ctrl+S)" disabled><span>💾 Save<span class="ide-wide-only"> (Ctrl+S)</span></span></button>
           </div>
         </div>
         <div class="ide-editor-wrap">
@@ -349,7 +349,7 @@ export async function mount(sdk, container, ctx) {
         <div class="ide-toolbar">
           <div class="ide-toolbar-left">
             <span id="preview-title" class="ide-filepath">Sandboxed Live Preview</span>
-            <span class="badge badge-emerald">CSP Sandboxed</span>
+            <span class="badge badge-emerald ide-wide-only">CSP Sandboxed</span>
           </div>
           <div class="ide-toolbar-right">
             <button id="preview-btn-file" class="btn btn-xs">Sync from Editor</button>

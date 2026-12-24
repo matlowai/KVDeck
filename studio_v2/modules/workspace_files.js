@@ -67,8 +67,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
     const toggleBtn = $("btn-workspace-files-toggle");
     if (toggleBtn) toggleBtn.classList.toggle("is-hidden", !showForIde);
     if (!drawer) return;
-    const narrow = typeof window !== "undefined" && window.innerWidth <= 768;
-    drawer.classList.toggle("is-hidden", !showForIde || narrow);
+    drawer.classList.toggle("is-hidden", !showForIde); // on a phone it covers the stage: the list first, then the file
     if (!showForIde) return;
     if (!filesCache.length) {
       filesStatus = "loading";

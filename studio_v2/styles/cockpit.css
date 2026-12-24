@@ -131,7 +131,7 @@
   .cp-label input {width:100%}
   .cp-metrics {margin-top:4px}
 }
-@media(max-width:768px) {
+@media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
   #door-mission-control .page-shell { padding:15px 12px 48px; }
   #door-mission-control .page-header { padding-left:48px; }
   .cp-dialog,#cp-overlay { padding:12px; }

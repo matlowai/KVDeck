@@ -603,6 +603,26 @@
       }
     }
 
+    /* a phone: the graph gets the room, and a finger moves it */
+    @media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
+      .shield-badge { display: none; }
+      .header, .toolbar { padding: 4px 8px; gap: 6px; }
+      .header, .header-left { flex-wrap: nowrap; min-width: 0; }
+      .header-left { overflow: hidden; }
+      .toolbar-group { flex: 1 1 100%; }
+      .toolbar-group .select, .toolbar-group .input { flex: 1 1 100px; min-width: 0; font-size: 16px; }
+      .btn, .btn-xs, .input, .select { min-height: 44px; min-width: 40px; padding-inline: 10px; font-size: 13.5px; }
+      .stat-pill, .legend, .badge, .insp-path, .neighbor-pill, .neighbor-rel, .stage-note, .insp-section-title { font-size: 12px; }
+      .neighbor-pill { min-height: 36px; }
+      .svg-stage { touch-action: none; }
+      .stage-note { max-width: calc(100% - 20px); }
+      .zoom-controls { left: auto; right: 8px; bottom: 8px; }
+      .zoom-controls [id^="btn-pan"] { display: none; }
+      .inspector { width: 100%; height: auto; max-height: 42%; }
+    }
+    @media (max-height: 480px) and (pointer: coarse) { .legend, .stage-note, .inspector:has(> .empty-state:only-child) { display: none; } }
+    @media (max-width: 768px) { .inspector:has(> .empty-state:only-child) { padding: 4px 10px; } .inspector > .empty-state:only-child { padding: 4px; } }
+
     .insp-title {
       font-size: 13.5px;
       font-weight: 700;
@@ -1831,12 +1851,12 @@
         zoomAt(ev.deltaY > 0 ? 1.12 : 0.89);
       }, { passive: false });
 
-      stage.addEventListener("mousedown", (ev) => {
+      stage.addEventListener("pointerdown", (ev) => {
         if (ev.target.closest(".graph-node") || ev.target.closest(".zoom-controls")) return;
         dragState = { startX: ev.clientX, startY: ev.clientY, origX: viewBox.x, origY: viewBox.y, moved: false };
         stage.classList.add("dragging");
       });
-      window.addEventListener("mousemove", (ev) => {
+      window.addEventListener("pointermove", (ev) => {
         if (!dragState) return;
         const rect = stage.getBoundingClientRect();
         const scaleX = viewBox.w / Math.max(1, rect.width);
@@ -1848,7 +1868,8 @@
         viewBox.y = dragState.origY - dy * scaleY;
         applyViewBox();
       });
-      window.addEventListener("mouseup", () => {
+      window.addEventListener("pointercancel", () => { dragState = null; stage.classList.remove("dragging"); });
+      window.addEventListener("pointerup", () => {
         if (!dragState) return;
         const wasClick = !dragState.moved;
         dragState = null;

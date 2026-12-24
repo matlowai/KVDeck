@@ -1,0 +1,211 @@
+/* KVDeck Studio v2 on a phone. One place, one rule: narrow, or lying on its side. Nothing here touches a wider screen.
+   Not in a layer on purpose, so it wins over the layered files. The JS half is modules/phone.js. */
+
+.phone-bar, .phone-scrim { display: none; }
+
+@media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
+  :root { --bar-h: 52px; --touch: 44px; }
+  body { --text-3: var(--text-2); } /* the palest grey is too pale outdoors */
+
+  /* ---- the page itself ---- */
+  html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; } /* no reload by pulling down: unsaved text */
+  .app-layout, .v2-workspace-stage { height: var(--app-h, 100dvh); } /* 100vh hides the last line under the browser's bar */
+  .v2-workspace-stage { height: 100%; }
+  button, select, summary, label { touch-action: manipulation; }
+
+  /* ---- big enough to hit, big enough to read ---- */
+  :is(button, summary, select, .input, .cp-button):not(.is-hidden) { min-height: var(--touch); }
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) { font-size: 16px !important; } /* below 16 Safari zooms the page */
+  input:is([type="checkbox"], [type="radio"]) { width: 22px; height: 22px; flex: none; }
+  .select, .input, .select-sm { height: auto; max-width: 100%; }
+  .btn, .btn-sm, .btn-xs { height: auto; padding-inline: 14px; font-size: 14px; }
+  .chip-btn, .rail-quick-btn, .layout-mode-btn, .arena-seg-btn, .drawer-tab, .layer-tab { height: auto; font-size: 13.5px; }
+  .icon-btn { width: var(--touch); height: var(--touch); }
+  .muted-xs, .pill, .card-sub, .popover-label, .section-label, .rail-time, .kv-mini-label, .footer-tier, .footer-model,
+  .flyout-section-label, .flyout-item-sub, .setting-row-desc, .theme-card-meta, .status-pill, .pipe-chip, .pipe-chip-slot,
+  .backbone-row-sub, .msg-meta-line, .voice-live-meter, .brand-ver, .nav-meta, .dial-head { font-size: 12.5px; }
+
+  /* ---- side menu ---- */
+  .floating-rail-btn { top: 4px; left: 4px; width: var(--touch); height: var(--touch); border-color: transparent; background: transparent; z-index: 26; }
+  .sidebar, .sidebar.is-collapsed { width: min(320px, calc(100vw - 56px)); padding: 0 10px; gap: 8px; overflow-y: auto; overscroll-behavior: contain; }
+  .phone-scrim { position: fixed; inset: 0; z-index: 49; background: rgb(0 0 0 / 55%); }
+  .sidebar:not(.is-collapsed) + .phone-scrim { display: block; }
+  .sidebar-head { position: sticky; top: 0; z-index: 2; padding: 4px 0 4px 10px; background: var(--rail); }
+  .sidebar-scroll { flex: 1 0 auto; overflow: visible; }
+  .sidebar-footer { position: sticky; bottom: 0; background: var(--rail); padding-bottom: 6px; }
+  .rail-mode-btn { width: 44px; }
+  .nav-item { height: 48px; font-size: 15px; gap: 14px; }
+  .rail-row { min-height: var(--touch); font-size: 14.5px; }
+  .rail-project-toggle { font-size: 14px; }
+  .rail-project-add { width: var(--touch); font-size: 20px; }
+  .sidebar-more-flyout { position: static; width: auto; max-height: none; margin: 2px 0 6px 14px; padding: 0 0 0 10px; border: 0; border-left: 1px solid var(--border-strong); border-radius: 0; background: none; box-shadow: none; }
+  .flyout-item { min-height: 46px; font-size: 14.5px; }
+
+  /* ---- the bar on top names the page; the heading itself is only for reading aloud ---- */
+  .phone-bar.is-on { display: flex; align-items: center; position: absolute; inset: 0 0 auto; z-index: 25; height: var(--bar-h); padding: 0 16px 0 56px; background: var(--rail); border-bottom: 1px solid var(--border); font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; }
+  .phone-bar.is-on ~ .door-view.is-active { height: auto; margin-top: var(--bar-h); }
+  .phone-bar.is-on ~ .door-view .page-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .page-shell, #door-mission-control .page-shell { padding: 14px 12px 40px; gap: 14px; }
+  .page-header, #door-mission-control .page-header { padding: 0; gap: 10px; }
+  .page-sub { margin: 0; font-size: 14px; }
+  .desk-main { margin-top: 0; }
+  .desk-shell { padding-top: 16px; }
+
+  /* cards: nothing wider than the card, controls get the whole width */
+  .card { padding: 14px; min-width: 0; }
+  .page-shell > *, .card > *, .card-head > *, .card-actions > *, .lane-card, #guardrails-door-body, #guardrails-door-body * { min-width: 0; max-width: 100%; }
+  .card-head > div:first-child, .card-head .card-actions { width: 100%; }
+  .card-actions > .select { flex: 1 1 130px; }
+  .card-actions > .select:first-of-type { flex-basis: 100%; }
+  .card-sub, .pill { overflow-wrap: anywhere; }
+  .pill { height: auto; min-height: 26px; padding-block: 3px; white-space: normal; }
+  .memory-viz-tabs, .layer-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .memory-viz-tabs > *, .layer-tabs > * { flex: none; }
+  .addr-ruler-seg { min-height: 0; }
+  .slot-ribbon-bar { height: auto; min-height: 44px; }
+  .item-list > * { flex-wrap: wrap; }
+
+  /* ---- chat: the words get the whole width ---- */
+  .chat-stage { padding: var(--bar-h) 12px 10px; }
+  .chat-top-toolbar { top: 6px; right: 8px; max-width: calc(100vw - 60px); }
+  .chat-top-btn, .ephemeral-top-btn { height: 40px; min-height: 40px; padding: 0 11px; font-size: 13px; }
+  #btn-thread-menu { width: 44px; justify-content: center; font-size: 18px; }
+  .thread-context-menu { top: 46px; width: min(270px, calc(100vw - 24px)); max-height: calc(100dvh - 70px); overflow-y: auto; }
+  .overview-hud-card { top: var(--bar-h); right: 12px; max-height: calc(100% - var(--bar-h) - 8px); }
+  .chat-messages { padding: 8px 2px 16px; gap: 18px; overscroll-behavior: contain; }
+  .msg-assistant-mark { display: none; }
+  .msg-user-bubble { max-width: 88%; font-size: 15.5px; }
+  .msg-body { font-size: 16px; line-height: 1.6; }
+  .msg-row { min-width: 0; }
+  .msg-row .msg-hover-bar { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 6px; padding-right: 26px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+  .msg-act-btn, .msg-export-select { flex: none; min-height: 40px !important; padding: 0 12px; font-size: 13.5px !important; }
+  .msg-think summary { display: flex; align-items: center; font-size: 13.5px; }
+
+  /* writing row above, tools below: a long question is not a narrow strip */
+  .composer-dock, .chat-stage.has-messages .composer-dock { gap: 6px; }
+  .pill-composer { flex-wrap: wrap; gap: 0 4px; padding: 8px 8px 4px; border-radius: 24px; }
+  .pill-textarea { order: -1; flex: 1 0 100%; max-height: min(160px, 32dvh); padding: 6px 8px 2px; }
+  .pill-right { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+  .pill-icon-btn, .pill-send-btn { width: var(--touch); height: var(--touch); }
+  .model-chip { min-width: 0; max-width: none; margin-right: auto; padding: 0 8px; font-size: 13.5px; }
+  #composer-model-label { overflow: hidden; text-overflow: ellipsis; }
+  .mode-toggle { display: none; } /* the microphone in the row above starts Voice, its cross ends it */
+  .composer-hairline-strip { flex-wrap: nowrap; justify-content: flex-start; width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .hairline-chip { flex: none; padding: 0 12px; font-size: 13px; min-height: 40px !important; height: auto; }
+  .floating-popover, .floating-popover-right { left: 0; right: 0; width: auto; max-width: none; max-height: min(460px, calc(var(--app-h, 100dvh) - var(--bar-h) - 124px)); overflow-y: auto; }
+  .floating-popover-right .backbone-list { max-height: none; }
+  .slash-menu { max-height: min(340px, calc(var(--app-h, 100dvh) - var(--bar-h) - 124px)); overflow-y: auto; }
+
+  /* side pane next to the chat: a page of its own */
+  .split-head { flex-wrap: wrap; min-height: var(--bar-h); }
+  .split-head .split-tabs { flex: 1 1 100%; min-width: 0; min-height: var(--touch); overflow-x: auto; }
+  .split-head .split-act-btn { min-width: 40px; padding: 0; }
+  .split-head .split-actions { overflow-x: auto; scrollbar-width: none; }
+
+  /* ---- voice ---- */
+  .voice-stage { padding: var(--bar-h) 12px 12px; gap: 8px; }
+  .voice-orb[data-avatar] { width: min(34dvh, 70vw); height: min(34dvh, 70vw); }
+  .voice-circle-btn { width: 52px; height: 52px; }
+  .voice-dock-wrap { position: sticky; bottom: -12px; width: calc(100% + 24px); padding: 8px 0 12px; background: linear-gradient(transparent, var(--canvas) 24%); }
+  .voice-top-bar .pipeline-strip { flex-wrap: nowrap; justify-content: flex-start; padding: 0; overflow-x: auto; scrollbar-width: none; border: 0; background: none; }
+  .voice-top-bar .pipe-chip { flex: none; }
+  .avatar-chip { font-size: 13px; }
+  .voice-popover { left: 50%; right: auto; width: min(340px, calc(100vw - 24px)); }
+
+  /* ---- compare: write once, always at hand ---- */
+  .arena-toolbar, .compare-files-row, .file-chip-list { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+  .file-chip-list > *, .file-chip-list span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .file-chip-list { max-height: 168px; overflow-y: auto; }
+  .file-chip-list > * { min-height: 40px; }
+  .arena-shared-bar { position: sticky; bottom: 0; z-index: 3; }
+  .lane-stream { max-height: 60dvh; }
+  .arena-vote-bar { display: grid; grid-template-columns: 1fr 1fr; }
+
+  /* ---- workspaces: one row to find your way, one row of pages ---- */
+  .workspace-topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px; padding: 4px 6px 0; }
+  .workspace-topbar .workspace-topbar-left { display: contents; }
+  .workspace-stage-switcher { grid-area: 1 / 1; margin-left: 46px; padding-left: 4px; max-width: none; border-color: transparent; background-color: transparent; font-weight: 600; text-overflow: ellipsis; }
+  .workspace-topbar-right { grid-area: 1 / 2; gap: 2px; margin: 0; }
+  .workspace-topbar .btn { padding: 0 9px; border-color: transparent; background: transparent; }
+  #btn-workspace-chat-drawer, #btn-workspace-close { font-size: 0; }
+  #btn-workspace-chat-drawer::after { content: "Chat"; font-size: 14px; }
+  #btn-workspace-close::after { content: "✕"; font-size: 17px; }
+  #btn-workspace-close { min-width: var(--touch); }
+  .workspace-topbar .workspace-stage-tabs { grid-area: 2 / 1 / auto / -1; flex-wrap: nowrap; gap: 0; padding: 0 20px 0 0; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+  .ws-tab, .ws-tab.is-active { padding: 0 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; font-size: 14.5px; }
+  .ws-tab.is-active { border-bottom-color: var(--emerald-hi); font-weight: 600; }
+  .workspace-body-wrap { position: relative; }
+  .workspace-chat-drawer, .workspace-files-drawer { position: absolute; inset: 0; z-index: 30; width: 100%; max-width: none; border: 0; }
+  .ws-file-item { flex: none; min-height: var(--touch); font-size: 13.5px; }
+  .workspace-chat-form .input { min-width: 0; }
+  .v2-skin-host .btn, .v2-skin-host button.btn, .v2-skin-host .btn-xs { min-height: var(--touch); padding: 0 12px; font-size: 14px; border-radius: 9px; }
+  .v2-skin-host :is(select, input, .btn) { max-width: 100%; }
+  .v2-skin-host .badge { font-size: 12.5px; }
+
+  /* the keyboard is open, or the phone lies on its side, and somebody writes: only the text and its own row stay */
+  @media (max-height: 480px) {
+    .v2-workspace-stage:has(.v2-skin-host :is(textarea, input):focus) .workspace-topbar { display: none; }
+    .canvas:has(.v2-skin-host :is(textarea, input):focus) .floating-rail-btn { display: none; }
+    .chat-hero .hero-emblem, .chat-hero .hero-subtitle { display: none; }
+    .chat-hero { margin-bottom: 10px; }
+    .hero-title { font-size: 24px; }
+    .page-sub { display: none; }
+  }
+
+  /* ---- the sheet of a tool row (modules/phone.js) ---- */
+  .phone-tools-btn { min-width: var(--touch); justify-content: center; font-size: 18px !important; }
+  .phone-sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: 560px; max-height: min(80dvh, 640px); margin: 0 auto; padding: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--border-strong); border-width: 1px 0 0; border-radius: 18px 18px 0 0; background: var(--rail); color: var(--text-1); }
+  .phone-sheet:focus { outline: none; }
+  .phone-sheet::backdrop { background: rgb(0 0 0 / 55%); }
+  .phone-sheet-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 6px 18px; background: var(--rail); font-size: 15px; font-weight: 600; }
+  .phone-sheet-close { width: var(--touch); border: 0; background: none; color: var(--text-2); font-size: 17px; }
+  .phone-sheet-body { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 16px; }
+  .phone-sheet-body .btn[data-fold] { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; width: 100%; min-height: 48px; padding: 7px 14px; border-color: transparent; white-space: normal; text-align: left; font-size: 15px; }
+  .phone-sheet-body .btn[data-fold][title]::after { content: attr(title); font-size: 12.5px; font-weight: 400; color: var(--text-2); } /* what a mouse would show on hover */
+  .phone-sheet-body > :is(.badge, .scriv-pill, .scriv-tier-badge, .scriv-doc-path) { align-self: flex-start; margin: 2px 4px; }
+  .phone-sheet-body select { width: 100%; }
+
+  /* ---- settings, wizard, palette, drawers: the whole screen ---- */
+  .modal-backdrop { padding: 0; align-items: stretch; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .settings-modal, .wizard-modal { width: 100%; max-width: none; height: 100%; max-height: none; border: 0; border-radius: 0; }
+  .settings-head { padding: 4px 6px 4px 16px; }
+  .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-rail { flex-direction: row; gap: 2px; padding: 4px 28px 4px 8px; overflow-x: auto; scrollbar-width: none; border-right: 0; border-bottom: 1px solid var(--border); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+  .settings-tab { flex: none; width: auto; height: var(--touch); font-size: 14.5px; white-space: nowrap; }
+  .settings-content { padding: 14px 12px 32px; min-width: 0; overscroll-behavior: contain; }
+  .settings-pane, .settings-pane * { min-width: 0; max-width: 100%; }
+  .settings-pane .popover-row, .settings-pane .setting-row > div:last-child:not(:first-child) { flex-wrap: wrap; }
+  .settings-pane .backbone-row > :last-child { flex: none; }
+  .setting-row-title { font-size: 14.5px; }
+  .checkbox-label { flex-wrap: nowrap; min-width: 0; min-height: var(--touch); }
+  .checkbox-label span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .cmd-palette-modal { width: 100%; max-width: none; max-height: none; height: 100%; border: 0; border-radius: 0; }
+  .cmd-palette-list { max-height: none; flex: 1 1 auto; }
+  .drawer { width: 100%; max-width: none; border: 0; }
+  .drawer-tabs { overflow-x: auto; }
+  .drawer-tabs > * { flex: none; }
+
+  /* ---- news: under the bar on top, not over the place where one writes ---- */
+  .toast-region { top: calc(var(--bar-h) + 6px); right: 12px; bottom: auto; left: 12px; align-items: center; }
+  .toast { font-size: 14px; }
+  #studio-notices { width: calc(100vw - 16px) !important; top: 6px !important; }
+  #studio-notices button { padding: 0 12px; border: 1px solid #777; border-radius: 8px; background: #333; color: #fff; }
+  .v2-tutorial-hud { left: 8px; right: 8px; width: auto; max-height: calc(var(--app-h, 100dvh) - 70px); overflow-y: auto; }
+  .tut-hud-actions { flex-wrap: wrap; }
+}
+
+/* on its side there is room for both rows of a workspace in one */
+@media (min-width: 600px) and (max-height: 480px) and (pointer: coarse) {
+  .workspace-topbar { grid-template-columns: minmax(150px, 230px) minmax(0, 1fr) auto; }
+  .workspace-topbar .workspace-stage-tabs { grid-area: 1 / 2; }
+  .workspace-topbar-right { grid-area: 1 / 3; }
+}
+
+/* very narrow, or the text made larger in the browser */
+@media (max-width: 340px) {
+  #ephemeral-btn-label { display: none; }
+  .chat-top-btn, .ephemeral-top-btn { padding: 0 8px; }
+  #btn-thread-menu { width: 40px; }
+  .sidebar .brand-ver { display: none; }
+  .settings-pane .setting-row { flex-wrap: wrap; }
+}
