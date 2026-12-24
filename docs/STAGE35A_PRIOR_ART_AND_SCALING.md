@@ -2,6 +2,8 @@
 
 Mythos-reviewed prior-art evaluation benchmarking **KVLink** against classic monolithic context shifting (`llama.cpp seq_rm/seq_add` / `KoboldCpp`), `Prompt Cache` cold chunks, `Naive PIC (0%)`, `EPIC` boundary-`k` (`arXiv:2410.15332`), and true layerwise HKVD `CacheBlend` (`EuroSys '25`, `r = 15%` & `5%`) on identical local weights (`Meta-Llama-3-8B-Instruct` & `google/gemma-4-E4B-it`), plus `HijackKV` (`arXiv:2607.19957`) `primer_hash` security verification.
 
+> **Newer and fairer (December 23, 2026).** The CacheBlend rows on this page come from our own rebuild and six questions. On 560 questions against LMCache's public code, our bricks and CacheBlend with its mask repaired **both answer 508**; as documented, CacheBlend answers 413. Please quote [that page](journey/cacheblend.md), not this one. Law #10, named below, has fallen since: [status of the laws](ENGINE_LAWS_STATUS.md).
+
 ---
 
 ## 1. Stage 35A-1 — Ghost Contamination `2×2` + `HijackKV` Security Control

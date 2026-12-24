@@ -5,6 +5,9 @@
 > **Unifying Laws in Action:** **L1 · Honest Measurement** (mandatory `K=1` sniff-first gate before scaling to `K=3`, real shipped ComfyUI loader & stock `comfy_kitchen` Video VAE, `4f_staircase` / `17f_seam` / `32 kHz` audio telemetry), **L3 · Boundaries & Local-to-Global Gluing** (1-block transient KV lifetimes, `halo_hops = 1` spatial-temporal ROI dilation, bit-exact outside-ROI & 4D-stereo audio scatter lock), and **L5 · Behavioral Target > Surface Norm** (ROI selectivity `in/out L1 = 37.6–52.4×` + `outside_roi_ssim = 0.9994–0.9995` on decoded pixels, not latent MSE alone).  
 > **Code Anchors (`ComfyUI-MAINodes` @ `819a2d7`):** `h3_lockstep_variation_batch.py` (`H3LockstepBlockEngine`, `_LockstepBlockWeightReuseGuard`, `MAINodes_H3VariationPromptStack`, `MAINodes_H3LockstepVariationBatchSampler`), `h3_diff_branch_alpha.py` (`packed_active_token_mlp`, `compute_active_video_token_indices`, `dilate_mask_3d_spatial`), `examples/h3_penguin_story_fast_variations_batch.json`.
 
+> [!IMPORTANT]
+> **Correction, December 24, 2026: do not expect `2.20×`.** That number is real, but it belongs to one setup and one run. The same feature with newer default settings gave `0.97×` for two clips and `1.14×` for four. The gain depends on the settings, the size of the changed area and the number of clips, so we claim no fixed factor. The formula in this module was fitted to the first run and does not predict the newer one.
+
 > [!NOTE]
 > **Alpha / Research Preview Status:** Every live timing, VRAM, video, and `32 kHz` audio number in this module was captured on real Blackwell silicon (`NVIDIA RTX PRO 6000 Workstation Edition`, `CUDA_DEVICE_ORDER=PCI_BUS_ID`) running the exact shipped `ComfyUI-MAINodes` (`819a2d7`) + `MAINodes_H3AlphaV03Loader` (`Alpha v0.5b`, `balanced_w4a8_early_sigma`, stock `comfy_kitchen` `INT8 ConvRot` Video VAE) with zero mocks or bypasses, gated by zero-GPU real-contract CPU fixtures (`CUDA_VISIBLE_DEVICES="" pytest -W error`, `< 2 s`).
 
@@ -47,7 +50,7 @@ flowchart LR
         W --> B --> V --> F
     end
 
-    Loop --> Out["Exact 0.0 Outside-ROI & Audio Lock<br/>4 Clips (73f + 32 kHz) in 54.14 s (2.20x warm)<br/>Peak VRAM = 11.85 GiB (+1.90 GiB vs 1-Clip)"]
+    Loop --> Out["Exact 0.0 Outside-ROI & Audio Lock<br/>4 Clips (73f + 32 kHz) in 54.14 s (2.20x warm, one setup)<br/>Peak VRAM = 11.85 GiB (+1.90 GiB vs 1-Clip)"]
 ```
 
 Let's walk through all **5 engineering stages** — including the real bugs we caught and the honest limits that forced each stage to exist.
@@ -134,7 +137,7 @@ On live hardware (`blackforge` GPU 0, `NVIDIA RTX PRO 6000 Blackwell`, `ComfyUI-
 | **Naive 1-Clip (`Base` Standalone, Warm)** | 1 | **`29.81 s`** | `1.00×` | **`9.95 GiB`** (`9.947 GiB`) | `0.00 GiB` | Reference |
 | **Lockstep 2-Clip (`K=1`: Base + Var 1)** | 2 | **`37.59 s`** | **`1.59×`** vs. `59.62 s` | **`10.84 GiB`** (`10.843 GiB`) | `+0.90 GiB` | `0.000000` latent (`SSIM 0.99952`) |
 | **Naive 4× Serial (`4 × Base`, Warm)** | 4 | `119.24 s` | `1.00×` | `9.95 GiB` | `0.00 GiB` | N/A |
-| **Lockstep Batch-4 (`K=3`: Base + 3 Vars)** | **4** | **`54.14 s`** | **`2.20× faster!`** | **`11.85 GiB`** (`11.845 GiB`) | **`+1.90 GiB`** | **`0.000000` latent (`SSIM 0.99947` mean)** |
+| **Lockstep Batch-4 (`K=3`: Base + 3 Vars)** | **4** | **`54.14 s`** | **`2.20×`** (this setup only) | **`11.85 GiB`** (`11.845 GiB`) | **`+1.90 GiB`** | **`0.000000` latent (`SSIM 0.99947` mean)** |
 
 #### Stage B Full Batch-4 (`K=3`) Kernel, Decoded Video & `32 kHz` Audio Telemetry
 
@@ -179,8 +182,8 @@ Let `S` be total denoising steps, `f = fork_step / S` be the shared prefix fract
 - **Predicted Speedup:**
   $$\text{Speedup}(K, \alpha, f) \;=\; \frac{K + 1}{1 + (1 - f)\, K \, \big((\phi_{\text{ffn}} + \phi_{\text{attn}})\alpha + \gamma_{\text{oh}}\big)}.$$
   At `f = 0.30`, `α = 0.2988`, and effective marginal variation cost `~0.385` per post-fork step (`R-BENCH-001` warm-vs-warm linear slope `ratio = 0.942`):
-  - `K = 1` (`2` clips): `2 / (1 + 0.70 × 1 × 0.385) ≈ 1.58×` (**measured `1.59×`**!)
-  - `K = 3` (`4` clips): `4 / (1 + 0.70 × 3 × 0.385) ≈ 2.21×` (**measured `2.20×`**!)
+  - `K = 1` (`2` clips): `2 / (1 + 0.70 × 1 × 0.385) ≈ 1.58×` (measured `1.59×` in this setup)
+  - `K = 3` (`4` clips): `4 / (1 + 0.70 × 3 × 0.385) ≈ 2.21×` (measured `2.20×` in this setup; `1.14×` with newer defaults)
 
 ### (b) `1`-Block vs. `L`-Block KV Memory Ceiling
 

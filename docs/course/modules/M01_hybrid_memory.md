@@ -52,7 +52,7 @@ Rather than hard-coding one model family, [`kvlink/arch/registry.py`](../../../k
 | **`gemma4_hybrid_prop_rope`** | `Gemma-4` (`E4B`, `12B`, `26B-A4B`, `31B`) | `ROPE_PROPORTIONAL` (`D/2`-stride `25%`) | `NONE` (`5:1` SWA + Global, tied `K=V`) | Pairs `x[p] ↔ x[p + D//2]`; zero-pads inactive `inv_freq` |
 
 Every registered adapter runs interactively out of the box — with zero custom C++ required — through **`KVPlayground`** ([`kvlink/backends/playground.py`](../../../kvlink/backends/playground.py)) layered over `TransformersKVAdapter` ([`kvlink/backends/hf_transformers.py`](../../../kvlink/backends/hf_transformers.py)):
-- `set_anchor(t0_text)` pins the immutable Slot-0 `T0` primer (Engine Law #10).
+- `set_anchor(t0_text)` pins the immutable Slot-0 `T0` primer. (This was our Engine Law #10. **It fell on December 22, 2026:** when every file starts from the same text alone, files hide each other, and the model can say that a loaded file is not there. KVDeck now stores each file behind the files before it. [What happened](../../ENGINE_LAWS_STATUS.md).)
 - `mount(id, text)` compiles independent bricks behind `T0` and places them on the live bus.
 - `edit(id, new_text)` patches a single mid-bus brick in place (`0` re-prefill on untouched bricks).
 - **`yoink(id, keep_in_ram=True)`** yanks a mid-bus brick straight out of live VRAM to Host CPU RAM (the model immediately answers `"NOT MOUNTED"` for facts inside that brick!).
