@@ -26,11 +26,13 @@ from kvlink.studio.adapters import (
     MIN_THINKING_MAX_TOKENS,
     BackendCapability,
     BackendTier,
+    CloudAdapter,
     HybridOracleAdapter,
     _sanitize_brick_body_text,
     infer_backend_capability,
     select_compose_mode_for_k,
 )
+from kvlink.studio.cloud_models import CloudRefusal, CloudTrouble
 
 DEFAULT_CLASSIFIER_MAX_TOKENS: int = 256
 DEFAULT_HTTP_MAX_PARALLEL_LANES: int = 4
@@ -438,17 +440,24 @@ def consult_oracle(
     bridge = BackendBridge(oracle_adapter)
     parts: list[str] = []
     done_ev: dict[str, Any] = {}
-    for ev in bridge.stream_completion(
-        messages=dossier.messages,
-        brick_ids=None,
-        tail_only=False,
-        max_tokens=eff_max,
-        lane="oracle",
-    ):
-        if ev.get("type") == "content":
-            parts.append(str(ev.get("delta") or ""))
-        elif ev.get("type") == "done":
-            done_ev = ev
+    try:
+        for ev in bridge.stream_completion(
+            messages=dossier.messages,
+            brick_ids=None,
+            tail_only=False,
+            max_tokens=eff_max,
+            lane="oracle",
+        ):
+            if ev.get("type") == "content":
+                parts.append(str(ev.get("delta") or ""))
+            elif ev.get("type") == "done":
+                done_ev = ev
+    except (CloudRefusal, CloudTrouble) as exc:
+        instead = getattr(exc, "instead", None)
+        how = f" (--oracle-model {instead})" if instead else ""
+        return {"ok": False, "answer": "".join(parts), "error": f"{exc}{how}", "max_tokens": eff_max, "dossier": dossier.to_dict()}
+    if isinstance(oracle_adapter, CloudAdapter):  # what was really asked for
+        eff_max = oracle_adapter.output_allowance(bridge.resolve_model_id(oracle_adapter), eff_max)
     return {
         "ok": True,
         "answer": "".join(parts),

@@ -75,8 +75,10 @@ from kvlink.studio.adapters import (
     HeliosAdapter,
     OpenAIFallbackAdapter,
     create_adapter_from_spec,
+    split_model_spec,
 )
 from kvlink.studio.auto_router import AutoRouterV2
+from kvlink.studio.cloud_models import CLAUDE_DEFAULT_MODEL
 from kvlink.studio.memory_core import SOUL_PRESETS
 
 DEFAULT_KVDECKD_HOST: str = "127.0.0.1"
@@ -2414,7 +2416,7 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--soul", default="strict_systems_engineer", help="Initial .kvcore soul preset")
     parser.add_argument("--core", default=None, help="Optional .kvcore bundle directory")
-    parser.add_argument("--oracle-model", default=None, help="Optional cloud oracle spec (e.g. anthropic/claude-sonnet-4-5)")
+    parser.add_argument("--oracle-model", default=None, help=f"Optional cloud oracle: SERVICE/NAME (e.g. anthropic/{CLAUDE_DEFAULT_MODEL}). A name alone is one of OpenAI's, asked at its official address")
     parser.add_argument("--enable-l3-patch", action="store_true", help="Enable incremental 1-brick L3 concept-map splice on edits")
     parser.add_argument("--no-time-machine", action="store_true", help="Disable SQLite WAL StudioTimeMachineDB")
     parser.add_argument(
@@ -2498,7 +2500,10 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
 
     oracle_adapter: Any = None
     if args.oracle_model:
-        oracle_adapter = create_adapter_from_spec(args.oracle_model, is_thinking_model=True)
+        oracle_spec = str(args.oracle_model).strip()
+        if not split_model_spec(oracle_spec)[0] and "/" not in oracle_spec:
+            oracle_spec = f"openai/{oracle_spec}"  # the help says so
+        oracle_adapter = create_adapter_from_spec(oracle_spec, is_thinking_model=True)
 
     ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = None
     eff_state_dir: Optional[Path] = None
@@ -2548,7 +2553,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     daemon.start(background=False)
     print(
         f"[kvdeckd] listening on {daemon.url} (workspace={ws}, backend={daemon.backend_url}, "
-        f"tier={runtime.tier.value}, soul={runtime.memory_core.soul.soul_id}, max_tokens={DEFAULT_THINKING_MAX_TOKENS})",
+        f"tier={runtime.tier.value}, soul={runtime.memory_core.soul.soul_id}, max_tokens={DEFAULT_THINKING_MAX_TOKENS})"
+        + (f" {where}" if (where := runtime.where_text_goes()) else ""),
         flush=True,
     )
     _stop_once = threading.Event()

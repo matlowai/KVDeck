@@ -90,6 +90,7 @@ brick_fronts.py:FrontStore._claim
 brick_fronts.py:FrontStore._write
 brick_fronts.py:FrontStore.text
 catalog.py:StudioCatalog.refresh_receipts
+cloud_models.py:open_here
 cloud_providers.py:CloudProviderManager._load_settings
 cloud_providers.py:TieredSecretStore._get_or_create_master_key
 cloud_providers.py:TieredSecretStore._read_file_vault

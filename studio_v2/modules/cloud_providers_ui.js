@@ -126,7 +126,7 @@ export function createCloudProvidersUiController({
       providers: {
         openrouter: { connected: false, storage_backend: "none", masked_key: "", default_model: "prime-intellect/intellect-4:free", session_request_cap: 0 },
         openai_compat: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.openai.com/v1/chat/completions", default_model: "gpt-4o-mini" },
-        anthropic: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.anthropic.com/v1/messages", default_model: "claude-3-7-sonnet-latest" },
+        anthropic: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.anthropic.com/v1/messages", default_model: "" },
       },
     };
     const enabled = Boolean(cs.enable_cloud_models);
@@ -222,9 +222,10 @@ export function createCloudProvidersUiController({
             <span>Anthropic Messages API</span>
             <span class="pill ${ant.connected ? "pill-emerald" : "pill-mono"}">${ant.connected ? `${escapeHtml(ant.masked_key)} · ${escapeHtml(formatStorageBackendBadge(ant.storage_backend))}` : "Disconnected"}</span>
           </div>
+          ${ant.base_url && !ant.base_url.startsWith("https://api.anthropic.com/") ? `<div class="muted-xs">Questions go to ${escapeHtml(ant.base_url)}</div>` : ""}
           <form id="cloud-ant-form" class="form-stack">
             <div class="form-row">
-              <input id="cloud-ant-model" class="input input-sm mono" value="${escapeHtml(ant.default_model || "claude-3-7-sonnet-latest")}" placeholder="claude-3-7-sonnet-latest" />
+              <input id="cloud-ant-model" class="input input-sm mono" value="${escapeHtml(ant.default_model || "")}" placeholder="Model ID" />
               <input id="cloud-ant-key" type="password" autocomplete="off" class="input input-sm mono" placeholder="Anthropic API key (server-side only)" />
               <button type="submit" class="btn btn-secondary btn-sm">Save</button>
               ${ant.connected ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-cloud-disconnect="anthropic">Disconnect</button>` : ""}

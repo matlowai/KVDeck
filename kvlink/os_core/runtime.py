@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import shlex
 import tempfile
 import threading
@@ -35,13 +36,18 @@ from kvlink.studio.adapters import (
     AUTO_COMPOSE_MODE,
     COMPOSE_MODES,
     DEFAULT_THINKING_MAX_TOKENS,
+    HOW_NAMES_ARE_READ,
     KVBackendAdapter,
     MIN_THINKING_MAX_TOKENS,
+    OTHER_SERVICES,
     BackendCapability,
     BackendTier,
     OpenAIFallbackAdapter,
     ServerBusyError,
+    body_of,
     create_adapter_from_spec,
+    service_of,
+    split_model_spec,
 )
 from kvlink.studio.agent_gateway import (
     CoWEvent,
@@ -51,6 +57,17 @@ from kvlink.studio.agent_gateway import (
     incremental_patch_l3_section,
 )
 from kvlink.studio.brick_fronts import RECIPE, RECIPES
+from kvlink.studio.cloud_models import (
+    ADDRESS_VARIABLES,
+    CLAUDE,
+    GEMINI,
+    NAMES,
+    OFFICIAL_ADDRESSES,
+    OPENAI,
+    is_official,
+    shown_address,
+    usual_address,
+)
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
 from kvlink.studio.cuts import WAITS
 from kvlink.studio.cut_note import cut_at_line
@@ -78,6 +95,7 @@ from .backend_bridge import (
     TwoPlanePromptBuilder,
     consult_oracle as _consult_oracle_helper,
 )
+from .backend_discovery import classify_url_network_scope, is_loopback_or_private_lan
 from .card_room import CardRoom
 from .compactor import KVCompactor
 from .discovery import (
@@ -190,6 +208,7 @@ class KVOSRuntime:
         self.workspace_root = Path(workspace_root).resolve()
         self.adapter = adapter
         self.oracle_adapter = oracle_adapter or getattr(adapter, "oracle_adapter", None)
+        self._places: dict[str, Any] = {}  # by service: see `_remember_places`
         self.oracle_fn = oracle_fn
         self.offline: bool = bool(offline)
         self.no_session: bool = bool(no_session)
@@ -744,6 +763,52 @@ class KVOSRuntime:
             "head_id": self.session_tree.head_id,
         }
 
+    def questions_go_to(self) -> dict[str, Any]:
+        """The address at which questions are answered now, and whether that is on this computer. Empty: without a server."""
+        at = str(getattr(body_of(self.adapter), "base_url", "") or "")
+        return {"questions_go_to": shown_address(at), "on_this_computer": classify_url_network_scope(at)[0] == "loopback"} if at else {}
+
+    def _where_in_words(self, now: str = "") -> str:
+        where = self.questions_go_to()
+        return f"\nQuestions{now} go to {where['questions_go_to']}{', on this computer' if where['on_this_computer'] else ''}." if where else ""
+
+    def where_text_goes(self, *, only_by_variable: bool = False) -> str:
+        """For the start: where questions and `/ask` go, if not to this computer or not to the service's official address."""
+        lines = []
+        for what, adapter in (("Questions go", body_of(self.adapter)), ("/ask goes", self.oracle_adapter)):
+            service, at = service_of(adapter), str(getattr(adapter, "base_url", "") or "")
+            variable = ADDRESS_VARIABLES.get(service, "")
+            by_variable = bool(os.environ.get(variable)) and at == usual_address(service)
+            own = service in (CLAUDE, GEMINI) and not is_official(service, at)
+            if at and (by_variable if only_by_variable else own or classify_url_network_scope(at)[0] != "loopback"):
+                lines.append(f"{what} to {shown_address(at)}{f' ({variable})' if by_variable else ''}.")
+        return " ".join(lines)
+
+    def _other_service(self, typed: str) -> str:
+        """After `/model claude-...` at a server at home: how to ask the service itself, and where text goes then."""
+        here = body_of(self.adapter)
+        now, at = service_of(here), str(getattr(here, "base_url", "") or "")
+        if not is_loopback_or_private_lan(at) or now in (CLAUDE, GEMINI):
+            return ""
+        kinds = ((r"claude", CLAUDE), (r"gemini", GEMINI), (r"openai/|openai$|gpt-\d|chatgpt|o\d", OPENAI))
+        meant = next((service for beginning, service in kinds if re.match(beginning, typed, re.I)), "")
+        if not meant:
+            return ""
+        goes_to = self._places[meant].base_url if meant in self._places else usual_address(meant)
+        name = typed if typed.lower().startswith("openai") else f"{meant}/{typed}"
+        if goes_to == at:
+            goes_to = OFFICIAL_ADDRESSES[meant]
+            name += f" --base-url {goes_to}"
+        return f" To ask {NAMES[meant]} at {shown_address(goes_to)} instead: /model {name}"
+
+    def _remember_places(self) -> None:
+        """For each service the last adapter of this talk, with its address and key."""
+        here = body_of(self.adapter)
+        if service := service_of(self.oracle_adapter):
+            self._places.setdefault(service, self.oracle_adapter)
+        if (service := service_of(here)) and not getattr(here, "address_found", False):
+            self._places[service] = here
+
     def switch_model(
         self,
         model_spec: str,
@@ -753,7 +818,34 @@ class KVOSRuntime:
         adapter: Optional[Any] = None,
         tier: Optional[str | BackendTier] = None,
     ) -> dict[str, Any]:
-        """Hot-swap the active backend/model mid-session while preserving 100% of `SessionTree`, `.kvcore/`, and `02_episodic/`."""
+        """Hot-swap the active backend/model mid-session while preserving 100% of `SessionTree`, `.kvcore/`, and `02_episodic/`.
+
+        A name alone stays with the service, address and key in use (`split_model_spec` has the rule). With a service's
+        word the last address named for it in this talk stays, or else its usual one is taken. `base_url` leads to another
+        address, and there a name alone is asked in the language of Claude or Gemini if that is in use, else in OpenAI's."""
+        spec, before = str(model_spec or "").strip(), None
+        if adapter is None:
+            self._remember_places()
+            here = body_of(self.adapter)
+            in_use, at = service_of(here), str(getattr(here, "base_url", "") or "")
+            service, name = split_model_spec(spec) if base_url else split_model_spec(spec, here)
+            if base_url and name == spec:  # no service's word
+                if at == base_url.rstrip("/") and in_use:
+                    service, before = in_use, here
+                elif not service:
+                    service = in_use if in_use in (CLAUDE, GEMINI) else OPENAI
+            elif not base_url:
+                before = here if service == in_use and name == spec else self._places.get(service)
+                if api_key and (service in OFFICIAL_ADDRESSES or name == spec):
+                    goes_to = before.base_url if before is not None else usual_address(service)
+                    if not (service in OFFICIAL_ADDRESSES and is_official(service, goes_to)):
+                        raise ValueError(f"Nothing was changed: this key would go to {shown_address(goes_to)}. Name the address that it belongs to (base_url).")
+            if before is not None:
+                base_url = before.base_url
+                api_key = api_key or getattr(before, "api_key", None)
+                if not name and not (service in OFFICIAL_ADDRESSES and is_official(service, base_url)):
+                    name = str(getattr(before, "default_model", "") or "")
+            spec = f"{service}/{name}"
         old_adapter_name = self.capability().adapter_name
         old_model_id = self.bridge.resolve_model_id(self.adapter) or old_adapter_name
         old_tier = self.tier.value
@@ -767,8 +859,10 @@ class KVOSRuntime:
         new_adapter = (
             adapter
             if adapter is not None
-            else create_adapter_from_spec(model_spec, base_url=base_url, api_key=api_key)
+            else create_adapter_from_spec(spec, base_url=base_url, api_key=api_key)
         )
+        if isinstance(before, OpenAIFallbackAdapter):
+            new_adapter.goes_on_at(before)
         self.adapter = new_adapter
         new_cap = self.bridge.set_adapter(new_adapter, tier=tier)
         self._auto_compose_mode = self.bridge.select_compose_mode(new_adapter)
@@ -819,6 +913,7 @@ class KVOSRuntime:
             "history_preserved": history_preserved,
             "session_preserved": session_preserved,
             "head_id": self.session_tree.head_id,
+            **self.questions_go_to(),
         }
 
     # ------------------------------------------------------------------
@@ -2452,7 +2547,8 @@ class KVOSRuntime:
                     "model": mid,
                     "adapter": cap.adapter_name,
                     "tier": cap.tier.value,
-                    "output": f"Active model: {mid} (adapter={cap.adapter_name}, tier={cap.tier.value})",
+                    **self.questions_go_to(),
+                    "output": f"Active model: {mid} (adapter={cap.adapter_name}, tier={cap.tier.value}){self._where_in_words()}",
                 }
             try:
                 toks = shlex.split(arg)
@@ -2480,6 +2576,7 @@ class KVOSRuntime:
                     f"Switched model {res['old_model']} ({res['old_tier']}) -> "
                     f"{res['new_model']} ({res['new_tier']}; "
                     f".kvcore preserved={res['core_preserved']}, session preserved={res['session_preserved']})"
+                    f"{self._where_in_words(' now')}{self._other_service(spec) if not base_url else ''}"
                 ),
             }
         if cmd == "soul":
@@ -2521,19 +2618,20 @@ class KVOSRuntime:
             if not arg:
                 return {"ok": False, "error": "Usage: /ask <question>"}
             res = self.consult_oracle(arg)
-            if not res.get("ok"):
-                return res
+            if not res.get("ok"):  # what was written before it broke off stays
+                return {**res, "error": "\n\n".join(filter(None, (res.get("answer"), res.get("error"))))}
             return {**res, "output": str(res.get("answer") or "")}
         if cmd == "status":
             s = self.status_summary()
             return {"ok": True, "status": s, "output": self.format_status_line()}
         if cmd == "help":
             help_txt = (
-                "Core commands: /model [spec] | /soul [name] | /core | /wrap [summary] | /check [path] | "
+                "Core commands: /model [[SERVICE/]NAME] [--base-url ADDRESS] | /soul [name] | /core | /wrap [summary] | /check [path] | "
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /think | /reload | /help | /quit\n"
                 "KV / Session commands: /mount /ast-mount /yoink /reload-brick /back /bus [join <mode>] "
-                "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch"
+                "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
+                f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}"
             )
             return {"ok": True, "output": help_txt}
         if cmd == "mcp":

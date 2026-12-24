@@ -36,10 +36,28 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
+from kvlink.studio.cloud_models import (
+    CLAUDE,
+    CLAUDE_DEFAULT_MODEL,
+    OFFICIAL_ADDRESSES,
+    open_here,
+    usual_address,
+    OLD_SAVED_CLAUDE_DEFAULT,
+    CloudRefusal,
+    OutputLimits,
+    declined,
+    is_official,
+    maximum_in,
+    redact_secrets,
+    who_answers,
+)
+
 DEFAULT_MIN_THINKING_MAX_TOKENS = 65_536
 DEFAULT_OUTPUT_ALLOWANCE = 262_144
 PKCE_TTL_SECONDS = 600
 OPENROUTER_CATALOG_TTL_SECONDS = 600
+CLAUDE_TIMEOUT_S = 600  # the answer comes in one piece, and newer models always think first
+SETTINGS_VERSION = 2  # 2: a retired default that KVDeck had saved itself has been replaced
 
 OPENROUTER_AUTH_BASE = "https://openrouter.ai/auth"
 OPENROUTER_KEYS_EXCHANGE_URL = "https://openrouter.ai/api/v1/auth/keys"
@@ -57,27 +75,8 @@ FEATURED_OPENROUTER_MODELS = [
     "prime-intellect/intellect-4:free",
     "openrouter/auto",
 ]
+CLAUDE_PATH = "/v1/messages"  # behind the official address
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
-
-_SECRET_PATTERNS = [
-    re.compile(r"sk-or-v1-[A-Za-z0-9_\-]{6,}"),
-    re.compile(r"sk-ant-[A-Za-z0-9_\-]{6,}"),
-    re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"),
-    re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{8,}", flags=re.IGNORECASE),
-    re.compile(r"(x-api-key[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._\-]{8,}", flags=re.IGNORECASE),
-]
-
-
-def redact_secrets(text: str) -> str:
-    """Strip cloud API keys and Authorization bearer tokens from error strings/logs."""
-    out = str(text or "")
-    for pat in _SECRET_PATTERNS:
-        if pat.groups >= 1:
-            out = pat.sub(r"\1[REDACTED]", out)
-        else:
-            out = pat.sub("[REDACTED]", out)
-    return out
-
 
 def mask_api_key(secret: str) -> str:
     """Return a non-reversible display mask such as `sk-or-v1-••••`."""
@@ -503,9 +502,14 @@ def build_anthropic_messages_payload(
     *,
     model: str,
     max_tokens: int = DEFAULT_OUTPUT_ALLOWANCE,
-    provider_max_tokens: int = 65_536,
+    provider_max_tokens: Optional[int] = None,
+    limits: Optional[OutputLimits] = None,
+    own_address: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Translate OpenAI-style chat messages to Anthropic Messages API format."""
+    """Translate OpenAI-style chat messages to Anthropic Messages API format.
+
+    The allowance is never above what the model allows, nor above `provider_max_tokens` if that is given. At an address of
+    the person's own `provider_max_tokens` may also be more than KVDeck's table says."""
     system_parts: list[str] = []
     conv: list[dict[str, Any]] = []
     for m in messages or []:
@@ -514,14 +518,18 @@ def build_anthropic_messages_payload(
         if role == "system":
             if content.strip():
                 system_parts.append(content)
-        else:
+        elif content.strip():  # the API refuses empty text, also far back in the conversation
             mapped_role = "assistant" if role == "assistant" else "user"
+            if not conv and mapped_role == "assistant":
+                conv.append({"role": "user", "content": "Continue."})  # a conversation begins with the user
             conv.append({"role": mapped_role, "content": content})
     if not conv:
         conv.append({"role": "user", "content": ""})
 
     requested = max(DEFAULT_MIN_THINKING_MAX_TOKENS, int(max_tokens or DEFAULT_OUTPUT_ALLOWANCE))
-    ceiling = max(1, int(provider_max_tokens or DEFAULT_MIN_THINKING_MAX_TOKENS))
+    ceiling = (limits or OutputLimits(CLAUDE)).of(str(model), int(provider_max_tokens or 0) if own_address else 0)
+    if provider_max_tokens:
+        ceiling = max(1, min(ceiling, int(provider_max_tokens)))
     effective = min(requested, ceiling)
     clamped = effective < requested
 
@@ -564,6 +572,20 @@ def parse_anthropic_response(data: dict[str, Any]) -> dict[str, Any]:
         },
         "stop_reason": str(data.get("stop_reason") or "stop"),
     }
+
+
+def claude_end_in_words(data: dict[str, Any], *, who: str, has_answer: bool, max_tokens: int) -> str:
+    """What the person must know about how Claude's answer ended. Empty: it is whole."""
+    reason = str(data.get("stop_reason") or "")
+    if reason == "refusal":
+        return declined(who, str((data.get("stop_details") or {}).get("category") or ""))
+    if reason == "max_tokens":
+        used = f"the {max_tokens:,} output tokens that it may use"
+        return f"The answer stops here: Claude has used up {used}." if has_answer else f"Claude used up {used} while thinking and wrote no answer."
+    if reason == "model_context_window_exceeded":
+        said = "The answer stops here" if has_answer else "Claude wrote no answer"
+        return f"{said}: this conversation has filled the model's context window. Start a new one."
+    return "" if has_answer else f"Claude sent no answer (stop reason: {reason or 'none'})."
 
 
 def build_openai_compat_payload(
@@ -627,10 +649,12 @@ class CloudProviderManager:
         self._lock = threading.RLock()
         self._pkce_pending: dict[str, dict[str, Any]] = {}
         self._catalog_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
+        self._claude_limits: dict[str, OutputLimits] = {}  # by address
         self._settings: dict[str, Any] = self._load_settings()
 
     def _default_settings(self) -> dict[str, Any]:
         return {
+            "version": SETTINGS_VERSION,
             "enable_cloud_models": False,
             "orchestrator_model": "local:default",
             "executor_model": "local:default",
@@ -650,8 +674,8 @@ class CloudProviderManager:
                     "requests_used": 0,
                 },
                 "anthropic": {
-                    "base_url": ANTHROPIC_MESSAGES_URL,
-                    "default_model": "claude-3-7-sonnet-latest",
+                    "base_url": OFFICIAL_ADDRESSES[CLAUDE] + CLAUDE_PATH,
+                    "default_model": CLAUDE_DEFAULT_MODEL,
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
                     "requests_used": 0,
@@ -678,9 +702,21 @@ class CloudProviderManager:
                     for k in ("base_url", "default_model", "session_request_cap", "session_spend_cap_usd"):
                         if k in provs[pid]:
                             base["providers"][pid][k] = provs[pid][k]
+            # After this, whatever stands there is the person's own choice. A server of their own may well have the old name.
+            if not raw.get("version") and is_official(CLAUDE, self._claude_address(base["providers"]["anthropic"]), CLAUDE_PATH):
+                if base["providers"]["anthropic"]["default_model"] == OLD_SAVED_CLAUDE_DEFAULT:
+                    base["providers"]["anthropic"]["default_model"] = CLAUDE_DEFAULT_MODEL
+                for role in ("orchestrator_model", "executor_model"):
+                    if base[role] == f"anthropic:{OLD_SAVED_CLAUDE_DEFAULT}":
+                        base[role] = f"anthropic:{CLAUDE_DEFAULT_MODEL}"
         except Exception:
             pass
         return base
+
+    def _claude_address(self, pconf: dict[str, Any]) -> str:
+        """The address in the settings. KVDeck itself puts the official one there, so that one names nothing."""
+        url = str(pconf.get("base_url") or self.anthropic_messages_url)
+        return usual_address(CLAUDE) + CLAUDE_PATH if is_official(CLAUDE, url, CLAUDE_PATH) else url
 
     def _save_settings(self) -> None:
         # Never persist secrets in cloud_settings.json
@@ -704,7 +740,7 @@ class CloudProviderManager:
                     "connected": bool(secret),
                     "storage_backend": backend or "none",
                     "masked_key": mask_api_key(secret) if secret else "",
-                    "base_url": str(pconf.get("base_url") or ""),
+                    "base_url": self._claude_address(pconf) if pid == CLAUDE else str(pconf.get("base_url") or ""),
                     "default_model": str(pconf.get("default_model") or ""),
                     "session_request_cap": int(pconf.get("session_request_cap") or 0),
                     "session_spend_cap_usd": float(pconf.get("session_spend_cap_usd") or 0.0),
@@ -936,6 +972,11 @@ class CloudProviderManager:
             raise ValueError(f"Unknown cloud provider: {pid!r}")
 
         secret, backend = self.secret_store.get_secret(pid)
+        if not secret and pid == CLAUDE:
+            raise PermissionError(
+                "There is no key for Claude yet, so nothing was sent. Enter one under Settings, Models & Cloud, "
+                f"Anthropic Messages API, or set {PROVIDER_ENV_VARS[pid]} before you start Studio."
+            )
         if not secret:
             raise PermissionError(f"Cloud provider '{pid}' is not connected")
 
@@ -952,27 +993,55 @@ class CloudProviderManager:
             raise ValueError(f"No model specified for provider '{pid}'")
 
         t0 = time.monotonic()
+        notice, withdrawn = "", False
         if pid == "anthropic":
-            url = str(pconf.get("base_url") or self.anthropic_messages_url)
-            payload, ceiling_receipt = build_anthropic_messages_payload(
-                messages,
-                model=chosen_model,
-                max_tokens=max_tokens,
-                provider_max_tokens=provider_max_tokens or DEFAULT_MIN_THINKING_MAX_TOKENS,
-            )
+            url = self._claude_address(pconf)
             headers = {
                 "Content-Type": "application/json",
                 "x-api-key": secret,
                 "anthropic-version": "2023-06-01",
                 "User-Agent": "KVDeck-Studio/2.0",
             }
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    raw = json.loads(resp.read().decode("utf-8"))
-            except Exception as exc:
-                raise RuntimeError(redact_secrets(f"Anthropic request failed: {exc}")) from exc
+            limits = self._claude_limits.setdefault(url, OutputLimits(CLAUDE))
+            who = who_answers(CLAUDE, url, CLAUDE_PATH)
+            named = 0
+            while True:
+                payload, ceiling_receipt = build_anthropic_messages_payload(
+                    messages,
+                    model=chosen_model,
+                    max_tokens=max_tokens,
+                    provider_max_tokens=provider_max_tokens,
+                    limits=limits,
+                    own_address=not is_official(CLAUDE, url, CLAUDE_PATH),
+                )
+                if named:  # once more, with the maximum that the server has named
+                    payload["max_tokens"] = named
+                    ceiling_receipt.update(effective_max_tokens=named, provider_ceiling=named, provider_clamped=True)
+                req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
+                try:
+                    with open_here(req, timeout=CLAUDE_TIMEOUT_S) as resp:
+                        raw = json.loads(resp.read().decode("utf-8"))
+                    if named:
+                        limits.keep(chosen_model, named)
+                    break
+                except urllib.error.HTTPError as exc:
+                    said = exc.read()
+                    if exc.code == 400 and not named and (maximum := maximum_in(said, payload["max_tokens"])):
+                        named = maximum
+                        continue
+                    refusal = CloudRefusal(CLAUDE, chosen_model, exc, said, address=url, key=secret, path=CLAUDE_PATH)
+                    where = " (Settings, Models & Cloud, Anthropic Messages API)" if refusal.instead else ""
+                    raise RuntimeError(f"{refusal}{where}") from exc
+                except Exception as exc:
+                    raise RuntimeError(redact_secrets(f"{who} gave no answer: {exc}", secret)) from exc
             parsed = parse_anthropic_response(raw)
+            has_answer = bool(parsed["content"].strip())
+            notice = claude_end_in_words(raw, who=who, has_answer=has_answer, max_tokens=payload["max_tokens"])
+            if notice and not has_answer:
+                raise RuntimeError(notice)
+            withdrawn = parsed["stop_reason"] == "refusal"  # Claude wants such a turn out of the history, or it goes on refusing
+            if withdrawn:
+                notice += " What it had begun is shown here but not kept in this conversation."
         else:
             url = str(pconf.get("base_url") or self.openrouter_chat_url)
             payload, ceiling_receipt = build_openai_compat_payload(
@@ -991,7 +1060,7 @@ class CloudProviderManager:
                 headers["X-Title"] = "KVDeck Studio v2"
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=60) as resp:
+                with open_here(req, timeout=60) as resp:
                     raw = json.loads(resp.read().decode("utf-8"))
             except Exception as exc:
                 raise RuntimeError(redact_secrets(f"{pid} request failed: {exc}")) from exc
@@ -1015,6 +1084,8 @@ class CloudProviderManager:
             "think": parsed["think"],
             "usage": parsed["usage"],
             "stop_reason": parsed["stop_reason"],
+            "notice": notice,
+            "withdrawn": withdrawn,
             "receipt": {
                 "context_mode": f"cloud:{pid}",
                 "provider": pid,

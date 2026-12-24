@@ -675,7 +675,7 @@ class TestSprintU1NativeProvidersAndModelHotSwap(unittest.TestCase):
         cap = ant.capability()
         self.assertEqual(cap.tier, BackendTier.TEXT_API)
         self.assertTrue(cap.supports_prefix_cache_control)
-        self.assertEqual(cap.default_max_tokens, DEFAULT_THINKING_MAX_TOKENS)
+        self.assertEqual(cap.default_max_tokens, 64_000)  # the most that this model allows
 
         headers = ant.build_headers()
         self.assertEqual(headers["anthropic-version"], "2023-06-01")
@@ -702,7 +702,7 @@ class TestSprintU1NativeProvidersAndModelHotSwap(unittest.TestCase):
             }
         ]
         payload = ant.build_messages_payload("claude-sonnet-4-5", msgs, tools=tools)
-        self.assertEqual(payload["max_tokens"], DEFAULT_THINKING_MAX_TOKENS)
+        self.assertEqual(payload["max_tokens"], 64_000)
         self.assertEqual(payload["system"][0]["cache_control"], {"type": "ephemeral"})
         self.assertEqual(payload["system"][0]["text"], "T0 immutable anchor")
         self.assertEqual(payload["tools"][0]["name"], "read")
@@ -710,7 +710,7 @@ class TestSprintU1NativeProvidersAndModelHotSwap(unittest.TestCase):
         self.assertEqual(payload["tools"][0]["input_schema"]["required"], ["path"])
 
         # Standing order 64k floor enforced when caller requests smaller cap
-        clamped = ant.build_messages_payload("claude-sonnet-4-5", [{"role": "system", "content": "Plain sys"}, {"role": "user", "content": "hi"}], max_tokens=1024)
+        clamped = ant.build_messages_payload("claude-sonnet-5-6", [{"role": "system", "content": "Plain sys"}, {"role": "user", "content": "hi"}], max_tokens=1024)
         self.assertEqual(clamped["max_tokens"], MIN_THINKING_MAX_TOKENS)
         # Plain string system prompt still gets automatic cache_control on t0!
         self.assertEqual(clamped["system"][0]["cache_control"], {"type": "ephemeral"})
@@ -753,7 +753,7 @@ class TestSprintU1NativeProvidersAndModelHotSwap(unittest.TestCase):
         gem = GeminiAdapter(api_key="gem-test-key", default_model="gemini-2.5-pro")
         cap = gem.capability()
         self.assertEqual(cap.tier, BackendTier.TEXT_API)
-        self.assertEqual(cap.default_max_tokens, DEFAULT_THINKING_MAX_TOKENS)
+        self.assertEqual(cap.default_max_tokens, 65_536)  # the most that Gemini allows
 
         msgs = [
             {"role": "system", "content": "Immutable T0 system instruction"},
@@ -773,7 +773,7 @@ class TestSprintU1NativeProvidersAndModelHotSwap(unittest.TestCase):
         self.assertEqual(payload["systemInstruction"]["parts"][0]["text"], "Immutable T0 system instruction")
         self.assertEqual(payload["contents"][0]["role"], "user")
         self.assertEqual(payload["tools"][0]["functionDeclarations"][0]["name"], "bash")
-        self.assertEqual(payload["generationConfig"]["maxOutputTokens"], DEFAULT_THINKING_MAX_TOKENS)
+        self.assertEqual(payload["generationConfig"]["maxOutputTokens"], 65_536)
 
         # Standing order 64k floor enforced
         clamped = gem.build_generate_payload("gemini-2.5-pro", msgs, max_tokens=2048)

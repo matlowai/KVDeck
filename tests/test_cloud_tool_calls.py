@@ -1,9 +1,10 @@
-"""The agent's own tool calls reach Claude and Gemini as calls, with their results, and never break a request.
+"""An agent's tool calls reach Claude and Gemini as calls, with their results, and never break a request.
 
-KVDeck's real agent loop runs against a small HTTP server on this computer that speaks each provider's own stream and
+Groundwork: no program of KVDeck sends such messages to these two services yet. Studio's agent writes them but uses other
+adapters; the terminal's agent uses these adapters but writes calls and results as text. Here Studio's agent loop is put
+together with them by hand and runs against a small HTTP server on this computer that speaks each provider's own stream and
 refuses what the provider's documentation says it refuses. No network, no GPU.
-
-What the servers do not check: `max_tokens` against the limit of a model. That is a matter of its own.
+`tests/test_cloud_first_question.py` and `tests/test_cloud_trouble.py` use the same servers.
 """
 from __future__ import annotations
 
@@ -28,13 +29,25 @@ GEMINI = "gemini-3.8-flash"
 THINKING = ("thinking", "redacted_thinking")
 
 
+# The models that the servers have, with the most output tokens that each allows.
+CLAUDE_MODELS = {
+    **dict.fromkeys(("claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5", "claude-opus-4-7", "claude-opus-4-6"), 128_000),
+    "claude-haiku-4-5": 64_000, "claude-opus-4-5-20251101": 64_000,
+}
+GEMINI_MODELS = dict.fromkeys(("gemini-3.8-flash", "gemini-2.5-flash-lite"), 65_536)
+
+
 class Refused(Exception):
-    """What the real service answers with status 400."""
+    """What the real service answers with an error, mostly with status 400."""
+
+    def __init__(self, why: str, status: int = 400) -> None:
+        super().__init__(why)
+        self.status = status
 
 
-def need(ok: Any, why: str) -> None:
+def need(ok: Any, why: str, status: int = 400) -> None:
     if not ok:
-        raise Refused(why)
+        raise Refused(why, status)
 
 
 def call(name: str, **args: Any) -> dict[str, Any]:
@@ -51,6 +64,8 @@ class Claude:
         self.sealed: dict[str, dict[str, Any]] = {}  # signature -> what it is bound to
         self.runs: dict[str, list[dict[str, Any]]] = {}  # first signature of a reply -> its thinking blocks
         self.got_back: list[int] = []  # thinking blocks in each request
+        self.models = dict(CLAUDE_MODELS)
+        self.stop: dict[str, Any] = {}  # another end than the usual one
 
     @staticmethod
     def version(model: str) -> tuple[int, int]:
@@ -68,6 +83,11 @@ class Claude:
         return json.dumps([bare(body.get("system") or []), body.get("tools") or [], earlier, own], sort_keys=True)
 
     def check(self, body: dict[str, Any]) -> None:
+        need(body["model"] in self.models, f"model: {body['model']}", 404)
+        most = self.models[body["model"]]
+        need(body["max_tokens"] <= most, f"max_tokens: {body['max_tokens']} > {most}, which is the maximum allowed number of output tokens for {body['model']}")
+        need(not {"temperature", "top_p", "top_k"} & set(body), "sampling parameters")
+        need((body.get("tool_choice") or {}).get("type", "auto") in ("auto", "none"), 'tool_choice: type "tool" and "any" are not supported for this model.')
         version = self.version(body["model"])
         kind = (body.get("thinking") or {}).get("type")
         need(kind != "enabled" or version <= (4, 6), '"thinking.type.enabled" is not supported for this model.')
@@ -156,6 +176,10 @@ class Claude:
             events += [{"type": "content_block_start", "index": i, "content_block": start},
                        {"type": "content_block_delta", "index": i, "delta": delta}, {"type": "content_block_stop", "index": i}]
         stop = "tool_use" if any(isinstance(p, dict) for p in parts) else "end_turn"
+        if not body.get("stream"):
+            texts = [{"type": "text", "text": p} for p in parts]
+            return [{"type": "message", "role": "assistant", "content": [*thought, *texts], "stop_reason": stop, "stop_details": None,
+                     "usage": {"input_tokens": 10, "output_tokens": 5}, **self.stop}]
         return [*events, {"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 5}}, {"type": "message_stop"}]
 
 
@@ -168,8 +192,12 @@ class Gemini:
     def __init__(self) -> None:
         self.signed: dict[str, Any] = {}
         self.got_back: list[int] = []  # real signatures in each request
+        self.models = dict(GEMINI_MODELS)
 
     def check(self, body: dict[str, Any]) -> None:
+        need(body["model"] in self.models, f"models/{body['model']} is not found for API version v1beta, or is not supported for generateContent.", 404)
+        most, asked = self.models[body["model"]], body["generationConfig"]["maxOutputTokens"]
+        need(asked <= most, f"Unable to submit request because it has a maxOutputTokens value of {asked} but the supported range is from 1 (inclusive) to {most + 1} (exclusive).")
         contents = body["contents"]
         need(contents and contents[-1]["role"] == "user", "the last turn may not be one of the model")
         waiting: list[dict[str, Any]] = []
@@ -246,6 +274,9 @@ class Service:
         self.replies: list[list[Any]] = []
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.refused: list[str] = []
+        self.keys: list[Optional[str]] = []  # that came with each request
+        self.always: Optional[tuple[int, bytes]] = None  # status and body for every request
+        self.edit_rows: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] = lambda rows: rows
         self.object_to: Callable[[dict[str, Any]], Optional[str]] = lambda body: None
         service = self
 
@@ -266,6 +297,13 @@ class Service:
                 else:
                     who = service.openai
                 service.requests.append((type(who).__name__, body))
+                service.keys.append(self.headers.get("x-api-key") or self.headers.get("x-goog-api-key"))
+                if service.always:
+                    self.send_response(service.always[0])
+                    self.send_header("Content-Length", str(len(service.always[1])))
+                    self.end_headers()
+                    self.wfile.write(service.always[1])
+                    return
                 try:
                     if why := service.object_to(body):
                         raise Refused(why)
@@ -273,16 +311,25 @@ class Service:
                     rows = who.reply(body, service.replies.pop(0))
                 except Refused as e:
                     service.refused.append(str(e))
-                    said = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": str(e)}}).encode()
-                    self.send_response(400)
+                    kind = {400: "invalid_request_error", 404: "not_found_error"}[e.status]
+                    said = json.dumps({"type": "error", "error": {"type": kind, "message": str(e)}}).encode()
+                    if who is service.gemini:
+                        status = {400: "INVALID_ARGUMENT", 404: "NOT_FOUND"}[e.status]
+                        said = json.dumps({"error": {"code": e.status, "message": str(e), "status": status}}).encode()
+                    self.send_response(e.status)
                     self.send_header("Content-Length", str(len(said)))
                     self.end_headers()
                     self.wfile.write(said)
                     return
                 self.send_response(200)
+                if who is service.claude and not body.get("stream"):
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(rows[0]).encode())
+                    return
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                self.wfile.write(b"".join(b"data: " + json.dumps(r).encode() + b"\n\n" for r in rows))
+                self.wfile.write(b"".join(b"data: " + json.dumps(r).encode() + b"\n\n" for r in service.edit_rows(rows)))
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -539,7 +586,9 @@ class TestOddHistories(CloudCase):
         ])
         self.assertEqual([m["role"] for m in got[STRICT]], ["user", "assistant"] * 2 + ["user"])
         self.assertEqual(got[STRICT][0]["content"], "Continue.")
-        self.assertEqual(got[GEMINI][-1]["parts"][0]["functionResponse"]["response"], {"output": "B\n\nTwo\n\nThree"})
+        # What the person says after a run that had stopped does not become part of the file's text.
+        self.assertEqual(got[GEMINI][-3]["parts"][0]["functionResponse"]["response"], {"output": "B"})
+        self.assertEqual(got[GEMINI][-1]["parts"], [{"text": "Two"}, {"text": "Three"}])
 
     def test_without_any_tool_calls_become_text(self) -> None:
         got = self.both([{"role": "user", "content": "Hi"}, said(("a", "read_file", '{"path": "x"}')), result("a", "A")], tools=None)

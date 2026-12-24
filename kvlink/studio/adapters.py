@@ -17,6 +17,7 @@ Hard Standing Orders & Mythos 5.2 Milestone 2 Hardening:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -32,13 +33,33 @@ import urllib.request
 import uuid
 import weakref
 from collections import OrderedDict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory
 from kvlink.studio.brick_fronts import LateText
+from kvlink.studio.cloud_models import (
+    CLAUDE,
+    CLAUDE_DEFAULT_MODEL,
+    GEMINI,
+    GEMINI_DEFAULT_MODEL,
+    NAMES,
+    OFFICIAL_ADDRESSES,
+    OPENAI,
+    CloudRefusal,
+    CloudTrouble,
+    OutputLimits,
+    broke_off,
+    declined,
+    is_official,
+    maximum_in,
+    no_key,
+    open_here,
+    usual_address,
+    who_answers,
+)
 
 # Hard Standing Order: 256k default output ceiling (64k absolute floor) for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
@@ -3075,6 +3096,7 @@ class OpenAIFallbackAdapter:
     """Standard OpenAI-compatible prompt-assembly adapter with delimited `sl_{brick_id}_` keys."""
 
     name: str = "openai_fallback"
+    address_found: bool = False  # KVDeck took this address itself (a default, or a search); no person has named it
 
     def __init__(
         self,
@@ -3109,6 +3131,12 @@ class OpenAIFallbackAdapter:
         self._bricks: dict[str, dict[str, Any]] = {}
         self._checkpoints: dict[str, list[str]] = {}
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
+
+    def goes_on_at(self, before: "OpenAIFallbackAdapter") -> None:
+        """Another model at the same address: what is known about that address stays."""
+        self.provider, self.is_thinking_model = before.provider, before.is_thinking_model
+        self._supports_prefix_cache_control = before._supports_prefix_cache_control
+        self.address_found = before.address_found
 
     def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
         val = validate_loop_detector_profile(profile)
@@ -3754,6 +3782,8 @@ class OpenAIFallbackAdapter:
 #
 # KVDeck's agent keeps its calls the way OpenAI does: `tool_calls` on the assistant's turn, then turns with role "tool".
 # Claude and Gemini each want their own form, and refuse a request in which a call and its result are not a pair.
+# Groundwork: of KVDeck's agents only Studio's writes such messages, and Studio does not use these two adapters yet. The
+# terminal's agent, which does, writes calls and results as text into one message.
 
 NO_RESULT = "There is no result for this call: the run ended before the tool answered."
 
@@ -3894,22 +3924,49 @@ class _ReplyMemory:
 
 
 def _open_with_memory(
-    build: Callable[[bool], dict[str, Any]], request: Callable[[dict[str, Any]], urllib.request.Request], timeout_s: float
+    build: Callable[[bool], dict[str, Any]],
+    request: Callable[[dict[str, Any]], urllib.request.Request],
+    timeout_s: float,
+    limits: OutputLimits,
+    model: str,
+    allowance: Sequence[str],
+    refusal: Callable[[urllib.error.HTTPError, bytes], CloudRefusal],
 ) -> tuple[Any, dict[str, Any]]:
     """The open answer and the request it belongs to. `build(True)` puts back what the adapter remembers.
 
-    If the server refuses just that, it is forgotten and the request goes out once more without it."""
+    If the server refuses just that, it is forgotten and the request goes out once more without it. If it refuses the
+    output allowance (`allowance`: the way to it in a request) and names its maximum, it is asked once more with that,
+    and the maximum is kept if it was right."""
+    with_memory, named = True, 0
     payload = build(True)
-    try:
-        return urllib.request.urlopen(request(payload), timeout=max(1.0, float(timeout_s))), payload
-    except urllib.error.HTTPError as exc:
-        if exc.code != 400:
-            raise
-        said = exc.read() if exc.fp is not None else b""
-        plain = build(False) if re.search(rb"thinking|signature", said, re.I) else payload
-        if plain == payload:
-            raise urllib.error.HTTPError(exc.url, exc.code, exc.msg, exc.headers, io.BytesIO(said)) from None
-    return urllib.request.urlopen(request(plain), timeout=max(1.0, float(timeout_s))), plain
+    while True:
+        try:
+            answer = open_here(request(payload), timeout=max(1.0, float(timeout_s)))
+            if named:
+                limits.keep(model, named)
+            return answer, payload
+        except urllib.error.HTTPError as exc:
+            said = exc.read() if exc.fp is not None else b""
+            *way, last = allowance
+            place = payload
+            for step in way:
+                place = place[step]
+            if exc.code == 400 and not named and (maximum := maximum_in(said, place[last])):
+                named = maximum
+                place[last] = named
+                continue
+            if exc.code == 400 and with_memory and re.search(rb"thinking|signature", said, re.I):
+                with_memory = False
+                again = build(False)
+                if named:
+                    place = again
+                    for step in way:
+                        place = place[step]
+                    place[last] = named
+                if again != payload:
+                    payload = again
+                    continue
+            raise refusal(exc, said) from None
 
 
 _THINKING_BLOCKS = ("thinking", "redacted_thinking")
@@ -3943,7 +4000,56 @@ def _seal(block: Mapping[str, Any]) -> str:
     return str(block.get("signature") or block.get("data") or "")
 
 
-class AnthropicAdapter(OpenAIFallbackAdapter):
+class CloudAdapter(OpenAIFallbackAdapter):
+    """What Claude and Gemini have in common: a limit of the output for each model, an official address, plain words."""
+
+    _limits: OutputLimits
+    chosen_allowance: int = 0  # for an address of their own: the allowance that a person has typed, above the table's
+
+    @property
+    def official(self) -> bool:
+        return is_official(self.name, self.base_url)
+
+    def goes_on_at(self, before: "CloudAdapter") -> None:  # type: ignore[override]
+        super().goes_on_at(before)
+        self._limits, self.chosen_allowance = before._limits, before.chosen_allowance
+
+    def _refusal(self, model: str) -> Callable[[urllib.error.HTTPError, bytes], CloudRefusal]:
+        return lambda exc, said: CloudRefusal(self.name, model, exc, said, address=self.base_url, key=self.api_key)
+
+    def _broke_off(self, error: Any, *, has_answer: bool) -> CloudTrouble:
+        return broke_off(who_answers(self.name, self.base_url), error, self.api_key, has_answer=has_answer)
+
+    def _need_key(self) -> None:
+        if not self.api_key and self.official:  # elsewhere there may be a server that needs none
+            raise no_key(self.name)
+
+    def _events(self, stream: Any, parse: Callable[[Iterator[bytes]], Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
+        """The events of an open answer; a connection that ends in the middle is said in words."""
+        has_answer = False
+        with stream:
+            try:
+                for event in parse(stream):
+                    has_answer = has_answer or event["type"] == "content"
+                    yield event
+            except (http.client.HTTPException, ConnectionError):
+                raise self._broke_off("the connection was lost", has_answer=has_answer) from None
+
+    def output_allowance(self, model: str, wanted: Optional[int] = None) -> int:
+        """The output tokens to ask for: as many as KVDeck always wants, but never more than the model allows."""
+        asked = enforce_thinking_max_tokens(wanted) if self.is_thinking_model or wanted is None else max(1, int(wanted))
+        return min(asked, self._limits.of(model, 0 if self.official else self.chosen_allowance))
+
+    def capability(self) -> BackendCapability:
+        most = self.output_allowance(self.default_model)
+        return replace(super().capability(), default_max_tokens=most, min_max_tokens=min(MIN_THINKING_MAX_TOKENS, most))
+
+    def capabilities(self) -> dict[str, Any]:
+        most = self.output_allowance(self.default_model)
+        return {**super().capabilities(), "default_max_tokens": most, "min_thinking_max_tokens": min(MIN_THINKING_MAX_TOKENS, most)}
+
+
+class AnthropicAdapter(CloudAdapter):
     """Native Anthropic Messages API (`/v1/messages`) adapter with real `cache_control` breakpoints and SSE parsing."""
 
     name: str = "anthropic"
@@ -3953,7 +4059,7 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         *,
         base_url: str = "https://api.anthropic.com",
         api_key: str = "",
-        default_model: str = "claude-sonnet-4-5",
+        default_model: str = CLAUDE_DEFAULT_MODEL,
         api_version: str = "2023-06-01",
         brick_ns: str = "ant",
         is_thinking_model: bool = True,
@@ -3976,6 +4082,7 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
             int(thinking_budget_tokens) if thinking_budget_tokens is not None else None
         )
         self._memory = _ReplyMemory()
+        self._limits = OutputLimits(CLAUDE)
 
     def build_headers(self) -> dict[str, str]:
         headers = {
@@ -4031,11 +4138,7 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         and the thinking that led to a call stands in front of it again (`with_memory=False`: forget it)."""
         model = model_id or self.default_model
         ant_tools = self._convert_tools(tools)
-        eff_max = (
-            enforce_thinking_max_tokens(max_tokens)
-            if self.is_thinking_model
-            else max(1, int(max_tokens))
-        )
+        eff_max = self.output_allowance(model, max_tokens)
         system_blocks: list[dict[str, Any]] = []
         chat_messages: list[dict[str, Any]] = []
 
@@ -4152,8 +4255,11 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         if not remembered:
             return
         places = sorted(remembered)
-        if (_claude_version(payload["model"]) or (99, 0)) > (5, 0):
-            prefixes = _claude_prefixes(payload)
+        prefixes = _claude_prefixes(payload)
+        if (_claude_version(payload["model"]) or (99, 0)) <= (5, 0):
+            # No such check there. But an id that is not one of Claude's own may come again in another conversation.
+            places = [i for i in places if re.fullmatch(r"toolu_\w{16,}", remembered[i]["calls"][0][0]) or remembered[i]["prefix"] == prefixes[i]]
+        else:
             unbroken: list[int] = []
             for at in reversed([i for i in places if remembered[i]["prefix"] == prefixes[i]]):
                 if unbroken and remembered[unbroken[-1]]["before"] != _seal(remembered[at]["blocks"][-1]):
@@ -4195,6 +4301,7 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         cache_read_tokens = 0
         cache_create_tokens = 0
         stop_reason: Optional[str] = None
+        ended = False
         blocks: dict[int, dict[str, Any]] = {}
         completed_tools: list[dict[str, Any]] = []
         thinking_blocks: dict[int, dict[str, Any]] = {}  # as they came, to go back the same
@@ -4208,6 +4315,7 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                 continue
             chunk = line[5:].strip()
             if not chunk or chunk == "[DONE]":
+                ended = ended or bool(chunk)
                 continue
             try:
                 ev = json.loads(chunk)
@@ -4215,6 +4323,8 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                 continue
             ev_type = str(ev.get("type") or "")
 
+            if ev_type == "error":
+                raise self._broke_off(ev.get("error"), has_answer=content_chunks > 0)
             if ev_type == "message_start":
                 usage = (ev.get("message") or {}).get("usage") or {}
                 prompt_tokens = int(usage.get("input_tokens") or prompt_tokens)
@@ -4288,13 +4398,20 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                         "arguments": args_obj if isinstance(args_obj, dict) else {"value": args_obj},
                     })
                     slot["_emitted"] = True
+            elif ev_type == "message_stop":
+                ended = True  # servers of another make may not name a reason
             elif ev_type == "message_delta":
                 md = ev.get("delta") or {}
                 if md.get("stop_reason"):
                     stop_reason = str(md["stop_reason"])
+                if stop_reason == "refusal":  # also without the calls that it had begun
+                    raise CloudTrouble(declined(who_answers(self.name, self.base_url), str((md.get("stop_details") or {}).get("category") or "")))
                 usage = ev.get("usage") or {}
                 if usage.get("output_tokens") is not None:
                     completion_tokens = int(usage["output_tokens"])
+
+        if sent is not None and stop_reason is None and not ended:
+            raise self._broke_off("the answer has no end", has_answer=content_chunks > 0)
 
         # Flush any unstopped tool_use blocks defensively
         for idx in sorted(blocks):
@@ -4355,6 +4472,9 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
     ) -> Iterator[dict[str, Any]]:
+        self._need_key()
+        model = model_id or self.default_model
+
         def build(with_memory: bool) -> dict[str, Any]:
             return self.build_messages_payload(
                 model_id=model_id,
@@ -4374,14 +4494,15 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
                 method="POST",
             )
 
-        resp, payload = _open_with_memory(build, request, timeout_s)
-        with resp as stream:
-            yield from self.parse_sse_lines(stream, max_tokens=payload["max_tokens"], sent=payload)
+        resp, payload = _open_with_memory(
+            build, request, timeout_s, self._limits, model, ("max_tokens",), self._refusal(model)
+        )
+        yield from self._events(resp, lambda lines: self.parse_sse_lines(lines, max_tokens=payload["max_tokens"], sent=payload))
 
     def health(self) -> dict[str, Any]:
         try:
             req = urllib.request.Request(f"{self.base_url}/v1/models", headers=self.build_headers())
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
+            with open_here(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 models = data.get("data") or []
                 mid = models[0]["id"] if models else self.default_model
@@ -4406,6 +4527,10 @@ class AnthropicAdapter(OpenAIFallbackAdapter):
 
 
 _NO_SIGNATURE = "skip_thought_signature_validator"  # Google's own word for a call that did not come from this model
+# Reasons to stop that mean: not this answer (page `api/generate-content`, FinishReason).
+_GEMINI_DECLINES = ("SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "ESCALATION")
+# How KVDeck's own notices to the model begin. Anything else that a user says is the person's.
+_A_NOTICE = re.compile(r"\[(?:TOOL_RESULT |TOOL_PARSE_ERROR|HARNESS CHECKPOINT|OUTPUT CEILING REACHED|USER UPDATE |file_changed |Result of )")
 _OWN_CALL_ID = "gem_fc_"  # an id that KVDeck gave because the API gave none
 
 
@@ -4414,7 +4539,7 @@ def _gemini_wants_signatures(model: str) -> bool:
     return "gemini-" in model and not re.search(r"gemini-(1|2\.0|2\.5-flash-lite)", model)
 
 
-class GeminiAdapter(OpenAIFallbackAdapter):
+class GeminiAdapter(CloudAdapter):
     """Native Google Gemini `generateContent` / `streamGenerateContent` adapter (pure stdlib `urllib.request`)."""
 
     name: str = "gemini"
@@ -4424,7 +4549,7 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         *,
         base_url: str = "https://generativelanguage.googleapis.com",
         api_key: str = "",
-        default_model: str = "gemini-2.5-pro",
+        default_model: str = GEMINI_DEFAULT_MODEL,
         api_version: str = "v1beta",
         brick_ns: str = "gem",
         is_thinking_model: bool = True,
@@ -4442,6 +4567,7 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         self.api_key = eff_key
         self.api_version = str(api_version or "v1beta").strip("/")
         self._memory = _ReplyMemory()
+        self._limits = OutputLimits(GEMINI)
 
     def build_headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -4493,11 +4619,7 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         forget it), and their results `functionResponse` parts of the next user turn, in the same order."""
         model = str(model_id or self.default_model).strip()
         gem_tools = self._convert_tools(tools)
-        eff_max = (
-            enforce_thinking_max_tokens(max_tokens)
-            if self.is_thinking_model
-            else max(1, int(max_tokens))
-        )
+        eff_max = self.output_allowance(model, max_tokens)
         sys_parts: list[dict[str, str]] = []
         contents: list[dict[str, Any]] = []
 
@@ -4528,7 +4650,11 @@ class GeminiAdapter(OpenAIFallbackAdapter):
             if not text.strip():
                 return
             answered = contents[-1]["parts"][-1].get("functionResponse") if contents and role == "user" else None
-            if answered:  # what follows a result belongs at the end of it, says Google, not in a part of its own
+            if answered and not _A_NOTICE.match(text.lstrip()):
+                # The person says something new after a run that had stopped: a turn of its own, not part of a file's text.
+                contents.append({"role": "model", "parts": [{"text": "[The run ended here, without an answer.]"}]})
+                add(role, [{"text": text}])
+            elif answered:  # a notice that follows a result belongs at the end of it, says Google, not in a part of its own
                 (kind, said), = answered["response"].items()
                 answered["response"] = {kind: f"{said}\n\n{text}"}
             else:
@@ -4610,6 +4736,7 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         completion_tokens = 0
         reported_think_tokens = 0
         finish_reason: Optional[str] = None
+        ended = False
         collected_calls: list[dict[str, Any]] = []
         signatures: list[Optional[str]] = []
         reply_id = uuid.uuid4().hex[:12]
@@ -4628,12 +4755,18 @@ class GeminiAdapter(OpenAIFallbackAdapter):
             else:
                 continue
             if not chunk or chunk == "[DONE]":
+                ended = ended or bool(chunk)
                 continue
             try:
                 ev = json.loads(chunk)
             except json.JSONDecodeError:
                 continue
 
+            if ev.get("error"):
+                raise self._broke_off(ev["error"], has_answer=content_chunks > 0)
+            blocked = (ev.get("promptFeedback") or {}).get("blockReason") or ""
+            if blocked:
+                raise CloudTrouble(declined(who_answers(self.name, self.base_url), str(blocked).lower()))
             usage = ev.get("usageMetadata") or {}
             if usage.get("promptTokenCount") is not None:
                 prompt_tokens = int(usage["promptTokenCount"])
@@ -4678,6 +4811,11 @@ class GeminiAdapter(OpenAIFallbackAdapter):
                         content_chunks += 1
                         yield {"type": "content", "delta": txt}
 
+        if finish_reason in _GEMINI_DECLINES:
+            raise CloudTrouble(declined(who_answers(self.name, self.base_url), str(finish_reason).lower()))
+        if remember_for and finish_reason is None and not ended:
+            raise self._broke_off("the answer has no end", has_answer=content_chunks > 0)
+
         if collected_calls:
             if remember_for and any(signatures):
                 self._memory.keep(remember_for, collected_calls, {"signatures": signatures})
@@ -4719,6 +4857,7 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
     ) -> Iterator[dict[str, Any]]:
+        self._need_key()
         eff_model = str(model_id or self.default_model).strip()
         encoded_model = urllib.parse.quote(eff_model, safe="-_.:")
         url = f"{self.base_url}/{self.api_version}/models/{encoded_model}:streamGenerateContent?alt=sse"
@@ -4736,15 +4875,17 @@ class GeminiAdapter(OpenAIFallbackAdapter):
         def request(body: dict[str, Any]) -> urllib.request.Request:
             return urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=self.build_headers(), method="POST")
 
-        resp, payload = _open_with_memory(build, request, timeout_s)
-        with resp as stream:
-            yield from self.parse_sse_lines(stream, max_tokens=payload["generationConfig"]["maxOutputTokens"], remember_for=eff_model)
+        resp, payload = _open_with_memory(
+            build, request, timeout_s, self._limits, eff_model, ("generationConfig", "maxOutputTokens"), self._refusal(eff_model)
+        )
+        most = payload["generationConfig"]["maxOutputTokens"]
+        yield from self._events(resp, lambda lines: self.parse_sse_lines(lines, max_tokens=most, remember_for=eff_model))
 
     def health(self) -> dict[str, Any]:
         try:
             url = f"{self.base_url}/{self.api_version}/models"
             req = urllib.request.Request(url, headers=self.build_headers())
-            with urllib.request.urlopen(req, timeout=2.5) as resp:
+            with open_here(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 models = data.get("models") or []
                 mid = str(models[0].get("name") or self.default_model) if models else self.default_model
@@ -4768,6 +4909,61 @@ class GeminiAdapter(OpenAIFallbackAdapter):
             }
 
 
+HELIOS, LLAMA_CPP = "helios", "llama_cpp"
+SERVICE_WORDS = {
+    "helios": HELIOS, "flare": HELIOS, "llama_cpp": LLAMA_CPP, "llama-cpp": LLAMA_CPP, "llamacpp": LLAMA_CPP,
+    "openai": OPENAI, "anthropic": CLAUDE, "claude": CLAUDE, "gemini": GEMINI, "google": GEMINI,
+}
+# Open models whose full names begin like a service: a server of one's own may well have them.
+_FULL_NAME = re.compile(r"google/(?!gemini)|openai/gpt-oss", re.I)
+HOW_NAMES_ARE_READ = (
+    "/model NAME changes only the model and stays with the service, address and key in use (`claude...` and `gemini...` alone mean "
+    "Claude and Gemini only while questions go to an official address of OpenAI, Claude or Gemini)"
+)
+OTHER_SERVICES = (
+    "With helios/, llama_cpp/, openai/, anthropic/ or gemini/ in front it goes to that service: at the address that you have named for "
+    "it in this talk, or else at its usual one (ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL if set, or the official one). "
+    "--base-url ADDRESS leads elsewhere."
+)
+
+
+def body_of(adapter: Any) -> Any:
+    """The adapter that answers ordinary questions."""
+    return adapter.local_adapter if isinstance(adapter, HybridOracleAdapter) else adapter
+
+
+def service_of(adapter: Any) -> str:
+    """The service whose language an adapter speaks. Empty: a model without a server, or an adapter of another kind."""
+    from kvlink.studio.llama_adapter import LlamaCppAdapter
+
+    kinds = ((AnthropicAdapter, CLAUDE), (GeminiAdapter, GEMINI), (OpenAIFallbackAdapter, OPENAI), (HeliosAdapter, HELIOS), (LlamaCppAdapter, LLAMA_CPP))
+    return next((service for kind, service in kinds if isinstance(adapter, kind)), "")
+
+
+def split_model_spec(spec: str, in_use: Any = None) -> tuple[str, str]:
+    """`(service, model)` of what a person has typed. The service is empty if nothing says which one is meant.
+
+    `in_use`: the adapter in use during a talk. A name without a service's word stays with it, so that no text goes to
+    another service only because of a name. Only an official address cannot have the names of others: there `claude...` and
+    `gemini...` alone are a short form."""
+    raw = str(spec or "").strip()
+    if not raw:
+        raise ValueError(f"Model spec must be non-empty (e.g. 'anthropic/{CLAUDE_DEFAULT_MODEL}', 'gemini/{GEMINI_DEFAULT_MODEL}', 'helios/qwen4')")
+    now = service_of(in_use)
+    own_server = in_use is not None and not (now in OFFICIAL_ADDRESSES and is_official(now, in_use.base_url))
+    word, _, model = raw.partition("/")
+    service = SERVICE_WORDS.get(word.strip().lower(), "")
+    if service and not (own_server and _FULL_NAME.match(raw)):
+        return service, model.strip()
+    if not own_server:
+        for beginning, service in (("claude", CLAUDE), ("gemini", GEMINI)):
+            if raw.lower().startswith(beginning):
+                return service, raw
+    if in_use is not None and not now:
+        raise ValueError(f"A name alone cannot change the model here. Name the service too: {', '.join(NAMES)}, helios or llama_cpp, as in openai/{raw}.")
+    return now, raw
+
+
 def create_adapter_from_spec(
     spec: str,
     *,
@@ -4775,38 +4971,22 @@ def create_adapter_from_spec(
     api_key: Optional[str] = None,
     is_thinking_model: bool = True,
 ) -> Any:
-    """Resolve a provider/model spec (`helios/...`, `openai/...`, `anthropic/...`, `gemini/...`, `llama_cpp/...`) into a live adapter."""
-    raw = str(spec or "").strip()
-    if not raw:
-        raise ValueError("Model spec must be non-empty (e.g. 'anthropic/claude-sonnet-4-5', 'gemini/gemini-2.5-pro', 'helios/qwen4')")
+    """Resolve a provider/model spec (`helios/...`, `openai/...`, `anthropic/...`, `gemini/...`, `llama_cpp/...`) into a live adapter.
 
-    if "/" in raw:
-        provider_raw, model_part = raw.split("/", 1)
-        provider = provider_raw.strip().lower()
-        model_id = model_part.strip()
-    else:
-        low = raw.lower()
-        if low in ("helios", "flare", "openai", "anthropic", "claude", "gemini", "google", "llama_cpp", "llama-cpp"):
-            provider = low
-            model_id = ""
-        elif low.startswith("claude"):
-            provider = "anthropic"
-            model_id = raw
-        elif low.startswith("gemini"):
-            provider = "gemini"
-            model_id = raw
-        else:
-            provider = "openai"
-            model_id = raw
+    A name without a service's word is asked at `base_url`, in OpenAI's language. Without an address it is refused: only
+    a person can say that text may go to an outside service. During a talk `KVOSRuntime.switch_model` knows the one in use."""
+    provider, model_id = split_model_spec(spec)
+    if not provider and base_url:
+        provider = OPENAI
 
-    if provider in ("helios", "flare"):
+    if provider == HELIOS:
         adapter = HeliosAdapter(base_url=base_url or "http://127.0.0.1:8010")
         if model_id:
             adapter._last_model_id = model_id
             adapter.default_model = model_id
         return adapter
 
-    if provider in ("llama_cpp", "llama-cpp", "llamacpp"):
+    if provider == LLAMA_CPP:
         from kvlink.studio.llama_adapter import LlamaCppAdapter
 
         adapter = LlamaCppAdapter(base_url=base_url or "http://127.0.0.1:8080")
@@ -4814,32 +4994,32 @@ def create_adapter_from_spec(
             adapter.default_model = model_id
         return adapter
 
-    if provider in ("anthropic", "claude"):
+    if provider == CLAUDE:
         eff_key = api_key if api_key is not None else os.environ.get("ANTHROPIC_API_KEY", "")
         return AnthropicAdapter(
-            base_url=base_url or "https://api.anthropic.com",
+            base_url=base_url or usual_address(CLAUDE),
             api_key=eff_key,
-            default_model=model_id or "claude-sonnet-4-5",
+            default_model=model_id or CLAUDE_DEFAULT_MODEL,
             is_thinking_model=is_thinking_model,
         )
 
-    if provider in ("gemini", "google"):
+    if provider == GEMINI:
         eff_key = (
             api_key
             if api_key is not None
             else (os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", ""))
         )
         return GeminiAdapter(
-            base_url=base_url or "https://generativelanguage.googleapis.com",
+            base_url=base_url or usual_address(GEMINI),
             api_key=eff_key,
-            default_model=model_id or "gemini-2.5-pro",
+            default_model=model_id or GEMINI_DEFAULT_MODEL,
             is_thinking_model=is_thinking_model,
         )
 
-    if provider == "openai":
+    if provider == OPENAI:
         eff_key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
         return OpenAIFallbackAdapter(
-            base_url=base_url or "https://api.openai.com",
+            base_url=base_url or usual_address(OPENAI),
             api_key=eff_key,
             default_model=model_id or "gpt-4o",
             provider="openai",
@@ -4847,8 +5027,8 @@ def create_adapter_from_spec(
         )
 
     raise ValueError(
-        f"Unsupported provider in model spec {spec!r}; expected one of "
-        "['helios', 'openai', 'anthropic', 'gemini', 'llama_cpp']"
+        f"Unsupported provider in model spec {spec!r}; put the service in front, one of "
+        "['helios', 'openai', 'anthropic', 'gemini', 'llama_cpp'], as in 'openai/NAME', or name an address"
     )
 
 

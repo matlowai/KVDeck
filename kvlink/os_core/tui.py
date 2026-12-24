@@ -726,9 +726,12 @@ class KVDeckTUI:
         )
 
     def render_help(self) -> str:
+        from kvlink.studio.adapters import HOW_NAMES_ARE_READ, OTHER_SERVICES  # here, to keep the import of this module light
+
         lines = [
             _style("KVDeck Interactive Commands:", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi),
             "  /help                           Show this command guide",
+            "  /model [[SERVICE/]NAME] [--base-url ADDRESS]  Show or change the model, and say where questions go",
             "  /soul [preset]                  Show or hot-swap .kvcore Soul preset",
             "  /core [status|save|load <p>]    Inspect, checkpoint, or load .kvcore bundle",
             "  /wrap [summary]                 Deliberate 75%-fill context wrap + .kvcore checkpoint",
@@ -740,6 +743,7 @@ class KVDeckTUI:
             "  /think                          Toggle collapsible <think> reasoning display",
             "  /reload                         Hot-reload .kv_os/extensions/*.py, rules, skills & MCP",
             "  /quit                           Exit interactive session cleanly",
+            f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}",
             _style("Tip: Ctrl-O cycles /tree filter, Shift-L labels active node, Ctrl-C pauses mid-turn to steer.", ANSI_DIM, enabled=self.ansi),
         ]
         return "\n".join(lines)
@@ -1098,8 +1102,9 @@ class KVDeckTUI:
         """Run the interactive keyboard-first TUI loop until `/quit` or EOF."""
         width = shutil.get_terminal_size((100, 24)).columns
         rule = _style("-" * min(max(width, 40), 110), ANSI_DIM, enabled=self.ansi)
+        where = self.runtime.where_text_goes()
         self._write_sync_frame(
-            f"{self.render_status_strip()}\n{rule}\n"
+            f"{self.render_status_strip()}\n{rule}\n{where}{chr(10) if where else ''}"
             + _style(
                 "Commands: /help /soul /core /wrap /check /canary /mcp /tree /think /reload /quit  "
                 "(Enter=steer, Alt+Enter=follow-up, Ctrl+O=tree-filter, Shift+L=label, Esc/Ctrl-C=abort)\n",

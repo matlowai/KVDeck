@@ -17,12 +17,25 @@ from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
+    HOW_NAMES_ARE_READ,
+    SERVICE_WORDS,
     AnthropicAdapter,
+    CloudAdapter,
     GeminiAdapter,
     HeliosAdapter,
     HybridOracleAdapter,
     OpenAIFallbackAdapter,
     create_adapter_from_spec,
+    split_model_spec,
+)
+from kvlink.studio.cloud_models import (
+    CLAUDE,
+    CLAUDE_DEFAULT_MODEL,
+    GEMINI,
+    GEMINI_DEFAULT_MODEL,
+    OFFICIAL_ADDRESSES,
+    OPENAI,
+    usual_address,
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.typed_text import as_typed
@@ -39,6 +52,24 @@ from .runtime import KVOSRuntime
 from .tools import FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError
 
 _MAX_INLINE_ATTACH_CHARS = 32_768
+
+
+class _NotNamed(str):
+    """The backend address that KVDeck takes when the person names none."""
+
+
+class _Typed(int):
+    """An output allowance that the person typed."""
+
+
+def _typed_number(text: str) -> _Typed:
+    try:
+        return _Typed(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"a whole number is needed, not {text!r}") from None
+
+
+_NO_BACKEND = _NotNamed("http://127.0.0.1:8010")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -61,21 +92,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="helios",
     )
     ap.add_argument("--tier", choices=["auto", "text_api", "kv_native", "hybrid"], default="auto")
-    ap.add_argument("--backend", default="http://127.0.0.1:8010", help="Backend URL or 'auto' for universal local discovery")
+    ap.add_argument("--backend", default=_NO_BACKEND, help=(
+        "Address of the server, or 'auto' to look for one on this computer. Without it: http://127.0.0.1:8010, or for a model of "
+        "Claude or Gemini the address in ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL, or else the official one"
+    ))
     ap.add_argument("--sidecar", default=None, help="Optional sidecar URL (e.g. Igor :18820) for loop-rescue & /check")
-    ap.add_argument("--model", default=None, help="Model ID or provider/model spec (e.g. anthropic/claude-sonnet-4-5)")
+    ap.add_argument("--model", default=None, help=(
+        f"Name of the model. A name alone never leads away from the server on this computer; a service in front "
+        f"(e.g. anthropic/{CLAUDE_DEFAULT_MODEL}), --adapter or --backend does. During a talk: {HOW_NAMES_ARE_READ}"
+    ))
     ap.add_argument("--arch", default="auto", help="KVArchAdapter ID when --adapter transformers")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--trust-remote-code", action="store_true", help="Pass trust_remote_code=True to HF loaders")
-    ap.add_argument("--max-tokens", type=int, default=DEFAULT_THINKING_MAX_TOKENS)
+    ap.add_argument("--max-tokens", type=_typed_number, default=DEFAULT_THINKING_MAX_TOKENS)
     ap.add_argument("--watch-mode", choices=["off", "advisory", "enforce"], default="off")
     ap.add_argument("--vram-budget", type=int, default=None, help="Auto-compact VRAM token budget")
     ap.add_argument("--rules-dir", default=None, help="Directory of hot-reloaded .md rule packs")
     ap.add_argument("--soul", default="strict_systems_engineer", help="Initial .kvcore Soul preset")
     ap.add_argument("--core", default=None, help="Path to a .kvcore checkpoint or workspace bundle")
-    ap.add_argument("--oracle-model", default=None, help="Cloud oracle model ID for Ring 2 HYBRID escalation")
-    ap.add_argument("--oracle-backend", default="https://api.openai.com", help="Cloud oracle base URL")
+    ap.add_argument("--oracle-model", default=None, help=(
+        f"Model for /ask, e.g. anthropic/{CLAUDE_DEFAULT_MODEL}. A name alone is asked at --oracle-backend"
+    ))
+    ap.add_argument("--oracle-backend", default="https://api.openai.com", help="Address for /ask (default: %(default)s, or the usual one of Claude or Gemini for their models)")
     ap.add_argument("--oracle-api-key", default="", help="Cloud oracle API key (or env OPENAI_API_KEY)")
     ap.add_argument("--expose-kv-tools", action="store_true", help="Expose low-level KV tools in model foreground")
     ap.add_argument(
@@ -224,17 +263,13 @@ def prepare_prompt_with_attachments(
 def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[Any]]:
     # Support provider/model specs directly via `--model anthropic/...` when adapter left default
     model_str = str(args.model or "").strip()
-    explicit_provider_spec = "/" in model_str and model_str.split("/", 1)[0].strip().lower() in (
-        "helios",
-        "flare",
-        "openai",
-        "anthropic",
-        "claude",
-        "gemini",
-        "google",
-        "llama_cpp",
-        "llama-cpp",
-    )
+    word = model_str.split("/", 1)[0].strip().lower() if "/" in model_str else ""
+    named_address = None if isinstance(args.backend, _NotNamed) else args.backend
+
+    def cloud_model(service: str) -> str:
+        """The name to ask for: without the service's own word, but another word in front belongs to the name."""
+        typed, name = split_model_spec(model_str) if model_str else ("", "")
+        return name if typed == service else model_str
 
     if args.adapter in ("transformers", "pytorch"):
         from kvlink.backends.hf_transformers import create_transformers_adapter
@@ -250,20 +285,17 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
             trust_remote_code=args.trust_remote_code,
         )
     elif args.adapter == "anthropic":
-        base = None if args.backend == "http://127.0.0.1:8010" else args.backend
         adapter = AnthropicAdapter(
-            base_url=base or "https://api.anthropic.com",
-            default_model=model_str or "claude-sonnet-4-5",
+            base_url=named_address or usual_address(CLAUDE),
+            default_model=cloud_model(CLAUDE) or CLAUDE_DEFAULT_MODEL,
         )
     elif args.adapter == "gemini":
-        base = None if args.backend == "http://127.0.0.1:8010" else args.backend
         adapter = GeminiAdapter(
-            base_url=base or "https://generativelanguage.googleapis.com",
-            default_model=model_str or "gemini-2.5-pro",
+            base_url=named_address or usual_address(GEMINI),
+            default_model=cloud_model(GEMINI) or GEMINI_DEFAULT_MODEL,
         )
-    elif explicit_provider_spec and args.adapter == "helios":
-        base = None if args.backend == "http://127.0.0.1:8010" else args.backend
-        adapter = create_adapter_from_spec(model_str, base_url=base)
+    elif word in SERVICE_WORDS and args.adapter == "helios":
+        adapter = create_adapter_from_spec(model_str, base_url=named_address)
     elif args.adapter == "llama_cpp":
         adapter = LlamaCppAdapter(base_url=args.backend)
     elif str(args.backend or "").strip().lower() == "auto":
@@ -284,34 +316,31 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
     else:
         adapter = HeliosAdapter(base_url=args.backend)
 
+    if type(adapter) is OpenAIFallbackAdapter:
+        adapter.address_found = getattr(args, "address_found", False) or named_address in (None, "auto") and not word
+    if isinstance(adapter, CloudAdapter) and isinstance(args.max_tokens, _Typed):
+        adapter.chosen_allowance = int(args.max_tokens)
+
     oracle_adapter: Optional[Any] = None
     if args.oracle_model:
-        om_low = str(args.oracle_model).lower()
-        if "claude" in om_low or om_low.startswith("anthropic/"):
-            model_only = str(args.oracle_model).split("/", 1)[-1]
-            base = (
-                "https://api.anthropic.com"
-                if args.oracle_backend == "https://api.openai.com"
-                else args.oracle_backend
-            )
+        typed = str(args.oracle_model).strip()
+        low, (service, name) = typed.lower(), split_model_spec(typed)
+        elsewhere = None if args.oracle_backend == OFFICIAL_ADDRESSES[OPENAI] else args.oracle_backend
+        if "claude" in low or service == CLAUDE:
             oracle_adapter = AnthropicAdapter(
-                base_url=base,
+                base_url=elsewhere or usual_address(CLAUDE),
                 api_key=args.oracle_api_key,
-                default_model=model_only,
+                default_model=typed.split("/", 1)[-1] if name else CLAUDE_DEFAULT_MODEL,
             )
-        elif "gemini" in om_low or om_low.startswith("gemini/"):
-            model_only = str(args.oracle_model).split("/", 1)[-1]
-            base = (
-                "https://generativelanguage.googleapis.com"
-                if args.oracle_backend == "https://api.openai.com"
-                else args.oracle_backend
-            )
+        elif "gemini" in low or (service == GEMINI and not elsewhere):
             oracle_adapter = GeminiAdapter(
-                base_url=base,
+                base_url=elsewhere or usual_address(GEMINI),
                 api_key=args.oracle_api_key,
-                default_model=model_only,
+                default_model=typed.split("/", 1)[-1] if name else GEMINI_DEFAULT_MODEL,
             )
-        else:
+        elif service and not elsewhere:  # OpenAI by its word, or a server on this computer
+            oracle_adapter = create_adapter_from_spec(typed, api_key=args.oracle_api_key)
+        else:  # a name alone: the oracle is OpenAI's unless --oracle-backend says otherwise
             oracle_adapter = OpenAIFallbackAdapter(
                 base_url=args.oracle_backend,
                 api_key=args.oracle_api_key,
@@ -1054,6 +1083,7 @@ def run_chat_launcher(
     forwarded.extend(remainder)
     return _main_legacy(
         forwarded,
+        address_found=disc.source in ("auto_probe", "fallback"),
         adapter=adapter,
         oracle_adapter=oracle_adapter,
         stdin=stdin,
@@ -1100,6 +1130,7 @@ def main(
 def _main_legacy(
     argv: Optional[Sequence[str]] = None,
     *,
+    address_found: bool = False,
     adapter: Optional[Any] = None,
     oracle_adapter: Optional[Any] = None,
     stdin: Optional[TextIO] = None,
@@ -1107,6 +1138,7 @@ def _main_legacy(
 ) -> int:
     ap = build_arg_parser()
     args = ap.parse_args(argv)
+    args.address_found = address_found  # `--backend` comes from a search by `kvdeck chat`, not from a person
     in_s = stdin if stdin is not None else sys.stdin
     out_s = stdout if stdout is not None else sys.stdout
 
@@ -1178,6 +1210,8 @@ def _main_legacy(
                 return 2
             if not prompt:
                 return 0
+            if where := os_rt.where_text_goes(only_by_variable=True):
+                print(where, file=sys.stderr)
             return run_one_shot(
                 os_rt,
                 prompt,

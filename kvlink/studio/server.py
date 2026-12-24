@@ -5281,11 +5281,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     max_tokens=int(body.get("max_tokens") or 262144),
                     provider_max_tokens=int(body["provider_max_tokens"]) if body.get("provider_max_tokens") else None,
                 )
+                kept = not ephemeral and not res.get("withdrawn")
                 reply_content = str(res.get("content") or "")
                 reply_think = str(res.get("think") or "")
                 receipt = dict(res.get("receipt") or {})
                 receipt["ephemeral"] = ephemeral
-                receipt["persisted"] = not ephemeral
+                receipt["persisted"] = kept
                 turn_id = f"turn_{uuid.uuid4().hex[:8]}"
                 turn_payload: dict[str, Any] = {
                     "id": turn_id,
@@ -5299,11 +5300,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     "kind": "chat",
                     "context_mode": f"cloud:{raw_cloud_provider}",
                     "ephemeral": ephemeral,
-                    "persisted": not ephemeral,
+                    "persisted": kept,
                     "receipt": receipt,
                     "ts": round(time.time(), 3),
                 }
-                if not ephemeral:
+                if kept:
                     with self.kernel._lock:
                         thr = self.kernel.threads[tid]
                         turn_payload["turn_index"] = len(thr.get("turns") or [])
@@ -5315,12 +5316,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     self._send_sse("think", {"delta": reply_think})
                 if reply_content:
                     self._send_sse("content", {"delta": reply_content})
+                if res.get("notice"):  # the page shows this event's text as a line under the answer
+                    self._send_sse("card_full", {"text": res["notice"]})
                 self._send_sse(
                     "done",
                     {
                         "ok": True,
                         "ephemeral": ephemeral,
-                        "persisted": not ephemeral,
+                        "persisted": kept,
                         "turn": turn_payload,
                         "receipt": receipt,
                     },
