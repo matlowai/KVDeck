@@ -1,7 +1,8 @@
-"""What KVDeck knows of the models of Claude and Gemini: default names, output limits, and refusals in plain words.
+"""What KVDeck knows of the models of Claude, Gemini and OpenAI: default names, output limits, and refusals in plain words.
 
 This is the only place in the code with such names; adapters, terminal, daemon and Studio's page read them here.
 Names and limits as of December 24, 2026, from
+  https://developers.openai.com/api/docs/models ("Max output") and .../deprecations
   https://platform.claude.com/docs/en/models/overview (Max output) and .../about-claude/model-deprecations
   https://ai.google.dev/gemini-api/docs/models (each model's "Output token limit") and .../deprecations
 """
@@ -23,10 +24,12 @@ OPENAI = "openai"
 NAMES = {CLAUDE: "Claude", GEMINI: "Gemini", OPENAI: "OpenAI"}
 CLAUDE_DEFAULT_MODEL = "claude-sonnet-5-6"
 GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
-DEFAULT_MODELS = {CLAUDE: CLAUDE_DEFAULT_MODEL, GEMINI: GEMINI_DEFAULT_MODEL}
+OPENAI_DEFAULT_MODEL = "gpt-6-luna"  # OpenAI's named replacement for gpt-4o and gpt-4o-mini, which end on January 14, 2027
+DEFAULT_MODELS = {CLAUDE: CLAUDE_DEFAULT_MODEL, GEMINI: GEMINI_DEFAULT_MODEL, OPENAI: OPENAI_DEFAULT_MODEL}
 MODEL_PAGES = {
     CLAUDE: "https://platform.claude.com/docs/en/models/overview",
     GEMINI: "https://ai.google.dev/gemini-api/docs/models",
+    OPENAI: "https://developers.openai.com/api/docs/models",
 }
 OFFICIAL_ADDRESSES = {
     CLAUDE: "https://api.anthropic.com",
@@ -42,9 +45,11 @@ KEY_PAGES = {
 }
 # KVDeck once wrote this name into people's settings itself, as its default. It was retired in February 2026.
 OLD_SAVED_CLAUDE_DEFAULT = "claude-3-7-sonnet-latest"
+# Studio wrote this one into the settings of everyone who saved anything there. It ends on January 14, 2027.
+OLD_SAVED_OPENAI_DEFAULT = "gpt-4o-mini"
 
 # The most output tokens (thinking and answer together) that one request may ask for.
-USUAL_OUTPUT_LIMIT = {CLAUDE: 128_000, GEMINI: 65_536}
+USUAL_OUTPUT_LIMIT = {CLAUDE: 128_000, GEMINI: 65_536, OPENAI: 128_000}
 _END = r"(?![-.]?\d{1,2}(?!\d))"  # so that `claude-opus-4` with a date is Opus 4, but `claude-opus-4-8` is not
 SMALLER_OUTPUT_LIMITS = {
     CLAUDE: (
@@ -53,7 +58,14 @@ SMALLER_OUTPUT_LIMITS = {
         (r"claude-opus-4(?:[-.]1)?" + _END, 32_000),  # the same
     ),
     GEMINI: (),
+    OPENAI: ((r"gpt-4o", 16_384), (r"gpt-4\.1", 32_768)),  # end on January 14, 2027, but people have saved them
 }
+
+# What OpenAI's own API takes differently from the servers that only speak its language (`body_for_openai`).
+_NOT_OPENAIS = ("top_k", "min_p", "repetition_penalty", "dpo_scale")
+_SAMPLING = ("temperature", "top_p", "presence_penalty")
+_OPENAI_REASONS = r"(?:ft:)?(?:gpt-(?:[5-9]|[1-9]\d)|o\d)"
+_TOOLS_ONLY_WITHOUT_REASONING = r"gpt-6-luna"  # its page: function calling on Chat Completions only with effort "none"
 
 
 def is_official(service: str, address: str, path: str = "") -> bool:
@@ -107,6 +119,21 @@ def who_answers(service: str, address: str, path: str = "") -> str:
     return f"The server at {shown_address(address)}"
 
 
+def body_for_openai(body: dict[str, Any], limits: "OutputLimits", named: int = 0) -> dict[str, Any]:
+    """A chat completions request as OpenAI's official address takes it. No other server gets this.
+
+    `named`: a maximum that OpenAI has just named in a refusal."""
+    model = str(body.get("model") or "")
+    out = {k: v for k, v in body.items() if k not in (*_NOT_OPENAIS, "max_tokens")}
+    if "max_tokens" in body:  # OpenAI has deprecated it, and its reasoning models may refuse it
+        out["max_completion_tokens"] = min(int(body["max_tokens"]), named or limits.of(model))
+    if re.match(_OPENAI_REASONS, model):
+        out = {k: v for k, v in out.items() if k not in _SAMPLING}
+    if body.get("tools") and re.match(_TOOLS_ONLY_WITHOUT_REASONING, model):
+        out["reasoning_effort"] = "none"
+    return out
+
+
 class OutputLimits:
     """The output limit of each model at one address: from the table, or as the server itself has named it since."""
 
@@ -144,7 +171,7 @@ _NAMES_A_MAXIMUM = (
 def maximum_in(said: bytes | str, asked: int) -> Optional[int]:
     """The output limit that a refusal names in one of the known sentences, if it is below what was asked for."""
     message = _error(said)[1]
-    if not re.search(r"max_?(?:output_?)?tokens|output tokens?", message, re.I):
+    if not re.search(r"max_?(?:output_?)?tokens|(?:output|completion)[ _]tokens?", message, re.I):
         return None
     if re.search(r"context|input|prompt|budget|per (?:second|minute|hour|day)", message, re.I):
         return None  # about something else than the most that one answer may have
@@ -155,8 +182,16 @@ def maximum_in(said: bytes | str, asked: int) -> Optional[int]:
     return None
 
 
+def _code(said: bytes) -> str:
+    """OpenAI's `error.code`. Its `error.type` alone does not say that a model does not exist."""
+    try:
+        return str(json.loads(said)["error"]["code"] or "")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return ""
+
+
 def _error(said: bytes | str) -> tuple[str, str]:
-    """(kind, message) of an error answer: the JSON of both services, or whatever words another server has for it."""
+    """(kind, message) of an error answer: the JSON of the services, or whatever words another server has for it."""
     text = (said if isinstance(said, str) else said.decode("utf-8", errors="replace")).strip()
     try:
         data = json.loads(text)
@@ -237,7 +272,8 @@ class CloudRefusal(urllib.error.HTTPError):
         message = message[:600] or str(exc.reason)
         name, default = NAMES[service], DEFAULT_MODELS.get(service)
         self.instead: Optional[str] = None
-        if is_official(service, address, path) and exc.code == 404 and kind in ("not_found_error", "NOT_FOUND"):
+        unknown = kind in ("not_found_error", "NOT_FOUND") or service == OPENAI and _code(said) == "model_not_found"
+        if is_official(service, address, path) and exc.code == 404 and unknown:
             self.plain = f"{name} does not offer the model {model} any more, or not to you, or the name is misspelled."
             if model != default:
                 self.instead = f"{service}/{default}"

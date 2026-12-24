@@ -51,9 +51,11 @@ from kvlink.studio.cloud_models import (
     NAMES,
     OFFICIAL_ADDRESSES,
     OPENAI,
+    OPENAI_DEFAULT_MODEL,
     CloudRefusal,
     CloudTrouble,
     OutputLimits,
+    body_for_openai,
     broke_off,
     declined,
     is_official,
@@ -3135,6 +3137,7 @@ class OpenAIFallbackAdapter:
         self._bricks: dict[str, dict[str, Any]] = {}
         self._checkpoints: dict[str, list[str]] = {}
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
+        self._openai_limits = OutputLimits(OPENAI)  # for OpenAI's official address only
 
     def goes_on_at(self, before: "OpenAIFallbackAdapter") -> None:
         """Another model at the same address: what is known about that address stays."""
@@ -3625,7 +3628,18 @@ class OpenAIFallbackAdapter:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        official = is_official(OPENAI, self.base_url)
+        if official:
+            payload.pop("dpo_scale", None)  # not sent, so not reported as applied
+        named = 0  # a maximum that OpenAI has named in a refusal
+        max_sent = 0
+
         def _make_req(body_dict: dict[str, Any]) -> urllib.request.Request:
+            nonlocal max_sent
+            max_sent = body_dict["max_tokens"]
+            if official:
+                body_dict = body_for_openai(body_dict, self._openai_limits, named)
+                max_sent = body_dict["max_completion_tokens"]
             return urllib.request.Request(
                 f"{self.base_url}/v1/chat/completions",
                 data=json.dumps(body_dict).encode("utf-8"),
@@ -3646,7 +3660,7 @@ class OpenAIFallbackAdapter:
         resp_ctx = None
         retried_max = False
         retried_plain = False
-        for _attempt in range(3):
+        for _attempt in range(4 if official else 3):
             if self.is_thinking_model:
                 payload["max_tokens"] = enforce_thinking_max_tokens(
                     int(payload.get("max_tokens") or DEFAULT_THINKING_MAX_TOKENS)
@@ -3663,6 +3677,12 @@ class OpenAIFallbackAdapter:
                     err_body = exc.read().decode("utf-8", errors="replace").strip()
                 except Exception:
                     pass
+                if official:
+                    if exc.code == 400 and not named and (maximum := maximum_in(err_body, max_sent)):
+                        named = maximum
+                        continue
+                    if exc.code == 404:  # a model that has ended, above all
+                        raise CloudRefusal(OPENAI, payload["model"], exc, err_body.encode(), address=self.base_url, key=self.api_key) from None
                 retry_max = (
                     self._parse_context_overflow_max_tokens(err_body, int(payload["max_tokens"]))
                     if exc.code == 400 and err_body and not retried_max
@@ -3688,6 +3708,8 @@ class OpenAIFallbackAdapter:
                 detail = f"{exc.reason}: {err_body[:400]}" if err_body else str(exc.reason)
                 raise urllib.error.HTTPError(req.full_url, exc.code, detail, exc.headers, None) from None
 
+        if named:
+            self._openai_limits.keep(payload["model"], named)
         with resp_ctx as resp:
             told = ChatStream(resp)
             for ev in told:
@@ -3774,7 +3796,7 @@ class OpenAIFallbackAdapter:
             "tok_per_s": decode_tps,
             "finish_reason": finish_reason or "stop",
             "cutoff": finish_reason == "length",
-            "max_tokens": payload["max_tokens"],
+            "max_tokens": max_sent,
             "dpo_scale": payload.get("dpo_scale", self.dpo_scale),
             "dpo_scale_applied": bool("dpo_scale" in payload),
             "dpo_scale_mode": "live",
@@ -5046,7 +5068,7 @@ def create_adapter_from_spec(
         adapter = OpenAIFallbackAdapter(
             base_url=base_url or usual_address(OPENAI),
             api_key=eff_key,
-            default_model=model_id or "gpt-4o",
+            default_model=model_id or OPENAI_DEFAULT_MODEL,
             provider="openai",
             is_thinking_model=is_thinking_model,
         )

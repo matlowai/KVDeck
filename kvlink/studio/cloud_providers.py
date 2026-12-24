@@ -39,19 +39,22 @@ from typing import Any, Optional
 from kvlink.studio.cloud_models import (
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
+    DEFAULT_MODELS,
     GAVE_UP,
     OFFICIAL_ADDRESSES,
-    OPENAI,
-    broke_off,
-    open_here,
-    usual_address,
     OLD_SAVED_CLAUDE_DEFAULT,
+    OLD_SAVED_OPENAI_DEFAULT,
+    OPENAI,
     CloudRefusal,
     OutputLimits,
+    body_for_openai,
+    broke_off,
     declined,
     is_official,
     maximum_in,
+    open_here,
     redact_secrets,
+    usual_address,
     who_answers,
 )
 
@@ -60,7 +63,7 @@ DEFAULT_OUTPUT_ALLOWANCE = 262_144
 PKCE_TTL_SECONDS = 600
 OPENROUTER_CATALOG_TTL_SECONDS = 600
 CLAUDE_TIMEOUT_S = 600  # the answer comes in one piece, and newer models always think first
-SETTINGS_VERSION = 2  # 2: a retired default that KVDeck had saved itself has been replaced
+SETTINGS_VERSION = 3  # a default that ends and that KVDeck had saved itself has been replaced: 2 for Claude, 3 for OpenAI
 
 OPENROUTER_AUTH_BASE = "https://openrouter.ai/auth"
 OPENROUTER_KEYS_EXCHANGE_URL = "https://openrouter.ai/api/v1/auth/keys"
@@ -654,6 +657,7 @@ class CloudProviderManager:
         self._pkce_pending: dict[str, dict[str, Any]] = {}
         self._catalog_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
         self._claude_limits: dict[str, OutputLimits] = {}  # by address
+        self._openai_limits = OutputLimits(OPENAI)
         self._settings: dict[str, Any] = self._load_settings()
 
     def _default_settings(self) -> dict[str, Any]:
@@ -672,7 +676,7 @@ class CloudProviderManager:
                 },
                 "openai_compat": {
                     "base_url": OFFICIAL_ADDRESSES[OPENAI] + OPENAI_PATH,
-                    "default_model": "gpt-4o-mini",
+                    "default_model": DEFAULT_MODELS[OPENAI],
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
                     "requests_used": 0,
@@ -706,16 +710,25 @@ class CloudProviderManager:
                     for k in ("base_url", "key_address", "default_model", "session_request_cap", "session_spend_cap_usd"):
                         if k in provs[pid]:
                             base["providers"][pid][k] = provs[pid][k]
-            # After this, whatever stands there is the person's own choice. A server of their own may well have the old name.
-            if not raw.get("version") and is_official(CLAUDE, self._claude_address(base["providers"]["anthropic"], self._env_key(CLAUDE)), CLAUDE_PATH):
-                if base["providers"]["anthropic"]["default_model"] == OLD_SAVED_CLAUDE_DEFAULT:
-                    base["providers"]["anthropic"]["default_model"] = CLAUDE_DEFAULT_MODEL
-                for role in ("orchestrator_model", "executor_model"):
-                    if base[role] == f"anthropic:{OLD_SAVED_CLAUDE_DEFAULT}":
-                        base[role] = f"anthropic:{CLAUDE_DEFAULT_MODEL}"
+            # After its move, whatever stands there is the person's own choice. A server of their own may well have the old name.
+            done = int(raw.get("version") or 0)
+            claude_at = self._claude_address(base["providers"]["anthropic"], self._env_key(CLAUDE))
+            if done < 2 and is_official(CLAUDE, claude_at, CLAUDE_PATH):
+                self._replace_saved_preset(base, "anthropic", OLD_SAVED_CLAUDE_DEFAULT, CLAUDE_DEFAULT_MODEL)
+            openai_at = str(base["providers"]["openai_compat"]["base_url"] or OFFICIAL_ADDRESSES[OPENAI] + OPENAI_PATH)
+            if done < 3 and is_official(OPENAI, openai_at, OPENAI_PATH):
+                self._replace_saved_preset(base, "openai_compat", OLD_SAVED_OPENAI_DEFAULT, DEFAULT_MODELS[OPENAI])
         except Exception:
             pass
         return base
+
+    @staticmethod
+    def _replace_saved_preset(settings: dict[str, Any], provider: str, old: str, new: str) -> None:
+        if settings["providers"][provider]["default_model"] == old:
+            settings["providers"][provider]["default_model"] = new
+        for role in ("orchestrator_model", "executor_model"):
+            if settings[role] == f"{provider}:{old}":
+                settings[role] = f"{provider}:{new}"
 
     def _claude_address(self, pconf: dict[str, Any], key_from: Optional[str]) -> str:
         """The address in the settings. KVDeck itself puts the official one there, so in its place ANTHROPIC_BASE_URL counts, but only
@@ -1074,12 +1087,34 @@ class CloudProviderManager:
             if pid == "openrouter":
                 headers["HTTP-Referer"] = "http://127.0.0.1:8770"
                 headers["X-Title"] = "KVDeck Studio v2"
-            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
-            try:
-                with open_here(req, timeout=60) as resp:
-                    raw = json.loads(resp.read().decode("utf-8"))
-            except Exception as exc:
-                raise RuntimeError(redact_secrets(f"{pid} request failed: {exc}")) from exc
+            official = pid == "openai_compat" and is_official(OPENAI, url, OPENAI_PATH)
+            named = 0
+            while True:
+                body = payload
+                if official:
+                    body = body_for_openai(payload, self._openai_limits, named)
+                    sent = body["max_completion_tokens"]
+                    if sent < payload["max_tokens"]:
+                        ceiling_receipt.update(effective_max_tokens=sent, provider_ceiling=sent, provider_clamped=True)
+                req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
+                try:
+                    with open_here(req, timeout=60) as resp:
+                        raw = json.loads(resp.read().decode("utf-8"))
+                    if named:
+                        self._openai_limits.keep(chosen_model, named)
+                    break
+                except urllib.error.HTTPError as exc:
+                    if official:
+                        said = exc.read()
+                        if exc.code == 400 and not named and (maximum := maximum_in(said, sent)):
+                            named = maximum
+                            continue
+                        refusal = CloudRefusal(OPENAI, chosen_model, exc, said, address=url, key=secret, path=OPENAI_PATH)
+                        where = " (Settings, Models & Cloud, OpenAI-Compatible Endpoint)" if refusal.instead else ""
+                        raise RuntimeError(f"{refusal}{where}") from exc
+                    raise RuntimeError(redact_secrets(f"{pid} request failed: {exc}")) from exc
+                except Exception as exc:
+                    raise RuntimeError(redact_secrets(f"{pid} request failed: {exc}")) from exc
 
             choice = (raw.get("choices") or [{}])[0]
             msg = choice.get("message") if isinstance(choice, dict) else {}

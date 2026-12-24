@@ -125,7 +125,7 @@ export function createCloudProvidersUiController({
       executor_model: "local:default",
       providers: {
         openrouter: { connected: false, storage_backend: "none", masked_key: "", default_model: "prime-intellect/intellect-4:free", session_request_cap: 0 },
-        openai_compat: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.openai.com/v1/chat/completions", default_model: "gpt-4o-mini" },
+        openai_compat: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.openai.com/v1/chat/completions", default_model: "" },
         anthropic: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.anthropic.com/v1/messages", default_model: "" },
       },
     };
@@ -209,7 +209,7 @@ export function createCloudProvidersUiController({
           <form id="cloud-oai-form" class="form-stack">
             <input id="cloud-oai-url" class="input input-sm mono" value="${escapeHtml(oai.base_url || "")}" placeholder="https://api.openai.com/v1/chat/completions" />
             <div class="form-row">
-              <input id="cloud-oai-model" class="input input-sm mono" value="${escapeHtml(oai.default_model || "gpt-4o-mini")}" placeholder="Model ID" />
+              <input id="cloud-oai-model" class="input input-sm mono" value="${escapeHtml(oai.default_model || "")}" placeholder="Model ID" />
               <input id="cloud-oai-key" type="password" autocomplete="off" class="input input-sm mono" placeholder="API key (stored server-side only)" />
               <button type="submit" class="btn btn-secondary btn-sm">Save</button>
               ${oai.connected ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-cloud-disconnect="openai_compat">Disconnect</button>` : ""}
