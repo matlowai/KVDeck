@@ -10,7 +10,8 @@ Standing-Order Compliance:
       (a) Cognitive Friction Spiral (`> 3x` session baseline or `> 12,000` tok on routine tool turns)
       (b) Tool-Loop Stagnation (`>= 4` consecutive identical `(tool_name, target)` calls)
       (c) Silent Prefix-Miss / Cache Drop (`cache_read_tokens == 0` on turn `>= 2` with unchanged T0 hash)
-      (d) Host RAM / KV-Page Leak Drift (`MemAvailable < 18 GiB` YELLOW, `< 14.5 GiB` RED;
+      (d) Host RAM / KV-Page Leak Drift (`MemAvailable` YELLOW below 18/14 and RED below 14.5/14 of the
+          RAM floor of this computer, see `kvlink.host_memory`: 18 and 14.5 GiB at most;
           or `resident_kv_pages > 0` when session expects idle-evicted)
       (e) Audit-Hold / Format-Loop Sentinel (`>= 2` consecutive unclosed-`<think>` / `marker_count_2` holds)
 """
@@ -25,6 +26,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from kvlink import host_memory
+
 ALERT_GREEN: str = "GREEN"
 ALERT_YELLOW: str = "YELLOW"
 ALERT_RED: str = "RED"
@@ -35,9 +38,6 @@ _SEVERITY_RANK: dict[str, int] = {
     ALERT_RED: 2,
 }
 
-# Host RAM standing safety floor is 14.0 GiB on Blackforge (91.7 GiB host RAM).
-RAM_YELLOW_GIB: float = 18.0
-RAM_RED_GIB: float = 14.5
 FRICTION_SPIKE_MULTIPLIER: float = 3.0
 FRICTION_TOOL_TURN_CEILING: int = 12_000
 FRICTION_MIN_BASELINE_TOKENS: int = 50
@@ -50,10 +50,10 @@ TOOL_LOOP_THRESHOLD: int = 4
 AUDIT_HOLD_CONSECUTIVE_THRESHOLD: int = 2
 
 
-def read_host_mem_available_gib(proc_meminfo_path: str = "/proc/meminfo") -> Optional[float]:
+def read_host_mem_available_gib(proc_meminfo_path: Optional[str] = None) -> Optional[float]:
     """Read Linux `/proc/meminfo` `MemAvailable` in GiB (read-only, returns None if unavailable)."""
     try:
-        with open(proc_meminfo_path, "r", encoding="utf-8") as fh:
+        with open(proc_meminfo_path or host_memory.MEMINFO_PATH, "r", encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("MemAvailable:"):
                     parts = line.split()
@@ -304,8 +304,8 @@ class LCARSWatchdog:
         friction_multiplier: float = FRICTION_SPIKE_MULTIPLIER,
         friction_tool_ceiling: int = FRICTION_TOOL_TURN_CEILING,
         tool_loop_threshold: int = TOOL_LOOP_THRESHOLD,
-        ram_yellow_gib: float = RAM_YELLOW_GIB,
-        ram_red_gib: float = RAM_RED_GIB,
+        ram_yellow_gib: Optional[float] = None,
+        ram_red_gib: Optional[float] = None,
         audit_hold_threshold: int = AUDIT_HOLD_CONSECUTIVE_THRESHOLD,
     ) -> None:
         self._lock = threading.RLock()
@@ -316,8 +316,13 @@ class LCARSWatchdog:
         self._friction_multiplier = max(1.1, float(friction_multiplier))
         self._friction_tool_ceiling = max(100, int(friction_tool_ceiling))
         self._tool_loop_threshold = max(2, int(tool_loop_threshold))
-        self._ram_yellow_gib = float(ram_yellow_gib)
-        self._ram_red_gib = float(ram_red_gib)
+        self._ram_floor_gib = host_memory.ram_floor_gib()
+        self._ram_yellow_gib = float(
+            host_memory.ram_yellow_gib(self._ram_floor_gib) if ram_yellow_gib is None else ram_yellow_gib
+        )
+        self._ram_red_gib = float(
+            host_memory.ram_red_gib(self._ram_floor_gib) if ram_red_gib is None else ram_red_gib
+        )
         self._audit_hold_threshold = max(1, int(audit_hold_threshold))
 
         self._turns: deque[TurnTelemetry] = deque(maxlen=self._window_size)
@@ -590,9 +595,12 @@ class LCARSWatchdog:
                             severity=ALERT_RED,
                             message=(
                                 f"Host MemAvailable critical: {mem_avail_gib:.2f} GiB "
-                                f"(< {self._ram_red_gib:.1f} GiB RED; standing floor 14.0 GiB)"
+                                f"(< {self._ram_red_gib:.1f} GiB RED; standing floor {self._ram_floor_gib:.1f} GiB)"
                             ),
-                            recommendation="Halt new heavy allocations and free RAM immediately to stay above 14 GiB floor.",
+                            recommendation=(
+                                "Halt new heavy allocations and free RAM immediately to stay above "
+                                f"{self._ram_floor_gib:.1f} GiB floor."
+                            ),
                             metrics={"mem_available_gib": mem_avail_gib, "threshold_gib": self._ram_red_gib},
                         )
                     )
@@ -665,6 +673,7 @@ class LCARSWatchdog:
                 "resident_kv_pages": self._resident_kv_pages,
                 "expect_idle_evicted": self._expect_idle_evicted,
                 "mem_available_gib": mem_avail_gib,
+                "ram_floor_gib": self._ram_floor_gib,
             }
             return WatchdogSnapshot(
                 alert_level=level,

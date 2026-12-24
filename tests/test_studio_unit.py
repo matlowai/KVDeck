@@ -4796,6 +4796,20 @@ class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
 
     def test_ram_headroom_staging_promote_undo_and_dismiss_http(self) -> None:
         """RAM Headroom staging costs 0 active GPU bricks, enforces human token, promotes with unified Undo, and dismisses cleanly."""
+        from kvlink import host_memory
+
+        # A pretended 16 GB computer with 9 GiB available: the test does not depend on the one it runs on.
+        meminfo = self.base / "meminfo"
+
+        def _memory(available_gib: int) -> None:
+            meminfo.write_text(
+                f"MemTotal: 16374000 kB\nMemAvailable: {available_gib * 1048576} kB\n", encoding="utf-8"
+            )
+
+        _memory(9)
+        pretended = mock.patch.object(host_memory, "MEMINFO_PATH", str(meminfo))
+        pretended.start()
+        self.addCleanup(pretended.stop)
         ws = self.base / "ws_hr"
         st_dir = self.base / "st_hr"
         (ws / "src").mkdir(parents=True)
@@ -4852,6 +4866,13 @@ class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
             self.assertEqual(stage_data["attention_tokens_cost"], 0)
             self.assertFalse(stage_data["active_bricks_changed"])
             self.assertEqual(len(srv.kernel.active_bricks), active_before)
+
+            # Below the floor of that computer (2.5 GiB) staging is refused
+            _memory(2)
+            st_low, low_data = _req("POST", "/api/studio/mem/stage", {"path": "src/alpha.py"})
+            self.assertEqual((st_low, low_data["code"]), (507, "HOST_RAM_FLOOR"))
+            self.assertIn("below 2.5 GiB", low_data["error"])
+            _memory(9)
 
             # GET /api/studio/mem/staged lists it
             st_ls, ls_data = _req("GET", "/api/studio/mem/staged", with_tok=False)

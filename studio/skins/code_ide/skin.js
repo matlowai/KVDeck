@@ -1104,7 +1104,7 @@ export async function mount(sdk, container, ctx) {
       )
       .join("");
 
-    // Bar 2: Helios Cgroup mini-bar + Host DDR5 RAM with 14 GiB red dashed floor
+    // Bar 2: Helios Cgroup mini-bar + Host DDR5 RAM with the red dashed safety floor
     const cgPct = cgAvail && cg.cap_mib ? Math.min(100, (cg.used_mib / cg.cap_mib) * 100) : 0;
     const cgSwapStr = cg.swap_cap_bytes === 0 ? "swap=0" : cg.swap_cap_bytes !== null && cg.swap_cap_bytes !== undefined ? `swap=${cg.swap_cap_bytes}` : "swap=?";
     const cgSegIdx = registerSeg({
@@ -1116,7 +1116,9 @@ export async function mount(sdk, container, ctx) {
     });
 
     const ramTotalMib = hostRam.total_mib || null;
-    const floorLeftPct = ramTotalMib ? Math.max(0, Math.min(100, ((ramTotalMib - (hostRam.safety_floor_mib || 14336)) / ramTotalMib) * 100)) : 85;
+    const floorMib = hostRam.safety_floor_mib || null;
+    const floorText = floorMib ? `${Number((floorMib / 1024).toFixed(1))} GiB ` : "";
+    const floorLeftPct = ramTotalMib && floorMib ? Math.max(0, Math.min(100, ((ramTotalMib - floorMib) / ramTotalMib) * 100)) : null;
     const ramBarHtml = ramSegs.length
       ? ramSegs
           .map((s) => {
@@ -1125,7 +1127,7 @@ export async function mount(sdk, container, ctx) {
             const tip = `${s.label}: ${s.gib ?? "N/A"} GiB (${s.pct ?? "—"}%) [${s.provenance}]`;
             return `<div class="vram-seg ${segClassMap[s.id] || "ram-os"}" data-seg-idx="${idx}" style="width:${w.toFixed(2)}%" title="${escHtml(tip)}"></div>`;
           })
-          .join("") + `<div class="ram-floor-marker" style="left:${floorLeftPct.toFixed(2)}%" title="14 GiB Host RAM Safety Floor"></div>`
+          .join("") + (floorLeftPct === null ? "" : `<div class="ram-floor-marker" style="left:${floorLeftPct.toFixed(2)}%" title="${floorText}Host RAM Safety Floor"></div>`)
       : `<div class="muted-label" style="padding:2px 6px;font-size:10.5px;">Host RAM telemetry unavailable</div>`;
 
     const ramLegendHtml = ramSegs
@@ -1192,7 +1194,7 @@ export async function mount(sdk, container, ctx) {
           <div class="vram-seg cgroup-used" data-seg-idx="${cgSegIdx}" style="width:${cgPct.toFixed(2)}%" title="Helios Cgroup memory.current / memory.max"></div>
         </div>
         <div class="vram-bar">${ramBarHtml}</div>
-        <div class="bar-legend">${ramLegendHtml} <span class="legend-item" style="color:var(--danger);">┆ 14 GiB Safety Floor</span></div>
+        <div class="bar-legend">${ramLegendHtml} <span class="legend-item" style="color:var(--danger);">┆ ${floorText}Safety Floor</span></div>
       </div>
 
       <!-- Bar 3: Configured NVMe & TBW Guardrail -->
@@ -2511,13 +2513,14 @@ export async function mount(sdk, container, ctx) {
       total_est_kv_ram_mib: 0,
       attention_tokens_cost: 0,
       mem_available_gib: null,
-      headroom_floor_gib: 14.0,
+      headroom_floor_gib: null,
       headroom_ok: true,
     };
     const items = Array.isArray(hr.items) ? hr.items : [];
+    const floorTxt = hr.headroom_floor_gib != null ? `≥ ${hr.headroom_floor_gib} GiB` : "not reported";
     const memTxt = hr.mem_available_gib !== null && hr.mem_available_gib !== undefined
-      ? `Host MemAvailable: ${hr.mem_available_gib} GiB (floor ≥ ${hr.headroom_floor_gib} GiB)`
-      : `Host RAM Floor: ≥ ${hr.headroom_floor_gib} GiB`;
+      ? `Host MemAvailable: ${hr.mem_available_gib} GiB (floor ${floorTxt})`
+      : `Host RAM Floor: ${floorTxt}`;
     if (badge) {
       badge.textContent = items.length
         ? `${items.length} Staged · 0 Active GPU Tokens · Does Not Distract <think>`

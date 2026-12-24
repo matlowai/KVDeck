@@ -3029,7 +3029,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
   function renderLoreMemSearchCard(st, currentHorizon) {
     const host = container.querySelector("#scriv-lore-mem-host");
     if (!host) return;
-    const hr = st?.headroomStaged || { items: [], count: 0, total_est_kv_ram_mib: 0, mem_available_gib: null, headroom_floor_gib: 14.0 };
+    const hr = st?.headroomStaged || { items: [], count: 0, total_est_kv_ram_mib: 0, mem_available_gib: null, headroom_floor_gib: null };
     const stagedItems = Array.isArray(hr.items) ? hr.items : [];
     const stagedSet = new Set(stagedItems.map((i) => i.path));
     const horizonActive = loreMemHorizonSafe && currentHorizon !== null && currentHorizon !== undefined;
@@ -3081,7 +3081,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       ? `<div class="scriv-mem-headroom">
           <div class="scriv-mem-headroom-hdr">
             <span><strong>Staged in RAM Headroom</strong> (${stagedItems.length} · 0 Active GPU Tokens · Est ${escHtml(hr.total_est_kv_ram_mib ?? 0)} MiB)</span>
-            <span class="scriv-doc-path">${hr.mem_available_gib != null ? `MemAvailable: ${escHtml(hr.mem_available_gib)} GiB` : "Floor ≥ 14 GiB"}</span>
+            <span class="scriv-doc-path">${hr.mem_available_gib != null ? `MemAvailable: ${escHtml(hr.mem_available_gib)} GiB` : hr.headroom_floor_gib != null ? `Floor ≥ ${escHtml(hr.headroom_floor_gib)} GiB` : "Floor not reported"}</span>
           </div>
           <div class="scriv-mem-hits">${stagedItems
             .map((it) => `

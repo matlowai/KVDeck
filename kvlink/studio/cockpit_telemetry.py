@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from kvlink import host_memory
 from kvlink.studio.cockpit_contract import sanitize_spoken_summary
 from kvlink.studio.cockpit_observations import queue_observations
 from kvlink.studio.cockpit_ops import stable_digest, strip_local_paths_from_text
@@ -182,11 +183,12 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
     """Read optional sibling `.lab_ops` telemetry files honestly (never synthesize timestamps)."""
     omissions: list[dict[str, str]] = []
     observed_by_source: dict[str, dict[str, Any]] = {}
+    floor_gib = host_memory.ram_floor_gib()
     fleet_health: dict[str, Any] = {
         "observed_utc": None,
         "stale": True,
         "status": "unknown",
-        "host_ram": {"available_gib": None, "total_gib": None, "floor_gib": 14.0, "state": "unknown"},
+        "host_ram": {"available_gib": None, "total_gib": None, "floor_gib": floor_gib, "state": "unknown"},
         "watchdogs": {
             "ctx": {"armed": None, "observed_utc": None, "status": "unknown"},
             "eager_llm": {"status": "unknown", "observed_utc": None},
@@ -254,12 +256,12 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
             total = hm.get("total_gib") if hm.get("total_gib") is not None else hm.get("mem_total_gib", hm.get("mem_total_gb"))
             ram_state = "unknown"
             if isinstance(avail, (int, float)):
-                ram_state = "critical" if avail < 14.0 else ("tight" if avail < 18.0 else "ok")
+                ram_state = "critical" if avail < floor_gib else ("tight" if avail < host_memory.ram_yellow_gib(floor_gib) else "ok")
             fleet_health.update({
                 "observed_utc": hb_obs,
                 "stale": hb_obs is None,
                 "status": "observed" if hb_obs else "unknown",
-                "host_ram": {"available_gib": avail, "total_gib": total, "floor_gib": 14.0, "state": ram_state},
+                "host_ram": {"available_gib": avail, "total_gib": total, "floor_gib": floor_gib, "state": ram_state},
                 "gpus": gpus_out,
             })
             for ep in hb_data.get("http_endpoints") or []:

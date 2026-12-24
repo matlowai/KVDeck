@@ -149,7 +149,7 @@ Three pure-stdlib operational subsystems turn live agent execution into an audit
      1. *Cognitive Friction Spiral* (`> 3×` rolling session median or `> 12,000` tok on routine tool turns),
      2. *Tool-Loop Stagnation* (`>= 4` consecutive identical `(tool_name, target)` invocations),
      3. *Silent Prefix-Miss* (`cache_read_tokens == 0` on turn `>= 2` despite unchanged `t0_prefix_sha256`),
-     4. *Host RAM / KV-Page Leak Drift* (`MemAvailable < 18.0 GiB` YELLOW / `< 14.5 GiB` RED guarding Blackforge's `14.0 GiB` floor, plus `resident_kv_pages > 0` when expecting idle-evicted),
+     4. *Host RAM / KV-Page Leak Drift* (`MemAvailable` YELLOW below 18/14 and RED below 14.5/14 of the RAM floor, which is 16 % of total memory and at most `14 GiB`, plus `resident_kv_pages > 0` when expecting idle-evicted),
      5. *Audit-Hold / Format-Loop Sentinel* (`>= 2` consecutive unclosed-`<think>` or `marker_count_2` holds).
    - **Cognitive Friction Telemetry (`CognitiveFrictionReport` & `compute_cognitive_friction()`):** Tracks `mean_gen_tokens`, `tokens_per_correct_or_passed_step`, and `friction_ratio_vs_baseline`, outputting deterministic mitigation advice (`"ok"` | `"trigger_dpp_gated"` | `"step_down_k"`) that ties directly into `select_bricks_dpp_gated()` and `recommend_hive_scout_width()`.
    - **Standing-Order GPU Telemetry Hygiene:** GPU temperature and power readings are recorded strictly as passive telemetry — **zero** invented temperature cutoffs, sleeps, throttles, or alerts.

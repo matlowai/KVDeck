@@ -150,7 +150,7 @@ Mount or evict any file straight from the collapsible folder tree (`+` / `T1` ba
 
 ### 2. 3-Tier Memory Telemetry, KQL Context Query Engine & `64`-Token GPU Page Explorer
 
-Inspect live `[measured]` **GPU 0 VRAM**, **Host DDR5 + Helios Cgroup (`14 GiB` safety floor)**, and **NVMe weights disk + 24h TBW** bars with hover tooltips, query all indexed benchmark receipts & cached bricks via sub-millisecond **KQL** (`Mount` / `Slice` sub-docs / `→RAM` DMA offload), and click any `64`-token GPU page (`P15`) to inspect exact lines or surgically excise it.
+Inspect live `[measured]` **GPU 0 VRAM**, **Host DDR5 + Helios Cgroup (RAM safety floor: 16 % of the computer's memory, at most `14 GiB`)**, and **NVMe weights disk + 24h TBW** bars with hover tooltips, query all indexed benchmark receipts & cached bricks via sub-millisecond **KQL** (`Mount` / `Slice` sub-docs / `→RAM` DMA offload), and click any `64`-token GPU page (`P15`) to inspect exact lines or surgically excise it.
 
 ![KVDeck Studio 3-Tier Memory Telemetry, KQL Context Query Engine, and 64-Token GPU Page Explorer](docs/assets/studio_sage_kv_inspector.png)
 

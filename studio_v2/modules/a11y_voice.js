@@ -5,7 +5,7 @@
  * - `Alt+D`: Describe Current View canonical semantic summary
  * - `stripThinkBlocksForSpeech`: NEVER reads 20k `<think>` tokens aloud!
  * - `sfx_synth`: Procedural Web Audio earcons (zero external files)
- * - LCARS Watchdog status folded quietly into bottom-left status dot (expands ONLY on YELLOW/RED or MemAvailable < 14 GiB)
+ * - LCARS Watchdog status folded quietly into bottom-left status dot (expands ONLY on YELLOW/RED or MemAvailable below the RAM floor)
  */
 import { api } from "./api_client.js";
 import { showToast } from "./utils.js";
@@ -32,7 +32,7 @@ export function stripThinkBlocksForSpeech(rawText, { thinkTokens = 0, readThinki
 
 /**
  * Pure helper: fold LCARS Watchdog status quietly into bottom-left status dot.
- * Expands amber/red alert badge ONLY on YELLOW/RED or MemAvailable < 14 GiB.
+ * Expands amber/red alert badge ONLY on YELLOW/RED or MemAvailable below the server's RAM floor (14 GiB if unreported).
  */
 export function computeWatchdogDotState(status = null) {
   if (!status || typeof status !== "object" || status.disconnected || status.ok === false) {
@@ -61,7 +61,9 @@ export function computeWatchdogDotState(status = null) {
   const defcon = String(rawDefcon).toUpperCase();
   const memRaw = status.metrics?.mem_available_gib ?? status.mem_available_gib;
   const memVal = Number(memRaw);
-  const lowMem = Number.isFinite(memVal) && memVal < 14.0;
+  const floorRaw = Number(status.metrics?.ram_floor_gib ?? status.ram_floor_gib);
+  const floorGib = floorRaw > 0 ? floorRaw : 14;
+  const lowMem = Number.isFinite(memVal) && memVal < floorGib;
   const alerts = Array.isArray(status.alerts) ? status.alerts : [];
   const showAlert = defcon === "YELLOW" || defcon === "RED" || lowMem;
   const severity = defcon === "RED" ? "red" : showAlert ? "amber" : "nominal";
@@ -70,7 +72,7 @@ export function computeWatchdogDotState(status = null) {
   const title = alerts.length
     ? `Watchdog ${defcon}: ${alerts.map((a) => a.message || a.code).join(" | ")}`
     : lowMem
-      ? `Host MemAvailable low (${memVal.toFixed(1)} GiB < 14 GiB floor)`
+      ? `Host MemAvailable low (${memVal.toFixed(1)} GiB < ${floorGib} GiB floor)`
       : `Watchdog ${defcon} nominal${memLabel ? ` (${memLabel} free)` : ""}`;
   return { defcon, showAlert, severity, badgeText, title, memAvailableGib: Number.isFinite(memVal) ? memVal : null };
 }

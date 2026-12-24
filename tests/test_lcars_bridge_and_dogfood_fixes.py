@@ -32,12 +32,14 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from kvlink import host_memory
 from kvlink.os_core import (
     ALERT_GREEN,
     ALERT_RED,
@@ -485,6 +487,14 @@ class TestDogfoodPaperCutFixes(unittest.TestCase):
 class TestLCARSWatchdog(unittest.TestCase):
     def test_all_five_anomalies_and_zero_gpu_temp_cutoffs(self) -> None:
         ram_state = {"gib": 42.0}
+        # A pretended 92 GB computer, where the floor is the full 14 GiB.
+        with tempfile.TemporaryDirectory() as td:
+            meminfo = Path(td) / "meminfo"
+            meminfo.write_text("MemTotal: 96154000 kB\n", encoding="utf-8")
+            with mock.patch.object(host_memory, "MEMINFO_PATH", str(meminfo)):
+                self._all_five_anomalies(ram_state)
+
+    def _all_five_anomalies(self, ram_state) -> None:
         wd = LCARSWatchdog(meminfo_reader=lambda: ram_state["gib"])
 
         # Nominal -> GREEN

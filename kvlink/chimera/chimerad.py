@@ -37,6 +37,7 @@ import urllib.request
 import wave
 import zlib
 
+from kvlink import host_memory
 from kvlink.chimera.abi import (
     CancellationRegistry,
     DEFAULT_BRAIN_MAX_TOKENS,
@@ -3169,10 +3170,12 @@ class ChimeraDaemon:
             except Exception:
                 lcars_snap = {"alert_level": "GREEN", "mem_available_gib": mem_avail_gib}
         else:
+            floor_gib = host_memory.ram_floor_gib()
             lcars_snap = {
-                "alert_level": "GREEN" if (mem_avail_gib is None or mem_avail_gib >= 18.0) else (
-                    "YELLOW" if mem_avail_gib >= 14.5 else "RED"
-                ),
+                "alert_level": "GREEN" if (
+                    mem_avail_gib is None or mem_avail_gib >= host_memory.ram_yellow_gib(floor_gib)
+                ) else ("YELLOW" if mem_avail_gib >= host_memory.ram_red_gib(floor_gib) else "RED"),
+                "ram_floor_gib": floor_gib,
                 "mem_available_gib": mem_avail_gib,
                 "vram_telemetry": "cpu_only_telemetry",
                 "latency_ms": last_latency,

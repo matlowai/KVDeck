@@ -35,7 +35,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
-from kvlink import git_safe
+from kvlink import git_safe, host_memory
 from kvlink.paths import owner_only, without_dot_slash
 from kvlink.join_table import (
     parse_file_ast,
@@ -1894,14 +1894,13 @@ class StudioKernel:
     # Hybrid GraphRAG Search (`mem.search`) & RAM Headroom Staging (0 Attention Cost)
     # ------------------------------------------------------------------
 
-    HOST_MEM_FLOOR_GIB: float = 14.0
     MAX_HEADROOM_STAGED: int = 24
 
     @staticmethod
     def _read_host_mem_available_gib() -> Optional[float]:
         """Read live host MemAvailable in GiB from `/proc/meminfo` (None if unavailable)."""
         try:
-            for ln in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+            for ln in Path(host_memory.MEMINFO_PATH).read_text(encoding="utf-8", errors="ignore").splitlines():
                 if ln.startswith("MemAvailable:"):
                     parts = ln.split()
                     if len(parts) >= 2:
@@ -2088,7 +2087,7 @@ class StudioKernel:
         res["horizon_rank"] = eff_view.horizon_rank
         res["sync"] = sync_stats
         res["mem_available_gib"] = mem_gib
-        res["headroom_floor_gib"] = self.HOST_MEM_FLOOR_GIB
+        res["headroom_floor_gib"] = host_memory.ram_floor_gib()
         res["staged_count"] = staged_count
         return res
 
@@ -2105,6 +2104,7 @@ class StudioKernel:
             item["already_mounted"] = self._find_brick_by_path(rel) is not None
             items.append(item)
         mem_gib = self._read_host_mem_available_gib()
+        floor_gib = host_memory.ram_floor_gib()
         return {
             "ok": True,
             "items": items,
@@ -2114,8 +2114,8 @@ class StudioKernel:
             "total_est_kv_ram_mib": round(sum(float(i.get("est_kv_ram_mib") or 0.0) for i in items), 2),
             "attention_tokens_cost": 0,
             "mem_available_gib": mem_gib,
-            "headroom_floor_gib": self.HOST_MEM_FLOOR_GIB,
-            "headroom_ok": mem_gib is None or mem_gib >= self.HOST_MEM_FLOOR_GIB,
+            "headroom_floor_gib": floor_gib,
+            "headroom_ok": mem_gib is None or mem_gib >= floor_gib,
         }
 
     def stage_to_headroom(
@@ -2136,9 +2136,10 @@ class StudioKernel:
             raise FileNotFoundError(f"File not found: {rel_posix}")
 
         mem_gib = self._read_host_mem_available_gib()
-        if mem_gib is not None and mem_gib < self.HOST_MEM_FLOOR_GIB:
+        floor_gib = host_memory.ram_floor_gib()
+        if mem_gib is not None and mem_gib < floor_gib:
             raise RuntimeError(
-                f"Host MemAvailable ({mem_gib:.2f} GiB) is below {self.HOST_MEM_FLOOR_GIB:.1f} GiB safety floor; "
+                f"Host MemAvailable ({mem_gib:.2f} GiB) is below {floor_gib:.1f} GiB safety floor; "
                 "refusing RAM headroom staging."
             )
 

@@ -84,7 +84,7 @@ From verified Blackforge presets in [kvlink/studio/config_registry.py](../../kvl
 | `blackforge_flare_c8_low_ram` | **`disk`** | **`3,246 tok/s`** (`-23.2%`) | Shared workstation or concurrent CPU/eval jobs where RAM headroom is tight |
 
 ### Host RAM & NVMe Guardrails (from `adapters.py` & Blackforge Standing Orders)
-1. **Host RAM Safety Floor:** Keep **`MemAvailable >= 14 GiB`** (`HOST_RAM_SAFETY_FLOOR_MIB = 14336.0`) at all times; set `MemorySwapMax=0` in `systemd-run --user` so a runaway process OOM-kills cleanly instead of thrashing swap.
+1. **Host RAM Safety Floor:** KVDeck keeps 16 % of the computer's memory, at most **`14 GiB`**, available (`kvlink/host_memory.py`); set `MemorySwapMax=0` in `systemd-run --user` so a runaway process OOM-kills cleanly instead of thrashing swap.
 2. **CPU Thread Cap:** On high-core-count EPYC hosts (`EPYC 9554` black-screened `3/3` times under uncapped 64-thread BLAS/SVD bursts, `1/1` clean at `8` threads), ALWAYS cap **`OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 MKL_NUM_THREADS=8`** and route heavy linear algebra (SVD, Ridge, embeddings) to a free GPU first.
 3. **NVMe TBW Cap:** KVDeck enforces a rolling 24h NVMe write cap (`DEFAULT_TBW_24H_CAP_BYTES = 20 GiB/day`) and sets `prefix_cache_disk_max_write_gb_per_day = 0` for clean benchmark presets so ephemeral prefix caches never burn SSD endurance or contaminate cold runs.
 

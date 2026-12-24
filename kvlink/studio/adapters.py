@@ -36,6 +36,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
+from kvlink import host_memory
+
 # Hard Standing Order: 256k default output ceiling (64k absolute floor) for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
 DEFAULT_THINKING_MAX_TOKENS: int = 262144
@@ -282,9 +284,6 @@ QWEN4_THINKING_SAMPLING: dict[str, Any] = {
 # Exact Qwen4-35B-A3B Flare FP8 KV bytes per 64-token page:
 # 10 QSA layers * (64 tok * 2 KV heads * 256 dim * 2 [K+V FP8] + 16 compressed * 128 * 2 BF16) = 696,320 B
 KV_BYTES_PER_PAGE: int = 10 * (64 * 2 * 256 * 2 + 16 * 128 * 2)
-
-# Global host RAM safety floor (14 GiB = 14,336 MiB)
-HOST_RAM_SAFETY_FLOOR_MIB: float = 14.0 * 1024.0
 
 # NVMe rolling 24h TBW write budget cap (20 GiB = 21,474,836,480 bytes)
 DEFAULT_TBW_24H_CAP_BYTES: int = 20 * 1024 * 1024 * 1024
@@ -1001,8 +1000,10 @@ class GpuReading:
         return {**seen[1], "age_s": round(age, 1)}
 
 
-def _read_host_meminfo(meminfo_path: Path = Path("/proc/meminfo")) -> dict[str, Any]:
-    """Read real Linux `/proc/meminfo` with global 14 GiB safety floor."""
+def _read_host_meminfo(meminfo_path: Optional[Path] = None) -> dict[str, Any]:
+    """Read real Linux `/proc/meminfo` with this computer's RAM safety floor."""
+    meminfo_path = Path(meminfo_path or host_memory.MEMINFO_PATH)
+    floor_mib = host_memory.ram_floor_gib(str(meminfo_path)) * 1024.0
     try:
         raw = meminfo_path.read_text(encoding="utf-8", errors="replace")
         vals_kb: dict[str, int] = {}
@@ -1019,13 +1020,13 @@ def _read_host_meminfo(meminfo_path: Path = Path("/proc/meminfo")) -> dict[str, 
         avail_mib = vals_kb["MemAvailable"] / 1024.0
         free_mib = vals_kb.get("MemFree", 0) / 1024.0
         used_mib = max(0.0, total_mib - avail_mib)
-        avail_offload_mib = max(0.0, avail_mib - HOST_RAM_SAFETY_FLOOR_MIB)
+        avail_offload_mib = max(0.0, avail_mib - floor_mib)
         return {
             "total_mib": round(total_mib, 1),
             "available_mib": round(avail_mib, 1),
             "free_mib": round(free_mib, 1),
             "used_mib": round(used_mib, 1),
-            "safety_floor_mib": round(HOST_RAM_SAFETY_FLOOR_MIB, 1),
+            "safety_floor_mib": round(floor_mib, 1),
             "available_for_offload_mib": round(avail_offload_mib, 1),
             "provenance": "measured",
         }
@@ -1035,7 +1036,7 @@ def _read_host_meminfo(meminfo_path: Path = Path("/proc/meminfo")) -> dict[str, 
             "available_mib": None,
             "free_mib": None,
             "used_mib": None,
-            "safety_floor_mib": round(HOST_RAM_SAFETY_FLOOR_MIB, 1),
+            "safety_floor_mib": round(floor_mib, 1),
             "available_for_offload_mib": None,
             "provenance": "unavailable",
             "error": str(e),
@@ -2212,7 +2213,9 @@ class HeliosAdapter:
             h_eng = min(h_used, engram_ram_mib or 0.0)
             h_hc = min(max(0.0, h_used - h_eng), host_cache_mib or 0.0)
             h_os = max(0.0, h_used - h_eng - h_hc)
-            h_floor = min(h_avail, HOST_RAM_SAFETY_FLOOR_MIB)
+            floor_mib = float(host_ram["safety_floor_mib"])
+            floor_text = f"{round(floor_mib / 1024.0, 1):g} GiB"
+            h_floor = min(h_avail, floor_mib)
             h_offload = max(0.0, h_avail - h_floor)
             host_ram_segments = [
                 {
@@ -2249,16 +2252,16 @@ class HeliosAdapter:
                     "gib": round(h_offload / 1024.0, 2),
                     "pct": round((h_offload / h_tot) * 100.0, 2),
                     "provenance": "derived",
-                    "note": "max(0, MemAvailable - 14 GiB safety floor)",
+                    "note": f"max(0, MemAvailable - {floor_text} safety floor)",
                 },
                 {
                     "id": "safety_floor",
-                    "label": "14 GiB Safety Floor",
+                    "label": f"{floor_text} Safety Floor",
                     "mib": round(h_floor, 1),
                     "gib": round(h_floor / 1024.0, 2),
                     "pct": round((h_floor / h_tot) * 100.0, 2),
                     "provenance": "derived",
-                    "note": "Standing order: keep MemAvailable >= 14 GiB at all times",
+                    "note": f"Keep MemAvailable >= {floor_text} at all times",
                 },
             ]
         host_ram["engram_ram_mib"] = engram_ram_mib

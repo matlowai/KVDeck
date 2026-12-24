@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Protocol, runtime_checkable
 
+from kvlink import host_memory
 from kvlink.studio.cockpit_contract import (
     APPROVED_RENDER_TEMPLATES,
     COCKPIT_MANIFEST_VERSION,
@@ -857,7 +858,7 @@ def normalize_mission_control_snapshot(
         "observed_utc": None,
         "stale": True,
         "status": "unknown",
-        "host_ram": {"available_gib": None, "total_gib": None, "floor_gib": 14.0, "state": "unknown"},
+        "host_ram": {"available_gib": None, "total_gib": None, "floor_gib": host_memory.ram_floor_gib(), "state": "unknown"},
         "watchdogs": {
             "ctx": {"armed": None, "observed_utc": None, "status": "unknown"},
             "eager_llm": {"status": "unknown", "observed_utc": None},

@@ -763,6 +763,9 @@ int main(int argc, char ** argv) {
     std::unordered_map<std::string, BrickEntry> bricks;
     double gdsf_clock_h = 0.0;
     const uint64_t ram_floor_bytes = (uint64_t) std::max(0.0, ram_floor_gib) * 1024ULL * 1024ULL * 1024ULL;
+    char ram_floor_msg[64];
+    std::snprintf(ram_floor_msg, sizeof(ram_floor_msg), "host RAM headroom below %g GiB floor",
+                  (double) (ram_floor_bytes >> 30));
     kvlink::RollingTbwLedger tbw_ledger;
     tbw_ledger.cap_bytes = (max_write_gb_day > 0.0)
         ? (uint64_t) (max_write_gb_day * 1024.0 * 1024.0 * 1024.0)
@@ -1097,7 +1100,7 @@ int main(int argc, char ** argv) {
             llama_kv_brick_get_meta(br, &meta);
             if (!enforce_ram_floor_gdsf(meta.total_ram_bytes, id)) {
                 llama_kv_brick_free(br);
-                emit_json({{"ok", false}, {"http_status", 507}, {"error", "host RAM headroom below 14 GiB floor"}});
+                emit_json({{"ok", false}, {"http_status", 507}, {"error", ram_floor_msg}});
                 continue;
             }
             auto it = bricks.find(id);
@@ -1237,7 +1240,7 @@ int main(int argc, char ** argv) {
                 continue;
             }
             if (!enforce_ram_floor_gdsf(file_bytes, id)) {
-                emit_json({{"ok", false}, {"http_status", 507}, {"error", "host RAM headroom below 14 GiB floor"}});
+                emit_json({{"ok", false}, {"http_status", 507}, {"error", ram_floor_msg}});
                 continue;
             }
 
@@ -1420,7 +1423,7 @@ int main(int argc, char ** argv) {
                     failed = true; fail_code = 409; fail_msg = "brick has no backing file to reload: " + bid; break;
                 }
                 if (!enforce_ram_floor_gdsf(e.disk_bytes, bid)) {
-                    failed = true; fail_code = 507; fail_msg = "host RAM headroom below 14 GiB floor"; break;
+                    failed = true; fail_code = 507; fail_msg = ram_floor_msg; break;
                 }
                 double load_ms = 0.0;
                 llama_kv_brick * br = llama_kv_brick_load(e.nvme_path.c_str(), &load_ms);
