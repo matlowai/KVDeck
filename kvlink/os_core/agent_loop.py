@@ -914,8 +914,11 @@ class AgentLoop:
         cap_rounds = max(1, int(max_rounds if max_rounds is not None else self.max_rounds))
         active_prompt = user_prompt
         follow_ups_executed = 0
+        room = getattr(self.runtime, "room", None)  # files that the person names come back to the card
 
         while True:
+            if room is not None:
+                room.new_question(active_prompt)
             schema_block = self.format_tool_schema_prompt() if include_tool_schemas else ""
             current_prompt = f"{schema_block}\n\n### USER REQUEST\n{active_prompt}" if schema_block else active_prompt
             round_history: list[str] = []
@@ -1037,6 +1040,8 @@ class AgentLoop:
                     if late_steers:
                         steer_lines: list[str] = []
                         for smsg in late_steers:
+                            if room is not None:
+                                room.new_question(smsg, more=True)
                             yield {"type": "steer_applied", "round": round_idx, "message": smsg}
                             steer_lines.append(f"- {smsg}")
                         reply_excerpt = cut_at_line(raw_reply.strip(), 800, of="that reply")
@@ -1149,6 +1154,8 @@ class AgentLoop:
                 if steered_msgs:
                     steer_lines = []
                     for smsg in steered_msgs:
+                        if room is not None:
+                            room.new_question(smsg, more=True)
                         yield {"type": "steer_applied", "round": round_idx, "message": smsg}
                         steer_lines.append(f"- {smsg}")
                     steer_block = "\n\n### LIVE USER STEERING\n" + "\n".join(steer_lines)

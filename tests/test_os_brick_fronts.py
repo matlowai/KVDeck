@@ -93,7 +93,8 @@ class Engine(PageServer):
 
 
 @pytest.fixture
-def serve() -> Iterator[Callable[..., tuple[Engine, str]]]:
+def serve(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., tuple[Engine, str]]]:
+    monkeypatch.setattr("kvlink.host_memory.room_above_floor", lambda need: True)  # whatever this computer has free
     servers = []
 
     def start(tokenizer: bool = True) -> tuple[Engine, str]:
@@ -115,7 +116,10 @@ def serve() -> Iterator[Callable[..., tuple[Engine, str]]]:
                 if self.path == "/v1/models":
                     return self.answer(200, {"data": [{"id": "qwen4", "flare": {"core_parameters": {"steering_scale": 0.0}}}]})
                 if self.path == "/v1/kv/bricks":
-                    return self.answer(200, {"bricks": [{"brick_id": h, "tier": "vram", "n_tokens": 1, "n_pages": 1} for h in engine.held]})
+                    return self.answer(200, {"bricks": [
+                        {"brick_id": h, "tier": "ram" if h in engine.parked else "vram", "vram_bytes": 1, "state_stripped": h in engine.stripped,
+                         "n_tokens": 1, "n_pages": 1} for h in engine.held
+                    ]})
                 return self.answer(404, {"error": "unknown"})
 
             def do_POST(self) -> None:
@@ -603,7 +607,7 @@ def test_a_switch_without_room_or_server_leaves_all_in_order(runtime: Any, daemo
     runtime.yoink_brick(B)
     runtime.adapter.evict_exact_handle(lost)
     runtime._ram_handles.discard(lost)
-    runtime.engine.context = 600
+    runtime.engine.context = 3000  # room for one of them: a version that was edited away is compiled again too
     res = runtime.handle_slash_command(f"/switch {two}")
     assert res["ok"] and f"{B} is not loaded" in res["output"]
     runtime.engine.context = 10**9
@@ -617,11 +621,12 @@ def test_a_switch_without_room_or_server_leaves_all_in_order(runtime: Any, daemo
 
 
 @pytest.mark.parametrize("back", [f"/reload-brick {A}", f"/mount {A}"])
-def test_a_parked_file_that_comes_back_alone_is_not_refused(ws: Path, serve: Any, back: str) -> None:
+def test_a_parked_file_that_comes_back_alone_is_not_refused(ws: Path, serve: Any, back: str, monkeypatch: Any) -> None:
     engine, url = serve()
+    monkeypatch.setattr("kvlink.host_memory.room_above_floor", lambda need: False)  # so they leave without their states
     typed(ws, url, f"/mount {A}", f"/mount {B}", f"/yoink {A}", f"/yoink {B}", back)
     assert engine.stripped and engine.chats and not engine.refused
-    assert engine.chats[-1]["kvlink_compose_mode"] == "decay_blend"
+    assert engine.chats[-1]["kvlink_brick_ids"][-1] not in engine.stripped and engine.chats[-1]["kvlink_compose_mode"] == "naive_last"
 
 
 def test_the_mode_the_user_has_set_stays(ws: Path, serve: Any) -> None:

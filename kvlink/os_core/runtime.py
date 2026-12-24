@@ -26,6 +26,7 @@ import shlex
 import tempfile
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
 
@@ -39,6 +40,7 @@ from kvlink.studio.adapters import (
     BackendCapability,
     BackendTier,
     OpenAIFallbackAdapter,
+    ServerBusyError,
     create_adapter_from_spec,
 )
 from kvlink.studio.agent_gateway import (
@@ -76,6 +78,7 @@ from .backend_bridge import (
     TwoPlanePromptBuilder,
     consult_oracle as _consult_oracle_helper,
 )
+from .card_room import CardRoom
 from .compactor import KVCompactor
 from .discovery import (
     ContextFile,
@@ -293,6 +296,7 @@ class KVOSRuntime:
         self._following = False
         self._compiled: dict[str, _Compiled] = {}  # engine_handle -> its text and what it was compiled behind
         self.repairs = QuietRepair(self)
+        self.room = CardRoom(self)
         self.last_not_loaded: list[str] = []  # after a switch or a fork: one line for each file that could not be compiled
         self._mounted: list[str] = []  # ordered logical IDs active in VRAM (excluding t0)
         self._ram_warm: set[str] = set()  # logical IDs offloaded in Host CPU RAM
@@ -863,13 +867,13 @@ class KVOSRuntime:
             self._handle_tokens[self._t0_handle] = estimate_tokens(self._t0_text)
             return {"helios_brick_id": self._t0_handle, "tokens": self._handle_tokens[self._t0_handle], "tier": "text_api"}
         self._t0_text = self.bridge.whole_pages(self._t0_text, self.system_prompt)
-        info = self.adapter.extract_brick(
+        info = self.room.fit(lambda: self.adapter.extract_brick(
             "t0_anchor",
             self._t0_text,
             system_prompt=self.system_prompt,
             primer_text=None,
             model_id=self.bridge.resolve_model_id(self.adapter),
-        )
+        ))
         self._t0_handle = str(info["helios_brick_id"])
         self._vram_handles.add(self._t0_handle)
         self._handle_tokens[self._t0_handle] = int(info.get("tokens") or estimate_tokens(self._t0_text))
@@ -937,13 +941,16 @@ class KVOSRuntime:
     def _compile_file(self, rel_path: str, content: str, *, replace: bool = False) -> dict[str, Any]:
         """Compile one file behind its front. `replace` lets the server drop all older versions of the file."""
         body = self.bridge.whole_pages(_brick_body(rel_path, content))
-        front = self._front_for(rel_path)
         try:
-            return self._compile_behind(rel_path, body, content, front, replace=replace)
+            return self.room.fit(  # the front is asked for each time: files in it may have made room
+                lambda: self._compile_behind(rel_path, body, content, self._front_for(rel_path), replace=replace),
+                lid=rel_path, tokens=estimate_tokens(body),
+            )
         except RuntimeError as exc:
+            alone = not self._front_for(rel_path)
             if rel_path in self._mounted:  # its brick is gone or has an old text
                 self.yoink_brick(rel_path, keep_in_ram=False)
-            raise FileNotLoaded(rel_path, exc, alone=not front) from exc
+            raise FileNotLoaded(rel_path, exc, alone=alone) from exc
 
     def _compile_behind(self, rel_path: str, body: str, content: str, front: tuple[tuple[str, str], ...], *, replace: bool = False) -> dict[str, Any]:
         """Compile this text behind slot 0 and these files, given as (name, text), and note how the brick was made."""
@@ -958,7 +965,10 @@ class KVOSRuntime:
         if not info.get("cached"):
             self._stripped_handles.discard(handle)
         elif handle in self._ram_handles:  # the very brick that was parked
-            self.adapter.reload_bricks([handle])
+            if not hasattr(self.adapter, "park_bricks"):
+                self.adapter.reload_bricks([handle])
+            elif not self._bring_back(handle):
+                return self._compile_behind(rel_path, body, content, front, replace=replace)
         self._compiled = {h: made for h, made in self._compiled.items() if h in self._handle_to_logical}
         self._compiled[handle] = _Compiled(front, body, content, self.tools.cuts.look(), self._t0_text)
         return info
@@ -1004,6 +1014,25 @@ class KVOSRuntime:
             self._stripped_handles.update(handles)
         return res
 
+    def _park_whole(self, handles: list[str], *, strip: bool) -> dict[str, Any]:
+        """Move files out so that the same bricks come back, with their recurrent states. A server that cannot say how that
+        went gets the old request, with `strip`."""
+        park = getattr(self.adapter, "park_bricks", None)
+        if not callable(park):
+            return self._park_handles(handles, strip=strip)
+        res = park(handles)
+        if not res["whole"]:
+            self._stripped_handles.update(handles)
+        return res
+
+    def _bring_back(self, handle: str) -> bool:
+        """A parked brick is on the card again as it was. False: it is lost or has no state, and has to be compiled."""
+        if handle not in self._stripped_handles and self.adapter.bring_back(handle):
+            return True
+        self._evict_exact_handle_safe(handle)  # or the adapter would take it for loaded
+        self._ram_handles.discard(handle)
+        return False
+
     def _sync_bus_view(self) -> dict[str, Any]:
         active_ids = self._active_engine_ids()
         if not self.capability().native_kv_bricks:
@@ -1029,6 +1058,7 @@ class KVOSRuntime:
         named = sorted(f for f in self.tools.named & {lid.split("::", 1)[0] for lid in tracked_lids} if not self.tools.may_load(f))
         return {
             **({"named_by_person": named} if named else {}),
+            **({"put_aside": aside} if (aside := self.room.aside()) else {}),
             "t0_handle": self._t0_handle,
             "mounted_bricks": list(self._mounted),
             "ram_warm_bricks": sorted(self._ram_warm),
@@ -1112,6 +1142,8 @@ class KVOSRuntime:
         self.ensure_t0_anchor()
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
+        if rel_path in self.room.aside() and self._content_shas.get(rel_path) == sha and not self._before_a_cut(old_handle or ""):
+            return self.reload_brick(rel_path)  # the same brick, not another one behind the files of now
 
         if not self._uses_adapter_brick_store():
             body = _brick_body(rel_path, content)
@@ -1158,6 +1190,7 @@ class KVOSRuntime:
         self._refuse_hidden(rel_path)
         content = self._without_cuts(rel_path, content)
         self.ensure_t0_anchor()
+        self.room.need(rel_path)
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
         old_src = self._file_sources.get(rel_path)
@@ -1344,6 +1377,7 @@ class KVOSRuntime:
         """Move `rel_path` out of active VRAM into Host CPU RAM (or hard-evict if unreferenced)."""
         if rel_path not in self._handles:
             raise KeyError(f"Brick not mounted: {rel_path!r}")
+        self.room.forget(rel_path)
         hid = self._handles[rel_path]
         is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
         is_sole = len(self._mounted) == 1 and is_tail
@@ -1354,7 +1388,7 @@ class KVOSRuntime:
         eff_keep_ram = keep_in_ram or self._has_any_referenced_handle_for(rel_path)
         if eff_keep_ram:
             strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail, is_sole_tail=is_sole)
-            tier_res = self._park_handles([hid], strip=strip)
+            tier_res = self._park_whole([hid], strip=strip)
             self._vram_handles.discard(hid)
             self._ram_handles.add(hid)
             self._ram_warm.add(rel_path)
@@ -1387,20 +1421,24 @@ class KVOSRuntime:
         hid = self._handles[rel_path]
         if self._before_a_cut(hid):
             return {"ok": True, "recompiled": True, **self.mount_file_text(rel_path, self._text_now(rel_path))}
-        if self.capability().native_kv_bricks and rel_path not in self._mounted and self._front_clashes(rel_path):
+        clashes = self.capability().native_kv_bricks and rel_path not in self._mounted and self._front_clashes(rel_path)
+        knows = hasattr(self.adapter, "park_bricks")  # and says whether the same brick came back
+        if clashes or knows and hid in self._ram_handles and not self.room.fit(
+            lambda: self._bring_back(hid), lid=rel_path, tokens=self._handle_tokens.get(hid, 0)
+        ):
             old = hid
             rel = {"ok": True, "recompiled": True, **self._compile_file(rel_path, self._compiled[old].content)}
             hid = str(rel["helios_brick_id"])
             self._handles[rel_path] = hid
             self._handle_to_logical[hid] = rel_path
             self._handle_tokens[hid] = int(rel.get("tokens") or self._handle_tokens.get(old, 0))
-            if not self.session_tree.is_handle_referenced(old):
+            if hid != old and not self.session_tree.is_handle_referenced(old):
                 self._evict_exact_handle_safe(old)
                 self._ram_handles.discard(old)
                 self._handle_tokens.pop(old, None)
                 self._handle_to_logical.pop(old, None)
         else:
-            rel = self.adapter.reload_bricks([hid])
+            rel = {"ok": True, "helios_brick_id": hid} if knows else self.adapter.reload_bricks([hid])
         self._ram_handles.discard(hid)
         self._vram_handles.add(hid)
         self._ram_warm.discard(rel_path)
@@ -1476,6 +1514,10 @@ class KVOSRuntime:
                 want_mounted.append(lid)
             except FileNotLoaded as exc:  # hidden since then
                 not_loaded.append(str(exc))
+        not_loaded.extend(
+            f"{lid} was put aside when the card was full. /mount {lid} loads it."
+            for lid in manifest.get("put_aside") or () if lid not in self._handles and self.tools.may_refresh(lid.partition("::")[0])
+        )
         want_ram = set(manifest.get("ram_warm_bricks") or [])
         want_handles: dict[str, str] = dict(manifest.get("handles") or {})
         want_shas: dict[str, str] = dict(manifest.get("content_shas") or {})
@@ -1512,9 +1554,9 @@ class KVOSRuntime:
 
         # Execute adapter offload calls FIRST (fail cleanly with zero partial local corruption!)
         if to_offload_strip:
-            self._park_handles(to_offload_strip, strip=True)
+            self._park_whole(to_offload_strip, strip=True)
         if to_offload_keep:
-            self._park_handles(to_offload_keep, strip=False)
+            self._park_whole(to_offload_keep, strip=False)
 
         offloaded_all = to_offload_strip + to_offload_keep
         offloaded_count = len(offloaded_all)
@@ -1538,8 +1580,18 @@ class KVOSRuntime:
                 missing_lids.append(lid)
 
         to_reload = [th for _, th in to_reload_pairs]
-        if to_reload:
+        if to_reload and not hasattr(self.adapter, "park_bricks"):
             self.adapter.reload_bricks(to_reload)
+        elif to_reload:
+            for pair in list(to_reload_pairs):
+                try:
+                    back = self._bring_back(pair[1])
+                except ServerBusyError:  # room is made below, when it is known what is loaded
+                    back = False
+                if not back:
+                    to_reload_pairs.remove(pair)
+                    missing_lids.append(pair[0])
+            missing_lids.sort(key=want_mounted.index)
 
         for lid, th in to_reload_pairs:
             self._ram_handles.discard(th)
@@ -1560,6 +1612,14 @@ class KVOSRuntime:
         if any("::" in lid for lid in missing_lids):
             self.ast_index.sync()
         for lid in missing_lids:
+            if (made := self._compiled.get(target_vram_handle_by_lid.get(lid, ""))) is not None:  # lost: the text of that branch
+                try:
+                    self.mount_file_text(lid, made.content)
+                    re_extracted.append(lid)
+                    re_extracted_set.add(lid)
+                except FileNotLoaded as exc:
+                    not_loaded.append(str(exc))
+                continue
             if "::" in lid:
                 base_rel, sym_name = lid.split("::", 1)
                 full = self.workspace_root / base_rel
@@ -1624,7 +1684,7 @@ class KVOSRuntime:
             "ram_warm_bricks": sorted(self._ram_warm),
             "handles": {lid: self._handles[lid] for lid in self._mounted if lid in self._handles},
             "offloaded_count": offloaded_count,
-            "reloaded_count": len(to_reload),
+            "reloaded_count": len(to_reload_pairs),
             "re_extracted": re_extracted,
             "not_loaded": not_loaded,
             "w0_revision": w0_snap.get("revision", 0),
@@ -1633,7 +1693,7 @@ class KVOSRuntime:
 
     def garbage_collect(self) -> dict[str, Any]:
         """Evict unreferenced engine handles not pinned by active VRAM, T0, bookmarks, or watcher rules."""
-        protected: set[str] = set(self._vram_handles) | self.watcher.compiled_rule_handles()
+        protected: set[str] = set(self._vram_handles) | self.watcher.compiled_rule_handles() | {self._handles[lid] for lid in self.room.aside()}
         if self._t0_handle:
             protected.add(self._t0_handle)
         known = set(self._vram_handles) | set(self._ram_handles) | set(self._handle_to_logical.keys())
@@ -2149,7 +2209,8 @@ class KVOSRuntime:
         parts = [
             "### LIVE KV-OS MEMORY TABLE",
             f"VRAM_ACTIVE: {', '.join(self._mounted) if self._mounted else '(none)'}",
-            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(sorted(self._ram_warm)) if self._ram_warm else '(none)'}",
+            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(sorted(self._ram_warm.difference(self.room.aside()))) or '(none)'}",
+            *self.room.lines_for_model(),
         ]
         w0_md = self.compactor.render_w0_markdown()
         if w0_md:
@@ -2208,22 +2269,12 @@ class KVOSRuntime:
             tail_only=cap.native_kv_bricks,
         )
 
-    def run_turn(
-        self,
-        user_prompt: str,
-        *,
-        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
-        record_session_node: bool = True,
-        tools: Optional[list[dict[str, Any]]] = None,
-    ) -> Iterator[dict[str, Any]]:
-        """Execute one turn across `TEXT_API` / `HYBRID` / `KV_NATIVE` via `BackendBridge` and optionally persist a SessionTree node."""
-        if self.is_aborted():
-            yield {"type": "aborted", "round": 1, "stage": "before_model"}
-            return
-        self.ensure_t0_anchor()
-        self.follow_cuts()
-        self.extensions.emit("on_before_turn", {"prompt": user_prompt, "manifest": self.kv_manifest()})
+    def _card_lines(self) -> Iterator[dict[str, Any]]:
+        for text in self.room.told():
+            yield {"type": "card_full", "text": text}
 
+    def _ask(self, user_prompt: str, max_tokens: int, tools: Optional[list[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
+        """Put the request together from what is loaded now, send it and wait for its first event, or for the server's no."""
         cap = self.capability()
         two_plane = self.build_two_plane_prompt(user_prompt)
         self._last_two_plane_prompt = two_plane
@@ -2241,12 +2292,6 @@ class KVOSRuntime:
             eff_tail_only = False
         self._last_compose_mode = eff_compose
 
-        if self._pending_notices:
-            self._last_delivered_notices = list(self._pending_notices)
-            self._pending_notices.clear()
-
-        content_parts: list[str] = []
-        done_ev: dict[str, Any] = {}
         stream = self.bridge.stream_completion(
             messages=msgs,
             brick_ids=brick_ids,
@@ -2257,6 +2302,50 @@ class KVOSRuntime:
             lane="main",
             tools=tools,
         )
+        first = next(stream, None)
+
+        def whole() -> Iterator[dict[str, Any]]:
+            with closing(stream):
+                if first is not None:
+                    yield first
+                    yield from stream
+
+        return whole()
+
+    def run_turn(
+        self,
+        user_prompt: str,
+        *,
+        max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
+        record_session_node: bool = True,
+        tools: Optional[list[dict[str, Any]]] = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Execute one turn across `TEXT_API` / `HYBRID` / `KV_NATIVE` via `BackendBridge` and optionally persist a SessionTree node."""
+        if self.is_aborted():
+            yield {"type": "aborted", "round": 1, "stage": "before_model"}
+            return
+        self.room.answer = max_tokens
+        if record_session_node:  # else the agent loop has said what the person asks
+            self.room.new_question(user_prompt)
+        self.ensure_t0_anchor()
+        self.follow_cuts()
+        self.room.before_question()
+        self.extensions.emit("on_before_turn", {"prompt": user_prompt, "manifest": self.kv_manifest()})
+        yield from self._card_lines()
+        try:
+            stream = self.room.fit(lambda: self._ask(user_prompt, max_tokens, tools))
+        except ServerBusyError:
+            yield from self._card_lines()
+            raise
+        yield from self._card_lines()
+        eff_compose = self._last_compose_mode
+
+        if self._pending_notices:
+            self._last_delivered_notices = list(self._pending_notices)
+            self._pending_notices.clear()
+
+        content_parts: list[str] = []
+        done_ev: dict[str, Any] = {}
         try:
             for ev in stream:
                 if self.is_aborted():
@@ -2338,9 +2427,13 @@ class KVOSRuntime:
     def handle_slash_command(self, line: str) -> dict[str, Any]:
         """Dispatch built-in Pi-style slash commands or dynamically loaded extension commands."""
         try:
-            return self._slash_command(line)
-        except (FileNotLoaded, FileNotFoundError, WorkspaceSecurityError) as exc:
-            return {"ok": False, "error": str(exc)}
+            res = self._slash_command(line)
+        except (FileNotLoaded, FileNotFoundError, WorkspaceSecurityError, ServerBusyError) as exc:
+            res = {"ok": False, "error": str(exc)}
+        if lines := self.room.told():
+            key = "output" if res.get("output") or not res.get("error") else "error"
+            res[key] = "\n".join([str(res.get(key) or ""), *lines]).lstrip("\n")
+        return res
 
     def _slash_command(self, line: str) -> dict[str, Any]:
         raw = line.strip()
@@ -2439,7 +2532,7 @@ class KVOSRuntime:
                 "Core commands: /model [spec] | /soul [name] | /core | /wrap [summary] | /check [path] | "
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /think | /reload | /help | /quit\n"
-                "KV / Session commands: /mount /ast-mount /yoink /reload-brick /bus [join <mode>] "
+                "KV / Session commands: /mount /ast-mount /yoink /reload-brick /back /bus [join <mode>] "
                 "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch"
             )
             return {"ok": True, "output": help_txt}
@@ -2698,6 +2791,8 @@ class KVOSRuntime:
             if res.get("recompiled"):
                 return {**res, "output": f"Compiled {arg} again, behind the files that are mounted now"}
             return {**res, "output": f"Reloaded {arg} from RAM_WARM -> VRAM"}
+        if cmd == "back":
+            return self.room.bring_back()
         if cmd == "reload":
             res = self.extensions.reload()
             w_res = self.watcher.reload_custom_rules()

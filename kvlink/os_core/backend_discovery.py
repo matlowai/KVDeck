@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 from typing import Any, Mapping, Optional, Sequence
 
-from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS, ServerBusyError
 
 BACKEND_KIND_FLARE_KVB: str = "flare_kvb"
 BACKEND_KIND_SGLANG_IGOR: str = "sglang_igor"
@@ -84,6 +84,8 @@ def backend_down_message(url: str, *, auto: bool = False) -> str:
 
 def backend_error_message(url: str, exc: BaseException) -> Optional[str]:
     """The same for an error raised in the middle of a turn. None: it is not about the server."""
+    if isinstance(exc, ServerBusyError):
+        return str(exc)
     status: Optional[int] = None
     if isinstance(exc, OSError) and not isinstance(exc, (urllib.error.URLError, ConnectionError, TimeoutError)):
         return None

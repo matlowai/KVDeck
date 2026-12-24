@@ -1820,6 +1820,10 @@ class HeliosAdapter:
             return False
         return self.reload_bricks([handle])["ok"] and handle not in self._away
 
+    def bring_back(self, handle: str) -> bool:
+        """Whether a brick from the computer's memory is on the card again, the same and, if `park_bricks` moved it, with its state."""
+        return self._bring_back(handle) if handle in self._away else self.reload_bricks([handle])["ok"]
+
     def offload_bricks(
         self,
         brick_ids: list[str],

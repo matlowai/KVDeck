@@ -409,6 +409,9 @@ def _render_text_event(
     elif et == "steer_applied":
         out.write(f"\n[steer] {ev.get('message', '')}\n")
         out.flush()
+    elif et == "card_full":
+        out.write(f"\n{ev.get('text', '')}\n")
+        out.flush()
     elif et == "follow_up_started":
         out.write(f"\n[follow-up] {ev.get('message', '')}\n")
         out.flush()

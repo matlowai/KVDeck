@@ -88,7 +88,7 @@ def full_text(room: Room, need: int, files: int, pinned: int, kept: int, page_by
         return f"{max(0, pages) * page_bytes / 2**30:.1f} GiB"
 
     held = [w for w in (f"{pinned} pinned" if pinned else "", f"{kept} that you brought back with Undo" if kept else "") if w]
-    numbers = f" The {files} files that have to stay need about {gib(need)}, and {gib(room.free)} are free." if room.known else ""
+    numbers = f" The {'file that has to stay needs' if files == 1 else f'{files} files that have to stay need'} about {gib(need)}, and {gib(room.free)} are free." if room.known else ""
     return (
         f"The graphics card is full and nothing more can be moved out of the way. Nothing is lost.{numbers}"
         + (f" Among them are {' and '.join(held)}." if held else "")

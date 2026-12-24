@@ -734,6 +734,7 @@ class KVDeckTUI:
             "  /canary                         Run Sensor #1 3-second Anti-Sandbagging Boot Canary",
             "  /mcp [list|experts|discover <q>|reload|savings]  Progressive-disclosure MCP Tool Experts",
             "  /tree [id | fork [id] [label] | filter [mode] | label <name>]  Visual ASCII session DAG",
+            "  /back                           Bring back the files that left a full card last, and keep them",
             "  /think                          Toggle collapsible <think> reasoning display",
             "  /reload                         Hot-reload .kv_os/extensions/*.py, rules, skills & MCP",
             "  /quit                           Exit interactive session cleanly",
@@ -959,6 +960,8 @@ class KVDeckTUI:
                     self._write(
                         _style(f"\n[steer] {ev.get('message', '')}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
                     )
+                elif et == "card_full":
+                    self._write(_style(f"\n{ev.get('text', '')}\n", ANSI_DIM, enabled=self.ansi))
                 elif et == "follow_up_started":
                     self._write(
                         _style(f"\n[follow-up] {ev.get('message', '')}\n", ANSI_CYAN, enabled=self.ansi)

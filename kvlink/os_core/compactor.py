@@ -54,6 +54,10 @@ class KVCompactor:
             if tokens is not None and int(tokens) >= 0:
                 self._tokens_by_id[logical_id] = int(tokens)
 
+    def last_used(self, logical_id: str) -> int:
+        """The higher, the later it was used."""
+        return self._last_used.get(logical_id, 0)
+
     def remove_tracking(self, logical_id: str) -> None:
         with self._lock:
             self._last_used.pop(logical_id, None)
