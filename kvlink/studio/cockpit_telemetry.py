@@ -213,6 +213,7 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
 
     receipts = []
     observed_queue = {}
+    lanes: list[str] = []
     queue_file = base_dir / "work_queue.json"
     if queue_file.is_file():
         try:
@@ -220,6 +221,8 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
             if isinstance(queue, Mapping):
                 receipts = benchmark_receipts(queue)
                 observed_queue = queue_observations(queue)
+                # Also of what is done: a lane that has nothing to do just now is still one.
+                lanes = [*(str(i["lane"]) for i in queue.get("items") or () if isinstance(i, Mapping) and i.get("lane")), *(queue.get("paused_lanes") or ())]
         except (OSError, ValueError, TypeError):
             omissions.append({"source": "benchmark_receipts", "reason": "read_error"})
 
@@ -350,6 +353,7 @@ def load_sidecar_telemetry(base_dir: Optional[Path]) -> dict[str, Any]:
 
     return {
         **observed_queue,
+        "lanes": lanes,
         "benchmark_receipts": receipts,
         "fleet_health": fleet_health,
         "bridge_feed": bridge_feed,

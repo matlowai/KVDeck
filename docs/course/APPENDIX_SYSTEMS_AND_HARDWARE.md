@@ -80,8 +80,8 @@ From verified Blackforge presets in [kvlink/studio/config_registry.py](../../kvl
 
 | Preset | PLE Storage | Audited C8 Aggregate Throughput | When to Use |
 |---|---|---|---|
-| `blackforge_flare_c8_fast` | **`ram`** | **`4,225 tok/s`** | Dedicated inference node with ample Host RAM (`MemAvailable >= 14 GiB` maintained) |
-| `blackforge_flare_c8_low_ram` | **`disk`** | **`3,246 tok/s`** (`-23.2%`) | Shared workstation or concurrent CPU/eval jobs where RAM headroom is tight |
+| `flare_c8_fast` | **`ram`** | **`4,225 tok/s`** | Dedicated inference node with ample Host RAM (`MemAvailable >= 14 GiB` maintained) |
+| `flare_c8_low_ram` | **`disk`** | **`3,246 tok/s`** (`-23.2%`) | Shared workstation or concurrent CPU/eval jobs where RAM headroom is tight |
 
 ### Host RAM & NVMe Guardrails (from `adapters.py` & Blackforge Standing Orders)
 1. **Host RAM Safety Floor:** KVDeck keeps 16 % of the computer's memory, at most **`14 GiB`**, available (`kvlink/host_memory.py`); set `MemorySwapMax=0` in `systemd-run --user` so a runaway process OOM-kills cleanly instead of thrashing swap.
@@ -92,7 +92,7 @@ From verified Blackforge presets in [kvlink/studio/config_registry.py](../../kvl
 
 ## 4. `MTP=7`, C8 Batching & Flare H7 Preset Anatomy
 
-Why did `blackforge_flare_c8_fast` hit **`4,225 tok/s`** on a single RTX PRO 6000 without sacrificing exact thinking-model accuracy? Every flag in `build_flare_cli_args()` plays a concrete systems role:
+Why did `flare_c8_fast` hit **`4,225 tok/s`** on a single RTX PRO 6000 without sacrificing exact thinking-model accuracy? Every flag in `build_flare_cli_args()` plays a concrete systems role:
 
 | Flag / Setting | Value | Systems Role |
 |---|---|---|
@@ -100,7 +100,7 @@ Why did `blackforge_flare_c8_fast` hit **`4,225 tok/s`** on a single RTX PRO 600
 | `--mtp-draft-tokens` | `7` (**MTP=7**) | Multi-Token Prediction speculative drafting verifies up to `7` tokens per decode forward pass, turning memory-bandwidth-bound decode into high-throughput batched verification. |
 | `--memory-limit` | `84G` | Leaves `~12 GiB` headroom on a `96 GiB` Blackwell card for CUDA workspace, activations, and transient `K=8` Löwdin compose buffers. |
 | `default_max_tokens` | `262,144` (`256k`) | Standing output allowance (hard floor `65,536`) so reasoning traces never truncate mid-`<think>`. |
-| `monitor_entropy` | `False` | Keeps top-20 logprobs extraction off during production/benchmark throughput runs (opt-in via `blackforge_diagnostic_entropy`). |
+| `monitor_entropy` | `False` | Keeps top-20 logprobs extraction off during production/benchmark throughput runs (opt-in via `diagnostic_entropy`). |
 | `prefix_cache_memory_gb` | `0` | Disables implicit prefix caching so every cold baseline guarantees `cached_tokens == 0` (`L1`). |
 | `dpo_scale` | `0.35` | Gate-1 bit-exact query LoRA adapter scale (`0.0` disables cleanly). |
 | GPU Serialization | `CUDA_DEVICE_ORDER=PCI_BUS_ID` | Max `1` heavy job per GPU; coordinate via a local GPU slot broker (e.g., `slot_broker.py wrap`). Record GPU temps as telemetry — never invent ad-hoc thermal sleeps/cutoffs unless required by an explicit operator safety policy. |
@@ -136,7 +136,7 @@ sequenceDiagram
 | Target Rig | Recommended Models | Preset / Arena Sizing | Recommended KVDeck Workflow |
 |---|---|---|---|
 | **Single `24 GB` GPU** (RTX 3090 / 4090) | `Qwen3.5-2B`, `Olmicro-2.7B`, `Gemma-4-12B` (4-bit/QAT) | `--memory-limit=20G`, `max_concurrency=4`, `embedding_table_storage=disk`, `peak_pages_cap=4096` (`256k` tok) | Full `L3` Active-KV distillation (`0%` `.kvb` VRAM at query time!), `SIGReg` `256 B/brick` routing, `K<=4` `decay_blend` |
-| **Single `96 GB` GPU** (RTX PRO 6000 Blackwell) | **`Qwen4-35B-A3B`** (FP8) or **`Gemma-4-31B`** (QAT) | **`blackforge_flare_c8_fast`** (`84G`, `C8`, `MTP=7`, `RAM-PLE`, `16,384`-page cap = `10.625 GiB`) | Full production stack: Auto-Router v2, `K=8` CUDA Löwdin Super-Scouts (`0.62–1.38 ms`), `4.5M` streaming hives, `.kvcore` MCP loops |
+| **Single `96 GB` GPU** (RTX PRO 6000 Blackwell) | **`Qwen4-35B-A3B`** (FP8) or **`Gemma-4-31B`** (QAT) | **`flare_c8_fast`** (`84G`, `C8`, `MTP=7`, `RAM-PLE`, `16,384`-page cap = `10.625 GiB`) | Full production stack: Auto-Router v2, `K=8` CUDA Löwdin Super-Scouts (`0.62–1.38 ms`), `4.5M` streaming hives, `.kvcore` MCP loops |
 | **`2× 96 GB` / Multi-Node** (`192 GiB+` VRAM) | GPU 0: `Qwen4-35B-A3B` (`84G`) + GPU 1: `Gemma-4-31B` / `12B→31B` `CacheBridge` | Pin each server to one PCI ID (`CUDA_DEVICE_ORDER=PCI_BUS_ID`), `1` heavy job/card via `slot_broker.py` | Cross-model `L3` transfer (`Qwen4 → Gemma-4` `41.3×` compression), cross-scale `CacheBridge` (`12B → 31B` `X4`/`X5`), parallel C8 benchmark waves |
 
 ---

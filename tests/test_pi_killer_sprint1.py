@@ -539,7 +539,7 @@ class TestSprint1BootCanary(unittest.TestCase):
         # 2) Loopback / private LAN URL policy
         self.assertTrue(is_loopback_or_private_lan("http://127.0.0.1:18091"))
         self.assertTrue(is_loopback_or_private_lan("http://localhost:8000"))
-        self.assertTrue(is_loopback_or_private_lan("http://10.77.0.1:18820"))
+        self.assertTrue(is_loopback_or_private_lan("http://192.168.1.20:18820"))
         self.assertFalse(is_loopback_or_private_lan("https://api.example.com"))
 
         rep_remote = run_boot_canary("https://api.example.com", require_reachable=False)

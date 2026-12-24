@@ -257,8 +257,8 @@ export function createSettingsModalController({
         onTopologyChanged(topo, caps);
         renderPipelineTab();
       },
-      onProbeUpdated(probes) {
-        onProbeUpdated(probes);
+      onProbeUpdated(probes, topology) {
+        onProbeUpdated(probes, topology);
         renderPipelineTab();
       },
     });

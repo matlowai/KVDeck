@@ -120,6 +120,7 @@ export function renderSleepConsolidationHtml(result = null) {
   const after = Number(result.mean_salience_after ?? 0);
   const sha = String(result.core_sha256 || "").slice(0, 12);
   const distilled = result?.distillation?.applied ? " · Soul distilled" : "";
+  const refused = result?.distillation?.attempted && !distilled ? result.distillation.error || result.distillation.note || "" : "";
   return `
     <div class="kvcore-sleep-summary">
       <span class="badge badge-emerald">SHY Sleep OK</span>
@@ -127,6 +128,7 @@ export function renderSleepConsolidationHtml(result = null) {
       <span>mean ${esc(before.toFixed(3))} → ${esc(after.toFixed(3))}</span>
       ${sha ? `<code>${esc(sha)}</code>` : ""}
       ${distilled ? `<span class="badge">${esc(distilled.trim())}</span>` : ""}
+      ${refused ? `<span class="a11y-hint">${esc(refused)}</span>` : ""}
     </div>
   `;
 }

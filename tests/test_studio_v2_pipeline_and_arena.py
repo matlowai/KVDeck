@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from typing import Any, Iterator, Optional
@@ -245,7 +246,7 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                 self.assertEqual(topo["audio_in"]["link_type"], "off")
                 self.assertEqual(topo["audio_out"]["link_type"], "off")
                 self.assertEqual(topo["reflex"]["link_type"], "cpu_fallback")
-                self.assertGreaterEqual(len(topo["brain"]["available_backbones"]), 2)
+                self.assertEqual([b["id"] for b in topo["brain"]["available_backbones"]], ["boot_active"])  # nobody has named another
 
                 # 2. Hot-swap LLM backbone to Igor (6656-d) pointing at local mock sidecar
                 mock_url = f"http://127.0.0.1:{mock_port}"
@@ -426,7 +427,7 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                     self.assertEqual(st, 200)
                     self.assertEqual(
                         topo["brain"]["active"]["label"],
-                        "Muse-Glimmer-1.5-30B-NVFP4 (Igor · box0:18820 · 6656-d)",
+                        f"Muse-Glimmer-1.5-30B-NVFP4 (127.0.0.1:{mock_port} · 6656-d)",
                     )
                     self.assertNotIn("qwen4-thinking", topo["brain"]["active"]["label"].lower())
                     self.assertEqual(topo["brain"]["active"]["hidden_size"], 6656)
@@ -515,19 +516,18 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                 # Exercise the real models handshake on a second isolated origin.
                 # Both explicit and automatic swaps must avoid the operator's live port.
                 from unittest.mock import patch
-                from kvlink.studio import pipeline_topology
+                from kvlink.studio import servers
 
                 q4_server, q4_port, _ = _start_local_mock_sidecar("WARMIND-Qwen4-35B-A3B-DUO")
                 self.addCleanup(q4_server.server_close)
                 self.addCleanup(q4_server.shutdown)
                 qwen4_cli_url = f"http://127.0.0.1:{q4_port}"
-                presets = tuple(
-                    {**p, "backend_url": qwen4_cli_url, "direct_audio_url": qwen4_cli_url}
-                    if p["id"] == "qwen4_flare_kvos"
-                    else {**p, "backend_url": mock_url, "direct_audio_url": igor_cli_url} if p["id"] == "igor_muse_glimmer_30b" else p
-                    for p in pipeline_topology.DEFAULT_BACKBONE_PRESETS
-                )
-                registry = patch.object(pipeline_topology, "DEFAULT_BACKBONE_PRESETS", presets)
+                servers_file = Path(td) / "servers.json"
+                servers_file.write_text(json.dumps({"servers": [
+                    {"id": "igor_muse_glimmer_30b", "address": mock_url, "model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4", "audio_address": igor_cli_url},
+                    {"id": "qwen4_flare_kvos", "address": qwen4_cli_url, "model": "WARMIND-Qwen4-35B-A3B-DUO", "adapter": "helios"},
+                ]}))
+                registry = patch.object(servers, "settings_file", lambda: servers_file)
                 registry.start()
                 self.addCleanup(registry.stop)
                 srv = StudioHTTPServer(
@@ -769,14 +769,14 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
             discovered = discover_platoear_adapters([ckpt_dir])
             self.assertEqual(len(discovered), 2)
 
-            # 3. `boot_active` deduplication: `http://10.77.0.1:18820` running Muse-Glimmer
-            #    MUST deduplicate against builtin `igor_muse_glimmer_30b` (`box0:18820`), with crisp labels!
+            # 3. `boot_active` deduplication: `http://192.168.1.20:18820` running Muse-Glimmer
+            #    MUST deduplicate against the same server in the person's settings file, whose name stays!
             ws = Path(td) / "ws"
             ws.mkdir()
             guardrails = GuardrailsEngine(workspace_root=ws, audit_path=Path(td) / "audit.jsonl")
             boot_adapter = _StubBackendAdapter(
                 model_id="meta-models/Muse-Glimmer-1.5-30B-NVFP4",
-                base_url="http://10.77.0.1:18820",
+                base_url="http://192.168.1.20:18820",
             )
             kernel = StudioKernel(
                 workspace_root=ws,
@@ -787,6 +787,14 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                 auto_persist=False,
             )
             kernel.adapter_manifest_dirs.append(ckpt_dir)
+            servers_file = Path(td) / "servers.json"
+            servers_file.write_text(json.dumps({"servers": [
+                {"id": "big", "name": "Big card", "address": "http://192.168.1.20:18820", "model": "meta-models/Muse-Glimmer-1.5-30B-NVFP4"},
+                {"id": "small", "address": "http://127.0.0.1:18096", "model": "WARMIND-Qwen4-35B-A3B-DUO", "adapter": "helios"},
+            ]}))
+            named = mock.patch("kvlink.studio.servers.settings_file", lambda: servers_file)
+            named.start()
+            self.addCleanup(named.stop)
             topo = build_pipeline_topology(
                 kernel,
                 None,
@@ -795,18 +803,18 @@ class TestPipelineTopologyAndHotSwap(unittest.TestCase):
                 active_backbone_id=kernel._active_backbone_id,
             )
             backbones = topo["brain"]["available_backbones"]
-            # Exactly 2 deduplicated entries (ZERO duplicate Igor/boot_active rows!)
+            # Exactly 2 deduplicated entries (ZERO duplicate boot_active rows!)
             self.assertEqual(len(backbones), 2)
             ids = [b["id"] for b in backbones]
-            self.assertEqual(ids, ["igor_muse_glimmer_30b", "qwen4_flare_kvos"])
-            self.assertEqual(topo["brain"]["active"]["id"], "igor_muse_glimmer_30b")
+            self.assertEqual(ids, ["big", "small"])
+            self.assertEqual(topo["brain"]["active"]["id"], "big")
             self.assertEqual(
                 backbones[0]["label"],
-                "Muse-Glimmer-1.5-30B-NVFP4 (Igor · box0:18820 · 6656-d)",
+                "Big card (192.168.1.20:18820)",
             )
             self.assertEqual(
                 backbones[1]["label"],
-                "WARMIND-Qwen4-35B-A3B-DUO (Flare · 127.0.0.1:18096 · 2048-d)",
+                "WARMIND-Qwen4-35B-A3B-DUO (127.0.0.1:18096 · 2048-d)",
             )
             # Local discovered manifests also surfaced in topology `available_adapters`
             avail_ids = {a["adapter_id"] for a in topo["audio_in"]["available_adapters"]}

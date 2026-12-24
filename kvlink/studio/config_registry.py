@@ -163,7 +163,7 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         default=DEFAULT_DPO_SCALE,
         min_value=DPO_SCALE_MIN,
         max_value=DPO_SCALE_MAX,
-        description="Gate-1 bit-exact query adapter scale (0.0 disables, 0.35 Blackforge default).",
+        description="Gate-1 bit-exact query adapter scale (0.0 disables, 0.35 is the default).",
     ),
     ConfigField(
         key="temperature",
@@ -738,8 +738,8 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
 FIELD_BY_KEY: dict[str, ConfigField] = {f.key: f for f in CONFIG_FIELDS}
 
 CONFIG_PRESETS: dict[str, dict[str, Any]] = {
-    "blackforge_flare_c8_fast": {
-        "label": "Blackforge Flare C8 Fast (4,225 t/s)",
+    "flare_c8_fast": {
+        "label": "Flare C8 Fast",
         "description": "Verified audited C8 preset: MTP=7, RAM-PLE, 84G VRAM, 256k default output, zero entropy overhead.",
         "values": {
             "default_max_tokens": 262144,
@@ -756,8 +756,8 @@ CONFIG_PRESETS: dict[str, dict[str, Any]] = {
             "swarm_max_workers": 8,
         },
     },
-    "blackforge_flare_c8_low_ram": {
-        "label": "Blackforge Flare C8 Low-RAM (3,246 t/s)",
+    "flare_c8_low_ram": {
+        "label": "Flare C8 Low-RAM",
         "description": "Same MTP=7 C8 speed tier with disk-backed PLE when host RAM is shared with other workloads.",
         "values": {
             "default_max_tokens": 262144,
@@ -774,7 +774,7 @@ CONFIG_PRESETS: dict[str, dict[str, Any]] = {
             "swarm_max_workers": 8,
         },
     },
-    "blackforge_diagnostic_entropy": {
+    "diagnostic_entropy": {
         "label": "Diagnostic Entropy Telemetry",
         "description": "Enables top-20 logprobs entropy telemetry and loop monitor for deep diagnostic captures.",
         "values": {
@@ -787,7 +787,7 @@ CONFIG_PRESETS: dict[str, dict[str, Any]] = {
         "label": "Candidate Flare H7 JEPA-Ortho CUDA (Auto-Router v2)",
         "description": (
             "Candidate Flare H7 CUDA JEPA-GDN-Ortho compose preset "
-            f"({CANDIDATE_FLARE_JEPA_ORTHO_BIN}; keeps pinned flare-h7-ee114101 untouched): "
+            f"({CANDIDATE_FLARE_JEPA_ORTHO_BIN}): "
             "C8 MTP=7 RAM-PLE 84G, 256k default output, Auto-Router v2 + K>=8 jepa_gdn_ortho_sym_norm."
         ),
         "values": {
@@ -1091,11 +1091,12 @@ class RuntimeConfigStore:
         }
 
     def apply_preset(self, preset_id: str) -> dict[str, Any]:
-        preset = CONFIG_PRESETS.get(str(preset_id))
+        preset_id = str(preset_id).removeprefix("blackforge_")  # how three of them were called until December 2026
+        preset = CONFIG_PRESETS.get(preset_id)
         if preset is None:
             raise ValueError(f"Unknown preset {preset_id!r}; valid presets: {sorted(CONFIG_PRESETS)}")
         res = self.update(preset["values"])
-        res["preset"] = str(preset_id)
+        res["preset"] = preset_id
         return res
 
     def snapshot(self) -> dict[str, Any]:

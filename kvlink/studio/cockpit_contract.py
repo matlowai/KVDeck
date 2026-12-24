@@ -17,7 +17,6 @@ APPROVED_RENDER_TEMPLATES: tuple[str, ...] = (
 VALID_INBOX_CHOICES: tuple[str, ...] = ("accept", "reject", "defer")
 VALID_MEDIA_VERDICTS: tuple[str, ...] = ("pass", "fail", "flag")
 VALID_BRIDGE_DISPOSITIONS: tuple[str, ...] = ("acted", "declined", "superseded", "deferred")
-VALID_QUEUE_LANES: tuple[str, ...] = ("blackforge:1", "box0:0", "blackforge:0", "box0:1", "cpu", "human_dylan")
 VALID_QUEUE_TIERS: tuple[str, ...] = ("P0_CRITICAL", "P1_HIGH", "P2_NORMAL", "P3_OPPORTUNISTIC")
 VALID_PROVENANCES: tuple[str, ...] = (
     "live_render",
@@ -232,7 +231,7 @@ def _build_tool_definitions() -> tuple[dict[str, Any], ...]:
             "risk": "read_ui",
             "default_tier": "auto",
             "inputSchema": _obj({
-                "lane": _s(32, enum=VALID_QUEUE_LANES), "tier": _s(32, enum=VALID_QUEUE_TIERS),
+                "lane": _s(64), "tier": _s(32, enum=VALID_QUEUE_TIERS),
                 "include_done": _b(), "detail": _s(16, enum=("brief", "full")), "provider_id": _s(64),
             }),
         },
@@ -244,7 +243,7 @@ def _build_tool_definitions() -> tuple[dict[str, Any], ...]:
             "inputSchema": _obj(
                 {
                     "action": _s(32, enum=("bump", "add_render", "pause_new_dispatch", "resume_dispatch", "cancel_queued")),
-                    "ref": _s(160), "item_id": _s(160), "lane": _s(32, enum=VALID_QUEUE_LANES),
+                    "ref": _s(160), "item_id": _s(160), "lane": _s(64),
                     "tier": _s(32, enum=VALID_QUEUE_TIERS), "score": _i(0, 1000), "title": _s(200),
                     "template": _s(64, enum=APPROVED_RENDER_TEMPLATES), "provenance": _s(32, enum=VALID_PROVENANCES),
                     "ram_gb": _n(0.0, 256.0), "vram_gb": _n(0.0, 192.0),

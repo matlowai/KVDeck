@@ -56,7 +56,7 @@ import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
-import { answeredLine, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
+import { answeredLine, bindWho, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
 
 // Back-compat re-exports for existing unit tests & consumers
 export {
@@ -234,8 +234,8 @@ function renderChrome() {
   const tierInfo = formatTierDisplay(caps);
   const activeBrain = state.topology?.brain?.active || {};
   const live = Boolean(activeBrain.status === "live" || caps?.deployment?.live);
-  const modelId = activeBrain.model_id || caps?.deployment?.model_id || "KVDeck";
-  const ctxStr = fmtCtx(activeBrain.context_window || caps?.limits?.context_tokens);
+  const modelId = activeBrain.model_known === false ? "No model yet" : activeBrain.model_id || caps?.deployment?.model_id || "KVDeck";
+  const ctxStr = activeBrain.model_known === false ? "" : fmtCtx(activeBrain.context_window || caps?.limits?.context_tokens);
   const soulName =
     state.canonicalCore?.canonical_layers?.["01_soul"]?.name ||
     state.canonicalCore?.soul_id ||
@@ -991,12 +991,35 @@ function applyTopologyUpdate(topo, caps = null) {
   arenaCompare?.renderAll();
 }
 
+function localModelLine() {
+  const active = state.topology?.brain?.active;
+  if (active && active.status !== "live") return `No model server answers at ${active.backend_url || "its address"}`;
+  return active?.model_id || state.capabilities?.deployment?.model_id || "";
+}
+
+/** The menu shows at once what is kept, and again when the services and this computer have answered. */
+function lookForModels() {
+  cloudProvidersUi.askForModels().then(renderBackboneMenu);
+  api.probeBackends({ here: true }).then((res) => {
+    state.probeMap = { ...state.probeMap, ...res.probes };
+    state.topology = res.topology || state.topology;
+    renderBackboneMenu();
+  }).catch(() => {});
+}
+
 function renderBackboneMenu() {
   renderBackbonePopover($("backbone-popover"), state.topology, {
     policyMode: state.policyMode,
     probeMap: state.probeMap,
-    whoHtml: whoSectionHtml(state, state.topology?.brain?.active?.model_id || state.capabilities?.deployment?.model_id || ""),
+    whoHtml: whoSectionHtml(state, localModelLine()),
     onAnswerWith: answerWith,
+    bindWho: (el) => bindWho(el, state, async (body) => {
+      try {
+        state.cloudProviders = await api.updateCloudProviders(body);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }),
     onSelectPolicy(pol) {
       state.policyMode = pol;
       renderChrome();
@@ -1007,8 +1030,9 @@ function renderBackboneMenu() {
       applyTopologyUpdate(res.topology, res.capabilities);
       refreshLightState().catch(() => {});
     },
-    onProbeUpdated(probes) {
+    onProbeUpdated(probes, topology) {
       state.probeMap = { ...state.probeMap, ...probes };
+      state.topology = topology || state.topology;
       renderBackboneMenu();
     },
     onOpenSettings(tab) {
@@ -1345,8 +1369,9 @@ function wireEvents() {
   settingsModal = createSettingsModalController({
     state,
     onTopologyChanged: applyTopologyUpdate,
-    onProbeUpdated(probes) {
+    onProbeUpdated(probes, topology) {
       state.probeMap = { ...state.probeMap, ...probes };
+      state.topology = topology || state.topology;
       renderBackboneMenu();
     },
     onOpenDoor: switchDoor,
@@ -1786,9 +1811,9 @@ function wireEvents() {
   $("btn-policy-chip")?.addEventListener("click", (e) => {
     e.stopPropagation();
     $("plus-popover")?.classList.add("is-hidden");
-    renderBackboneMenu();
-    cloudProvidersUi.refreshCloudState().then(renderBackboneMenu);
     const closed = $("backbone-popover")?.classList.toggle("is-hidden");
+    if (!closed) lookForModels();
+    renderBackboneMenu();
     $("btn-policy-chip")?.setAttribute("aria-expanded", String(!closed));
   });
   $("plus-popover")?.addEventListener("click", (e) => {

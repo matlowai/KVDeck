@@ -907,6 +907,7 @@ class KVOSRuntime:
             "new_adapter": new_cap.adapter_name,
             "old_model": old_model_id,
             "new_model": new_model_id,
+            "preset_said": getattr(new_adapter, "preset_said", ""),
             "old_tier": old_tier,
             "new_tier": new_cap.tier.value,
             "compose_mode": self.compose_mode,
@@ -2666,6 +2667,7 @@ class KVOSRuntime:
                     f"{res['new_model']} ({res['new_tier']}; "
                     f".kvcore preserved={res['core_preserved']}, session preserved={res['session_preserved']})"
                     f"{self._where_in_words(' now')}{self._other_service(spec) if not base_url else ''}"
+                    f"{res['preset_said'] and ' ' + res['preset_said']}"
                 ),
             }
         if cmd == "soul":

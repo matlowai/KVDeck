@@ -1,4 +1,4 @@
-"""Which model answers in a conversation: the local one, or Claude, Gemini or OpenAI, as the person has chosen.
+"""Which model answers in a conversation: the local one, or Claude, Gemini, OpenAI or OpenRouter, as the person has chosen.
 
 Pretended servers speak as each service does (from `test_stop_answer`). No network, no key, no GPU.
 """
@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterator
 import pytest
 
 import test_stop_answer
-from kvlink.studio import cloud_chat
+from kvlink.studio import cloud_chat, cloud_lists
 from kvlink.studio.adapters import OpenAIFallbackAdapter
 from kvlink.studio.cloud_models import openai_input_limit
 from kvlink.studio.cloud_providers import CloudProviderManager
@@ -26,6 +26,7 @@ CHOICES = {
     "claude": ("anthropic:claude-sonnet-5-6", "anthropic", "/v1/messages", "Claude"),
     "gemini": ("gemini:gemini-3.8-flash", "gemini", "", "Gemini"),
     "openai": ("openai_compat:gpt-6-luna", "openai_compat", "/v1/chat/completions", None),
+    "openrouter": ("openrouter:some-maker/a-model:free", "openrouter", "/v1/chat/completions", "OpenRouter"),
 }
 COUNTED = {  # what each service says of its tokens, in its own words: 1,200 in, 1,000 of them from its cache, 50 out
     "claude": [
@@ -36,6 +37,7 @@ COUNTED = {  # what each service says of its tokens, in its own words: 1,200 in,
     "openai": [{"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {
         "prompt_tokens": 1200, "completion_tokens": 50, "prompt_tokens_details": {"cached_tokens": 1000}}}],
 }
+COUNTED["openrouter"] = COUNTED["openai"]
 
 
 @pytest.fixture()
@@ -65,6 +67,10 @@ def studio(studios: Callable[[Any], Studio], near: Model, far: Model, tmp_path: 
     s = studios(OpenAIFallbackAdapter(base_url=near.url))
     s.http.cloud_manager = CloudProviderManager(config_dir=tmp_path / "conf", store_mode="file")
     s.http.cloud_manager.update_config({"enable_cloud_models": True})
+    s.http.cloud_manager.openrouter_models_url = f"{far.url}/v1/models"
+    pages = cloud_lists._pages
+    listed = [{"id": "some-maker/a-model:free", "supported_parameters": ["tools"], "pricing": {"prompt": "0", "completion": "0"}}]
+    monkeypatch.setattr(cloud_lists, "_pages", lambda service, *at: iter([{"data": listed}]) if service == "openrouter" else pages(service, *at))
     for choice, provider, path, _ in CHOICES.values():
         s.http.cloud_manager.update_config({
             "provider": provider, "api_key": f"secret-of-{provider}", "base_url": far.url + path, "default_model": choice.partition(":")[2],
@@ -195,7 +201,7 @@ def test_nobody_else_answers_when_it_cannot(studio: Studio, near: Model, far: Mo
 
 
 def test_a_model_that_is_not_known_or_not_chosen_by_a_person(studio: Studio, near: Model, far: Model) -> None:
-    for choice in ("openrouter:x", "anthropic:", "nobody"):
+    for choice in ("openrouter:", "anthropic:", "nobody"):
         q = ask(studio, "Hello?", choice)
         q.end()
         assert "error" in [n for n, _ in q.events]
@@ -309,11 +315,11 @@ def test_openais_pages() -> None:
 
 def test_only_what_is_connected_is_offered(studio: Studio) -> None:
     manager = studio.http.cloud_manager
-    assert [a["choice"] for a in manager.get_public_state()["answerers"]] == [CHOICES[w][0] for w in ("openai", "claude", "gemini")]
+    assert [a["choice"] for a in manager.get_public_state()["answerers"]] == [CHOICES[w][0] for w in ("openai", "claude", "gemini", "openrouter")]
     assert not any(a["away"] for a in manager.get_public_state()["answerers"])  # these stand on this computer
     manager.update_config({"provider": "anthropic", "base_url": "https://api.anthropic.com/v1/messages"})
     manager.disconnect_provider("gemini")
-    assert [(a["name"], a["address"], a["away"]) for a in manager.get_public_state()["answerers"]][1:] == [("Claude", "api.anthropic.com", True)]
+    assert [(a["name"], a["address"], a["away"]) for a in manager.get_public_state()["answerers"]][1:2] == [("Claude", "api.anthropic.com", True)]
     manager.update_config({"enable_cloud_models": False})
     assert manager.get_public_state()["answerers"] == []
 

@@ -176,6 +176,30 @@ def normalize_artifacts_list(
     return out
 
 
+PERSON = "person"  # the lane of what waits for somebody. A queue may call it after one: `human_…`
+
+
+def lanes_of(snapshot: Mapping[str, Any], more: Sequence[Any] = ()) -> list[str]:
+    """The lanes that the queue on this computer has, and the graphics cards that are reported. Empty: nobody has named any."""
+    rows = [*(snapshot.get("queue_lanes") or ()), *(snapshot.get("ready_frontier") or ())]
+    cards = (snapshot.get("fleet_health") or {}).get("gpus") or ()
+    names = [*more, *(r.get("lane") for r in rows if isinstance(r, Mapping)), *(g.get("id") for g in cards if isinstance(g, Mapping))]
+    return sorted({str(n).strip() for n in names if n and str(n).strip()})
+
+
+def check_lane(lane: str, known: Sequence[str]) -> str:
+    """The lane as the queue calls it. Where the queue names none, any name will do."""
+    if lane == PERSON and lane not in known:
+        lane = next((k for k in known if k.startswith("human_")), lane)
+    if known and lane not in known:
+        raise CockpitOperationError("UNKNOWN_LANE", f"There is no lane {lane!r} here. The lanes are: {', '.join(known)}.", status_code=400)
+    return lane
+
+
+def is_card_lane(lane: str) -> bool:
+    return lane not in ("cpu", PERSON) and not lane.startswith("human_")
+
+
 def build_queue_lanes(
     ready_frontier: Sequence[Mapping[str, Any]],
     raw_lanes: Any = None,

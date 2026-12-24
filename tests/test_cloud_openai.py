@@ -194,7 +194,7 @@ class TestStudio(Case):
             with self.subTest(version=version):
                 self.written(version, orchestrator_model="openai_compat:gpt-4o-mini", executor_model="openai_compat:gpt-4o")
                 state = self.loaded().get_public_state()
-                self.assertEqual(state["providers"]["openai_compat"]["default_model"], NEW)
+                self.assertEqual(state["providers"]["openai_compat"]["default_model"], "")  # nobody has chosen it
                 self.assertEqual((state["orchestrator_model"], state["executor_model"]), (f"openai_compat:{NEW}", "openai_compat:gpt-4o"))
 
     def test_typed_again_after_the_move_it_stays(self) -> None:
@@ -215,11 +215,11 @@ class TestStudio(Case):
         self.written(2, providers={"anthropic": anthropic, "openai_compat": {"default_model": "gpt-4o-mini"}})
         cloud_models.OFFICIAL_ADDRESSES["openai"] = "https://api.openai.com"
         manager = self.loaded()
-        self.assertEqual((self.name(manager, "anthropic"), self.name(manager)), (old, NEW))
+        self.assertEqual((self.name(manager, "anthropic"), self.name(manager)), (old, ""))
 
     def test_a_file_that_an_older_studio_writes_after_the_move(self) -> None:
         # It drops the new version number. The new name stays; its own old preset, written anew, is moved again.
-        for model, after in ((NEW, NEW), ("gpt-4o", "gpt-4o"), ("gpt-4o-mini", NEW)):
+        for model, after in ((NEW, NEW), ("gpt-4o", "gpt-4o"), ("gpt-4o-mini", "")):
             with self.subTest(model):
                 self.written(2, model=model)
                 self.assertEqual(self.name(self.loaded()), after)

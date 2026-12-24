@@ -21,9 +21,7 @@ from kvlink.studio.adapters import (
     MIN_THINKING_MAX_TOKENS,
     HOW_NAMES_ARE_READ,
     SERVICE_WORDS,
-    AnthropicAdapter,
     CloudAdapter,
-    GeminiAdapter,
     HeliosAdapter,
     HybridOracleAdapter,
     OpenAIFallbackAdapter,
@@ -35,9 +33,9 @@ from kvlink.studio.cloud_models import (
     ADDRESS_VARIABLES,
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
-    DEFAULT_MODELS,
     GEMINI,
-    GEMINI_DEFAULT_MODEL,
+    KEY_VARIABLES,
+    NAMES,
     OFFICIAL_ADDRESSES,
     OPENAI,
     is_official,
@@ -109,7 +107,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "Address of the server, or 'auto' to look for one on this computer. Without it: http://127.0.0.1:8010, or for a model of "
         "OpenAI, Claude or Gemini the address in OPENAI_BASE_URL, ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL, or else the official one"
     ))
-    ap.add_argument("--sidecar", default=None, help="Optional sidecar URL (e.g. Igor :18820) for loop-rescue & /check")
+    ap.add_argument("--sidecar", default=None, help="Optional address of a second model server for loop-rescue & /check")
     ap.add_argument("--model", default=None, help=(
         f"Name of the model. A name alone never leads away from the server on this computer; a service in front "
         f"(e.g. anthropic/{CLAUDE_DEFAULT_MODEL}), --adapter or --backend does. During a talk: {HOW_NAMES_ARE_READ}"
@@ -323,15 +321,9 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
             trust_remote_code=args.trust_remote_code,
         )
     elif args.adapter == "anthropic":
-        adapter = AnthropicAdapter(
-            base_url=named_address or usual_address(CLAUDE),
-            default_model=cloud_model(CLAUDE) or CLAUDE_DEFAULT_MODEL,
-        )
+        adapter = create_adapter_from_spec(f"{CLAUDE}/{cloud_model(CLAUDE)}", base_url=named_address)
     elif args.adapter == "gemini":
-        adapter = GeminiAdapter(
-            base_url=named_address or usual_address(GEMINI),
-            default_model=cloud_model(GEMINI) or GEMINI_DEFAULT_MODEL,
-        )
+        adapter = create_adapter_from_spec(f"{GEMINI}/{cloud_model(GEMINI)}", base_url=named_address)
     elif word in SERVICE_WORDS and args.adapter == "helios":
         adapter = create_adapter_from_spec(model_str, base_url=named_address)
     elif args.adapter == "llama_cpp":
@@ -360,6 +352,8 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
         adapter.chosen_allowance = int(args.max_tokens)
 
     oracle_adapter: Optional[Any] = None
+    if said := getattr(adapter, "preset_said", ""):
+        print(f"{said} Another one: --model SERVICE/NAME", file=sys.stderr)
     if args.oracle_model:
         typed = str(args.oracle_model).strip()
         low, (service, name) = typed.lower(), split_model_spec(typed)
@@ -368,21 +362,17 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
         # A key that is typed here does not belong to an address that another program's variable names.
         openai_at = named or (OFFICIAL_ADDRESSES[OPENAI] if args.oracle_api_key else None)
         if "claude" in low or service == CLAUDE:
-            oracle_adapter = AnthropicAdapter(
-                base_url=elsewhere or usual_address(CLAUDE),
-                api_key=args.oracle_api_key,
-                default_model=typed.split("/", 1)[-1] if name else CLAUDE_DEFAULT_MODEL,
-            )
+            oracle_adapter = create_adapter_from_spec(
+                f"{CLAUDE}/{typed.split('/', 1)[-1] if name else ''}", base_url=elsewhere, api_key=args.oracle_api_key or None)
         elif "gemini" in low or (service == GEMINI and not elsewhere):
-            oracle_adapter = GeminiAdapter(
-                base_url=elsewhere or usual_address(GEMINI),
-                api_key=args.oracle_api_key,
-                default_model=typed.split("/", 1)[-1] if name else GEMINI_DEFAULT_MODEL,
-            )
+            oracle_adapter = create_adapter_from_spec(
+                f"{GEMINI}/{typed.split('/', 1)[-1] if name else ''}", base_url=elsewhere, api_key=args.oracle_api_key or None)
         elif service and not elsewhere:  # OpenAI by its word, or a server on this computer
             oracle_adapter = create_adapter_from_spec(typed, base_url=openai_at if service == OPENAI else None, api_key=args.oracle_api_key)
         else:  # a name alone: the oracle is OpenAI's unless --oracle-backend says otherwise
             oracle_adapter = create_adapter_from_spec(f"openai/{args.oracle_model}", base_url=openai_at, api_key=args.oracle_api_key)
+        if said := getattr(oracle_adapter, "preset_said", ""):
+            print(f"For /ask: {said} Another one: --oracle-model SERVICE/NAME", file=sys.stderr)
         if args.tier in ("auto", "hybrid") and args.adapter not in ("openai", "anthropic", "gemini"):
             adapter = HybridOracleAdapter(adapter, oracle_adapter)
     return adapter, oracle_adapter
@@ -1043,6 +1033,13 @@ def _asked_at_home(model: str, adapter: str, disc: DiscoveredBackend) -> str:
     return f"{OPENAI}/{model}" if full else model
 
 
+def _preset_in_plan(service: str) -> str:
+    """For `--dry-run`, which asks nobody: the model as the kept list has it, or how it will be found."""
+    from kvlink.studio.cloud_lists import kept_first
+
+    return kept_first(service, usual_address(service), os.environ.get(KEY_VARIABLES[service], "")) or f"the newest in the list of {NAMES[service]}, asked at the start"
+
+
 def _service_as_backend(service: str) -> DiscoveredBackend:
     """For the plan of `--dry-run`. Nobody is asked."""
     at = shown_address(usual_address(service))
@@ -1120,7 +1117,7 @@ def run_chat_launcher(
             "workspace": str(Path(args.workspace).resolve()),
             "backend": disc.to_dict(),
             "sidecar_url": eff_sidecar,
-            "model": asked or args.model or disc.default_model or DEFAULT_MODELS.get(service) or "qwen4-35b-a3b",
+            "model": asked or args.model or disc.default_model or (service and _preset_in_plan(service)) or "qwen4-35b-a3b",
             "soul": args.soul,
             "max_tokens": int(args.max_tokens),
             "canary": canary_dict,

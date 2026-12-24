@@ -1,9 +1,10 @@
 /**
- * Which model answers in a conversation: the local one, or a connected Claude, Gemini or OpenAI model.
+ * Which model answers in a conversation: the local one, or a connected Claude, Gemini, OpenAI or OpenRouter model.
  *
  * The page sends the choice that it shows with every question, so what stands at the box is what answers. The server keeps it with
  * the conversation, and with every answer who gave it.
  */
+import { freeModelsHtml, modelLine } from "./openrouter_catalog_ui.js";
 import { escapeHtml, fmtNum } from "./utils.js";
 
 function threadOf(state) {
@@ -32,29 +33,147 @@ export function modelLabel(state) {
   return choice && modelIn(choice);
 }
 
-const row = (choice, title, sub, active) => `
-  <button type="button" class="backbone-row${active ? " is-active" : ""}" data-answer-with="${escapeHtml(choice)}" aria-pressed="${active}">
+const row = (choice, title, sub, active, pill = "Answers") => `
+  <button type="button" class="backbone-row${active ? " is-active" : ""}" title="${escapeHtml(`${title} ${sub}`.trim())}" data-answer-with="${escapeHtml(choice)}" aria-pressed="${active}">
     <div class="backbone-row-main">
       <div class="backbone-row-title">${escapeHtml(title)}</div>
-      <div class="backbone-row-sub">${escapeHtml(sub)}</div>
+      ${sub ? `<div class="backbone-row-sub">${escapeHtml(sub)}</div>` : ""}
     </div>
-    ${active ? `<span class="status-pill st-applied">Answers</span>` : ""}
+    ${active ? `<span class="status-pill st-applied">${pill}</span>` : ""}
   </button>`;
+
+const day = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric" });
+const about = (m) => [m.name === m.model ? "" : m.model, modelLine(m), m.ends ? `Ends ${day(m.ends)}` : m.ending ? "Will end" : ""].filter(Boolean).join(" · ");
+
+/** What is known of a name that the service does not list. */
+function unlisted(a, model) {
+  if (!a.asked_at) return "";
+  if (a.left_out?.includes(model)) return `In the list of ${a.name}, but by its name not for a chat`;
+  return `Not in the list of ${a.name} (any more).${a.gone?.[model] ? ` Named in its place: ${a.gone[model]}` : ""}`;
+}
+
+/** A row of OpenRouter with its star. In the list of all models the switch "Free only" looks at `data-free`. */
+const marked = (a, m, html) => {
+  const on = a.marked.includes(m.model), what = `Keep ${m.name || m.model} in sight here`;
+  return `<div class="who-row"${m.free ? " data-free" : ""}>${html}<button type="button" class="btn btn-ghost btn-xs" data-who-mark="${escapeHtml(m.model)}" aria-pressed="${on}" aria-label="${escapeHtml(what)}" title="${escapeHtml(what)}">${on ? "★" : "☆"}</button></div>`;
+};
+
+/** The part of one connected service: the newest of each line, and the rest behind a button. `few`: how many at once.
+ *  Of OpenRouter's hundreds of models only those are in sight that the person has marked or used last. */
+function serviceHtml(state, a, choice, few) {
+  const pid = a.choice.split(":")[0];
+  const all = a.models || [{ choice: a.choice, model: a.model, name: a.model, first: true }];
+  const star = (m, html) => (a.marked ? marked(a, m, html) : html);
+  const rowOf = (m) => star(m, row(m.choice, m.name, about(m), m.choice === choice));
+  const shown = all.filter((m) => m.first).slice(0, few);
+  let rest = all.filter((m) => !shown.includes(m)).sort((x, y) => x.rank - y.rank);
+  if (rest.length === 1 && !a.marked) shown.push(...rest.splice(0));
+  // The model of this conversation, and one that is saved in the settings, are always in sight.
+  const kept = [...(a.marked || []), ...(a.last_used || []).slice(0, few)].map((m) => `${pid}:${m}`);
+  const own = [...new Set([choice.startsWith(`${pid}:`) ? choice : "", a.model ? `${pid}:${a.model}` : "", ...kept])].filter((c) => c && !shown.some((m) => m.choice === c));
+  const ownRows = own.map((c) => {
+    const listed = rest.find((m) => m.choice === c);
+    rest = rest.filter((m) => m !== listed);
+    return listed ? rowOf(listed) : star({ model: modelIn(c) }, row(c, modelIn(c), all.some((m) => m.also === modelIn(c)) ? "" : unlisted(a, modelIn(c)), c === choice));
+  });
+  const when = a.asked_at ? new Date(a.asked_at * 1000).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }) : "";
+  const said = a.trouble ? `${a.trouble}. ${when ? `This list is from ${when}.` : all.length ? "Its models could not be listed; this is a name that KVDeck knew before." : "Enter a model in the settings."}`
+    : !when && state.askingModels ? `Asking ${a.name} for its models…` : "";
+  const menu = state.whoMenu?.[pid] || {};
+  const label = own.length || shown.length ? `More (${rest.length})` : `Choose from ${rest.length} models`;
+  const free = a.marked && all.some((m) => m.free);
+  const freeInSight = free && all.some((m) => m.free && own.includes(m.choice));
+  return `
+    <div class="popover-section who-service" data-who="${escapeHtml(pid)}">
+      <div class="popover-label-row"><span class="popover-label">${escapeHtml(a.name)}</span><span class="muted-xs">${a.away ? "Text leaves this computer" : escapeHtml(a.address || "")}</span></div>
+      ${said ? `<div class="muted-xs who-said" role="status">${escapeHtml(said)}</div>` : ""}
+      <div class="backbone-list">${ownRows.join("")}${shown.map(rowOf).join("")}</div>
+      ${free ? `<div class="muted-xs who-said" data-who-free${freeInSight ? ' data-always="1"' : menu.open ? "" : " hidden"}>${freeModelsHtml}</div>` : ""}
+      ${rest.length ? `<div class="who-rest"${menu.open ? "" : " hidden"}>
+        ${rest.length > 8 ? `<input type="search" class="input input-sm" data-who-find="${escapeHtml(pid)}" value="${escapeHtml(menu.find || "")}" placeholder="Search ${rest.length} models" aria-label="Search models of ${escapeHtml(a.name)}" autocomplete="off" />` : ""}
+        ${free ? `<button type="button" class="chip-btn${a.free_only ? " is-active" : ""}" data-who-free-only="${escapeHtml(pid)}" aria-pressed="${Boolean(a.free_only)}">Free only</button>` : ""}
+        <div class="backbone-list">${rest.map(rowOf).join("")}</div>
+        <div class="muted-xs" data-who-none hidden>No model fits.</div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-xs" data-who-more="${escapeHtml(pid)}" data-label="${label}" aria-expanded="${Boolean(menu.open)}">${menu.open ? "Fewer" : label}</button>` : ""}
+    </div>`;
+}
 
 /** The first part of the menu at the model's name. */
 export function whoSectionHtml(state, localModel) {
-  const choice = choiceOf(state);
-  const rows = [row("", "Local model", localModel, !choice)];
-  const named = (a) => row(a.choice, [a.name, a.model].filter(Boolean).join(" · "), a.away ? "Text leaves this computer" : a.address || "Not connected", a.choice === choice);
-  rows.push(...connected(state).map(named));
-  const chosen = chosenModel(state);
-  if (chosen && !connected(state).includes(chosen)) rows.push(named(chosen));
+  const choice = choiceOf(state), chosen = chosenModel(state), isIts = (a) => a.choice.split(":")[0] === choice.split(":")[0];
+  const services = [...connected(state)].sort((x, y) => isIts(y) - isIts(x)); // the one that answers here is in sight at once
+  const lost = chosen && !services.some(isIts);
+  const off = state.topology?.brain?.active?.status === "offline";
   return `
     <div class="popover-section">
       <div class="popover-label">Who answers in this conversation</div>
-      <div class="backbone-list">${rows.join("")}</div>
-      <button type="button" class="btn btn-ghost btn-xs" data-connect-cloud="1">Connect Claude, Gemini or OpenAI…</button>
-    </div>`;
+      <div class="backbone-list">${row("", "Local model", localModel, !choice, off ? "Chosen" : "Answers")}${lost ? row(choice, chosen.model, "Not connected", true) : ""}</div>
+    </div>
+    ${services.map((a) => serviceHtml(state, a, choice, services.length === 1 ? 5 : 3)).join("")}
+    <button type="button" class="btn btn-ghost btn-xs" data-connect-cloud="1">${services.length ? "Accounts…" : "Connect a cloud account…"}</button>`;
+}
+
+/** Every connected service is asked for its models if its kept list is old. The page already shows what is kept, and goes on if this fails. */
+export async function askServices(state, ask) {
+  if (!state.cloudProviders?.enable_cloud_models) return state.cloudProviders;
+  state.askingModels = true;
+  try {
+    state.cloudProviders = await ask();
+  } catch {
+    // each service's own trouble is in the answer; here KVDeck itself did not answer
+  } finally {
+    state.askingModels = false;
+  }
+  return state.cloudProviders;
+}
+
+/** "More" and the search work on what is there, so the menu stays where it is and the keyboard stays open.
+ *  `save` keeps a star or the switch "Free only" on the server. */
+export function bindWho(el, state, save = async () => {}) {
+  const menu = (pid) => ((state.whoMenu ||= {})[pid] ||= {});
+  const find = (rest) => {
+    const input = rest.querySelector("[data-who-find]"), freeOnly = rest.querySelector('[data-who-free-only][aria-pressed="true"]');
+    const words = (input?.value || "").toLowerCase().split(/\s+/).filter(Boolean);
+    if (input) menu(input.dataset.whoFind).find = input.value;
+    let seen = 0;
+    rest.querySelectorAll("[data-answer-with]").forEach((r) => {
+      const all = r.closest(".who-row") || r;
+      all.hidden = !words.every((w) => r.textContent.toLowerCase().includes(w)) || Boolean(freeOnly && !("free" in all.dataset));
+      seen += !all.hidden;
+    });
+    rest.querySelector("[data-who-none]").hidden = seen > 0;
+  };
+  el.querySelectorAll(".who-rest").forEach((rest) => { rest.querySelector("[data-who-find]")?.addEventListener("input", () => find(rest)); find(rest); });
+  const pressed = (btn) => { btn.setAttribute("aria-pressed", String(btn.getAttribute("aria-pressed") !== "true")); return btn.getAttribute("aria-pressed") === "true"; };
+  el.querySelectorAll("[data-who-free-only]").forEach((btn) => btn.addEventListener("click", () => {
+    const on = pressed(btn);
+    btn.classList.toggle("is-active", on);
+    find(btn.closest(".who-rest"));
+    save({ provider: btn.dataset.whoFreeOnly, free_only: on });
+  }));
+  el.querySelectorAll("[data-who-mark]").forEach((btn) => btn.addEventListener("click", () => {
+    const on = pressed(btn);
+    btn.textContent = on ? "★" : "☆";
+    save({ provider: "openrouter", mark: btn.dataset.whoMark, marked: on });
+  }));
+  el.querySelectorAll("[data-who-more]").forEach((btn) => btn.addEventListener("click", () => {
+    const m = menu(btn.dataset.whoMore);
+    m.open = !m.open;
+    btn.previousElementSibling.hidden = !m.open;
+    const note = btn.parentElement.querySelector("[data-who-free]");
+    if (note && !note.dataset.always) note.hidden = !m.open;
+    btn.textContent = m.open ? "Fewer" : btn.dataset.label;
+    btn.setAttribute("aria-expanded", String(m.open));
+  }));
+}
+
+/** The rest of a model field in the settings. Empty is fine: the person chooses in the menu, and where there is none the first listed answers. */
+export function modelField(cloud, pid) {
+  const { models = [], asked_at: asked } = (cloud.answerers || []).find((a) => a.choice.startsWith(`${pid}:`)) || {};
+  const hint = asked && models[0] ? `Model (empty: ${models[0].model})` : "Model (empty: the newest listed)";
+  return `list="cloud-models-${pid}" aria-label="Model where there is no menu" placeholder="${escapeHtml(hint)}" />
+    <datalist id="cloud-models-${pid}">${models.map((m) => `<option value="${escapeHtml(m.model)}">${escapeHtml(m.name)}</option>`).join("")}</datalist>`;
 }
 
 /** What leaves the computer: once for a project, until the person has read it. A note, not a question. */
@@ -63,7 +182,7 @@ export function noteHtml(state) {
   if (!a?.away || state.studioState?.cloudTold) return "";
   return `
     <span>${escapeHtml(a.name)} answers here now. Your questions, this conversation, the loaded files and files that ${escapeHtml(a.name)} opens
-    itself leave this computer and go to ${escapeHtml(a.address)}. Hidden files never go.</span>
+    itself leave this computer and go to ${escapeHtml(a.address)}${a.marked ? ", and from there to whoever runs the model" : ""}. Hidden files never go.</span>
     <div class="popover-row">
       <button type="button" class="btn btn-secondary btn-xs" data-cloud-told="1">Got it</button>
       <button type="button" class="btn btn-ghost btn-xs" data-answer-with="">Use the local model</button>

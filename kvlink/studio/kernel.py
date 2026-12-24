@@ -44,7 +44,7 @@ from kvlink.join_table import (
     estimate_tokens,
 )
 from kvlink.studio import brick_fronts as bf
-from kvlink.studio import cloud_chat
+from kvlink.studio import cloud_chat, servers
 from kvlink.studio import conversation
 from kvlink.studio import cuts
 from kvlink.studio import last_step
@@ -782,6 +782,7 @@ class StudioKernel:
 
         self.arena_elo = ArenaEloLedger(self.workspace_root)
         self._custom_backbones: list[dict[str, Any]] = []
+        self._servers_here: list[dict[str, Any]] = []  # found on this computer, when somebody has looked
         self._backbone_audio_url_overrides: dict[str, str] = {}
         self.adapter_manifest_dirs: list[Path] = []
         self._active_backbone_id: Optional[str] = None
@@ -3274,7 +3275,7 @@ class StudioKernel:
         return {"ok": True, **self.get_studio_config(), "updated": res["updated"], "applied_live": res["applied_live"], "requires_restart": res["requires_restart"]}
 
     def apply_studio_config_preset(self, preset_id: str) -> dict[str, Any]:
-        """Apply a named runtime configuration preset (e.g. `blackforge_flare_c8_fast`)."""
+        """Apply a named runtime configuration preset (e.g. `flare_c8_fast`)."""
         preset_res = self.config_store.apply_preset(preset_id)
         vals = preset_res["values"]
         self.default_max_tokens = int(vals["default_max_tokens"])
@@ -14903,6 +14904,7 @@ class StudioKernel:
                 use_native_kv = False
         if answerer is not None:
             active_adapter, use_native_kv, model = answerer, False, answerer.answers_as["model"]
+            enable_tools = enable_tools and getattr(answerer, "takes_tools", True)
 
         # A service is not asked beforehand whether it is there: its answer to the question itself says it.
         health = active_adapter.health() if answerer is None else {"live": True, "model_id": model}
@@ -17926,6 +17928,14 @@ class StudioKernel:
             "health": health,
         }
 
+    def known_servers(self) -> tuple[list[dict[str, Any]], str]:
+        """The servers of the person's settings file and those found on this computer; and what is wrong with that file. Nobody is asked."""
+        said = servers.named()
+        return [dict(s) for s in (*said["servers"], *self._servers_here)], said["trouble"]
+
+    def look_for_servers(self) -> None:
+        self._servers_here = servers.on_this_computer()
+
     def register_backbone_audio_url_overrides(
         self,
         *,
@@ -17956,12 +17966,12 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Hot-swap the active LLM backbone live + coordinate Ear auto-reload (loopback/LAN guarded, standing 256k/64k ceiling)."""
         from kvlink.studio.pipeline_topology import (
-            DEFAULT_BACKBONE_PRESETS,
             _format_active_backbone_label,
             _infer_backbone_family,
             _protocol_for_family,
             build_available_platoear_adapters,
             infer_hidden_size_for_model,
+            probe_backend_endpoint,
             select_best_platoear_adapter,
             validate_lan_url,
         )
@@ -17972,8 +17982,7 @@ class StudioKernel:
         backbone_id = str(data.get("backbone_id") or data.get("id") or "").strip()
 
         all_known: list[dict[str, Any]] = []
-        for p in DEFAULT_BACKBONE_PRESETS:
-            item = dict(p)
+        for item in self.known_servers()[0]:
             ov = self._backbone_audio_url_overrides.get(str(item.get("direct_audio_protocol") or ""))
             if ov:
                 item["direct_audio_url"] = ov
@@ -18001,8 +18010,10 @@ class StudioKernel:
             data.get("model_id")
             or data.get("default_model")
             or (preset.get("model_id") if preset else "")
-            or "Qwen4-35B-A3B"
+            or next(iter(probe_backend_endpoint(clean_backend_url)["models"]), "")
         ).strip()
+        if not model_id:
+            raise ValueError(f"{clean_backend_url} does not say which model it has. Start it, or name the model.")
         hidden_size = infer_hidden_size_for_model(
             model_id,
             backbone_id,

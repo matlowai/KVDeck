@@ -322,7 +322,7 @@ class TestSeam1AutoRouterAndKVB2(unittest.TestCase):
         self.assertEqual(FIELD_BY_KEY["ast_cow_skip_cosmetic"].default, True)
 
         # Candidate Flare preset present alongside pinned presets
-        self.assertIn("blackforge_flare_c8_fast", CONFIG_PRESETS)
+        self.assertIn("flare_c8_fast", CONFIG_PRESETS)
         self.assertIn("flare-h7-jepa-ortho-cuda", CONFIG_PRESETS)
         for pid, pspec in CONFIG_PRESETS.items():
             for k, v in pspec["values"].items():

@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
@@ -66,9 +67,11 @@ from kvlink.studio.portable_api import (
     export_canonical_kvcore_layers,
 )
 from kvlink.studio.sidecar_pipeline import (
+    NO_SIDECAR,
     SidecarOrchestrator,
     SidecarTaskSpec,
     VALID_SIDECAR_STAGES,
+    named_sidecar,
     normalize_sidecar_url,
 )
 from kvlink.studio.state_snapshots import (
@@ -324,7 +327,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
             else bool(require_auth)
         )
         self.lcars_watchdog = LCARSWatchdog()
-        self.sidecar_orchestrator = SidecarOrchestrator()
+        self.sidecar_orchestrator = SidecarOrchestrator(**named_sidecar())
         self.state_snapshots = SwipeStateSnapshotStore()
         if cloud_manager is not None:
             self.cloud_manager = cloud_manager
@@ -1932,6 +1935,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view is None:
                 return
             self.send_json(200, self.server.cloud_manager.get_public_state())
+            return
+
+        if path == "/api/studio/cloud/models":  # the same, after each connected service was asked for its models, if its list is old
+            if self._require_scoped_auth(qs, scope="studio.cloud") is not None:
+                self.send_json(200, self.server.cloud_manager.ask_for_models())
             return
 
         if path == "/api/studio/cloud/openrouter/models":
@@ -3614,7 +3622,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             try:
                 from kvlink.studio.pipeline_topology import build_pipeline_topology, probe_backend_endpoint
 
-                timeout_s = float(body.get("timeout_s") or 2.0)
+                timeout_s, topo = float(body.get("timeout_s") or 2.0), None
                 if body.get("backend_url") or body.get("url"):
                     raw_u = str(body.get("backend_url") or body.get("url"))
                     single = probe_backend_endpoint(raw_u, timeout_s=timeout_s)
@@ -3622,6 +3630,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     return
                 urls = body.get("urls")
                 if not isinstance(urls, list) or not urls:
+                    self.kernel.look_for_servers()
                     topo = build_pipeline_topology(
                         self.kernel,
                         self.server.chimera,
@@ -3629,17 +3638,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         boot_backbone=getattr(self.kernel, "_boot_backbone", None),
                         active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
                     )
+                    if body.get("here"):  # the menu was opened: only this computer is looked at
+                        self.send_json(200, {"ok": True, "probes": {s["backend_url"]: {"live": True} for s in self.kernel._servers_here}, "topology": topo})
+                        return
                     urls = [
                         b.get("backend_url")
                         for b in topo["brain"]["available_backbones"]
                         if b.get("backend_url")
                     ]
-                results: dict[str, Any] = {}
-                for u in urls[:12]:
-                    su = str(u or "").strip()
-                    if su:
-                        results[su.rstrip("/")] = probe_backend_endpoint(su, timeout_s=timeout_s)
-                self.send_json(200, {"ok": True, "probes": results})
+                named = list(dict.fromkeys(str(u or "").strip().rstrip("/") for u in urls if str(u or "").strip()))
+                with ThreadPoolExecutor(len(named) or 1) as pool:  # a server that is off does not hold up the others
+                    results = dict(zip(named, pool.map(lambda u: probe_backend_endpoint(u, timeout_s=timeout_s), named)))
+                self.send_json(200, {"ok": True, "probes": results, **({"topology": topo} if topo else {})})
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_BACKEND_PROBE"})
             return
@@ -4405,6 +4415,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if bool(body.get("distill_to_soul", False)):
                     distillation["attempted"] = True
                     try:
+                        if not (body.get("sidecar_url") or self.server.sidecar_orchestrator.default_sidecar_url):
+                            raise ValueError(NO_SIDECAR)
                         sidecar_url = normalize_sidecar_url(
                             str(body.get("sidecar_url") or self.server.sidecar_orchestrator.default_sidecar_url)
                         )
@@ -5594,7 +5606,7 @@ def create_server(
         chimera_ear_url=chimera_ear_url or os.environ.get("KVDECK_CHIMERA_EAR_URL") or None,
         chimera_mouth_url=chimera_mouth_url or os.environ.get("KVDECK_CHIMERA_MOUTH_URL") or None,
         chimera_reflex_url=chimera_reflex_url or os.environ.get("KVDECK_CHIMERA_REFLEX_URL") or None,
-        chimera_igor_audio_url=chimera_igor_audio_url or os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL") or None,
+        chimera_igor_audio_url=chimera_igor_audio_url or os.environ.get("KVDECK_CHIMERA_MUSE_AUDIO_URL") or os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL") or None,
         chimera_qwen4_audio_url=chimera_qwen4_audio_url or os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL") or None,
         mission_control_source=mission_control_source or os.environ.get("KVDECK_MISSION_CONTROL_SOURCE") or None,
         mission_control_etm_seed=mission_control_etm_seed or os.environ.get("KVDECK_MISSION_CONTROL_ETM_SEED") or None,
@@ -5676,10 +5688,12 @@ def main() -> None:
         help="Optional live Chimera Duplex-JEPA Reflex HTTP endpoint (env: KVDECK_CHIMERA_REFLEX_URL)",
     )
     ap.add_argument(
-        "--chimera-igor-audio-url",
-        default=os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL"),
-        help="Optional live SGLang Igor Direct Neural Audio endpoint (env: KVDECK_CHIMERA_IGOR_AUDIO_URL)",
+        "--chimera-muse-audio-url",
+        dest="chimera_igor_audio_url",
+        default=os.environ.get("KVDECK_CHIMERA_MUSE_AUDIO_URL") or os.environ.get("KVDECK_CHIMERA_IGOR_AUDIO_URL"),
+        help="Optional live SGLang Direct Neural Audio endpoint of a Muse Glimmer model (env: KVDECK_CHIMERA_MUSE_AUDIO_URL)",
     )
+    ap.add_argument("--chimera-igor-audio-url", dest="chimera_igor_audio_url", default=argparse.SUPPRESS, help=argparse.SUPPRESS)  # its former name
     ap.add_argument(
         "--chimera-qwen4-audio-url",
         default=os.environ.get("KVDECK_CHIMERA_QWEN4_AUDIO_URL"),

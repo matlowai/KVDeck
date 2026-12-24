@@ -192,7 +192,7 @@ class TestSidecarOrchestrator(unittest.TestCase):
 
     def test_fail_closed_url_max_tokens_and_thinking_budget_guards(self) -> None:
         self.assertTrue(is_allowed_sidecar_url("http://127.0.0.1:18820/v1/chat/completions"))
-        self.assertTrue(is_allowed_sidecar_url("http://10.77.0.1:18820/v1/chat/completions"))
+        self.assertTrue(is_allowed_sidecar_url("http://192.168.1.20:18820/v1/chat/completions"))
         self.assertFalse(is_allowed_sidecar_url("https://api.public-example.com/v1/chat/completions"))
 
         orch = SidecarOrchestrator()
@@ -215,8 +215,8 @@ class TestSidecarOrchestrator(unittest.TestCase):
 
     def test_dynamic_max_model_len_context_fit_clamp_for_128k_server(self) -> None:
         self.assertEqual(
-            derive_models_url("http://10.77.0.1:18820/v1/chat/completions"),
-            "http://10.77.0.1:18820/v1/models",
+            derive_models_url("http://192.168.1.20:18820/v1/chat/completions"),
+            "http://192.168.1.20:18820/v1/models",
         )
         # 1. Unknown max_model_len -> keeps 262,144 default
         self.assertEqual(
@@ -279,8 +279,7 @@ class TestSidecarOrchestrator(unittest.TestCase):
 
         # Notice: default_max_tokens stays 262,144; orchestrator auto-fits to 131,072!
         orch = SidecarOrchestrator(
-            default_sidecar_url="http://10.77.0.1:18820/v1/chat/completions",
-            default_model="igor",
+            default_sidecar_url="http://192.168.1.20:18820/v1/chat/completions",
             transport_fn=fake_128k_transport,
             models_probe_fn=fake_models_probe,
         )
@@ -290,7 +289,7 @@ class TestSidecarOrchestrator(unittest.TestCase):
         self.assertTrue(r2["ok"])
         # Cached per endpoint: /v1/models probed ONCE across 2 runs!
         self.assertEqual(len(probe_calls), 1)
-        self.assertEqual(probe_calls[0], "http://10.77.0.1:18820/v1/models")
+        self.assertEqual(probe_calls[0], "http://192.168.1.20:18820/v1/models")
         self.assertEqual(r1["batches"][0]["backend_max_model_len"], 131_072)
         self.assertEqual(
             r1["batches"][0]["max_tokens"],
@@ -481,6 +480,15 @@ class TestStudioSprint2LoopbackHTTP(unittest.TestCase):
         self.assertEqual(bad_url, 400)
         bad_mt, _ = self._api("POST", "/api/studio/sidecars/config", {"default_max_tokens": 4096})
         self.assertEqual(bad_mt, 400)
+
+        # Nobody has named a server: nothing is sent, and that is said
+        turns = {"stage": "pre_turn", "turns": [{"role": "user", "content": "Status report"}]}
+        sent: list[str] = []
+        self.server.sidecar_orchestrator._transport_fn = lambda url, payload: sent.append(url) or {}
+        code, run = self._api("POST", "/api/studio/sidecars/run", turns)
+        self.assertEqual((code, run["skipped"], sent), (200, True, []))
+        self.assertIn("No second model server is named", run["reason"])
+        self.assertEqual(self._api("POST", "/api/studio/sidecars/config", {"default_sidecar_url": "http://127.0.0.1:9"})[0], 200)
 
         # Attach deterministic CPU transport and run pre_turn stage via HTTP
         self.server.sidecar_orchestrator._transport_fn = lambda url, payload: {

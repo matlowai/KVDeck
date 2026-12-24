@@ -12,7 +12,7 @@ Architecture:
   - Groups all active tasks sharing `(stage, sidecar_url, model)` into a SINGLE
     OpenAI-compatible structured JSON-schema request (`response_format.type = "json_schema"`,
     `reasoning_effort = "low"`, `max_tokens = 262144` default with hard floor `>= 65536`,
-    and ZERO `thinking_token_budget`), optimized for live `Igor` (`:18820`) `xgrammar`.
+    and ZERO `thinking_token_budget`), as servers with a grammar (`xgrammar`) take it.
   - Automatic per-task fallback: if a batched request fails transport, returns invalid JSON,
     or omits/corrupts any task payload, each failed task is retried individually with its
     isolated JSON schema.
@@ -21,10 +21,11 @@ Architecture:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import threading
@@ -39,8 +40,12 @@ import uuid
 # Standing Output-Allowance & Policy Constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_SIDECAR_URL: str = "http://10.77.0.1:18820/v1/chat/completions"
-DEFAULT_SIDECAR_MODEL: str = "igor"
+DEFAULT_SIDECAR_URL: str = ""  # nobody is asked until a person has named a server (`named_sidecar`)
+DEFAULT_SIDECAR_MODEL: str = "default"  # the first one that the server lists
+NO_SIDECAR: str = (
+    "No second model server is named, so nothing was sent. Name one in ~/.config/kvdeck/servers.json, "
+    '{"sidecar": {"address": "http://127.0.0.1:8001"}}, or in KVDECK_SIDECAR_URL, and start Studio again.'
+)
 DEFAULT_SIDECAR_MAX_TOKENS: int = 262_144
 HARD_FLOOR_SIDECAR_MAX_TOKENS: int = 65_536
 CONTEXT_FIT_SAFETY_MARGIN: int = 1024
@@ -101,6 +106,23 @@ def normalize_sidecar_url(url: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
 
 
+def named_sidecar() -> dict[str, str]:
+    """The second model server that the person has named, for `SidecarOrchestrator`: KVDECK_SIDECAR_URL, or else the settings file."""
+    from kvlink.studio.servers import named
+
+    said = named()["sidecar"]
+    address = os.environ.get("KVDECK_SIDECAR_URL", "").strip()
+    if address.lower() in ("none", "off", "disabled"):
+        return {}
+    if address and address.lower() != "auto":
+        said = {"address": address}
+    try:
+        return {"default_sidecar_url": normalize_sidecar_url(said["address"]), "default_model": said.get("model") or DEFAULT_SIDECAR_MODEL} if said else {}
+    except ValueError as exc:
+        print(f"[kvlink-studio] {exc}", flush=True)
+        return {}
+
+
 def derive_models_url(sidecar_url: str) -> str:
     """Derive the OpenAI-compatible `GET /v1/models` URL from a validated sidecar endpoint URL."""
     norm = normalize_sidecar_url(sidecar_url)
@@ -147,7 +169,7 @@ def compute_context_fit_max_tokens(
 
     Standing-rule invariants:
       - Defaults to `262,144` when `max_model_len` is unknown or `>= 262,144 + prompt_est + 1024`.
-      - Automatically fits `128k` (`131,072`) servers such as SGLang `Igor` without HTTP 400
+      - Automatically fits `128k` (`131,072`) servers without HTTP 400
         while strictly enforcing the `>= 65,536` floor whenever context permits.
       - NEVER emits `thinking_token_budget` or artificial low caps (e.g. `<= 4096`); fails closed
         if the server context window cannot fit `prompt_est + 65,536 + safety_margin`.
@@ -239,7 +261,7 @@ class SidecarTaskSpec:
             raise ValueError(
                 f"Sidecar task {tid!r} output_schema must be a JSON Schema object with type='object'"
             )
-        self.sidecar_url = normalize_sidecar_url(self.sidecar_url)
+        self.sidecar_url = normalize_sidecar_url(self.sidecar_url) if self.sidecar_url else ""
         self.model = str(self.model or DEFAULT_SIDECAR_MODEL).strip()
         if not self.model:
             raise ValueError(f"Sidecar task {tid!r} requires non-empty model")
@@ -305,7 +327,7 @@ def build_default_sidecar_tasks(
     reasoning_effort: str = DEFAULT_REASONING_EFFORT,
 ) -> list[SidecarTaskSpec]:
     """Return clean-room default tasks covering `pre_turn`, `parallel`, and `post_turn`."""
-    norm_url = normalize_sidecar_url(sidecar_url)
+    norm_url = normalize_sidecar_url(sidecar_url) if sidecar_url else ""
     lb = clamp_lookback_turns(lookback_turns)
     mt = validate_sidecar_max_tokens(max_tokens)
     eff = validate_reasoning_effort(reasoning_effort)
@@ -651,7 +673,7 @@ class SidecarOrchestrator:
         audit_dir: Optional[str | Path] = None,
     ) -> None:
         self._lock = threading.RLock()
-        self.default_sidecar_url = normalize_sidecar_url(default_sidecar_url)
+        self.default_sidecar_url = normalize_sidecar_url(default_sidecar_url) if default_sidecar_url else ""
         self.default_model = str(default_model or DEFAULT_SIDECAR_MODEL).strip()
         self.default_lookback_turns = clamp_lookback_turns(default_lookback_turns)
         self.default_max_tokens = validate_sidecar_max_tokens(default_max_tokens)
@@ -708,7 +730,7 @@ class SidecarOrchestrator:
 
         with self._lock:
             new_url = (
-                normalize_sidecar_url(str(payload["default_sidecar_url"]))
+                payload["default_sidecar_url"] and normalize_sidecar_url(str(payload["default_sidecar_url"]))
                 if payload.get("default_sidecar_url") is not None
                 else self.default_sidecar_url
             )
@@ -1040,15 +1062,17 @@ class SidecarOrchestrator:
                         reasoning_effort=spec.reasoning_effort,
                         max_tokens=spec.max_tokens,
                     )
+                if not spec.sidecar_url and self.default_sidecar_url:  # named after the tasks were made
+                    spec = replace(spec, sidecar_url=self.default_sidecar_url, model=self.default_model)
                 selected.append(spec)
 
-        if not enabled_global:
+        if not enabled_global or selected and not any(spec.sidecar_url for spec in selected):
             return {
                 "ok": True,
                 "run_id": run_id,
                 "stage": eff_stage,
                 "skipped": True,
-                "reason": "sidecar_orchestrator_disabled",
+                "reason": NO_SIDECAR if enabled_global else "sidecar_orchestrator_disabled",
                 "batches": [],
                 "results": {},
                 "errors": {},
@@ -1058,6 +1082,9 @@ class SidecarOrchestrator:
         # Group active tasks by exact `(stage, sidecar_url, model)` tuple
         grouped: dict[tuple[str, str, str], list[SidecarTaskSpec]] = {}
         for spec in selected:
+            if not spec.sidecar_url:
+                errors[spec.task_id] = NO_SIDECAR
+                continue
             grouped.setdefault(spec.batch_key(), []).append(spec)
 
         results: dict[str, Any] = {}

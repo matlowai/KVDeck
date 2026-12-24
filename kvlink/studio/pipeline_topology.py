@@ -143,12 +143,10 @@ def _canonical_host_port(url: str) -> tuple[str, Optional[int]]:
             port = 443
     if host in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
         host = "127.0.0.1"
-    elif host in ("box0", "box0.local", "10.77.0.1"):
-        host = "box0"
     return (host, port)
 
 
-def _display_host_port(url: str, *, prefer_box0_alias: bool = False) -> str:
+def _display_host_port(url: str) -> str:
     raw = str(url or "").strip()
     if not raw:
         return ""
@@ -156,9 +154,7 @@ def _display_host_port(url: str, *, prefer_box0_alias: bool = False) -> str:
     host = (parsed.hostname or "").strip()
     if not host:
         return raw
-    if prefer_box0_alias and host.lower() in ("10.77.0.1", "box0", "box0.local"):
-        host = "box0"
-    elif host.lower() in ("localhost", "::1"):
+    if host.lower() in ("localhost", "::1"):
         host = "127.0.0.1"
     return f"{host}:{parsed.port}" if parsed.port else host
 
@@ -185,8 +181,6 @@ def _backbones_refer_to_same_target(a: Mapping[str, Any], b: Mapping[str, Any]) 
         if not a_model or not b_model or a_model == b_model or a_fam == b_fam:
             return True
     if a_model and b_model and a_model == b_model:
-        if a_hp[1] is not None and a_hp[1] == b_hp[1]:
-            return True
         a_dir_hp = _canonical_host_port(str(a.get("direct_audio_url") or ""))
         b_dir_hp = _canonical_host_port(str(b.get("direct_audio_url") or ""))
         if (a_hp[0] and a_hp == b_dir_hp) or (b_hp[0] and b_hp == a_dir_hp):
@@ -201,15 +195,12 @@ def _format_active_backbone_label(
     *,
     hidden_size: Optional[int] = None,
 ) -> str:
-    dim = infer_hidden_size_for_model(model_id, "", explicit=hidden_size)
-    short_model = str(model_id or "").strip().rsplit("/", 1)[-1] or str(model_id or "Backbone")
-    if _is_muse_glimmer_model(model_id):
-        hp = _display_host_port(backend_url, prefer_box0_alias=True) or "box0:18820"
-        return f"Muse-Glimmer-1.5-30B-NVFP4 (Igor · {hp} · 6656-d)"
-    if _is_qwen4_model(model_id):
-        hp = _display_host_port(backend_url) or "127.0.0.1:18096"
-        return f"{short_model} (Flare · {hp} · {dim}-d)"
-    return f"{model_id} ({backend_url or adapter_name})"
+    """The model's name and where it runs."""
+    where = _display_host_port(backend_url)
+    if (_is_muse_glimmer_model(model_id) or _is_qwen4_model(model_id)) and where:  # those that can hear speech directly need the right size
+        where += f" · {infer_hidden_size_for_model(model_id, '', explicit=hidden_size)}-d"
+    model = str(model_id or "").strip().rsplit("/", 1)[-1]
+    return f"{model} ({where or adapter_name})" if model else where or adapter_name
 
 
 def _probe_ear_sidecar_health(ear_url: str) -> dict[str, Any]:
@@ -332,37 +323,6 @@ def _extract_ear_health_metadata(health: Mapping[str, Any]) -> dict[str, Any]:
         "available_adapters": health.get("available_adapters") if isinstance(health.get("available_adapters"), list) else None,
     }
 
-
-DEFAULT_BACKBONE_PRESETS: tuple[dict[str, Any], ...] = (
-    {
-        "id": "igor_muse_glimmer_30b",
-        "label": "Muse-Glimmer-1.5-30B-NVFP4 (Igor · box0:18820 · 6656-d)",
-        "adapter": "openai",
-        "backend_url": "http://10.77.0.1:18820",
-        "model_id": "meta-models/Muse-Glimmer-1.5-30B-NVFP4",
-        "context_window": 262_144,
-        "hidden_size": 6656,
-        "target_backbone_family": "muse_glimmer",
-        "kv_native_supported": False,
-        "direct_audio_protocol": "sglang_precomputed_embeddings",
-        "direct_audio_url": "http://10.77.0.1:18820",
-        "builtin": True,
-    },
-    {
-        "id": "qwen4_flare_kvos",
-        "label": "WARMIND-Qwen4-35B-A3B-DUO (Flare · 127.0.0.1:18096 · 2048-d)",
-        "adapter": "helios",
-        "backend_url": "http://127.0.0.1:18096",
-        "model_id": "WARMIND-Qwen4-35B-A3B-DUO",
-        "context_window": 262_144,
-        "hidden_size": 2048,
-        "target_backbone_family": "qwen4",
-        "kv_native_supported": True,
-        "direct_audio_protocol": "flare_audio_embeds",
-        "direct_audio_url": "http://127.0.0.1:18096",
-        "builtin": True,
-    },
-)
 
 DEFAULT_PLATOEAR_ADAPTERS: tuple[dict[str, Any], ...] = (
     {
@@ -867,7 +827,7 @@ def infer_hidden_size_for_model(
     adapter_id: str = "",
     explicit: Optional[int] = None,
 ) -> int:
-    """Infer transformer hidden_size (e.g. 6656 for Muse-Glimmer/Igor, 2048 for Qwen4-35B)."""
+    """Infer transformer hidden_size (e.g. 6656 for Muse-Glimmer, 2048 for Qwen4-35B)."""
     if explicit is not None:
         try:
             v = int(explicit)
@@ -1125,7 +1085,7 @@ def build_pipeline_topology(
         if cat_qwen4 and "flare_audio_embeds" not in catalog_overrides:
             catalog_overrides["flare_audio_embeds"] = cat_qwen4
 
-    # Assemble available backbones list (builtin presets with CLI URL overrides + custom + deduplicated boot)
+    # Assemble available backbones list (servers of the settings file and of this computer with CLI URL overrides + custom + deduplicated boot)
     available_backbones: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
@@ -1147,14 +1107,15 @@ def build_pipeline_topology(
         seen_ids.add(bid)
         available_backbones.append(item)
 
-    for preset in DEFAULT_BACKBONE_PRESETS:
-        _add_backbone(preset)
+    known = getattr(kernel, "known_servers", None)
+    servers, trouble = known() if callable(known) else ([], "")
+    for server in servers:
+        _add_backbone(server)
     for custom in custom_backbones or []:
         if isinstance(custom, Mapping):
             _add_backbone(custom)
 
-    # Deduplicate `boot_active` against built-in presets when they refer to the same host/model
-    # (e.g., `10.77.0.1:18820` and `box0:18820` both running `meta-models/Muse-Glimmer-1.5-30B-NVFP4`!)
+    # Deduplicate `boot_active` against the servers above when they refer to the same host/model
     if isinstance(boot_backbone, Mapping) and boot_backbone.get("backend_url"):
         boot_entry = dict(boot_backbone)
         boot_url_clean = str(boot_entry.get("backend_url") or "").rstrip("/")
@@ -1236,7 +1197,7 @@ def build_pipeline_topology(
     brain_family = _infer_backbone_family(model_id, str((matched_preset or {}).get("id") or ""), brain_hidden_size)
 
     # ACTIVE Brain's own metadata ALWAYS wins for `direct_audio_protocol` & `direct_audio_url`!
-    # CLI flags (`--chimera-igor-audio-url`, `--chimera-qwen4-audio-url`) NEVER hijack the active brain's protocol.
+    # CLI flags (`--chimera-muse-audio-url`, `--chimera-qwen4-audio-url`) NEVER hijack the active brain's protocol.
     if is_muse_live or brain_hidden_size == 6656 or brain_family == "muse_glimmer":
         direct_audio_protocol = "sglang_precomputed_embeddings"
         direct_audio_url = (
@@ -1283,7 +1244,7 @@ def build_pipeline_topology(
         preset_label = str((matched_preset or {}).get("label") or "")
         active_label = (
             preset_label
-            if (matched_exact_model and _is_muse_glimmer_model(preset_label))
+            if matched_exact_model and preset_label
             else _format_active_backbone_label(model_id, backend_url, adapter_name, hidden_size=6656)
         )
     else:
@@ -1291,6 +1252,11 @@ def build_pipeline_topology(
             ((matched_preset or {}).get("label") if matched_exact_model else None)
             or _format_active_backbone_label(model_id, backend_url, adapter_name, hidden_size=brain_hidden_size)
         )
+    # A server that has not answered yet has only the adapter's stand-in for a name. The page does not show that as a model.
+    if brain_live and kernel is not None:
+        kernel._model_seen = model_id
+    named_by_person = bool(matched_preset and matched_preset.get("id") != "boot_active" and matched_preset.get("model_id"))
+    model_known = brain_live or named_by_person or getattr(kernel, "_model_seen", None) == model_id
     # Guarantee active entry exists in available_backbones without duplicating an existing target
     if active_id not in {b.get("id") for b in available_backbones}:
         active_row = {
@@ -1513,7 +1479,7 @@ def build_pipeline_topology(
                 "slot_b": "brain",
                 "message": (
                     "PlatoEar sidecar is connected, but the active LLM backbone has no live Direct Neural Audio "
-                    "endpoint configured (set igor_audio_url or flare_audio_url to enable direct audio replies)."
+                    "endpoint configured (start Studio with --chimera-muse-audio-url or --chimera-qwen4-audio-url for direct audio replies)."
                 ),
             }
         )
@@ -1581,8 +1547,10 @@ def build_pipeline_topology(
                 "thinking_enabled": thinking_enabled,
                 "thinking_badge": thinking_badge,
                 "status": "live" if brain_live else "offline",
+                "model_known": model_known,
             },
             "available_backbones": available_backbones,
+            "servers_trouble": trouble,
         },
         "audio_out": {
             "link_type": mouth_link_type,

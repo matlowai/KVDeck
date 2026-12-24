@@ -1,6 +1,6 @@
 import { escapeHtml as esc } from "./utils.js";
 import { api, requestJson } from "./api_client.js";
-import { text, btn } from "./cockpit_console.js";
+import { text, btn, renderLanes } from "./cockpit_console.js";
 import { speakable } from "./cockpit_tools.js";
 
 export function createDialogs({ current, manifest, announce, reload, restored }) {
@@ -115,7 +115,7 @@ export function createDialogs({ current, manifest, announce, reload, restored })
     const add=kind==="add";
     const html=add?`
       <label>Render title<input name="title" required maxlength="200"></label>
-      ${select("lane",defs.lane.enum.filter(x=>x.includes(":")))}${select("template",defs.template.enum)}
+      ${renderLanes(current()).length?select("lane",renderLanes(current())):`<label>lane<input name="lane" required maxlength="64"></label>`}${select("template",defs.template.enum)}
       <label>RAM · GiB<input name="ram_gb" required type="number" step="0.1" min="0" max="256"></label>
       <label>VRAM · GiB<input name="vram_gb" required type="number" step="0.1" min="0" max="192"></label>
       <label>Dependencies · comma-separated IDs<input name="depends_on"></label>${note("notes")}`:

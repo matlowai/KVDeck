@@ -49,6 +49,8 @@ from kvlink.studio.cockpit_ops import (
     IdempotencyLedger,
     build_collections_meta,
     build_queue_lanes,
+    check_lane,
+    lanes_of,
     make_event_id,
     normalize_artifacts_list,
     stable_digest,
@@ -922,6 +924,7 @@ def normalize_mission_control_snapshot(
         "l0_frontier_markdown": "",
     }
 
+    snapshot["lanes"] = lanes_of(snapshot, [*(src.get("lanes") or ()), *(telem.get("lanes") or ()), *paused_lanes])
     raw_l0 = strip_think_traces(src.get("l0_frontier_markdown") or "")
     if raw_l0:
         bounded_md, _, _ = enforce_l0_token_budget(raw_l0, max_tokens=L0_MAX_TOKENS)
@@ -1799,6 +1802,8 @@ class MissionControlPluginRegistry:
                     revision=cur_rev,
                 )
 
+            if action not in ("bump", "cancel_queued"):
+                clean_args["lane"] = check_lane(str(clean_args["lane"]), cur_snap.get("lanes") or ())
             if action == "add_render":
                 prov_str = str(clean_args.get("provenance") or "").strip().lower()
                 if any(bad in prov_str for bad in ("synthetic", "fake", "injected")):

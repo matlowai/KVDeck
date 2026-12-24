@@ -8,10 +8,10 @@
  *   - Displays honest `Stored in: OS Keyring | Encrypted 0600 File | Env Var` badge.
  */
 import { api } from "./api_client.js";
-import { renderOpenRouterCatalogHtml } from "./openrouter_catalog_ui.js";
+import { openRouterAccountHtml, renderOpenRouterCatalogHtml } from "./openrouter_catalog_ui.js";
 import { escapeHtml, showToast } from "./utils.js";
+import { askServices, modelField } from "./who_answers.js";
 
-/** Pure helper: human-readable storage backend badge text. */
 export function formatStorageBackendBadge(backend) {
   const b = String(backend || "").toLowerCase();
   if (b === "os_keyring") return "Stored in: OS Keyring";
@@ -20,11 +20,10 @@ export function formatStorageBackendBadge(backend) {
   return "Not connected";
 }
 
-/** Pure helper: build Orchestrator / Executor role model options (local-first defaults). */
 export function buildRoleModelOptions({ topology = null, cloudState = null } = {}) {
   const opts = [];
   const activeBrain = topology?.brain?.active || {};
-  const activeLabel = activeBrain.model_id || "Qwen4 / Active Backbone";
+  const activeLabel = activeBrain.model_id || "Active model";
   opts.push({ value: "local:default", label: `Local · ${activeLabel}` });
 
   for (const b of topology?.brain?.candidates || []) {
@@ -41,10 +40,6 @@ export function buildRoleModelOptions({ topology = null, cloudState = null } = {
         label: `OpenRouter · ${provs.openrouter.default_model}`,
       });
     }
-    opts.push({
-      value: "openrouter:prime-intellect/intellect-4:free",
-      label: "OpenRouter · prime-intellect/intellect-4:free",
-    });
     if (provs.anthropic?.default_model) {
       opts.push({
         value: `anthropic:${provs.anthropic.default_model}`,
@@ -76,7 +71,6 @@ export function createCloudProvidersUiController({
     models: [],
     totalCount: 0,
     query: "",
-    freeOnly: false,
     sort: "newest",
     loading: false,
     error: "",
@@ -94,6 +88,12 @@ export function createCloudProvidersUiController({
     return cloudState;
   }
 
+  async function askForModels(host = null) {
+    cloudState = await askServices(state, api.getCloudModels);
+    onCloudStateChanged(cloudState);
+    if (host?.isConnected) renderInto(host);
+  }
+
   async function refreshCatalog({ forceRefresh = false } = {}) {
     if (!cloudState?.enable_cloud_models) return;
     catalogState.loading = true;
@@ -101,12 +101,13 @@ export function createCloudProvidersUiController({
     if (lastHost) renderInto(lastHost);
     try {
       const res = await api.getOpenRouterModels({
-        freeOnly: catalogState.freeOnly,
+        freeOnly: Boolean(cloudState.providers?.openrouter?.free_only),
         sort: catalogState.sort,
         query: catalogState.query,
         refresh: forceRefresh,
       });
       catalogState.models = res.models || [];
+      catalogState.trouble = res.trouble || "";
       catalogState.totalCount = Number(res.total_count || catalogState.models.length);
     } catch (err) {
       catalogState.error = err.message || "Catalog fetch failed";
@@ -119,12 +120,14 @@ export function createCloudProvidersUiController({
   function renderInto(host) {
     if (!host) return;
     lastHost = host;
+    cloudState = state.cloudProviders || cloudState; // the menu in the chat saves stars and "Free only" too
+    const typing = document.activeElement?.id === "or-cat-search" && document.activeElement.selectionStart;
     const cs = cloudState || {
       enable_cloud_models: false,
       orchestrator_model: "local:default",
       executor_model: "local:default",
       providers: {
-        openrouter: { connected: false, storage_backend: "none", masked_key: "", default_model: "prime-intellect/intellect-4:free", session_request_cap: 0 },
+        openrouter: { connected: false, storage_backend: "none", masked_key: "", default_model: "", session_request_cap: 0 },
         openai_compat: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.openai.com/v1/chat/completions", default_model: "" },
         anthropic: { connected: false, storage_backend: "none", masked_key: "", base_url: "https://api.anthropic.com/v1/messages", default_model: "" },
       },
@@ -148,7 +151,7 @@ export function createCloudProvidersUiController({
       <div class="subcard">
         <div class="subcard-title">
           <span>Orchestrator &amp; Executor Routing (Local-First)</span>
-          <span class="pill pill-emerald">Qwen4 / Igor Default</span>
+          <span class="pill pill-emerald">Local model by default</span>
         </div>
         <div class="slot-grid">
           <label class="form-stack">
@@ -179,27 +182,14 @@ export function createCloudProvidersUiController({
           ? `
         <div class="subcard" id="cloud-openrouter-card">
           <div class="subcard-title">
-            <span>OpenRouter (OAuth PKCE S256)</span>
+            <span>OpenRouter</span>
             <div class="popover-row">
               <span class="pill ${orp.connected ? "pill-emerald" : "pill-mono"}">${orp.connected ? `Connected · ${escapeHtml(orp.masked_key)}` : "Not Connected"}</span>
               ${orp.connected ? `<span class="pill pill-mono">${escapeHtml(formatStorageBackendBadge(orp.storage_backend))}</span>` : ""}
             </div>
           </div>
-          <div class="popover-row" style="flex-wrap:wrap;">
-            <button type="button" id="btn-openrouter-pkce" class="btn btn-primary btn-sm">Connect with OpenRouter (OAuth PKCE)</button>
-            ${orp.connected ? `<button type="button" id="btn-openrouter-disconnect" class="btn btn-danger-ghost btn-sm">Disconnect</button>` : ""}
-            <button type="button" class="chip-btn" style="flex:0 0 auto;" data-or-quick="prime-intellect/intellect-4:free">prime-intellect/intellect-4:free</button>
-            <button type="button" class="chip-btn" style="flex:0 0 auto;" data-or-quick="openrouter/auto">openrouter/auto</button>
-          </div>
-          <form id="cloud-or-config-form" class="form-row" style="margin-top:8px;flex-wrap:wrap;gap:6px;align-items:center;">
-            <input id="cloud-or-model" class="input input-sm mono" style="flex:1 1 200px;" value="${escapeHtml(orp.default_model || "prime-intellect/intellect-4:free")}" placeholder="Model ID" />
-            <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;" title="External OpenRouter request cap per session (0 = unlimited; never applies to local models)">
-              <span class="muted-xs">Req Cap (0=∞)</span>
-              <input id="cloud-or-cap" type="number" min="0" class="input input-sm mono" style="width:76px;flex:0 0 auto;" value="${Number(orp.session_request_cap || 0)}" aria-label="OpenRouter session request cap" />
-            </label>
-            <button type="submit" class="btn btn-secondary btn-sm">Save</button>
-          </form>
-          ${renderOpenRouterCatalogHtml(catalogState)}
+          ${openRouterAccountHtml(orp)}
+          ${renderOpenRouterCatalogHtml({ ...catalogState, freeOnly: orp.free_only })}
         </div>
 
         <div class="subcard">
@@ -210,7 +200,7 @@ export function createCloudProvidersUiController({
           <form id="cloud-oai-form" class="form-stack">
             <input id="cloud-oai-url" class="input input-sm mono" value="${escapeHtml(oai.base_url || "")}" placeholder="https://api.openai.com/v1/chat/completions" />
             <div class="form-row">
-              <input id="cloud-oai-model" class="input input-sm mono" value="${escapeHtml(oai.default_model || "")}" placeholder="Model ID" />
+              <input id="cloud-oai-model" class="input input-sm mono" value="${escapeHtml(oai.default_model || "")}" ${modelField(cs, "openai_compat")}
               <input id="cloud-oai-key" type="password" autocomplete="off" class="input input-sm mono" placeholder="API key (stored server-side only)" />
               <button type="submit" class="btn btn-secondary btn-sm">Save</button>
               ${oai.connected ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-cloud-disconnect="openai_compat">Disconnect</button>` : ""}
@@ -226,7 +216,7 @@ export function createCloudProvidersUiController({
           ${ant.base_url ? `<div class="muted-xs">Questions go to ${escapeHtml(ant.base_url)}</div>` : ""}
           <form id="cloud-ant-form" class="form-stack">
             <div class="form-row">
-              <input id="cloud-ant-model" class="input input-sm mono" value="${escapeHtml(ant.default_model || "")}" placeholder="Model ID" />
+              <input id="cloud-ant-model" class="input input-sm mono" value="${escapeHtml(ant.default_model || "")}" ${modelField(cs, "anthropic")}
               <input id="cloud-ant-key" type="password" autocomplete="off" class="input input-sm mono" placeholder="Anthropic API key (server-side only)" />
               <button type="submit" class="btn btn-secondary btn-sm">Save</button>
               ${ant.connected ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-cloud-disconnect="anthropic">Disconnect</button>` : ""}
@@ -242,19 +232,23 @@ export function createCloudProvidersUiController({
           ${gem.base_url ? `<div class="muted-xs">Questions go to ${escapeHtml(gem.base_url)}</div>` : ""}
           <form id="cloud-gem-form" class="form-stack">
             <div class="form-row">
-              <input id="cloud-gem-model" class="input input-sm mono" value="${escapeHtml(gem.default_model || "")}" placeholder="Model ID" />
+              <input id="cloud-gem-model" class="input input-sm mono" value="${escapeHtml(gem.default_model || "")}" ${modelField(cs, "gemini")}
               <input id="cloud-gem-key" type="password" autocomplete="off" class="input input-sm mono" placeholder="Gemini API key (server-side only)" />
               <button type="submit" class="btn btn-secondary btn-sm">Save</button>
               ${gem.connected ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-cloud-disconnect="gemini">Disconnect</button>` : ""}
             </div>
           </form>
         </div>
-        <div class="muted-xs" style="padding:4px 2px;">A connected Claude, Gemini or OpenAI model answers only where you choose it: in the chat, at the model's name.</div>`
+        <div class="muted-xs" style="padding:4px 2px;">A connected Claude, Gemini, OpenAI or OpenRouter model answers only where you choose it: in the chat, at the model's name. A name saved here stands in that menu too.</div>`
           : `<div class="muted-xs" style="padding:4px 2px;">Cloud providers are hidden while local-only mode is active. Toggle Enable Cloud Models above to configure OpenRouter, OpenAI-compatible, Anthropic or Gemini endpoints.</div>`
       }
     `;
 
     bindEvents(host);
+    if (typing !== false) {
+      host.querySelector("#or-cat-search")?.focus({ preventScroll: true });
+      host.querySelector("#or-cat-search")?.setSelectionRange(typing, typing);
+    }
   }
 
   function bindEvents(host) {
@@ -299,7 +293,7 @@ export function createCloudProvidersUiController({
           showToast("Opened OpenRouter OAuth PKCE authorization");
         }
       } catch (err) {
-        showToast(`OpenRouter PKCE failed: ${err.message}`, true);
+        showToast(`OpenRouter sign-in failed: ${err.message}`, true);
       }
     });
 
@@ -314,27 +308,20 @@ export function createCloudProvidersUiController({
       }
     });
 
-    host.querySelectorAll("[data-or-quick]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const mid = btn.dataset.orQuick;
-        cloudState = await api.updateCloudProviders({ provider: "openrouter", default_model: mid });
-        state.cloudProviders = cloudState;
-        renderInto(host);
-        showToast(`OpenRouter model → ${mid}`);
-      });
-    });
-
     host.querySelector("#cloud-or-config-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       try {
+        const key = host.querySelector("#cloud-or-key")?.value?.trim();
         cloudState = await api.updateCloudProviders({
           provider: "openrouter",
+          ...(key ? { api_key: key } : {}),
           default_model: host.querySelector("#cloud-or-model")?.value?.trim(),
           session_request_cap: Number(host.querySelector("#cloud-or-cap")?.value || 0),
         });
         state.cloudProviders = cloudState;
         renderInto(host);
         showToast("Saved OpenRouter settings");
+        askForModels(host);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -345,8 +332,10 @@ export function createCloudProvidersUiController({
       refreshCatalog({ forceRefresh: false }).catch(() => {});
     });
     host.querySelector("#or-cat-free-pill")?.addEventListener("click", () => {
-      catalogState.freeOnly = !catalogState.freeOnly;
-      refreshCatalog({ forceRefresh: false }).catch(() => {});
+      api.updateCloudProviders({ provider: "openrouter", free_only: !cloudState.providers.openrouter.free_only }).then((saved) => {
+        cloudState = state.cloudProviders = saved;
+        return refreshCatalog();
+      }).catch((err) => showToast(err.message, true));
     });
     host.querySelector("#or-cat-sort")?.addEventListener("change", (ev) => {
       catalogState.sort = ev.target.value;
@@ -387,6 +376,7 @@ export function createCloudProvidersUiController({
         state.cloudProviders = cloudState;
         renderInto(host);
         showToast("Saved OpenAI-compatible provider (key stored server-side)");
+        askForModels(host);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -406,6 +396,7 @@ export function createCloudProvidersUiController({
           state.cloudProviders = cloudState;
           renderInto(host);
           showToast(`Saved ${name} provider (key stored server-side)`);
+          askForModels(host);
         } catch (err) {
           showToast(err.message, true);
         }
@@ -439,5 +430,5 @@ export function createCloudProvidersUiController({
     }
   }
 
-  return { wire, refreshCloudState, renderInto };
+  return { wire, refreshCloudState, askForModels, renderInto };
 }

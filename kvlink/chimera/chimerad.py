@@ -136,7 +136,7 @@ def _is_allowed_local_endpoint(url: str, *, allow_ws: bool = False) -> bool:
         ip = ipaddress.ip_address(host)
         return bool(ip.is_loopback or ip.is_private)
     except ValueError:
-        # Allow bare single-label LAN hostnames (e.g. `box0`, `blackforge`)
+        # Allow bare single-label LAN hostnames (e.g. `workstation`)
         return "." not in host and bool(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", host))
 
 
@@ -204,10 +204,10 @@ def _is_flare_qwen4_direct_audio_route(
     audio_hidden_size: Optional[int] = None,
     direct_audio_protocol: Optional[str] = None,
 ) -> bool:
-    """Determine whether Direct Neural Audio should use compiled `flare-h7-chimera-audio` (Qwen4 2048-d) vs SGLang Igor (6656-d).
+    """Determine whether Direct Neural Audio should use compiled `flare-h7-chimera-audio` (Qwen4 2048-d) vs SGLang with a Muse Glimmer model (6656-d).
 
     Invariant: the ACTIVE Brain's own metadata (`direct_audio_protocol`, `brain_model`, `hidden_size`)
-    ALWAYS wins over passive catalog CLI endpoint URLs so passing both `--chimera-igor-audio-url`
+    ALWAYS wins over passive catalog CLI endpoint URLs so passing both `--chimera-muse-audio-url`
     and `--chimera-qwen4-audio-url` NEVER hijacks Muse-Glimmer (6656-d) onto Qwen4 (2048-d)!
     """
     proto = str(direct_audio_protocol or "").strip().lower()
@@ -589,7 +589,7 @@ def build_igor_direct_audio_request(
     """
     raw_url = str(igor_audio_url or "").strip().rstrip("/")
     if not raw_url or not _is_allowed_local_endpoint(raw_url):
-        raise ValueError(f"igor_audio_url must target loopback or private LAN, got {igor_audio_url!r}")
+        raise ValueError(f"The audio address of the model server must be on this computer or in the private network, got {igor_audio_url!r}")
     if not isinstance(precomputed_payload, Mapping) or not str(
         precomputed_payload.get("precomputed_embeddings_b64") or ""
     ).strip():
@@ -606,7 +606,7 @@ def build_igor_direct_audio_request(
     reasoning_strength = VOICE_REASONING_EFFORT_STRENGTH[effort]
 
     # RFC-2397 data URL accepted natively by SGLang's strict `/generate` image_data schema
-    # and decoded directly by `MuseGlimmerDirectAudioOverlayMixin` on Igor :18820.
+    # and decoded directly by `MuseGlimmerDirectAudioOverlayMixin` on SGLang.
     platoear_data_url = _platoear_data_url(precomputed_payload)
     earlier = [t for t in conversation if int((t.get("payload") or {}).get("hidden_size") or 0) == hidden_size]
     audio_urls = [_platoear_data_url(t["payload"]) for t in earlier] + [platoear_data_url]
@@ -618,7 +618,7 @@ def build_igor_direct_audio_request(
     if available_ctx is not None and int(available_ctx) > 0:
         eff_max = min(req_max, int(available_ctx))
     elif is_muse:
-        # Clamp cleanly inside Igor's 124k live KV pool while preserving >= 65,536 floor
+        # Clamp cleanly inside a server's 124k live KV pool while preserving >= 65,536 floor
         eff_max = min(req_max, 120_000)
     else:
         eff_max = req_max
@@ -653,7 +653,7 @@ def build_igor_direct_audio_request(
         }
 
     target_url = raw_url if raw_url.endswith("/generate") else f"{raw_url}/generate"
-    # True Thinking: Off on Muse-Glimmer / Igor (Table 217A `conv_qa_direct`):
+    # True Thinking: Off on Muse-Glimmer (Table 217A `conv_qa_direct`):
     # prefill `<|start|>assistant to=user<|message|>` directly to skip `to=self` completely!
     assistant_suffix = (
         "<|start|>assistant"
@@ -702,7 +702,7 @@ def build_igor_recording_request(
     """
     raw_url = str(igor_audio_url or "").strip().rstrip("/")
     if not raw_url or not _is_allowed_local_endpoint(raw_url):
-        raise ValueError(f"igor_audio_url must target loopback or private LAN, got {igor_audio_url!r}")
+        raise ValueError(f"The audio address of the model server must be on this computer or in the private network, got {igor_audio_url!r}")
     instruction = re.sub(r"<\|[^|>]*\|>", "", str(instruction or "")).strip()
     if not instruction:
         raise ValueError("instruction must not be empty")
@@ -763,7 +763,7 @@ def build_voice_greeting_llm_request(
     allow_no_reply: bool = True,
     stream: bool = True,
 ) -> tuple[str, dict[str, Any]]:
-    """Build a super-fast 1-sentence opening greeting LLM request (honors Qwen4 Thinking: Off & Igor strength 8)."""
+    """Build a super-fast 1-sentence opening greeting LLM request (honors Qwen4 Thinking: Off & Muse Glimmer strength 8)."""
     raw_url = str(target_base_url or "").strip().rstrip("/")
     if not raw_url or not _is_allowed_local_endpoint(raw_url):
         raise ValueError(f"target_base_url must target loopback or private LAN, got {target_base_url!r}")
@@ -2264,8 +2264,8 @@ class ChimeraDaemon:
                             k: precomp.get(k)
                             for k in ("precomputed_embeddings_b64", "num_tokens", "hidden_size", "hash_feature_digest")
                         }
-                        route_tag = "platoear_to_igor_sglang_precomputed"
-                        brain_pid = f"sglang-igor-direct-audio:{cur_model}"
+                        route_tag = "platoear_to_sglang_precomputed"
+                        brain_pid = f"sglang-direct-audio:{cur_model}"
                         logged_model = cur_model
 
                     on_thinking_delta = turn_ctx.get("on_thinking_delta")
@@ -2429,7 +2429,7 @@ class ChimeraDaemon:
                         "provider_id": self._descriptors[OrganRole.BRAIN].provider_id,
                         "message": (
                             "Mic & AEC3 active locally — live Direct Neural Audio requires "
-                            "GPU PlatoEar attached to Igor/Qwen4."
+                            "GPU PlatoEar attached to a Muse Glimmer or Qwen4 model."
                         ),
                         "content": "",
                         "token_ids": [],

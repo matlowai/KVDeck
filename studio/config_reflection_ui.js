@@ -1009,8 +1009,8 @@ export function initConfigAndReflectionUI({
       .join("");
     if (prev && presets[prev]) {
       sel.value = prev;
-    } else if (presets.blackforge_flare_c8_fast) {
-      sel.value = "blackforge_flare_c8_fast";
+    } else if (presets.flare_c8_fast) {
+      sel.value = "flare_c8_fast";
     }
     const cur = presets[sel.value];
     if (descEl) {

@@ -36,9 +36,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from kvlink.studio.cloud_lists import Lists, is_free, openrouters_limits, preset, successor, takes, undated
 from kvlink.studio.cloud_models import (
     CLAUDE,
-    CLAUDE_DEFAULT_MODEL,
     DEFAULT_MODELS,
     GAVE_UP,
     GEMINI,
@@ -47,6 +47,8 @@ from kvlink.studio.cloud_models import (
     OLD_SAVED_CLAUDE_DEFAULT,
     OLD_SAVED_OPENAI_DEFAULT,
     OPENAI,
+    OPENROUTER,
+    SUCCESSORS,
     CloudRefusal,
     OutputLimits,
     body_for_openai,
@@ -63,7 +65,6 @@ from kvlink.studio.cloud_models import (
 DEFAULT_MIN_THINKING_MAX_TOKENS = 65_536
 DEFAULT_OUTPUT_ALLOWANCE = 262_144
 PKCE_TTL_SECONDS = 600
-OPENROUTER_CATALOG_TTL_SECONDS = 600
 ANSWER_TIMEOUT_S = 600  # the answer comes in one piece, and newer models always think first
 SETTINGS_VERSION = 3  # a default that ends and that KVDeck had saved itself has been replaced: 2 for Claude, 3 for OpenAI
 
@@ -73,18 +74,15 @@ OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 
-VALID_PROVIDERS = ("openrouter", "openai_compat", "anthropic", "gemini")
-SERVICE_OF = {"anthropic": CLAUDE, "gemini": GEMINI, "openai_compat": OPENAI}  # those that can answer in Studio's chat
+VALID_PROVIDERS = ("openai_compat", "anthropic", "gemini", "openrouter")  # in this order in the menu
+SERVICE_OF = {"anthropic": CLAUDE, "gemini": GEMINI, "openai_compat": OPENAI, "openrouter": OPENROUTER}  # those that can answer in Studio's chat
 PROVIDER_ENV_VARS = {
     "openrouter": "OPENROUTER_API_KEY",
     "openai_compat": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
     "gemini": "GEMINI_API_KEY",
 }
-FEATURED_OPENROUTER_MODELS = [
-    "prime-intellect/intellect-4:free",
-    "openrouter/auto",
-]
+LAST_USED = 5  # as many as the menu shows at most
 CLAUDE_PATH = "/v1/messages"  # behind the official address
 OPENAI_PATH = "/v1/chat/completions"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
@@ -437,15 +435,6 @@ def _format_release_date(created_ts: Any) -> tuple[int, str]:
     return ts, dt.strftime("%Y-%m-%d")
 
 
-def _safe_price_float(val: Any, default: float = 1.0) -> float:
-    if val is None or str(val).strip() == "":
-        return default
-    try:
-        return float(val)
-    except (TypeError, ValueError):
-        return default
-
-
 def filter_and_sort_openrouter_models(
     raw_models: list[dict[str, Any]],
     *,
@@ -468,15 +457,11 @@ def filter_and_sort_openrouter_models(
             continue
         name = str(item.get("name") or mid).strip()
         created_ts, release_date = _format_release_date(item.get("created"))
-        ctx_len = int(item.get("context_length") or 0)
-        top_prov = item.get("top_provider") if isinstance(item.get("top_provider"), dict) else {}
-        max_comp = int(item.get("max_completion_tokens") or top_prov.get("max_completion_tokens") or 0)
+        ctx_len, max_comp = openrouters_limits(item)
         pricing_raw = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
-        p_prompt = _safe_price_float(pricing_raw.get("prompt"), default=1.0)
-        p_comp = _safe_price_float(pricing_raw.get("completion"), default=1.0)
-        is_free = mid.endswith(":free") or (p_prompt == 0.0 and p_comp == 0.0)
+        free = is_free(pricing_raw)
 
-        if free_only and not is_free:
+        if free_only and not free:
             continue
         if q and q not in mid.lower() and q not in name.lower():
             continue
@@ -493,7 +478,7 @@ def filter_and_sort_openrouter_models(
                     "prompt": str(pricing_raw.get("prompt", "")),
                     "completion": str(pricing_raw.get("completion", "")),
                 },
-                "is_free": is_free,
+                "is_free": free,
             }
         )
 
@@ -659,10 +644,10 @@ class CloudProviderManager:
         self.anthropic_messages_url = anthropic_messages_url
         self._lock = threading.RLock()
         self._pkce_pending: dict[str, dict[str, Any]] = {}
-        self._catalog_cache: Optional[tuple[float, list[dict[str, Any]]]] = None
         self._claude_limits: dict[str, OutputLimits] = {}  # by address
         self._openai_limits = OutputLimits(OPENAI)
         self._chat_adapters: dict[tuple[str, ...], Any] = {}
+        self.lists = Lists(self.config_dir / "cloud_models.json")
         self._settings: dict[str, Any] = self._load_settings()
 
     def _default_settings(self) -> dict[str, Any]:
@@ -674,28 +659,31 @@ class CloudProviderManager:
             "providers": {
                 "openrouter": {
                     "base_url": OPENROUTER_CHAT_URL,
-                    "default_model": FEATURED_OPENROUTER_MODELS[0],
+                    "default_model": "",  # the person chooses in the menu
+                    "marked": [],  # models that always stand in the menu
+                    "last_used": [],  # the latest first
+                    "free_only": False,  # the switch over the list of models, as it was left
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
                     "requests_used": 0,
                 },
                 "openai_compat": {
                     "base_url": OFFICIAL_ADDRESSES[OPENAI] + OPENAI_PATH,
-                    "default_model": DEFAULT_MODELS[OPENAI],
+                    "default_model": "",  # the person chooses in the menu
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
                     "requests_used": 0,
                 },
                 "anthropic": {
                     "base_url": OFFICIAL_ADDRESSES[CLAUDE] + CLAUDE_PATH,
-                    "default_model": CLAUDE_DEFAULT_MODEL,
+                    "default_model": "",  # the person chooses in the menu
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
                     "requests_used": 0,
                 },
                 "gemini": {
                     "base_url": OFFICIAL_ADDRESSES[GEMINI],
-                    "default_model": DEFAULT_MODELS[GEMINI],
+                    "default_model": "",  # the person chooses in the menu
                     "session_request_cap": 0,
                     "session_spend_cap_usd": 0.0,
                     "requests_used": 0,
@@ -719,14 +707,18 @@ class CloudProviderManager:
             provs = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
             for pid in VALID_PROVIDERS:
                 if isinstance(provs.get(pid), dict):
-                    for k in ("base_url", "key_address", "default_model", "session_request_cap", "session_spend_cap_usd"):
+                    for k in ("base_url", "key_address", "default_model", "session_request_cap", "session_spend_cap_usd",):
                         if k in provs[pid]:
                             base["providers"][pid][k] = provs[pid][k]
+            theirs = provs.get("openrouter") if isinstance(provs.get("openrouter"), dict) else {}
+            base["providers"]["openrouter"]["free_only"] = bool(theirs.get("free_only"))
+            for k in ("marked", "last_used"):
+                base["providers"]["openrouter"][k] = [m for m in theirs.get(k) or () if isinstance(m, str)]
             # After its move, whatever stands there is the person's own choice. A server of their own may well have the old name.
             done = int(raw.get("version") or 0)
             claude_at = self._claude_address(base["providers"]["anthropic"], self._env_key(CLAUDE))
             if done < 2 and is_official(CLAUDE, claude_at, CLAUDE_PATH):
-                self._replace_saved_preset(base, "anthropic", OLD_SAVED_CLAUDE_DEFAULT, CLAUDE_DEFAULT_MODEL)
+                self._replace_saved_preset(base, "anthropic", OLD_SAVED_CLAUDE_DEFAULT, DEFAULT_MODELS[CLAUDE])
             openai_at = str(base["providers"]["openai_compat"]["base_url"] or OFFICIAL_ADDRESSES[OPENAI] + OPENAI_PATH)
             if done < 3 and is_official(OPENAI, openai_at, OPENAI_PATH):
                 self._replace_saved_preset(base, "openai_compat", OLD_SAVED_OPENAI_DEFAULT, DEFAULT_MODELS[OPENAI])
@@ -737,7 +729,7 @@ class CloudProviderManager:
     @staticmethod
     def _replace_saved_preset(settings: dict[str, Any], provider: str, old: str, new: str) -> None:
         if settings["providers"][provider]["default_model"] == old:
-            settings["providers"][provider]["default_model"] = new
+            settings["providers"][provider]["default_model"] = ""  # nobody has chosen it
         for role in ("orchestrator_model", "executor_model"):
             if settings[role] == f"{provider}:{old}":
                 settings[role] = f"{provider}:{new}"
@@ -764,13 +756,18 @@ class CloudProviderManager:
         with self._lock:
             return bool(self._settings.get("enable_cloud_models", False))
 
-    def get_public_state(self) -> dict[str, Any]:
+    def _keys(self) -> dict[str, tuple[Optional[str], Optional[str]]]:
+        """Every provider's key and where it stands. Reading one from the file takes a moment, so it is read once for all that needs it."""
+        return {pid: self.secret_store.get_secret(pid) for pid in VALID_PROVIDERS}
+
+    def get_public_state(self, keys: Optional[Mapping[str, tuple[Optional[str], Optional[str]]]] = None) -> dict[str, Any]:
         """Return sanitized provider state (masked keys ONLY, NEVER raw secrets)."""
         with self._lock:
+            keys = keys or self._keys()
             providers_out: dict[str, Any] = {}
             for pid in VALID_PROVIDERS:
                 pconf = dict(self._settings["providers"][pid])
-                secret, backend = self.secret_store.get_secret(pid)
+                secret, backend = keys[pid]
                 providers_out[pid] = {
                     "id": pid,
                     "connected": bool(secret),
@@ -781,7 +778,7 @@ class CloudProviderManager:
                     "session_request_cap": int(pconf.get("session_request_cap") or 0),
                     "session_spend_cap_usd": float(pconf.get("session_spend_cap_usd") or 0.0),
                     "requests_used": int(pconf.get("requests_used") or 0),
-                    "featured_models": list(FEATURED_OPENROUTER_MODELS) if pid == "openrouter" else [],
+                    **{k: pconf[k] for k in ("marked", "last_used", "free_only") if k in pconf},
                 }
             return {
                 "ok": True,
@@ -789,7 +786,7 @@ class CloudProviderManager:
                 "orchestrator_model": str(self._settings.get("orchestrator_model") or "local:default"),
                 "executor_model": str(self._settings.get("executor_model") or "local:default"),
                 "providers": providers_out,
-                "answerers": self._answerers(providers_out),
+                "answerers": self._answerers(providers_out, keys),
             }
 
     def _address(self, provider: str, key_from: Optional[str]) -> str:
@@ -802,14 +799,66 @@ class CloudProviderManager:
             return usual_address(GEMINI) if key_from == "env" and is_official(GEMINI, url) else url
         return url.removesuffix(OPENAI_PATH)
 
-    def _answerers(self, providers: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
-        """The connected models that a person can choose for a conversation."""
+    def _lists_at(self, provider: str, key_from: Optional[str]) -> str:
+        """Where a service's list of models is asked for."""
+        return self.openrouter_models_url.removesuffix("/v1/models") if provider == "openrouter" else self._address(provider, key_from)
+
+    def _answerers(self, providers: Mapping[str, Mapping[str, Any]], keys: Mapping[str, tuple[Optional[str], Optional[str]]]) -> list[dict[str, Any]]:
+        """The connected services, each with the models that a person can choose for a conversation. Nobody is asked here."""
         if not self._settings.get("enable_cloud_models"):
             return []
-        return [
-            {"choice": f"{pid}:{p['default_model']}", "model": p["default_model"], **self.named(pid, self._address(pid, p["storage_backend"]))}
-            for pid, p in providers.items() if pid in SERVICE_OF and p["connected"]
-        ]
+        out = []
+        for pid, p in providers.items():
+            if pid not in SERVICE_OF or not p["connected"]:
+                continue
+            key, key_from = keys[pid]
+            address = self._address(pid, key_from)
+            models = self._openrouters() if pid == "openrouter" else self._models(pid, address, key or "", p["default_model"])
+            out.append({"choice": f"{pid}:{p['default_model']}", "model": p["default_model"], **self.named(pid, address), **models})
+        return out
+
+    def _models(self, pid: str, address: str, key: str, saved: str) -> dict[str, Any]:
+        """`models`: as the service lists them. `asked_at` is 0 before its first answer; then they are the names that KVDeck knew before.
+        `gone`: names that are not listed (any more), with the one that the maker's page names in their place."""
+        service, kept = SERVICE_OF[pid], self.lists.kept(SERVICE_OF[pid], address, key)
+        known = DEFAULT_MODELS[service] if service != OPENAI or is_official(service, address) else ""  # elsewhere KVDeck knows no names
+        models = kept["models"] or [{"id": m, "first": True} for m in dict.fromkeys((saved, known)) if m]
+        listed = {m["id"] for m in kept["models"]}
+        return {
+            "models": [
+                {"choice": f"{pid}:{m['id']}", "model": m["id"], "name": m.get("name") or m["id"], "also": undated(m["id"]),
+                 "first": bool(m.get("first")), "rank": int(m.get("rank") or 0), "ends": m.get("ends") or "", "ending": bool(m.get("ending"))} for m in models
+            ],
+            "asked_at": kept["at"], "left_out": kept["left_out"], "trouble": kept["trouble"],
+            "gone": {old: new for old in SUCCESSORS[service] if old not in listed and (new := successor(service, old, listed))},
+        }
+
+    def _openrouters(self) -> dict[str, Any]:
+        """OpenRouter's list as the menu needs it. What the list does not say about a model is not there."""
+        kept, conf = self.lists.kept(OPENROUTER, self._lists_at("openrouter", None), ""), self._settings["providers"]["openrouter"]
+        return {
+            "models": [
+                {"choice": f"openrouter:{m['id']}", "model": m["id"], "name": str(m.get("name") or m["id"]), "rank": rank, "free": is_free(m.get("pricing")),
+                 "ends": day[0] if (day := re.match(r"\d{4}-\d\d-\d\d", str(m.get("expiration_date") or ""))) else "",
+                 **({"price": [str(m["pricing"].get(k) or "") for k in ("prompt", "completion")]} if isinstance(m.get("pricing"), dict) else {}),
+                 **({"window": window} if (window := openrouters_limits(m)[0]) else {}),
+                 **({"tools": takes(m, "tools")} if "supported_parameters" in m else {})}
+                for rank, m in enumerate(kept["models"])
+            ],
+            "asked_at": kept["at"], "trouble": kept["trouble"], "marked": conf["marked"], "last_used": conf["last_used"], "free_only": conf["free_only"],
+        }
+
+    def ask_for_models(self) -> dict[str, Any]:
+        """The state with every connected service's own list of models. A list that is missing or old is asked for, side by side."""
+        with self._lock:
+            keys = self._keys()
+            to_ask = [(SERVICE_OF[pid], self._lists_at(pid, keys[pid][1]), "" if pid == "openrouter" else keys[pid][0]) for pid in SERVICE_OF if self.enable_cloud_models and keys[pid][0]]
+        asking = [threading.Thread(target=self.lists.now, args=a, daemon=True) for a in to_ask]
+        for t in asking:
+            t.start()
+        for t in asking:
+            t.join()
+        return self.get_public_state(keys)
 
     @staticmethod
     def named(provider: str, address: str) -> dict[str, Any]:
@@ -833,23 +882,32 @@ class CloudProviderManager:
         key, key_from = self.secret_store.get_secret(pid)
         if not key:
             raise PermissionError(f"{what} it is not connected (Settings, Models & Cloud). Nothing was sent.")
-        from kvlink.studio.adapters import AnthropicAdapter, GeminiAdapter, OpenAIFallbackAdapter
+        from kvlink.studio.adapters import AnthropicAdapter, GeminiAdapter, OpenAIFallbackAdapter, OpenRouterAdapter
 
+        listed: dict[str, Any] = {}
+        if pid == "openrouter":  # its list says what this model takes; before the lock, because asking can take a moment
+            look = self.lists.now if asks else self.lists.kept
+            listed = next((m for m in look(OPENROUTER, self._lists_at(pid, key_from), "")["models"] if m["id"] == model), {})
         with self._lock:
             address = self._address(pid, key_from)
             conf = self._settings["providers"][pid]
-            if pid == "openai_compat" and not str(conf.get("base_url") or "").rstrip("/").endswith(OPENAI_PATH):
-                raise ValueError(f"The address of the OpenAI-compatible endpoint must end with {OPENAI_PATH} to answer here. Nothing was sent.")
+            if pid in ("openai_compat", "openrouter") and not str(conf.get("base_url") or "").rstrip("/").endswith(OPENAI_PATH):
+                raise ValueError(f"The address of {'OpenRouter' if pid == 'openrouter' else 'the OpenAI-compatible endpoint'} must end with {OPENAI_PATH} to answer here. Nothing was sent.")
             cap, used = int(conf.get("session_request_cap") or 0), int(conf.get("requests_used") or 0)
             if cap and used >= cap:
                 raise PermissionError(f"{what} your own limit of {cap} questions is reached. Nothing was sent.")
             conf["requests_used"] = used + asks
+            if asks and pid == "openrouter" and conf["last_used"][:1] != [model]:
+                conf["last_used"] = [model, *(m for m in conf["last_used"] if m != model)][:LAST_USED]
+                self._save_settings()
             this = (pid, address, model, hashlib.sha256(key.encode()).hexdigest())
             if this not in self._chat_adapters:  # kept, because it learns the limits of its service
-                make = {CLAUDE: AnthropicAdapter, GEMINI: GeminiAdapter}.get(pid, OpenAIFallbackAdapter)
+                make = {CLAUDE: AnthropicAdapter, GEMINI: GeminiAdapter, OPENROUTER: OpenRouterAdapter}.get(pid, OpenAIFallbackAdapter)
                 adapter = make(base_url=address, api_key=key, default_model=model)
                 adapter.answers_as = {"choice": choice, "service": SERVICE_OF[pid], "model": model, **self.named(pid, address)}
                 self._chat_adapters[this] = adapter
+            if pid == "openrouter":
+                self._chat_adapters[this].listed = listed
             return self._chat_adapters[this]
 
     def update_config(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -873,12 +931,16 @@ class CloudProviderManager:
                         raise ValueError("base_url must be a valid http(s) URL")
                     pconf["base_url"] = url
                     pconf.pop("key_address", None)
-                if body.get("default_model"):
-                    pconf["default_model"] = str(body["default_model"]).strip()
+                if body.get("default_model") or "default_model" in body and provider in SERVICE_OF:  # an empty one: from the service's list
+                    pconf["default_model"] = str(body["default_model"] or "").strip()
                 if "session_request_cap" in body:
                     pconf["session_request_cap"] = max(0, int(body["session_request_cap"] or 0))
                 if "session_spend_cap_usd" in body:
                     pconf["session_spend_cap_usd"] = max(0.0, float(body["session_spend_cap_usd"] or 0.0))
+                if provider == "openrouter" and "free_only" in body:
+                    pconf["free_only"] = bool(body["free_only"])
+                if provider == "openrouter" and (name := str(body.get("mark") or "").strip()):
+                    pconf["marked"] = [m for m in pconf["marked"] if m != name] + ([name] if body.get("marked", True) else [])
                 if body.get("api_key"):
                     if provider == CLAUDE:
                         pconf["key_address"] = self._claude_address(pconf, self._env_key(CLAUDE))  # what the page shows now
@@ -979,8 +1041,11 @@ class CloudProviderManager:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with open_here(req, timeout=15) as resp:  # the code and its verifier are worth a key: they go to no other address
                 resp_data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            refusal = CloudRefusal(OPENROUTER, "", exc, exc.read(), address=self.openrouter_keys_url, key=entry["code_verifier"], path="/v1/auth/keys")
+            raise RuntimeError(f"OpenRouter gave no key. {refusal}".replace(code_clean, "[REDACTED]")) from None
         except Exception as exc:
             raise RuntimeError(redact_secrets(f"OpenRouter PKCE key exchange failed: {exc}")) from exc
 
@@ -1008,34 +1073,12 @@ class CloudProviderManager:
         if not self.enable_cloud_models:
             raise PermissionError("Cloud models are disabled (enable_cloud_models=False)")
 
-        now = time.monotonic()
-        raw_models: Optional[list[dict[str, Any]]] = None
-        cached_hit = False
-        with self._lock:
-            if (
-                not refresh
-                and self._catalog_cache is not None
-                and (now - self._catalog_cache[0]) < OPENROUTER_CATALOG_TTL_SECONDS
-            ):
-                raw_models = self._catalog_cache[1]
-                cached_hit = True
-
-        if raw_models is None:
-            req = urllib.request.Request(
-                self.openrouter_models_url,
-                method="GET",
-                headers={"Accept": "application/json", "User-Agent": "KVDeck-Studio/2.0"},
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=15) as resp:
-                    parsed = json.loads(resp.read().decode("utf-8"))
-            except Exception as exc:
-                raise RuntimeError(redact_secrets(f"Failed to fetch OpenRouter model catalog: {exc}")) from exc
-
-            data_list = parsed.get("data") if isinstance(parsed, dict) else parsed
-            raw_models = data_list if isinstance(data_list, list) else []
-            with self._lock:
-                self._catalog_cache = (now, raw_models)
+        address = self._lists_at("openrouter", None)
+        before = self.lists.kept(OPENROUTER, address, "")["at"]
+        found = self.lists.now(OPENROUTER, address, "", again=refresh)
+        raw_models = found["models"]
+        if found["trouble"] and (refresh or not raw_models):
+            raise RuntimeError(found["trouble"])
 
         models = filter_and_sort_openrouter_models(
             raw_models,
@@ -1045,12 +1088,13 @@ class CloudProviderManager:
         )
         return {
             "ok": True,
-            "cached": cached_hit,
+            "cached": found["at"] == before,
             "total_count": len(raw_models),
             "filtered_count": len(models),
             "free_only": bool(free_only),
             "sort": sort,
             "query": query,
+            "trouble": found["trouble"],
             "models": models,
         }
 
@@ -1090,7 +1134,11 @@ class CloudProviderManager:
                 raise PermissionError(f"Local session request cap ({cap}) reached for '{pid}'")
             self._settings["providers"][pid]["requests_used"] = used + 1
 
-        chosen_model = str(model or pconf.get("default_model") or "").strip()
+        chosen_model, preset_said = str(model or pconf.get("default_model") or "").strip(), ""
+        if not chosen_model and pid == "openrouter":
+            raise ValueError("No OpenRouter model is chosen, so nothing was sent. Choose one under Settings, Models & Cloud.")
+        if not chosen_model and pid in SERVICE_OF:
+            chosen_model, preset_said = preset(SERVICE_OF[pid], self._address(pid, backend), secret, self.lists)
         if not chosen_model:
             raise ValueError(f"No model specified for provider '{pid}'")
 
@@ -1217,7 +1265,7 @@ class CloudProviderManager:
             "think": parsed["think"],
             "usage": parsed["usage"],
             "stop_reason": parsed["stop_reason"],
-            "notice": notice,
+            "notice": " ".join(filter(None, (preset_said, notice))),
             "withdrawn": withdrawn,
             "broke_off": broke,
             "receipt": {

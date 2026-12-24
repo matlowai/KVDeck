@@ -235,7 +235,7 @@ class TestNoWholeAnswer(Trouble):
                     raise http.client.IncompleteRead(b"")
 
             with self.subTest(provider), mock.patch("urllib.request.OpenerDirector.open", return_value=Half()):
-                self.assertIn("broke off: the connection was lost", self.one_shot(self.runtime("--adapter", provider)))
+                self.assertIn("broke off: the connection was lost", self.one_shot(self.runtime("--adapter", provider, "--model", model)))
 
     def test_no_key(self) -> None:
         for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):

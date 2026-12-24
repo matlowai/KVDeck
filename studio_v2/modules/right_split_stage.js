@@ -225,7 +225,6 @@ export function createRightSplitStageController({ state, onMountFile = async () 
         </form>
         <div class="preview-quick-row">
           <button type="button" class="chip-btn" data-preview-preset="http://127.0.0.1:8770/v2/">:8770 Studio</button>
-          <button type="button" class="chip-btn" data-preview-preset="http://127.0.0.1:18790/">:18790 Lab</button>
           <span class="muted-xs">Loopback 127.0.0.1 / localhost only</span>
         </div>
         ${stageHtml}`;

@@ -177,6 +177,9 @@
   .settings-pane, .settings-pane * { min-width: 0; max-width: 100%; }
   .settings-pane .popover-row, .settings-pane .setting-row > div:last-child:not(:first-child) { flex-wrap: wrap; }
   .settings-pane .backbone-row > :last-child { flex: none; }
+  .or-model-row { flex-wrap: wrap; }
+  .or-model-meta { flex-basis: 100%; }
+  .or-model-name { white-space: normal; overflow-wrap: anywhere; }
   .setting-row-title { font-size: 14.5px; }
   .checkbox-label { flex-wrap: nowrap; min-width: 0; min-height: var(--touch); }
   .checkbox-label span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }

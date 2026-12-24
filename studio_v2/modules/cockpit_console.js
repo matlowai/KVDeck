@@ -6,7 +6,11 @@ import { freshness, speakable, mediaItems } from "./cockpit_tools.js";
 export const text = x => esc(speakable(x));
 const n = (v, unit = "") => Number.isFinite(v) ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) + unit : "—";
 const short = s => s ? esc(String(s).slice(0,12)) : "Unavailable";
-const laneName = s => text(s).replace("blackforge:", "Blackforge · GPU ").replace("box0:", "Box0 · GPU ");
+const laneName = s => text(s).replace(/^(.)(.*):(\d+)$/, (_, a, rest, n) => `${a.toUpperCase()}${rest} · GPU ${n}`);
+/** The graphics cards that the provider reports or has work for, as MACHINE:NUMBER. */
+export const gpuLanes = s => [...new Set([...(s.queue_lanes||[]).map(l=>l.lane),...(s.fleet_health?.gpus||[]).map(g=>g.id)])].filter(x=>/:\d+$/.test(x||"")).sort();
+/** The lanes that a render can go to: all that the queue has, except those for the processor and for a person. */
+export const renderLanes = s => (s.lanes||gpuLanes(s)).filter(x=>x!=="cpu"&&x!=="person"&&!x.startsWith("human_"));
 const option = (v, label, current) => `<option value="${esc(v)}" ${current===v?"selected":""}>${text(label)}</option>`;
 export const tag = (label, tone="") => `<span class="cp-tag ${tone}">${text(label)}</span>`;
 export const btn = (action,label,id="",extra="") =>
@@ -43,7 +47,7 @@ export function toolbar(s,ui) {
 export function fleet(s,compact=false) {
   const f=s.fleet_health||{}, ram=f.host_ram||{}, dogs=f.watchdogs||{};
   const gpu = f.gpus || [];
-  const ids=[...new Set(["blackforge:0","blackforge:1","box0:0","box0:1",...gpu.map(g=>g.id)])];
+  const ids=[...new Set([...gpuLanes(s),...gpu.map(g=>g.id)])];
   const rows=ids.map(id=>{
     const g=gpu.find(g=>g.id===id);
     const tasks=s.queue_lanes?.find(l=>l.lane===id)?.running_ids||[];
@@ -61,7 +65,7 @@ export function fleet(s,compact=false) {
         ${tasks.map(id=>btn("trace",id,id)).join("")}
       </details>
     </article>`;
-  }).join("");
+  }).join("") || "<p>No graphics card reported.</p>";
   return `<section aria-label="Fleet health" class="cp-fleet">
      <div class="${compact?"cp-row":"cp-gpus"}">${rows}</div>
      <div class="cp-health"><span>Host RAM <b>${n(ram.available_gib," GiB")}</b> available · floor ${n(ram.floor_gib," GiB")}</span>

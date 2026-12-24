@@ -179,9 +179,9 @@
               <button id="btn-sleep-consolidate" type="button" class="btn btn-xs" data-target="studio.kvcore.sleep_consolidate" title="Run SHY Sleep Consolidation on HippocampalIndex salience">🌙 Sleep / Consolidate</button>
               <button id="btn-refresh-kvcore-sidebar" type="button" class="btn btn-xs" aria-label="Refresh .kvcore sidebar" title="Refresh .kvcore/ layers">↻</button>
             </div>
-            <label class="toggle-inline kvcore-distill-toggle" title="Optionally invoke idle Igor sidecar to distill episodic lessons into soul notes during sleep">
+            <label class="toggle-inline kvcore-distill-toggle" title="A second model server, if you have named one, writes at most two lessons from the last events into the soul notes. The last events go there.">
               <input id="chk-sleep-distill-soul" type="checkbox" />
-              <span>Idle Igor Episodic→Soul Distillation</span>
+              <span>Lessons for the soul notes, from a second model</span>
             </label>
             <div id="kvcore-sidebar-body" class="kvcore-sidebar-body"></div>
             <div class="kvcore-sidebar-footer">
@@ -1224,17 +1224,17 @@
           <div id="chimera-status-msg" class="a11y-hint" role="status" aria-live="polite"></div>
         </section>
 
-        <!-- Organ Endpoint Routing (localhost or box0 LAN) -->
+        <!-- Organ Endpoint Routing (this computer or the local network) -->
         <details id="chimera-routing-details" class="chimera-routing-card">
-          <summary class="chimera-section-hdr">Organ Endpoint Routing (localhost / <code>box0</code> LAN)</summary>
+          <summary class="chimera-section-hdr">Organ Endpoint Routing (this computer or your network)</summary>
           <div class="chimera-routing-grid">
             <label class="chimera-field-group" for="input-chimera-ear-url">
               <span class="chimera-dsp-label">EAR URL</span>
-              <input id="input-chimera-ear-url" type="text" class="input-compact" placeholder="http://box0:8781/ear" aria-label="Ear organ endpoint URL" />
+              <input id="input-chimera-ear-url" type="text" class="input-compact" placeholder="http://127.0.0.1:8781/ear" aria-label="Ear organ endpoint URL" />
             </label>
             <label class="chimera-field-group" for="input-chimera-reflex-url">
               <span class="chimera-dsp-label">REFLEX URL</span>
-              <input id="input-chimera-reflex-url" type="text" class="input-compact" placeholder="http://box0:8782/reflex" aria-label="Reflex organ endpoint URL" />
+              <input id="input-chimera-reflex-url" type="text" class="input-compact" placeholder="http://127.0.0.1:8782/reflex" aria-label="Reflex organ endpoint URL" />
             </label>
             <label class="chimera-field-group" for="input-chimera-brain-url">
               <span class="chimera-dsp-label">BRAIN URL</span>
@@ -1242,7 +1242,7 @@
             </label>
             <label class="chimera-field-group" for="input-chimera-mouth-url">
               <span class="chimera-dsp-label">MOUTH URL</span>
-              <input id="input-chimera-mouth-url" type="text" class="input-compact" placeholder="http://box0:8784/mouth" aria-label="Mouth organ endpoint URL" />
+              <input id="input-chimera-mouth-url" type="text" class="input-compact" placeholder="http://127.0.0.1:8784/mouth" aria-label="Mouth organ endpoint URL" />
             </label>
             <label class="chimera-field-group" for="input-chimera-world-url">
               <span class="chimera-dsp-label">WORLD URL</span>

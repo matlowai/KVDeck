@@ -9,7 +9,7 @@ starting an interactive coding session:
   3. Builtin tool JSON parameter schema validation (non-empty, valid JSON-schema object
      properties, `required` keys exist in `properties`, JSON round-trip serializable).
   4. Backend reachability (`/v1/models` or `/health`) + automatic backend kind & capability
-     tier detection (`flare_kvb`, `sglang_igor`, `vllm`, `llama_cpp`, `ollama`, `openai_compat`).
+     tier detection (`flare_kvb`, `sglang`, `vllm`, `llama_cpp`, `ollama`, `openai_compat`).
   5. Optional sidecar reachability probe (`KVDECK_SIDECAR_URL` / `--sidecar`).
 
 Pure Python stdlib (zero external deps, zero `torch` import). Exposed via

@@ -90,6 +90,16 @@ export function renderVoicePipelinePill(containerEl, topology, { onOpenSlot = ()
   });
 }
 
+/** The menu hangs at the box for the question, which stands in the middle of an empty chat: open to the side with more room, and no higher than that. */
+function fitMenu(el) {
+  const box = el.offsetParent?.getBoundingClientRect();
+  if (!box) return;
+  const above = box.top - 64, below = window.innerHeight - box.bottom - 22; // 64: the buttons at the top of the page
+  el.style.top = below > above ? "calc(100% + 10px)" : "auto";
+  el.style.bottom = below > above ? "auto" : "";
+  el.style.maxHeight = `${Math.round(Math.max(above, below, 160))}px`;
+}
+
 export function renderBackbonePopover(
   popoverEl,
   topology,
@@ -102,6 +112,7 @@ export function renderBackbonePopover(
     onOpenSettings = () => {},
     whoHtml = "",
     onAnswerWith = () => {},
+    bindWho = () => {},
   } = {},
 ) {
   if (!popoverEl) return;
@@ -120,13 +131,12 @@ export function renderBackbonePopover(
           : probe?.live === false
             ? "dot-idle"
             : "dot-warn";
-      const meta = [b.adapter, b.hidden_size ? `${b.hidden_size}d` : null, b.backend_url].filter(Boolean).join(" · ");
       return `
         <button type="button" class="backbone-row${isAct ? " is-active" : ""}" data-select-backbone="${escapeHtml(b.id)}">
-          <span class="status-dot ${dotClass}" title="${probe ? (probe.live ? `Live (${probe.latency_ms}ms)` : "Offline") : "Not probed"}"></span>
+          <span class="status-dot ${dotClass}" title="${probe ? (probe.live ? `Live (${probe.latency_ms}ms)` : "Offline") : "Not asked"}"></span>
           <div class="backbone-row-main">
-            <div class="backbone-row-title">${escapeHtml(b.label || b.model_id || b.id)}</div>
-            <div class="backbone-row-sub">${escapeHtml(meta)}</div>
+            <div class="backbone-row-title">${escapeHtml(isAct && active.model_known === false ? "No answer" : String(b.label || b.id).replace(/ \([^()]*\)$/, ""))}</div>
+            <div class="backbone-row-sub">${escapeHtml(b.backend_url)}</div>
           </div>
           ${isAct ? `<span class="status-pill st-applied">Active</span>` : ""}
         </button>
@@ -134,13 +144,17 @@ export function renderBackbonePopover(
     })
     .join("");
 
+  const typing = popoverEl.contains(document.activeElement) && document.activeElement.dataset.whoFind;
+  const at = [popoverEl.scrollTop, typing && document.activeElement.selectionStart];
   popoverEl.innerHTML = `${whoHtml}
     <div class="popover-section">
       <div class="popover-label-row">
-        <span class="popover-label">LLM Backbone (Live Hot-Swap)</span>
-        <button type="button" class="btn btn-ghost btn-xs" data-pop-probe="1">Probe LAN</button>
+        <span class="popover-label">Local model servers</span>
+        <button type="button" class="btn btn-ghost btn-xs" data-pop-probe="1">Look again</button>
       </div>
-      <div class="backbone-list">${listHtml || `<div class="muted-xs">No backbones configured</div>`}</div>
+      <div class="backbone-list">${listHtml}</div>
+      ${active.status !== "live" && backbones.length < 2 ? `<div class="muted-xs">No model server answers. Start one on this computer, for example Ollama or llama-server, and look again.</div>` : ""}
+      ${brain.servers_trouble ? `<div class="muted-xs" role="alert">${escapeHtml(brain.servers_trouble)}</div>` : ""}
     </div>
     <div class="popover-section">
       <div class="popover-label">Context Policy</div>
@@ -150,11 +164,19 @@ export function renderBackbonePopover(
       </div>
     </div>
     <div class="popover-row" style="justify-content:space-between;">
-      <span class="muted-xs mono">${escapeHtml(fmtCtx(active.context_window) || "256k ctx")} · ${escapeHtml(active.hidden_size || 2048)}d</span>
+      <span class="muted-xs mono">${escapeHtml(active.model_known === false ? "" : fmtCtx(active.context_window))}</span>
       <button type="button" class="btn btn-ghost btn-xs" data-pop-open-pipeline="1">Full Pipeline Settings…</button>
     </div>
   `;
 
+  bindWho(popoverEl);
+  fitMenu(popoverEl);
+  popoverEl.scrollTop = at[0];
+  if (typing) {
+    const input = popoverEl.querySelector(`[data-who-find="${typing}"]`);
+    input?.focus({ preventScroll: true });
+    input?.setSelectionRange(at[1], at[1]);
+  }
   popoverEl.querySelectorAll("[data-answer-with]").forEach((btn) => btn.addEventListener("click", () => onAnswerWith(btn.dataset.answerWith)));
   popoverEl.querySelector("[data-connect-cloud]")?.addEventListener("click", () => {
     popoverEl.classList.add("is-hidden");
@@ -173,18 +195,17 @@ export function renderBackbonePopover(
   popoverEl.querySelector("[data-pop-probe]")?.addEventListener("click", async (ev) => {
     const btn = ev.currentTarget;
     btn.disabled = true;
-    btn.textContent = "Probing…";
+    btn.textContent = "Looking…";
     try {
       const res = await api.probeBackends({});
       if (res?.probes) {
-        onProbeUpdated(res.probes);
+        onProbeUpdated(res.probes, res.topology);
       }
-      showToast("Probed local/LAN backbones");
     } catch (err) {
-      showToast(`Probe failed: ${err.message}`, true);
+      showToast(`Could not look: ${err.message}`, true);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Probe LAN";
+      btn.textContent = "Look again";
     }
   });
 
@@ -206,11 +227,11 @@ export function renderBackbonePopover(
           flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
         });
         popoverEl.classList.add("is-hidden");
-        const earNote = res?.auto_synced_ear?.adapter_id ? ` · Ear → ${res.auto_synced_ear.adapter_id}` : "";
-        showToast(`Switched backbone → ${res.model_id}${earNote}`);
+        const earNote = res?.auto_synced_ear?.ear_version ? ` · Ear → PlatoEar ${res.auto_synced_ear.ear_version}` : "";
+        showToast(`Local model: ${res.model_id}${earNote}`);
         onBackboneSelected(res);
       } catch (err) {
-        showToast(`Backbone swap failed: ${err.message}`, true);
+        showToast(err.message, true);
       } finally {
         btn.disabled = false;
       }
@@ -242,6 +263,9 @@ export function renderPipelineManager(
   const reflexBadge = classifyLinkBadge(reflex.link_type);
 
   const adapters = Array.isArray(audioIn.available_adapters) ? audioIn.available_adapters : [];
+  // The file of an ear that KVDeck knows itself is sent along, but it is no choice of the person's.
+  const earFile = audioIn.checkpoint_path || audioIn.checkpoint || "";
+  const shippedFile = adapters.some((x) => x.adapter_id === audioIn.adapter_id && x.metadata_source === "builtin" && [x.checkpoint_path, x.checkpoint].includes(earFile));
   const mouths = Array.isArray(audioOut.available_mouths) ? audioOut.available_mouths : [];
 
   containerEl.innerHTML = `
@@ -261,7 +285,7 @@ export function renderPipelineManager(
         <span>1. LLM Backbone (Brain · Hot-Swappable)</span>
         <div class="popover-row">
           <span class="pill ${activeBrain.status === "live" ? "pill-emerald" : "pill"}">${escapeHtml(activeBrain.status || "offline")} · ${escapeHtml(activeBrain.hidden_size || 2048)}d</span>
-          <button type="button" class="btn btn-ghost btn-xs" id="pm-probe-btn">Probe LAN</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="pm-probe-btn">Look again</button>
         </div>
       </div>
       <div class="backbone-list">
@@ -289,7 +313,7 @@ export function renderPipelineManager(
           <option value="helios">helios</option>
           <option value="llama_cpp">llama_cpp</option>
         </select>
-        <input id="pm-custom-url" class="input input-sm" placeholder="http://box0:18820 or http://127.0.0.1:8010" required />
+        <input id="pm-custom-url" class="input input-sm" placeholder="http://127.0.0.1:8010 or http://192.168.1.20:8000" required />
         <input id="pm-custom-model" class="input input-sm" placeholder="model_id (e.g. Qwen4-35B-A3B)" required />
         <button type="submit" class="btn btn-primary btn-sm">Connect</button>
       </form>
@@ -311,7 +335,7 @@ export function renderPipelineManager(
             .join("")}
         </select>
         <input id="pm-ear-url" class="input input-sm" value="${escapeHtml(audioIn.endpoint_url || "")}" placeholder="Ear sidecar URL (e.g. http://127.0.0.1:18825)" />
-        <input id="pm-ear-ckpt" class="input input-sm" value="${escapeHtml(audioIn.checkpoint_path || audioIn.checkpoint || "")}" placeholder="Optional checkpoint path" />
+        <input id="pm-ear-ckpt" class="input input-sm" value="${escapeHtml(shippedFile ? "" : earFile)}" placeholder="Optional checkpoint path" />
         <div class="popover-row" style="justify-content:space-between;">
           <div class="popover-row">
             <label class="checkbox-label"><input id="pm-ear-reload" type="checkbox" checked /> <span>Reload sidecar</span></label>
@@ -364,16 +388,15 @@ export function renderPipelineManager(
   containerEl.querySelector("#pm-probe-btn")?.addEventListener("click", async (ev) => {
     const btn = ev.currentTarget;
     btn.disabled = true;
-    btn.textContent = "Probing…";
+    btn.textContent = "Looking…";
     try {
       const res = await api.probeBackends({});
-      if (res?.probes) onProbeUpdated(res.probes);
-      showToast("Backbone probes complete");
+      if (res?.probes) onProbeUpdated(res.probes, res.topology);
     } catch (err) {
       showToast(err.message, true);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Probe LAN";
+      btn.textContent = "Look again";
     }
   });
 
@@ -392,7 +415,7 @@ export function renderPipelineManager(
           qwen4_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
           flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
         });
-        const earNote = res?.auto_synced_ear?.adapter_id ? ` · Ear → ${res.auto_synced_ear.adapter_id}` : "";
+        const earNote = res?.auto_synced_ear?.ear_version ? ` · Ear → PlatoEar ${res.auto_synced_ear.ear_version}` : "";
         showToast(`Backbone → ${res.model_id}${earNote}`);
         onTopologyChanged(res.topology, res.capabilities);
       } catch (err) {
@@ -436,7 +459,8 @@ export function renderPipelineManager(
       const res = await api.swapEar({
         adapter_id: containerEl.querySelector("#pm-ear-adapter").value,
         ear_url: containerEl.querySelector("#pm-ear-url").value.trim(),
-        checkpoint_path: containerEl.querySelector("#pm-ear-ckpt").value.trim() || null,
+        checkpoint_path: containerEl.querySelector("#pm-ear-ckpt").value.trim()
+          || (shippedFile && containerEl.querySelector("#pm-ear-adapter").value === audioIn.adapter_id ? earFile : null),
         reload_sidecar: containerEl.querySelector("#pm-ear-reload").checked,
         auto_sync_brain: containerEl.querySelector("#pm-ear-sync-brain")?.checked ?? true,
       });

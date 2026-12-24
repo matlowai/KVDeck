@@ -132,7 +132,10 @@ export function createCockpitTools({ cockpit, normalize }) {
             title:speakable(w.title).slice(0,96),version:w.decision_version,artifacts:w.artifacts?.length}) },briefing(s));
       }
       if (kind === "list_queue") {
-        const rows = s.ready_frontier.filter(t=>(!args.lane||args.lane===t.lane)&&(!args.tier||t.tier===args.tier));
+        const lanes = s.lanes || [];
+        const lane = args.lane === "person" && !lanes.includes("person") ? lanes.find(l=>l.startsWith("human_")) || args.lane : args.lane;
+        if (lane && lanes.length && !lanes.includes(lane)) throw failure("UNKNOWN_LANE",`There is no lane "${lane}" here. The lanes are: ${lanes.join(", ")}.`);
+        const rows = s.ready_frontier.filter(t=>(!lane||lane===t.lane)&&(!args.tier||t.tier===args.tier));
         return wrap({ ...s.collections.queue, total:rows.length, items:args.detail==="full"?rows:rows.slice(0,4).map(t=>({
           slot_ref:t.slot_ref,id:t.id,title:speakable(t.title).slice(0,88),lane:t.lane,status:t.status,tier:t.tier,
           blocked_by:t.skip_reasons?.map(x=>x.code)})), ...(args.include_done?{recent_done:s.recent_done}:{}),

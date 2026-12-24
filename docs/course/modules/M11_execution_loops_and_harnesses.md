@@ -85,7 +85,7 @@ Before trusting any inherited launch script or coding harness, audit against the
 
 External scripts quietly peeled back Blackforge's native defaults, costing **`3.96×` decode throughput and `3.08×` end-to-end wall time**:
 
-| Parameter | Sandbagged Value | Production (`blackforge_flare_c8_fast`) | Measured Impact |
+| Parameter | Sandbagged Value | Production (`flare_c8_fast`) | Measured Impact |
 |---|---|---|---|
 | `--mtp-draft-tokens` | `0` (disabled!) | **`7`** (adaptive) | `>2.5×` decode speedup (`100%` `.qwen-audit` SHA-256 parity) |
 | `--embedding-table-storage` | `disk` | **`ram`** (`19.07 GiB` PLE) | C8 decode **`3,246 → 4,225 t/s` (`+30%`)**, leaves `~37 GiB` free RAM (`>14 GiB` floor) |
@@ -169,7 +169,7 @@ Open and run **[`notebooks/M11_execution_loops_and_harnesses.ipynb`](../notebook
 1. **Experiment 1 (False-Spec Seduction Simulator):** Sweep self-authored probe spec alignment `p_spec ∈ {0.40, 0.60, 0.80, 0.95}` vs. zero-leakage pre-patch repo test suites (`1.0` oracle precision) — reproducing `DWS-30`'s net accuracy drop despite high probe discrimination vs. `EXEC-LOOP-16`'s recovery!
 2. **Experiment 2 (`<patch>` Delimiters vs. Bare-Path Envelopes + `R4` Fallback):** Stress-test realistic noisy LLM outputs (fences, echoed placeholders, prose preambles) comparing bare-path vs. `<patch>...</patch>` strict extraction and verifying `R4` fallback monotonicity.
 3. **Experiment 3 (C8 Double-`</think>` Isolation & Lazy Tokenizer RAM Budget):** Simulate an 8-lane C8 wave with 1 injected `marker_count_2` ticket (proving `7/8` clean delivery + durable raw capture) and sweep eager vs. lazy tokenizer memory against a `28 GiB` cgroup with `19.1 GiB` RAM-PLE.
-4. **Experiment 4 (Live Anti-Sandbagging Audit — real `kvlink` imports!):** Call `build_flare_cli_args(CONFIG_PRESETS["blackforge_flare_c8_fast"])`, `format_head_tail()`, `_sanitize_brick_body_text_with_count()`, and `enforce_thinking_max_tokens()` — proving head-only clipping destroys a pytest failure tail while `format_head_tail()` saves it, and verifying every production flag!
+4. **Experiment 4 (Live Anti-Sandbagging Audit — real `kvlink` imports!):** Call `build_flare_cli_args(CONFIG_PRESETS["flare_c8_fast"])`, `format_head_tail()`, `_sanitize_brick_body_text_with_count()`, and `enforce_thinking_max_tokens()` — proving head-only clipping destroys a pytest failure tail while `format_head_tail()` saves it, and verifying every production flag!
 
 ---
 

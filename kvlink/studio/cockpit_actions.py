@@ -12,7 +12,7 @@ from .cockpit_contract import (
     validate_cockpit_tool_args,
 )
 from .cockpit_media import compute_fd_sha256_and_size, validate_media_filepath
-from .cockpit_ops import CockpitOperationError
+from .cockpit_ops import CockpitOperationError, check_lane, is_card_lane
 from .guardrails import canonical_args_sha256
 
 
@@ -113,8 +113,9 @@ class CockpitActions:
                 bind(a, 'lane', item['lane'])
                 target = item['title']
             else:
+                a['lane'] = check_lane(a['lane'], snap.get('lanes') or ())
                 target = a.get('title') or a['lane']
-                if a['action'] == 'add_render' and (a['lane'] in ('cpu', 'human_dylan') or
+                if a['action'] == 'add_render' and (not is_card_lane(a['lane']) or
                                                      a['provenance'] != 'live_render'):
                     reject('INVALID_RENDER', 'Select a GPU lane and live render provenance.', 400)
         elif name == 'cockpit.rate_media':

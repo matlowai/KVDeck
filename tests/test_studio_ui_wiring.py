@@ -8,8 +8,8 @@ Verifies:
      (`studio-sdk.js`, `config_reflection_ui.js`, `shell.js`) maps to a valid
      live route in `kvlink/studio/server.py` (no dead routes).
   3. Runtime Config & Presets panel contract (`generation`, `engine`, `agent`,
-     `router`, `reflection` groups + `blackforge_flare_c8_fast` &
-     `blackforge_flare_c8_low_ram` presets) works end-to-end against a test
+     `router`, `reflection` groups + `flare_c8_fast` &
+     `flare_c8_low_ram` presets) works end-to-end against a test
      `StudioHTTPServer`.
   4. 75% Context "Wrap & Reflect" soft-trigger banner & pill hooks + 4-step
      deliberate rehydrate plan work end-to-end.
@@ -173,7 +173,7 @@ class TestStudioUIStaticContracts(unittest.TestCase):
 
         # Config registry group & preset references inside UI controller
         for key in (
-            "blackforge_flare_c8_fast",
+            "flare_c8_fast",
             "router",
             "reflection",
             "wrap_reflect_threshold_pct",
@@ -432,21 +432,21 @@ class TestStudioUIEndToEndServer(unittest.TestCase):
         self.assertIn("router", group_ids)
         self.assertIn("reflection", group_ids)
 
-        for preset_id in ("blackforge_flare_c8_fast", "blackforge_flare_c8_low_ram", "blackforge_diagnostic_entropy"):
+        for preset_id in ("flare_c8_fast", "flare_c8_low_ram", "diagnostic_entropy"):
             self.assertIn(preset_id, cfg["presets"])
             self.assertIn(preset_id, CONFIG_PRESETS)
 
         # Apply low-RAM Flare preset (switches PLE storage from ram -> disk)
-        code, low_ram = self._api("POST", "/api/studio/config/preset", {"preset_id": "blackforge_flare_c8_low_ram"})
+        code, low_ram = self._api("POST", "/api/studio/config/preset", {"preset_id": "flare_c8_low_ram"})
         self.assertEqual(code, 200)
-        self.assertEqual(low_ram["preset"], "blackforge_flare_c8_low_ram")
+        self.assertEqual(low_ram["preset"], "flare_c8_low_ram")
         self.assertEqual(low_ram["values"]["embedding_table_storage"], "disk")
         self.assertEqual(low_ram["values"]["max_concurrency"], 8)
         self.assertEqual(low_ram["values"]["mtp_draft_tokens"], 7)
         self.assertEqual(low_ram["values"]["default_max_tokens"], 262144)
 
         # Apply fast Flare preset (switches PLE storage back to ram)
-        code, fast = self._api("POST", "/api/studio/config/preset", {"preset_id": "blackforge_flare_c8_fast"})
+        code, fast = self._api("POST", "/api/studio/config/preset", {"preset_id": "flare_c8_fast"})
         self.assertEqual(code, 200)
         self.assertEqual(fast["values"]["embedding_table_storage"], "ram")
 
@@ -454,7 +454,7 @@ class TestStudioUIEndToEndServer(unittest.TestCase):
         code, denied = self._api(
             "POST",
             "/api/studio/config/preset",
-            {"preset_id": "blackforge_flare_c8_fast"},
+            {"preset_id": "flare_c8_fast"},
             as_human=True,
             actor="agent",
         )

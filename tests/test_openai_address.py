@@ -186,7 +186,10 @@ class TestChat(Case):
                     cli.main(["chat", *args, "--dry-run", "--json", "-p", "SECRET-TEXT"], stdout=plan)
                 told = json.loads(plan.getvalue())
                 self.assertEqual(told["backend"]["url"], out[0][0])
-                self.assertTrue(told["model"].endswith(out[0][2]), told["model"])
+                if told["model"].startswith("the newest in the list of"):  # a dry run asks nobody
+                    self.assertNotIn("--model", args)
+                else:
+                    self.assertTrue(told["model"].endswith(out[0][2]), told["model"])
                 if out[0][0] == HOME and any(a.startswith("openai/") for a in args):
                     self.assertEqual(told["model"], out[0][2])
         return list(dict.fromkeys(out)), err.getvalue()

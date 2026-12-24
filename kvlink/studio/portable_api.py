@@ -496,7 +496,8 @@ def compute_studio_capabilities(
     if sidecar_orchestrator is not None and callable(getattr(sidecar_orchestrator, "get_config", None)):
         try:
             sc_cfg = sidecar_orchestrator.get_config()
-            sidecar_enabled = bool(sc_cfg.get("enabled", False) or sc_cfg.get("tasks"))
+            sidecar_enabled = bool(sc_cfg.get("enabled", False) or sc_cfg.get("tasks")) and any(
+                t.get("sidecar_url") or sc_cfg.get("default_sidecar_url") for t in sc_cfg.get("tasks") or ())
         except Exception:
             sidecar_enabled = False
 

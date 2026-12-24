@@ -93,6 +93,7 @@ brick_fronts.py:FrontStore._claim
 brick_fronts.py:FrontStore._write
 brick_fronts.py:FrontStore.text
 catalog.py:StudioCatalog.refresh_receipts
+cloud_lists.py:Lists._read
 cloud_providers.py:CloudProviderManager._load_settings
 cloud_providers.py:TieredSecretStore._get_or_create_master_key
 cloud_providers.py:TieredSecretStore._read_file_vault
@@ -169,6 +170,7 @@ pipeline_topology.py:_read_safetensors_header
 pipeline_topology.py:read_platoear_adapter_metadata
 reflection_engine.py:SessionReflectionEngine.run_session_reflection
 server.py:StudioRequestHandler._serve_static
+servers.py:named
 server.py:_page_build_stamp
 second_reader.py:SecondReader.connect
 second_try.py:Note.claim
@@ -194,6 +196,45 @@ TWICE = {
     "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6, "stopping.py:urlopen": 2,
     "graph.py:_key_in": 3, "hidden_marks.py:HiddenMarks._load": 2,
 }
+
+# Who opens a connection by itself, and to whom. Hidden files and keys go only where one of these places sends them.
+CONNECTS = {"urlopen", "open_here", "HTTPConnection", "HTTPSConnection", "create_connection", "_http_get_probe", "probe_backend", "discover_backend", "discover_sidecar"}
+# To the model server that is in use, or one that the person has named or chosen.
+TO_A_SERVER = """
+adapters.py:HeliosAdapter._get_json
+adapters.py:HeliosAdapter._open_stream
+adapters.py:HeliosAdapter._post_once
+adapters.py:HeliosAdapter.metrics
+adapters.py:OpenAIFallbackAdapter._open
+adapters.py:_open_with_memory
+llama_adapter.py:LlamaCppAdapter._get_json
+llama_adapter.py:LlamaCppAdapter._post
+llama_adapter.py:LlamaCppAdapter.stream_completion
+mcp_client.py:_HttpMCPConnection.notify
+mcp_client.py:_HttpMCPConnection.request
+pipeline_topology.py:_probe_ear_sidecar_health
+pipeline_topology.py:forward_ear_sidecar_reload
+pipeline_topology.py:probe_backend_endpoint
+server.py:adapter_for.ask
+sidecar_pipeline.py:SidecarOrchestrator._dispatch_request
+sidecar_pipeline.py:SidecarOrchestrator._query_backend_model_limits
+"""
+# To a connected account, with its key. `cloud_lists.py:_pages` sends nothing but the key and asks for the list of models.
+TO_A_SERVICE = """
+adapters.py:AnthropicAdapter.health
+adapters.py:CloudAdapter.input_limit
+adapters.py:GeminiAdapter.health
+cloud_lists.py:_pages
+cloud_models.py:open_here
+cloud_providers.py:CloudProviderManager.complete_openrouter_pkce
+cloud_providers.py:CloudProviderManager.execute_cloud_chat
+"""
+# To 127.0.0.1 only, to see which model servers run here; and the function that all the others go through.
+TO_THIS_COMPUTER = """
+hardware.py:probe_local_port
+servers.py:on_this_computer.look
+stopping.py:urlopen
+"""
 
 
 def functions(root: Path):
@@ -235,6 +276,13 @@ def test_every_place_that_reads_files_is_known() -> None:
     assert not known - set(found), "these places are gone or have another name"
     assert {p: n for p, n in found.items() if n > 1} == TWICE
     assert groups[0] <= filtered
+
+
+def test_every_place_that_opens_a_connection_is_known() -> None:
+    found = {place for place, nodes in functions(Path(kvlink.studio.__file__).parent) if any(called(nodes)[name] for name in CONNECTS)}
+    known = set(f"{TO_A_SERVER}{TO_A_SERVICE}{TO_THIS_COMPUTER}".split())
+    assert not found - known, "opens a connection: to whom, when, and what goes along? Then add it to a list here"
+    assert not known - found, "these places are gone or have another name"
 
 
 # --- With a rule in place -------------------------------------------------------------------------

@@ -80,7 +80,7 @@ class TestTerminal(OneQuestion):
                 self.assertEqual(done["max_tokens"], most)  # what the person is shown
 
     def test_a_model_that_is_gone(self) -> None:
-        for adapter, old, new in (("anthropic", "claude-sonnet-4-5", CLAUDE), ("gemini", "gemini-2.0-flash", GEMINI)):
+        for adapter, old, new in (("anthropic", "claude-sonnet-4-5", CLAUDE), ("gemini", "gemini-2.5-pro", GEMINI)):
             with self.subTest(old):
                 code, out = self.terminal("--adapter", adapter, "--model", old)
                 self.assertEqual(code, 2)

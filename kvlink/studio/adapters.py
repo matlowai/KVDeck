@@ -44,16 +44,19 @@ from kvlink.refused_call import refused_call
 from kvlink.studio import stopping
 from kvlink.studio.brick_fronts import LateText
 from kvlink.studio.chat_stream import LOST, SILENT, ChatStream
+from kvlink.studio.cloud_lists import openrouters_limits, takes
 from kvlink.studio.cloud_models import (
     ADDRESS_VARIABLES,
     CLAUDE,
     CLAUDE_DEFAULT_MODEL,
+    DEFAULT_MODELS,
     GEMINI,
     GEMINI_DEFAULT_MODEL,
     NAMES,
     OFFICIAL_ADDRESSES,
     OPENAI,
-    OPENAI_DEFAULT_MODEL,
+    OPENROUTER,
+    SAMPLING_NAMES,
     CloudRefusal,
     CloudTrouble,
     OutputLimits,
@@ -3154,6 +3157,7 @@ class OpenAIFallbackAdapter:
     name: str = "openai_fallback"
     address_found: bool = False  # KVDeck took this address itself (a default, or a search); no person has named it
     address_by_variable: bool = False  # OPENAI_BASE_URL decided it
+    _service: str = OPENAI  # whose words and address count when it refuses
 
     def __init__(
         self,
@@ -3204,7 +3208,7 @@ class OpenAIFallbackAdapter:
             return open_here(req, timeout, same_server=True)
         except urllib.error.HTTPError as exc:
             if 300 <= exc.code < 400:
-                raise CloudRefusal(OPENAI, self.default_model, exc, exc.read(), address=self.base_url, key=self.api_key) from None
+                raise CloudRefusal(self._service, self.default_model, exc, exc.read(), address=self.base_url, key=self.api_key) from None
             raise
 
     def set_loop_detector_profile(self, profile: str) -> dict[str, Any]:
@@ -3691,6 +3695,9 @@ class OpenAIFallbackAdapter:
             if official:
                 body_dict = body_for_openai(body_dict, self._openai_limits, named)
                 max_sent = body_dict["max_completion_tokens"]
+            elif self._service == OPENROUTER:
+                body_dict = self._as_listed(body_dict)
+                max_sent = body_dict.get("max_tokens", 0)
             return urllib.request.Request(
                 f"{self.base_url}/v1/chat/completions",
                 data=json.dumps(body_dict).encode("utf-8"),
@@ -3756,6 +3763,8 @@ class OpenAIFallbackAdapter:
                         del payload[k]
                     retried_plain = True
                     continue
+                if self._service == OPENROUTER:
+                    raise CloudRefusal(OPENROUTER, payload["model"], exc, err_body.encode(), address=self.base_url, key=self.api_key) from None
                 detail = f"{exc.reason}: {err_body[:400]}" if err_body else str(exc.reason)
                 raise urllib.error.HTTPError(req.full_url, exc.code, detail, exc.headers, None) from None
 
@@ -3808,7 +3817,7 @@ class OpenAIFallbackAdapter:
                     if fn.get("arguments"):
                         slot["arguments_raw"] += str(fn["arguments"])
         if refused is None:
-            told.must_be_whole(who_answers(OPENAI, self.base_url), self.api_key)
+            told.must_be_whole(who_answers(self._service, self.base_url), self.api_key)
         if tool_calls_acc and refused is None:  # nothing of a reply with a broken call runs
             parsed_tcs: list[dict[str, Any]] = []
             for idx in sorted(tool_calls_acc):
@@ -3867,6 +3876,33 @@ class OpenAIFallbackAdapter:
         if refused is not None:
             done_ev["refused_call"] = refused
         yield done_ev
+
+
+class OpenRouterAdapter(OpenAIFallbackAdapter):
+    """OpenRouter in the chat. What a model can do and how much it takes comes from OpenRouter's list; what the list leaves out is not sent."""
+
+    name: str = "openrouter"
+    _service = OPENROUTER
+
+    def __init__(self, base_url: str, api_key: str, default_model: str) -> None:
+        super().__init__(base_url=base_url, api_key=api_key, default_model=default_model, provider=OPENROUTER, is_thinking_model=False)
+        self.listed: Mapping[str, Any] = {}  # this model's entry in the list; empty: not listed, or there is no list
+
+    @property
+    def takes_tools(self) -> bool:
+        return takes(self.listed, "tools")
+
+    def _resolve_max_model_len(self) -> Optional[int]:
+        return openrouters_limits(self.listed)[0] or None
+
+    def _as_listed(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        body = {k: v for k, v in body.items() if k not in SAMPLING_NAMES or takes(self.listed, k)}
+        window, most = openrouters_limits(self.listed)
+        if most:
+            body["max_tokens"] = min(int(body["max_tokens"]), most)
+        elif not window:
+            del body["max_tokens"]
+        return body
 
 
 # --- the agent's tool calls for APIs that are not OpenAI's ---
@@ -5093,7 +5129,7 @@ def split_model_spec(spec: str, in_use: Any = None) -> tuple[str, str]:
             if raw.lower().startswith(beginning):
                 return service, raw
     if in_use is not None and not now:
-        raise ValueError(f"A name alone cannot change the model here. Name the service too: {', '.join(NAMES)}, helios or llama_cpp, as in openai/{raw}.")
+        raise ValueError(f"A name alone cannot change the model here. Name the service too: {', '.join(ADDRESS_VARIABLES)}, helios or llama_cpp, as in openai/{raw}.")
     return now, raw
 
 
@@ -5120,6 +5156,13 @@ def create_adapter_from_spec(
     if not provider and base_url:
         provider = OPENAI
 
+    def named(key: str) -> tuple[str, str]:
+        """The model, and which one KVDeck took if the person has named none."""
+        from kvlink.studio.cloud_lists import preset
+
+        found, said = (model_id, "") if model_id else preset(provider, base_url or usual_address(provider), key)
+        return found or DEFAULT_MODELS[provider], said
+
     if provider == HELIOS:
         adapter = HeliosAdapter(base_url=base_url or "http://127.0.0.1:8010")
         if model_id:
@@ -5137,12 +5180,15 @@ def create_adapter_from_spec(
 
     if provider == CLAUDE:
         eff_key = api_key if api_key is not None else os.environ.get("ANTHROPIC_API_KEY", "")
-        return AnthropicAdapter(
+        model, said = named(eff_key)
+        adapter = AnthropicAdapter(
             base_url=base_url or usual_address(CLAUDE),
             api_key=eff_key,
-            default_model=model_id or CLAUDE_DEFAULT_MODEL,
+            default_model=model,
             is_thinking_model=is_thinking_model,
         )
+        adapter.preset_said = said
+        return adapter
 
     if provider == GEMINI:
         eff_key = (
@@ -5150,22 +5196,27 @@ def create_adapter_from_spec(
             if api_key is not None
             else (os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", ""))
         )
-        return GeminiAdapter(
+        model, said = named(eff_key)
+        adapter = GeminiAdapter(
             base_url=base_url or usual_address(GEMINI),
             api_key=eff_key,
-            default_model=model_id or GEMINI_DEFAULT_MODEL,
+            default_model=model,
             is_thinking_model=is_thinking_model,
         )
+        adapter.preset_said = said
+        return adapter
 
     if provider == OPENAI:
         eff_key = api_key if api_key is not None else os.environ.get("OPENAI_API_KEY", "")
+        model, said = named(eff_key or os.environ.get("OPENAI_API_KEY", ""))  # as the adapter does it
         adapter = OpenAIFallbackAdapter(
             base_url=base_url or usual_address(OPENAI),
             api_key=eff_key,
-            default_model=model_id or OPENAI_DEFAULT_MODEL,
+            default_model=model,
             provider="openai",
             is_thinking_model=is_thinking_model,
         )
+        adapter.preset_said = said
         adapter.address_by_variable = not base_url and bool(os.environ.get(ADDRESS_VARIABLES[OPENAI]))
         return adapter
 

@@ -522,6 +522,11 @@ export const api = {
     return requestJson("/api/studio/cloud/providers");
   },
 
+  /** The same, after each connected service was asked for its models if the kept list is old. */
+  getCloudModels() {
+    return requestJson("/api/studio/cloud/models");
+  },
+
   updateCloudProviders(payload) {
     return requestJson("/api/studio/cloud/providers", {
       method: "POST",

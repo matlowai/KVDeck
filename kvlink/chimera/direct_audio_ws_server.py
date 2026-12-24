@@ -1894,11 +1894,11 @@ class DirectAudioSkydiveSession:
                         if len(self._utterance_pcm) > MAX_UTTERANCE_BYTES:
                             del self._utterance_pcm[: len(self._utterance_pcm) - MAX_UTTERANCE_BYTES]
                     elif decision.should_trigger_brain:
-                        # Final endpointing tick right as box0 resets `in_speech` -> keep buffer for commit!
+                        # Final endpointing tick right as the ear server resets `in_speech` -> keep buffer for commit!
                         if self._capturing_speech:
                             self._utterance_pcm.extend(tick_pcm)
                     else:
-                        # `box0` says not in speech and did NOT commit -> drop stale short noise!
+                        # The ear server says not in speech and did NOT commit -> drop stale short noise!
                         self._capturing_speech = False
                         self._capture_silence_ticks = 0
                         self._utterance_pcm.clear()
@@ -2049,7 +2049,7 @@ class DirectAudioSkydiveSession:
                 "epoch": turn_epoch,
                 "message": (
                     "Mic & AEC3 active locally — live Direct Neural Audio requires "
-                    "GPU PlatoEar attached to Igor/Qwen4."
+                    "GPU PlatoEar attached to a Muse Glimmer or Qwen4 model."
                 ),
             }
             await self._emit_json(offline_msg)
@@ -2411,7 +2411,7 @@ class DirectAudioSkydiveSession:
                     "epoch": turn_epoch,
                     "message": str(
                         brain_reply.get("message")
-                        or "Mic & AEC3 active locally — live Direct Neural Audio requires GPU PlatoEar attached to Igor/Qwen4."
+                        or "Mic & AEC3 active locally — live Direct Neural Audio requires GPU PlatoEar attached to a Muse Glimmer or Qwen4 model."
                     ),
                 }
                 await self._emit_json(offline_ev)

@@ -715,7 +715,7 @@ export function createMicPcm16Streamer({
       // Raw un-gated studio microphone capture: Firefox's browser-level WebRTC
       // noiseSuppression/echoCancellation/autoGainControl aggressively zero-mutes
       // the first 1.0-1.5s of speech (-45 dBFS / 0.0 digital holes) right after playback.
-      // Our own adaptive_aec.js + Push-to-Talk + box0 RMS norm handle echo & gain cleanly.
+      // Our own adaptive_aec.js + Push-to-Talk + RMS norm of the ear server handle echo & gain cleanly.
       mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
@@ -724,7 +724,7 @@ export function createMicPcm16Streamer({
       if (audioCtx.state === "suspended") await audioCtx.resume();
       sourceNode = audioCtx.createMediaStreamSource(mediaStream);
       // Keep mic signal natural (no heavy -18 dB / 6:1 compressor pumping room hum into MOSS-Audio;
-      // softLimitSample protects peaks cleanly at -1 dBFS while box0 normalizes active-speech RMS).
+      // softLimitSample protects peaks cleanly at -1 dBFS while the ear server normalizes active-speech RMS).
       compressorNode = null;
       procNode = audioCtx.createScriptProcessor(2048, 1, 1);
       muteGain = audioCtx.createGain();

@@ -133,8 +133,8 @@ class TestAuditSandbagFixes(unittest.TestCase):
             self.assertEqual(reloaded.get("embedding_table_storage"), "disk")
 
             # Preset application & Flare CLI argv builder
-            self.assertIn("blackforge_flare_c8_fast", CONFIG_PRESETS)
-            reloaded.apply_preset("blackforge_flare_c8_fast")
+            self.assertIn("flare_c8_fast", CONFIG_PRESETS)
+            reloaded.apply_preset("flare_c8_fast")
             argv = build_flare_cli_args(
                 reloaded.values(),
                 bin_path="/bin/flare",
@@ -157,7 +157,7 @@ class TestAuditSandbagFixes(unittest.TestCase):
             kres = kernel.update_studio_config({"default_max_tokens": 131072, "dws_enabled": True})
             self.assertTrue(kres["ok"])
             self.assertEqual(kernel.default_max_tokens, 131072)
-            pres = kernel.apply_studio_config_preset("blackforge_flare_c8_fast")
+            pres = kernel.apply_studio_config_preset("flare_c8_fast")
             self.assertTrue(pres["ok"])
             self.assertEqual(kernel.default_max_tokens, 262144)
 

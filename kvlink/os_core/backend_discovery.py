@@ -5,7 +5,7 @@ environment overrides (`KVDECK_BACKEND_URL`, `KVDECK_SIDECAR_URL`), or standard 
 ports in priority order:
 
   1. `18091` — Flare / Helios (`flare_kvb`, Tier-1 KV-native + `Lightning-5M`)
-  2. `18820` — Igor / SGLang (`sglang_igor`, OpenAI-compat + `reasoning_effort`)
+  2. `18820` — SGLang (`sglang`, OpenAI-compat + `reasoning_effort`)
   3. `8000`  — vLLM (`vllm`, OpenAI-compat)
   4. `8080`  — llama.cpp (`llama_cpp`, OpenAI-compat / `/props`)
   5. `11434` — Ollama (`ollama`, OpenAI-compat + `/api/tags`)
@@ -33,7 +33,7 @@ from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX
 from kvlink.studio.cloud_models import CloudRefusal, CloudTrouble
 
 BACKEND_KIND_FLARE_KVB: str = "flare_kvb"
-BACKEND_KIND_SGLANG_IGOR: str = "sglang_igor"
+BACKEND_KIND_SGLANG_IGOR: str = "sglang"
 BACKEND_KIND_VLLM: str = "vllm"
 BACKEND_KIND_LLAMA_CPP: str = "llama_cpp"
 BACKEND_KIND_OLLAMA: str = "ollama"
@@ -53,17 +53,14 @@ VALID_BACKEND_KINDS: tuple[str, ...] = (
 # Priority-ordered standard local backend probe table: (port, label, hint_kind)
 STANDARD_LOCAL_BACKEND_PROBES: tuple[tuple[int, str, str], ...] = (
     (18091, "Flare", BACKEND_KIND_FLARE_KVB),
-    (18820, "Igor/SGLang", BACKEND_KIND_SGLANG_IGOR),
+    (18820, "SGLang", BACKEND_KIND_SGLANG_IGOR),
     (8000, "vLLM", BACKEND_KIND_VLLM),
     (8080, "llama.cpp", BACKEND_KIND_LLAMA_CPP),
     (11434, "Ollama", BACKEND_KIND_OLLAMA),
 )
 
 DEFAULT_FALLBACK_BACKEND_URL: str = "http://127.0.0.1:18091"
-DEFAULT_SIDECAR_CANDIDATE_URLS: tuple[str, ...] = (
-    "http://127.0.0.1:18820",
-    "http://10.77.0.1:18820",
-)
+DEFAULT_SIDECAR_CANDIDATE_URLS: tuple[str, ...] = ("http://127.0.0.1:18820",)
 
 START_A_SERVER_HINT: str = (
     "Start one first (for example `llama-server -hf <model> --port 8080`, or Ollama), "
@@ -530,7 +527,7 @@ def probe_backend(
 
     # Check other backend signatures when not Flare KVB
     if kind == BACKEND_KIND_OPENAI_COMPAT:
-        # 1) Igor / SGLang
+        # 1) SGLang
         sglang_signal = (
             "sglang" in server_hdr
             or "igor" in server_hdr
@@ -657,7 +654,7 @@ def discover_backend(
     Resolution order:
       1. Explicit non-empty URL (anything other than `None`, `""`, or `"auto"`).
       2. `KVDECK_BACKEND_URL` environment variable (unless `"auto"`).
-      3. Standard local port scan (`18091` Flare -> `18820` Igor/SGLang -> `8000` vLLM
+      3. Standard local port scan (`18091` Flare -> `18820` SGLang -> `8000` vLLM
          -> `8080` llama.cpp -> `11434` Ollama).
       4. Graceful Tier-0 fallback (`reachable=False`, `kind="unreachable"`, `tier="text_api"`).
     """
@@ -736,10 +733,10 @@ def discover_sidecar(
     timeout_s: float = 1.0,
     candidate_urls: Sequence[str] = DEFAULT_SIDECAR_CANDIDATE_URLS,
 ) -> Optional[DiscoveredBackend]:
-    """Resolve optional rescue / blind-red-team sidecar URL (e.g. `Igor` `:18820`).
+    """Resolve optional rescue / blind-red-team sidecar URL.
 
-    Checks explicit `--sidecar`, then `KVDECK_SIDECAR_URL`. Only probes default local/LAN
-    Igor addresses when `sidecar == "auto"` or `probe_defaults=True`.
+    Checks explicit `--sidecar`, then `KVDECK_SIDECAR_URL`. Only when `sidecar == "auto"` or `probe_defaults=True` it
+    asks the sidecar of the person's settings file (`kvlink.studio.servers`) and the usual port on this computer.
     """
     env_map = os.environ if env is None else env
     raw = str(sidecar or "").strip()
@@ -755,6 +752,10 @@ def discover_sidecar(
     if not probe_defaults and raw.lower() != "auto" and env_url.lower() != "auto":
         return None
 
+    from kvlink.studio.servers import named
+
+    if said := named()["sidecar"]:
+        candidate_urls = (re.sub(r"(/v1(/chat/completions)?)?/*$", "", said["address"]), *candidate_urls)
     per_probe = max(0.15, float(timeout_s) / max(1, len(candidate_urls)))
     for cand in candidate_urls:
         res = probe_backend(cand, timeout_s=per_probe, source="auto_probe", hint_kind=BACKEND_KIND_SGLANG_IGOR)

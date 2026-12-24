@@ -1,5 +1,7 @@
 """What KVDeck knows of the models of Claude, Gemini and OpenAI: default names, output limits, and refusals in plain words.
 
+Of OpenRouter's models it knows nothing by itself: all of that comes from OpenRouter's own list (`cloud_lists`).
+
 This is the only place in the code with such names; adapters, terminal, daemon and Studio's page read them here.
 Names and limits as of December 24, 2026, from
   https://developers.openai.com/api/docs/models ("Max output") and .../deprecations
@@ -23,7 +25,9 @@ from kvlink.studio import stopping
 CLAUDE = "anthropic"
 GEMINI = "gemini"
 OPENAI = "openai"
-NAMES = {CLAUDE: "Claude", GEMINI: "Gemini", OPENAI: "OpenAI"}
+OPENROUTER = "openrouter"
+NAMES = {CLAUDE: "Claude", GEMINI: "Gemini", OPENAI: "OpenAI", OPENROUTER: "OpenRouter"}
+# Used only where a name is needed and the service's own list of models (`cloud_lists`) cannot be read.
 CLAUDE_DEFAULT_MODEL = "claude-sonnet-5-6"
 GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
 OPENAI_DEFAULT_MODEL = "gpt-6-luna"  # OpenAI's named replacement for gpt-4o and gpt-4o-mini, which end on January 14, 2027
@@ -37,10 +41,11 @@ OFFICIAL_ADDRESSES = {
     CLAUDE: "https://api.anthropic.com",
     GEMINI: "https://generativelanguage.googleapis.com",
     OPENAI: "https://api.openai.com",
+    OPENROUTER: "https://openrouter.ai/api",
 }
 # The variables by which the services' own SDKs are told another address. Google's is in its SDK's code, not on its pages.
 ADDRESS_VARIABLES = {CLAUDE: "ANTHROPIC_BASE_URL", GEMINI: "GOOGLE_GEMINI_BASE_URL", OPENAI: "OPENAI_BASE_URL"}
-KEY_VARIABLES = {CLAUDE: "ANTHROPIC_API_KEY", GEMINI: "GEMINI_API_KEY", OPENAI: "OPENAI_API_KEY"}
+KEY_VARIABLES = {CLAUDE: "ANTHROPIC_API_KEY", GEMINI: "GEMINI_API_KEY", OPENAI: "OPENAI_API_KEY", OPENROUTER: "OPENROUTER_API_KEY"}
 KEY_PAGES = {
     CLAUDE: "https://platform.claude.com/docs/en/get-api-key",
     GEMINI: "https://ai.google.dev/gemini-api/docs/api-key",
@@ -84,9 +89,55 @@ def openai_input_limit(model: str) -> Optional[int]:
     return _OPENAI_INPUT.get(name)
 
 
+# What a maker's page names in place of a model that ends or has ended. The lists of the services name no successor. Only models that
+# answer in a chat. Read on December 24, 2026: https://platform.claude.com/docs/en/about-claude/model-deprecations,
+# https://aistudio.google.com/docs/deprecations and https://developers.openai.com/api/docs/deprecations. Where a page names two, the first.
+SUCCESSORS: dict[str, dict[str, str]] = {
+    CLAUDE: {
+        **dict.fromkeys(("claude-opus-4-5", "claude-opus-4-5-20251101"), "claude-opus-5-6"),
+        **dict.fromkeys(("claude-opus-4-1", "claude-opus-4-1-20250805", "claude-opus-4-20250514", "claude-3-opus-20240229"), "claude-opus-4-8"),
+        **dict.fromkeys(("claude-sonnet-4-5", "claude-sonnet-4-5-20250929"), "claude-sonnet-5-6"),
+        **dict.fromkeys(("claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20240620",
+                         "claude-3-sonnet-20240229"), "claude-sonnet-5-5"),
+        **dict.fromkeys(("claude-3-5-haiku-20241022", "claude-3-haiku-20240307"), "claude-haiku-4-5-20251001"),
+    },
+    GEMINI: {
+        "gemini-4-argon": "gemini-4-carbon", "gemini-3.7-flash": "gemini-3.8-flash", "gemini-3.5-flash": "gemini-3.6-flash",
+        "gemini-3-flash-preview": "gemini-3.6-flash", "gemini-3.1-flash-lite": "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite", "gemini-3-pro-preview": "gemini-3.1-pro-preview",
+        "gemini-2.5-pro": "gemini-3.8-flash", "gemini-2.5-flash": "gemini-3.5-flash-lite",
+        **dict.fromkeys(("gemini-2.0-flash", "gemini-2.0-flash-001"), "gemini-3.6-flash"),
+        **dict.fromkeys(("gemini-2.0-flash-lite", "gemini-2.0-flash-lite-001"), "gemini-3.1-flash-lite"),
+    },
+    OPENAI: {
+        **dict.fromkeys(("gpt-4o", "gpt-4o-2024-08-06", "gpt-4o-2024-11-20", "gpt-4o-mini", "gpt-4o-mini-2024-07-18", "gpt-4.1",
+                         "gpt-4.1-2025-04-14", "gpt-4.1-mini", "gpt-4.1-mini-2025-04-14", "gpt-5-nano", "gpt-5-nano-2025-08-07",
+                         "gpt-5.4-nano", "gpt-5.4-nano-2026-03-17"), "gpt-6-luna"),
+        **dict.fromkeys(("gpt-5", "gpt-5-2025-08-07", "gpt-5.1", "gpt-5.1-2025-11-13", "o3", "o3-2025-04-16"), "gpt-6.2-sol"),
+        **dict.fromkeys(("gpt-5-mini", "gpt-5-mini-2025-08-07"), "gpt-6.1-terra"),
+        **dict.fromkeys(("gpt-4.1-nano", "gpt-4.1-nano-2025-04-14"), "gpt-5.6-luna"),
+        **dict.fromkeys(("gpt-4", "gpt-4-0613", "gpt-4-turbo", "gpt-4-turbo-2024-04-09", "gpt-4o-2024-05-13", "o1", "o1-2024-12-17", "o3-mini",
+                         "o3-mini-2025-01-31", "gpt-5-chat-latest", "gpt-5.1-chat-latest", "gpt-5.2-chat-latest", "gpt-5.3-chat-latest"), "gpt-5.6-sol"),
+        **dict.fromkeys(("gpt-3.5-turbo", "gpt-3.5-turbo-0125", "o4-mini", "o4-mini-2025-04-16"), "gpt-5.6-terra"),
+    },
+    OPENROUTER: {},
+}
+
+# Which listed models cannot answer in a chat, where only the name tells. Claude's list has only models that answer. Google's has a field for
+# the way of asking, but its models for pictures, speech and robots are asked in the same way. OpenAI's list has no field at all; its pages
+# say of `-pro`, `-codex` and the cyber models that Chat Completions, the way KVDeck asks, does not have them. Read on December 24, 2026.
+NO_CHAT = {
+    CLAUDE: r"(?!)",
+    GEMINI: r"image|banana|imagen|tts|audio|live|transcribe|translate|embedding|omni|veo|lyria|genie|robotics|decision|computer-use|deep-research|antigravity|aqa",
+    OPENAI: r"image|dall-e|sora|tts|audio|live|realtime|transcribe|translate|whisper|embedding|moderation|instruct|babbage|davinci|search-(?:preview|api)"
+            r"|computer-use|deep-research|codex|cyber|daybreak|rosalind|-pro(?:-\d|$)",
+}
+
+
 # What OpenAI's own API takes differently from the servers that only speak its language (`body_for_openai`).
 _NOT_OPENAIS = ("top_k", "min_p", "repetition_penalty", "dpo_scale")
 _SAMPLING = ("temperature", "top_p", "presence_penalty")
+SAMPLING_NAMES = (*_NOT_OPENAIS, *_SAMPLING)  # to OpenRouter each goes only if its list names it for the model
 _OPENAI_REASONS = r"(?:ft:)?(?:gpt-(?:[5-9]|[1-9]\d)|o\d)"
 _TOOLS_ONLY_WITHOUT_REASONING = r"gpt-6-luna"  # its page: function calling on Chat Completions only with effort "none"
 
@@ -226,7 +277,11 @@ def _error(said: bytes | str) -> tuple[str, str]:
     if not isinstance(error, dict):
         return "", str(error or "")
     message = next((error[k] for k in ("message", "detail", "msg") if error.get(k)), "")
-    return str(error.get("type") or error.get("status") or ""), message if isinstance(message, str) else json.dumps(message)
+    message = message if isinstance(message, str) else json.dumps(message)
+    behind = error.get("metadata")
+    if isinstance(behind, dict) and behind.get("raw"):  # OpenRouter: what the company that runs the model said itself
+        message += f" ({behind.get('provider_name') or 'the provider'}: {str(behind['raw']).strip()})"
+    return str(error.get("type") or error.get("status") or ""), message
 
 
 _SECRET_PATTERNS = [
@@ -281,6 +336,17 @@ def broke_off(who: str, error: Any, key: str, *, has_answer: bool) -> BrokeOff:
     return BrokeOff(f"{who} broke off: {redact_secrets(message, key)[:600].strip().rstrip('.') or 'no reason given'}. {rest}")
 
 
+# What to do about a refusal of OpenRouter, by its code. Read on December 24, 2026:
+# https://openrouter.ai/docs/api/reference/errors-and-debugging and https://openrouter.ai/docs/api/reference/limits
+_OPENROUTER_HELP = {
+    401: "Its key does not work (any more): connect OpenRouter again under Settings, Models & Cloud.",
+    402: "The credits of this account or of its key do not cover the request: https://openrouter.ai/settings/credits",
+    429: "Wait a little, or take another model. How many requests free models allow: https://openrouter.ai/docs/api/reference/limits",
+    502: "The model is down at the moment. Try again later, or take another one.",
+    503: "Nobody who runs this model fits the settings of your account: https://openrouter.ai/settings/privacy",
+}
+
+
 class CloudRefusal(urllib.error.HTTPError):
     """An HTTP error of Claude or Gemini, or of the server that a person uses in their place, with the server's own words.
 
@@ -298,15 +364,17 @@ class CloudRefusal(urllib.error.HTTPError):
         unknown = kind in ("not_found_error", "NOT_FOUND") or service == OPENAI and _code(said) == "model_not_found"
         if is_official(service, address, path) and exc.code == 404 and unknown:
             self.plain = f"{name} does not offer the model {model} any more, or not to you, or the name is misspelled."
-            if model != default:
-                self.instead = f"{service}/{default}"
-                self.plain += f" Enter {default} instead."
+            if (new := SUCCESSORS[service].get(model, default)) != model:  # the one that the maker names, if it names one
+                self.instead = f"{service}/{new}"
+                self.plain += f" Enter {new} instead."
             self.plain += f" All current names: {MODEL_PAGES[service]} ({name}'s own words: {message})"
         else:
             self.plain = f"{who_answers(service, address, path)} refused the request (HTTP {exc.code}): {message}"
             if 300 <= exc.code < 400 and (to := (exc.headers or {}).get("Location")):
                 to = shown_address(urllib.parse.urljoin(address, to))
                 self.plain += f" (It sends on to {to}. KVDeck does not follow, so that no key goes there. If that is the right address, name it.)"
+            if service == OPENROUTER and model and exc.code in _OPENROUTER_HELP:
+                self.plain = f"{self.plain.rstrip('.')}. {_OPENROUTER_HELP[exc.code]}"
             if exc.code in (401, 403) and not key:
                 self.plain += f" (KVDeck has no key to send: {KEY_VARIABLES[service]} is not set.)"
         super().__init__(exc.url, exc.code, self.plain, exc.headers, io.BytesIO(said))

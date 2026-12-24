@@ -1,4 +1,4 @@
-"""A question of Studio's chat for Claude, Gemini or OpenAI, when the person has chosen that model for the conversation.
+"""A question of Studio's chat for Claude, Gemini, OpenAI or OpenRouter, when the person has chosen that model for the conversation.
 
 A service has no memory bricks, so the loaded files go along as text. The order is the one that a service's cache needs: what
 stays the same comes first (instructions and tools, files, the conversation so far), and the new question is last.
@@ -9,7 +9,7 @@ from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.studio import brick_fronts as bf
 from kvlink.studio import stopping
-from kvlink.studio.cloud_models import CHARS_PER_TOKEN, CLAUDE, OPENAI, is_official, openai_input_limit
+from kvlink.studio.cloud_models import CHARS_PER_TOKEN, CLAUDE, OPENAI, OPENROUTER, is_official, openai_input_limit
 
 INSTRUCTIONS = (
     "You are the assistant in KVDeck Studio, a workspace for code and writing on the person's own computer. The files that the "
@@ -27,11 +27,11 @@ def _tokens(texts: Iterable[str]) -> int:
 def _room(adapter: Any) -> Optional[int]:
     """The input tokens that one request may have. None: nobody says it, so all files go, and the service says if it is too much."""
     service, model = adapter.answers_as["service"], adapter.answers_as["model"]
-    if service != OPENAI:
+    if service not in (OPENAI, OPENROUTER):
         return adapter.input_limit(model)
-    if is_official(service, adapter.base_url):
+    if service == OPENAI and is_official(service, adapter.base_url):
         return openai_input_limit(model)
-    window = adapter._resolve_max_model_len()
+    window = adapter._resolve_max_model_len()  # OpenRouter's own list, or what a server of the person's says
     return max(1024, window * 3 // 4) if window else None
 
 

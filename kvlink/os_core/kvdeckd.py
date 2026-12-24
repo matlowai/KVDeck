@@ -1950,7 +1950,7 @@ class KVDeckDaemon:
             payload = dict(body)
 
             # Standing order: zero thinking_token_budget & enforce 262,144 default output allowance (65,536 floor),
-            # dynamically context-fitting to max_model_len - prompt_est - 1024 on 128k servers like Igor.
+            # dynamically context-fitting to max_model_len - prompt_est - 1024 on 128k servers.
             for banned_k in ("thinking_token_budget", "thinking_budget", "max_thinking_tokens"):
                 payload.pop(banned_k, None)
             raw_mt = payload.get("max_tokens")
@@ -2452,7 +2452,7 @@ def build_kvdeckd_arg_parser() -> argparse.ArgumentParser:
         "--sidecar-url",
         dest="sidecar",
         default=os.environ.get("KVDECK_SIDECAR_URL", None),
-        help="Optional sidecar URL for loop-rescue & blind /check red-teaming (e.g. Igor :18820)",
+        help="Optional address of a second model server for loop-rescue & blind /check red-teaming",
     )
     parser.add_argument("--sidecar-model", default=None, help="Optional sidecar model ID override")
     parser.add_argument("--no-loop-guard", action="store_true", help="Disable live `<think>` loop inspection on proxied streams")
@@ -2558,6 +2558,8 @@ def build_daemon_from_args(args: argparse.Namespace) -> tuple[KVOSRuntime, KVDec
         if not split_model_spec(oracle_spec)[0] and "/" not in oracle_spec:
             oracle_spec = f"openai/{oracle_spec}"  # the help says so
         oracle_adapter = create_adapter_from_spec(oracle_spec, is_thinking_model=True)
+        if said := getattr(oracle_adapter, "preset_said", ""):
+            print(f"[kvdeckd] For /ask: {said}", file=sys.stderr, flush=True)
 
     ephemeral_dir: Optional[tempfile.TemporaryDirectory[str]] = None
     eff_state_dir: Optional[Path] = None
