@@ -32,10 +32,14 @@ This class file turns them into links and checks them:
   ],
   "order": "chapter",
   "checks": [
-    {"name": "Nobody has this name", "form": "unknown", "field": "characters"},
-    {"name": "No viewpoint", "form": "missing", "field": "pov", "in": ["scenes"]},
-    {"name": "Never paid", "form": "alone", "kind": "pays", "in": ["promises"]},
-    {"name": "Paid too early", "form": "early", "kind": "pays"}
+    {"name": "Unknown character", "form": "unknown", "field": "characters",
+     "say": "{name} is in this scene, but has no character sheet. A typo, or somebody new?"},
+    {"name": "Whose eyes?", "form": "missing", "field": "pov", "in": ["scenes"],
+     "say": "This scene does not say through whose eyes we see it."},
+    {"name": "Promise not kept", "form": "alone", "kind": "pays", "in": ["promises"],
+     "say": "No scene keeps this promise yet."},
+    {"name": "Too early", "form": "early", "kind": "pays",
+     "say": "This scene pays off {file}, but comes before it was set up."}
   ]
 }
 ```
@@ -73,6 +77,8 @@ If a name could mean two files, no link is made. If you write `links`, they repl
 | `missing` | A file without this field | `field`, `in` |
 | `alone` | A file that has no link of this kind. With `other`, no link with a file in those folders | `kind`, `in` |
 | `early` | A file that stands before one that it needs | `kind`, and `order` at the top level: the field with the number |
+
+Add `say` to tell the finding in your own words: `{"name": "Never paid", "form": "alone", "kind": "pays", "in": ["promises"], "say": "No scene keeps this promise yet."}`. In it `{name}` stands for the name that was not found (`unknown`), and `{file}` for the file that is needed (`early`).
 
 For code, `alone` finds source files that no test imports: `{"name": "No test", "form": "alone", "kind": "imports", "in": ["src"], "other": ["tests"]}`.
 

@@ -12,7 +12,8 @@ to run over them. It is data only. It cannot run anything, and it cannot show wh
 A link goes from the file that has the field to the file that is named there, or the other way round with `"from": "target"`.
 With `folders` a name is looked for among the sheets in these folders ("Ada Lee" is ada_lee.md), without them it is a path.
 The forms: `unknown`, a name that fits no file; `missing`, a field that is not there; `alone`, a file that has no link of a
-kind (`other`: with a file in one of these folders); `early`, a file that stands before one that it needs.
+kind (`other`: with a file in one of these folders); `early`, a file that stands before one that it needs. With `say` a check
+tells the person in the project's own words what it found; `{name}` and `{file}` stand for the name and the other file.
 
 Without the file, or without `links` in it, the links are the ones that Studio always made.
 """
@@ -58,6 +59,10 @@ class Check:
     about: str  # a field or a kind
     folders: tuple[str, ...] = ()
     other: tuple[str, ...] = ()
+    say: str = ""  # the finding in the project's own words, for the person
+
+    def in_words(self, text: str, name: str = "", file: str = "") -> str:
+        return re.sub(r"\{(name|file)\}", lambda m: {"name": name, "file": file}[m[1]], self.say) or text
 
     def covers(self, rel: str) -> bool:
         return not self.folders or _within(rel, self.folders)
@@ -131,7 +136,8 @@ def read_rules(text: str) -> Rules:
         form, name = entry.get("form"), str(entry.get("name") or "").strip()[:80]
         if not name or form not in FORMS:
             raise ValueError(f'a check has a "name" and a "form" out of {", ".join(FORMS)}: {json.dumps(entry)[:120]}')
-        check = Check(name, form, word(entry, FORMS[form]), folders(entry, "in"), folders(entry, "other"))
+        check = Check(name, form, word(entry, FORMS[form]), folders(entry, "in"), folders(entry, "other"),
+                      " ".join(str(entry.get("say") or "").split())[:160])
         if form == "unknown" and check.about not in {r.field for r in rules.links}:
             raise ValueError(f'"{name}" asks for names in "{check.about}", but no link is made from that field')
         if FORMS[form] == "kind" and check.about not in rules.kinds:

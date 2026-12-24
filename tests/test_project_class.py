@@ -289,3 +289,18 @@ def test_the_list_in_chronicler(tmp_path: Path, rules: object, shown: bool) -> N
     assert ("&quot;Bob&quot; fits no file" in out["first"]) is shown and ("found nothing new" in out["last"]) is not shown
     assert out["opened"] == (["binder", "scenes/three.md"] if shown else []) and out["back"] == (12 if shown else 0)
     assert "class.json is not used" in out["damaged"]
+
+
+def test_a_check_speaks_in_the_words_of_the_project(tmp_path: Path) -> None:
+    said = {"unknown": "{name} has no sheet. {weird} {0}", "missing": "Through  whose\neyes?", "alone": "x" * 500, "early": "Pays {file} too soon"}
+    plain = project(tmp_path / "plain", STORY_FILES, STORY)
+    own = project(tmp_path / "own", STORY_FILES, {**STORY, "checks": [{**c, "say": said[c["form"]]} for c in STORY["checks"]]})
+    try:
+        before, after = plain.check_project()["findings"], own.check_project()["findings"]
+    finally:
+        plain.close()
+        own.close()
+    text = {f["form"]: f["text"] for f in after}
+    assert text == {"unknown": "Bob has no sheet. {weird} {0}", "missing": "Through whose eyes?", "alone": "x" * 160,
+                    "early": "Pays promises/the_letter.md too soon"}
+    assert [(f["note"], f["quote"], f["check"]) for f in before] == [(f["note"], f["quote"], f["check"]) for f in after]

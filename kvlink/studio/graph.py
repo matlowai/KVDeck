@@ -1029,14 +1029,15 @@ class StudioGraph:
                     for eid, name in dict.fromkeys((e, n) for e in files for f, n in self._tables.nobody.get(e, ()) if f == check.about):
                         if check.covers(files[eid][0]):
                             said = f'"{name}" fits no file, or more than one'
-                            found(check, eid, said, said, name)
+                            found(check, eid, check.in_words(said, name=name), said, name)
                 elif check.form == "missing":
                     for eid in covered:
                         ent = files[eid][1]
                         value = self._value_of(ent, check.about)
                         cut = value is not None and "mark" not in (ent.seen or {})  # it is there, and a cut hides it
                         if "word_count" in ent.meta and value in (None, "", []) and not cut:
-                            found(check, eid, f'No "{check.about}" in its head', f'No "{check.about}" in its head')
+                            said = f'No "{check.about}" in its head'
+                            found(check, eid, check.in_words(said), said)
                 elif check.form == "alone":
                     linked: set[str] = set()
                     for e in self.edges:
@@ -1048,7 +1049,8 @@ class StudioGraph:
                     with_whom = f" with a file in {' or '.join(check.other)}" if check.other else ""
                     for eid in covered:
                         if eid not in linked:
-                            found(check, eid, f'No link "{check.about}"{with_whom}', f'No link "{check.about}"{with_whom}')
+                            said = f'No link "{check.about}"{with_whom}'
+                            found(check, eid, check.in_words(said), said)
                 else:
                     for e in self.edges:
                         a, b = (e.to_id, e.from_id) if rules.kinds.get(e.rel) else (e.from_id, e.to_id)  # a needs b
@@ -1056,7 +1058,7 @@ class StudioGraph:
                             continue
                         x, y = number(a), number(b)
                         if x is not None and y is not None and x < y:
-                            found(check, a, f"Stands at {x:g}, but needs {files[b][0]}, which stands at {y:g}",
+                            found(check, a, check.in_words(f"Stands at {x:g}, but needs {files[b][0]}, which stands at {y:g}", file=files[b][0]),
                                   f'Stands before what it needs ("{check.about}")', "", x, y, b)
             return sorted(out, key=lambda f: (f["check"], f["path"], f["quote"]))
 
