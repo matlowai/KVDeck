@@ -5,8 +5,10 @@ with or without quotes, `#`, capitals and comments, `tag:` and `tags:`, and `pri
 """
 from __future__ import annotations
 
+import os
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -25,12 +27,20 @@ def settled(changed_ns: int, looked_ns: int) -> bool:
 
 def plain_tag(tag: object) -> str:
     """As tags are compared: no `#`, no quotes, small letters."""
-    return str(tag).strip().strip("'\"").strip().lstrip("#").strip().lower()
+    return _plain(str(tag))
+
+
+@lru_cache(maxsize=4096)
+def _plain(tag: str) -> str:
+    return tag.strip().strip("'\"").strip().lstrip("#").strip().lower()
 
 
 def head_of(text: str) -> Optional[list[str]]:
     """The lines of the head. None: there is none, or it does not end."""
-    lines = text.lstrip("\ufeff \t\r\n").splitlines()
+    top = text.lstrip("\ufeff \t\r\n")
+    if not top.lstrip().startswith("---"):
+        return None  # nearly every file, and asked before every question: without cutting the whole text into lines
+    lines = top.splitlines()
     if not lines or lines[0].strip() != "---":
         return None
     for i, line in enumerate(lines[1:], 1):
@@ -107,21 +117,21 @@ class HeadReader:
     def __init__(self) -> None:
         self._known: dict[str, tuple[tuple[int, ...], frozenset[str]]] = {}
 
-    def tags(self, path: Path) -> frozenset[str]:
+    def tags(self, path: Path | str) -> frozenset[str]:
         try:
             looked = time.time_ns()
-            st = path.stat()
+            st = os.stat(path)
             now = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
             known = self._known.get(str(path))
             if known is not None and known[0] == now:
                 return known[1]
-            with path.open("rb") as f:
+            with open(path, "rb") as f:
                 data = f.read(4096)
                 if data.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"---"):
                     data += f.read(LONGEST_HEAD)
         except OSError:
             return frozenset()
-        tags = frozenset(tags_of(data.decode("utf-8", errors="replace"), path.name))
+        tags = frozenset(tags_of(data.decode("utf-8", errors="replace"), os.path.basename(path)))
         if settled(max(st.st_mtime_ns, st.st_ctime_ns), looked):
             self._known[str(path)] = (now, tags)
         else:

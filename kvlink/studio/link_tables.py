@@ -23,6 +23,8 @@ class Entities(dict):
         self.place: dict[str, int] = {}  # the order in which they came
         self.touched: dict[str, bool] = {}  # id -> whether it was taken out in the meantime
         self._next = 0
+        self._uri: dict[str, str] = {}
+        self._at: dict[str, dict[str, None]] = {}  # address -> the ids that have it
 
     def __setitem__(self, eid: str, ent: Any) -> None:
         super().__setitem__(eid, ent)
@@ -33,6 +35,7 @@ class Entities(dict):
     def __delitem__(self, eid: str) -> None:
         super().__delitem__(eid)
         del self.place[eid]
+        self._moved(eid, None)
         self.touched[eid] = True
 
     def pop(self, eid: str, *default: Any) -> Any:
@@ -44,6 +47,23 @@ class Entities(dict):
 
     def touch(self, eid: str) -> None:
         self.touched.setdefault(eid, False)
+        if eid in self:
+            self._moved(eid, getattr(self[eid], "uri", None))
+
+    def _moved(self, eid: str, uri: Optional[str]) -> None:
+        before = self._uri.pop(eid, None)
+        if before is not None and before != uri:
+            self._at[before].pop(eid)
+            if not self._at[before]:
+                del self._at[before]
+        if uri is not None:
+            self._uri[eid] = uri
+            self._at.setdefault(uri, {})[eid] = None
+
+    def at(self, uri: str) -> list[Any]:
+        """Those with this address, in the order in which they came. Asked for every file, so without a look at all entities."""
+        ids = self._at.get(uri, ())
+        return [self[i] for i in (sorted(ids, key=self.place.__getitem__) if len(ids) > 1 else ids)]
 
     def _not_so(self, *a: Any, **k: Any) -> Any:
         raise TypeError("Put entities in and take them out one by one")

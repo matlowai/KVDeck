@@ -8,7 +8,7 @@ mounted. A brick keeps its front when it is moved, taken out or put back: it is 
 """
 from __future__ import annotations
 
-import copy
+import functools
 import hashlib
 import json
 import os
@@ -68,6 +68,27 @@ RECIPE = "chain"
 
 def sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+class LateText:
+    """The text of a front, put together when somebody needs it, and its hash, which is worked out once for the same pieces.
+
+    A front holds all files before its own. Those of 400 files of 4 KB make 340 MB, and nearly always the hash is enough.
+    """
+
+    __slots__ = ("_make", "sha")
+
+    def __init__(self, make: Callable[[], str], known: dict[tuple[str, ...], str], pieces: tuple[str, ...]) -> None:
+        self._make = make
+        found = known.get(pieces)
+        if found is None:
+            if len(known) >= 8192:
+                known.clear()
+            found = known[pieces] = sha(make())
+        self.sha = found
+
+    def __str__(self) -> str:
+        return self._make()
 
 
 _FILLER = re.compile(r"\n#(?: x)*\n\Z")  # written by HeliosAdapter.whole_pages
@@ -154,6 +175,11 @@ def copy_of(rec: Mapping[str, Any]) -> dict[str, Any]:
     return own(dict(rec))
 
 
+def same_pieces(rec: Mapping[str, Any]) -> dict[str, Any]:
+    """A record of its own that names the same pieces: they are never changed."""
+    return {**rec, "files": list(rec["files"])}
+
+
 def holds(rec: Mapping[str, Any], brick_id: str, files: Iterable[str] = ()) -> bool:
     """True when the front contains text of that brick, or of any of those files under another brick's name."""
     wanted = set(files)
@@ -175,7 +201,7 @@ def make_front(
     `top` ends slot 0 on a whole page. How much that takes depends on the system prompt, so the record keeps slot 0
     without it and only notes that all pieces of this front end on whole pages.
     """
-    rec = {"recipe": RECIPE, "slot0": dict(slot0), "files": [dict(p) for p in files], "body": sha(body), "changes": 0}
+    rec = {"recipe": RECIPE, "slot0": slot0, "files": list(files), "body": sha(body), "changes": 0}
     first, rest = texts[slot0["sha"]], [texts[p["sha"]] for p in files]
     rec["front"] = sha(RECIPES[RECIPE](first, rest, body))
     rec["pages"] = top is not None
@@ -216,6 +242,8 @@ class FrontStore:
         self.recs: dict[str, dict[str, Any]] = {}
         self.threads: dict[str, dict[str, dict[str, Any]]] = {}
         self._bodies: dict[str, str] = {}
+        self._sums: dict[tuple[str, ...], str] = {}  # hashes of pieces -> hash of the text they make
+        self._pieces: dict[str, dict[str, Any]] = {}  # see `_shared`
         self._others: dict[str, str] = {}  # the same of bricks that were taken out
         self.forgotten = 0  # how often something was forgotten; fronts planned before the last time may not be published
         # Second versions, in memory only: after a restart a file that comes back costs one compile.
@@ -232,6 +260,8 @@ class FrontStore:
                 self.threads = {
                     str(t): {str(k): v for k, v in rows.items() if self._well_formed(v)} for t, rows in raw["threads"].items()
                 }
+                for rec in (*self.recs.values(), *(r for rows in self.threads.values() for r in rows.values())):
+                    rec["slot0"], rec["files"] = self._shared(rec["slot0"]), [self._shared(p) for p in rec["files"]]
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 self.recs, self.threads = {}, {}
 
@@ -278,6 +308,24 @@ class FrontStore:
         except (TypeError, KeyError):
             return False
 
+    # --- pieces ---
+
+    def _shared(self, piece: Mapping[str, Any]) -> dict[str, Any]:
+        """The one object for this piece. Every front names all files before its own, so 400 files are named 80,000 times:
+        with one object each, going through them costs next to nothing. A piece is never changed, only replaced."""
+        key = json.dumps(piece, sort_keys=True)
+        return self._pieces.setdefault(key, piece if type(piece) is dict else dict(piece))
+
+    def pieces(self, brick_ids: Iterable[str], slot0: bool = False) -> list[dict[str, Any]]:
+        """What stands in the fronts in use of these bricks, each piece once."""
+        found: dict[int, dict[str, Any]] = {}
+        with self._lock:
+            for rec in filter(None, map(self.recs.get, brick_ids)):
+                if slot0:
+                    found[id(rec["slot0"])] = rec["slot0"]
+                found.update(zip(map(id, rec["files"]), rec["files"]))
+            return list(found.values())
+
     # --- text pieces ---
 
     def put(self, text: str) -> str:
@@ -318,9 +366,9 @@ class FrontStore:
                 text = self.text(key) if text is None else text
                 if text is None:
                     return None
-                if len(self._runs) >= 256:
+                if len(self._runs) >= 1024:  # more than a deck has files, or they are worked out again and again
                     self._runs.clear()
-                if len(self._shares) >= 65536:
+                if len(self._shares) >= 1 << 19:
                     self._shares.clear()
                 found = self._runs[key] = word_runs(text)
             return found
@@ -415,9 +463,9 @@ class FrontStore:
 
     def _set(self, brick_id: str, rec: Mapping[str, Any]) -> None:
         """Use this front from now on and keep the one it replaces."""
-        same = lambda r: [p["sha"] for p in (r["slot0"], *r["files"])] == [p["sha"] for p in (rec["slot0"], *rec["files"])]
+        same = lambda r: r["files"] == rec["files"] and r["slot0"] == rec["slot0"] or [p["sha"] for p in (r["slot0"], *r["files"])] == [p["sha"] for p in (rec["slot0"], *rec["files"])]
         rest = [r for r in self.versions(brick_id) if not same(r)] if REPAIR_SHARED else []
-        self.recs[brick_id] = copy_of(rec)
+        self.recs[brick_id] = same_pieces(rec)
         self.older[brick_id] = rest[: KEEP_VERSIONS - 1]
         if not self.older[brick_id]:
             del self.older[brick_id]
@@ -435,21 +483,29 @@ class FrontStore:
 
     def rebuild(
         self, rec: Mapping[str, Any], body: str, top: Optional[Callable[[str], str]] = None
-    ) -> Optional[tuple[str, dict[str, Any]]]:
+    ) -> Optional[tuple[LateText, dict[str, Any]]]:
         """The exact front again, for the same or an edited body.
 
         None when a piece is gone, the recipe is another one, or the pieces were not made to fill whole pages as now.
         """
         if rec["recipe"] != RECIPE or bool(rec.get("pages")) != (top is not None):
             return None
-        texts = [self.text(p["sha"]) for p in (rec["slot0"], *rec["files"])]
-        if any(t is None for t in texts):
+        names = (rec["slot0"]["sha"], *[p["sha"] for p in rec["files"]])
+        with self._lock:
+            texts = [self._texts.get(n) for n in names]
+            if None in texts:  # perhaps on disk
+                texts = [self.text(n) for n in names]
+        if None in texts:
             return None
-        text = RECIPES[RECIPE](texts[0], texts[1:], body)  # type: ignore[arg-type]
-        if rec["body"] == sha(body) and rec["front"] != sha(text):
+        first, rest = texts[0], texts[1:]
+        of_body = sha(body)
+        text = LateText(functools.partial(RECIPES[RECIPE], first, rest, body), self._sums, (RECIPE, of_body, *names))  # type: ignore[arg-type]
+        if rec["body"] == of_body and rec["front"] != text.sha:
             return None
-        new = {**copy_of(rec), "front": sha(text), "body": sha(body)}
-        return (RECIPES[RECIPE](top(texts[0]), texts[1:], body) if top else text), new  # type: ignore[arg-type]
+        new = {**same_pieces(rec), "front": text.sha, "body": of_body}
+        if top and (whole := top(first)) != first:  # type: ignore[arg-type]
+            text = LateText(functools.partial(RECIPES[RECIPE], whole, rest, body), self._sums, (RECIPE, of_body, sha(whole), *names[1:]))
+        return text, new
 
     def has_old_lines(self, rec: Mapping[str, Any], now: Mapping[str, str], texts: Mapping[str, str]) -> bool:
         """Whether this front holds a line that its file does not have any more. `now`: the present text of files, by hash."""
@@ -513,23 +569,22 @@ class FrontStore:
         `bodies` are the hashes of all shared bricks joined now, `others` those of bricks that were taken out. Returns the
         bricks that are not joined and lost their front, because it held a deleted line.
         """
-        for rec in recs.values():
-            for piece in (rec["slot0"], *rec["files"]):
-                if piece["sha"] in texts:
-                    self.put(texts[piece["sha"]])
+        for name in {p["sha"] for rec in recs.values() for p in (rec["slot0"], *rec["files"])}:
+            if name in texts and name not in self._texts:
+                self.put(texts[name])
         with self._lock:
-            before = json.dumps(self.recs, sort_keys=True)
+            before = {i: dict(r) for i, r in self.recs.items()}
             edited = {i for i, h in bodies.items() if self._bodies.get(i, h) != h}
             for i, rec in recs.items():
                 self._set(i, rec)
-            for rec in self.recs.values():
+            for rec in self.recs.values() if edited else ():
                 rec["changes"] = int(rec.get("changes") or 0) + sum(
                     1 for piece in rec["files"] if piece["id"] in edited and piece["sha"] != bodies[piece["id"]]
                 )
             self._bodies.update(bodies)
             self._others = dict(others)
             gone = self._drop_old_lines(bodies, texts)
-            dirty = before != json.dumps(self.recs, sort_keys=True)
+            dirty = before != self.recs
         if dirty:
             self.save()
         return gone
@@ -565,7 +620,7 @@ class FrontStore:
         with self._lock:
             rec = self.recs.get(old_id)
             if EDIT_KEEPS_FRONT and rec is not None and new_id not in front_ids(rec):
-                self.recs[new_id] = copy_of(rec)
+                self.recs[new_id] = same_pieces(rec)
 
     # --- the plan ---
 
@@ -589,7 +644,8 @@ class FrontStore:
         again: Optional[str] = None,
         waiting: Optional[list[str]] = None,
         spare: Collection[tuple[str, str]] = (),
-    ) -> dict[str, tuple[str, dict[str, Any]]]:
+        late_text: bool = False,
+    ) -> dict[str, tuple[str | LateText, dict[str, Any]]]:
         """Front text and record for every one of these bricks. The rule of the studio and of `kvdeck chat`.
 
         `bricks` are in the order they are joined, without slot 0, `body` their texts by id. `slot0` is the piece that stands
@@ -601,9 +657,14 @@ class FrontStore:
         A front that holds a file which shares wording with the brick and is not joined now does not fit. Of the versions
         of a brick, the one that fits with the most joined files is used. Without one the brick keeps what it has, so
         that nobody waits, and is added to `waiting`; `again` is the one to compile now. No `waiting`: all are compiled.
+        With `late_text`, the text of a front that was there before is a `LateText`.
         """
         seen: dict[tuple[str, str], bool] = {}
-        pieces = {str(b["id"]): piece_of(b, body[str(b["id"])], texts) for b in bricks}
+        stands: dict[int, Mapping[str, Any]] = {}  # pieces that may stand before every shared brick
+        top = functools.lru_cache(maxsize=None)(top) if top else None  # slot 0 is the same for nearly all
+        with self._lock:
+            slot0 = self._shared(slot0)
+            pieces = {str(b["id"]): self._shared(piece_of(b, body[str(b["id"])], texts)) for b in bricks}
 
         def visible(p: Mapping[str, Any]) -> bool:
             key = (str(p["id"]), str(p["sha"]))
@@ -619,6 +680,16 @@ class FrontStore:
             ):
                 return False
             return visible(p)
+
+        def all_may_stand(rec: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+            pieces = (rec["slot0"], *rec["files"])
+            if is_private(b):
+                return all(may_stand_before(p, b) for p in pieces)
+            new = [p for p in pieces if id(p) not in stands]  # every file stands before all later ones: one answer is enough
+            if not all(may_stand_before(p, b) for p in new):
+                return False
+            stands.update((id(p), p) for p in new)
+            return True
 
         shared = [b for b in bricks if not is_private(b)]
         shared_ids = {str(b["id"]) for b in shared}
@@ -637,10 +708,11 @@ class FrontStore:
                 return None  # a file the user put "always first" replaces slot 0 itself
             if is_private(b) and not shared_ids <= front_ids(rec):
                 return None  # no shared brick is ever compiled behind a private one, so the private one has to follow
-            if not all(may_stand_before(p, b) for p in (rec["slot0"], *rec["files"])):
+            if not all_may_stand(rec, b):
                 hidden.append((bid, str(rec["front"])))
                 return None
-            return self.rebuild(rec, body[bid], top)
+            again = self.rebuild(rec, body[bid], top)
+            return again if again is None or late_text else (str(again[0]), again[1])
 
         def place(bid: str, version: tuple[str, dict[str, Any]]) -> None:
             plan[bid] = version
@@ -648,7 +720,11 @@ class FrontStore:
                 lean[bid] = leans_on(bid, version[1])
 
         def leans_on(bid: str, rec: Mapping[str, Any]) -> set[str]:
-            return {p["id"] for p in rec["files"] if p["id"] in joined and self.shares(joined[bid], p["sha"], texts)}
+            mine, known = joined[bid], self._shares
+            return {
+                p["id"] for p in rec["files"]
+                if p["id"] in joined and (known.get((mine, p["sha"])) or (mine, p["sha"]) not in known and self.shares(mine, p["sha"], texts))
+            }
 
         def behind(bid: str, without: Collection[str] = ()) -> set[str]:
             """This brick and those in the plan that lean on its wording, directly or through another."""
@@ -662,7 +738,7 @@ class FrontStore:
 
         def loops(bid: str, rec: Mapping[str, Any]) -> bool:
             """Two bricks that each hold "the same as in the other" could not be quoted, though both are joined."""
-            return bool(leans_on(bid, rec) & behind(bid, without=broken))
+            return bool((needs := leans_on(bid, rec)) and needs & behind(bid, without=broken))
 
         lean: dict[str, set[str]] = {}
         hidden: list[tuple[str, str]] = []
@@ -715,7 +791,9 @@ class FrontStore:
             for n, b in enumerate(shared):
                 for a in shared[:n]:
                     one, two = str(a["id"]), str(b["id"])
-                    if {one, two} & {*broken, *found} or not {one, two} <= knows.keys() or one in knows[two] or two in knows[one]:
+                    if two in knows and one in knows[two]:
+                        continue  # nearly every pair
+                    if {one, two} & {*broken, *found} or not {one, two} <= knows.keys() or two in knows[one]:
                         continue
                     if self.alike(joined[one], joined[two], texts):
                         if one not in behind(two) and may_stand_before(pieces[one], b):
@@ -803,7 +881,7 @@ class FrontStore:
 
     def save_thread(self, thread_id: str, brick_ids: Iterable[str]) -> None:
         with self._lock:
-            rows = {i: copy_of(self.recs[i]) for i in brick_ids if i in self.recs}
+            rows = {i: same_pieces(self.recs[i]) for i in brick_ids if i in self.recs}
             if self.threads.get(thread_id) == rows:
                 return
             self.threads[thread_id] = rows
@@ -816,7 +894,7 @@ class FrontStore:
 
     def copy_thread(self, parent_id: str, child_id: str) -> None:
         with self._lock:
-            self.threads[child_id] = copy.deepcopy(self.threads.get(parent_id) or {})
+            self.threads[child_id] = {i: same_pieces(r) for i, r in (self.threads.get(parent_id) or {}).items()}
         self.save()
 
     def forget_thread(self, thread_id: str) -> None:
@@ -832,6 +910,8 @@ class FrontStore:
 
         Returns the bricks whose front in use held it.
         """
+        from kvlink.join_table import _names_known
+
         files = [f for f in files if f]
         with self._lock:
             self.forgotten += 1
@@ -850,6 +930,8 @@ class FrontStore:
             self._shares.clear()
             self._alike.clear()
             self._lost.clear()
+            self._sums.clear()
+            _names_known.clear()
             for rows in self.threads.values():
                 for i in [i for i, rec in rows.items() if i == brick_id or holds(rec, brick_id, files)]:
                     del rows[i]
@@ -871,6 +953,7 @@ class FrontStore:
             every = [*self.recs.values(), *(r for rows in self.older.values() for r in rows), *(r for rows in self.threads.values() for r in rows.values())]
             used = {p["sha"] for r in every for p in (r["slot0"], *r["files"])}
             self._texts = {k: v for k, v in self._texts.items() if k in used}
+            self._pieces = {k: p for k, p in self._pieces.items() if p["sha"] in used}
             if self._dir and self._dir.is_dir():
                 for f in self._dir.iterdir():
                     if f.suffix in (".txt", ".tmp") and f.stem not in used:
@@ -885,7 +968,21 @@ class FrontStore:
         with self._lock:
             if not self._path:
                 return True
-            payload = json.dumps({"version": 1, "bricks": self.recs, "threads": self.threads}, ensure_ascii=False)
+            pieces: dict[int, str] = {}
+
+            def as_json(p: Mapping[str, Any]) -> str:
+                return pieces.get(id(p)) or pieces.setdefault(id(p), json.dumps(p, ensure_ascii=False))
+
+            def rows_as_json(rows: Mapping[str, Mapping[str, Any]]) -> str:  # as json.dumps writes it, but every piece only once
+                return "{" + ", ".join([
+                    json.dumps(i, ensure_ascii=False) + ": {" + ", ".join([
+                        json.dumps(k) + ": " + (as_json(v) if k == "slot0" else f"[{', '.join(map(as_json, v))}]" if k == "files" else json.dumps(v, ensure_ascii=False))
+                        for k, v in rec.items()
+                    ]) + "}" for i, rec in rows.items()
+                ]) + "}"
+
+            threads = ", ".join([json.dumps(t, ensure_ascii=False) + ": " + rows_as_json(rows) for t, rows in self.threads.items()])
+            payload = '{"version": 1, "bricks": ' + rows_as_json(self.recs) + ', "threads": {' + threads + "}}"
             try:
                 self._write(self._path, payload.encode("utf-8", errors="surrogatepass"))
                 return True

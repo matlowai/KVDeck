@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory
+from kvlink.studio.brick_fronts import LateText
 
 # Hard Standing Order: 256k default output ceiling (64k absolute floor) for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
@@ -1064,7 +1065,7 @@ def _inspect_helios_cgroup(port: int = 8010, proc_root: Path = Path("/proc"), cg
     my_pid = os.getpid()
     port_str = str(port)
     try:
-        entries = list(proc_root.iterdir())
+        entries = os.listdir(proc_root)
     except Exception as e:
         return {
             "pid": None,
@@ -1076,14 +1077,15 @@ def _inspect_helios_cgroup(port: int = 8010, proc_root: Path = Path("/proc"), cg
             "error": str(e),
         }
 
-    for ent in entries:
-        if not ent.name.isdigit():
+    for name in entries:
+        if not name.isdigit():
             continue
-        pid = int(ent.name)
+        pid = int(name)
         if pid == my_pid:
             continue
         try:
-            cmd = (ent / "cmdline").read_bytes().decode("utf-8", errors="replace").replace("\x00", " ").strip()
+            with open(f"{proc_root}/{name}/cmdline", "rb", buffering=0) as f:
+                cmd = f.read().decode("utf-8", errors="replace").replace("\x00", " ").strip()
         except Exception:
             continue
         if not cmd:
@@ -1096,7 +1098,7 @@ def _inspect_helios_cgroup(port: int = 8010, proc_root: Path = Path("/proc"), cg
         if not is_helios or "kvlink.studio" in low or "python" in low.split()[0]:
             continue
         try:
-            cg_raw = (ent / "cgroup").read_text(encoding="utf-8", errors="replace")
+            cg_raw = (proc_root / name / "cgroup").read_text(encoding="utf-8", errors="replace")
         except Exception:
             continue
         rel_cg = None
@@ -1503,6 +1505,7 @@ class HeliosAdapter:
         self._plans: set[_ReaderPlan] = set()
         self._managed: set[str] = set()
         self.fits_pages: Optional[bool] = None  # whether the server has a tokenizer; None: not known yet
+        self._late_sums: dict[str, str] = {}  # hash of the text of a front -> the short one in the names of bricks
         self._page_fits: dict[tuple[str, Optional[str]], str] = {}  # hash of a text -> what is added at its end, never the text
         self._reloaded: set[str] = set()
         self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
@@ -2512,10 +2515,21 @@ class HeliosAdapter:
         t0 = time.perf_counter()
         promoter_present = has_promoter_header(body_text)
         safe_body, neutralized_count = _sanitize_brick_body_text_with_count(body_text)
-        primer_text = _sanitize_brick_body_text(primer_text) if primer_text else primer_text  # holds file text too
+        late, p_hash = (primer_text, self._late_sums.get(primer_text.sha)) if isinstance(primer_text, LateText) else (None, None)
+
+        def front() -> Optional[str]:
+            text = primer_text if late is None else str(late)
+            return _sanitize_brick_body_text(text) if text else text  # holds file text too
+
+        if p_hash is None:
+            safe_front = front()
+            p_hash = "root" if not safe_front else sha12(safe_front)
+            if late is not None:
+                if len(self._late_sums) >= 8192:
+                    self._late_sums.clear()
+                self._late_sums[late.sha] = p_hash
         eff_model = model_id or self._last_model_id or "default"
         m_hash = sha12(eff_model)[:6]
-        p_hash = "root" if not primer_text else sha12(primer_text)
         b_hash = sha12(safe_body)
         s_tag = sha12(system_prompt or "")
         cache_key = (brick_id, b_hash, eff_model, p_hash, s_tag)
@@ -2542,8 +2556,8 @@ class HeliosAdapter:
             cp = self._default_core_parameters()
             if cp is not None:
                 payload["core_parameters"] = cp
-            if primer_text:
-                payload["primer_text"] = primer_text
+            if safe_front := front() if late is None or p_hash != "root" else None:
+                payload["primer_text"] = safe_front
 
             st, res = self._post("/v1/kv/extract", payload, timeout=180)
             if st == 400 and "core_parameters" in payload and "not declared" in str(res):

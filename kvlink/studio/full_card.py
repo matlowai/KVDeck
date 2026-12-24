@@ -64,7 +64,9 @@ def named_in(text: str, files: Collection[str]) -> list[str]:
     low, found = text.lower(), {}
     for f in files:
         for name in (f, f.rsplit("/", 1)[-1]):
-            hit = re.search(rf"(?<![\w./-]){re.escape(name.lower())}(?![\w/-]|\.\w)", low)
+            if (name := name.lower()) not in low:
+                continue  # without a pattern: Python keeps 512 of them, so those of a big deck were made anew for every question
+            hit = re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w/-]|\.\w)", low)
             if hit:
                 found[f] = hit.start()
                 break

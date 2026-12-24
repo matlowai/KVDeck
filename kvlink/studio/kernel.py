@@ -800,6 +800,7 @@ class StudioKernel:
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
         self._active_brick_keys: dict[str, tuple[str, ...]] = {}
+        self._in_catalog: set[str] = set()  # bricks that the catalogue names since it was renewed last
         self._in_memory: set[str] = set()  # handles this Studio has moved to the computer's memory
         self._room_lock = threading.RLock()  # one at a time decides what leaves a full card
         self._used: dict[str, int] = {}  # brick -> a number that grows: loaded, edited, named in a question, read by the agent
@@ -5455,10 +5456,7 @@ class StudioKernel:
                 if ent_id and ent_id in self.graph.entities:
                     found_ent = self.graph.entities[ent_id]
                 else:
-                    for ge in self.graph.entities.values():
-                        if ge.uri == uri:
-                            found_ent = ge
-                            break
+                    found_ent = next(iter(self.graph.entities.at(uri)), None)
                 if found_ent is not None:
                     ent_id = found_ent.id
                     if graph_ent is None:
@@ -5513,14 +5511,13 @@ class StudioKernel:
             denied_tags = {plain_tag(t) for t in (*self.guardrails.denied_tags(), *extra_deny)} - {""}
         uri = f"file://{rel_posix}"
         with self.graph._lock:
-            for ent in self.graph.entities.values():
-                if ent.uri == uri:
-                    if any(self.guardrails.is_locked_by_name(p) for p in ent.also):
-                        return True, "The file was locked under the name that it had before"
-                    hit = sorted({plain_tag(t) for t in (ent.tags or [])} & denied_tags)
-                    if hit:
-                        return True, f"Entity carries denied tag(s): {', '.join(hit)}"
-        tags = tags_of(content, rel_posix) if content is not None else self._heads.tags(self.workspace_root / rel_posix)
+            for ent in self.graph.entities.at(uri):
+                if any(self.guardrails.is_locked_by_name(p) for p in ent.also):
+                    return True, "The file was locked under the name that it had before"
+                hit = sorted({plain_tag(t) for t in (ent.tags or [])} & denied_tags)
+                if hit:
+                    return True, f"Entity carries denied tag(s): {', '.join(hit)}"
+        tags = tags_of(content, rel_posix) if content is not None else self._heads.tags(os.path.join(str(self.workspace_root), rel_posix))
         hit = sorted(tags & denied_tags)
         return bool(hit), f"The head of the file carries denied tag(s): {', '.join(hit)}" if hit else ""
 
@@ -5539,6 +5536,10 @@ class StudioKernel:
 
     def _mode_in_view(self, rel_path: str, view: CallerView, content: Optional[str] = None, any_chapter: bool = False) -> Optional[str]:
         """What the rules allow with a path that this view may see, None if it may not see it."""
+        with self.guardrails.one_look():
+            return self._mode_now(rel_path, view, content, any_chapter)
+
+    def _mode_now(self, rel_path: str, view: CallerView, content: Optional[str], any_chapter: bool) -> Optional[str]:
         eff_view = self.resolve_view(view)
         mode, _, resolved, rel_posix = self.guardrails.evaluate_path_mode(rel_path)
         if resolved is None or mode == "deny":
@@ -5609,9 +5610,10 @@ class StudioKernel:
         found = (self.guardrails.evaluate_path_mode(n) for n in names)
         return {rel for _, _, resolved, rel in found if resolved is not None}
 
-    def loaded_files(self, view: CallerView) -> set[str]:
-        """The names of the loaded files that this view may see."""
-        return {f for b in list(self.active_bricks) for f in _files_of(b) if self.is_path_visible_in_view(f, view)}
+    def loaded_files(self, view: CallerView, but: Collection[str] = ()) -> set[str]:
+        """The names of the loaded files that this view may see. `but`: names that the caller has already."""
+        with self.guardrails.one_look():
+            return {f for f in {f for b in list(self.active_bricks) for f in _files_of(b)} if f not in but and self.is_path_visible_in_view(f, view)}
 
     def hidden_since(
         self, view: CallerView, files: Collection[str], joined: Collection[str] = (), moved: Collection[str] = (),
@@ -5624,8 +5626,9 @@ class StudioKernel:
         with self._lock:
             names.update(f for b in self.active_bricks if b["id"] in joined for f in _files_of(b))
             if view.horizon_rank is None and not view.strip_summaries:  # else the fronts were made for this view, from `files`
-                names.update(f for i in joined for p in (self._fronts.recs.get(i) or {}).get("files", ()) for f in _files_of(p))
-        return sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved) and not self._agent_hid(f))
+                names.update(f for p in self._fronts.pieces(joined) for f in _files_of(p))
+        with self.guardrails.one_look():
+            return sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved) and not self._agent_hid(f))
 
     def written_by_agent(self, rel_posix: str, content: str) -> None:
         """An agent has written this text. If a tag in it hides the file, nobody took anything away from the agent."""
@@ -5686,14 +5689,10 @@ class StudioKernel:
         content: Optional[str] = None,
     ) -> bool:
         """Single choke point for graph/brick entity visibility under `CallerView` (fail-closed horizon)."""
-        eff_view = self.resolve_view(view)
-        if not self.guardrails.is_entity_visible(
-            entity,
-            actor=eff_view.principal,
-            extra_deny_tags=eff_view.extra_deny_tags,
-        ):
-            return False
+        with self.guardrails.one_look():
+            return self._entity_visible_now(entity, self.resolve_view(view), content)
 
+    def _entity_visible_now(self, entity: Mapping[str, Any], eff_view: CallerView, content: Optional[str]) -> bool:
         rel_posix: Optional[str] = None
         uri = str(entity.get("uri") or "")
         if uri.startswith("file://"):
@@ -5702,6 +5701,14 @@ class StudioKernel:
             rel_posix = str(entity["file"]).lstrip("/")
         elif entity.get("source_file"):
             rel_posix = str(entity["source_file"]).lstrip("/")
+
+        # The path is asked about below. If it is the one of the address, only the tags are left to ask here.
+        if not self.guardrails.is_entity_visible(
+            {**entity, "uri": ""} if rel_posix and uri == f"file://{rel_posix}" else entity,
+            actor=eff_view.principal,
+            extra_deny_tags=eff_view.extra_deny_tags,
+        ):
+            return False
 
         if rel_posix:
             if not self.is_path_visible_in_view(rel_posix, eff_view, content=content or entity.get("content")):
@@ -5722,6 +5729,24 @@ class StudioKernel:
         """The T0 map the kernel builds itself. It is rebuilt from the mounted files, so evicting it means nothing."""
         return b.get("id") == "t0_repo_anchor" or bool(b.get("tier") == "T0" and b.get("auto_generated"))
 
+    def _brick_visible(self, b: Mapping[str, Any], eff_view: CallerView) -> bool:
+        """Whether this view may see a brick that is not the map of names."""
+        if b.get("kind") == "crate":
+            members = list(b.get("members") or [])
+            return bool(members) and all(self.is_path_visible_in_view(m, eff_view) for m in members)
+        if eff_view.principal == "agent" and self._is_other_threads_brick(b):
+            return False
+        if not all(self.is_path_visible_in_view(f, eff_view) for f in b.get("from_files") or ()):
+            return False  # the answer of a tool that read a file which is hidden now
+        rel_file = b.get("file") or b.get("source_file")
+        ent = self.graph.to_look_at(str(b["id"])) or {
+            "id": str(b["id"]),
+            "uri": f"file://{rel_file}" if rel_file else "",
+            "tags": list(b.get("tags") or []),
+            "meta": dict(b.get("meta") or {}),
+        }
+        return self.is_entity_visible_in_view(ent, eff_view, content=b.get("content"))
+
     def filter_bricks_for_view(
         self,
         bricks: Sequence[Mapping[str, Any]],
@@ -5735,30 +5760,11 @@ class StudioKernel:
         `view.strip_summaries`).
         """
         eff_view = self.resolve_view(view)
-        visible_non_auto: list[dict[str, Any]] = []
-        for b in bricks:
-            if b.get("tier") == "T0" and (b.get("auto_generated") or b.get("id") == "t0_repo_anchor"):
-                continue
-            if b.get("kind") == "crate":
-                members = list(b.get("members") or [])
-                if not members or not all(self.is_path_visible_in_view(m, eff_view) for m in members):
-                    continue
-                visible_non_auto.append(copy.deepcopy(dict(b)))
-                continue
-            if eff_view.principal == "agent" and self._is_other_threads_brick(b):
-                continue
-            if not all(self.is_path_visible_in_view(f, eff_view) for f in b.get("from_files") or ()):
-                continue  # the answer of a tool that read a file which is hidden now
-            rel_file = b.get("file") or b.get("source_file")
-            ent = self.graph.get_entity(str(b["id"])) or {
-                "id": str(b["id"]),
-                "uri": f"file://{rel_file}" if rel_file else "",
-                "tags": list(b.get("tags") or []),
-                "meta": dict(b.get("meta") or {}),
-            }
-            if not self.is_entity_visible_in_view(ent, eff_view, content=b.get("content")):
-                continue
-            visible_non_auto.append(copy.deepcopy(dict(b)))
+        with self.guardrails.one_look():
+            visible_non_auto = [
+                bf.copy_of(b) for b in bricks
+                if not (b.get("tier") == "T0" and self._is_auto_anchor(b)) and self._brick_visible(b, eff_view)
+            ]
 
         ordered = self._order_bricks_by_laws(visible_non_auto)
         if not include_auto_t0:
@@ -7370,7 +7376,8 @@ class StudioKernel:
 
     def _map_visible(self, text: str, view: CallerView) -> bool:
         names = bf.names_in_map(text)
-        return bool(names) and all(self.is_path_visible_in_view(name, view) for name in names)
+        with self.guardrails.one_look():
+            return bool(names) and all(self.is_path_visible_in_view(name, view) for name in names)
 
     def _slot0_visible(self, brick: Mapping[str, Any], view: CallerView) -> bool:
         """May this caller see what stands first: a file that the person put "always first", or the map of names?"""
@@ -7391,11 +7398,11 @@ class StudioKernel:
             if not all(self.is_path_visible_in_view(str(m), view) for m in piece.get("members") or ()):
                 return False
             rel = piece.get("file")
-            if rel and not self.is_path_visible_in_view(str(rel), view, content=text):
-                return False
-            ent = self.graph.get_entity(str(piece["id"])) or {
+            ent = self.graph.to_look_at(str(piece["id"])) or {
                 "id": str(piece["id"]), "uri": f"file://{rel}" if rel else "", "tags": list(piece.get("tags") or [])
             }
+            if rel and ent["uri"] != f"file://{rel}" and not self.is_path_visible_in_view(str(rel), view, content=text):
+                return False
             return self.is_entity_visible_in_view(ent, view, content=text)
         except Exception:
             return False
@@ -7412,7 +7419,8 @@ class StudioKernel:
         system_prompt: str = STUDIO_SYS_PROMPT,
         again: Optional[str] = None,
         waiting: Optional[list[str]] = None,
-    ) -> tuple[dict[str, tuple[str, dict[str, Any]]], dict[str, str]]:
+        late_text: bool = False,
+    ) -> tuple[dict[str, tuple[str | bf.LateText, dict[str, Any]]], dict[str, str]]:
         """Front text and record for every brick that is joined for this caller, plus the texts of the pieces.
 
         `bricks` are the caller's visible bricks in bus order, without slot 0. The rule itself is `FrontStore.plan`.
@@ -7434,25 +7442,20 @@ class StudioKernel:
             bricks, {str(b["id"]): self._whole_pages(_format_brick_body(b)) for b in bricks}, slot0, texts,
             may_see=lambda p, text: (p["id"], p["sha"]) == first or self._piece_visible(p, text, view), top=top, remember=remember, own_slot0=own_slot0,
             joined_before=joined_before, again=again, waiting=waiting, spare={v[:2] for v in self._spares.values()},
+            late_text=late_text,
         )
         return plan, texts
 
     def _joined_still_visible(self, view: CallerView, joined: Sequence[str]) -> bool:
         """The shortcut for an unchanged bus skips the plan, so it asks again whether this caller may see all of it."""
         now = {str(b["id"]) for b in self.filter_bricks_for_view(self.active_bricks, view, include_auto_t0=True)}
-        checked: set[str] = set()
-        for bid in joined:
-            if bid not in now:
-                return False
-            rec = self._fronts.recs.get(bid)
-            for p in (rec["slot0"], *rec["files"]) if rec else ():
-                if p["id"] + p["sha"] in checked:
-                    continue
-                checked.add(p["id"] + p["sha"])
-                text = self._fronts.text(p["sha"])
-                if text is None or not self._piece_visible(p, text, view):
-                    return False
-        return True
+        if not now.issuperset(joined):
+            return False
+        with self.guardrails.one_look():
+            return all(
+                (text := self._fronts.text(p["sha"])) is not None and self._piece_visible(p, text, view)
+                for p in self._fronts.pieces(joined, slot0=True)
+            )
 
     def _arm_front_refresh(self, delay: Optional[float] = None) -> None:
         """Compile bricks again that wait for a new front, or whose front is old, once nothing else happens.
@@ -7727,10 +7730,11 @@ class StudioKernel:
             self.emit("notice", {"text": res["error"], "brick_id": brick_id, "level": "warning"})
         return res
 
-    def _build_live_os_memory_table(self, eff_view: CallerView) -> str:
-        """Compact live OS residency table prepended to T0 so the agent knows VRAM, RAM Warm & Graph state."""
+    def _build_live_os_memory_table(self, eff_view: CallerView, active: Sequence[Mapping[str, Any]]) -> str:
+        """Compact live OS residency table prepended to T0 so the agent knows VRAM, RAM Warm & Graph state.
+
+        `active`: the loaded bricks that this view may see, without the map of names."""
         with self._lock:
-            active = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=False)
             vault = self.filter_bricks_for_view(list(self.vault_bricks.values()), eff_view, include_auto_t0=False)
         ram_warm = [b for b in vault if b.get("residency") in ("RAM_WARM", "NVME_COLD")]
         lines = ["### LIVE KV-GRAPHRAG OS MEMORY TABLE"]
@@ -8011,7 +8015,7 @@ class StudioKernel:
             self._push_undo(
                 "kv_mount",
                 f"Mounted {rel_posix} ({tier})",
-                {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
+                {"active_bricks": [bf.copy_of(b) for b in self.active_bricks], "vault_bricks": bf.copy_of(self.vault_bricks)},
             )
             if tier == "T2":
                 for b in self.active_bricks:
@@ -9661,7 +9665,7 @@ class StudioKernel:
             b.get("tier") != "T0" and b.get("kind") != "tool_output" and bool(b.get("content")) for b in safe_bricks
         ) < 2
         no_slot0 = False
-        fronts: dict[str, tuple[str, dict[str, Any]]] = {}
+        fronts: dict[str, tuple[str | bf.LateText, dict[str, Any]]] = {}
         front_texts: dict[str, str] = {}
         waiting: list[str] = []
         if holds_kv:
@@ -9669,6 +9673,7 @@ class StudioKernel:
                 user_bricks, stable_primer, t0_gpu_brick, eff_view,
                 remember=not is_narrowed_view, joined_before=prev_mounted_ids, system_prompt=eff_sys_prompt,
                 again=self._compile_again, waiting=waiting,
+                late_text=getattr(self.adapter.extract_brick, "__func__", None) is HeliosAdapter.extract_brick,  # which can do with the hash
             )
 
         def _do_extract_and_mount(retry: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
@@ -9689,7 +9694,7 @@ class StudioKernel:
                 eff_primer = None if b.get("tier") == "T0" else fronts[str(b["id"])][0] if fronts else stable_primer
                 cur_key = (
                     _content_hash(body),
-                    "root" if not eff_primer else _content_hash(eff_primer),
+                    "root" if not eff_primer else _content_hash(eff_primer) if isinstance(eff_primer, str) else eff_primer.sha[:16],
                     _content_hash(eff_sys_prompt),
                 )
                 reloaded_hid = str(b.get("helios_brick_id") or "")
@@ -10020,8 +10025,12 @@ class StudioKernel:
         if not is_narrowed_view:
             if fronts:
                 self._arm_front_refresh()
+            # Whoever asks the catalogue renews it first. Here only what has left the deck, or is hidden now, has to leave it too.
             try:
-                self.refresh_catalog(include_engine_bricks=False)
+                if (left := self._in_catalog - safe_ids) and left - {
+                    b["id"] for b in self.filter_bricks_for_view([b for i, b in list(self.vault_bricks.items()) if i in left], eff_view)
+                }:
+                    self.refresh_catalog(include_engine_bricks=False)
             except Exception:
                 pass
 
@@ -10814,11 +10823,8 @@ class StudioKernel:
         """
         eff_view = self.resolve_view(view, actor=actor)
         g_snap = self.graph.snapshot()
-        visible_entities = {
-            eid: copy.deepcopy(ent)
-            for eid, ent in g_snap["entities"].items()
-            if self.is_entity_visible_in_view(ent, eff_view)
-        }
+        with self.guardrails.one_look():
+            visible_entities = {eid: ent for eid, ent in g_snap["entities"].items() if self.is_entity_visible_in_view(ent, eff_view)}
         if eff_view.principal == "agent":  # a note stands here with its text: without what the person cut out of it
             for ent in visible_entities.values():
                 for name in self._cut_names({**ent, "file": None}) if ent.get("content") else ():
@@ -10833,7 +10839,7 @@ class StudioKernel:
                 ent.pop("also", None)
         visible_ids = set(visible_entities.keys())
         visible_edges = [
-            copy.deepcopy(e)
+            e
             for e in g_snap["edges"]
             if e.get("from") in visible_ids and e.get("to") in visible_ids
         ]
@@ -10992,6 +10998,7 @@ class StudioKernel:
             extra_deny_tags=extra_deny,
         )
         purged = self.catalog.purge_denied(extra_deny_tags=extra_deny)
+        self._in_catalog = {str(b["id"]) for b in active_copy} | set(vault_copy)
         return {"receipts": rcpt_stats, "sync": sync_stats, "purged": purged}
 
     def query_catalog(
@@ -11003,8 +11010,7 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Execute a read-only typed JSON query plan or KQL pipe string against the derived catalog, filtered by `CallerView`."""
         eff_view = self.resolve_view(view, actor="agent")
-        if refresh:
-            self.refresh_catalog(include_engine_bricks=True)
+        self.refresh_catalog(include_engine_bricks=refresh)  # also without `refresh`: what is hidden now has to leave
         res = self.catalog.query(plan=plan, kql=kql)
         if not isinstance(res, dict):
             return res
@@ -11547,6 +11553,7 @@ class StudioKernel:
                         # Check if item_id is a benchmark row id -> resolve source_path
                         resolved_path = item_id
                         if item_id.startswith("bench_"):
+                            self.catalog.refresh_receipts()
                             q = self.catalog.execute_plan(
                                 {"from": "benchmarks", "where": [{"field": "id", "op": "==", "value": item_id}], "limit": 1}
                             )
@@ -11560,6 +11567,7 @@ class StudioKernel:
                 elif act == "mount_subdoc":
                     resolved_path = item_id
                     if item_id.startswith("bench_"):
+                        self.catalog.refresh_receipts()
                         q = self.catalog.execute_plan(
                             {"from": "benchmarks", "where": [{"field": "id", "op": "==", "value": item_id}], "limit": 1}
                         )
@@ -14073,7 +14081,7 @@ class StudioKernel:
         eff_auto_page = self.auto_page_turns if auto_page_turns is None else bool(auto_page_turns)
         with self._lock:
             self._hold_cuts()
-            raw_bricks = copy.deepcopy(self.active_bricks)
+            raw_bricks = [bf.copy_of(b) for b in self.active_bricks]
             thr = self.threads.get(tid) or {}
             if eff_auto_page:
                 active_turns = []
@@ -14104,7 +14112,7 @@ class StudioKernel:
         hist_section = ("\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n" + "\n\n".join(hist_parts) + "\n") if hist_parts else ""
         tools_section = self._build_tools_prompt_block() if enable_tools else ""
 
-        os_table = self._build_live_os_memory_table(eff_view)
+        os_table = self._build_live_os_memory_table(eff_view, [b for b in cur_bricks if not self._is_auto_anchor(b)])
         # Right before the question: a brick remembers the order it was compiled in, this says the order now.
         names = [
             str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
@@ -14345,7 +14353,7 @@ class StudioKernel:
                                 skip_mount=adapter_supports_brick_ids,
                                 for_question=True,
                             )
-                        files |= self.loaded_files(chat_view)  # some may have come back
+                        files |= self.loaded_files(chat_view, but=files)  # some may have come back
                         pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
                         pinned_ckpt = mount_info["checkpoint_id"]
                         with self._lock:
@@ -16636,7 +16644,7 @@ class StudioKernel:
         with self._lock:
             filtered = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=True)
             ordered = self._order_bricks_by_laws(filtered)
-            page_map = copy.deepcopy(self.brick_page_map)
+            page_map = bf.copy_of(self.brick_page_map)
             last_mut = copy.deepcopy(self.last_bus_mutation) if self.last_bus_mutation else None
             pending_patches = set(self._pending_patch_ids)
         with self._sigkv_lock:

@@ -1092,6 +1092,12 @@ class StudioGraph:
             ent = self.entities.get(entity_id)
             return ent.to_dict() if ent else None
 
+    def to_look_at(self, entity_id: str) -> Optional[dict[str, Any]]:
+        """What the rules ask about an entity, without a copy of all that is in it. Only for reading."""
+        with self._lock:
+            ent = self.entities.get(entity_id)
+            return {"id": ent.id, "uri": ent.uri, "title": ent.title or ent.id, "tags": ent.tags, "meta": ent.meta, "content": ent.content} if ent else None
+
     def remove_entity(self, entity_id: str) -> bool:
         with self._lock:
             if entity_id not in self.entities:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import difflib
+import hashlib
 import re
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -259,6 +260,9 @@ def ensure_warm_manifold_floor(
 # Law #3 (H2): Rich AST-Symbol + Cross-File Import Back Join-Table Binder
 # ---------------------------------------------------------------------------
 
+_names_known: Dict[Tuple[object, ...], str] = {}  # what `_names_in` found, by the hash of the text; the text itself is not kept
+
+
 def extract_file_join_entry(
     file_id: str,
     source: str,
@@ -270,6 +274,21 @@ def extract_file_join_entry(
     stale_reason: str = "",
 ) -> str:
     """Extract a compact 1-line AST symbol + cross-file import signature for Back Join-Table."""
+    limits = (max_classes, max_methods, max_funcs, max_consts, max_imports)
+    # The line depends on nothing but this, and parsing every loaded file took a sixth of the time before every question.
+    key = (file_id, hashlib.sha256(source.encode("utf-8", errors="surrogatepass")).digest(), limits)
+    names = _names_known.get(key)
+    if names is None:
+        if len(_names_known) >= 4096:
+            _names_known.clear()
+        names = _names_known[key] = _names_in(file_id, source, *limits)
+    stale_str = f" [STALE: {stale_reason}]" if stale_reason else ""
+    return f"- [{file_id}]{stale_str} symbols: {names}"
+
+
+def _names_in(
+    file_id: str, source: str, max_classes: int, max_methods: int, max_funcs: int, max_consts: int, max_imports: int
+) -> str:
     clean_src = _strip_file_wrappers(source)
     sym_parts: List[str] = []
     imports: List[str] = []
@@ -351,8 +370,7 @@ def extract_file_join_entry(
 
     sym_str = "; ".join(sym_parts) if sym_parts else "(data/config)"
     imp_str = f" | imports: {','.join(imports)}" if imports else ""
-    stale_str = f" [STALE: {stale_reason}]" if stale_reason else ""
-    return f"- [{file_id}]{stale_str} symbols: {sym_str}{imp_str}"
+    return sym_str + imp_str
 
 
 def build_rich_join_table(

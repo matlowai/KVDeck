@@ -19,6 +19,7 @@ reading, writing, KV extraction, or WebMCP dispatch:
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import hmac
@@ -38,7 +39,7 @@ import urllib.parse
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled
 
@@ -484,7 +485,10 @@ class HiddenNames:
         return "/".join([*(p for p in here[len(self.root):].split("/") if p), *rest])
 
     def still_right(self) -> bool:
-        return all(self._stamp(folder) == was and (was is None or settled(was[0], self._looked_at)) for folder, was in self._looked_in.items())
+        for folder, was in self._looked_in.items():
+            if self._stamp(folder) != was or was is not None and not settled(was[0], self._looked_at):
+                return False
+        return True
 
     def _by_name(self, rel_posix: str) -> bool:
         """The part of the answer that nothing on disk can change. New rules make a new object, so it is worked out once."""
@@ -616,8 +620,11 @@ def _more_restrictive_webmcp_tier(a: str, b: str) -> str:
 
 def _eval_rule_set_mode(candidates: Sequence[str], rules: Sequence[dict[str, Any]], default_mode: str) -> tuple[str, str]:
     """Evaluate a single policy's rules with strict deny-wins precedence."""
-    rows = tuple((str(r.get("mode") or ""), str(r.get("pattern") or ""), str(r.get("reason") or "")) for r in rules)
-    return _ready_rules(rows, default_mode)(tuple(candidates))
+    return _ready_rules(_rows(rules), default_mode)(tuple(candidates))
+
+
+def _rows(rules: Iterable[Mapping[str, Any]]) -> tuple[tuple[str, str, str], ...]:
+    return tuple([(str(r.get("mode") or ""), str(r.get("pattern") or ""), str(r.get("reason") or "")) for r in rules])
 
 
 @lru_cache(maxsize=16)
@@ -717,6 +724,7 @@ class GuardrailsEngine:
         )
         self.human_token = secrets.token_urlsafe(32) if human_token is None else str(human_token).strip()
         self._lock = threading.RLock()
+        self._pass = threading.local()  # see `one_look`
         self._damaged: dict[str, str] = {}  # rules files that cannot be read, with the reason
         self._odd: dict[str, str] = {}  # rules files with a key that is not known, but looks like one
         self._accepted: dict[str, dict[str, Any]] = {}  # what stood in each file when its rules were taken over as a whole
@@ -782,7 +790,7 @@ class GuardrailsEngine:
     @staticmethod
     def _stamp(path: Path) -> Optional[tuple[int, ...]]:
         try:
-            st = path.stat()
+            st = os.stat(path)
             return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
         except OSError:
             return None
@@ -893,6 +901,31 @@ class GuardrailsEngine:
             more = (raw.get("webmcp_policy") or {}).get(key) or []
             tools[key] = [*(tools.get(key) or []), *(t for t in more if t not in (tools.get(key) or []))]
 
+    @contextlib.contextmanager
+    def one_look(self) -> Iterator[None]:
+        """Every file that this thread asks about in the block is judged by the rules as they are at its beginning.
+
+        For a loop over files: the rules are read and made ready once and not for every file, as if all files were asked about
+        at one moment. Only the rules, never an answer about a file, and nothing is kept after the block. So nothing that takes
+        long, or that sends anything, may stand in it.
+        """
+        if getattr(self._pass, "seen", None) is not None:
+            yield
+            return
+        self._pass.seen = {}
+        try:
+            yield
+        finally:
+            self._pass.seen = None
+
+    def _once(self, what: str, make: Callable[[], Any]) -> Any:
+        seen = getattr(self._pass, "seen", None)
+        if seen is None:
+            return make()
+        if what not in seen:
+            seen[what] = make()
+        return seen[what]
+
     def _look_again(self) -> None:
         """Somebody wrote a rules file by hand. Where it allows less, it counts at once. Where it allows more, it counts after
         the next start, or when the rules are saved in Studio: a program must not be able to open a file by writing here.
@@ -924,6 +957,9 @@ class GuardrailsEngine:
         return [p for p in map(plain_path, _as_list(raw, "locked_paths")) if p]
 
     def denied_tags(self) -> list[str]:
+        return list(self._once("tags", self._denied_tags_now))
+
+    def _denied_tags_now(self) -> list[str]:
         with self._lock:
             self._look_again()
             return [str(t) for t in (*(self._floor.get("deny_tags") or []), *(self._policy.get("deny_tags") or []))]
@@ -1312,18 +1348,22 @@ class GuardrailsEngine:
         norm = rel_posix.replace("\\", "/").lstrip("/")
         if fits_any(norm.lower(), HIDDEN_BUT_ENV if ENV_TEMPLATE.fullmatch(norm) else AGENT_HIDDEN):
             return True
+        hidden = self._once("hidden", self._hidden_now)
+        return hidden is None or norm in hidden
+
+    def _hidden_now(self) -> Optional[HiddenNames]:
+        """Locks and deny rules, made ready. None: nobody knows what the rules hide, so everything is hidden."""
         with self._lock:
             self._look_again()
             if self._blind():
-                return True
+                return None
             parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also))
             if self._hidden is None or any(a is not b for a, b in zip(parts, self._hidden_from)) or not self._hidden.still_right():
                 rules = [*(parts[1] or []), *(parts[2] or []), *(r for also, _ in self._also for r in also)]
                 denied = [str(r.get("pattern") or "") for r in rules if r.get("mode") == "deny"]
                 self._hidden_from = parts
                 self._hidden = HiddenNames(self.workspace_root, [*(parts[0] or []), *(p for p in denied if p not in FILES_ONLY)])
-            hidden = self._hidden
-        return norm in hidden
+            return self._hidden
 
     def hidden_by_own_rule(self, rel_posix: str) -> bool:
         """Whether something hides this path that the person has written, not one of the patterns for secrets that we ship."""
@@ -1463,6 +1503,14 @@ class GuardrailsEngine:
         both = dict.fromkeys(p for p in (plain, real) if p.startswith(root + os.sep))
         return [p[len(root) + 1:].replace(os.sep, "/") for p in both], real
 
+    def _modes_now(self, template: bool) -> list[Callable[[tuple[str, ...]], tuple[str, str]]]:
+        """Every set of rules that holds now, made ready: the floor, the project's, and those written by hand meanwhile.
+        `template`: for `.env.example` and the like."""
+        with self._lock:
+            self._look_again()
+            sets = self._rule_sets()
+        return [_ready_rules(_rows(_without_env(rules) if template else rules), default) for rules, default in sets]
+
     def evaluate_path_mode(self, raw_path: str) -> tuple[str, str, Optional[Path], str]:
         """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor."""
         try:
@@ -1472,20 +1520,14 @@ class GuardrailsEngine:
 
         candidates = [res_rel] if res_rel == lex_rel else [res_rel, lex_rel]
 
-        with self._lock:
-            self._look_again()
-            floor_rules = list(self._floor.get("rules") or [])
-            floor_default = str(self._floor.get("default_file_mode") or "rw")
-            repo_rules = list(self._policy.get("rules") or [])
-            repo_default = str(self._policy.get("default_file_mode") or "ro")
-            also = list(self._also)
-        if all(map(ENV_TEMPLATE.fullmatch, candidates)):
-            floor_rules, repo_rules, also = _without_env(floor_rules), _without_env(repo_rules), [(_without_env(rules), default) for rules, default in also]
+        template = all(map(ENV_TEMPLATE.fullmatch, candidates))
+        floor, repo, *also = self._once(f"modes {template}", lambda: self._modes_now(template))
+        names = tuple(candidates)
 
         # Evaluate user security floor first (deny-wins)
-        floor_mode, floor_reason = _eval_rule_set_mode(candidates, floor_rules, floor_default)
+        floor_mode, floor_reason = floor(names)
         # Evaluate workspace policy second (deny-wins)
-        repo_mode, repo_reason = _eval_rule_set_mode(candidates, repo_rules, repo_default)
+        repo_mode, repo_reason = repo(names)
 
         # Tighten-only merge: workspace can NEVER loosen the user floor!
         if FILE_MODE_RANK.get(floor_mode, 3) >= FILE_MODE_RANK.get(repo_mode, 3):
@@ -1493,8 +1535,8 @@ class GuardrailsEngine:
         else:
             eff_mode, eff_reason = repo_mode, repo_reason
 
-        for rules, default in also:
-            mode, reason = _eval_rule_set_mode(candidates, rules, default)
+        for more in also:
+            mode, reason = more(names)
             if FILE_MODE_RANK.get(mode, 3) > FILE_MODE_RANK.get(eff_mode, 3):
                 eff_mode, eff_reason = mode, reason
 
