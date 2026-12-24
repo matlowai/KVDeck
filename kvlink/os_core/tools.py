@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
+from kvlink.edits_made import ALREADY, EditsMade, not_to_make
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names, walk_place
 
 from .extensions import GateDecision
@@ -342,6 +343,7 @@ class WorkspaceKVTools:
         self._mcp_registry = mcp_registry
         self._on_before_mcp_call = on_before_mcp_call
         self._touched_files: set[str] = set()
+        self._edits_made = EditsMade()
         self.enable_pytest_memo: bool = bool(enable_pytest_memo)
         self.pytest_memoizer: Optional[PytestSubprocessMemoizer] = (
             PytestSubprocessMemoizer(self.workspace_root) if self.enable_pytest_memo else None
@@ -579,6 +581,8 @@ class WorkspaceKVTools:
         beside = self._edit_beside_cuts(rel_str, text_of(raw), old_text, new_text) if self.has_cut(rel_str) else None
         if beside is not None:
             before = beside["seen"]  # the file with its gaps
+        if self._edits_made.stands(rel_str, before, old_text, new_text):
+            return {"ok": True, "tool": "edit", "path": rel_str, "replaced": 0, "note": ALREADY.format(path=rel_str)}
         count = before.count(old_text)
         if count == 0:
             raise ValueError(_format_edit_not_found_error(rel_str, before, old_text))
@@ -595,6 +599,7 @@ class WorkspaceKVTools:
             if veto is not None:
                 return veto
 
+        self._edits_made.add(rel_str, old_text, new_text)
         _, kv_info = self._put(rel_str, full, raw, after if beside is None else beside["updated"], sync_kv)
         return {
             "ok": True,
@@ -603,6 +608,32 @@ class WorkspaceKVTools:
             "replaced": 1,
             "kv_patched": bool(sync_kv),
             "kv": kv_info,
+        }
+
+    def edits_not_to_make(self, calls: Sequence[tuple[str, Mapping[str, Any]]]) -> dict[int, dict[str, Any]]:
+        """The tool calls of one answer, before the first is run -> the results of those edits that are left out (`edits_made.one_version`)."""
+        from kvlink.studio.line_ends import plain, text_of
+
+        def edit_of(name: str, args: Mapping[str, Any]) -> Optional[tuple[str, str, str]]:
+            path, old, new = (args.get(k) for k in ("path", "old_text", "new_text"))
+            if name != "edit" or not (isinstance(path, str) and isinstance(old, str) and isinstance(new, str)):
+                return None
+            try:
+                rel = self.resolve_safe_path(path)[0]
+                return None if self.has_cut(rel) else (rel, plain(old), plain(new))  # edits beside a cut are looked at one by one
+            except Exception:
+                return None  # the edit itself says what is wrong
+
+        def read(rel: str) -> Optional[str]:
+            try:
+                return plain(text_of((self.workspace_root / rel).read_bytes()))
+            except OSError:
+                return None
+
+        edits = [edit_of(name, args) for name, args in calls]
+        return {
+            i: {"ok": ok, "tool": "edit", "path": edits[i][0], "replaced": 0, "note" if ok else "error": say}
+            for i, (ok, say) in not_to_make(edits, read).items()
         }
 
     def _edit_beside_cuts(self, rel_str: str, whole: str, old_text: str, new_text: str) -> dict[str, Any]:

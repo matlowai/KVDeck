@@ -37,6 +37,7 @@ coding_tools.py:CodingToolbox.read_file
 # Tools of an agent that get the text from one of those above, or refuse files with a cut, or change them beside it.
 AGENT_TOOLS = """
 coding_tools.py:CodingToolbox.edit_file
+coding_tools.py:CodingToolbox.edits_not_to_make.read
 coding_tools.py:CodingToolbox._execute
 coding_tools.py:CodingToolbox.write_file
 kernel.py:StudioKernel._execute_core_tool

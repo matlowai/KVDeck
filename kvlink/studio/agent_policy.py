@@ -2823,6 +2823,7 @@ class CodingAgentRunner:
             round_had_cmd = False
             round_had_read = False
             try:
+                left_out = self.toolbox.edits_not_to_make(calls)  # an answer that has its edits twice
                 for idx_c, call in enumerate(calls):
                     if self._aborted or expired():
                         break
@@ -2848,7 +2849,7 @@ class CodingAgentRunner:
                         break
                     self._stream_chunks.clear()
                     tc_t0 = time.perf_counter()
-                    out = self.toolbox.execute(call["name"], call["arguments"])
+                    out = left_out.get(idx_c) or self.toolbox.execute(call["name"], call["arguments"])
                     tc_ms = round((time.perf_counter() - tc_t0) * 1000.0, 2)
                     tc_rel_end = _rel_ms()
                     for strm, ln in self._stream_chunks[:40]:

@@ -349,6 +349,8 @@ def format_compact_diff_summary(
 
     if tname == "edit":
         path = str(result.get("path") or arguments.get("path") or "")
+        if result.get("note"):
+            return f"[done] edit {path}: {result['note']}"
         old_lines = str(arguments.get("old_text") or "").splitlines()
         new_lines = str(arguments.get("new_text") or "").splitlines()
         return f"[done] edit {path} (+{len(new_lines)} -{len(old_lines)} lines)"

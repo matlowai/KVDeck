@@ -835,6 +835,20 @@ class AgentLoop:
             )
         return res
 
+    def _edits_not_to_make(self, calls: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, Any]]:
+        """An answer that has its edits twice: which of them are left out, and what is said about them."""
+        look = getattr(self.runtime.tools, "edits_not_to_make", None)
+        if look is None or sum(c["name"] == "edit" for c in calls) < 2 or not self._tool_permitted("edit"):
+            return {}
+
+        def plain_edit(raw: Any) -> dict[str, Any]:
+            args = dict(raw) if isinstance(raw, Mapping) else {}
+            if "patch" in args and "old_text" not in args:
+                args["old_text"], args["new_text"] = _apply_patch_to_hunk_pair(str(args.pop("patch")))
+            return {} if "hashline_edits" in args or "edits" in args else normalize_cosmetic_aliases("edit", args, style="kvdeck")
+
+        return look([(c["name"], plain_edit(c["arguments"]) if c["name"] == "edit" else {}) for c in calls])
+
     def format_tool_schema_prompt(self) -> str:
         """Render concise tool & <kv_commit> protocol schemas for injection into agent prompts (BUG-06 fix)."""
         avail_tools = self.list_tools()
@@ -1097,7 +1111,8 @@ class AgentLoop:
                     break
 
                 observations: list[str] = []
-                for call in calls:
+                left_out = self._edits_not_to_make(calls)
+                for at, call in enumerate(calls):
                     tname = call["name"]
                     targs = call["arguments"]
                     if self.is_aborted():
@@ -1111,6 +1126,8 @@ class AgentLoop:
                                 yield {"type": "tool_output", "round": round_idx, "tool": "bash", "delta": payload}
                             elif kind == "done":
                                 res = payload
+                    elif at in left_out:
+                        res = left_out[at]
                     else:
                         res = self.dispatch_tool(tname, targs, round_idx=round_idx, abort_event=self._abort_event)
 

@@ -40,6 +40,7 @@ from kvlink.os_core.coherency_kernel import (
     extract_changed_ast_signature,
     format_declarative_tool_notice,
 )
+from kvlink.edits_made import ALREADY, EditsMade, not_to_make
 from kvlink.folder_walk import LIST_LIMIT, PICTURE_LIMIT, SEARCH_LIMIT, walk_names, walk_place
 
 _SCAN_SKIP_DIRS = frozenset({
@@ -251,6 +252,7 @@ class CodingToolbox:
         self.last_read_hashes: dict[str, str] = {}
         self.file_digests: dict[str, FileDigest] = {}
         self.stale_edit_count: int = 0
+        self._edits_made = EditsMade()
         self.bash_refreshed_files: list[str] = []
         self.command_run_count: int = 0
         self.mutated_paths_since_last_test: set[str] = set()
@@ -821,6 +823,31 @@ class CodingToolbox:
                     )
             raise
 
+    def edits_not_to_make(self, calls: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, Any]]:
+        """The tool calls of one answer, before the first is run -> the results of those edits that are left out (`edits_made.one_version`)."""
+
+        def edit_of(call: Mapping[str, Any]) -> Optional[tuple[str, str, str]]:
+            a = call.get("arguments") or {}
+            if call.get("name") != "edit_file" or not a.get("old_text"):
+                return None
+            try:
+                rel = self.kernel.guardrails.check_file_access(str(a.get("path") or ""), op="read", actor="agent")[1]
+                return None if not self._may_see(rel) or self.kernel.has_cut(rel) else (rel, str(a["old_text"]), str(a.get("new_text") or ""))  # edits beside a cut are looked at one by one
+            except Exception:
+                return None  # the edit itself says what is wrong
+
+        def read(rel: str) -> Optional[str]:
+            try:
+                return (self.workspace_root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+
+        edits = [edit_of(c) for c in calls]
+        return {
+            i: {"ok": ok, "tool": "edit_file", "path": edits[i][0], "summary": say, "raw_text": say, "mutated_paths": [], **({} if ok else {"error": say})}
+            for i, (ok, say) in not_to_make(edits, read).items()
+        }
+
     def edit_file(self, *, path: str, old_text: str, new_text: str) -> dict[str, Any]:
         resolved, rel_posix, _mode = self._check_write_access(path)
         write_actor = "human" if self.auto_approve_writes else self.actor
@@ -835,6 +862,9 @@ class CodingToolbox:
             if beside.get("error"):
                 return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": beside["error"], "mutated_paths": []}
         cur_content = beside["seen"] if beside else resolved.read_text(encoding="utf-8", errors="replace")
+        if self._edits_made.stands(rel_posix, cur_content, old_text, new_text):
+            note = ALREADY.format(path=rel_posix)
+            return {"ok": True, "tool": "edit_file", "path": rel_posix, "summary": note, "raw_text": note, "mutated_paths": []}
         cur_hash = _sha256_text(cur_content)
         count = beside["count"] if beside else cur_content.count(old_text)
         if count == 0:
@@ -869,6 +899,7 @@ class CodingToolbox:
             expected_hash=expected_hash,
             defer_brick_refresh=self.defer_brick_refresh,
         )
+        self._edits_made.add(rel_posix, old_text, new_text)
         self.kernel.written_by_agent(rel_posix, updated)
         if beside:  # from here on only what the model may read
             try:

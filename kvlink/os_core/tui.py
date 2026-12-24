@@ -308,6 +308,8 @@ def format_ansi_diff_preview(
 
     if tname == "edit":
         path = str(result.get("path") or arguments.get("path") or "")
+        if result.get("note"):
+            return _style(f"[done] edit {path}: {result['note']}", ANSI_GREEN, enabled=color)
         old_lines = str(arguments.get("old_text") or "").splitlines()
         new_lines = str(arguments.get("new_text") or "").splitlines()
         header = _style(
