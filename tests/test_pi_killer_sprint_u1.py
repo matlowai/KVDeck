@@ -261,9 +261,10 @@ class TestSprintU1SteeringAbortAndBash(unittest.TestCase):
                 self.assertTrue(aborted_evs, f"Expected aborted event, got {[e.get('type') for e in events]}")
                 self.assertEqual(aborted_evs[0]["round"], 1)
 
-                # SessionTree and .kvcore must be completely uncorrupted
-                self.assertEqual(len(rt.session_tree.nodes), before_nodes)
-                self.assertEqual(rt.session_tree.head_id, before_head)
+                # The stopped question is kept as one turn, and .kvcore is untouched
+                self.assertEqual(len(rt.session_tree.nodes), before_nodes + 1)
+                self.assertEqual((rt.session_tree.head.parent_id, rt.session_tree.head.user_text), (before_head, "Run long sleep"))
+                self.assertIn("stopped", rt.session_tree.head.assistant_text)
                 self.assertEqual(rt.memory_core.compute_core_sha256(), before_sha)
 
                 # Resetting abort allows normal subsequent turns

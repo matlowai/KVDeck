@@ -251,6 +251,8 @@ class CodingToolbox:
         self.allowed_tools = allowed_tools
         self.on_command_chunk = on_command_chunk
         self.turn_deadline: Optional[float] = None
+        self.turn_s = 0.0  # as long as the turn may last
+        self.waited_s = 0.0  # for the person, which does not count
         self.workspace_root: Path = Path(kernel.workspace_root).resolve()
 
         # Per-session read-set hashes & 3-hash FileDigests for CAS + behavioral classification
@@ -838,11 +840,16 @@ class CodingToolbox:
             return False
         if self.turn_deadline is None:
             return self.kernel.request_tool_approval_blocking(tool, arguments)
-        remaining = self.turn_deadline - time.perf_counter()
+        asked = time.perf_counter()
+        remaining = self.turn_deadline - asked
         if remaining <= 0:
             return False
-        approved = self.kernel.request_tool_approval_blocking(tool, arguments, timeout_s=remaining)
-        return approved and time.perf_counter() < self.turn_deadline
+        # As long as a whole turn may last, also near its end. Then the agent goes on without the answer.
+        approved = self.kernel.request_tool_approval_blocking(tool, arguments, timeout_s=max(remaining, self.turn_s))
+        waited = time.perf_counter() - asked
+        self.waited_s += waited
+        self.turn_deadline += waited
+        return approved
 
     def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, bool]:
         """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals.

@@ -41,6 +41,10 @@ If you also run a second small model for `/check` and loop rescue (a **sidecar**
 
 *Preview any launch plan without spawning a session by appending `--dry-run --json`.*
 
+Each question goes out with the questions and answers before it. If they no longer fit, the oldest leave, and both you and the model are told. A new start begins a new conversation; `kvdeck chat -c` goes on with the last one.
+
+A question may take as many rounds of tools as it needs. If the same call comes three times in a row with the same result, the model answers with what it has and says what is missing. Esc or Ctrl-C stops it at any time.
+
 **Verified Interactive Slash Commands (`KVDeckTUI`):**
 
 | Command | Action |
@@ -52,6 +56,7 @@ If you also run a second small model for `/check` and loop rescue (a **sidecar**
 | `/check [path]` | Run blind clean-room config/diff red-team check via sidecar |
 | `/canary` | Re-run Sensor #1 backend & policy health canary |
 | `/mcp` | Inspect progressive-disclosure MCP Tool Experts & `T0` token savings |
+| `/new` | Begin a new conversation; loaded files stay |
 | `/tree` | View ASCII session branch tree |
 | `/think` | Toggle collapsed/expanded `<think>` reasoning blocks |
 | `/bus join [mode]` | Show or set how loaded files are joined in this workspace (`auto`, `decay_blend`, `jepa_gdn_ortho_sym_norm`) |

@@ -44,7 +44,9 @@ from kvlink.join_table import (
     estimate_tokens,
 )
 from kvlink.studio import brick_fronts as bf
+from kvlink.studio import conversation
 from kvlink.studio import cuts
+from kvlink.studio import last_step
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
 from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
@@ -13862,14 +13864,20 @@ class StudioKernel:
         tl["lens_patch"] = self.compute_lens_patch_recommendation(tl.get("spans") or [])
         return tl
 
+    @staticmethod
+    def _most_to_send(adapter: Any, health: Mapping[str, Any]) -> int:
+        """Tokens of a request that leave room for the answer. 0 if the server does not say how much its model takes."""
+        ask = getattr(adapter, "_resolve_max_model_len", None)
+        window = int(health.get("max_model_len") or (ask() if callable(ask) else 0) or 0)
+        return max(window - MIN_THINKING_MAX_TOKENS - 2_048, window // 4) if window else 0
+
     def _fit_for_helper(self, docs: Sequence[dict[str, Any]], health: Mapping[str, Any], least: int) -> None:
         """Cut the files for a helper so that they fit its model beside the answer. A short file leaves its room to the others.
 
         `least`: characters of each file if the server does not say how much its model takes.
         """
-        ask = getattr(self.adapter, "_resolve_max_model_len", None)
-        window = int(health.get("max_model_len") or (ask() if callable(ask) else 0) or 0)
-        room = int(3.5 * max(window - MIN_THINKING_MAX_TOKENS - 2_048, window // 4)) if window else least * len(docs)
+        most = self._most_to_send(self.adapter, health)
+        room = int(3.5 * most) if most else least * len(docs)
         for left, d in zip(range(len(docs), 0, -1), sorted(docs, key=lambda d: len(d["content"]))):
             d["content"] = cut_at_line(d["content"], room // left, of="this file")
             room -= len(d["content"])
@@ -14642,13 +14650,7 @@ class StudioKernel:
             sys_chunks = [c for c in (ephemeral_system_text, tools_section.strip()) if c]
             if sys_chunks:
                 messages.append({"role": "system", "content": "\n\n".join(sys_chunks)})
-            for t in linear_turns:
-                u_txt = str(t.get("user") or "")
-                a_txt = str(t.get("assistant") or "")
-                if u_txt:
-                    messages.append({"role": "user", "content": u_txt})
-                if a_txt:
-                    messages.append({"role": "assistant", "content": a_txt})
+            messages.extend(conversation.as_messages(linear_turns))
             cur_user = f"{message}{tool_transcript}"
             messages.append({"role": "user", "content": cur_user})
             return {
@@ -14692,8 +14694,7 @@ class StudioKernel:
         inline_section = ("\n### S2 INLINE MICRO-BRICKS\n" + "\n\n".join(inline_blocks) + "\n") if inline_blocks else ""
         tomb_section = ("\n### SUPERSEDED TOOL TOMBSTONES\n" + "\n".join(tombstones) + "\n") if tombstones else ""
 
-        hist_parts = [f"User: {t['user']}\nAssistant: {t['assistant']}" for t in active_turns]
-        hist_section = ("\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n" + "\n\n".join(hist_parts) + "\n") if hist_parts else ""
+        hist_section = f"\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n{conversation.in_words(active_turns)}\n" if active_turns else ""
         tools_section = self._build_tools_prompt_block() if enable_tools else ""
 
         os_table = self._build_live_os_memory_table(eff_view, [b for b in cur_bricks if not self._is_auto_anchor(b)])
@@ -14758,7 +14759,7 @@ class StudioKernel:
         enable_tools: bool = True,
         max_tokens: Optional[int] = None,
         view: Optional[CallerView] = None,
-        max_rounds: int = 8,
+        max_rounds: Optional[int] = None,
         model: Optional[str] = None,
         *,
         context_mode: Optional[str] = None,
@@ -14888,7 +14889,8 @@ class StudioKernel:
         chat_round_timings: list[dict[str, Any]] = []
         t_chat_wall0 = time.perf_counter()
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
-        eff_max_rounds = max(1, int(max_rounds)) if enable_tools else 1
+        most_rounds = max(1, int(max_rounds)) if enable_tools and max_rounds is not None else None if enable_tools else 1
+        repeats, why_last = last_step.Repeats(), ""
         final_answer = ""
         last_stats: dict[str, Any] = {}
         second_note: dict[str, Any] = {}  # filled when the second reader is wanted
@@ -14913,7 +14915,7 @@ class StudioKernel:
                 adapter_supports_brick_ids = "brick_ids" in inspect.signature(active_adapter.stream_completion).parameters
             except Exception:
                 adapter_supports_brick_ids = False
-            for round_idx in range(eff_max_rounds):
+            for round_idx in itertools.count():
                 if _is_cancelled():
                     cancelled = True
                     break
@@ -15000,10 +15002,10 @@ class StudioKernel:
                         composed = self.compose_chat_context(
                             cleaned_msg,
                             thread_id=tid,
-                            enable_tools=enable_tools,
+                            enable_tools=enable_tools and not why_last,
                             view=chat_view,
                             gpu_ids=gpu_ids,
-                            tool_transcript=tool_transcript,
+                            tool_transcript=f"{tool_transcript}\n\n{last_step.ask(why_last)}" if why_last else tool_transcript,
                             context_mode="kv_os" if use_native_kv else "legacy",
                             auto_page_turns=eff_auto_page,
                             soul_preset=soul_preset,
@@ -15272,9 +15274,9 @@ class StudioKernel:
                     calls = list({json.dumps(c, sort_keys=True): c for c in calls}.values())
                     not_run = call_filter.not_kept + max(0, len(calls) - _MAX_CALLS_PER_REPLY)
                     calls = calls[:_MAX_CALLS_PER_REPLY]
-                    last_round = round_idx + 1 >= eff_max_rounds
-                    if calls and last_round:
-                        tail += "\n\n(Stopped at the tool round limit; the last tool call was not run.)"
+                    last_round = bool(why_last) or most_rounds is not None and round_idx + 1 >= most_rounds
+                    if last_round and (calls or why_last and not "".join([*content_acc, tail]).strip()):
+                        tail += f"\n\n(Stopped: {last_step.WHY[why_last or last_step.ROUNDS]}.{' The last tool call was not run.' if calls else ''})"
                     elif call_filter.malformed and not calls:
                         tail += ("\n\n" if content_acc or tail else "") + _MALFORMED_CALL_NOTE
                     if tail:
@@ -15404,6 +15406,17 @@ class StudioKernel:
                         )
                     if not_run:
                         tool_transcript += f"\n\n[{not_run} more tool calls of that reply were not run: one reply can have {_MAX_CALLS_PER_REPLY}. Make them again if you still need them.]\n"
+                    new = tool_calls_log[-len(calls):]
+                    if repeats.again((t["name"], t["arguments"], t["result"].get("result") or t["result"].get("error")) for t in new):
+                        why_last = last_step.SAME
+                    elif most_rounds is not None and round_idx + 2 >= most_rounds:
+                        why_last = last_step.ROUNDS
+                    elif most := self._most_to_send(active_adapter, health):
+                        sends = est_msg_prompt_tokens + int(mount_info.get("total_tokens") or 0) + estimate_tokens(json.dumps([t["result"] for t in new], default=str))
+                        if sends > most * 3 // 4:  # a quarter is for what this round and the next one bring
+                            why_last = last_step.ROOM
+                            if sends > most and not use_native_kv:
+                                tool_transcript = f"\n\n[The first tool results are left out: there is no room for them.]\n{tool_transcript[4 * (sends - most):]}"
                     continue
                 break
         except Exception:
@@ -15544,6 +15557,7 @@ class StudioKernel:
             "persisted": not is_ephemeral,
             **({"second_reader": second_note} if second_note else {}),
             **({"broke_off": str(broke)} if broke else {}),
+            **({"last_step": why_last} if why_last else {}),
             **({"stopped": stopping.mark(_files_changed_by(tool_calls_log))} if cancelled else {}),
         }
         thinking_txt = "".join(think_acc)

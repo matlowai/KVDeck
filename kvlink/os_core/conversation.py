@@ -1,0 +1,157 @@
+"""The conversation in `kvdeck chat`: each question goes out with the questions and answers before it.
+
+They are read from the session tree, so a fork has those of its branch and a session that is opened again goes on. They stay whole while
+the model has room for them; then the oldest leave, and the model and the person are told.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Iterator, Mapping
+
+from kvlink.join_table import estimate_tokens
+from kvlink.studio import stopping
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.conversation import as_messages, in_words
+
+from .agent_loop import without_calls
+
+if TYPE_CHECKING:
+    from .runtime import KVOSRuntime
+    from .session_tree import SessionNode
+
+NO_ANSWER = "[There was no answer.]"  # some servers take no empty message and no two questions in a row
+HEAD = 8  # tokens around a message
+
+
+def _how_many(n: int) -> str:
+    return "first question and its answer" if n == 1 else f"first {n} questions and their answers"
+
+
+class Conversation:
+    def __init__(self, runtime: "KVOSRuntime", *, anew: bool = False) -> None:
+        self._rt = runtime
+        self.anew = anew  # the next question begins a conversation, whatever the session file holds
+        self.turns: list[dict[str, str]] = []  # what goes along with the question that is being answered
+        self.gone = 0  # so many older ones had no room
+        self.tokens = 0  # of all this
+        self.answer = 0  # tokens that are kept free for the answer
+        self._from = ""  # the node that comes first since others had to leave
+        self._told = 0
+        self._asked: list[str] | None = None  # the open question, and what the person has added to it
+        self.kept_as: dict[str, str] = {}  # a question whose files stand in it as text, and how it is kept
+
+    def _nodes(self) -> list["SessionNode"]:
+        return [] if self.anew else [n for n in self._rt.session_tree.branch_path() if n.kind == "turn" and n.user_text]
+
+    def at_start(self) -> str:
+        """For the first screen."""
+        if n := len(self._nodes()):
+            return f"This conversation goes on: {n} question{'s' * (n > 1)} so far. /new begins a new one."
+        self.anew, anew = False, self.anew
+        before, self.anew = self._nodes(), anew
+        return "New conversation. kvdeck chat -c goes on with the last one." if before else ""
+
+    # What goes along
+
+    def new_question(self, text: str, max_tokens: int = DEFAULT_THINKING_MAX_TOKENS) -> None:
+        """`text`: all that is sent as the question. Called once for a question, not for each round of tools."""
+        self.turns, self.tokens, self.gone = [], 0, 0
+        nodes = self._nodes()
+        if not nodes:
+            self._from, self._told = "", 0
+            return
+        window = self._rt.context_window_tokens
+        half, least = window // 2, MIN_THINKING_MAX_TOKENS + 1024
+        self.answer = min(max_tokens, least if half < least <= window * 3 // 4 else half)
+        # An eighth stays for what tools find. And an eighth is for the conversation, however much the files take.
+        room = max(window - self.answer - window // 8 - self._beside(text), window // 8)
+        turns = [{"user": n.user_text, "assistant": without_calls(n.assistant_text) or NO_ANSWER} for n in nodes]
+        sizes = [estimate_tokens(t["user"]) + estimate_tokens(t["assistant"]) + 2 * HEAD for t in turns]
+        # When some have to leave, a quarter of the room is made free at once. Else one would leave with every question, and
+        # the server would read all the others anew each time.
+        enough = room * 3 // 4
+        first = 0 if sum(sizes) <= enough else next((i for i, n in enumerate(nodes) if n.node_id == self._from), 0)
+        if sum(sizes[first:]) > room:
+            while first < len(sizes) - 1 and sum(sizes[first:]) > enough:
+                first += 1
+            if sizes[first] > room:
+                first = len(sizes)
+        self._from = nodes[first].node_id if 0 < first < len(nodes) else ""
+        self.turns, self.gone, self.tokens = turns[first:], first, sum(sizes[first:])
+        if first > self._told:
+            self._rt.room.tell(f"This model has no room for the whole conversation: it does not see the {_how_many(first)} any more.")
+        self._told = first
+
+    def _beside(self, text: str) -> int:
+        """Tokens of everything else that is sent."""
+        if self._rt.capability().native_kv_bricks:
+            return self._rt.estimate_context_tokens(text)
+        return sum(estimate_tokens(str(m["content"])) for m in self._rt.build_two_plane_prompt(text).messages)
+
+    def _missing(self) -> str:
+        return f"[The {_how_many(self.gone)} are not shown: this model has no room for them.]\n\n" if self.gone else ""
+
+    def in_front(self) -> str:
+        """For a server that holds the files: right behind them, so that it finds the same text there with the next question."""
+        if not self.turns and not self.gone:
+            return ""
+        return f"### CONVERSATION SO FAR\n{self._missing()}{in_words(self.turns)}\n\n"
+
+    def among(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """For a server that takes messages: behind the instructions, which stay the same, and before the question."""
+        if not self.turns and not self.gone:
+            return messages
+        *instructions, question = messages
+        said = [*as_messages(self.turns), question]
+        said[0] = {**said[0], "content": f"{self._missing()}{said[0]['content']}"}
+        return [*instructions, *said]
+
+    # What is kept
+
+    def keep(self, *, user_text: str, **turn: Any) -> "SessionNode":
+        """The turn goes into the session tree, with what the person has added while it ran."""
+        tree = self._rt.session_tree
+        if self.anew:  # only now: a chat that is closed without a question leaves the last conversation in its place
+            self.anew = False
+            tree.switch_to(tree.branch_path()[0].node_id)
+        added, self._asked = (self._asked or [""])[1:], None
+        return tree.append_node(kind="turn", user_text="\n\n".join([self.kept_as.pop(user_text, user_text), *added]), **turn)
+
+    def asks(self, question: str) -> None:
+        self._asked = [question]
+
+    def watched(self, events: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        """Passes on the events of a turn. If the person stops it, what was written until then is kept as its answer."""
+        said, files = [""], set()
+        try:
+            for ev in events:
+                kind = ev.get("type")
+                if kind in ("round_start", "follow_up_started"):
+                    said = [*said, ""] if kind == "round_start" else [""]
+                elif kind == "content":
+                    said[-1] += str(ev.get("delta") or "")
+                elif kind == "steer_applied" and self._asked:
+                    self._asked.append(str(ev.get("message") or ""))
+                elif kind == "tool_result":
+                    files |= _changed(ev)
+                yield ev
+        except KeyboardInterrupt:
+            self._rt.abort()
+            raise
+        finally:
+            events.close()  # type: ignore[attr-defined]
+            if self._asked and self._rt.is_aborted():
+                self._keep_stopped(self._asked[0], "\n\n".join(filter(None, (without_calls(s) for s in said))), files)
+
+    def _keep_stopped(self, question: str, said: str, files: set[str]) -> None:
+        turn = {"user": question, "assistant": said, "receipt": {"stopped": stopping.mark(sorted(files))}}
+        self.keep(
+            user_text=question,
+            assistant_text=stopping.as_told([turn])[0]["assistant"],
+            turn_summary=f"[stopped] {question[:48]}",
+            kv_manifest=self._rt.kv_manifest(),
+        )
+
+
+def _changed(result: Mapping[str, Any]) -> set[str]:
+    res = result.get("result") or {}
+    return {str(res["path"])} if result.get("tool") in ("write", "edit") and res.get("ok") and res.get("path") else set()

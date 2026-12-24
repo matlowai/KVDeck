@@ -100,6 +100,7 @@ from .backend_bridge import (
 from .backend_discovery import classify_url_network_scope, is_loopback_or_private_lan
 from .card_room import CardRoom
 from .compactor import KVCompactor
+from .conversation import Conversation
 from .discovery import (
     ContextFile,
     PromptTemplate,
@@ -175,7 +176,7 @@ class KVOSRuntime:
         vram_token_budget: Optional[int] = None,
         is_thinking_model: Optional[bool] = None,
         classifier_adapter: Optional[KVBackendAdapter] = None,
-        max_loop_rounds: int = 16,
+        max_loop_rounds: Optional[int] = None,
         tier: Optional[str | BackendTier] = None,
         oracle_adapter: Optional[Any] = None,
         oracle_fn: Optional[Any] = None,
@@ -203,6 +204,7 @@ class KVOSRuntime:
         mcp_config_paths: Optional[Sequence[str | Path]] = None,
         sidecar_url: Optional[str] = None,
         expose_mcp_tools: Optional[bool] = None,
+        new_conversation: bool = False,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.adapter = adapter
@@ -232,6 +234,7 @@ class KVOSRuntime:
         self._state_dir = eff_state_dir
         eff_session_path = None if self.no_session else (session_path or (eff_state_dir / "session.jsonl"))
         self.session_tree = SessionTree(eff_session_path)
+        self.conversation = Conversation(self, anew=new_conversation)
         ext_dirs = list(extension_dirs) if extension_dirs is not None else [eff_state_dir / "extensions"]
         self.extensions = ExtensionManager(ext_dirs)
         self.extensions.reload()
@@ -752,6 +755,7 @@ class KVOSRuntime:
             ts = int(time.time() * 1000)
             eff_path = sessions_dir / f"session_{ts}.jsonl"
         self.session_tree = SessionTree(eff_path)
+        self.conversation = Conversation(self)
         self.reset_abort()
         return {
             "ok": True,
@@ -1623,6 +1627,7 @@ class KVOSRuntime:
         prev_head = self.session_tree.head_id
         eff_manifest = self.kv_manifest() if from_node_id is None else None
         node = self.session_tree.fork(from_node_id, label=label, kv_manifest=eff_manifest)
+        self.conversation.anew = False  # the person has said where it goes on
         # BUG-22 fix: if forking from a historical node, reconcile live VRAM/RAM/W0 to match that fork!
         self.last_not_loaded = []
         if from_node_id is not None and node.parent_id != prev_head:
@@ -1749,6 +1754,7 @@ class KVOSRuntime:
 
         # Commit head pointer now that offload & reload succeeded
         target = self.session_tree.switch_to(resolved_id)
+        self.conversation.anew = False
 
         # Re-extract missing bricks with BUG-02 real ASTSymbolIndex slice extraction (no swallowed AttributeError!)
         re_extracted_set: set[str] = set()
@@ -2166,7 +2172,7 @@ class KVOSRuntime:
         }
 
     def estimate_context_tokens(self, extra_text: str = "") -> int:
-        """Estimate active context window occupancy across T0, mounted bricks, L3 ledger, W0, and current prompt."""
+        """Estimate active context window occupancy across T0, mounted bricks, L3 ledger, W0, the conversation, and current prompt."""
         t0_toks = self._handle_tokens.get(self._t0_handle or "", estimate_tokens(self._t0_text))
         mounted_toks = sum(
             self._handle_tokens.get(self._handles.get(lid, ""), estimate_tokens(self._file_sources.get(lid, "")))
@@ -2175,7 +2181,7 @@ class KVOSRuntime:
         l3_toks = estimate_tokens(self.memory_core.history.render_ledger(include_superseded=False)) + estimate_tokens(self._l3_concept_map)
         w0_toks = estimate_tokens(self.compactor.render_w0_markdown())
         extra_toks = estimate_tokens(extra_text) + sum(estimate_tokens(n) for n in self._pending_notices)
-        return max(0, int(t0_toks + mounted_toks + l3_toks + w0_toks + extra_toks))
+        return max(0, int(t0_toks + mounted_toks + l3_toks + w0_toks + extra_toks + self.conversation.tokens))
 
     def check_context_lifecycle(
         self,
@@ -2426,13 +2432,13 @@ class KVOSRuntime:
         self._last_two_plane_prompt = two_plane
 
         if cap.native_kv_bricks:
-            tail_text = self.build_live_memory_tail(user_prompt)
+            tail_text = self.conversation.in_front() + self.build_live_memory_tail(user_prompt)
             msgs: list[dict[str, Any]] = [{"role": "user", "content": tail_text}]
             brick_ids: Optional[list[str]] = self._active_engine_ids()
             eff_compose = self.compose_mode_for(brick_ids)
             eff_tail_only = True
         else:
-            msgs = two_plane.messages
+            msgs = self.conversation.among(two_plane.messages)
             brick_ids = None
             eff_compose = "none"
             eff_tail_only = False
@@ -2476,12 +2482,20 @@ class KVOSRuntime:
         tools: Optional[list[dict[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         """Execute one turn across `TEXT_API` / `HYBRID` / `KV_NATIVE` via `BackendBridge` and optionally persist a SessionTree node."""
+        events = self._run_turn(user_prompt, max_tokens=max_tokens, record_session_node=record_session_node, tools=tools)
+        yield from self.conversation.watched(events) if record_session_node else events
+
+    def _run_turn(
+        self, user_prompt: str, *, max_tokens: int, record_session_node: bool, tools: Optional[list[dict[str, Any]]]
+    ) -> Iterator[dict[str, Any]]:
         if self.is_aborted():
             yield {"type": "aborted", "round": 1, "stage": "before_model"}
             return
         self.room.answer = max_tokens
         if record_session_node:  # else the agent loop has said what the person asks
             self.room.new_question(user_prompt)
+            self.conversation.asks(user_prompt)
+            self.conversation.new_question(user_prompt, max_tokens)
         self.ensure_t0_anchor()
         self.follow_cuts()
         self.disk.look()
@@ -2545,8 +2559,7 @@ class KVOSRuntime:
             self.extensions.emit("on_turn_commit", {"diff": commit_diff, "source": "kv_commit_block"})
             yield {"type": "w0_commit", "diff": commit_diff}
 
-        node = self.session_tree.append_node(
-            kind="turn",
+        node = self.conversation.keep(
             user_text=user_prompt,
             assistant_text=cleaned_assistant,
             turn_summary=user_prompt[:64],
@@ -2643,6 +2656,9 @@ class KVOSRuntime:
                 res = self.switch_model(spec, base_url=base_url)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            from .cli import _window_of  # here, because that module imports this one
+
+            self.context_window_tokens = max(4096, _window_of(body_of(self.adapter)))  # how much of the conversation goes along
             return {
                 **res,
                 "output": (
@@ -2703,7 +2719,7 @@ class KVOSRuntime:
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /think | /reload | /help | /quit\n"
                 "KV / Session commands: /mount /ast-mount /yoink /reload-brick /back /bus [join <mode>] "
-                "/fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
+                "/new /fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
                 f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}"
             )
             return {"ok": True, "output": help_txt}
@@ -2886,6 +2902,9 @@ class KVOSRuntime:
         if cmd == "bus":
             m = self.kv_manifest()
             return {"ok": True, "manifest": m, "output": json.dumps(m, indent=2)}
+        if cmd == "new":
+            self.conversation.anew = True
+            return {"ok": True, "output": "New conversation. The files stay loaded. /tree shows the earlier one."}
         if cmd == "fork":
             toks = arg.split(None, 1)
             src = None

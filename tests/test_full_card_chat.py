@@ -228,7 +228,7 @@ def test_hidden_and_cut_text_does_not_come_back(rt, rule) -> None:
         assert h not in rt.server.joined[-1]
     assert not any(line in text for text in rt.server.compiled)
     if rule == "hidden":
-        assert "tree00.py" not in rt._mounted and "tree00" not in table(rt).split("### USER REQUEST")[0]
+        assert "tree00.py" not in rt._mounted and "tree00" not in table(rt).partition("### LIVE KV-OS MEMORY TABLE")[2].split("### USER REQUEST")[0]
     else:
         assert "tree00.py" in rt._mounted and "tree00_leaf_006 = 6" in rt._compiled[handle(rt, "tree00.py")].content
 

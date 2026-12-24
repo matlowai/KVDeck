@@ -2429,13 +2429,15 @@ class CodingAgentRunner:
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """One run. `started`: the clock of the run that this one belongs to. `after_start` may put more behind the question."""
         t_wall0 = time.perf_counter() if started is None else started
-        deadline = t_wall0 + self.timeout_s
-        self.toolbox.turn_deadline = deadline
+        box = self.toolbox  # its deadline moves while a question to the person is open
+        if started is None:
+            box.waited_s = 0.0
+        box.turn_s, box.turn_deadline = self.timeout_s, t_wall0 + self.timeout_s + box.waited_s
         timed_out = False
 
         def expired() -> bool:
             nonlocal timed_out
-            if not self._aborted and time.perf_counter() >= deadline:
+            if not self._aborted and time.perf_counter() >= box.turn_deadline:
                 timed_out = True
             return timed_out
 
@@ -2716,7 +2718,7 @@ class CodingAgentRunner:
                 "rel_start_ms": round_think_start_ms,
             })
             if "timeout_s" in sig_params:
-                stream_kwargs["timeout_s"] = max(0.001, deadline - time.perf_counter())
+                stream_kwargs["timeout_s"] = max(0.001, box.turn_deadline - time.perf_counter())
             broke: Optional[BrokeOff] = None
             answer = stream_until_deadline(req, stream_kwargs)
             while True:
@@ -3093,10 +3095,10 @@ class CodingAgentRunner:
                             "Apply a concrete fix to the relevant source/test file now, or if everything passes cleanly, deliver your concise final summary."
                         ),
                     })
-                time_warning = time.perf_counter() >= t_wall0 + 0.82 * self.timeout_s
+                time_warning = time.perf_counter() >= t_wall0 + 0.82 * self.timeout_s + box.waited_s
                 if not wrapup_nudge_sent and (time_warning or round_idx == wrapup_round):
                     wrapup_nudge_sent = True
-                    rem = (f"{max(0, math.ceil(deadline - time.perf_counter()))} seconds"
+                    rem = (f"{max(0, math.ceil(box.turn_deadline - time.perf_counter()))} seconds"
                            if time_warning or self.max_rounds is None else f"{self.max_rounds - round_idx} rounds")
                     self.policy.session_tail.append({
                         "role": "user",

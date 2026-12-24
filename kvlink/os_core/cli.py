@@ -137,7 +137,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         dest="agent_loop",
         action="store_true",
         default=True,
-        help="Enable bounded multi-round AgentLoop tool execution (ON by default)",
+        help="Enable multi-round AgentLoop tool execution (ON by default)",
     )
     ap.add_argument(
         "--no-agent-loop",
@@ -164,7 +164,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--continue",
         dest="continue_session",
         action="store_true",
-        help="Auto-reopen most recent session tree under <workspace>/.kv_os/sessions/ or default session file",
+        help="Go on with the last conversation of this workspace. Without it a new one begins",
     )
     ap.add_argument("--session", default=None, help="Explicit SessionTree JSONL path")
     ap.add_argument("--no-session", action="store_true", help="Run with ephemeral in-memory session (do not write JSONL)")
@@ -245,6 +245,7 @@ def prepare_prompt_with_attachments(
 ) -> str:
     """Safely mount `@file` workspace attachments and compose the final turn prompt."""
     sections: list[str] = []
+    kept: list[str] = []  # in the conversation a file stands by name: it may change or be hidden, and `read` has it as it is then
     for ref in file_refs:
         rel_str, full = os_rt.tools.resolve_safe_path(ref, person=True)
         try:
@@ -255,6 +256,7 @@ def prepare_prompt_with_attachments(
             read_res = os_rt.tools.read(rel_str, mount_to_kv=False, person=True)
             where, rest = "lines, not loaded", "they are not loaded"
         raw_text = os_rt.tools.text_of(rel_str, full)
+        kept.append(f"[Attached file: {shown_name(rel_str)}]")
         if len(raw_text) <= _MAX_INLINE_ATTACH_CHARS:
             sections.append(f"# ATTACHED FILE: {shown_name(rel_str)} ({read_res['total_lines']} lines)\n{raw_text}")
         else:
@@ -272,7 +274,10 @@ def prepare_prompt_with_attachments(
         sections.append(clean_msg)
     if clean_stdin:
         sections.append(clean_stdin)
-    return "\n\n".join(sections).strip()
+    prompt = "\n\n".join(sections).strip()
+    if kept:
+        os_rt.conversation.kept_as[prompt] = "\n\n".join([*kept, *filter(None, (clean_msg, clean_stdin))])
+    return prompt
 
 
 def _window_of(adapter: Any) -> int:
@@ -467,7 +472,7 @@ def _render_text_event(
     elif et == "steer_applied":
         out.write(f"\n[steer] {ev.get('message', '')}\n")
         out.flush()
-    elif et == "card_full":
+    elif et in ("card_full", "last_step"):
         out.write(f"\n{ev.get('text', '')}\n")
         out.flush()
     elif et == "follow_up_started":
@@ -1240,6 +1245,7 @@ def _main_legacy(
         ws_path,
         eff_adapter,
         session_path=sess_path,
+        new_conversation=not (args.continue_session or args.session),
         watch_mode=args.watch_mode,
         vram_token_budget=args.vram_budget,
         context_window_tokens=_window_of(eff_adapter),

@@ -329,16 +329,6 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         description="Memory management policy (kv_os composable bricks vs legacy linear).",
     ),
     ConfigField(
-        key="max_agent_rounds",
-        group="agent",
-        label="Max Agent Tool Rounds",
-        kind="int",
-        default=16,
-        min_value=1,
-        max_value=64,
-        description="Maximum tool-use iterations per agent turn.",
-    ),
-    ConfigField(
         key="bash_timeout_s",
         group="agent",
         label="Shell Command Timeout",

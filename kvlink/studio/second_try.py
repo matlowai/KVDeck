@@ -588,7 +588,7 @@ def run(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: Opt
     """`CodingAgentRunner.run` with a second try. The events are those of one run."""
     kernel, toolbox, limit = runner.kernel, runner.toolbox, runner.max_rounds
     log = toolbox.log = RunLog(toolbox)
-    started = time.perf_counter()
+    started, toolbox.waited_s = time.perf_counter(), 0.0
 
     def part(text: str, used: int, **how: Any) -> Iterator[tuple[str, dict[str, Any]]]:
         """One run more on the same clock and the same number of rounds."""
@@ -649,7 +649,7 @@ def run(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: Opt
                 yield "done", {**first, "aborted": runner._aborted, "ok": not runner._aborted, "unverified_edits": sorted(toolbox.mutated_paths_since_last_test)}
                 return
             why = log.why_not()
-    if not why and (limit is not None and used >= limit or time.perf_counter() - started >= runner.timeout_s):
+    if not why and (limit is not None and used >= limit or time.perf_counter() - started - toolbox.waited_s >= runner.timeout_s):
         why = "the limit of this run is reached"
     if not why:
         try:

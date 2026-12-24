@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TextIO
+from typing import Any, Callable, Generator, Iterable, Iterator, Mapping, Optional, Sequence, TextIO
 
 from kvlink.typed_text import as_typed
 
@@ -430,6 +430,33 @@ class TurnRenderState:
             self.answer_chunks = []
 
 
+def _esc_stops(events: Iterable[Mapping[str, Any]], stdin: Any) -> Generator[Mapping[str, Any], None, None]:
+    """Passes the events on. Meanwhile Esc does what Ctrl-C does.
+
+    Nobody reads the keyboard while an answer is written, so the terminal itself raises the signal: Esc takes the place of its
+    quit key (Ctrl-\\). What is typed besides stays for the next prompt.
+    """
+    before = None
+    with contextlib.suppress(Exception):  # no terminal, Windows, or not the main thread
+        import termios
+
+        fd = stdin.fileno()
+        saved, quits = termios.tcgetattr(fd), signal.getsignal(signal.SIGQUIT)
+        signal.signal(signal.SIGQUIT, signal.default_int_handler)
+        before = saved
+    if before is None:
+        yield from events
+        return
+    now = termios.tcgetattr(fd)
+    now[6][termios.VQUIT] = b"\x1b"
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, now)
+        yield from events
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, before)
+        signal.signal(signal.SIGQUIT, quits if quits is not None else signal.SIG_DFL)
+
+
 class KVDeckTUI:
     """Lightweight keyboard-first interactive terminal UI for `kvdeck chat`.
 
@@ -739,6 +766,7 @@ class KVDeckTUI:
             "  /canary                         Run Sensor #1 3-second Anti-Sandbagging Boot Canary",
             "  /mcp [list|experts|discover <q>|reload|savings]  Progressive-disclosure MCP Tool Experts",
             "  /tree [id | fork [id] [label] | filter [mode] | label <name>]  Visual ASCII session DAG",
+            "  /new                            Begin a new conversation; loaded files stay",
             "  /back                           Bring back the files that left a full card last, and keep them",
             "  /think                          Toggle collapsible <think> reasoning display",
             "  /reload                         Hot-reload .kv_os/extensions/*.py, rules, skills & MCP",
@@ -858,6 +886,7 @@ class KVDeckTUI:
         """
         splitter = ThinkStreamSplitter()
         state = TurnRenderState()
+        shown = _esc_stops(events, self.stdin)
         interrupted = False
         steered_text: Optional[str] = None
         self._turn_active = True
@@ -934,7 +963,7 @@ class KVDeckTUI:
             self.last_answer_text = "".join(state.answer_chunks)
 
         try:
-            for ev in events:
+            for ev in shown:
                 et = str(ev.get("type") or "")
                 if et in ("thinking", "reasoning"):
                     _emit_think_chunk(str(ev.get("delta") or ev.get("text") or ""))
@@ -978,7 +1007,7 @@ class KVDeckTUI:
                     self._write(
                         _style(f"\n[steer] {ev.get('message', '')}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
                     )
-                elif et == "card_full":
+                elif et in ("card_full", "last_step"):
                     self._write(_style(f"\n{ev.get('text', '')}\n", ANSI_DIM, enabled=self.ansi))
                 elif et == "follow_up_started":
                     self._write(
@@ -1006,6 +1035,7 @@ class KVDeckTUI:
         except KeyboardInterrupt:
             interrupted = True
             self.runtime.abort()
+            shown.close()  # what was written goes into the conversation before the next question
             self._write(
                 _style(
                     "\n[paused] Active turn interrupted cleanly (SessionTree & .kvcore preserved).\n",
@@ -1110,9 +1140,9 @@ class KVDeckTUI:
         """Run the interactive keyboard-first TUI loop until `/quit` or EOF."""
         width = shutil.get_terminal_size((100, 24)).columns
         rule = _style("-" * min(max(width, 40), 110), ANSI_DIM, enabled=self.ansi)
-        where = self.runtime.where_text_goes()
+        said = "".join(f"{line}\n" for line in (self.runtime.where_text_goes(), self.runtime.conversation.at_start()) if line)
         self._write_sync_frame(
-            f"{self.render_status_strip()}\n{rule}\n{where}{chr(10) if where else ''}"
+            f"{self.render_status_strip()}\n{rule}\n{said}"
             + _style(
                 "Commands: /help /soul /core /wrap /check /canary /mcp /tree /think /reload /quit  "
                 "(Enter=steer, Alt+Enter=follow-up, Ctrl+O=tree-filter, Shift+L=label, Esc/Ctrl-C=abort)\n",

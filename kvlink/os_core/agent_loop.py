@@ -1,6 +1,6 @@
-"""Minimalist Bounded Multi-Round Agent Loop (`AgentLoop`) for `kvlink.os_core`.
+"""Minimalist Multi-Round Agent Loop (`AgentLoop`) for `kvlink.os_core`.
 
-Executes bounded tool-calling turns (`max_rounds=8`) over:
+Executes tool-calling turns, until the model answers or `kvlink.studio.last_step` ends them, over:
   - Core workspace tools: `read`, `write`, `edit`, `bash`
   - KV-native tools: `mem.search`, `ast.mount`, `kv.yoink`, `kv.reload`,
     `kv.update_memory`, `kv.commit_turn`
@@ -13,6 +13,7 @@ back into the next round for 1-step self-correction.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import queue
 import re
@@ -21,6 +22,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
+from kvlink.studio import last_step
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.shown_name import name_meant, with_shown_names
 from kvlink.typed_text import as_typed
@@ -215,6 +217,13 @@ def parse_tool_calls(
     return calls
 
 
+def without_calls(text: str) -> str:
+    """What a reply says besides its tool calls. A model that reads such a call in the conversation copies it."""
+    for call in (_TOOL_TAG_RE, _TOOL_FENCE_RE, _PATCH_TAG_RE):
+        text = call.sub("", text)
+    return text.partition("<tool_call>")[0].strip()  # one that was still being written
+
+
 def _detect_r4_parse_errors(text: str, parsed_calls: list[dict[str, Any]]) -> list[str]:
     """R4 strict fallback: detect attempted `<tool_call>` or `<patch>` blocks that failed to parse."""
     if parsed_calls:
@@ -268,14 +277,19 @@ def _bash_for_model(result: Mapping[str, Any]) -> str:
     return json.dumps(short, ensure_ascii=False)
 
 
+def _said_last(why: str) -> str:
+    """For the person."""
+    return f"No more tool calls: {last_step.WHY[why]}. The model answers now with what it has."
+
+
 class AgentLoop:
-    """Minimalist Pi-class bounded multi-round tool loop (4 core tools + optional `consult_oracle`)."""
+    """Minimalist Pi-class multi-round tool loop (4 core tools + optional `consult_oracle`)."""
 
     def __init__(
         self,
         runtime: Any,
         *,
-        max_rounds: int = 16,
+        max_rounds: Optional[int] = None,
         expose_kv_tools: bool = False,
         expose_mcp_tools: Optional[bool] = None,
         allowed_tools: Optional[Sequence[str]] = None,
@@ -290,7 +304,7 @@ class AgentLoop:
         batch_evictor: Optional[ConservativeBatchEvictor] = None,
     ) -> None:
         self.runtime = runtime
-        self.max_rounds = max(1, int(max_rounds))
+        self.max_rounds = None if max_rounds is None else max(1, int(max_rounds))
         self.expose_kv_tools = bool(expose_kv_tools)
         self.expose_mcp_tools = expose_mcp_tools
         self.allowed_tools: Optional[frozenset[str]] = (
@@ -941,7 +955,9 @@ class AgentLoop:
         """What the rounds so far have found. The oldest leave only when half of the window is full, and the model is told."""
         count = getattr(self.runtime, "estimate_context_tokens", None)
         used = int(count(prompt)) if callable(count) else len(prompt) // 4
-        room = 4 * max(self._window() // 8, self._window() // 2 - used)
+        before = self.runtime.conversation  # it is in `used`, but does not count for the half that belongs to the rounds
+        half = self._window() // 2 - used + before.tokens
+        room = 4 * max(self._window() // 8, min(half, self._window() - before.answer - used) if before.tokens else half)
         first = len(rounds) - 1
         size = len(rounds[-1])
         while first > 0 and size + len(rounds[first - 1]) + 2 <= room:
@@ -953,7 +969,11 @@ class AgentLoop:
         )
         return gone + "\n\n".join(rounds[first:])
 
-    def run(
+    def run(self, user_prompt: str, **how: Any) -> Iterator[dict[str, Any]]:
+        """`_run`. If the person stops the answer, what was written until then stays in the conversation."""
+        yield from self.runtime.conversation.watched(self._run(user_prompt, **how))
+
+    def _run(
         self,
         user_prompt: str,
         *,
@@ -961,8 +981,8 @@ class AgentLoop:
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         include_tool_schemas: bool = True,
     ) -> Iterator[dict[str, Any]]:
-        """Stream a bounded multi-round agent execution loop with live steering, follow-ups, cooperative abort & streaming bash."""
-        cap_rounds = max(1, int(max_rounds if max_rounds is not None else self.max_rounds))
+        """Stream a multi-round agent execution loop with live steering, follow-ups, cooperative abort & streaming bash."""
+        cap_rounds = self.max_rounds if max_rounds is None else max(1, int(max_rounds))  # None: no number of rounds ends it
         active_prompt = user_prompt
         follow_ups_executed = 0
         room = getattr(self.runtime, "room", None)  # files that the person names come back to the card
@@ -972,6 +992,8 @@ class AgentLoop:
                 room.new_question(active_prompt)
             schema_block = self.format_tool_schema_prompt() if include_tool_schemas else ""
             current_prompt = f"{schema_block}\n\n### USER REQUEST\n{active_prompt}" if schema_block else active_prompt
+            self.runtime.conversation.asks(active_prompt)
+            self.runtime.conversation.new_question(current_prompt, max_tokens)
             round_history: list[str] = []
             tool_events: list[dict[str, Any]] = []
             final_text = ""
@@ -981,13 +1003,16 @@ class AgentLoop:
             refused_in_a_row = 0
             gave_up = False  # the model wrote calls that the server could not read, again and again
             broke: Optional[BrokeOff] = None
+            repeats, unreadable_in_a_row = last_step.Repeats(), 0
+            why_last = ""  # why this is the last request, without tools
 
-            for round_idx in range(1, cap_rounds + 1):
+            for round_idx in itertools.count(1):
+                may_go_on = cap_rounds is None or round_idx < cap_rounds
                 if self.is_aborted():
                     yield {"type": "aborted", "round": round_idx, "stage": "before_model"}
                     return
 
-                rounds_executed = round_idx
+                rounds_executed = rounds_executed if why_last else round_idx
                 yield {"type": "round_start", "round": round_idx, "max_rounds": cap_rounds}
 
                 # 75%-fill ContextLifecycleManager pre-round check (avoids 92% passive compaction rot)
@@ -1016,7 +1041,7 @@ class AgentLoop:
                 content_parts: list[str] = []
                 native_calls: list[dict[str, Any]] = []
                 last_done_ev: dict[str, Any] = {}
-                native_tools = self.openai_tool_schemas()
+                native_tools = [] if why_last else self.openai_tool_schemas()
                 turn_stream = self.runtime.run_turn(
                     current_prompt,
                     max_tokens=max_tokens,
@@ -1079,7 +1104,7 @@ class AgentLoop:
                 refused_in_a_row = refused_in_a_row + 1 if refused else 0
                 if refused:  # nothing of this reply runs, and what the person has read of it stays
                     calls = []
-                    if refused_in_a_row > MOST_REFUSALS or round_idx >= cap_rounds:
+                    if refused_in_a_row > MOST_REFUSALS or not may_go_on or why_last:
                         line = for_the_person(refused_in_a_row)
                         final_text = f"{raw_reply}\n\n{line}".lstrip()
                         yield {"type": "content", "delta": f"\n\n{line}" if raw_reply else line}
@@ -1099,7 +1124,11 @@ class AgentLoop:
                     )
                     continue
 
-                if not calls and r4_errors and round_idx < cap_rounds:
+                if why_last and (calls or r4_errors or not raw_reply.strip()):  # no answer even now
+                    final_text = without_calls(raw_reply)
+                    break
+                unreadable_in_a_row = unreadable_in_a_row + 1 if not calls and r4_errors else 0
+                if unreadable_in_a_row and may_go_on:
                     yield {"type": "parse_error_r4", "round": round_idx, "errors": r4_errors}
                     err_obs = (
                         "[PARSE_ERROR_R4]\n"
@@ -1110,17 +1139,21 @@ class AgentLoop:
                     round_history.append(f"#### Round {round_idx}\n{err_obs}")
                     history_block = self._observed(round_history, f"{schema_block}{active_prompt}")
                     prefix = f"{schema_block}\n\n" if schema_block else ""
+                    if unreadable_in_a_row > MOST_REFUSALS:
+                        why_last, prefix = last_step.UNREADABLE, ""
+                        yield {"type": "last_step", "round": round_idx, "why": why_last, "text": _said_last(why_last)}
                     current_prompt = (
                         f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
                         f"### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}\n\n"
-                        "Fix the malformed tool/patch syntax and continue."
+                        + (last_step.ask(why_last) if why_last else "Fix the malformed tool/patch syntax and continue.")
                     )
                     continue
 
                 if not calls:
                     # Check if a live steering message arrived mid-generation before finalizing
-                    late_steers = self._drain_steer() if round_idx < cap_rounds else []
+                    late_steers = self._drain_steer() if may_go_on else []
                     if late_steers:
+                        why_last, repeats = "", last_step.Repeats()  # the person wants it to go on
                         steer_lines: list[str] = []
                         for smsg in late_steers:
                             if room is not None:
@@ -1148,8 +1181,7 @@ class AgentLoop:
                     final_text = cleaned_text
                     if commit_diff is not None:
                         yield {"type": "w0_commit", "diff": commit_diff}
-                    node = self.runtime.session_tree.append_node(
-                        kind="turn",
+                    node = self.runtime.conversation.keep(
                         user_text=active_prompt,
                         assistant_text=final_text,
                         turn_summary=active_prompt[:64],
@@ -1240,7 +1272,10 @@ class AgentLoop:
                 # Drain any queued mid-turn steering messages right after the round's tools!
                 steered_msgs = self._drain_steer()
                 steer_block = ""
+                if repeats.again((e["tool"], e["arguments"], e["result"]) for e in tool_events[-len(calls):]):
+                    why_last = last_step.SAME
                 if steered_msgs:
+                    why_last, repeats = "", last_step.Repeats()
                     steer_lines = []
                     for smsg in steered_msgs:
                         if room is not None:
@@ -1278,6 +1313,11 @@ class AgentLoop:
                     if steered_msgs
                     else "Continue solving the request using tools or provide your final answer."
                 )
+                why_last = why_last or ("" if may_go_on else last_step.ROUNDS)
+                if why_last:
+                    prefix = ""
+                    continue_note = f"Apply the LIVE USER STEERING instructions above.\n\n{last_step.ask(why_last)}" if steered_msgs else last_step.ask(why_last)
+                    yield {"type": "last_step", "round": round_idx, "why": why_last, "text": _said_last(why_last)}
                 current_prompt = (
                     f"{prefix}### USER REQUEST\n{active_prompt}\n\n"
                     f"### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}\n\n"
@@ -1285,15 +1325,14 @@ class AgentLoop:
                 )
 
             if not turn_completed_naturally:
-                # Max rounds reached, given up, or the answer broke off: persist node cleanly
-                why = "[answer broke off]" if broke else "[tool call not readable]" if gave_up else f"[max_rounds={cap_rounds}]"
+                # No answer in the last request either, given up, or the answer broke off: persist node cleanly
+                why = "[answer broke off]" if broke else "[tool call not readable]" if gave_up else f"[max_rounds={cap_rounds}]" if why_last == last_step.ROUNDS else f"[{why_last}]"
                 gave_up = gave_up or broke is not None
                 if not gave_up:
-                    line = f"(Stopped after {cap_rounds} rounds of tool calls, before a final answer. What was done so far stays.)"
+                    line = f"(Stopped after {rounds_executed} rounds of tool calls, before a final answer: {last_step.WHY[why_last]}. What was done so far stays.)"
                     final_text = f"{final_text}\n\n{line}".lstrip()
                     yield {"type": "content", "delta": f"\n\n{line}"}
-                node = self.runtime.session_tree.append_node(
-                    kind="turn",
+                node = self.runtime.conversation.keep(
                     user_text=active_prompt,
                     assistant_text=final_text,
                     turn_summary=f"{why} {active_prompt[:48]}",
@@ -1303,18 +1342,19 @@ class AgentLoop:
                 final_node_id = node.node_id
                 self.runtime.extensions.emit(
                     "on_turn_commit",
-                    {"node_id": node.node_id, "user_text": active_prompt, "assistant_text": final_text, "max_rounds_reached": not gave_up},
+                    {"node_id": node.node_id, "user_text": active_prompt, "assistant_text": final_text, "max_rounds_reached": why_last == last_step.ROUNDS},
                 )
                 self.runtime.extensions.emit(
                     "on_after_turn",
-                    {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text, "max_rounds_reached": not gave_up},
+                    {"node_id": node.node_id, "rounds": rounds_executed, "final_text": final_text, "max_rounds_reached": why_last == last_step.ROUNDS},
                 )
                 yield {"type": "session_node", "node_id": node.node_id, "kv_manifest": node.kv_manifest}
                 yield {
                     "type": "loop_done",
                     "ok": not gave_up,
                     "rounds": rounds_executed,
-                    "max_rounds_reached": not gave_up,
+                    "max_rounds_reached": why_last == last_step.ROUNDS,
+                    "last_step": why_last,
                     "follow_ups_executed": follow_ups_executed,
                     "node_id": final_node_id,
                     "final_text": final_text,
@@ -1345,7 +1385,8 @@ class AgentLoop:
                 "type": "loop_done",
                 "ok": True,
                 "rounds": rounds_executed,
-                "max_rounds_reached": False,
+                "max_rounds_reached": why_last == last_step.ROUNDS,
+                "last_step": why_last,
                 "follow_ups_executed": follow_ups_executed,
                 "node_id": final_node_id,
                 "final_text": final_text,

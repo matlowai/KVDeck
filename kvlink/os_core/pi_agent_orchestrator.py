@@ -474,7 +474,7 @@ class PiKVOSv3Orchestrator:
         adapter: Optional[Any] = None,
         arch: str = "hybrid_gdn",
         mounted_paths: Optional[set[str]] = None,
-        max_rounds: int = 8,
+        max_rounds: Optional[int] = None,
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         tests: Optional[dict[str, Callable[[], None]]] = None,
         auto_promote: bool = True,
