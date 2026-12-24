@@ -3367,6 +3367,11 @@ class OpenAIFallbackAdapter:
                 prefix_msgs.append({"role": "user", "content": "\n".join(chunks)})
                 prefix_msgs.append({"role": "assistant", "content": "Workspace context bricks mounted."})
             assembled_msgs = prefix_msgs + assembled_msgs
+        # One system message at most, and that one first: some chat templates refuse anything else.
+        system = [m for m in assembled_msgs if m.get("role") == "system"]
+        if system:
+            first = system[0] if len(system) == 1 else {"role": "system", "content": "\n\n".join(str(m.get("content") or "") for m in system)}
+            assembled_msgs = [first, *(m for m in assembled_msgs if m.get("role") != "system")]
         req_model = str(model_id or "").strip()
         eff_model = req_model if (req_model and req_model.lower() != "auto") else self.default_model
         payload: dict[str, Any] = {
@@ -3382,8 +3387,7 @@ class OpenAIFallbackAdapter:
             payload["tool_choice"] = "auto"
         if dpo_scale is not None:
             payload["dpo_scale"] = validate_dpo_scale(dpo_scale)
-        if loop_breaker_mode is not None:
-            payload["loop_breaker_mode"] = validate_loop_breaker_mode(loop_breaker_mode)
+        # `loop_breaker_mode` is not sent: its words are Studio's own, and no server behind this adapter is known to take them.
         return payload
 
     def _resolve_max_model_len(self) -> Optional[int]:
@@ -3499,7 +3503,7 @@ class OpenAIFallbackAdapter:
 
         resp_ctx = None
         retried_max = False
-        retried_stream_opts = False
+        retried_plain = False
         for _attempt in range(3):
             if self.is_thinking_model:
                 payload["max_tokens"] = enforce_thinking_max_tokens(
@@ -3530,9 +3534,12 @@ class OpenAIFallbackAdapter:
                     payload["max_tokens"] = retry_max
                     retried_max = True
                     continue
-                if exc.code in (400, 422) and "stream_options" in payload and not retried_stream_opts:
-                    payload.pop("stream_options", None)
-                    retried_stream_opts = True
+                extras = [k for k in ("stream_options", "top_k", "min_p", "repetition_penalty", "dpo_scale") if k in payload]
+                if exc.code in (400, 422) and extras and not retried_plain:
+                    # Not every server takes these: ask once more without them.
+                    for k in extras:
+                        del payload[k]
+                    retried_plain = True
                     continue
                 detail = f"{exc.reason}: {err_body[:400]}" if err_body else str(exc.reason)
                 raise urllib.error.HTTPError(req.full_url, exc.code, detail, exc.headers, None) from None

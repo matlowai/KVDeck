@@ -1810,6 +1810,9 @@ class KVOSPolicy:
                     snippets.append(f"#### NOT LOADED: {rel}\nThe person cut something out of this file, and the file has changed since. "
                                     "Do not guess what is in it. The person has to decide in Studio.")
                     continue
+                # With a checkpoint the adapter puts the text of these bricks in front of the request, so not again here.
+                if eff_checkpoint_id and any(b["id"] in gpu_ids and rel in (b.get("file"), *(b.get("members") or ())) for b in mounted_bricks):
+                    continue
                 files.add(rel)
                 shown = cut_at_line(text, 12000, of=rel, more=f"Read on with read_file path={rel} start_line={{next}}.")
                 snippets.append(f"#### MOUNTED BRICK: {rel}\n{shown}")

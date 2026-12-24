@@ -126,6 +126,7 @@ def test_search_and_list(k: StudioKernel, box: CodingToolbox) -> None:
 def test_a_file_put_into_the_request(k: StudioKernel, box: CodingToolbox, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(k.adapter, "supports_kv_bricks", False, raising=False)  # a server that gets files as text
     k.mount_file("long.py")
+    monkeypatch.setattr(k, "sync_kv", lambda **kw: {})  # no brick is put in front, so the agent puts the file in itself
     policy = KVOSPolicy(k, box.tool_specs(include_kv_tools=True))
     policy.start_request("look")
     text = policy.compose().messages[1]["content"]
