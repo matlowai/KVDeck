@@ -369,7 +369,8 @@ class TestStudio(StudioWay):
         m, out = self.manager(), []
 
         def catch(_: Any, req: Any, *a: Any, **k: Any) -> Any:
-            out.append((req.full_url.removesuffix("/v1/messages"), req.get_header("X-api-key")))
+            if req.data and b"SECRET-TEXT" in req.data:  # a thread that another test has left may ask something too
+                out.append((req.full_url.removesuffix("/v1/messages"), req.get_header("X-api-key")))
             raise urllib.error.URLError("caught")
 
         with mock.patch("urllib.request.OpenerDirector.open", catch), self.assertRaises(RuntimeError):
