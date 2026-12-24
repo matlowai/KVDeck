@@ -113,7 +113,7 @@ class TestAdapter(Case):
     def test_a_saved_old_name_still_works_until_it_ends(self) -> None:
         done = self.ask(create_adapter_from_spec("openai/gpt-4o-mini", api_key="none"))
         self.assertEqual((done["model"], done["max_tokens"], len(self.server.bodies)), ("gpt-4o-mini", 16_384, 1))
-        self.assertEqual(self.server.bodies[0]["temperature"], 1.0)
+        self.assertNotIn("temperature", self.server.bodies[0])  # no settings of another maker
 
     def test_a_maximum_that_openai_names(self) -> None:
         adapter = create_adapter_from_spec("openai/gpt-4-turbo", api_key="none")
@@ -135,7 +135,7 @@ class TestAdapter(Case):
         done = self.ask(adapter, tools=TOOLS, dpo_scale=0.5)
         today = adapter.build_completion_payload("auto", ASK, tools=TOOLS, dpo_scale=0.5)
         self.assertEqual(self.server.raw, [json.dumps(today).encode()])
-        self.assertEqual((today["max_tokens"], done["max_tokens"], today["top_k"]), (262_144, 262_144, 20))
+        self.assertEqual((today["max_tokens"], done["max_tokens"]), (262_144, 262_144))
 
 
 class TestStudio(Case):

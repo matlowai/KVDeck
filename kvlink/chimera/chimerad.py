@@ -38,6 +38,7 @@ import wave
 import zlib
 
 from kvlink import host_memory
+from kvlink.model_settings import DIRECT, THINKING, sampling_for
 from kvlink.chimera.abi import (
     CancellationRegistry,
     DEFAULT_BRAIN_MAX_TOKENS,
@@ -432,7 +433,7 @@ def build_flare_qwen4_direct_audio_request(
       - Exact `audio_embeds_spans` wire contract (`start_idx`, `num_tokens`, `hidden_size=2048`,
         `dtype="bf16"`, `data_b64`, `placeholder_token_id=248044`) — ZERO unit-RMS rescale!
       - Standing output ceiling: `max_tokens = 262,144` (hard floor `>= 65,536`, ZERO `thinking_token_budget`).
-      - Official Qwen4 sampler: `temperature=1.0, top_p=0.95, top_k=20`, `return_token_ids=True`, `stream=True`.
+      - Official Qwen4 sampler for thinking on or off (`kvlink.model_settings`), `return_token_ids=True`, `stream=True`.
       - When `voice_reasoning_effort == "off"`: prefills `<think>\\n\\n</think>\\n` right after
         `<|im_start|>assistant\\n` so Qwen4 streams immediate spoken words with 0 `<think>` tokens!
       - Outbound URL is restricted to loopback or private LAN.
@@ -532,9 +533,7 @@ def build_flare_qwen4_direct_audio_request(
         "model": str(brain_model or "WARMIND-Qwen4-35B-A3B-DUO"),
         "prompt_token_ids": prompt_token_ids,
         "max_tokens": eff_max,
-        "temperature": 1.0,
-        "top_p": 0.95,
-        "top_k": 20,
+        **sampling_for("qwen4", DIRECT if effort == "off" else THINKING),
         "return_token_ids": True,
         "stream": bool(stream),
         "audio_embeds_spans": [
@@ -796,6 +795,7 @@ def build_voice_greeting_llm_request(
         "Respond with a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
     )
     user_prompt = "Greet the person with a brief, natural 4-to-8 word spoken voice greeting in character to open the voice session."
+    sampling = sampling_for("muse-glimmer" if is_muse else str(brain_model), THINKING if thinking_enabled else DIRECT)
 
     if raw_url.endswith("/generate"):
         assistant_suffix = (
@@ -810,9 +810,7 @@ def build_voice_greeting_llm_request(
         )
         sampling_params: dict[str, Any] = {
             "max_new_tokens": eff_max,
-            "temperature": 0.9 if is_muse else 1.0,
-            "top_p": 0.95,
-            "top_k": 64 if is_muse else 20,
+            **sampling,
         }
         if is_muse:
             sampling_params["skip_special_tokens"] = False
@@ -835,9 +833,7 @@ def build_voice_greeting_llm_request(
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.9 if is_muse else 1.0,
-        "top_p": 0.95,
-        "top_k": 64 if is_muse else 20,
+        **sampling,
         "stream": bool(stream),
     }
     if not is_muse and effort == "off":
@@ -1754,13 +1750,7 @@ class ChimeraDaemon:
                     },
                     {"role": "user", "content": transcript},
                 ],
-                "temperature": 1.0,
-                "top_p": 0.95,
-                "top_k": 20,
-                "min_p": 0.0,
-                "presence_penalty": 0.0,
-                "frequency_penalty": 0.0,
-                "repetition_penalty": 1.0,
+                **sampling_for(str(self.endpoints.brain_model)),
                 "stream": False,
             }
             try:

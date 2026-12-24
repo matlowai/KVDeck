@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory
+from kvlink.model_settings import CODING, THINKING, sampling_for
 from kvlink.refused_call import refused_call
 from kvlink.studio import stopping
 from kvlink.studio.brick_fronts import LateText
@@ -307,14 +308,7 @@ def infer_backend_capability(
         max_parallel_lanes=lanes,
     )
 
-QWEN4_THINKING_SAMPLING: dict[str, Any] = {
-    "temperature": 1.0,
-    "top_p": 0.95,
-    "top_k": 20,
-    "min_p": 0.0,
-    "presence_penalty": 0.0,
-    "repetition_penalty": 1.0,
-}
+QWEN4_THINKING_SAMPLING: dict[str, Any] = sampling_for("qwen4")
 
 # Exact Qwen4-35B-A3B Flare FP8 KV bytes per 64-token page:
 # 10 QSA layers * (64 tok * 2 KV heads * 256 dim * 2 [K+V FP8] + 16 compressed * 128 * 2 BF16) = 696,320 B
@@ -2902,7 +2896,7 @@ class HeliosAdapter:
             "loop_detector_profile": eff_profile,
             "monitor_entropy": eff_entropy,
             "max_tokens": eff_max,
-            **QWEN4_THINKING_SAMPLING,
+            **sampling_for(model_id, CODING if tools else THINKING),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -3532,7 +3526,7 @@ class OpenAIFallbackAdapter:
             "model": eff_model,
             "messages": assembled_msgs,
             "max_tokens": eff_max,
-            **QWEN4_THINKING_SAMPLING,
+            **sampling_for(eff_model, CODING if tools else THINKING),
             "stream": True,
             "stream_options": {"include_usage": True},
         }

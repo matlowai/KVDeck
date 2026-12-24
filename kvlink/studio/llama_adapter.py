@@ -24,6 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
+from kvlink.model_settings import sampling_for
 from kvlink.studio import stopping
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
@@ -32,7 +33,6 @@ from kvlink.studio.adapters import (
     DEFAULT_TBW_24H_CAP_BYTES,
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
-    QWEN4_THINKING_SAMPLING,
     _RollingTBWTracker,
     _read_host_meminfo,
     _read_nvme_disk_usage,
@@ -571,10 +571,7 @@ class LlamaCppAdapter:
             "messages": messages,
             "max_tokens": eff_max,
             "stream": True,
-            "temperature": QWEN4_THINKING_SAMPLING["temperature"],
-            "top_p": QWEN4_THINKING_SAMPLING["top_p"],
-            "top_k": QWEN4_THINKING_SAMPLING["top_k"],
-            "presence_penalty": QWEN4_THINKING_SAMPLING["presence_penalty"],
+            **sampling_for(model_id or self.default_model),
             "lora_path": self.lora_path,
             "lora_scale": eff_scale,
             "dpo_scale": eff_scale,

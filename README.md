@@ -31,6 +31,8 @@ kvlink-studio --adapter openai --backend http://127.0.0.1:8080 --workspace .   #
 
 `--no-tools` above stops the model from reading, editing or running anything; without it `kvdeck chat` can do all three in the current folder. More commands: [Quickstart](docs/QUICKSTART_PI_AND_CHIMERA.md).
 
+**With a Qwen 4 model of your own, switch on its draft tokens (MTP).** It writes several tokens at a time with them, and most servers need to be told. From the servers' own pages for Qwen4-35B-A3B (December 24, 2026): [vLLM](https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B) `--speculative-config '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'`; [SGLang](https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4-35B-A3B) `--speculative-algorithm NEXTN` with 3 steps and 4 draft tokens (or DFlash2). For llama.cpp, [Unsloth](https://unsloth.ai/docs/models/qwen4) names `--spec-type draft-mtp --spec-draft-n-max 2`. Flare uses the ones in its model file unless you start it with `--mtp-draft-tokens 0`.
+
 [![Open In Colab — Mid-Bus Yoink](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/matlowai/KVDeck/blob/main/examples/kvlink_midbus_yoink_playground.ipynb)
 [![Technical Report & Videos](https://img.shields.io/badge/Live_Showcase_%26_Videos-matlowai.github.io%2FKVDeck-2563eb?logo=githubpages)](https://matlowai.github.io/KVDeck/)
 [![Technical Report Preview PDF](https://img.shields.io/badge/Technical_Report_(Preview_Draft)-PDF_(38pp)-059669?logo=adobeacrobatreader)](docs/papers/kvdeck_technical_report_preview.pdf)
@@ -235,7 +237,7 @@ Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **
    - Pull upstream Apache-2.0 speech models: `OpenMOSS-Team/MOSS-Audio-8B-Instruct`, `OpenMOSS-Team/MOSS-TTS-Realtime`, and `OpenMOSS-Team/MOSS-Audio-Tokenizer` (plus optional `nvidia/Nemotron-3-Diarization` under OpenMDW-1.1).
 2. **Build & Launch Compiled `hyperflare-inference` `main @ bac220a1`:**
    - Check out `matlowai/hyperflare-inference` `main @ bac220a1` (`flare-h7-chimera-audio`) with `--max-concurrency 8` and `max_tokens = 262,144` (`256k` allowance, zero separate thinking cap).
-   - For strictly deterministic greedy decoding on high-entropy audio prompts, launch with **`--mtp-draft-tokens 0`** (see caveat #2 below).
+   - For strictly deterministic greedy decoding on high-entropy audio prompts, launch with **`--mtp-draft-tokens 0`** (see caveat #2 below). This makes writing slower; leave it out for normal use.
 3. **Attach `PlatoEar (MOSS-0.6B → Qwen4-35B · 52 MB)` (`MATLOWAI/platoear-moss-to-qwen4-35b`):**
    - Run frozen `MOSS-Audio-8B-Instruct`'s `0.6B` continuous encoder (blocks `[8, 16, 24, 31]` + `8×10 ms` speaker-relative DSP for `v4`, or `adapter_hidden` + L16 for `v3`), project through `platoear_v4_moss_to_qwen4_bridge.safetensors` (`51.89 MB`, `6.25 Hz` + `4` `<prosody_tokens>`), and pass the BF16 span via `audio_embeds_spans` (placeholder token `248044`, `0 MiB` extra VRAM).
 4. **Add Optional Reflex, Prosody & Memory Organs:**
