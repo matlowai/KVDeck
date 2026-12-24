@@ -33,17 +33,19 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
   let filesCache = [];
   let filesStatus = "loading";
   let activeFilePath = null;
+  let unsaved = []; // files with text that was typed and not saved
 
   function render(filterText = "") {
     const listEl = $("workspace-files-list");
     if (!listEl) return;
     const needle = String(filterText || "").trim().toLowerCase();
-    const items = filesCache.filter((f) => {
+    const there = new Set(filesCache.map((f) => String(f.path || f || "")));
+    const items = [...unsaved.filter((p) => !there.has(p)), ...filesCache].filter((f) => {
       const p = String(f.path || f || "");
       return !needle || p.toLowerCase().includes(needle);
     });
     if (!items.length) {
-      const why = filesCache.length ? "No matching files." : workspaceFilesEmptyText(filesStatus);
+      const why = there.size.length ? "No matching files." : workspaceFilesEmptyText(filesStatus);
       listEl.innerHTML = `<div class="muted-xs" style="padding:10px;">${why}</div>`;
       return;
     }
@@ -57,7 +59,8 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
         const dot = tier || f?.mounted
           ? `<span class="ws-file-dot" data-kv-tier="${escapeHtml(badgeLabel)}" title="${tier ? `Mounted in KV (${escapeHtml(tier)})` : "Mounted in KV"}"></span>`
           : "";
-        return `<button type="button" class="ws-file-item${activeCls}" data-ws-open-file="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="ws-file-name">${escapeHtml(p)}</span>${dot}</button>`;
+        const mark = unsaved.includes(p) ? `<span class="ws-file-dot is-unsaved" role="img" aria-label="Not saved yet" title="Not saved yet"></span>` : "";
+        return `<button type="button" class="ws-file-item${activeCls}" data-ws-open-file="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="ws-file-name">${escapeHtml(p)}</span>${mark}${dot}</button>`;
       })
       .join("");
   }
@@ -102,5 +105,10 @@ export function createWorkspaceFilesDrawer({ onOpenFile } = {}) {
     });
   }
 
-  return { sync, wire, render };
+  function setUnsaved(paths) {
+    unsaved = paths;
+    render($("workspace-files-filter")?.value || "");
+  }
+
+  return { sync, wire, render, setUnsaved };
 }

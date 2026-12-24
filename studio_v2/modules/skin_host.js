@@ -239,6 +239,7 @@ export function createSkinHostController({
   const workspaceFilesDrawer = createWorkspaceFilesDrawer({
     onOpenFile: (path) => emitLocal("open_file", { path }),
   });
+  sdk.ui.onLocal("unsaved_files", ({ paths }) => workspaceFilesDrawer.setUnsaved(paths));
 
   function unmountWorkspace() {
     unmountCompanion();

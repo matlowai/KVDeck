@@ -448,7 +448,7 @@ def test_the_file_changed_outside_and_is_loaded(page) -> None:
       await click("Show my text again"); out.back = textarea.value;
       await click("Show the one"); out.forth = textarea.value;
       textarea.value += " and more"; await page.save(); out.saved = [disk(), line()];""")
-    assert out["loaded"] == ["theirs", "theirs", ["Show my text again"]] and out["back"] == "mine" and out["forth"] == "theirs"
+    assert out["loaded"] == ["theirs", "theirs", ["Show my text again", "Drop my text"]] and out["back"] == "mine" and out["forth"] == "theirs"
     assert out["saved"] == ["theirs and more", None]
 
 
@@ -493,7 +493,7 @@ def test_the_file_was_renamed_and_changed_outside(web, page, indexed: bool, answ
     if answer == "Keep mine":
         assert out["then"] == [None, False, True, False, "pier.md"] and out["buttons2"] == [] and out["back"]
     else:
-        assert out["then"] == [None, True, False, True, "pier.md"] and out["buttons2"] == ["Show my text again"]
+        assert out["then"] == [None, True, False, True, "pier.md"] and out["buttons2"] == ["Show my text again", "Drop my text"]
 
 
 @pytest.mark.parametrize("to, save_as, again", [

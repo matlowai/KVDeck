@@ -548,7 +548,8 @@ export async function mount(sdk, container, ctx) {
   const statusRight = container.querySelector("#ide-status-right");
   const previewFrame = container.querySelector("#preview-iframe");
   const saveConflict = mountSaveConflict({
-    host: container.querySelector("#ide-save-conflict"), textarea, open: (path) => openFile(path), save: (how) => saveCurrentFile(how),
+    host: container.querySelector("#ide-save-conflict"), textarea, open: (path) => openFile(path, { fromDisk: true }), save: (how) => saveCurrentFile(how),
+    file: () => currentFile, changed: (paths) => sdk.ui.emitLocal("unsaved_files", { paths }),
   });
 
   const arenaCtrl = mountArenaPanel(sdk, container.querySelector("#ide-arena-host"), {
@@ -647,10 +648,15 @@ export async function mount(sdk, container, ctx) {
     modeEl.className = `badge ${currentFile.mode === "rw" ? "badge-emerald" : "badge-warn"}`;
   }
 
-  async function openFile(relPath, { mountHot = false } = {}) {
+  async function openFile(relPath, { mountHot = false, fromDisk = false } = {}) {
     try {
-      const data = await sdk.files.read(relPath);
-      currentFile = {
+      const data = await sdk.files.read(relPath).catch((err) => {
+        if (fromDisk) throw err;
+        return saveConflict.gone(err, relPath);
+      });
+      const left = fromDisk ? null : saveConflict.kept(data.path, data);
+      const stays = Boolean(left) && left === currentFile;
+      currentFile = left || {
         path: data.path,
         content: data.content,
         originalContent: data.content,
@@ -661,9 +667,13 @@ export async function mount(sdk, container, ctx) {
         kv_tier: data.kv_tier,
       };
       highlightRange = null;
-      textarea.value = data.content;
-      saveConflict.close();
-      statusLeft.textContent = `Opened ${data.path} (${data.est_tokens}t)`;
+      const text = left ? left.text : data.content;
+      if (textarea.value !== text) textarea.value = text;
+      if (!stays) {
+        saveConflict.close();
+        saveConflict.showKept();
+      }
+      statusLeft.textContent = data.gone ? `${data.path} is not there any more` : `Opened ${data.path} (${data.est_tokens}t)`;
       if (mountHot) {
         await sdk.kv.promoteHot(data.path, true);
         await sdk.refreshState();
@@ -686,6 +696,7 @@ export async function mount(sdk, container, ctx) {
   function saveCurrentFile(how) {
     const file = currentFile;
     const content = textarea.value;
+    saveConflict.note(file, content);
     saving = saving.then(() => file && saveFile(file, content, how));
     return saving;
   }
@@ -703,7 +714,7 @@ export async function mount(sdk, container, ctx) {
       file.contentHash = res.content_hash;
       file.revision = res.revision || file.revision + 1;
       file.brick_id = res.brick?.id || file.brick_id;
-      if (file === currentFile) saveConflict.close();
+      saveConflict.saved(file);
       const mbr = res.mid_bus_receipt;
       if (mbr && mbr.back_count > 0) {
         statusLeft.textContent = `✓ MID-BUS PATCHED ${file.path} (slot #${mbr.slot_num}/${mbr.total_bricks} · ${mbr.patch_extract_ms}ms) · ${mbr.front_count} front + ${mbr.back_count} back UNTOUCHED (0ms · RoPE ${mbr.compose_ms}ms)`;
@@ -1811,6 +1822,7 @@ export async function mount(sdk, container, ctx) {
 
   // Editor events & Ctrl+S
   textarea.addEventListener("input", () => {
+    saveConflict.note(currentFile, textarea.value);
     renderGutter();
     updateEditorHeader(sdk.getState());
   });

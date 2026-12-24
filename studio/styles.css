@@ -1127,6 +1127,7 @@ input[type="radio"] {
 .tier-dot.T2 { background: var(--t2); box-shadow: 0 0 6px var(--t2); }
 .tier-dot.T3 { background: var(--t3); }
 .tier-dot.T4 { background: var(--t4); }
+.unsaved-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
 
 .badge {
   font-size: 10px;

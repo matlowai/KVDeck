@@ -316,6 +316,10 @@
     background: var(--emerald);
     flex-shrink: 0;
   }
+  .ws-file-dot.is-unsaved {
+    margin-left: auto;
+    background: var(--amber);
+  }
   .v2-skin-iframe {
     width: 100%;
     height: 100%;

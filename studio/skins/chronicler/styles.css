@@ -410,6 +410,7 @@
   overflow-wrap: anywhere;
 }
 .scriv-save-conflict[hidden] { display: none; }
+.scriv-save-conflict[role="status"] { padding-block: 3px; border-bottom: 1px solid var(--border); color: var(--text-dim); }
 .scriv-save-conflict > span { flex: 1 1 240px; }
 .scriv-save-conflict > .btn.btn-xs { height: auto; min-width: 0; max-width: 100%; padding-block: 6px; justify-content: center; white-space: normal; overflow-wrap: anywhere; }
 @media (max-height: 480px) { .scriv-save-conflict { max-height: 50vh; overflow-y: auto; } } /* the keyboard is open: half stays for the text */

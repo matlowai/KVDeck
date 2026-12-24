@@ -33,6 +33,7 @@ let chimeraVoiceCtrl = null;
 let chimeraChatUxCtrl = null;
 
 let cachedFiles = [];
+let unsavedFiles = []; // files with text that was typed and not saved
 let filesLoadedOnce = false;
 let expandedDirs = new Set();
 let activeFilePath = null;
@@ -1181,12 +1182,16 @@ function renderFilesList() {
   const mountedByPath = new Map((st?.activeBricks || []).filter((b) => b.file).map((b) => [b.file, b]));
   const filterQuery = ($("#file-filter")?.value || "").trim();
 
-  if (!cachedFiles.length) {
+  const there = new Set(cachedFiles.map((f) => f.path));
+  const gone = unsavedFiles.filter((p) => !there.has(p) && p.toLowerCase().includes(filterQuery.toLowerCase()));
+  const files = [...cachedFiles, ...gone.map((path) => ({ path }))];
+
+  if (!files.length) {
     host.innerHTML = `<div class="muted-label" style="padding:8px;">${filesLoadedOnce ? "No matching files" : "Loading workspace…"}</div>`;
     return;
   }
 
-  const tree = buildFileTree(cachedFiles, mountedByPath);
+  const tree = buildFileTree(files, mountedByPath);
   const rows = [];
 
   const renderNode = (dirNode, depth) => {
@@ -1233,6 +1238,7 @@ function renderFilesList() {
             <span class="file-path" title="${esc(f.path)}">${esc(entry.name)}</span>
           </div>
           <span style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+            ${unsavedFiles.includes(f.path) ? `<span class="unsaved-dot" role="img" aria-label="Not saved yet" title="Not saved yet"></span>` : ""}
             ${modeIcon ? `<span title="Guardrail mode: ${esc(f.mode)}">${modeIcon}</span>` : ""}
             ${
               b
@@ -2879,6 +2885,10 @@ function wireEvents() {
   });
   $("#btn-collapse-all")?.addEventListener("click", () => {
     expandedDirs.clear();
+    renderFilesList();
+  });
+  sdk.ui.onLocal("unsaved_files", ({ paths }) => {
+    unsavedFiles = paths;
     renderFilesList();
   });
   sdk.ui.onLocal("open_file", async ({ path, switchToIde }) => {

@@ -957,7 +957,8 @@ export async function mount(sdk, container, ctx) {
   const statusRight = container.querySelector("#scriv-status-right");
   const typesetFrame = container.querySelector("#scriv-typeset-frame");
   const saveConflict = mountSaveConflict({
-    host: container.querySelector("#scriv-save-conflict"), textarea, open: (path) => openScene(path), save: (how) => saveCurrentScene(how),
+    host: container.querySelector("#scriv-save-conflict"), textarea, open: (path) => openScene(path, { fromDisk: true }), save: (how) => saveCurrentScene(how),
+    file: () => currentScene, changed: (paths) => { sdk.ui.emitLocal("unsaved_files", { paths }); renderBinderList(); },
   });
 
   function setStatus(msg) {
@@ -1248,10 +1249,24 @@ export async function mount(sdk, container, ctx) {
     }
   }
 
+  /** The scene in the editor was typed in the view with many scenes. */
+  function showTyped() {
+    const scene = currentScene && (saveConflict.kept(currentScene.path) || currentScene);
+    if (!scene || scene.text === undefined || (scene === currentScene && scene.text === textarea.value)) return;
+    currentScene = scene;
+    textarea.value = scene.text;
+    saveConflict.close();
+    saveConflict.showKept();
+    syncFrontmatterInspectorFromText();
+    updateProseStats();
+    updateHeader(sdk.getState());
+  }
+
   async function setProseMode(mode) {
     if (!["single", "scrivenings", "typeset"].includes(mode)) return;
     if (mode !== "single" || currentScene) showScenesList(false);
     proseMode = mode;
+    if (mode !== "scrivenings") showTyped();
     updateProseStageVisibility();
     if (mode === "scrivenings") {
       await loadScriveningsGroup({ preserveDirty: true });
@@ -1316,8 +1331,10 @@ export async function mount(sdk, container, ctx) {
       const batch = docs.slice(i, i + SCAN_BATCH_SIZE);
       await Promise.all(
         batch.map(async (d) => {
-          const existing = scriveningsState.get(d.path);
-          if (preserveDirty && existing && existing.content !== existing.originalContent) {
+          const left = saveConflict.kept(d.path);
+          if (preserveDirty && left) {
+            const { meta } = parseFrontmatter(left.text);
+            scriveningsState.set(d.path, Object.assign(left, { title: d.title, meta, content: left.text, conflict: left.conflict || null }));
             return;
           }
           try {
@@ -1334,6 +1351,7 @@ export async function mount(sdk, container, ctx) {
               revision: data.revision || 1,
               conflict: null,
             });
+            if (left) saveConflict.putBehind(scriveningsState.get(d.path), saveConflict.typedIn(left));
           } catch {
             // Skip unreadable
           }
@@ -1428,6 +1446,7 @@ export async function mount(sdk, container, ctx) {
         const s = scriveningsState.get(p);
         if (!s) return;
         s.content = ta.value;
+        saveConflict.note(s, s.content);
         const dirty = s.content !== s.originalContent;
         const card = host.querySelector(`.scriv-scriv-card[data-scriv-card="${CSS.escape(p)}"]`);
         if (card) card.classList.toggle("dirty", dirty);
@@ -1460,11 +1479,14 @@ export async function mount(sdk, container, ctx) {
           const data = await sdk.files.read(p);
           const s = scriveningsState.get(p);
           if (s) {
+            const typed = saveConflict.typedIn(s);
             s.content = data.content || "";
             s.originalContent = s.content;
             s.contentHash = data.content_hash || "";
             s.revision = data.revision || s.revision + 1;
             s.conflict = null;
+            s.text = s.content;
+            saveConflict.putBehind(s, typed);
           }
           renderScriveningsStage();
           setStatus(`Refreshed ${p} from disk (${shortHash(data.content_hash)})`);
@@ -1491,6 +1513,7 @@ export async function mount(sdk, container, ctx) {
           s.contentHash = committed?.content_hash || s.contentHash;
           s.revision = committed?.revision || s.revision + 1;
           s.conflict = null;
+          saveConflict.saved(s);
           docMetaCache.delete(p);
           if (currentScene && currentScene.path === p) {
             currentScene.content = s.content;
@@ -1538,13 +1561,14 @@ export async function mount(sdk, container, ctx) {
         const s = scriveningsState.get(edit.path);
         const info = committedMap.get(edit.path);
         if (s) {
-          s.originalContent = s.content;
+          s.originalContent = edit.content;
           s.contentHash = info?.content_hash || s.contentHash;
           s.revision = info?.revision || s.revision + 1;
           s.conflict = null;
+          saveConflict.saved(s);
         }
         docMetaCache.delete(edit.path);
-        if (currentScene && currentScene.path === edit.path) {
+        if (currentScene && currentScene !== s && currentScene.path === edit.path) {
           currentScene.content = edit.content;
           currentScene.originalContent = edit.content;
           currentScene.contentHash = info?.content_hash || currentScene.contentHash;
@@ -1972,13 +1996,25 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     });
   }
 
+  const unsavedDot = (path) => (saveConflict.kept(path) ? `<span class="scriv-dirty-dot" role="img" aria-label="Not saved yet" title="Not saved yet"></span>` : "");
+
+  /** Files that are not there any more, but have unsaved text. */
+  function goneDocs() {
+    const there = new Set(manuscriptDocs.map((d) => d.path));
+    return saveConflict.paths().filter((p) => !there.has(p) && MD_EXTS.has(`.${p.split(".").pop().toLowerCase()}`)).map((path) => {
+      const { meta, body } = parseFrontmatter(saveConflict.kept(path).text);
+      const name = path.split("/").pop();
+      return { path, name, folder: folderOfPath(path), title: computeAdaptiveTitle(meta, extractHeadings(body), body, name), meta, wordCount: countWords(body) };
+    });
+  }
+
   function renderBinderList() {
     const host = container.querySelector("#scriv-binder-list");
     if (!host) return;
     const st = sdk.getState();
     const q = binderFilter.trim().toLowerCase();
 
-    const filtered = manuscriptDocs.filter((d) => {
+    const filtered = [...manuscriptDocs, ...goneDocs()].filter((d) => {
       if (!q) return true;
       return (
         d.path.toLowerCase().includes(q) ||
@@ -2016,6 +2052,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
               <div class="scriv-binder-item-row">
                 <span class="scriv-binder-item-title">${d.spoilerLocked ? "🛡️ " : ""}${escHtml(d.title || d.name)}</span>
                 <span class="scriv-card-actions-group">
+                  ${unsavedDot(d.path)}
                   ${openNotes ? `<span class="scriv-presence-dot" title="${openNotes} open margin comment(s)">${openNotes}</span>` : ""}
                   ${tier ? `<span class="scriv-tier-badge ${escHtml(tier)}">${escHtml(tier)}</span>` : ""}
                 </span>
@@ -2057,10 +2094,15 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     });
   }
 
-  async function openScene(relPath, { mountHot = false, openCommentsTab = false } = {}) {
+  async function openScene(relPath, { mountHot = false, openCommentsTab = false, fromDisk = false } = {}) {
     try {
-      const data = await sdk.files.read(relPath);
-      currentScene = {
+      const data = await sdk.files.read(relPath).catch((err) => {
+        if (fromDisk) throw err;
+        return saveConflict.gone(err, relPath);
+      });
+      const left = fromDisk ? null : saveConflict.kept(data.path, data);
+      const stays = Boolean(left) && left === currentScene;
+      currentScene = left || {
         path: data.path,
         content: data.content,
         originalContent: data.content,
@@ -2070,19 +2112,23 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         brick_id: data.brick_id,
         kv_tier: data.kv_tier,
       };
-      saveConflict.close();
+      const text = left ? left.text : data.content || "";
+      if (textarea.value !== text) textarea.value = text;
+      if (!stays) {
+        saveConflict.close();
+        saveConflict.showKept();
+      }
       showScenesList(false);
       highlightInfo = null;
       renderHighlightBanner();
-      textarea.value = data.content || "";
       if (proseMode === "scrivenings") proseMode = "single";
       updateProseStageVisibility();
       syncFrontmatterInspectorFromText();
       updateProseStats();
-      setStatus(`Opened ${data.path}`);
+      setStatus(data.gone ? `${data.path} is not there any more` : `Opened ${data.path}`);
 
       await loadCommentsForCurrentScene();
-      const { hasFrontmatter } = parseFrontmatter(data.content || "");
+      const { hasFrontmatter } = parseFrontmatter(text);
       const inspEl = container.querySelector("#scriv-inspector-strip");
       const togBtn = container.querySelector("#scriv-btn-toggle-inspector");
       if (openCommentsTab) {
@@ -2124,6 +2170,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
     const scene = currentScene;
     if (!scene) return { ok: false, error: "No scene open" };
     const content = textarea.value;
+    saveConflict.note(scene, content);
     saving = saving.then(() => saveScene(scene, content, how));
     return saving;
   }
@@ -2141,7 +2188,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       scene.revision = res.revision || scene.revision + 1;
       scene.contentHash = res.content_hash;
       docMetaCache.delete(to);
-      if (scene === currentScene) saveConflict.close();
+      saveConflict.saved(scene);
       await sdk.refreshState();
       await scanManuscriptWorkspace(false);
       updateHeader(sdk.getState());
@@ -2348,6 +2395,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         <div class="scriv-card-top">
           <span class="scriv-card-order">#${idx + 1}</span>
           <span class="scriv-card-title">${escHtml(d.title || d.name)}</span>
+          ${unsavedDot(d.path)}
           <span class="scriv-tier-badge ${escHtml(tier)}">${tier || "—"}</span>
         </div>
         <div class="scriv-card-badges">
@@ -2728,6 +2776,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
               ${d.spoilerLocked ? "🛡️" : ""}
               ${depViolations.length ? `<span class="scriv-pill scriv-pill-warn" title="${escHtml(depTitle)}">⚠️</span>` : ""}
               <span>${escHtml(d.title || d.name)}</span>
+              ${unsavedDot(d.path)}
               ${d.meta?.chapter ? `<span class="scriv-pill">Ch.${escHtml(d.meta.chapter)}</span>` : ""}
             </div>
             <div class="scriv-outliner-syn" title="${escHtml(d.excerpt)}">${escHtml(d.excerpt)}</div>
@@ -3723,6 +3772,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       spoiler_locked: spoilerVal ? true : null,
     };
     textarea.value = applyFrontmatterPatch(textarea.value || "", patch);
+    saveConflict.note(currentScene, textarea.value);
     updateHeader(sdk.getState());
     updateProseStats();
     if (proseMode === "typeset") renderTypesetPreview();
@@ -3773,6 +3823,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
   });
 
   textarea.addEventListener("input", () => {
+    saveConflict.note(currentScene, textarea.value);
     updateProseStats();
     updateHeader(sdk.getState());
   });
@@ -3941,7 +3992,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         if (path && (!currentScene || currentScene.path !== path)) {
           const opened = await openScene(String(path));
           if (!opened.ok) return opened;
-        }
+        } else showTyped();
         const sLine = Math.max(1, Number(start_line));
         const eLine = Math.max(sLine, Number(end_line));
         highlightInfo = {
@@ -4076,7 +4127,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       scanManuscriptWorkspace(true)
         .then(async () => {
           if (currentScene) {
-            const stillExists = manuscriptDocs.some((d) => d.path === currentScene.path);
+            const stillExists = manuscriptDocs.some((d) => d.path === currentScene.path) || saveConflict.kept(currentScene.path);
             if (!stillExists) {
               currentScene = null;
               textarea.value = "";
