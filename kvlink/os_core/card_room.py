@@ -141,7 +141,8 @@ class CardRoom:
         newest = max(rt._mounted, key=used, default=None)
         never = {newest, lid} | rt._pinned | self._needed | self._stay
         may_go = sorted((b for b in loaded if b["id"] not in never), key=lambda b: used(b["id"]))
-        gain = sum(room.freed_by(b) for b in may_go) if room.known else 0
+        lines = {b["id"]: {i for i, _ in made.front} for b in loaded if (made := rt._compiled.get(b["helios_brick_id"]))}
+        gain = room.freed_by(may_go, lines) if room.known else 0
         goal = want if gain >= want - room.free else must  # the answer's room only if it can be had
         leave: list[str] = []
         freed = 0
@@ -149,7 +150,7 @@ class CardRoom:
             if freed >= goal - room.free and len(leave) >= 2 ** (refused - 1) * bool(refused):
                 break
             leave.append(b["id"])
-            freed += room.freed_by(b) if room.known else 0
+            freed = room.freed_by([b for b in may_go if b["id"] in leave], lines) if room.known else 0
         if leave:
             self._put_aside(leave)
         elif refused:

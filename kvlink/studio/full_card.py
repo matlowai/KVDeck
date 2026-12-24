@@ -55,8 +55,15 @@ class Room:
                 need += pages_of(b, self.page) + self.state  # still to be compiled or brought back
         return need
 
-    def freed_by(self, brick: Mapping[str, Any]) -> int:
-        return 2 * pages_of(brick, self.page) + self.state
+    def freed_by(self, leave: Iterable[Mapping[str, Any]], lines: Mapping[str, Collection[str]]) -> int:
+        """Pages that are free once all of these have left. `lines`: for every loaded brick, the files in front of it.
+
+        The server keeps the text of a brick while another brick stands behind it: then only its state and its copy go.
+        """
+        leave = list(leave)
+        gone = {str(b["id"]) for b in leave}
+        held = {i for b, front in lines.items() if b not in gone for i in front}
+        return sum((1 if str(b["id"]) in held else 2) * pages_of(b, self.page) + self.state for b in leave)
 
 
 def named_in(text: str, files: Collection[str]) -> list[str]:

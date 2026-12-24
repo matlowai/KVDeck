@@ -80,8 +80,8 @@ def short_of(rt: Any, files: int) -> None:
     room = full_card.Room(rt.server.metrics())
     small = room.for_answer(262_144)
     rows = [{"tokens": 64 * FILE, "helios_brick_id": "h"}] * len(rt._mounted)
-    # the joined copies of all files and of slot 0 do not fit, so the server says no; each file that leaves frees its text, state and copy
-    rt.server.others -= room.for_bricks(rows) + small - files * 3 * FILE + FILE
+    # the joined copies of all files and of slot 0 do not fit, so the server says no; a file that others stand behind frees its state and copy
+    rt.server.others -= room.for_bricks(rows) + small - files * 2 * FILE + FILE // 2
     rt.server.pretend_no = 1
 
 

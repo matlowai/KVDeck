@@ -125,7 +125,7 @@ def short_of(k: StudioKernel, files: int) -> None:
     k._parked, k._spares = {}, {}
     room = full_card.Room(k.server.metrics())
     want = room.for_bricks(k._files_on_card()) + room.for_answer(262_144)
-    k.server.others += room.free - want + files * 3 * FILE - FILE  # a file frees its text, its copy and its state
+    k.server.others += room.free - want + files * 2 * FILE - FILE // 2  # a file that others stand behind frees its copy and its state
 
 
 def everything_sent(k: StudioKernel) -> str:

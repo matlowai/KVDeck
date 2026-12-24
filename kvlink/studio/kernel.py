@@ -9406,7 +9406,8 @@ class StudioKernel:
                 stay = {newest, *self._stay}.union(*self._needed_now.values())
                 may_go = [b for b in loaded if not (b.get("pinned") or b.get("tier") == "T2" or b["id"] in stay)]
                 may_go.sort(key=lambda b: self._used.get(b["id"], 0))
-            gain = sum(room.freed_by(b) for b in may_go) if room.known else 0
+                lines = {b["id"]: bf.front_ids(rec) for b in loaded if (rec := self._fronts.recs.get(b["id"]))}
+            gain = room.freed_by(may_go, lines) if room.known else 0
             goal = want if gain >= want - room.free else must  # the answer's room only if it can be had
             leave: list[dict[str, Any]] = []
             freed = 0
@@ -9414,7 +9415,7 @@ class StudioKernel:
                 if freed >= goal - room.free and len(leave) >= 2 ** (refused - 1) * bool(refused):
                     break
                 leave.append(b)
-                freed += room.freed_by(b) if room.known else 0
+                freed = room.freed_by(leave, lines) if room.known else 0
             if refused and not leave:
                 need = room.for_bricks(loaded) if room.known else 0
                 raise full_card.CardFullError(full_card.full_text(
