@@ -791,7 +791,7 @@ class Test376ClientDecayBlendAndTailTelemetry(unittest.TestCase):
             adapter = _MockBrickAdapter()
             kernel = StudioKernel(workspace_root=ws, adapter=adapter)
             policy = KVOSPolicy(kernel, CodingToolbox(kernel, mode="kv_os").tool_specs(include_kv_tools=True))
-            policy.start_request("Short check")
+            policy.start_request("A request that is longer than one small file and slot 0. " * 40)
 
             # Mount 1 unstripped file (+ T0 = 2 bricks total) -> must use naive_last (#376 Bug #2)!
             kernel.mount_file("a.py", tier="T1")

@@ -376,8 +376,8 @@ def test_it_is_the_same_question_with_the_files_as_text(k: StudioKernel, server:
     assert second["max_tokens"] == 262_144
     system, user = second["messages"]
     bricks = [server.held[i] for i in first["kvlink_brick_ids"]]
-    assert first["messages"][0]["content"] == "Speak like a pirate." and system["content"].endswith("\n\nSpeak like a pirate.")
-    assert bricks[0][1].startswith(f"<system>\n{system['content'].split(chr(10) * 2 + 'Speak')[0]}\n<user>\n")
+    assert len(first["messages"]) == 1 and user["content"].count("Speak like a pirate.") == 1  # own instructions, with the question
+    assert bricks[0][1].startswith(f"<system>\n{system['content']}\n<user>\n")
     texts, at = user["content"], 0
     for _, text in bricks:  # every brick, word for word and in its order, then what the first request ended with
         body = re.sub(r"\n#(?: x)+\s*$", "", text.split("\n<user>\n")[-1]).strip()  # without what fills the last page

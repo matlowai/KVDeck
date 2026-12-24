@@ -5771,14 +5771,14 @@ class StudioKernel:
             return ordered
 
         has_manual_t0 = any(b.get("tier") == "T0" and not b.get("auto_generated") for b in ordered)
-        file_bricks = [b for b in ordered if b.get("tier") != "T0" and b.get("kind") != "tool_output" and b.get("content")]
+        file_bricks = [b for b in ordered if b.get("tier") != "T0" and b.get("content")]
         if eff_view.principal == "human" and eff_view.horizon_rank is None and not eff_view.strip_summaries:
             # A person is shown the map that is mounted, not a second one built for their view.
             live_t0 = next((b for b in bricks if self._is_auto_anchor(b)), None)
             if live_t0 is not None and not has_manual_t0:
                 return [copy.deepcopy(dict(live_t0))] + ordered
-        if not has_manual_t0 and len(file_bricks) >= self._map_from():
-            anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
+        if not has_manual_t0:
+            anchor_text = self._slot0_text(file_bricks, eff_view)
             if anchor_text:
                 # Same text as the mounted anchor: report that brick, with its synced token and page counts.
                 live_t0 = next((b for b in bricks if self._is_auto_anchor(b) and b.get("content") == anchor_text), None)
@@ -7109,12 +7109,20 @@ class StudioKernel:
                 self._ensure_t0_anchor_if_needed()
 
     def _map_from(self) -> int:
-        """From how many loaded files on slot 0 is made.
-
-        The map of names is of use from two files on. But slot 0 also holds the system text and the tools of the coding
-        agent, and without it the agent cannot use any brick, so for the agent one file (or one group of files) is enough.
-        """
+        """From how many files on slot 0 is a map of names, for the coding agent also of one file (or one group of files)."""
         return 1 if self._coding_symbol_anchor and self._adapter_holds_kv() else 2
+
+    def _slot0_text(self, bricks: Sequence[Mapping[str, Any]], eff_view: CallerView) -> str:
+        """What stands in slot 0 before these bricks, or "" when nothing has to.
+
+        The map of names is of use from two files on. But slot 0 also opens the message to the model and holds the system
+        text. A brick compiled behind another text has neither, so no brick is joined without slot 0, not even the only one.
+        """
+        files = [b for b in bricks if b.get("kind") != "tool_output"]
+        names = self._get_or_build_immutable_t0_text(files, eff_view) if len(files) >= self._map_from() else ""
+        if names or not bricks or not self._adapter_holds_kv():
+            return names
+        return self._stable_calibration_primer(eff_view)  # what a brick without a map is compiled behind anyway
 
     @staticmethod
     def _anchor_symbols(path: str, source: str) -> str:
@@ -7269,7 +7277,6 @@ class StudioKernel:
             ]
             # Build Brick-0 strictly from bricks visible in eff_view (NEVER unfiltered active_bricks!)
             visible_non_anchor = self.filter_bricks_for_view(non_anchor_bricks, eff_view, include_auto_t0=False)
-            file_bricks = [b for b in visible_non_anchor if b.get("content") and b.get("kind") != "tool_output"]
             existing_t0 = next((b for b in self.active_bricks if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"), None)
 
             # When 0 non-anchor user bricks remain on the active bus, unmount t0_repo_anchor
@@ -7286,16 +7293,14 @@ class StudioKernel:
                         self.brick_page_map.pop(existing_t0["id"], None)
                 return
 
-            if len(file_bricks) < self._map_from():
-                if existing_t0 and (existing_t0.get("auto_generated") or existing_t0.get("id") == "t0_repo_anchor"):
+            if existing_t0 and not existing_t0.get("auto_generated"):
+                return
+            anchor_text = self._slot0_text([b for b in visible_non_anchor if b.get("content")], eff_view)
+            if not anchor_text:
+                if existing_t0:
                     existing_t0["residency"] = "VRAM_WARM" if holds_kv and existing_t0.get("helios_brick_id") else "TEXT_ONLY"
                     self.active_bricks = [b for b in self.active_bricks if b["id"] != existing_t0["id"]]
                     self.brick_page_map.pop(existing_t0["id"], None)
-                return
-            if existing_t0 and not existing_t0.get("auto_generated"):
-                return
-            anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
-            if not anchor_text:
                 return
             new_hash = _content_hash(anchor_text)
             if existing_t0 and existing_t0.get("content_hash") == new_hash:
@@ -9168,7 +9173,7 @@ class StudioKernel:
         return {"ok": True, "status": 200, "evicted": 0, "kept": True}
 
     def _park_map(self) -> None:
-        """The map of names leaves with the second-last file and comes back with the next one, so keep it as well."""
+        """Slot 0 leaves with the last file and comes back with the next one, so keep it as well."""
         with self._lock:
             handle = self._active_helios_ids.get(bf.MAP_ID)
             if handle and self._adapter_holds_kv():
@@ -9580,7 +9585,12 @@ class StudioKernel:
             else:
                 inline_bricks.append(b)
 
-        if not gpu_bricks and inline_bricks:
+        # Slot 0 made for one file only: if the server refuses it, the file still gets its brick.
+        only_one = any(self._is_auto_anchor(b) for b in gpu_bricks) and sum(
+            b.get("tier") != "T0" and b.get("kind") != "tool_output" and bool(b.get("content")) for b in safe_bricks
+        ) < 2
+        # The only text is joined as a brick even when it is short; the coding agent sends short texts along itself.
+        if inline_bricks and (not gpu_bricks or only_one and len(gpu_bricks) == 1 and not self._coding_symbol_anchor):
             gpu_bricks.append(inline_bricks.pop())
 
         if not gpu_bricks:
@@ -9661,10 +9671,6 @@ class StudioKernel:
             eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
 
         user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
-        # Slot 0 made for one file only: if the server refuses it, the file still gets its brick, as it does in a chat.
-        only_one = t0_gpu_brick is not None and self._is_auto_anchor(t0_gpu_brick) and sum(
-            b.get("tier") != "T0" and b.get("kind") != "tool_output" and bool(b.get("content")) for b in safe_bricks
-        ) < 2
         no_slot0 = False
         fronts: dict[str, tuple[str | bf.LateText, dict[str, Any]]] = {}
         front_texts: dict[str, str] = {}
@@ -14128,7 +14134,10 @@ class StudioKernel:
         ) if names else ""
         user_tail = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}{hist_section}{order_section}\n### USER REQUEST\n{message}{tool_transcript}"
         messages = []
-        if ephemeral_system_text:
+        if ephemeral_system_text and mounted_gpu_ids and self._adapter_holds_kv():
+            # Behind bricks the server leaves a system message out, so the person's own instructions go with the question.
+            user_tail = f"\n### INSTRUCTIONS\n{ephemeral_system_text}\n{user_tail}"
+        elif ephemeral_system_text:
             messages.append({"role": "system", "content": ephemeral_system_text})
         messages.append({"role": "user", "content": user_tail})
         return {
@@ -16981,7 +16990,9 @@ class StudioKernel:
             else:
                 last_mount_pub = raw_last_mount
 
-            pub_brick_ids = {b["id"] for b in bricks_pub}
+            # The map made for this caller has the id of the mounted one, and that can name a file hidden since.
+            mounted = {b["id"]: b.get("content") for b in self.active_bricks if b.get("tier") == "T0"}
+            pub_brick_ids = {b["id"] for b in filtered_active if b.get("tier") != "T0" or b.get("content") == mounted.get(b["id"])}
             page_map_pub = {k: v for k, v in self.brick_page_map.items() if k in pub_brick_ids}
             tombstones_pub = [] if is_agent else list(self.t3_tombstones[-10:])
             swarm_pub = None if is_agent else (copy.deepcopy(self.last_swarm_run) if self.last_swarm_run else None)

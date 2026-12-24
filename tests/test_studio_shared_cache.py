@@ -69,8 +69,9 @@ class SharedCacheTests(unittest.TestCase):
             with reader.defer_kv_sync():
                 reader.mount_file("file.py")
             self.sync(reader)
-        self.assertEqual(self.adapter.extractions, 1)
-        return next(iter(self.adapter.rows))
+        self.assertEqual(self.adapter.extractions, 2)  # slot 0 and the file
+        self.slot0, handle = self.adapter.rows
+        return handle
 
     def test_registry_restart_rebuilds_once_before_returning_cached_plan(self):
         handle = self.mount()
@@ -78,9 +79,9 @@ class SharedCacheTests(unittest.TestCase):
         for reader in self.readers:
             result = self.sync(reader)
             self.assertFalse(result.get("fast_path_hit"))
-            self.assertEqual(result["helios_brick_ids"], [handle])
+            self.assertEqual(result["helios_brick_ids"], [self.slot0, handle])
             self.assertIn(handle, self.adapter.rows)
-        self.assertEqual(self.adapter.extractions, 2)
+        self.assertEqual(self.adapter.extractions, 4)
         self.assertTrue(self.sync(self.readers[0])["fast_path_hit"])
         self.adapter.unavailable = True
         with self.assertRaisesRegex(RuntimeError, "registry"):
@@ -97,17 +98,17 @@ class SharedCacheTests(unittest.TestCase):
         self.adapter.fail_extract = True
         with self.assertRaisesRegex(RuntimeError, "503"):
             self.sync(a)
-        self.assertEqual(set(self.adapter.rows), {old})
+        self.assertEqual(set(self.adapter.rows), {self.slot0, old})
         self.adapter.fail_extract = False
-        new, = self.sync(a)["helios_brick_ids"]
+        _, new = self.sync(a)["helios_brick_ids"]
         self.assertNotEqual(new, old)
-        self.assertEqual(self.sync(b)["helios_brick_ids"], [old])
-        self.assertEqual(set(self.adapter.rows), {old, new})
+        self.assertEqual(self.sync(b)["helios_brick_ids"], [self.slot0, old])
+        self.assertEqual(set(self.adapter.rows), {self.slot0, old, new})
         with b.defer_kv_sync():
             b.mount_file("file.py")
-        self.assertEqual(self.sync(b)["helios_brick_ids"], [new])
-        self.assertEqual(self.adapter.extractions, 2)
-        self.assertEqual(set(self.adapter.rows), {new})
+        self.assertEqual(self.sync(b)["helios_brick_ids"], [self.slot0, new])
+        self.assertEqual(self.adapter.extractions, 3)
+        self.assertEqual(set(self.adapter.rows), {self.slot0, new})
         self.adapter.release_reader(a)
         self.assertIn(new, self.adapter.rows)
         self.adapter.release_reader(b)
@@ -117,7 +118,7 @@ class SharedCacheTests(unittest.TestCase):
         handle = self.mount()
         plan = self.adapter.begin_plan()
         reader = self.readers[0]
-        brick = reader.active_bricks[0]
+        brick = reader.active_bricks[1]
         info = plan.extract(brick_id=brick["id"], body_text=_format_brick_body(brick),
                             system_prompt="system", primer_text=reader._stable_calibration_primer())
         self.assertEqual(info["helios_brick_id"], handle)

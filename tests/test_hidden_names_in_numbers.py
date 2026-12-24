@@ -3,21 +3,24 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from kvlink.studio.kernel import StudioKernel
 
 from test_forgotten_text import Server
 from test_hidden_from_models import by_tag, k, rule  # noqa: F401
 
 
-def test_ids_with_the_name_of_a_hidden_file(k: StudioKernel) -> None:
-    for name in ("ash.md", "secret_plan.md"):
+@pytest.mark.parametrize("others", [["ash.md"], ["ash.md", "elm.md"]], ids=len)
+def test_ids_with_the_name_of_a_hidden_file(k: StudioKernel, others: list[str]) -> None:
+    for name in (*others, "secret_plan.md"):
         (k.workspace_root / name).write_text("The ash grows by the river.\n" * 60)
     server = Server()
     k.adapter._post = server.post  # type: ignore[attr-defined]
     raw = k.adapter.vram_map
     k.adapter.vram_map = lambda: {**raw(), "session_alloc": {"total_pages": 20, "brick_ids": list(server.held)}}  # type: ignore[method-assign]
-    k.mount_file("ash.md")
-    k.mount_file("secret_plan.md")
+    for name in (*others, "secret_plan.md"):
+        k.mount_file(name)
     k.sync_kv()
     agent = k.resolve_view(None, actor="agent")
 

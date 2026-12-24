@@ -5228,7 +5228,7 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
         self.assertEqual(len(calls["reload"]), 1)
         self.assertEqual(remt["brick"]["residency"], "VRAM_ACTIVE")
         self.assertEqual(remt["brick"]["last_mount_source"], "ram_reload")
-        self.assertEqual(calls["compile"], [])
+        self.assertNotIn(bid, calls["compile"])
         self.assertEqual(calls["mount"][-1]["compose_mode"], "decay_blend")
 
         dma = k.get_perf_snapshot()["series"]["dma"]

@@ -134,7 +134,7 @@ def test_only_the_last_few_taken_out_bricks_stay_on_the_server(k: StudioKernel, 
     a, b, _ = add(k, "ash", "birch", "cedar")
     k.evict_brick(a)
     k.evict_brick(b)
-    assert set(k._parked) == {b, bf.MAP_ID}
+    assert set(k._parked) == {b} and bf.MAP_ID in k._active_helios_ids  # one file is left, and slot 0 with it
     assert compiled(k, lambda: k.mount_entity(b, tier="T1")) == []
     assert compiled(k, lambda: k.mount_entity(a, tier="T1")) == [a]
 
@@ -978,7 +978,8 @@ def test_random_sequences_keep_the_rules(tmp_path: Path, block: int) -> None:
                 if limit is not None and not hidden:
                     assert set(k.adapter.compiled) - {bf.MAP_ID} <= limit, where
                     maps = [h for h in k.adapter.handles if "WORKSPACE NAMES" in k.adapter.made[h][1]]
-                    assert len(maps) == len(set(maps)), where  # the map is compiled once, when the second file comes
+                    # Never the same map twice in a row. One that another has replaced since is compiled again.
+                    assert all(a != b for a, b in zip(maps, maps[1:])), where
                 k.sync_kv()
                 back = {b["file"][:-3] for b in (*files(k), *k.vault_bricks.values()) if b.get("file")}
                 forgotten -= back if op in ("thread", "undo") else set()

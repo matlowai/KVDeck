@@ -291,7 +291,7 @@ class TestOffloadReloadAndReaderOwnership(unittest.TestCase):
 
         with ka.defer_kv_sync():
             ka.mount_file("a.py")
-        h_a, = self._sync(ka)["helios_brick_ids"]
+        _, h_a = self._sync(ka)["helios_brick_ids"]
         self.assertIn(h_a, self.adapter.rows)
 
         # Offload to RAM vault; ka drops active mount. Vault owns h_a (NOT evicted).
@@ -309,7 +309,7 @@ class TestOffloadReloadAndReaderOwnership(unittest.TestCase):
         # Sibling reader kb syncing an unrelated brick before ka adopts h_a MUST NOT evict h_a!
         with kb.defer_kv_sync():
             kb.mount_file("b.py")
-        h_b, = self._sync(kb)["helios_brick_ids"]
+        _, h_b = self._sync(kb)["helios_brick_ids"]
         self.assertIn(h_a, self.adapter.rows, "Sibling finish_plan prematurely evicted freshly reloaded brick")
         self.assertIn(h_b, self.adapter.rows)
 
@@ -378,14 +378,14 @@ class TestOffloadReloadAndReaderOwnership(unittest.TestCase):
         # Mount a brick on primary (must stay alive across aux kernel cleanup).
         with primary.defer_kv_sync():
             primary.mount_file("mod.py")
-        h_primary, = self._sync(primary)["helios_brick_ids"]
+        t0_primary, h_primary = self._sync(primary)["helios_brick_ids"]
 
         # Create aux kernel for dir_a1 and mount its brick.
         k1 = coord._get_kernel_for_dir(dir_a1)
         with k1.defer_kv_sync():
             k1.mount_file("mod.py")
-        h_a1, = self._sync(k1)["helios_brick_ids"]
-        self.assertEqual(set(self.adapter.rows), {h_primary, h_a1})
+        t0_a1, h_a1 = self._sync(k1)["helios_brick_ids"]
+        self.assertEqual(set(self.adapter.rows), {t0_primary, h_primary, t0_a1, h_a1})
 
         # Switching dir_a -> dir_a2 releases dir_a1's aux kernel and evicts h_a1, keeping h_primary.
         coord.configure({"dir_a": str(dir_a2)})
@@ -396,8 +396,8 @@ class TestOffloadReloadAndReaderOwnership(unittest.TestCase):
         k2 = coord._get_kernel_for_dir(dir_a2)
         with k2.defer_kv_sync():
             k2.mount_file("mod.py")
-        h_a2, = self._sync(k2)["helios_brick_ids"]
-        self.assertEqual(set(self.adapter.rows), {h_primary, h_a2})
+        t0_a2, h_a2 = self._sync(k2)["helios_brick_ids"]
+        self.assertEqual(set(self.adapter.rows), {t0_primary, h_primary, t0_a2, h_a2})
         coord.configure({"reset": True})
         self.assertNotIn(h_a2, self.adapter.rows)
         self.assertIn(h_primary, self.adapter.rows)
@@ -406,7 +406,7 @@ class TestOffloadReloadAndReaderOwnership(unittest.TestCase):
         k3 = coord._get_kernel_for_dir(dir_a1)
         with k3.defer_kv_sync():
             k3.mount_file("mod.py")
-        h_a3, = self._sync(k3)["helios_brick_ids"]
+        _, h_a3 = self._sync(k3)["helios_brick_ids"]
         self.assertIn(h_a3, self.adapter.rows)
         with (
             patch.object(coord, "_selected_pi", return_value={"available": True, "path": "/usr/bin/pi", "version": "1.9.0"}),
@@ -421,7 +421,7 @@ class TestOffloadReloadAndReaderOwnership(unittest.TestCase):
         k4 = coord._get_kernel_for_dir(trial_dir_a)
         with k4.defer_kv_sync():
             k4.mount_file("mod.py")
-        h_a4, = self._sync(k4)["helios_brick_ids"]
+        _, h_a4 = self._sync(k4)["helios_brick_ids"]
         self.assertIn(h_a4, self.adapter.rows)
         coord.close()
         self.assertNotIn(h_a4, self.adapter.rows)

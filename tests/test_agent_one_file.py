@@ -255,11 +255,3 @@ def test_more_than_eight_very_small_files_are_all_there(k, monkeypatch) -> None:
     load(k, **{f"s{i}": 20 for i in range(11)}, a=1_000)
     (sent,) = ask(k)
     assert len(names(sent, "text")) == 11 and names(sent, "brick") == ["a.py"]
-
-
-def test_a_chat_that_never_met_the_agent_is_as_it_was(k) -> None:
-    load(k, a=1_000)
-    list(k.stream_chat("hello", enable_tools=False))
-    (sent,) = k.adapter.sent
-    assert k._map_from() == 2 and [b for b in k.active_bricks if b["tier"] == "T0"] == []
-    assert len(sent["bricks"]) == 1 and "END-a.py" in k.adapter.stored[sent["bricks"][0]]["body_text"]
