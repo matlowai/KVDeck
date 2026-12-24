@@ -14,6 +14,7 @@ Architecture grounded in Mythos 5.2's 2026-12-10 review:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import itertools
@@ -40,6 +41,7 @@ from kvlink.studio.adapters import (
     select_compose_mode_for_k,
 )
 from kvlink.studio.cut_note import cut_at_line, read_window
+from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, put_aside_line
 from kvlink.studio.coding_tools import (
     COMMAND_MAX_CHARS,
     MATCHED_FILE_TOOLS,
@@ -59,8 +61,6 @@ MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
 # Off until a comparison is won. On: what stays loaded follows the room of the connected server (`KVOSPolicy.make_room`).
 ROOM_FROM_SERVER: bool = False
-STATE_PAGES: int = 92  # what a brick takes beside its text on Qwen4-35B, asked from the server where it can say
-SPARE_PAGES: int = 5_000  # stay free for compiling and for others at the same server
 TARGET_TAIL_TOKENS: int = 7_500
 TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
 # Match the absolute trigger in the pi 1.9.0 benchmark (196608 minus 16384).
@@ -1077,6 +1077,8 @@ class KVOSPolicy:
         if rel_path in self.mounted_files_lru:
             self.mounted_files_lru.remove(rel_path)
         self.mounted_files_lru.append(rel_path)
+        if hasattr(self.kernel, "_touch"):
+            self.kernel._touch([b["id"] for b in self.kernel.active_bricks if rel_path in (b.get("file"), *(b.get("members") or ()))])
 
     def _append_tail_tool_result(self, tool_call_id: Optional[str], tname: str, content: str) -> None:
         if not tool_call_id:
@@ -1628,8 +1630,6 @@ class KVOSPolicy:
     def _compose(self, view: CallerView) -> ComposedRequest:
         t0 = time.perf_counter()
         files = self.kernel.loaded_files(view)
-        aside = [f for f in dict.fromkeys(self.put_aside) if f not in files and self.kernel.model_may_see(f, view)]
-        files |= set(aside)
         supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
         sync_res: dict[str, Any] = {}
@@ -1640,7 +1640,10 @@ class KVOSPolicy:
                 sync_kw["skip_mount"] = supports_bids
             if "system_prompt" in sig_sync and self._tools_in_bricks:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
-            sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
+            room = getattr(self.kernel, "room_for_question", None)
+            in_use = self._turn_borrows | set(self._mut_borrows[-2:])
+            with room(self, in_use, view, answer=self.output_floor) if room else contextlib.nullcontext():
+                sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
         except Exception:
             # Never use an old bus after a failed registry check or extraction.
             if supports_kv and supports_bids:
@@ -1651,6 +1654,12 @@ class KVOSPolicy:
         self.compose_ms_total += compose_ms
         self.extract_ms_total += extract_ms
 
+        here = self.kernel.loaded_files(view)  # a full card may have made some leave
+        files |= here  # and those from before the sync: `compose` looks whether one was hidden meanwhile
+        aside = [f for f in dict.fromkeys(self.put_aside) if f not in here and self.kernel.model_may_see(f, view)]
+        if hasattr(self.kernel, "files_aside"):
+            aside += [f for f in self.kernel.files_aside(view) if f not in aside]
+        files |= set(aside)
         # Not the loaded files, but those that may be seen: text, names and headings all come from this list.
         mounted_bricks = self.kernel.filter_bricks_for_view(self.kernel.active_bricks, view, include_auto_t0=True)
         gpu_meta = list(sync_res.get("brick_meta") or [])
@@ -1704,10 +1713,7 @@ class KVOSPolicy:
             rw_list = [f"{b.get('file') or b.get('title') or b['id']} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
             mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
         if aside:
-            mem_table_lines.append(
-                "PUT ASIDE (no room left, you cannot see these files now; read_file shows one again): "
-                + "; ".join(aside[-40:]) + (f"; and {len(aside) - 40} more" if len(aside) > 40 else "")
-            )
+            mem_table_lines.append(put_aside_line(aside))
         try:
             g_snap = self.kernel.guardrails.get_summary() if hasattr(self.kernel, "guardrails") else {}
             rw_pats = g_snap.get("rw_patterns") or []
@@ -1990,14 +1996,18 @@ class KVOSPolicy:
                 yield relief
             return
         tokens, pages, state, page = over  # asked once, then counted: one file more is not worth a question
+        left: list[str] = []
         while tokens > 0 or pages > 0:
             relief = self.relieve(force=False)
             if relief.get("action") == "none":
-                return
+                break
+            left.append(relief["brick_id"])
             tokens -= relief["freed_tokens"]
             pages -= 2 * -(-relief["freed_tokens"] // page) + state
             self.kernel._metrics_cache_ts = 0.0  # what was kept of the server's numbers is old now
             yield relief
+        if left:
+            self.kernel.tell_aside(left)
 
     def active_file_brick_count(self) -> int:
         return sum(
@@ -2100,6 +2110,7 @@ class KVOSPolicy:
             "action": "offload_ram_warm" if ram_offloaded else "evict_and_reextract",
             "offloaded": victim,
             "path": victim,
+            "brick_id": target_b["id"],
             "freed_tokens": freed_tokens,
             "ram_warm": ram_offloaded,
             "honest_label": (
@@ -2288,8 +2299,21 @@ class CodingAgentRunner:
             if expired():
                 return
             view = self.kernel.model_view(self.thread_id)
-            stream = self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, since=since, **kwargs)
+            def send(req: ComposedRequest) -> Iterator[dict[str, Any]]:
+                return self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, since=since, **kwargs)
+
+            stream = send(req)
             try:
+                for tries in range(1, 4 if kwargs.get("brick_ids") and hasattr(self.kernel, "_opened") else 1):
+                    opened = self.kernel._opened(stream, last=tries == 3, tries=tries)
+                    if opened is not None:
+                        stream = opened
+                        break
+                    self.policy.cumulative_prompt_tokens -= req.prompt_tokens  # only what is sent counts
+                    req = self.policy.compose()  # without the files that had to leave
+                    now = {"messages": req.messages, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
+                    kwargs = {**kwargs, **{key: v for key, v in now.items() if key in kwargs}}
+                    stream = send(req)
                 for event in stream:
                     if expired():
                         return
@@ -2302,6 +2326,7 @@ class CodingAgentRunner:
                 if close is not None:
                     close()
 
+        room_seen = len(getattr(self.kernel, "room_told", []))
         self.kernel.read_changed_files()
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
         if self.shadow is not None:
@@ -2464,6 +2489,9 @@ class CodingAgentRunner:
                 headroom = self.n_ctx - req.prompt_tokens
             min_headroom = min(min_headroom, headroom)
 
+            for line in getattr(self.kernel, "room_told", [])[room_seen:]:
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "card_full", "honest_label": line["text"], **line})
+            room_seen = len(getattr(self.kernel, "room_told", []))
             shadow_snap = self.shadow.record_round(req.prompt_tokens) if self.shadow is not None else None
             yield ("mount", {
                 "round": round_idx,
@@ -2537,6 +2565,9 @@ class CodingAgentRunner:
             if "timeout_s" in sig_params:
                 stream_kwargs["timeout_s"] = max(0.001, deadline - time.perf_counter())
             for ev in stream_until_deadline(req, stream_kwargs):
+                for line in getattr(self.kernel, "room_told", [])[room_seen:]:  # the server had no room for this request
+                    yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "card_full", "honest_label": line["text"], **line})
+                room_seen = len(getattr(self.kernel, "room_told", []))
                 if self._aborted:
                     yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                     break

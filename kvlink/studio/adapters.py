@@ -34,7 +34,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory
 
@@ -1788,18 +1788,20 @@ class HeliosAdapter:
         rows = said.get("data", said).get("bricks")
         return {str(r["brick_id"]): r for r in rows} if isinstance(rows, list) else None
 
-    def park_bricks(self, handles: list[str], immutable: bool = True) -> dict[str, Any]:
+    def park_bricks(self, handles: list[str], immutable: bool = True, strip: bool = True) -> dict[str, Any]:
         """Move bricks to the computer's memory with their recurrent states, so that the same bricks come back.
 
         They leave without the states when memory would fall under its reserve or the server refuses, and are then compiled
-        again before their next use. `there` is the server's list afterwards: short of memory, it deletes bricks silently.
+        again before their next use; with `strip=False` they then stay where they are. `there` is the server's list afterwards: short of memory, it deletes bricks silently.
         """
         before = self._rows() or {}
         sizes = [int((before.get(h) or {}).get("vram_bytes") or 0) for h in handles]
         here = urllib.parse.urlparse(self.base_url).hostname in ("127.0.0.1", "localhost", "::1")
         whole = all(sizes) and (not here or host_memory.room_above_floor(sum(sizes)))  # elsewhere only the server can tell
+        if not whole and not strip:
+            return {"ok": False, "whole": False, "there": before}
         res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=not whole)
-        if whole and not res["ok"] and res["status"] != 404:
+        if strip and whole and not res["ok"] and res["status"] != 404:
             res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=True)
             whole = False
         there = self._rows()
@@ -2464,6 +2466,14 @@ class HeliosAdapter:
                     self._managed.update(adopted)
                     self._reloaded.difference_update(adopted)
             self._plans.remove(plan)
+            to_evict = self._claim_unused_for_eviction()
+        if to_evict:
+            self._evict_handles(to_evict)
+
+    def let_go(self, reader: Any, handles: Collection[str]) -> None:
+        """This reader does not need these bricks any more. Those that nobody else holds leave the card."""
+        with self._reader_lock:
+            self._readers[reader] = self._readers.get(reader, set()) - set(handles)
             to_evict = self._claim_unused_for_eviction()
         if to_evict:
             self._evict_handles(to_evict)

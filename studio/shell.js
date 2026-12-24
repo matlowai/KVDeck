@@ -2453,6 +2453,17 @@ async function sendChatMessage(explicitMsg = null) {
             }
           }
         },
+        card_full(d) {
+          const row = document.createElement("div");
+          row.className = "agent-step-chip is-relief";
+          row.innerHTML = `<span>${esc(d.text)}</span> <button type="button" class="btn btn-xs">Undo</button>`;
+          row.querySelector("button").addEventListener("click", async (ev) => {
+            ev.target.disabled = true;
+            const res = await sdk.events.undo(d.undo_event_id).catch(() => null);
+            if (res?.ok) row.remove();
+          });
+          metaEl.after(row);
+        },
         mount(d) {
           metaEl.textContent = `Mounted ${fmtTokens(d.total_tokens)}t (${d.total_pages}p) in ${Number(d.compose_ms || 0).toFixed(1)}ms`;
           if (voiceWizardCtrl) voiceWizardCtrl.playEarcon("mount_ok");
@@ -3235,6 +3246,8 @@ function wireEvents() {
   sdk.ui.onLocal("webmcp_executed", ({ name, arguments: args }) => {
     showBreadcrumb(`🤖 Agent piloted ${name}(${JSON.stringify(args)})`);
   });
+
+  sdk.onEvent("card_full", (d) => showBreadcrumb(d.text, d.undo_event_id));
 
   sdk.onEvent("ttl_evicted", (d) => {
     showBreadcrumb(`TTL auto-paged ${(d.evicted_ids || []).length} ephemeral T3 brick(s) to Vault`);

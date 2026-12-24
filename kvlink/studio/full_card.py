@@ -1,0 +1,95 @@
+"""When the graphics card is full: how much is missing, which files a question names, and what the person is told.
+
+The moving itself is in the kernel (`StudioKernel.make_room`). Every number comes from the server at the moment it is
+needed. A server that does not say how much room it has is left alone.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Collection, Iterable, Mapping, Optional
+
+from kvlink.studio.adapters import ServerBusyError
+
+STATE_PAGES = 92  # what a brick takes beside its text on Qwen4-35B, asked from the server where it can say
+SPARE_PAGES = 5_000  # stay free for compiling and for others at the same server
+SPARE_SHARE = 6  # a small card keeps this part of its pages free for the answer and others, not more
+PUT_ASIDE = "PUT ASIDE (no room left, you cannot see these files now; read_file shows one again): "
+
+
+class CardFullError(ServerBusyError):
+    """The card is full and nothing more can leave. The words are for the person."""
+
+    def __init__(self, text: str) -> None:
+        RuntimeError.__init__(self, text)
+
+
+def put_aside_line(names: list[str]) -> str:
+    return PUT_ASIDE + "; ".join(names[-40:]) + (f"; and {len(names) - 40} more" if len(names) > 40 else "")
+
+
+def pages_of(brick: Mapping[str, Any], page: int) -> int:
+    return -(-int(brick.get("tokens") or 0) // page)
+
+
+class Room:
+    """What the server says of its pages. `known` is False if it does not say."""
+
+    def __init__(self, said: Mapping[str, Any]) -> None:
+        free, self.page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 0)
+        self.known = free is not None and self.page > 0
+        # what others have loaded or are being answered is taken off already; idle pages the server frees by itself
+        self.free = int(free or 0) + int(said.get("flare_cached_kv_pages_idle") or 0)
+        states = int(said.get("flare_snapshot_capacity") or 0) - int(said.get("flare_free_snapshots") or 0)
+        self.state = (-(-int(said.get("flare_snapshot_backing_pages") or 0) // states) if states > 0 else 0) or STATE_PAGES
+        self.total = int(said.get("flare_total_kv_pages") or 0)
+
+    def for_answer(self, tokens: int) -> int:
+        spare = -(-tokens // self.page) + SPARE_PAGES
+        return min(spare, self.total // SPARE_SHARE) if self.total else spare
+
+    def for_bricks(self, bricks: Iterable[Mapping[str, Any]]) -> int:
+        need = 0
+        for b in bricks:
+            need += pages_of(b, self.page)  # the server may lay a copy of every file in line for the request
+            if not b.get("helios_brick_id") or b.get("residency") == "TEXT_ONLY":
+                need += pages_of(b, self.page) + self.state  # still to be compiled or brought back
+        return need
+
+    def freed_by(self, brick: Mapping[str, Any]) -> int:
+        return 2 * pages_of(brick, self.page) + self.state
+
+
+def named_in(text: str, files: Collection[str]) -> list[str]:
+    """Those of the files that a text names by path or by file name, in the order of the text."""
+    low, found = text.lower(), {}
+    for f in files:
+        for name in (f, f.rsplit("/", 1)[-1]):
+            hit = re.search(rf"(?<![\w./-]){re.escape(name.lower())}(?![\w/-]|\.\w)", low)
+            if hit:
+                found[f] = hit.start()
+                break
+    return sorted(found, key=found.__getitem__)
+
+
+def moved_text(in_memory: int, off_card: int) -> str:
+    n = in_memory + off_card
+    files = "1 file you have not used for a while was" if n == 1 else f"{n} files you have not used for a while were"
+    if not off_card:
+        return f"Card full: {files} moved to the computer's memory."
+    if not in_memory:
+        return f"Card full: {files} taken off the card and will be read again when needed (the computer's memory has no room)."
+    return f"Card full: {files} moved, {in_memory} to the computer's memory. The other {off_card} will be read again when needed."
+
+
+def full_text(room: Room, need: int, files: int, pinned: int, kept: int, page_bytes: int) -> str:
+    def gib(pages: int) -> str:
+        return f"{max(0, pages) * page_bytes / 2**30:.1f} GiB"
+
+    held = [w for w in (f"{pinned} pinned" if pinned else "", f"{kept} that you brought back with Undo" if kept else "") if w]
+    numbers = f" The {files} files that have to stay need about {gib(need)}, and {gib(room.free)} are free." if room.known else ""
+    return (
+        f"The graphics card is full and nothing more can be moved out of the way. Nothing is lost.{numbers}"
+        + (f" Among them are {' and '.join(held)}." if held else "")
+        + " You can take files out of the deck" + (", unpin some" if pinned else "")
+        + ", or ask again when other answers on this server have ended."
+    )

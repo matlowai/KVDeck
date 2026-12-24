@@ -179,6 +179,7 @@ export function createStudioSDK() {
       "sigkv_hotswap",
       "swarm_lane_tick",
       "kv_offload",
+      "card_full",
       "timeline_span_start",
       "timeline_span_end",
     ];

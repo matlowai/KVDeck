@@ -340,8 +340,8 @@ export const api = {
   },
 
   // Wave B — Undo, Approvals, Watchdog, Tutorials, Catalog & Lenses
-  undoLast() {
-    return requestJson("/api/studio/undo", { method: "POST", body: {} });
+  undoLast(eventId = null) {
+    return requestJson("/api/studio/undo", { method: "POST", body: eventId ? { event_id: eventId } : {} });
   },
 
   resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false } = {}) {
@@ -691,6 +691,7 @@ export const api = {
       "sigkv_hotswap",
       "swarm_lane_tick",
       "kv_offload",
+      "card_full",
       "timeline_span_start",
       "timeline_span_end",
       "loop_telemetry",

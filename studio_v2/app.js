@@ -363,6 +363,7 @@ function renderChatMessages() {
         ? `<details class="msg-think"><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
         : "";
       let metaLine = "";
+      const cardLine = t.cardFull ? `<div class="msg-meta-line">${escapeHtml(t.cardFull)}</div>` : "";
       if (t.receipt) {
         const r = t.receipt;
         const parts = [];
@@ -393,7 +394,7 @@ function renderChatMessages() {
               ${thinkBlock}
               <div class="msg-body">${renderedBody}</div>
               ${sourceLine}
-              ${metaLine}
+              ${cardLine}${metaLine}
               ${actionBar}
             </div>
           </div>
@@ -553,6 +554,9 @@ async function streamAssistantReply(msg, assistantTurn) {
           if (evName === "inline_commands") {
             const failed = (payload.actions || []).filter((a) => !a.ok);
             if (failed.length) showToast(failed.map((a) => `${a.cmd === "mount" ? "Could not load" : `/${a.cmd} failed:`} ${a.target}${a.error ? ` (${a.error})` : ""}`).join("; "), true);
+          } else if (evName === "card_full") {
+            assistantTurn.cardFull = payload.text;
+            renderChatMessages();
           } else if (evName === "think" && payload.delta) {
             assistantTurn.think += String(payload.delta);
             renderChatMessages();
@@ -980,6 +984,17 @@ function startSse() {
     },
     onEvent(evName, payload) {
       if (evName === "desk_changed") deskCtrl?.refresh();
+      if (evName === "card_full") {
+        notices.add(payload.text, "card_full", {
+          button: "Undo",
+          run: () => api.undoLast(payload.undo_event_id).then((res) => {
+            notices.drop("card_full");
+            if (!res?.ok) showToast(res?.error || "Nothing to undo", true);
+            return refreshLightState();
+          }),
+        });
+        return;
+      }
       if (evName === "notice") {
         if (payload.quiet) showToast(payload.text);
         else notices.add(payload.text, payload.brick_id);

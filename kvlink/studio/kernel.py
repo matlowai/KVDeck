@@ -31,9 +31,10 @@ import stat
 import tempfile
 import threading
 import time
+import urllib.error
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
 from kvlink import git_safe, host_memory
 from kvlink.paths import owner_only, without_dot_slash
@@ -93,7 +94,7 @@ from kvlink.studio.brick_mount_guard import (
 )
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio import line_ends, second_reader
+from kvlink.studio import full_card, line_ends, second_reader
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
 from kvlink.studio.guardrails import (
@@ -800,6 +801,12 @@ class StudioKernel:
         self._active_helios_ids: dict[str, str] = {}
         self._active_brick_keys: dict[str, tuple[str, ...]] = {}
         self._in_memory: set[str] = set()  # handles this Studio has moved to the computer's memory
+        self._room_lock = threading.RLock()  # one at a time decides what leaves a full card
+        self._used: dict[str, int] = {}  # brick -> a number that grows: loaded, edited, named in a question, read by the agent
+        self._needed_now: dict[Any, set[str]] = {}  # question being asked -> bricks that must not leave meanwhile
+        self._room_moves = 0  # grows when files leave a full card or come back
+        self._stay: set[str] = set()  # brought back by the person with Undo: they do not leave by themselves again
+        self.room_told: list[dict[str, Any]] = []  # the lines about a full card, for every chat and agent that is running
         self._default_brick_system_prompt: Optional[str] = None
         self._coding_files_lru: list[str] = []
         self._defer_kv_sync_depth: int = 0
@@ -2691,6 +2698,7 @@ class StudioKernel:
         finally:
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
+                self._needed_now.pop(runner.policy, None)
                 if self._active_coding_runners.get(tid) is runner:
                     self._active_coding_runners.pop(tid, None)
                     self._arm_front_refresh()
@@ -4623,6 +4631,11 @@ class StudioKernel:
                 self.refresh_catalog(include_engine_bricks=False)
             except Exception:
                 pass
+        elif kind == "kv_room":
+            self._stay.update(rev["ids"])
+            self.call_back(rev["ids"], self.resolve_view(None, actor="human"))
+            self.make_room()
+            self._try_sync_kv_nonfatal()
         elif kind == "graph_reorder":
             self.graph.restore_contains_edges(
                 rev["parent_id"],
@@ -5644,6 +5657,27 @@ class StudioKernel:
         if hidden := self.hidden_since(view, files, joined, moved):
             raise RuntimeError(f"Nothing was sent: of the files whose text is in this request, {len(hidden)} were hidden from models meanwhile. Ask again.")
         yield from adapter.stream_completion(**kwargs)
+
+    def _opened(self, stream: Iterator[dict[str, Any]], *, last: bool, tries: int) -> Optional[Iterator[dict[str, Any]]]:
+        """The stream once its first event is here. None: there was no room, or a brick has just left the card; ask again."""
+        try:
+            first = next(stream, None)
+        except ServerBusyError:
+            self.make_room(refused=tries)  # raises when nothing can leave
+            if last:
+                raise
+            return None
+        except urllib.error.HTTPError as e:
+            if last or e.code != 409:
+                raise
+            return None
+
+        def go_on() -> Iterator[dict[str, Any]]:
+            if first is not None:
+                yield first
+                yield from stream
+
+        return go_on()
 
     def is_entity_visible_in_view(
         self,
@@ -6698,6 +6732,7 @@ class StudioKernel:
             with self._lock:
                 what = self._take_over(name, text)
                 if what:
+                    self._touch([str(b["id"]) for b in self.active_bricks if name in _files_of(b)])
                     {"again": again, "gone": gone, "cut": cut}[what].append(name)
                 if text is None or not settled(max(now[0], now[1]), looked):
                     self._looked_at.pop(name, None)
@@ -7703,13 +7738,15 @@ class StudioKernel:
             lines.append("TEXT_ONLY (mounted, sent as prompt text): " + _items(as_text))
         gone = [
             str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
-            for b in vault if b.get("kind") != "tool_output"
+            for b in vault if b.get("kind") != "tool_output" and not b.get("aside")
         ]
         if gone:
             lines.append(
                 "TAKEN_OUT (not in your context, their text cannot be read now; earlier replies about them may be out of date): "
                 + "; ".join(gone[-24:])
             )
+        if aside := self.files_aside(eff_view):
+            lines.append(full_card.put_aside_line(aside))
         if ram_warm:
             rw_items = [
                 f"{b['id']} ({b.get('file') or b.get('title')}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
@@ -8022,6 +8059,7 @@ class StudioKernel:
                 else:
                     self.active_bricks.append(brick)
                 self.vault_bricks.pop(brick["id"], None)
+            self._touch([brick["id"]])
             brick.pop("file_range", None)
             if is_sliced and text.count(brick_text) == 1:
                 after = self._cuts.apply(name, self._whole_text(name))
@@ -8442,6 +8480,7 @@ class StudioKernel:
         tier: Optional[str] = None,
         actor: str = "human",
         view: Optional[CallerView] = None,
+        undo: bool = True,
     ) -> dict[str, Any]:
         eff_view = self.resolve_view(view, actor=actor)
         with self._lock:
@@ -8458,8 +8497,11 @@ class StudioKernel:
                     raise AccessDeniedByGuardrail(entity_id, "Hidden in caller view", actor=eff_view.principal, mode="deny")
                 if any(self._cuts.touches(n) for n in self._cut_names(recalled)) and not recalled.get("cut_here_only"):
                     self._put_anew(recalled, self._made_anew(recalled))
-                self._push_undo("kv_mount", f"Put back {recalled.get('title', entity_id)}", self._bricks_snapshot())
+                if undo:
+                    self._push_undo("kv_mount", f"Put back {recalled.get('title', entity_id)}", self._bricks_snapshot())
                 self.vault_bricks.pop(entity_id, None)
+                recalled.pop("aside", None)
+                self._touch([entity_id])
                 prev_residency = str(recalled.get("residency") or "TEXT_ONLY")
                 recall_hid = recalled.get("helios_brick_id")
                 reload_info: Optional[dict[str, Any]] = None
@@ -8668,6 +8710,7 @@ class StudioKernel:
                 f"Evicted {target.get('title', target['id'])}",
                 {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
             )
+            self._stay.discard(target["id"])
             self.active_bricks = [b for b in self.active_bricks if b["id"] != target["id"]]
             self._active_helios_ids.pop(target["id"], None)
             self._active_brick_keys.pop(target["id"], None)
@@ -8781,6 +8824,7 @@ class StudioKernel:
     def _new_text(self, brick: dict[str, Any], text: str, **more: Any) -> None:
         """Give a loaded brick another text. Everything is worked out first and set in one step, so that whoever reads the
         brick meanwhile never has the new revision with the old text."""
+        self._touch([str(brick["id"])])
         rev = more.pop("rev", None) or self._brick_rev_for(str(brick["id"]), text, brick)
         new = {"rev": rev, "content": text, "content_hash": _content_hash(text), "tokens": max(64, estimate_tokens(text)), **more}
         brick.update(new)
@@ -9198,10 +9242,11 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         skip_mount: bool = False,
         system_prompt: Optional[str] = None,
-        tries: int = 4,  # so often it starts again because a file was forgotten while it ran
+        tries: int = 4,  # so often it starts again because a file was forgotten or put aside while it ran
+        refused: int = 0,  # so often the server had no room
     ) -> dict[str, Any]:
         self._hold_cuts()
-        adapter = self.adapter
+        adapter, moved = self.adapter, self._room_moves
         narrowed = view is not None and (view.horizon_rank is not None or view.strip_summaries)
         plan = adapter.begin_plan() if isinstance(adapter, HeliosAdapter) and not narrowed else None
         published = None
@@ -9228,19 +9273,195 @@ class StudioKernel:
             tries -= 1
             override_bricks = None  # they are on the bus by now, without what was forgotten
         except ServerBusyError:
-            with self._lock:
-                parked, self._parked = {*self._parked.values(), *self._spares}, {}
-                self._spares = {}
-            if not parked:
+            if narrowed or not isinstance(adapter, HeliosAdapter):  # only what is kept beside the deck can go
+                with self._lock:
+                    kept, self._parked, self._spares = {*self._parked.values(), *self._spares}, {}, {}
+                if not kept:
+                    raise
+            else:
+                refused += 1
+        except RuntimeError as e:
+            if narrowed or tries <= 1 or self._room_moves == moved or "Studio bus changed" not in str(e):
                 raise
-            if plan is not None:  # the taken-out bricks and second versions go first when memory is short
-                published = [h for h in adapter._readers.get(self, ()) if h not in parked]
+            tries -= 1  # another question made room meanwhile
+            override_bricks, refused = None, 0
         finally:
             if plan is not None:
                 plan.adapter.finish_plan(plan, self, published)
                 if published is not None:
                     self._drop_old_copies()
-        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries)
+        if refused:
+            override_bricks = None  # they are on the bus by now, and some of them leave it
+            self.make_room(refused=refused)
+        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused)
+
+    # ------------------------------------------------------------------
+    # A full card
+    # ------------------------------------------------------------------
+
+    def _touch(self, ids: Iterable[str]) -> None:
+        with self._lock:
+            self._used.update(zip(ids, itertools.count(max(self._used.values(), default=0) + 1)))
+
+    def files_aside(self, view: CallerView) -> list[str]:
+        """Files that had to leave a full card, as far as this view may see them."""
+        with self._lock:
+            names = dict.fromkeys(f for b in self.vault_bricks.values() if b.get("aside") for f in _files_of(b))
+            here = {f for b in self.active_bricks for f in _files_of(b)} if names else set()
+        return [f for f in names if f not in here and self.is_path_visible_in_view(f, view)]
+
+    def _files_on_card(self) -> list[dict[str, Any]]:
+        """Loaded files that are bricks or will be with the next question. Small ones go along as text and need no room."""
+        with self._lock:
+            files = [b for b in self.active_bricks if _files_of(b) and b.get("tier") not in ("T0", "W0")]
+        return [b for b in files if not b.get("lookalike") and (b.get("residency") == "VRAM_ACTIVE" or len(_format_brick_body(b)) >= 900)]
+
+    @contextlib.contextmanager
+    def room_for_question(
+        self, key: Any, files: Collection[str], view: CallerView, said: Optional[Mapping[str, Any]] = None, answer: int = 0,
+    ) -> Iterator[None]:
+        """Before a question goes out: files that it needs come back, and the rest makes room for them.
+
+        `said`: the server's numbers, if the caller has just read them. Else they are read only while something is aside.
+        While something is aside, no other question moves files until the bricks of this one are joined.
+        """
+        self._room_lock.acquire()
+        held = True
+        try:
+            with self._lock:
+                aside = [i for i, b in self.vault_bricks.items() if b.get("aside")]
+                back = [i for i in aside if set(_files_of(self.vault_bricks[i])) & set(files)]
+                needed = {b["id"] for b in self.active_bricks if set(_files_of(b)) & set(files)} | set(back)
+                self._needed_now[key] = needed
+            self._touch(sorted(needed))
+            if said is not None or aside:
+                self.call_back(back, view)
+                self.make_room(said, answer)
+            if not any(b.get("aside") for b in list(self.vault_bricks.values())):
+                self._room_lock.release()
+                held = False
+            yield
+        finally:
+            if held:
+                self._room_lock.release()
+
+    def call_back(self, ids: Collection[str], view: CallerView) -> None:
+        """Put files back into the deck. The next sync brings the same bricks back, or compiles those that are lost."""
+        self._room_moves += bool(ids)
+        with self.defer_kv_sync():
+            for i in ids:
+                with self._lock:
+                    if not self.vault_bricks.get(i, {}).get("aside"):
+                        continue  # back already, or taken out by the person meanwhile
+                    before = self.vault_bricks[i]["residency"]
+                    self.vault_bricks[i]["residency"] = "TEXT_ONLY"  # `extract_brick` fetches it, when there is room
+                try:
+                    self.mount_entity(i, view=view, actor=view.principal, undo=False)
+                except (KeyError, FileNotFoundError, AccessDeniedByGuardrail):  # hidden, or cut and changed meanwhile
+                    with self._lock:
+                        if i in self.vault_bricks:
+                            self.vault_bricks[i]["residency"] = before
+
+    def make_room(self, said: Optional[Mapping[str, Any]] = None, answer: int = 0, refused: int = 0) -> None:
+        """Take files off a full card until the question fits. Tells it in one line with a way back.
+
+        First what nobody misses: second versions and taken-out bricks that are kept on the card. Then the longest unused
+        files. `refused`: so often the server has just said no; then something has to leave, whatever the numbers say.
+        """
+        adapter = self.adapter
+        if not isinstance(adapter, HeliosAdapter) or not self._adapter_holds_kv():
+            return
+        with self._room_lock:
+            room = full_card.Room(adapter.metrics() if said is None else said)
+            if not room.known and not refused:
+                return
+            answer = answer or getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
+            loaded = self._files_on_card()
+            must = room.for_bricks(loaded) if room.known else 0
+            want = must + room.for_answer(answer) if room.known else 0
+            if want <= room.free and not refused:
+                return
+            with self._lock:
+                kept, self._parked, self._spares = {*self._parked.values(), *self._spares}, {}, {}
+            if kept:
+                adapter.let_go(self, kept)
+                room = full_card.Room(adapter.metrics())
+                if want <= room.free or not room.known:
+                    return
+            loaded = self._files_on_card()
+            with self._lock:
+                newest = max((b["id"] for b in loaded), key=lambda i: self._used.get(i, 0), default=None)
+                stay = {newest, *self._stay}.union(*self._needed_now.values())
+                may_go = [b for b in loaded if not (b.get("pinned") or b.get("tier") == "T2" or b["id"] in stay)]
+                may_go.sort(key=lambda b: self._used.get(b["id"], 0))
+            gain = sum(room.freed_by(b) for b in may_go) if room.known else 0
+            goal = want if gain >= want - room.free else must  # the answer's room only if it can be had
+            leave: list[dict[str, Any]] = []
+            freed = 0
+            for b in may_go:
+                if freed >= goal - room.free and len(leave) >= 2 ** (refused - 1) * bool(refused):
+                    break
+                leave.append(b)
+                freed += room.freed_by(b) if room.known else 0
+            if refused and not leave:
+                need = room.for_bricks(loaded) if room.known else 0
+                raise full_card.CardFullError(full_card.full_text(
+                    room, need, len(loaded), sum(bool(b.get("pinned")) for b in loaded),
+                    sum(b["id"] in self._stay for b in loaded), KV_BYTES_PER_PAGE,
+                ))
+            if leave:
+                self._put_aside(adapter, leave)
+
+    def _put_aside(self, adapter: HeliosAdapter, bricks: Sequence[Mapping[str, Any]]) -> None:
+        """Out of the deck: into the computer's memory if its reserve allows it, else as text that is compiled when needed."""
+        self._room_moves += 1
+        ids = [str(b["id"]) for b in bricks]
+        there: dict[str, dict[str, Any]] = {}
+        on_card = [h for i in ids if (h := self._active_helios_ids.get(i))]
+        parts = [on_card[at : at + MAX_APPLY_IDS] for at in range(0, len(on_card), MAX_APPLY_IDS)]
+        while parts:
+            part = parts.pop(0)
+            res = adapter.park_bricks(part, strip=False)
+            there = res["there"] or there
+            if not res["ok"]:  # no room for all of these: perhaps for some
+                parts = [[h] for h in part] if len(part) > 1 else []
+        whole = {h for h in on_card if (r := there.get(h)) and r.get("tier") == "ram" and not r.get("state_stripped")}
+        gone = [h for h in on_card if h not in whole]
+        with self._lock:
+            moved = [b for b in self.active_bricks if b["id"] in ids]
+            self.active_bricks = [b for b in self.active_bricks if b["id"] not in ids]
+            for b in moved:
+                h = self._active_helios_ids.pop(b["id"], None)
+                self._active_brick_keys.pop(b["id"], None)
+                self.brick_page_map.pop(b["id"], None)
+                out = {**b, "tier": "T4", "aside": True, "residency": "RAM_WARM" if h in whole else "TEXT_ONLY"}
+                for key in ("helios_brick_id", "last_mount_source", "state_kind"):
+                    out.pop(key, None)
+                if h in whole:
+                    out.update(helios_brick_id=h, state_kind="WHOLE", ram_bytes=int(there[h].get("ram_bytes") or 0))
+                    self._in_memory.add(h)
+                self.vault_bricks[b["id"]] = out
+            self._note_lost(there or None)
+            self.bus_revision += 1
+            self._update_active_lens_membership()
+        if gone:
+            adapter.let_go(self, gone)
+        self.tell_aside(ids)
+
+    def tell_aside(self, ids: Sequence[str]) -> None:
+        """These bricks have just left a full card: remember why, and say so in one line with a way back. No names: agents listen too."""
+        with self._lock:
+            here = [b for i in ids if (b := self.vault_bricks.get(i))]
+            for b in here:
+                b["aside"] = True
+            in_memory = sum(b.get("residency") == "RAM_WARM" for b in here)
+        self._save_persisted_vault()
+        text = full_card.moved_text(in_memory, len(here) - in_memory)
+        ev = self._push_undo("kv_room", text, {"ids": list(ids)})
+        line = {"text": text, "undo_event_id": ev["id"]}
+        self.room_told.append(line)
+        self.emit("card_full", line)
+        self.emit("state_sync", {"reason": "card_full", "bus_revision": self.bus_revision})
 
     def _sync_kv(
         self,
@@ -14034,6 +14255,10 @@ class StudioKernel:
         think_acc: list[str] = []
         tool_transcript = ""
         read_files: set[str] = set()  # whose text is in the transcript
+        found_files: set[str] = set()  # read or found by any tool
+        room_seen = len(self.room_told)
+        here = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_of(b)}
+        named = set(full_card.named_in(cleaned_msg, here))
         tool_calls_log: list[dict[str, Any]] = []
         shown_rounds: list[str] = []
         chat_round_timings: list[dict[str, Any]] = []
@@ -14084,16 +14309,22 @@ class StudioKernel:
                 )
                 for attempt in range(MOST_ATTEMPTS):
                     before = self.texts_so_far()
-                    files = self.loaded_files(chat_view) | read_files
-                    if use_native_kv:
+                    said = (health.get("gpu_metrics") or {}) if use_native_kv and round_idx == attempt == 0 else None
+                    room = self.room_for_question(gen_id, named | found_files, chat_view, said, eff_max_tokens)
+                    if not use_native_kv:
+                        with room:
+                            files = self.loaded_files(chat_view) | read_files
+                    else:
                         # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
-                        with self._chat_scope(tid, is_ephemeral):
+                        with room, self._chat_scope(tid, is_ephemeral):
+                            files = self.loaded_files(chat_view) | read_files
                             mount_info = self.sync_kv(
                                 model_id=model_id,
                                 view=chat_view,
                                 skip_mount=adapter_supports_brick_ids,
                                 for_question=True,
                             )
+                        files |= self.loaded_files(chat_view)  # some may have come back
                         pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
                         pinned_ckpt = mount_info["checkpoint_id"]
                         with self._lock:
@@ -14102,7 +14333,7 @@ class StudioKernel:
                                 "checkpoint_id": pinned_ckpt,
                                 "started_at": round(time.time(), 3),
                             }
-                    else:
+                    if not use_native_kv:
                         # P0.1: legacy_linear performs ZERO native .kvb brick extraction/mounting!
                         pinned_bus_rev = int(self.bus_revision)
                         pinned_ckpt = None
@@ -14118,6 +14349,9 @@ class StudioKernel:
                             "helios_brick_ids": [],
                         }
                     last_round_mount_info = mount_info
+                    for line in self.room_told[room_seen:]:
+                        yield ("card_full", line)
+                    room_seen = len(self.room_told)
 
                     yield ("mount", {
                         "round": round_idx,
@@ -14201,14 +14435,18 @@ class StudioKernel:
                     except Exception:
                         pass
                     if self.texts_so_far() == before and not self.hidden_since(chat_view, files, gpu_ids):
-                        break  # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
+                        # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
+                        stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
+                        if stream_kwargs.get("brick_ids"):
+                            stream = self._opened(stream, last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1)
+                        if stream is not None:
+                            break
                 else:
                     self.perf.abort_stream(stream_req_id)
                     raise RuntimeError(
                         "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
                     )
                 round_stats: dict[str, Any] = {}
-                stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
                 if round_idx == 0 and lane_id is None and stream_kwargs.get("brick_ids") and self.config_store.get("second_reader") == "on":
                     joined = {b["id"]: b for b in cur_bricks if b["id"] in gpu_ids}
                     if hasattr(active_adapter, "has_room_for") and len(joined) == len(gpu_ids) and any(b.get("tier") != "T0" for b in joined.values()):
@@ -14424,6 +14662,7 @@ class StudioKernel:
                                 tres = self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         read_now = self.in_the_project(files_read_by(tname, targs, tres.get("result"))) if tres.get("ok") else set()
+                        found_files |= read_now
                         yield ("tool_result", tres)
 
                         ttl = self.guardrails.get_default_tool_ttl()
@@ -14521,6 +14760,7 @@ class StudioKernel:
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
                 self._pinned_generations.pop(gen_id, None)
+                self._needed_now.pop(gen_id, None)
             if use_native_kv:
                 self._arm_front_refresh()
 

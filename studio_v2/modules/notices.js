@@ -71,12 +71,12 @@ export function createNotices(doc = globalThis.document) {
    * Something happened just now. The same words again, for example after they were closed, are news.
    * `about`: what it is about; newer news about the same takes the place of the older.
    */
-  function add(text, about = "") {
+  function add(text, about = "", button = null) {
     const words = String(text || "").trim();
     if (!words) return;
     closed.delete(words);
-    if (shown.some((n) => n.text === words)) return;
-    shown = [...shown.filter((n) => !about || n.about !== about), { text: words, standing: false, about }].slice(-MOST);
+    if (!button && shown.some((n) => n.text === words)) return;
+    shown = [...shown.filter((n) => !about || n.about !== about), { text: words, standing: false, about, ...(button ? { button } : {}) }].slice(-MOST);
     render();
   }
 
@@ -95,5 +95,10 @@ export function createNotices(doc = globalThis.document) {
     render();
   }
 
-  return { add, setStanding };
+  function drop(about) {
+    shown = shown.filter((n) => n.about !== about);
+    render();
+  }
+
+  return { add, drop, setStanding };
 }
