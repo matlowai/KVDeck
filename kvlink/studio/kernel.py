@@ -5771,7 +5771,7 @@ class StudioKernel:
             live_t0 = next((b for b in bricks if self._is_auto_anchor(b)), None)
             if live_t0 is not None and not has_manual_t0:
                 return [copy.deepcopy(dict(live_t0))] + ordered
-        if not has_manual_t0 and len(file_bricks) >= 2:
+        if not has_manual_t0 and len(file_bricks) >= self._map_from():
             anchor_text = self._get_or_build_immutable_t0_text(file_bricks, eff_view)
             if anchor_text:
                 # Same text as the mounted anchor: report that brick, with its synced token and page counts.
@@ -7102,6 +7102,14 @@ class StudioKernel:
                 self._immutable_t0_by_view.clear()
                 self._ensure_t0_anchor_if_needed()
 
+    def _map_from(self) -> int:
+        """From how many loaded files on slot 0 is made.
+
+        The map of names is of use from two files on. But slot 0 also holds the system text and the tools of the coding
+        agent, and without it the agent cannot use any brick, so for the agent one file (or one group of files) is enough.
+        """
+        return 1 if self._coding_symbol_anchor and self._adapter_holds_kv() else 2
+
     @staticmethod
     def _anchor_symbols(path: str, source: str) -> str:
         # Both the indexer and its 512-token padding can copy arbitrary source lines.
@@ -7220,7 +7228,7 @@ class StudioKernel:
     ) -> str:
         """Engine Law #10: Return the frozen per-view static T0 repo anchor (>=512t, NO live OS table).
 
-        Built once when >=2 files are mounted for `eff_view` and frozen across all subsequent
+        Built once when `_map_from()` files are mounted for `eff_view` and frozen across all subsequent
         mounts, mid-bus edits, and evictions so Slot 0 == extraction `primer_text` with ZERO
         cascading re-extraction and ZERO subspace drift.
         """
@@ -7239,7 +7247,7 @@ class StudioKernel:
                         return self._immutable_t0_by_view.setdefault(vkey, old_map)
 
         pairs = self._collect_static_anchor_pairs(file_bricks, eff_view)
-        if len(pairs) < 2:
+        if len(pairs) < self._map_from():
             return ""
         anchor_text = self._names_map(pairs)
         with self._lock:
@@ -7272,7 +7280,7 @@ class StudioKernel:
                         self.brick_page_map.pop(existing_t0["id"], None)
                 return
 
-            if len(file_bricks) < 2:
+            if len(file_bricks) < self._map_from():
                 if existing_t0 and (existing_t0.get("auto_generated") or existing_t0.get("id") == "t0_repo_anchor"):
                     existing_t0["residency"] = "VRAM_WARM" if holds_kv and existing_t0.get("helios_brick_id") else "TEXT_ONLY"
                     self.active_bricks = [b for b in self.active_bricks if b["id"] != existing_t0["id"]]
@@ -9648,6 +9656,11 @@ class StudioKernel:
             eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
 
         user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
+        # Slot 0 made for one file only: if the server refuses it, the file still gets its brick, as it does in a chat.
+        only_one = t0_gpu_brick is not None and self._is_auto_anchor(t0_gpu_brick) and sum(
+            b.get("tier") != "T0" and b.get("kind") != "tool_output" and bool(b.get("content")) for b in safe_bricks
+        ) < 2
+        no_slot0 = False
         fronts: dict[str, tuple[str, dict[str, Any]]] = {}
         front_texts: dict[str, str] = {}
         waiting: list[str] = []
@@ -9659,6 +9672,8 @@ class StudioKernel:
             )
 
         def _do_extract_and_mount(retry: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
+            nonlocal no_slot0
+            no_slot0 = False
             helios_ids: list[str] = []
             extract_total_ms = 0.0
             meta_list: list[dict[str, Any]] = []
@@ -9717,13 +9732,19 @@ class StudioKernel:
                             self._active_brick_keys.pop(b["id"], None)
                     t_ex = time.perf_counter()
                     extract = plan.extract if plan else self.adapter.extract_brick
-                    info = extract(
-                        brick_id=b["id"],
-                        body_text=body,
-                        system_prompt=eff_sys_prompt,
-                        primer_text=eff_primer,
-                        model_id=model_id,
-                    )
+                    try:
+                        info = extract(
+                            brick_id=b["id"],
+                            body_text=body,
+                            system_prompt=eff_sys_prompt,
+                            primer_text=eff_primer,
+                            model_id=model_id,
+                        )
+                    except RuntimeError as e:
+                        if not (only_one and b is t0_gpu_brick) or isinstance(e, ServerBusyError):
+                            raise
+                        no_slot0 = True
+                        continue
                     ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
                     new_hid = info["helios_brick_id"]
                     # Only a changed text is an edit; the same text behind another front is a plain compile.
@@ -10040,7 +10061,7 @@ class StudioKernel:
                     )
                     for b in self.active_bricks
                 )
-                self._last_sync_fast_key = (self.bus_revision, *fast_key_prefix, post_sig)
+                self._last_sync_fast_key = None if no_slot0 else (self.bus_revision, *fast_key_prefix, post_sig)  # it is asked again
                 self._last_sync_fast_res = dict(res)
         return res
 

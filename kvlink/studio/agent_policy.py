@@ -25,7 +25,7 @@ import time
 import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Sequence
+from typing import Any, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import pack_cohesive_files
 from kvlink.os_core.coherency_kernel import (
@@ -678,6 +678,7 @@ class KVOSPolicy:
         self.put_aside: list[str] = []  # files that had to leave in this turn, for the model to know
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self._opening_files: set[str] = set()  # loaded files that the kept opening message tells about
+        self._opening_joined: set[str] = set()  # bricks that the kept opening message says are joined
         self.n_ctx = int(n_ctx)
         self.output_floor = int(output_floor)
         self.compact_scope = compact_scope
@@ -1672,14 +1673,27 @@ class KVOSPolicy:
             ])
         if not gpu_ids and brick_ids:
             gpu_ids = {str(b["id"]) for b in mounted_bricks if b.get("helios_brick_id")}
+        eff_checkpoint_id = sync_res.get("checkpoint_id")
+        # Slot 0 (T0) holds the system text and the tools. When it is missing, no brick can be used: `kvlink_tail_only`
+        # would drop both. A server that joins by checkpoint gets no brick without one. Then the files go along as text.
+        has_t0_gpu = any((b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor") and b["id"] in gpu_ids for b in mounted_bricks)
+        if supports_kv and ((self._tools_in_bricks and not has_t0_gpu) or not (supports_bids or eff_checkpoint_id)):
+            gpu_ids, brick_ids, eff_checkpoint_id = set(), [], None
+        if self._freeze_h_bus_mid_turn and self._opening_joined - gpu_ids:
+            self._opening_user_text = None  # it says of a brick that it is joined, and that is no longer so
         mounted_files = [str(b.get("file") or b.get("id")) for b in mounted_bricks]
         brick_tokens = sum(int(b.get("tokens") or 0) for b in mounted_bricks if b["id"] in gpu_ids or not supports_kv)
+
+        # What is not joined as a brick goes along as text. The table below is written from what is really in the request.
+        snippets, as_text = self._loaded_as_text(mounted_bricks, gpu_ids) if supports_kv else ([], {})
 
         # Build compact LIVE KV-OS MEMORY TABLE + writable-path summary so Qwen4 always sees
         # exact VRAM_ACTIVE vs RAM_WARM vs TEXT_ONLY residency & RW permissions!
         mem_table_lines: list[str] = ["### LIVE KV-OS MEMORY TABLE"]
         vram_entries: list[str] = []
         micro_entries: list[str] = []
+        whole_entries: list[str] = []
+        left_entries: list[str] = []
         text_entries: list[str] = []
         for b in mounted_bricks:
             if b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor":
@@ -1697,11 +1711,19 @@ class KVOSPolicy:
                 text_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
             elif b["id"] in gpu_ids:
                 vram_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
+            elif as_text.get(b["id"]) == "nothing":
+                left_entries.append(f"{lbl} ({toks_b}t)")
+            elif as_text.get(b["id"]) in ("whole", "beginning"):
+                whole_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag}{', only the beginning' if as_text[b['id']] == 'beginning' else ''})")
             else:
                 micro_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t, inline)")
         mem_table_lines.append("VRAM_ACTIVE (hot working set in KV prefix): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
         if text_entries:
             mem_table_lines.append("TEXT_ONLY (mounted; read_file returns the text): " + "; ".join(text_entries))
+        if whole_entries:
+            mem_table_lines.append("TEXT_BELOW (mounted; the text is in this message): " + "; ".join(whole_entries))
+        if left_entries:
+            mem_table_lines.append("NOT_SHOWN (no room; you cannot see these, read_file returns the text): " + "; ".join(left_entries))
         if micro_entries:
             mem_table_lines.append("INLINE_MICRO_BRICKS (<900B): " + "; ".join(micro_entries))
         ram_warm = [
@@ -1787,40 +1809,13 @@ class KVOSPolicy:
             cmd_block = "### LATEST COMMAND OUTPUTS (SUPERSEDING T3)\n" + "\n\n".join(out for _, out in recent_cmds)
 
         # Inline bricks cleanly WITHOUT double-prefilling GPU KV bricks!
-        # When native tools are active (Helios/llama.cpp), only activate `kvlink_tail_only=True`
-        # once Slot 0 carries a real T0 anchor (which holds `<|im_start|>system` + `<tools>...</tools>`).
-        has_t0_gpu = any(
-            (b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor") and b["id"] in gpu_ids
-            for b in mounted_bricks
-        )
-        raw_has_bricks = bool(brick_ids or sync_res.get("checkpoint_id"))
-        eff_checkpoint_id = sync_res.get("checkpoint_id")
-        if self._tools_in_bricks and raw_has_bricks and not has_t0_gpu:
-            # Wait for T0 root anchor (>=2 mounted bricks) so `<|im_start|>system` + `<tools>` is never clipped!
-            will_tail_only = False
-            brick_ids = []
-            brick_tokens = 0
-            eff_checkpoint_id = None
-        else:
-            will_tail_only = raw_has_bricks
+        will_tail_only = bool(brick_ids or eff_checkpoint_id)
         inline_bricks_block = ""
-        if supports_kv and will_tail_only:
-            micro_snippets: list[str] = []
-            for b in mounted_bricks:
-                if b.get("tier") == "T0" or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
-                    continue
-                if b["id"] in gpu_ids:
-                    continue
-                body_txt = str(b.get("content") or "").strip()
-                if body_txt:
-                    lbl = str(b.get("file") or b.get("title") or b["id"])
-                    micro_snippets.append(f"#### INLINE MICRO-BRICK: {lbl}\n{cut_at_line(body_txt, 4000, of='this brick')}")
-            if micro_snippets:
-                inline_bricks_block = "### ACTIVE MICRO-BRICKS (<900B)\n" + "\n\n".join(micro_snippets[:8])
-                if len(micro_snippets) > 8:
-                    inline_bricks_block += f"\n\n[Cut here: {len(micro_snippets) - 8} more micro-bricks are not shown.]"
+        if snippets:
+            small = set(as_text.values()) <= {"small"}
+            inline_bricks_block = ("### ACTIVE MICRO-BRICKS (<900B)\n" if small else "### LOADED FILES AS TEXT\n") + "\n\n".join(snippets)
         elif not supports_kv and mounted_files and not self.session_tail:
-            snippets: list[str] = []
+            snippets = []
             for rel in self.mounted_files_lru[-6:]:
                 try:
                     text, _ = self.kernel.read_for_model(rel, view)
@@ -1862,7 +1857,7 @@ class KVOSPolicy:
                 "### RECENT STEPS\n" + "\n".join(self.round_trace[-10:]) if self.round_trace else "",
             ]
             opening_text = "\n\n".join(s for s in sections if s)
-            self._opening_user_text, self._opening_files = opening_text, set(files)
+            self._opening_user_text, self._opening_files, self._opening_joined = opening_text, set(files), set(gpu_ids)
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._sys_prompt},
                 {"role": "user", "content": opening_text},
@@ -1891,6 +1886,7 @@ class KVOSPolicy:
                     if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:4]) else "",
                 ]
                 self._opening_user_text, self._opening_files = "\n\n".join(s for s in opening_sections if s), set(files)
+                self._opening_joined = set(gpu_ids)
             tail_msgs = [dict(m) for m in self.session_tail]
             if self._freeze_h_bus_mid_turn:
                 delta_parts = [p for p in self.mutation_notices[-4:] if p]
@@ -2009,6 +2005,32 @@ class KVOSPolicy:
         if left:
             self.kernel.tell_aside(left)
 
+    def _loaded_as_text(self, bricks: Sequence[Mapping[str, Any]], joined: Collection[str]) -> tuple[list[str], dict[str, str]]:
+        """The texts of the loaded bricks that are not joined, and for each such brick how much of it is there:
+
+        "small" and "whole" are complete, of "beginning" the end is missing, "nothing" had no room.
+        """
+        # what the context holds beside the answer and the talk, 4 characters for a token
+        room = max(12_000, 4 * (self.n_ctx - self.output_floor - self.compact_high_water))
+        texts: list[str] = []
+        there: dict[str, str] = {}
+        for b in bricks:
+            bid = str(b["id"])
+            if b.get("tier") == "T0" or bid in ("t0_repo_anchor", "w0_working_memory") or bid in joined:
+                continue
+            body = str(b.get("content") or "").strip() or "(empty)"
+            there[bid] = "small" if len(body) < 900 else "whole"
+            if len(body) > room:
+                there[bid] = "beginning" if room >= 900 else "nothing"
+            if there[bid] == "nothing":
+                continue
+            rel = str(b.get("file") or "")
+            more = f"Read on with read_file path={rel} start_line={{next}}." if rel and not b.get("sliced") else "read_file returns the rest."
+            kind = "INLINE MICRO-BRICK" if there[bid] == "small" else "LOADED FILE"
+            texts.append(f"#### {kind}: {rel or b.get('title') or bid}\n{cut_at_line(body, room, of=rel or 'this group of files', more=more)}")
+            room -= min(len(body), room)
+        return texts, there
+
     def active_file_brick_count(self) -> int:
         return sum(
             1
@@ -2021,6 +2043,10 @@ class KVOSPolicy:
     def relieve(self, *, force: bool = False) -> dict[str, Any]:
         """KV-OS 'turn-aware Hot Working-Set MMU relief: offload coldest unborrowed brick to RAM Warm."""
         self._sync_lru_with_active_bricks()
+        loaded = [b for b in list(self.kernel.active_bricks) if b.get("file") or b.get("kind") == "crate"]
+        loaded = [b for b in loaded if b.get("tier") not in ("T0", "W0")]
+        if not force and len(loaded) == 1 and int(loaded[0].get("tokens") or 0) <= self.compact_high_water // 2:
+            return {"action": "none", "offloaded": None, "path": None}  # the only thing loaded, and there is room for it
 
         # Collect evictable non-T0/non-W0 bricks (standalone files AND cold crates)
         brick_by_file: dict[str, dict[str, Any]] = {}

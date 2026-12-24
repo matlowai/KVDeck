@@ -198,7 +198,7 @@ class TestFourLiveStudioBugFixes(unittest.TestCase):
             kernel.mount_file("b.py", tier="T1")
             pol = KVOSPolicy(kernel, [])
             pol.mounted_files_lru = ["b.py"]
-            rel_res = pol.relieve()
+            rel_res = pol.relieve(force=True)  # else the only loaded file stays
             self.assertEqual(rel_res["action"], "offload_ram_warm")
             self.assertTrue(rel_res["ram_warm"])
 
