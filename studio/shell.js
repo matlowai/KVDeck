@@ -2643,8 +2643,30 @@ async function mountSkin(skinManifest) {
 // Top-Level Boot & Wiring
 // ---------------------------------------------------------------------------
 
+/** A line that stays until one of its two buttons is pressed (`StudioKernel.notice_buttons`). */
+function renderNoticeBar(notice) {
+  const bar = $("#notice-bar");
+  if (!bar || bar.dataset.text === (notice?.text || "")) return;
+  bar.dataset.text = notice?.text || "";
+  bar.classList.toggle("hidden", !notice);
+  bar.innerHTML = notice
+    ? `<span>${esc(notice.text)}</span>
+    <span style="display:flex;gap:6px;align-items:center;">
+      <button class="btn btn-xs" data-call="${esc(notice.call)}">${esc(notice.button)}</button>
+      <button class="btn btn-xs" data-call="${esc(notice.close)}">Close</button>
+    </span>`
+    : "";
+  bar.querySelectorAll("[data-call]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      await sdk.events.call(b.dataset.call).catch((err) => showBreadcrumb(err.message));
+      await sdk.refreshState();
+    })
+  );
+}
+
 function renderShell(st) {
   if (!st) return;
+  renderNoticeBar((st.notice_buttons || []).find((n) => n.close));
   $("#workspace-pill").textContent = st.workspace_name || "workspace";
 
   const bp = $("#backend-pill");

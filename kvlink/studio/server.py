@@ -38,6 +38,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
+from kvlink.studio import second_try
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -2529,6 +2530,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             self.kernel.emit("state_sync", {"reason": "guardrails_updated"})
             self.send_json(200, {"ok": True})
+            return
+
+        if path in ("/api/studio/second_try/back", "/api/studio/second_try/forget"):
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            res = (second_try.bring_back if path.endswith("/back") else second_try.forget)(self.kernel)
+            self.kernel.emit("state_sync", {"reason": "second_try"})
+            self.send_json(200 if res["ok"] else 409, res)
             return
 
         if path == "/api/studio/guardrails":

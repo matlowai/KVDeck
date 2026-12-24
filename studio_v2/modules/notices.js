@@ -45,6 +45,7 @@ export function createNotices(doc = globalThis.document) {
       button.textContent = "Close";
       button.onclick = () => {
         closed.add(notice.text);
+        notice.button?.close?.(); // the reason itself goes with it
         shown = shown.filter((n) => n !== notice);
         render();
       };

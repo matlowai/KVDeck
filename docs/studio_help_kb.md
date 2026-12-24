@@ -58,6 +58,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 | `loop_breaker_mode` | `off`, `monitor`, `nudge` | Human-only `POST /api/studio/loop-breaker` |
 | `compose_mode` (How loaded files are joined) | `auto` (default), `decay_blend`, `jepa_gdn_ortho_sym_norm` | Kept per workspace, also for `kvdeck chat`; a request with its own mode wins |
 | `second_reader` (Second reader) | `off` (default), `on` | Kept per workspace, for Studio's chat. When the model goes round in circles over loaded files, the same question is asked again with the files as plain text, and the answer that is ready first is shown |
+| `second_try` (Second try when tests fail) | `off` (default), `on` | Kept per workspace, for Studio's coding agent. If the last test command of a run failed after the agent's edits, they are set aside, the agent tries once more, the same command runs again and the better result stays. Files that you changed in the meantime are never set back. Only commands run that already ran, and you are asked for them as always. No second try if an edit needed your yes |
 | `kvlink-studio-a11y` | `localStorage` JSON | Pre-paint boot + `MessageChannel` sync to sandboxed iframes |
 | `kvlink-studio-voice` | `localStorage` JSON | Mic OFF by default; zero silent cloud fallback |
 

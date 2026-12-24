@@ -32,6 +32,7 @@ from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.edit_miss import edit_miss
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.studio.line_ends import plain
+from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
     classify_file_change,
@@ -254,6 +255,8 @@ class CodingToolbox:
         self.file_digests: dict[str, FileDigest] = {}
         self.stale_edit_count: int = 0
         self._edits_made = EditsMade()
+        self.log: Optional[RunLog] = None  # only while a second try is possible (`second_try`)
+        self._running: Optional[subprocess.Popen[str]] = None
         self.bash_refreshed_files: list[str] = []
         self.command_run_count: int = 0
         self.mutated_paths_since_last_test: set[str] = set()
@@ -571,6 +574,8 @@ class CodingToolbox:
         if self.allowed_tools is not None and tname not in self.allowed_tools:
             return {"ok": False, "tool": tname, "denied": True,
                     "error": "Matched trial allows only " + ", ".join(sorted(self.allowed_tools))}
+        if self.log is not None and tname not in IN_A_SECOND_TRY and not self.log.other_tool(tname):
+            return {"ok": False, "tool": tname, "denied": True, "error": "This tool cannot be used in a second try."}
         a = dict(args or {})
         try:
             if tname == "list_files":
@@ -784,7 +789,12 @@ class CodingToolbox:
             "mutated_paths": [],
         }
 
+    def asks_for_commands(self) -> bool:
+        return not self.auto_approve_commands and self.kernel.guardrails.get_webmcp_tier("term.run_command") == "confirm"
+
     def _request_approval(self, tool: str, arguments: dict[str, Any]) -> bool:
+        if self.log is not None and self.log.second and tool != "term.run_command":
+            return False
         if self.turn_deadline is None:
             return self.kernel.request_tool_approval_blocking(tool, arguments)
         remaining = self.turn_deadline - time.perf_counter()
@@ -903,7 +913,10 @@ class CodingToolbox:
             auto_mount_hot=(self.mode == "kv_os" and not self.defer_brick_refresh),
             expected_hash=expected_hash,
             defer_brick_refresh=self.defer_brick_refresh,
+            before_write=self.log.will_write if self.log is not None else None,
         )
+        if self.log is not None:
+            self.log.wrote("edit_file", {"path": rel_posix, "old_text": old_text, "new_text": new_text}, asked=allowed and not self.auto_approve_writes)
         self._edits_made.add(rel_posix, old_text, new_text)
         self.kernel.written_by_agent(rel_posix, updated)
         if beside:  # from here on only what the model may read
@@ -991,7 +1004,10 @@ class CodingToolbox:
             ),
             expected_hash=expected_hash,
             defer_brick_refresh=self.defer_brick_refresh,
+            before_write=self.log.will_write if self.log is not None else None,
         )
+        if self.log is not None:
+            self.log.wrote("write_file", {"path": rel_posix, "content": content}, asked=allowed and not self.auto_approve_writes)
         self.kernel.written_by_agent(rel_posix, content)
         new_digest = compute_file_digest(rel_posix, content)
         classification = "CREATED" if prev_digest is None else classify_file_change(prev_digest, new_digest)["classification"]
@@ -1015,13 +1031,20 @@ class CodingToolbox:
         cmd_str = str(command or "").strip()
         if not cmd_str:
             return {"ok": False, "tool": "run_command", "error": "command is required", "mutated_paths": []}
+        again = self.log is not None and self.log.second
+        own = again and self.log.own  # the one run that KVDeck makes to compare: the yes of this run covers it
+        if again:
+            if cmd_str not in self.log.allowed:
+                no = self.log.only_these()
+                return {"ok": False, "tool": "run_command", "denied": True, "error": no, "raw_text": no, "mutated_paths": []}
+            timeout = self.log.allowed[cmd_str]
 
         # Respect Studio Layer-1 Guardrails webmcp policy for `term.run_command`
         if not self.auto_approve_commands:
             pol = self.kernel.guardrails.get_webmcp_tier("term.run_command")
             if pol == "deny":
                 return {"ok": False, "tool": "run_command", "error": "term.run_command denied by Studio guardrails", "mutated_paths": []}
-            if pol == "confirm":
+            if pol == "confirm" and not own:
                 if self.interactive_approvals and hasattr(self.kernel, "request_tool_approval_blocking"):
                     approved = self._request_approval("term.run_command", {"command": cmd_str, "timeout": int(timeout)})
                     if not approved:
@@ -1065,6 +1088,9 @@ class CodingToolbox:
                 text=True,
                 start_new_session=True,
             )
+            self._running = proc
+            if again and self.log.stopped:
+                self.stop()
             try:
                 if callable(self.on_command_chunk):
                     import threading as _th
@@ -1111,6 +1137,7 @@ class CodingToolbox:
                 stderr_txt = (exc.stderr or "") + (err_p or "")
                 exit_code = 124
         finally:
+            self._running = None
             if proc is not None:
                 for pipe in (proc.stdout, proc.stderr):
                     try:
@@ -1126,6 +1153,13 @@ class CodingToolbox:
         is_test_cmd = bool(re.search(r"\b(pytest|unittest|cargo\s+test|npm\s+test|vitest)\b", cmd_str))
         if is_test_cmd and exit_code == 0 and not timed_out:
             self.mutated_paths_since_last_test.clear()
+        if self.log is not None:
+            self.log.ran(
+                cmd_str, int(timeout), f"{stdout_txt}\n{stderr_txt}", exit_code=exit_code, cut_off=timed_out,
+                created=rescan["created"], changed=[c["path"] for c in rescan["changed"] if c["path"] not in rescan["created"]] + rescan["deleted"],
+                hidden_changed=any(f in before_snap.hidden for f in after_snap.hidden) or any(self._state_of(f) is None for f in before_snap.hidden),
+                all_seen=before_snap.end is None and after_snap.end is None, seen=after_snap,
+            )
 
         combined_out = []
         if stdout_txt:
@@ -1160,6 +1194,17 @@ class CodingToolbox:
             "mutated_paths": mutated_paths,
             "rescan": rescan,
         }
+
+    def stop(self) -> None:
+        """Stop does not wait for a command of a second try, or the files would stay in between for so long."""
+        if self.log is None or not self.log.second:
+            return
+        self.log.stopped, proc = True, self._running
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # it has its own group (`start_new_session`)
+            except OSError:
+                pass
 
     def kv_w0_pin(self, *, key: str, value: str, kind: str = "fact") -> dict[str, Any]:
         clean_key = str(key or "").strip()

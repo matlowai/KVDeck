@@ -25,7 +25,7 @@ import time
 import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Collection, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import pack_cohesive_files
 from kvlink.os_core.coherency_kernel import (
@@ -50,6 +50,7 @@ from kvlink.studio.coding_tools import (
     is_ephemeral_scratch_path,
 )
 from kvlink.studio.cuts import CutUnclear
+from kvlink.studio import second_try as second
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.typed_text import as_typed
 
@@ -2214,8 +2215,10 @@ class CodingAgentRunner:
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
         thread_id: str = "",
+        second_try: bool = False,
     ) -> None:
         self.kernel = kernel
+        self.second_try = bool(second_try)
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self.mode = validate_context_mode(mode)
         self.trial_id = str(trial_id or "")
@@ -2301,6 +2304,7 @@ class CodingAgentRunner:
     def abort(self) -> None:
         """Request clean cancellation of the active coding agent loop."""
         self._aborted = True
+        self.toolbox.stop()
 
     def run(
         self,
@@ -2310,7 +2314,22 @@ class CodingAgentRunner:
         on_amendment_check: Optional[Any] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yield `(event_name, payload)` SSE tuples across all coding rounds + final receipt."""
-        t_wall0 = time.perf_counter()
+        if self.second_try:
+            return second.run(self, user_prompt, prior_turns, on_amendment_check)
+        return self._run(user_prompt, prior_turns=prior_turns, on_amendment_check=on_amendment_check)
+
+    def _run(
+        self,
+        user_prompt: str,
+        *,
+        prior_turns: Sequence[Mapping[str, Any]] = (),
+        on_amendment_check: Optional[Any] = None,
+        started: Optional[float] = None,
+        after_start: Optional[Callable[[], None]] = None,
+        take_follow_ups: bool = True,
+    ) -> Iterator[tuple[str, dict[str, Any]]]:
+        """One run. `started`: the clock of the run that this one belongs to. `after_start` may put more behind the question."""
+        t_wall0 = time.perf_counter() if started is None else started
         deadline = t_wall0 + self.timeout_s
         self.toolbox.turn_deadline = deadline
         timed_out = False
@@ -2357,6 +2376,8 @@ class CodingAgentRunner:
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
         if self.shadow is not None:
             self.shadow.start_request(user_prompt, prior_turns=prior_turns)
+        if after_start is not None:
+            after_start()
 
         round_gen_tokens: list[int] = []
         round_think_tokens: list[int] = []
@@ -2798,7 +2819,7 @@ class CodingAgentRunner:
                     incomplete_cutoff = True
                     break
                 consecutive_cutoffs = 0
-                if self._follow_up_queue:
+                if self._follow_up_queue and take_follow_ups:
                     next_fu = self._follow_up_queue.pop(0)
                     notice = self.policy.apply_amendment(next_fu, note="queued follow-up")
                     yield ("agent_followup", {"round": round_idx, "message": next_fu, "notice": notice})

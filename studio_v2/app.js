@@ -908,7 +908,11 @@ const notices = createNotices();
 function takeNotices(studioState) {
   const buttons = (studioState?.notice_buttons || []).map((b) => ({
     ...b,
-    run: () => requestJson(b.call, { method: "PUT", body: {} }).then(() => refreshLightState()),
+    run: () => requestJson(b.call, { method: "PUT", body: {} }).then(() => refreshLightState(), (err) => {
+      showToast(err.message, true);
+      throw err;
+    }),
+    close: b.close && (() => requestJson(b.close, { method: "PUT", body: {} }).catch((err) => showToast(err.message, true))),
   }));
   notices.setStanding(studioState?.notices, buttons);
   if (studioState) delete studioState.notices;

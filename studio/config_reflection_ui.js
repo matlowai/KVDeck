@@ -316,7 +316,7 @@ export function renderV051StatusBarHtml({ values = {}, corePresets = null } = {}
 /**
  * Pure helper: render Panel 1 (Keystone-KVB A9-Prod & gamma_gdn) + Panel 3 (Compose Mode Selector).
  */
-export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}, composeField = {}, readerField = null) {
+export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}, composeField = {}, readerField = null, tryField = null) {
   const autoboostOn = Boolean(values.keystone_autoboost_enabled);
   const boostB = Number.isFinite(Number(values.keystone_boost_b)) ? Number(values.keystone_boost_b) : 1.5;
   const bayramOn = values.keystone_bayram_nope_exclusion !== undefined ? Boolean(values.keystone_bayram_nope_exclusion) : true;
@@ -460,6 +460,7 @@ export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {},
 
     ${choiceCard("compose_mode", composeField, composeMode)}
     ${readerField ? choiceCard("second_reader", readerField, String(values.second_reader)) : ""}
+    ${tryField ? choiceCard("second_try", tryField, String(values.second_try)) : ""}
   `;
 }
 
@@ -1110,7 +1111,7 @@ export function initConfigAndReflectionUI({
           return `
             <section class="config-group-section" data-group-id="keystone">
               <h3 class="config-group-title">${esc(grp.label)}</h3>
-              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {}, ...["compose_mode", "second_reader"].map((k) => schema.find((f) => f.key === k)))}
+              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {}, ...["compose_mode", "second_reader", "second_try"].map((k) => schema.find((f) => f.key === k)))}
             </section>`;
         }
         if (grp.id === "lightning") {

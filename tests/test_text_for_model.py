@@ -67,7 +67,9 @@ kernel.py:StudioKernel.inspect_turn_frame._safe_reader
 kernel.py:StudioKernel.resolve_comment
 kernel.py:StudioKernel.split_file
 kernel.py:StudioKernel.write_file
+kernel.py:StudioKernel._put_files
 kernel.py:StudioKernel.undo_event
+second_try.py:_on_disk
 kernel.py:StudioKernel.cut_from_editor
 arena.py:ArenaEngine.stream_turn
 portable_api.py:build_immutable_workspace_manifest
@@ -166,6 +168,8 @@ reflection_engine.py:SessionReflectionEngine.run_session_reflection
 server.py:StudioRequestHandler._serve_static
 server.py:_page_build_stamp
 second_reader.py:SecondReader.connect
+second_try.py:Note.claim
+second_try.py:Note.read
 """
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {

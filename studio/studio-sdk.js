@@ -1060,6 +1060,7 @@ export function createStudioSDK() {
     },
 
     events: {
+      call: (address) => apiFetch(address, { method: "PUT", body: {} }), // of a line in `notice_buttons`
       undo: (eventId = null) => apiFetch("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
       resolveApproval: (approvalId, callId, argsSha256, approved) =>
         apiFetch("/api/studio/approval", {

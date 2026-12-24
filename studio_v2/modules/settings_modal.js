@@ -336,9 +336,11 @@ export function createSettingsModalController({
       </div>
       <div id="set-compose-mode-row" class="setting-row" hidden></div>
       <div id="set-second-reader-row" class="setting-row" hidden></div>
+      <div id="set-second-try-row" class="setting-row" hidden></div>
     `;
     renderChoiceRow(host.querySelector("#set-compose-mode-row"), "compose_mode");
     renderChoiceRow(host.querySelector("#set-second-reader-row"), "second_reader");
+    renderChoiceRow(host.querySelector("#set-second-try-row"), "second_try");
 
     host.querySelector("#set-shy-sleep")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;

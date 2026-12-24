@@ -671,6 +671,20 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "comes. It waits while the server is busy or the card is full. Linux only; elsewhere nothing changes."
         ),
     ),
+    ConfigField(
+        key="second_try",
+        group="keystone",
+        label="Second try when tests fail",
+        kind="select",
+        default="off",
+        choices=("off", "on"),
+        description=(
+            "on: if the coding agent is done and its tests still fail, KVDeck sets its edits aside and lets it try once more, knowing "
+            "what went wrong. The same tests run again and the better result stays. Files that you changed in the meantime are never "
+            "touched. If you allow each command yourself, you are asked in the second try too, and your yes to the tests also covers one "
+            "more run to compare. No second try if an edit needed your yes. Takes about as long as one more answer."
+        ),
+    ),
     # --- Lightning-5M (5M-Token Tier) Opt-In ---
     ConfigField(
         key="lightning_5m_enabled",

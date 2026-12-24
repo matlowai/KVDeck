@@ -94,7 +94,7 @@ from kvlink.studio.brick_mount_guard import (
 )
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio import full_card, line_ends, second_reader
+from kvlink.studio import full_card, line_ends, second_reader, second_try
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
@@ -2683,6 +2683,7 @@ class StudioKernel:
             dpo_scale=self.runtime_params.get("dpo_scale"),
             loop_detector_profile=self.runtime_params.get("loop_detector_profile"),
             loop_breaker_mode=self.runtime_params.get("loop_breaker_mode"),
+            second_try=self.config_store.get("second_try") == "on",
         )
         with self._lock:
             self._active_coding_runners[tid] = runner
@@ -2789,6 +2790,7 @@ class StudioKernel:
                     "offloads": final_receipt.get("offloads", 0),
                     "shadow_ledger": final_receipt.get("shadow_ledger"),
                     "tool_events": final_receipt.get("tool_events", []),
+                    **({"second_try": final_receipt["second_try"]} if final_receipt.get("second_try") else {}),
                 },
             }
             with self._lock:
@@ -4577,12 +4579,112 @@ class StudioKernel:
         self.emit("undo_event", {"event": {k: v for k, v in ev.items() if k != "revert"}})
         return ev
 
+    def _put_files(
+        self, files: Mapping[str, Optional[bytes]], expected: Optional[Mapping[str, Optional[bytes]]] = None,
+    ) -> dict[str, Optional[bytes]]:
+        """Write all of these files or none (None: the file goes). Returns what stood there.
+
+        `expected`: what must stand there now. If one differs, somebody else changed it: `RevisionConflictError`, and nothing is written.
+        """
+        with self._lock:
+            places = {rel: self.guardrails.check_file_access(rel, op="write", actor="human")[0] for rel in files}
+            was = {rel: p.read_bytes() if p.exists() else None for rel, p in places.items()}
+            other = [rel for rel in files if expected is not None and was[rel] != expected.get(rel)]
+            if other:
+                raise RevisionConflictError(other[0], "the agent's text", "another text", conflicts=[{"path": rel} for rel in other])
+            done: list[str] = []
+            try:
+                for rel, data in files.items():
+                    if data != was[rel]:
+                        done.append(rel)
+                        self._put_file(places[rel], data)
+            except OSError:
+                for rel in reversed(done):
+                    with contextlib.suppress(OSError):
+                        self._put_file(places[rel], was[rel])
+                raise
+            for rel in done:
+                self._file_revisions[rel] = self._file_revisions.get(rel, 1) + 1
+        return was
+
+    @staticmethod
+    def _put_file(place: Path, data: Optional[bytes]) -> None:
+        if data is None:
+            place.unlink(missing_ok=True)
+            return
+        place.parent.mkdir(parents=True, exist_ok=True)
+        tmp = place.with_name(f"{place.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, place)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _show_files(self, files: Mapping[str, Optional[bytes]]) -> None:
+        """The graph and the loaded bricks after `_put_files`."""
+        evict_ids: list[str] = []
+        for rel, data in files.items():
+            if data is not None:
+                text = line_ends.text_of(data)
+                ent = self.index_file(rel, text)
+                brick = self._refresh_mounted_file_brick(rel, text, promote_hot=False, entity_id=ent["id"])
+                if brick:
+                    evict_ids.append(brick["id"])
+        with self._lock:
+            for bid in evict_ids:
+                self._pending_patch_ids.add(bid)
+            self.bus_revision += 1
+        for bid in evict_ids:
+            try:
+                self.adapter.evict_brick(bid)
+            except Exception:
+                pass
+        self._try_sync_kv_nonfatal()
+
+    def exchange_files(self, files: Mapping[str, Optional[bytes]], expected: Mapping[str, Optional[bytes]], label: str = "") -> None:
+        """Another version of several files, all or none (see `_put_files`). With a label it is one entry in the undo list."""
+        was = self._put_files(files, expected)
+        if label:
+            self._push_undo("multi_file_commit", label, {
+                "files": [{"path": rel, "previous_bytes": data} for rel, data in was.items()], "wrote": {rel: second_try._mark(data) for rel, data in files.items()},
+            })
+        try:
+            self._show_files(files)
+        except Exception:
+            pass  # the files are right; the next question looks at them again (`read_changed_files`)
+
+    def _next_undo(self, event_id: Optional[str]) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]], list[str]]:
+        """The step to take back, or the steps that are left out and were not named yet, with their files.
+
+        A step that knows what it wrote (`wrote`) is left out while the file holds something else, and with it every older one on the same
+        files, which may not know: it would write over the same text.
+        """
+        left_out: list[dict[str, Any]] = []
+        files: list[str] = []
+        for e in reversed(self.undo_stack):
+            if e["reverted"]:
+                continue
+            rev = e["revert"]
+            own = [str(p) for p in (rev.get("path"), rev.get("part1_path"), rev.get("part2_path"), *(f["path"] for f in rev.get("files") or ())) if p]
+            later = [rel for rel, mark in (rev.get("wrote") or {}).items() if second_try._mark(second_try._on_disk(self, rel)) != mark]
+            if later or set(own) & set(files):
+                files = list(dict.fromkeys([*files, *later, *own]))
+                if e["id"] == event_id:
+                    return None, [e], files
+                if not e.get("told"):
+                    left_out.append(e)
+            elif event_id in (None, "", e["id"]):
+                return e, [] if event_id else left_out, files
+        return None, [] if event_id else left_out, files
+
     def undo_event(self, event_id: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
         with self._lock:
-            if event_id:
-                target = next((e for e in reversed(self.undo_stack) if e["id"] == event_id and not e["reverted"]), None)
-            else:
-                target = next((e for e in reversed(self.undo_stack) if not e["reverted"]), None)
+            target, left_out, files = self._next_undo(event_id)
+            if left_out:
+                for e in left_out:
+                    e["told"] = True
+                return {"ok": False, "code": "CHANGED_SINCE", "error": f"{files[0]} changed after this step, and undoing it would take that away. "
+                        f"It is left out, and so are all older steps on {second_try._names(files)}. The next Undo goes on with the other steps, if there are any."}
             if not target:
                 return {"ok": False, "error": "No undoable event found"}
             rev = target["revert"]
@@ -4661,39 +4763,9 @@ class StudioKernel:
                 self.pinned_libraries = copy.deepcopy(rev.get("pinned_libraries") or [])
             self._save_persisted_pinned_libraries()
         elif kind == "multi_file_commit":
-            restored_files = rev.get("files") or []
-            evict_ids: list[str] = []
-            for item in restored_files:
-                rel = str(item["path"])
-                prev_bytes = item.get("previous_bytes")
-                resolved, rel_posix, _ = self.guardrails.check_file_access(rel, op="write", actor="human")
-                if prev_bytes is None:
-                    if resolved.exists():
-                        resolved.unlink()
-                else:
-                    resolved.parent.mkdir(parents=True, exist_ok=True)
-                    tmp = resolved.with_name(resolved.name + ".kvstudio.tmp")
-                    tmp.write_bytes(prev_bytes)
-                    prev_content = line_ends.text_of(prev_bytes)
-                    os.replace(tmp, resolved)
-                    ent = self.index_file(rel_posix, prev_content)
-                    brick = self._refresh_mounted_file_brick(
-                        rel_posix, prev_content, promote_hot=False, entity_id=ent["id"]
-                    )
-                    if brick:
-                        evict_ids.append(brick["id"])
-                with self._lock:
-                    self._file_revisions[rel_posix] = self._file_revisions.get(rel_posix, 1) + 1
-            with self._lock:
-                for bid in evict_ids:
-                    self._pending_patch_ids.add(bid)
-                self.bus_revision += 1
-            for bid in evict_ids:
-                try:
-                    self.adapter.evict_brick(bid)
-                except Exception:
-                    pass
-            self._try_sync_kv_nonfatal()
+            restored = {str(item["path"]): item.get("previous_bytes") for item in rev.get("files") or []}
+            self._put_files(restored)
+            self._show_files(restored)
         elif kind == "file_split":
             p1_rel = str(rev["part1_path"])
             p1_prev = line_ends.text_of(rev["part1_previous_bytes"])
@@ -4940,6 +5012,9 @@ class StudioKernel:
     CUT_WAITS = cuts.WAITS
     CUT_NEAR = cuts.NEAR
     CUT_WHOLE = cuts.WHOLE.format("edit_file")
+
+    def cut_ids(self) -> list[str]:
+        return list(self._cuts.ids())
 
     def has_cut(self, rel_posix: str) -> bool:
         return self._cuts.touches(self._cut_path(rel_posix))
@@ -6086,8 +6161,12 @@ class StudioKernel:
         preserve_slot: Optional[bool] = None,
         defer_brick_refresh: bool = False,
         beside_cuts: bool = False,
+        before_write: Optional[Callable[[str, Optional[bytes], bytes], None]] = None,
     ) -> dict[str, Any]:
-        """`beside_cuts`: `content` comes from `edit_beside_cuts`, so an agent may write it to a file with a cut."""
+        """`beside_cuts`: `content` comes from `edit_beside_cuts`, so an agent may write it to a file with a cut.
+
+        `before_write` hears the path, what stands there and what will, just before it is written.
+        """
         resolved, rel_posix, mode = self.guardrails.check_file_access(
             rel_path,
             op="write",
@@ -6121,6 +6200,8 @@ class StudioKernel:
                 )
             new_bytes = line_ends.as_before(prev_bytes, content)
             content = line_ends.text_of(new_bytes)
+            if before_write is not None:
+                before_write(rel_posix, prev_bytes, new_bytes)
             resolved.parent.mkdir(parents=True, exist_ok=True)
             tmp = resolved.with_name(f"{resolved.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
             try:
@@ -6140,7 +6221,7 @@ class StudioKernel:
         self._push_undo(
             "file_write",
             f"Saved {rel_posix}",
-            {"path": rel_posix, "previous_bytes": prev_bytes},
+            {"path": rel_posix, "previous_bytes": prev_bytes, **({"wrote": {rel_posix: second_try._mark(new_bytes)}} if before_write is not None else {})},
         )
 
         new_hash = _content_hash(content)
@@ -17030,9 +17111,11 @@ class StudioKernel:
     # ------------------------------------------------------------------
 
     def notice_buttons(self) -> list[dict[str, str]]:
-        """Lines with one button each: what it says, and the address that it calls."""
+        """Lines with one button each: what it says, and the address that it calls. `close`: one that is called if the line is closed."""
         text = self.guardrails.looser_on_disk()
-        return [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
+        rules = [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
+        broken_off = second_try.notice(self)
+        return [*rules, *([broken_off] if broken_off else [])]
 
     def standing_notices(self) -> list[str]:
         """What the person has to know as long as it holds. Not for models: it can name hidden files."""
