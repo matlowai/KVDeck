@@ -59,6 +59,11 @@ class UndoKept:
                 raise
             self._owner = fd
 
+    @property
+    def alone(self) -> bool:
+        """Whether no other Studio works on this project. False too if the system cannot tell."""
+        return self._owner is not None
+
     @staticmethod
     def _open(path: Path) -> sqlite3.Connection:
         for again in (False, True):

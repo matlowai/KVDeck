@@ -644,7 +644,8 @@ def test_a_project_without_hidden_files_sends_what_it_sent(tmp_path: Path, serve
         engine, url = serve()
         engine.script = [[("read", {"path": "a.py"})], [("edit", {"path": "a.py", "old_text": "1", "new_text": "2"})], [("bash", {"command": "echo 1 > n.py"})], None]
         chat(ws, url, "--no-tui", "--tier", tier, typed="/mount b.py\n/ast-mount value\nWell?\n/quit\n")
-        sent.append(re.sub(r'ms\\": [\d.]+', "ms", json.dumps(engine.requests).replace(str(ws), "WS")))
+        text = re.sub(r"kvdeck-[0-9a-f]{12}", "its own name", json.dumps(engine.requests).replace(str(ws), "WS"))  # every answer has one at the server
+        sent.append(re.sub(r'ms\\": [\d.]+', "ms", text))
     assert sent[0] == sent[1] and "b.py" in sent[0]
 
 

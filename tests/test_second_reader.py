@@ -372,7 +372,9 @@ def test_it_is_the_same_question_with_the_files_as_text(k: StudioKernel, server:
     first, second = server.chats
     joined = {"kvlink_brick_ids", "kvlink_compose_mode", "kvlink_tail_only", "messages"}
     assert joined <= first.keys() and not (joined - {"messages"}) & second.keys()
-    assert {n: v for n, v in first.items() if n not in joined} == {n: v for n, v in second.items() if n != "messages"}
+    assert first["kvlink_agent_id"] != second["kvlink_agent_id"]  # each answer has its own name at the server
+    own = {*joined, "kvlink_agent_id"}
+    assert {n: v for n, v in first.items() if n not in own} == {n: v for n, v in second.items() if n not in own}
     assert second["max_tokens"] == 262_144
     system, user = second["messages"]
     bricks = [server.held[i] for i in first["kvlink_brick_ids"]]
@@ -449,7 +451,9 @@ def test_off_sends_what_was_sent_before(k: StudioKernel, server: Server, monkeyp
     monkeypatch.setattr(sr, "race", None)  # not even looked at
     monkeypatch.setattr(HeliosAdapter, "has_room_for", None)
     events = ask(k)
-    assert server.chats == [on[1]] and server.raw[-1] in on[0] and len(server.raw) == 1
+    (now,), before = server.chats, on[1]
+    assert now.pop("kvlink_agent_id") != before.pop("kvlink_agent_id")
+    assert now == before and list(now) == list(before) and len(server.raw) == 1
     assert "second_reader" not in receipt(events) and shown(events) == "First says 17."
 
 

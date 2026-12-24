@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import random
+import re
 import select
 import shutil
 import subprocess
@@ -107,6 +108,8 @@ class Model:
                 form = as_claude if "/messages" in self.path else as_gemini if "GenerateContent" in self.path else as_openai if "/chat/completions" in self.path else None
                 if form is None or "count" in self.path:
                     return self.say({"error": "no such route"}, 404)
+                if self.left(0):  # sent before the stop, read after it: whoever asked has gone, the script is not for them
+                    return
                 model.asked.append(body)
                 model.raw.append((self.path, sorted(self.headers.items()), json.dumps(body)))
                 model.open += 1
@@ -505,7 +508,8 @@ def test_studios_route_to_other_services(studio: Studio, model: Model, monkeypat
 def test_the_request_is_the_same_byte_for_byte(model: Model, service: str) -> None:
     def ask() -> Any:
         list(SERVICES[service](model.url).stream_completion(model_id="m", messages=[{"role": "user", "content": "Hi"}], max_tokens=262144))
-        return model.raw.pop()
+        path, headers, body = model.raw.pop()
+        return path, headers, re.sub(r', "kvlink_agent_id": "kvdeck-[0-9a-f]{12}"', "", body)  # every answer has its own name
 
     plain = ask()
     with stopping.Answers().begin("t"):

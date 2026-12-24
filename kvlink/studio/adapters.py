@@ -16,6 +16,7 @@ Hard Standing Orders & Mythos 5.2 Milestone 2 Hardening:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import io
@@ -444,6 +445,8 @@ def validate_loop_breaker_mode(mode: str) -> str:
         )
     return val
 
+
+SWAPPED = ("ok", "hotswapped", "hotswapped_and_excised", "rewound_and_patched")  # Flare's words for "done"
 
 # Valid Helios SIGKV live mid-decode hot-swap <think> excision modes (`helios/src/kvlink.rs`)
 VALID_SIGKV_EXCISE_MODES: tuple[str, ...] = (
@@ -1546,6 +1549,7 @@ class HeliosAdapter:
         self._late_sums: dict[str, str] = {}  # hash of the text of a front -> the short one in the names of bricks
         self._page_fits: dict[tuple[str, Optional[str]], str] = {}  # hash of a text -> what is added at its end, never the text
         self._reloaded: set[str] = set()
+        self._answers: set[str] = set()  # names of the answers of this Studio that are running
         self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
         self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
@@ -2031,6 +2035,21 @@ class HeliosAdapter:
             "error": data.get("error", f"HTTP {st}") if isinstance(data, dict) else f"HTTP {st}",
         }
 
+    @contextlib.contextmanager
+    def _running(self, name: str) -> Iterator[None]:
+        with self._cache_lock:
+            self._answers.add(name)
+        try:
+            yield
+        finally:
+            with self._cache_lock:
+                self._answers.discard(name)
+
+    def own_answers(self) -> set[str]:
+        """Names that this Studio's running answers have at the server, which may be answering others as well."""
+        with self._cache_lock:
+            return set(self._answers)
+
     def hotswap_slot(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Proxy a validated `KvHotSwapRequest` to Helios `POST /v1/kv/hotswap` (`KvHotSwapResponse`)."""
         raw_mode = payload.get("excise_think_mode")
@@ -2091,7 +2110,7 @@ class HeliosAdapter:
                 for item in raw_results
                 if isinstance(item, Mapping)
             ]
-            all_ok = all(r.get("status") == "ok" and not r.get("error") for r in results) if results else True
+            all_ok = all(r.get("status") in SWAPPED and not r.get("error") for r in results) if results else True
             first_err = next((r.get("error") for r in results if r.get("error")), None)
             total_ms = round(float(res.get("total_ms", wall_ms)), 3)
             return {
@@ -2483,19 +2502,15 @@ class HeliosAdapter:
         with self._cache_lock:
             self._found = found
 
-    def forget_old_bricks(self) -> None:
-        with self._cache_lock:
-            self._found = {}
-
     def begin_plan(self) -> _ReaderPlan:
-        """Check the remote registry before reusing any locally cached handles."""
+        """Check the remote registry before reusing any locally cached handles, or those that an earlier Studio left."""
         with self._reader_lock:
             with self._cache_lock:
-                known = set(self._id_to_key)
+                known, found = set(self._id_to_key), bool(self._found)
             plan = _ReaderPlan(self)
             known.update(self._pinned())
             known.update(self._reloaded, self._away)
-            if known:
+            if known or found:
                 inventory = self.list_engine_bricks()
                 rows = inventory.get("data", inventory).get("bricks")
                 if isinstance(rows, list):
@@ -2506,7 +2521,13 @@ class HeliosAdapter:
                     missing = known - plan.resident
                     if missing:
                         self.invalidate_cache_ids(list(missing))
-                elif inventory.get("status") != 404:
+                    here = {row["brick_id"] for row in rows if row.get("tier", "vram") == "vram"}
+                    with self._cache_lock:
+                        self._found = {h: row for h, row in self._found.items() if h in here}
+                elif not known or inventory.get("status") == 404:
+                    with self._cache_lock:
+                        self._found = {}  # no list: then they are compiled
+                else:
                     raise RuntimeError("Cannot validate the Helios brick registry")
             self._plans.add(plan)
             return plan
@@ -2996,6 +3017,7 @@ class HeliosAdapter:
             compose_mode=compose_mode,
             tools=tools,
         )
+        name = payload["kvlink_agent_id"] = f"kvdeck-{uuid.uuid4().hex[:12]}"  # others may be answered there too
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
@@ -3014,8 +3036,8 @@ class HeliosAdapter:
         tool_calls_acc: dict[int, dict[str, Any]] = {}
         refused: Optional[str] = None  # what was wrong with a tool call of the model
 
-        with (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
-            told = ChatStream(resp)
+        with self._running(name), (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
+            told = ChatStream(resp, None if line else lambda: self._open_stream(req, float(timeout_s)))
             for ev in told:
                 refused = refused or refused_call(ev)
                 if ev.get("usage"):

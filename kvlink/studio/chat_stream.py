@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import http.client
 import json
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, ContextManager, Iterator, Mapping, Optional
 
 from kvlink.refused_call import refused_call
 from kvlink.studio.cloud_models import GAVE_UP, broke_off
@@ -22,10 +22,14 @@ SILENT = "nothing more came for a long time"
 
 
 class ChatStream:
-    """Iterate it for the events, then call `must_be_whole`."""
+    """Iterate it for the events, then call `must_be_whole`.
 
-    def __init__(self, answer: Any) -> None:
-        self._answer = answer
+    `again` opens the same question anew. It is used once, if the server fails by itself before the answer has begun: nobody
+    has read anything yet, so nobody needs to hear of it.
+    """
+
+    def __init__(self, answer: Any, again: Optional[Callable[[], ContextManager[Any]]] = None) -> None:
+        self._answer, self._again = answer, again
         self._finished = False  # the server named a reason for the end, and a good one
         self._ended = self._gave_up = self._usage_last = False
         self._usages = 0
@@ -53,6 +57,17 @@ class ChatStream:
             self._lost = LOST
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
+        yield from self._events()
+        if self._again and self._failed_before_a_word():
+            with self._again() as answer:
+                self.__init__(answer)  # type: ignore[misc]
+                yield from self._events()
+
+    def _failed_before_a_word(self) -> bool:
+        e = self._error
+        return isinstance(e, Mapping) and e.get("type") == e.get("code") == "server_error" and not (self._wrote or self._ended)
+
+    def _events(self) -> Iterator[dict[str, Any]]:
         kind = ""
         for raw in self._lines():
             line = raw.decode("utf-8", errors="replace").strip()

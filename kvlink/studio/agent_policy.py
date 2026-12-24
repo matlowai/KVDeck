@@ -252,15 +252,22 @@ _QWEN_XML_PARAM_RE = re.compile(r"<parameter\s*=\s*([A-Za-z0-9_.\-]+)\s*>(.*?)</
 
 
 def _parse_qwen_xml_tool_block(snippet: str) -> Optional[dict[str, Any]]:
-    """Parse Qwen3.5/Qwen4 `<function=name><parameter=k>v</parameter></function>` syntax."""
+    """Parse Qwen3.5/Qwen4 `<function=name><parameter=k>v</parameter></function>` syntax.
+
+    ValueError: a parameter without a name or named twice. Nobody knows which value the model meant, so nothing may run.
+    """
     m = _QWEN_XML_FN_RE.search(snippet)
     if not m:
         return None
     fn_name = m.group(1).strip()
     body = m.group(2)
     args: dict[str, Any] = {}
+    if re.search(r"<parameter\s*=\s*>", _QWEN_XML_PARAM_RE.sub("", body)):
+        raise ValueError(f"A parameter of {fn_name!r} has no name.")
     for pm in _QWEN_XML_PARAM_RE.finditer(body):
         key = pm.group(1).strip()
+        if key in args:
+            raise ValueError(f"Parameter {key!r} of {fn_name!r} is written twice.")
         raw_val = pm.group(2)
         if raw_val.startswith("\n"):
             raw_val = raw_val[1:]
@@ -328,9 +335,13 @@ def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]
             fn_end = raw.find("</function>", body_start)
             if fn_end != -1:
                 block_end = fn_end + len("</function>")
-                parsed_xml = _parse_qwen_xml_tool_block(raw[body_start:block_end])
                 next_close = raw.find(close_tag, block_end)
                 pos = (next_close + len(close_tag)) if next_close != -1 else block_end
+                try:
+                    parsed_xml = _parse_qwen_xml_tool_block(raw[body_start:block_end])
+                except ValueError as exc:
+                    errors.append(str(exc))
+                    continue
                 if parsed_xml is not None:
                     calls.append(parsed_xml)
                     continue

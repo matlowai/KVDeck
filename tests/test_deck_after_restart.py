@@ -306,3 +306,101 @@ def test_bricks_that_the_model_server_still_has_are_not_compiled_again(tmp_path:
     assert server.bodies == [], [b[:300] for b in server.bodies]
     k2.close()
     k.close()
+
+
+def _again_with_its_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: int = 12) -> tuple[StudioKernel, Any]:
+    """A Studio with loaded files is killed; a new one starts, and the model server still has the bricks."""
+    import test_on_save as t
+
+    k = t.make(tmp_path, monkeypatch, on=False)
+    for i in range(files):
+        (k.workspace_root / f"n{i}.py").write_text(t.text(f"n{i}", i), encoding="utf-8")
+        k.mount_file(f"n{i}.py")
+    t.ask(k)
+    server = k.server
+    server.bodies.clear()
+
+    def bricks() -> dict[str, Any]:
+        said = server.bricks()
+        for row in said.get("data", said)["bricks"]:
+            row.setdefault("n_tokens", 128)
+        return said
+
+    ad = HeliosAdapter(base_url="http://127.0.0.1:9")
+    for name, does in (("_post", server.post), ("stream_completion", server.answer), ("metrics", server.metrics), ("list_engine_bricks", bricks)):
+        monkeypatch.setattr(ad, name, does)
+    monkeypatch.setattr(ad, "health", lambda *a, **kw: {"ok": True, "live": True, "model_id": "m"})
+    ad._last_model_id = "m"
+    k._fronts.close()  # what the system does for a killed program
+    k.undo_kept.close()
+    k2 = StudioKernel(k.workspace_root, adapter=ad, guardrails=GuardrailsEngine(k.workspace_root, audit_path=tmp_path / "state" / "a.jsonl",
+                      floor_path=tmp_path / "none.json"), state_dir=tmp_path / "state")
+    return k2, server
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the pretended server is Linux only")
+def test_a_question_right_after_the_start_uses_them_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The question stops the compiling ahead, and must still find what the server has."""
+    import test_on_save as t
+
+    k, server = _again_with_its_server(tmp_path, monkeypatch)
+    monkeypatch.setattr(k, "in_the_way", lambda: True)  # it is there before the first file is looked at
+    k.deck.start()
+    k.deck._thread.join(20)
+    t.ask(k)
+    assert server.bodies == [], [b[:80] for b in server.bodies]
+    k.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the pretended server is Linux only")
+def test_old_bricks_that_nobody_uses_leave_the_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file changed while Studio was off: its old brick goes, the new one and all others stay. After the end nothing is left."""
+    import test_on_save as t
+
+    k, server = _again_with_its_server(tmp_path, monkeypatch, 3)
+
+    def there() -> set[str]:
+        said = server.bricks()
+        return {r["brick_id"] for r in said.get("data", said)["bricks"]}
+
+    before = there()
+    (k.workspace_root / "n2.py").write_text(t.text("n2", 99), encoding="utf-8")
+    server.post("/v1/kv/extract", {"brick_id": "sl_of_another_program", "body_text": "x" * 900, "chat_prefix_system": ""})
+    server.bodies.clear()
+    k.deck.start()
+    k.deck._thread.join(20)
+    t.ask(k)
+    now = there()
+    assert len(server.bodies) == 1 and "N2_LIMIT = 99" in server.bodies[0]
+    assert [h[:9] for h in before - now] == ["sl_ent_n2"] and [h[:9] for h in now - before - {"sl_of_another_program"}] == ["sl_ent_n2"]
+    k.close()
+    assert there() == {"sl_of_another_program"}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the pretended server is Linux only")
+def test_a_second_studio_takes_nothing_off_that_the_first_uses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import test_on_save as t
+
+    monkeypatch.setattr("kvlink.studio.undo_kept.UndoKept.alone", False)  # what the lock of the first one tells the second
+    k, server = _again_with_its_server(tmp_path, monkeypatch, 3)
+    said = server.bricks()
+    before = {r["brick_id"] for r in said.get("data", said)["bricks"]}
+    (k.workspace_root / "n2.py").write_text(t.text("n2", 99), encoding="utf-8")
+    k.deck.start()
+    k.deck._thread.join(20)
+    t.ask(k)
+    said = server.bricks()
+    assert before <= {r["brick_id"] for r in said.get("data", said)["bricks"]}
+
+
+def test_bricks_the_server_has_lost_meanwhile_are_not_taken_for_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    ad, rows = HeliosAdapter(base_url="http://127.0.0.1:9"), [{"brick_id": "a", "n_tokens": 64}, {"brick_id": "b", "n_tokens": 64}]
+    said: dict[str, Any] = {"status": 200, "data": {"bricks": rows}}
+    monkeypatch.setattr(ad, "list_engine_bricks", lambda: said)
+    ad.look_for_old_bricks()
+    said = {"status": 200, "data": {"bricks": rows[:1]}}
+    ad.finish_plan(ad.begin_plan(), object, None)
+    assert set(ad._found) == {"a"}
+    said = {"status": 503, "error": "slow"}
+    ad.finish_plan(ad.begin_plan(), object, None)  # no list: they are compiled, and the question goes on
+    assert ad._found == {}

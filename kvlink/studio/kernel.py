@@ -100,6 +100,7 @@ from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.studio import full_card, line_ends, renames, second_reader, second_try, stopping
+from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
@@ -1100,6 +1101,7 @@ class StudioKernel:
         self.undo_kept = UndoKept(self, self.state_dir / f"undo_{ws_sha}.db" if self.auto_persist else None)
         self.undo_stack = self.undo_kept.load()
         self.undo_kept.keep(look=True)  # a rule may have come meanwhile
+        self.on_card = OnCard(self)
         self._fronts.tidy(keep={*self.vault_bricks, *self.deck.ids(), bf.MAP_ID, "t0_repo_anchor"})
 
     # ------------------------------------------------------------------
@@ -7051,6 +7053,7 @@ class StudioKernel:
                         adapter.hold(self, [handle], {old} - set(self._active_helios_ids.values()) - plan.handles)
                         b.update(helios_brick_id=handle, residency="VRAM_ACTIVE")
                 adapter.finish_plan(plan, self, None)
+                self.on_card.note()
 
     def read_changed_files(self, saved: Optional[Collection[str]] = None, done: Optional[list[str]] = None) -> list[str]:
         """A question is about the files as they are on disk now. Returns the lines that tell what was read again.
@@ -9710,6 +9713,8 @@ class StudioKernel:
                 plan.adapter.finish_plan(plan, self, published)
                 if published is not None:
                     self._drop_old_copies()
+                    if override_bricks is None:
+                        self.on_card.joined()
             self._follow_saves()
         if refused:
             override_bricks = None  # they are on the bus by now, and some of them leave it
@@ -17180,7 +17185,19 @@ class StudioKernel:
                 ),
             }
         live_slots = list(active_resp.get("active") or [])
-        if all_flag:
+        own = getattr(self.adapter, "own_answers", None)
+        if all_flag and callable(own) and active_resp.get("supported", True):  # all of this Studio: others may be answered there too
+            mine = own()
+            targeted_slots = [s for s in live_slots if s.get("agent_id") in mine]
+            if not any(s.get("generated_tokens") for s in targeted_slots):  # while the server still reads, it would end the answer
+                return 409, {
+                    "ok": False,
+                    "code": "NOT_THINKING_YET",
+                    "error": "The model has not begun to think. Send it again in a moment." if mine else "No answer is running, so there is nothing to steer.",
+                }
+            targeted_slots = [s for s in targeted_slots if s.get("generated_tokens")]
+            agent_ids, all_flag = [str(s["agent_id"]) for s in targeted_slots], False
+        elif all_flag:
             targeted_slots = live_slots
         else:
             id_set = set(agent_ids)
@@ -18356,6 +18373,7 @@ class StudioKernel:
             self.evict_mounted_bricks()
         except Exception:
             pass
+        self.on_card.note()
         for attr in ("time_machine", "mem_search", "catalog"):
             obj = getattr(self, attr, None)
             closer = getattr(obj, "close", None)

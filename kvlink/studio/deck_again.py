@@ -152,8 +152,6 @@ class DeckAgain:
                 k.compile_ahead()  # one file after the other; it stops as soon as somebody asks
             if not k.in_the_way():
                 k._try_sync_kv_nonfatal()
-        if hasattr(k.adapter, "forget_old_bricks"):
-            k.adapter.forget_old_bricks()
 
     @staticmethod
     def _old_bricks(adapter: Any) -> None:
