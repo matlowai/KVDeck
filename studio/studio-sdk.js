@@ -9,7 +9,7 @@
  *  - Sandboxed `<iframe sandbox="allow-scripts">` microfrontend MessageChannel RPC bridge
  */
 
-const _humanToken = typeof window !== "undefined" ? (window.__STUDIO_HUMAN_TOKEN__ || "") : "";
+let _humanToken = typeof window !== "undefined" ? (window.__STUDIO_HUMAN_TOKEN__ || "") : "";
 if (typeof window !== "undefined" && "__STUDIO_HUMAN_TOKEN__" in window) {
   try {
     delete window.__STUDIO_HUMAN_TOKEN__;
@@ -18,15 +18,40 @@ if (typeof window !== "undefined" && "__STUDIO_HUMAN_TOKEN__" in window) {
   }
 }
 
+// After a restart the server knows a new token. The page gets it and sends once more, as Studio v2 does.
+let _session = null;
+const _onRenewed = [];
+async function renewSession(sent) {
+  try {
+    if (!_session) {
+      const { createSessionRecovery } = await import("/v2/modules/session_recovery.js");
+      _session ||= createSessionRecovery({ getToken: () => _humanToken, setToken: (token) => { _humanToken = token; _onRenewed.forEach((fn) => fn()); } });
+    }
+    return await _session.renew(sent);
+  } catch {
+    return false; // the server is down; the next request tries again
+  }
+}
+
+async function authFetch(url, init = {}) {
+  const send = () =>
+    fetch(url, { ...init, headers: { ...init.headers, ...(_humanToken ? { "X-Studio-Human-Token": _humanToken } : {}) } });
+  const sent = _humanToken;
+  const resp = await send();
+  if (resp.status !== 403 || !sent) return resp;
+  const why = await resp.clone().json().catch(() => null);
+  // The token is looked at before anything is done, so only this refusal is sent again; a read may be sent again anyway.
+  const old = why?.code === "HUMAN_AUTH_OR_CSRF_FAILED" && String(why.error).includes("X-Studio-Human-Token");
+  const read = (init.method || "GET").toUpperCase() === "GET" && why?.code === "HUMAN_PRINCIPAL_REQUIRED";
+  return (old || read) && (await renewSession(sent)) ? send() : resp;
+}
+
 async function apiFetch(url, { method = "GET", body = undefined, privileged = false } = {}) {
   const headers = {};
-  if (_humanToken) {
-    headers["X-Studio-Human-Token"] = _humanToken;
-  }
   if (method !== "GET" || privileged) {
     headers["Content-Type"] = "application/json";
   }
-  const resp = await fetch(url, {
+  const resp = await authFetch(url, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -160,6 +185,12 @@ export function createStudioSDK() {
       ? `/api/studio/events?token=${encodeURIComponent(_humanToken)}`
       : "/api/studio/events";
     evtSource = new EventSource(sseUrl);
+    // The stream comes back by itself after a restart, but with the old token, and then hears only what an agent may hear.
+    let opened = false;
+    evtSource.addEventListener("open", () => {
+      if (opened) renewSession(_humanToken);
+      opened = true;
+    });
     const watched = [
       "connected",
       "state_sync",
@@ -208,6 +239,14 @@ export function createStudioSDK() {
       });
     }
   }
+
+  _onRenewed.push(() => {
+    if (!evtSource) return;
+    evtSource.close();
+    evtSource = null;
+    connectEvents();
+    refreshState().catch(() => {});
+  });
 
   const sdk = {
     getState: () => state,
@@ -493,7 +532,7 @@ export function createStudioSDK() {
         if (_humanToken) {
           hdrs["X-Studio-Human-Token"] = _humanToken;
         }
-        const resp = await fetch("/api/studio/arena/turn", {
+        const resp = await authFetch("/api/studio/arena/turn", {
           method: "POST",
           headers: hdrs,
           body: JSON.stringify({
@@ -555,7 +594,7 @@ export function createStudioSDK() {
         if (_humanToken) {
           hdrs["X-Studio-Human-Token"] = _humanToken;
         }
-        const resp = await fetch("/api/studio/arena/race", {
+        const resp = await authFetch("/api/studio/arena/race", {
           method: "POST",
           headers: hdrs,
           body: JSON.stringify({
@@ -815,7 +854,7 @@ export function createStudioSDK() {
       ) => {
         const hdrs = { "Content-Type": "application/json" };
         if (_humanToken) hdrs["X-Studio-Human-Token"] = _humanToken;
-        const resp = await fetch("/api/studio/agent/run", {
+        const resp = await authFetch("/api/studio/agent/run", {
           method: "POST",
           headers: hdrs,
           body: JSON.stringify({
@@ -912,7 +951,7 @@ export function createStudioSDK() {
       ) => {
         const hdrs = { "Content-Type": "application/json" };
         if (_humanToken) hdrs["X-Studio-Human-Token"] = _humanToken;
-        const resp = await fetch("/api/studio/ab/run", {
+        const resp = await authFetch("/api/studio/ab/run", {
           method: "POST",
           headers: hdrs,
           body: JSON.stringify({
@@ -1197,7 +1236,7 @@ export function createStudioSDK() {
         if (reqModel && reqModel.toLowerCase() !== "auto") {
           payload.model = reqModel;
         }
-        const resp = await fetch("/api/studio/chat", {
+        const resp = await authFetch("/api/studio/chat", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",

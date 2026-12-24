@@ -43,8 +43,9 @@ def installed_pi(path: str) -> dict[str, Any]:
         binary = binary.resolve(strict=True)
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError("Select an executable pi file, not a directory.")
-        if not any(binary.is_relative_to(r.resolve()) for r in roots):
-            raise ValueError("Outside trusted npm installs. Set KVLINK_PI_ROOTS to the trusted install directory on the Studio host.")
+        own = shutil.which("pi")  # what `pi` starts in the person's terminal; `detect_pi_binary` starts it too
+        if not (own and Path(own).resolve() == binary) and not any(binary.is_relative_to(r.resolve()) for r in roots):
+            raise ValueError("This is not the pi that your terminal starts, and it is in no usual folder for npm programs. If it is yours, set KVLINK_PI_ROOTS to its folder before you start Studio.")
         for base in list(binary.parents)[:3]:
             manifest = base / "package.json"
             if not manifest.is_file():

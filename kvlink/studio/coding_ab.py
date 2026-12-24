@@ -97,10 +97,12 @@ def validate_project_dir(raw_path: str) -> Path:
     p = Path(text).expanduser().resolve()
     p_str = str(p)
     extra_denied = [x.strip() for x in str(os.environ.get("KVLINK_DENY_DIRS") or "").split(os.pathsep) if x.strip()]
+    home = Path.home().resolve()
     for blocked in (*SENSITIVE_DIR_PREFIXES, *extra_denied):
+        if blocked == "/root" and home.is_relative_to("/root") and p != home:
+            continue  # on rented computers and in containers people are root, and their projects are here
         if p_str == blocked or p_str.startswith(blocked + "/"):
             raise PermissionError(f"Access to protected path {blocked!r} is denied.")
-    home = Path.home().resolve()
     for hidden in (".ssh", ".gnupg", ".aws"):
         hp = str(home / hidden)
         if p_str == hp or p_str.startswith(hp + "/"):

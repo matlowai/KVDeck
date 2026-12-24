@@ -994,6 +994,7 @@ class StudioKernel:
 
         # Undoable StudioEvent log
         self.undo_stack: list[dict[str, Any]] = []
+        self._doing = threading.local()  # whether an agent works in this thread (`steps_of_an_agent`)
 
         # External derived SQLite catalog
         self.catalog = StudioCatalog(
@@ -4584,6 +4585,16 @@ class StudioKernel:
     # Undo Log (`StudioEvent`)
     # ------------------------------------------------------------------
 
+    @contextlib.contextmanager
+    def steps_of_an_agent(self) -> Iterator[None]:
+        """While an agent works in this thread: the files that it loads or takes out are no steps of the person (see `undo_event`)."""
+        before = getattr(self._doing, "agent", False)
+        self._doing.agent = True
+        try:
+            yield
+        finally:
+            self._doing.agent = before
+
     def _push_undo(self, kind: str, label: str, revert_data: dict[str, Any]) -> dict[str, Any]:
         ev = {
             "id": f"ev_{uuid.uuid4().hex[:10]}",
@@ -4593,6 +4604,8 @@ class StudioKernel:
             "revert": revert_data,
             "reverted": False,
         }
+        if kind in ("kv_mount", "kv_evict") and getattr(self._doing, "agent", False):
+            ev["aside"] = True
         with self._lock:
             self.undo_stack.append(ev)
             if len(self.undo_stack) > 80:
@@ -4766,6 +4779,19 @@ class StudioKernel:
         return {"ok": False, "code": "CHANGED_SINCE", "error": f"{shown_name(files[0])} was {what} after this step, so Undo leaves {it}.{then}"}
 
     def undo_event(self, event_id: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
+        """Take one step back. What an agent loaded or took out on its way goes along, so one press is one step that a person knows."""
+        while True:
+            with self._lock:
+                step, left_out, _ = self._next_undo(event_id)
+            along = not event_id and not left_out and step is not None and bool(step.get("aside"))
+            res = self._undo_event(event_id, actor)
+            if not (along and res["ok"]):
+                return res
+            with self._lock:
+                if not any(not e["reverted"] for e in self.undo_stack):
+                    return res
+
+    def _undo_event(self, event_id: Optional[str], actor: str) -> dict[str, Any]:
         with self._lock:
             target, left_out, files = self._next_undo(event_id)
             if left_out:

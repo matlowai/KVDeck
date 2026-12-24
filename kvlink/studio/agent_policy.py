@@ -2403,8 +2403,19 @@ class CodingAgentRunner:
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yield `(event_name, payload)` SSE tuples across all coding rounds + final receipt."""
         if self.second_try:
-            return second.run(self, user_prompt, prior_turns, on_amendment_check)
-        return self._run(user_prompt, prior_turns=prior_turns, on_amendment_check=on_amendment_check)
+            events = second.run(self, user_prompt, prior_turns, on_amendment_check)
+        else:
+            events = self._run(user_prompt, prior_turns=prior_turns, on_amendment_check=on_amendment_check)
+        try:
+            while True:
+                with self.kernel.steps_of_an_agent():
+                    try:
+                        event = next(events)
+                    except StopIteration:
+                        return
+                yield event
+        finally:
+            events.close()
 
     def _run(
         self,

@@ -2360,6 +2360,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             audio_def = bool(getattr(self.server, "tutorial_audio_default", True))
             audio_exp = bool(getattr(self.server, "tutorial_audio_explicit", False))
             token_script = (
+                f'<meta name="kvdeck-build" content="{_page_build_stamp(_studio_v2_dir(), self.kernel.workspace_root)}">'
                 f"<script>"
                 f"window.__STUDIO_HUMAN_TOKEN__ = {json.dumps(self.kernel.guardrails.human_token)};"
                 f"window.__STUDIO_TUTORIAL_AUDIO_DEFAULT__ = {json.dumps(audio_def)};"
