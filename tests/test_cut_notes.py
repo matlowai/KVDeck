@@ -79,12 +79,34 @@ def test_what_the_person_cut_out_stays_out(k: StudioKernel, box: CodingToolbox) 
 
 def test_command_output(box: CodingToolbox) -> None:
     box.auto_approve_commands = True
-    got, result = tool_round(box, "run_command", command="seq -f 'out %g' 400; seq -f 'err %g' 400 >&2")
-    assert len(result["raw_text"]) > 4500
-    body, note = got.split("\n[Cut here: ")
-    note = note.split("\n")[0]
-    assert result["raw_text"].startswith(body + "\n")
-    assert note == f"lines {body.count(chr(10)) + 2} to {len(result['raw_text'].splitlines())} of this command output are not shown.]"
+    got, result = tool_round(box, "run_command", command="seq -f 'out %g' 4000; seq -f 'err %g' 4000 >&2; exit 3")
+    assert len(result["raw_text"]) > 4500 >= len(got)
+    out, err = got.split("\n\nSTDERR:\n")
+    assert "\nexit=3 elapsed=" in out and "STDOUT:\nout 1\n" in out and out.endswith("\nout 4000\n")
+    assert err.startswith("err 1\n") and err.endswith("\nerr 4000\n") and got.count(" chars omitted; total=") == 2
+
+
+def test_command_output_that_fits_is_as_it_was(box: CodingToolbox) -> None:
+    box.auto_approve_commands = True
+    got, result = tool_round(box, "run_command", command="seq -f 'out %g' 200; seq -f 'err %g' 100 >&2")
+    assert got == result["raw_text"] and got.endswith("err 100\n")
+
+
+def test_a_long_script_does_not_hide_its_exit_line(box: CodingToolbox) -> None:
+    box.auto_approve_commands = True
+    script = "cat > /dev/null <<'X'\n" + "a line of the script\n" * 400 + "X\nseq 9000; exit 3"
+    got, _ = tool_round(box, "run_command", command=script)
+    assert "\nexit=3 elapsed=" in got and got.endswith("\n9000\n") and len(got) <= 4500
+
+
+def test_many_notices_do_not_push_out_the_errors(box: CodingToolbox) -> None:
+    box.auto_approve_commands = True
+    for n in range(30):
+        on_disk(box.kernel, f"a = {n}\n", f"m{n}.py")
+        box.execute("read_file", {"path": f"m{n}.py"})
+    got, result = tool_round(box, "run_command", command="for f in m*.py; do echo 'def f(x): pass' >> $f; done; seq 9000; echo 'E  assert 1 == 2'")
+    assert len(result["rescan"]["notices"]) == 30 and "\nE  assert 1 == 2\n" in got
+    assert "[Cut here: 30 notices about changed files, the first 3 follow.]" in got
 
 
 def test_search_and_list(k: StudioKernel, box: CodingToolbox) -> None:

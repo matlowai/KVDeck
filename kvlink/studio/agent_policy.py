@@ -40,6 +40,7 @@ from kvlink.studio.adapters import (
 )
 from kvlink.studio.cut_note import cut_at_line, read_window
 from kvlink.studio.coding_tools import (
+    COMMAND_MAX_CHARS,
     MATCHED_FILE_TOOLS,
     CodingToolbox,
     format_head_tail,
@@ -1588,7 +1589,8 @@ class KVOSPolicy:
                     self.mutation_notices.append(str(notice))
             self.mutation_notices = self.mutation_notices[-4:]
             self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary')}")
-            tail_cmd = cut_at_line(raw_txt, 4500, of="this command output") if raw_txt else str(result.get("summary") or "")
+            # The errors of a test run stand at the end, so what does not fit is left out in the middle.
+            tail_cmd = str(result.get("for_model") or format_head_tail(raw_txt, max_chars=COMMAND_MAX_CHARS) or result.get("summary") or "")
             if rescan.get("notices"):
                 tail_cmd += "\n" + "\n".join(str(n) for n in rescan["notices"][:3])
             self._append_tail_tool_result(tool_call_id, tname, tail_cmd)

@@ -66,6 +66,9 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+COMMAND_MAX_CHARS = 4500  # of a command and its output, for the coding agent
+
+
 def format_head_tail(text: str, *, max_chars: int = 4000, head_ratio: float = 0.35) -> str:
     """Keep both head AND tail so pytest failure summaries & tracebacks are never lost."""
     s = str(text or "")
@@ -75,6 +78,16 @@ def format_head_tail(text: str, *, max_chars: int = 4000, head_ratio: float = 0.
     tail_n = max(256, max_chars - head_n - 80)
     omitted = len(s) - head_n - tail_n
     return f"{s[:head_n]}\n... [{omitted} chars omitted; total={len(s)}] ...\n{s[-tail_n:]}"
+
+
+def command_for_model(command: str, status: str, stdout: str, stderr: str, notices: Sequence[str] = (), *, max_chars: int) -> str:
+    """A command and its output in `max_chars`, always with the exit line and with the end of both outputs."""
+    head = f"$ {format_head_tail(command, max_chars=600)}\n{status}"
+    note = f"\n\n[Cut here: {len(notices)} notices about changed files, the first 3 follow.]" if len(notices) > 3 else ""
+    room = max_chars - len(head) - len(note) - len("\nSTDOUT:\n\n\nSTDERR:\n")
+    err = format_head_tail(stderr, max_chars=max(room // 3, room - len(stdout)))
+    parts = ["STDOUT:\n" + format_head_tail(stdout, max_chars=room - len(err))] if stdout else []
+    return head + "\n" + "\n\n".join([*parts, *(["STDERR:\n" + err] if err else [])]) + note
 
 
 def _number_lines(text: str, start_line: int = 1) -> str:
@@ -1085,9 +1098,9 @@ class CodingToolbox:
             combined_out.append("STDERR:\n" + format_head_tail(stderr_txt, max_chars=1600))
         if rescan["notices"]:
             combined_out.append("WORKSPACE MUTATION NOTICES:\n" + "\n".join(rescan["notices"]))
+        status = f"exit={exit_code} elapsed={elapsed_ms:.1f}ms" + (" [TIMEOUT KILLED PROCESS GROUP]" if timed_out else "")
         raw_out = (
-            f"$ {cmd_str}\nexit={exit_code} elapsed={elapsed_ms:.1f}ms"
-            + (" [TIMEOUT KILLED PROCESS GROUP]" if timed_out else "")
+            f"$ {cmd_str}\n{status}"
             + ("\n" + "\n\n".join(combined_out) if combined_out else "\n(no output)")
         )
         mutated_paths = [c["path"] for c in rescan["changed"]] + list(rescan["deleted"])
@@ -1105,6 +1118,8 @@ class CodingToolbox:
             "stdout": format_head_tail(stdout_txt, max_chars=3200),
             "stderr": format_head_tail(stderr_txt, max_chars=1600),
             "raw_text": raw_out,
+            "for_model": raw_out if len(raw_out) <= COMMAND_MAX_CHARS else command_for_model(
+                cmd_str, status, stdout_txt, stderr_txt, rescan["notices"], max_chars=COMMAND_MAX_CHARS),
             "summary": summary,
             "mutated_paths": mutated_paths,
             "rescan": rescan,

@@ -234,6 +234,36 @@ def _clip_head_tail(text: str, *, max_chars: int = 4800, head: int = 2200, tail:
     return f"{text[:head]}\n... [{omitted} chars omitted] ...\n{text[-tail:]}"
 
 
+def _fit_json(text: str, room: int) -> str:
+    """The beginning and the end of `text`, so that it takes at most `room` characters inside JSON."""
+    keep, shown = max(room, 100), text
+    while (size := len(json.dumps(shown, ensure_ascii=False)) - 2) > max(room, 100):
+        if shown is not text:
+            keep = min(keep - 10, keep * room // size)  # line ends and quotes take two characters
+        shown = _clip_head_tail(text, max_chars=0, head=max(keep, 20) * 2 // 5, tail=max(keep, 20) * 3 // 5)
+        if keep <= 20:
+            break
+    return shown
+
+
+def _bash_for_model(result: Mapping[str, Any]) -> str:
+    """The result of a command as JSON. If it is too long, the end of both outputs stays, where a test run has its errors."""
+    whole = json.dumps(result, ensure_ascii=False)
+    if len(whole) <= 4800:
+        return whole
+    max_chars = 4640  # as much as `_clip_head_tail` leaves
+    short = {
+        k: [*v[:8], f"and {len(v) - 8} more"] if isinstance(v, list) and len(v) > 8 else v for k, v in result.items()
+    }
+    short["command"] = _fit_json(str(result.get("command") or ""), 600)
+    out, err = str(result.get("stdout") or ""), str(result.get("stderr") or "")
+    room = max_chars - len(json.dumps({**short, "stdout": "", "stderr": ""}, ensure_ascii=False))
+    need = len(json.dumps(out, ensure_ascii=False)) - 2
+    short["stderr"] = _fit_json(err, max(room // 3, room - need)) if err else ""
+    short["stdout"] = _fit_json(out, room - (len(json.dumps(short["stderr"], ensure_ascii=False)) - 2)) if out else ""
+    return json.dumps(short, ensure_ascii=False)
+
+
 class AgentLoop:
     """Minimalist Pi-class bounded multi-round tool loop (4 core tools + optional `consult_oracle`)."""
 
@@ -1102,12 +1132,8 @@ class AgentLoop:
                         )
                     else:
                         compact_res = {k: v for k, v in res.items() if k != "mount"}
-                        if tname == "bash":
-                            if isinstance(compact_res.get("stdout"), str):
-                                compact_res["stdout"] = _clip_head_tail(compact_res["stdout"])
-                            if isinstance(compact_res.get("stderr"), str):
-                                compact_res["stderr"] = _clip_head_tail(compact_res["stderr"])
-                        obs_txt = f"[TOOL_RESULT tool={tname}]\n{_clip_head_tail(json.dumps(compact_res, ensure_ascii=False))}"
+                        shown = _bash_for_model(compact_res) if tname == "bash" else _clip_head_tail(json.dumps(compact_res, ensure_ascii=False))
+                        obs_txt = f"[TOOL_RESULT tool={tname}]\n{shown}"
 
                     yield {"type": "tool_result", "round": round_idx, "tool": tname, "result": res}
                     observations.append(obs_txt)
