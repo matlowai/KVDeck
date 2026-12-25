@@ -53,6 +53,7 @@ def harm(command: str, root: Path) -> str:
         to_a_shell = re.search(r"(?:^|[\s;&|/])(?:ba|z|da|k)?sh(?:\s+-\S+)*\s*$", line) or re.search(r"\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b", m[3])
         return f"\n{m[4]}\n" if to_a_shell else f" {m[3]}\n"
 
+    command = command.replace("\\\n", "")  # a shell reads a line that ends with \ and the next one as one
     here = Path(os.path.realpath(root))
     return next(_look(_BODY.sub(body, command), here, here, {}, 0), "")
 

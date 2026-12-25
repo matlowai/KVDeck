@@ -146,6 +146,11 @@ def test_the_text_of_a_file_is_no_command(k) -> None:  # noqa: F811
     assert k.agent_runs.asks_anyway("cat > a <<EOF\n$(git push)\nEOF")
 
 
+@pytest.mark.parametrize("command, asks", [("rm -r \\\n/home/somebody/other", True), ("r\\\nm -rf ~", True), ("rm -rf \\\n  ~", True), ("rm -rf dist \\\n  build", False), ("ls \\\n -la", False)])
+def test_a_command_over_two_lines(command: str, asks: bool) -> None:
+    assert bool(harm(command, Path("/home/somebody/shop"))) == asks
+
+
 @pytest.mark.parametrize("text", ["a " * 50_000, "'" + "x(" * 3000, "$(" * 3000, "cat <<A\n" * 500, '"' * 5000, "((" * 3000])
 def test_a_strange_line_takes_no_time(text: str) -> None:
     began = time.process_time()  # its own work: on a busy computer the clock on the wall says little
