@@ -246,7 +246,7 @@ export function createSkinHostController({
     if (primaryHost) primaryHost.classList.remove("is-hidden");
   }
 
-  const codeView = createCodeView({ sdk, emitLocal });
+  const codeView = createCodeView({ sdk, emitLocal, openTab: (id) => selectWorkspaceTab(id) });
 
   function unmountWorkspace() {
     unmountCompanion();
@@ -295,6 +295,7 @@ export function createSkinHostController({
       return;
     }
     const rawTabs = activeManifest?.slots?.workbench_tabs || activeManifest?.tabs || [];
+    if (activeWorkspaceId === "code_ide") return codeView.showViews(rawTabs, activeTabId);
     const tabs = [...rawTabs];
     if (activeWorkspaceId === "chronicler" && !tabs.some((t) => t.id === "craft_companion")) {
       tabs.push({ id: "craft_companion", label: "Craft" });

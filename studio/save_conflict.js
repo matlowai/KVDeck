@@ -105,6 +105,9 @@ export function mountSaveConflict({ host, textarea, open, save, file, changed })
     typedIn,
     paths: () => [...kept.keys()],
 
+    /** The person does not want the unsaved text of this file any more. */
+    drop: (path) => update(() => kept.delete(path)),
+
     /** The unsaved text of a file that is being opened, if there is one. `data`: the file as it is on disk now. */
     kept(path, data) {
       const f = kept.get(path);

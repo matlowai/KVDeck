@@ -145,6 +145,26 @@
     border-color: var(--border-strong);
     color: var(--text-1);
   }
+  .workspace-topbar-left { flex: 1 1 auto; }
+  .workspace-topbar-left > .workspace-stage-switcher { flex: none; width: auto; }
+  .code-tab { display: flex; align-items: center; gap: 4px; max-width: 220px; padding: 0 4px 0 10px; height: 28px; user-select: none; }
+  .code-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .code-tab-from { color: var(--text-2); font-size: 11.5px; }
+  .code-tab.is-passing .code-tab-name { font-style: italic; }
+  .code-tab:focus-visible { outline: 1px solid var(--emerald); outline-offset: -1px; }
+  .code-tab-close { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: none; color: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+  .code-tab-close:hover { background: var(--hover-bg); }
+  .code-tab-x { opacity: 0; }
+  .code-tab:is(:hover, .is-active, :focus-visible) .code-tab-x { opacity: 1; }
+  .code-tab.is-unsaved .code-tab-x, .code-tab.is-unsaved .code-tab-close:hover .ws-file-dot { display: none; }
+  .code-tab.is-unsaved .code-tab-close:hover .code-tab-x { display: inline; opacity: 1; }
+  .workspace-more-views { position: relative; display: flex; flex: none; gap: 2px; margin-left: auto; }
+  .workspace-more-views.is-hidden, .workspace-lab-menu.is-hidden { display: none; }
+  .workspace-lab-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 40; display: flex; flex-direction: column; min-width: 200px; padding: 6px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / 30%); }
+  .ask-dialog { max-width: min(420px, calc(100vw - 32px)); padding: 18px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); color: var(--text-1); }
+  .ask-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+  .ask-dialog p { margin: 0 0 16px; overflow-wrap: anywhere; }
+  .ask-dialog div { display: flex; flex-wrap: wrap; gap: 8px; }
   .workspace-topbar-right {
     display: flex;
     align-items: center;

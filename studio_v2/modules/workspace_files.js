@@ -55,9 +55,10 @@ export function rowHtml(row, i, is = {}) {
 
 /**
  * @param onOpenFile  (path, {stay}): show it. `stay`: the keys stay in the tree
+ * @param onKeep      (path): it was pressed twice, so it is more than a look
  * @param onLoad      (path, on): into the model's memory, or out of it
  */
-export function createWorkspaceFilesDrawer({ onOpenFile, onLoad = async () => {}, store = globalThis.localStorage } = {}) {
+export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLoad = async () => {}, store = globalThis.localStorage } = {}) {
   const $ = (id) => document.getElementById(id);
   let files = [];
   let rest = [];
@@ -256,6 +257,10 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onLoad = async () => {}
     $("btn-files-close-all")?.addEventListener("click", () => everyFolder(false));
     list?.addEventListener("scroll", draw);
     list?.addEventListener("keydown", onKey);
+    list?.addEventListener("mousedown", (ev) => { // "dblclick" does not come when the rows are drawn anew between the two
+      const path = ev.detail === 2 && !ev.target.closest("button") && ev.target.closest("[data-ws-open-file]")?.dataset.wsOpenFile;
+      if (path) onKeep(path);
+    });
     list?.addEventListener("click", async (ev) => {
       const put = ev.target.closest("[data-ws-load], [data-ws-unload]");
       if (put) {
@@ -272,6 +277,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onLoad = async () => {}
 
   return {
     sync, load, wire, render, show,
+    project: () => project,
     setUnsaved(paths) {
       unsaved = paths;
       count();

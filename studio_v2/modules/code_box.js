@@ -245,7 +245,7 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
         selection: fits ? selection : { anchor: 0 },
         effects: [
           parts.indent.reconfigure([cm.indentUnit.of(unit), EditorState.tabSize.of(unit === "\t" ? 4 : unit.length)]),
-          parts.name.reconfigure(EditorView.contentAttributes.of({ "aria-label": `Text of ${now}` })),
+          parts.name.reconfigure(EditorView.contentAttributes.of({ "aria-label": now ? `Text of ${now}` : "No file open" })),
           setLines.of([]),
         ],
       });

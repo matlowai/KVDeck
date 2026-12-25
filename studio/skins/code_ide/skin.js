@@ -133,17 +133,27 @@ const PREVIEW_THEME_PALETTES = {
   },
 };
 
+/** A theme that has no colours of its own here takes those of the page. */
+function paletteOfPage() {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name, or) => css.getPropertyValue(name).trim() || or;
+  const [bg, surface, border, text, muted, accent] = [v("--canvas", "#fff"), v("--surface", "#fff"), v("--border", "#ccc"), v("--text-1", "#111"), v("--text-2", "#555"), v("--emerald-hi", "#0a7")];
+  const stripe = "color-mix(in srgb, currentColor 5%, transparent)";
+  return { bg, surface, codeBg: surface, inlineCodeBg: "color-mix(in srgb, currentColor 12%, transparent)", border, text, heading: text, dim: text, muted, accent, quoteBg: stripe, rowStripe: stripe };
+}
+
 function getCurrentStudioTheme() {
   if (typeof document === "undefined") return "sage-light";
   return document.documentElement?.dataset?.theme || "sage-light";
 }
 
 function renderMarkdownToHtml(md, theme = getCurrentStudioTheme()) {
-  const pal = PREVIEW_THEME_PALETTES[theme] || PREVIEW_THEME_PALETTES["sage-light"];
+  const pal = PREVIEW_THEME_PALETTES[theme] || paletteOfPage();
   const lines = String(md || "").split("\n");
   const out = [];
   let inCode = false;
   let inList = false;
+  let textAt = -2; // the last line of plain text: the next one belongs to the same paragraph
 
   const safeHref = (url) => {
     const u = String(url || "").trim();
@@ -243,7 +253,9 @@ function renderMarkdownToHtml(md, theme = getCurrentStudioTheme()) {
       inList = false;
     }
     if (raw.trim()) {
-      out.push(`<p>${inlineFmt(raw)}</p>`);
+      if (textAt === i - 1 && !/^\s*\d+[.)]\s/.test(raw)) out.push(out.pop().replace(/<\/p>$/, ` ${inlineFmt(raw)}</p>`));
+      else out.push(`<p>${inlineFmt(raw)}</p>`);
+      textAt = i;
     }
   }
   if (inList) out.push("</ul>");
@@ -344,7 +356,9 @@ export async function mount(sdk, container, ctx) {
           <textarea id="ide-textarea" class="ide-textarea" spellcheck="false" placeholder="Select a file from the left rail or ask the agent to open one via ui.open_file…"></textarea>
         </div>
         <div class="ide-statusbar">
+          <span id="ide-status-branch" title="Git branch" hidden></span>
           <span id="ide-status-left">Ready</span>
+          <span id="ide-status-memory" hidden></span>
           <span id="ide-status-right">0 lines · 0 chars</span>
         </div>
       </div>
@@ -570,6 +584,7 @@ export async function mount(sdk, container, ctx) {
     name("#ide-btn-save", "Save", "Save (Ctrl+S). If the model has the file in its memory, it gets the new text at once");
     name("#ide-filepath", "No file open", "");
     container.querySelector("#ide-tier-badge").hidden = container.querySelector("#ide-mode-badge").hidden = true;
+    statusLeft.textContent = statusRight.textContent = "";
   }
   const AGENT_MAY = { ro: ["agent: read only", "A rule of yours: agents may read this file, not change it"], confirm_write: ["agent: asks first", "An agent has to ask before it changes this file"] };
   const saveConflict = mountSaveConflict({
@@ -670,7 +685,7 @@ export async function mount(sdk, container, ctx) {
 
   function updateEditorHeader(st) {
     const fpEl = container.querySelector("#ide-filepath");
-    const tierEl = container.querySelector("#ide-tier-badge");
+    const tierEl = container.querySelector(box ? "#ide-status-memory" : "#ide-tier-badge");
     const modeEl = container.querySelector("#ide-mode-badge");
     const hasFile = Boolean(currentFile);
     const btnSave = container.querySelector("#ide-btn-save");
@@ -680,7 +695,12 @@ export async function mount(sdk, container, ctx) {
     if (btnHot) btnHot.disabled = !hasFile;
     if (btnExcise) btnExcise.disabled = !hasFile;
     if (!currentFile) {
-      if (box) return;
+      if (box) {
+        fpEl.textContent = "No file open";
+        tierEl.hidden = modeEl.hidden = true;
+        statusRight.textContent = "";
+        return;
+      }
       fpEl.textContent = "No file open — select one on the left";
       tierEl.className = "badge";
       tierEl.textContent = "unmounted";
@@ -694,6 +714,7 @@ export async function mount(sdk, container, ctx) {
     tierEl.textContent = brick ? `${tier} (${brick.tokens}t)` : "unmounted";
     if (box) {
       tierEl.hidden = false;
+      tierEl.className = `ide-status-memory${brick ? " is-loaded" : ""}`;
       const asText = brick?.residency === "TEXT_ONLY"; // this server stores nothing
       tierEl.textContent = brick ? `${asText ? "Goes along with each question" : "In the model's memory"}: ${Number(brick.tokens).toLocaleString()} tokens` : "Not loaded";
       tierEl.title = brick ? `Tier ${tier}` : "The model can still find this file and read it when a question needs it";
@@ -773,6 +794,7 @@ export async function mount(sdk, container, ctx) {
       });
       const from = file.path;
       file.path = to;
+      if (from !== to && file === currentFile) sdk.ui.emitLocal("file_shown", { path: to, was: from });
       file.originalContent = content;
       file.contentHash = res.content_hash;
       file.revision = res.revision || file.revision + 1;
@@ -2879,6 +2901,36 @@ export async function mount(sdk, container, ctx) {
     sdk.ui.openTab("editor");
     if ((await openFile(path)).ok && box && !stay) textarea.focus();
   });
+  // Version 2 has tabs: a file can be closed, saved from outside, and shown anew when somebody else has written it.
+  const unsubTabs = [
+    sdk.ui.onLocal("close_file", ({ path = currentFile?.path }) => {
+      if (path) saveConflict.drop(path);
+      if (!currentFile || currentFile.path !== path) return;
+      currentFile = null;
+      textarea.value = "";
+      box?.opened("");
+      box?.setHidden([]);
+      saveConflict.close();
+      undoHere.show();
+      statusLeft.textContent = "";
+      updateEditorHeader(sdk.getState());
+      renderGutter();
+    }),
+    sdk.ui.onLocal("save_file", async ({ path, done }) => {
+      if (currentFile?.path !== path) await openFile(path);
+      await saveCurrentFile();
+      done(!saveConflict.paths().includes(path));
+    }),
+    sdk.ui.onLocal("files_changed", async () => {
+      await saving;
+      const file = currentFile;
+      if (!file || textarea.value !== file.originalContent) return; // with unsaved text, saving asks what to do
+      const data = await sdk.files.read(file.path).catch(() => null);
+      if (!data || file !== currentFile || data.content_hash === file.contentHash || textarea.value !== file.originalContent) return;
+      await openFile(file.path, { fromDisk: true });
+      statusLeft.textContent = `${file.path} was changed outside this editor. This is the new text`;
+    }),
+  ];
   const unsubMemOpen = sdk.ui.onLocal("mem_search_open", ({ query = "", scope = "all" } = {}) => {
     sdk.ui.openTab("kv_inspector");
     const inp = container.querySelector("#mem-search-input");
@@ -2945,6 +2997,7 @@ export async function mount(sdk, container, ctx) {
       unsubTab();
       unsubTheme();
       unsubOpen();
+      unsubTabs.forEach((off) => off());
       unsubUndo();
       unsubMemOpen();
       unsubPerf();

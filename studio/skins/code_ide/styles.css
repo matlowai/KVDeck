@@ -155,6 +155,12 @@
   font-family: var(--font-mono);
 }
 
+.ide-statusbar { gap: 14px; }
+.ide-statusbar [hidden] { display: none; }
+#ide-status-branch::before { content: "⎇ "; }
+.ide-statusbar:has(#ide-status-memory:not([hidden])) #ide-status-left { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-status-memory.is-loaded { color: var(--emerald-hi, var(--accent)); }
+
 .ide-ctx-menu {
   position: fixed;
   background: var(--bg-elev);
@@ -713,7 +719,8 @@
   .ide-textarea:focus-visible { outline: none; }
   .ide-statusbar { font-size: 12px; gap: 8px; }
   .ide-statusbar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ide-statusbar span:first-child { flex: 1 1 0; }
+  .ide-statusbar #ide-status-left { flex: 1 1 0; }
+  .ide-statusbar #ide-status-branch { display: none; }
   .ide-statusbar span:last-child { flex: 0 1 auto; max-width: 45%; }
   .ide-ctx-btn { font-size: 15px; }
   .ide-scroll-pane { padding: 10px; }

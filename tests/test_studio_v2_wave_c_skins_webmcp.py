@@ -312,7 +312,9 @@ def test_wave_c_skin_host_switcher_rollback_and_workspace_files_truthful_badge()
           documentElement: { dataset: { theme: "obsidian-dark" } },
           getElementById: (id) => elements.get(id) || null,
           createElement: (tag) => makeEl(`_${tag}`),
+          addEventListener() {},
         };
+        globalThis.window = { addEventListener() {} };
         globalThis.fetch = async () => {
           const payload = {
             ok: true,

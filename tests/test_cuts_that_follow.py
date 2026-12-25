@@ -135,6 +135,6 @@ console.log(JSON.stringify([rows, sent, "cut-notes" in made]));
     assert done.returncode == 0, done.stderr
     rows, sent, there = json.loads(done.stdout)
     assert rows[0] == ["holds", "Show the model these lines again"] and rows[1] == ["1 passage", "Put back"] and rows[2][1:] == ["Load it as it is", "This cut is no longer needed"]
-    assert rows[2][0].startswith("a.md is not loaded: lost.") and "Excise Selection" in rows[2][0] and not there
+    assert rows[2][0].startswith("a.md is not loaded: lost.") and "Hide from the model" in rows[2][0] and not there
     assert sent == [["put_back", {"cut_ids": ["c1"]}], ["put_back", {"cut_ids": ["c3"]}], ["decide", {"path": "a.md", "seen_hash": "h", "choice": "load_anyway", "cut": "c2"}],
                     ["decide", {"path": "a.md", "seen_hash": "h", "choice": "not_needed", "cut": "c2"}]]

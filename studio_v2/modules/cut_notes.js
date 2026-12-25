@@ -15,7 +15,7 @@ export function showCutNotes(cuts, act, doc = document) {
     ...(cuts?.waiting || []).map((w) => {
       const answer = (cut, choice) => ["decide", { path: w.file, seen_hash: w.seen_hash, choice, cut }];
       const one = w.found?.[0]?.id || "";
-      const again = " To cut it anew, mark the passage in the Code IDE and press Excise Selection.";
+      const again = " To cut it anew, mark the passage in the editor and press Hide from the model.";
       return {
         text: `${w.file} is not loaded: ${w.damage || w.reason}.${w.damage || !one ? "" : again}`,
         buttons: [

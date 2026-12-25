@@ -75,7 +75,7 @@
               <span class="flyout-item-sub">Prose · Craft</span>
             </button>
             <button type="button" class="flyout-item" role="menuitem" data-open-workspace="code_ide">
-              <span>Code IDE Workbench</span>
+              <span>Files and code</span>
               <span class="flyout-item-sub">&lt;/&gt;</span>
             </button>
             <button type="button" class="flyout-item" role="menuitem" data-open-workspace="graph_explorer">
@@ -602,13 +602,18 @@
           <header class="workspace-topbar">
             <div class="workspace-topbar-left">
               <select id="workspace-stage-switcher" class="select select-sm workspace-stage-switcher" aria-label="Switch workspace">
-                <option value="code_ide">Code IDE Workbench</option>
+                <option value="code_ide">Files and code</option>
                 <option value="chronicler">Chronicler Manuscript</option>
                 <option value="graph_explorer">Knowledge Graph</option>
                 <option value="spatial_lens">Spatial Lens 3D Bus</option>
               </select>
               <span id="workspace-stage-title" class="workspace-stage-title is-hidden">Workspace</span>
               <div id="workspace-stage-tabs" class="workspace-stage-tabs" role="tablist" aria-label="Workspace tabs"></div>
+              <div id="workspace-more-views" class="workspace-more-views is-hidden">
+                <button type="button" id="btn-workspace-preview" class="btn btn-ghost btn-sm" title="See the open HTML or Markdown file as a page">Preview</button>
+                <button type="button" id="btn-workspace-lab" class="btn btn-ghost btn-sm" aria-haspopup="menu" aria-expanded="false" title="Timeline, comparisons, and a close look at the model's memory">Lab ⌄</button>
+                <div id="workspace-lab-menu" class="workspace-lab-menu is-hidden" role="menu" aria-label="Lab"></div>
+              </div>
             </div>
             <div class="workspace-topbar-right">
               <button type="button" id="btn-workspace-files-toggle" class="btn btn-ghost btn-sm is-hidden" title="Toggle workspace files drawer">Files</button>
