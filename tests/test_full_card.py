@@ -16,11 +16,12 @@ from typing import Iterator
 import pytest
 
 from kvlink import host_memory
-from kvlink.studio import full_card
+from kvlink.studio import adapters, full_card
 from kvlink.studio.adapters import HeliosAdapter, ServerBusyError
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
 
+from test_brick_fronts import BUSY, FULL
 from test_parked_files import GIB, Server as Memory
 
 NAMES = [f"tree{i:02d}.py" for i in range(8)]
@@ -352,3 +353,59 @@ def test_names_are_found_whole() -> None:
 def test_a_small_card_does_not_keep_more_free_than_it_has() -> None:
     room = full_card.Room({"flare_free_kv_pages": 6_000, "flare_kv_page_tokens": 64, "flare_total_kv_pages": 6_000})
     assert room.for_answer(262_144) == 1_000
+
+
+@pytest.fixture(params=[BUSY, FULL], ids=["older engine", "engine of December 25"])
+def says(k, request, monkeypatch) -> None:
+    """The refusal goes the whole way, as the server writes it."""
+    def once(path: str, body: dict, timeout: float = 0) -> tuple[int, dict]:
+        try:
+            return k.server.post(path, body, timeout)
+        except ServerBusyError:
+            return 503, json.loads(request.param)
+
+    monkeypatch.setattr(k.adapter, "_post", HeliosAdapter._post.__get__(k.adapter))
+    monkeypatch.setattr(k.adapter, "_post_once", once)
+    monkeypatch.setattr(adapters.time, "sleep", lambda s: None)
+
+
+def test_the_servers_own_words_make_room(k, says) -> None:
+    (k.workspace_root / "new.py").write_text("new_leaf = 1  # it grows by the river\n" * 270, encoding="utf-8")
+    k.server.tells = False  # no numbers: only the refusal says it
+    k.server.others = k.server.pages - (k.server.used() - k.server.others)
+    k.mount_file("new.py")
+    events = ask(k, "what does new.py do?")
+    assert not [p for e, p in events if e == "error"] and [p["delta"] for e, p in events if e == "content"] == ["ok"]
+    assert "new.py" in loaded(k) and aside(k)
+
+
+def test_a_question_that_needs_more_than_fits_goes_on_with_what_fits(k, says) -> None:
+    k.server.others = k.server.pages - 9 * FILE  # with its state and its copy a file takes three times its size
+    events = ask(k, f"compare {', '.join(NAMES)}")
+    assert not [p for e, p in events if e == "error"] and [p["delta"] for e, p in events if e == "content"] == ["ok"]
+    assert 0 < len(loaded(k)) <= 3 and "this question needs more files than fit" in " ".join(lines(events))
+    assert full_card.PUT_ASIDE in everything_sent(k)  # the model knows it too
+    assert not k._too_much and len(k.server.log) < 60
+
+
+def test_what_the_person_pinned_does_not_leave_for_it_and_the_person_hears_why(k, says) -> None:
+    for n in NAMES:
+        k.pin_brick(k.ids[n])
+    k.server.others = k.server.pages
+    said = ""
+    try:
+        said = json.dumps(ask(k, "compare tree00.py with tree01.py"))
+    except ServerBusyError as e:
+        said = str(e)
+    assert "nothing more can be moved out of the way" in said and "8 pinned" in said and loaded(k) == NAMES
+
+
+def test_no_file_leaves_a_full_card_only_to_store_another_one_in_a_better_place(k, says) -> None:
+    k.evict_brick(k.ids["tree02.py"])  # the files behind it wait for a new front
+    ask(k)
+    k.server.others = k.server.pages - (k.server.used() - k.server.others)
+    here = loaded(k)
+    with k._lock:
+        waiting = [k.ids[n] for n in here][3:]
+        k._front_waiting = list(waiting)
+    assert k._repair_front(waiting) == (None, None) and loaded(k) == here and not aside(k)

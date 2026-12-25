@@ -16,7 +16,14 @@ from typing import Any, Callable, ContextManager, Iterator, Mapping, Optional
 from kvlink.refused_call import refused_call
 from kvlink.studio.cloud_models import GAVE_UP, broke_off
 
-_NO_ROOM = ("capacity_exhausted", "execution_capacity_exceeded")  # Flare
+NO_ROOM = ("capacity_exhausted", "execution_capacity_exceeded")  # Flare
+NO_ROOM_YET = "awaiting GPU retirement"  # the words of its older versions, which give no code
+HELD = "Stored bricks hold it"  # so waiting frees nothing: something has to leave
+
+
+def says_no_room(status: int, said: str) -> bool:
+    """Whether a server refuses because its memory is full. The one place that knows how it says so."""
+    return status == 503 and any(word in said for word in (NO_ROOM_YET, *NO_ROOM))
 LOST = "the connection was lost"
 SILENT = "nothing more came for a long time"
 
@@ -120,7 +127,7 @@ class ChatStream:
             return None
         if self._error or self._gave_up:
             code = self._error.get("code") if isinstance(self._error, Mapping) else None
-            if code in _NO_ROOM:
+            if code in NO_ROOM:
                 return f"it has no room at the moment ({self._error.get('message') or code})"
             return self._error or "no reason given"
         if self._ended or (self._usage_last and self._usages == 1):

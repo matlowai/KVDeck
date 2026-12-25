@@ -46,7 +46,7 @@ from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_tak
 from kvlink.refused_call import refused_call
 from kvlink.studio import mailbox, stopping
 from kvlink.studio.brick_fronts import LateText
-from kvlink.studio.chat_stream import LOST, SILENT, ChatStream
+from kvlink.studio.chat_stream import HELD, LOST, SILENT, ChatStream, says_no_room
 from kvlink.studio.cloud_lists import openrouters_limits, takes
 from kvlink.studio.cloud_models import (
     ADDRESS_VARIABLES,
@@ -1506,7 +1506,6 @@ def _reconcile_gpu_and_arena(
     }
 
 
-SERVER_BUSY = "awaiting GPU retirement"
 BUSY_PAUSES = (0.25, 0.5, 1.0, 2.0, 4.0)  # seconds; the server frees memory in the meantime but does not say when
 
 
@@ -1849,9 +1848,9 @@ class HeliosAdapter:
     def _post(self, path: str, payload: dict[str, Any], timeout: int = 180) -> tuple[int, dict[str, Any]]:
         for pause in (*BUSY_PAUSES, None):
             st, res = self._post_once(path, payload, timeout)
-            if st != 503 or SERVER_BUSY not in str(res):
+            if not says_no_room(st, str(res)):
                 return st, res
-            if pause is None:
+            if pause is None or HELD in str(res):
                 raise ServerBusyError()
             time.sleep(pause)
         raise AssertionError("unreachable")
@@ -1864,7 +1863,7 @@ class HeliosAdapter:
                 return stopping.urlopen(req, max(1.0, end - time.monotonic()))
             except urllib.error.HTTPError as e:
                 raw = e.read()
-                if e.code != 503 or SERVER_BUSY not in raw.decode("utf-8", errors="replace"):
+                if not says_no_room(e.code, raw.decode("utf-8", errors="replace")):
                     raise urllib.error.HTTPError(req.full_url, e.code, e.reason, e.headers, io.BytesIO(raw)) from None
             if pause is None or time.monotonic() + pause >= end:
                 raise ServerBusyError()

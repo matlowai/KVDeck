@@ -1198,6 +1198,11 @@ def test_random_sequences_with_shared_wording(tmp_path: Path, monkeypatch: pytes
 
 
 BUSY = b'{"error": "request resources are awaiting GPU retirement"}'
+# The whole answer of Flare on a full RTX PRO 6000, December 25, 2026, 13:04. Until then KVDeck took it for an ordinary error, and the question ended.
+FULL = (
+    b'{"error": {"type": "server_error", "message": "kv/extract: no room for this file and its state. Stored bricks hold it; give some back (/v1/kv/evict) or move them '
+    b'to host memory (/v1/kv/offload); --max-concurrency sets the request limit; a lower [memory] reserve leaves more KV pages", "param": null, "code": "capacity_exhausted"}}'
+)
 
 
 class Server:
@@ -1232,6 +1237,14 @@ def test_a_busy_server_is_asked_again(monkeypatch: pytest.MonkeyPatch, pauses: l
     for call in (lambda: ad.extract_brick("b", "text", "sys"), lambda: ad.mount_bus(["h"])):
         with pytest.raises(ServerBusyError, match="memory is full.*try again"):
             call()
+
+
+def test_a_server_whose_room_is_held_by_stored_files_is_full_at_once(monkeypatch: pytest.MonkeyPatch, pauses: list[float]) -> None:
+    server = Server(99, error=FULL)
+    monkeypatch.setattr(adapters.urllib.request, "urlopen", server)
+    with pytest.raises(ServerBusyError):  # the kernel makes room then and asks again
+        HeliosAdapter(base_url="http://127.0.0.1:9").extract_brick("b", "text", "sys")
+    assert server.calls == 1 and pauses == []
 
 
 def test_other_errors_are_not_repeated(monkeypatch: pytest.MonkeyPatch, pauses: list[float]) -> None:

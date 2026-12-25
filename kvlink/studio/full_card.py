@@ -114,6 +114,11 @@ def moved_text(in_memory: int, off_card: int) -> str:
     return f"Card full: {files} moved, {in_memory} to the computer's memory. The other {off_card} will be read again when needed."
 
 
+def too_much_text(files: int) -> str:
+    left = "1 file" if files == 1 else f"{files} files"
+    return f"Card full: this question needs more files than fit beside each other. It goes on without {left} of them; ask about {'it' if files == 1 else 'them'} in a question of its own."
+
+
 def full_text(room: Room, need: int, files: int, pinned: int, kept: int, page_bytes: int) -> str:
     def gib(pages: int) -> str:
         return f"{max(0, pages) * page_bytes / 2**30:.1f} GiB"

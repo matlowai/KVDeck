@@ -661,6 +661,7 @@ class StudioKernel:
         self._room_lock = threading.RLock()  # one at a time decides what leaves a full card
         self._used: dict[str, int] = {}  # brick -> a number that grows: loaded, edited, named in a question, read by the agent
         self._needed_now: dict[Any, set[str]] = {}  # question being asked -> bricks that must not leave meanwhile
+        self._too_much: dict[Any, set[str]] = {}  # question being asked -> bricks that it needs and that do not fit; they do not come back for it
         self._room_moves = 0  # grows when files leave a full card or come back
         self._stay: set[str] = set()  # brought back by the person with Undo: they do not leave by themselves again
         self.room_told: list[dict[str, Any]] = []  # the lines about a full card, for every chat and agent that is running
@@ -2679,6 +2680,7 @@ class StudioKernel:
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
                 self._needed_now.pop(runner.policy, None)
+                self._too_much.pop(runner.policy, None)
                 if self._active_coding_runners.get(tid) is runner:
                     self._active_coding_runners.pop(tid, None)
                     self._arm_front_refresh()
@@ -8176,10 +8178,12 @@ class StudioKernel:
                     self._repairs[bid].append(time.monotonic())
                 self._asked_in_a_row = 0
                 self._compile_again = bid
+            self._doing.repair = True
             return bid, self._sync_kv_once(**sync_args)
         except Exception:
             return None, None  # the next change or question tries again
         finally:
+            self._doing.repair = False
             self._compile_again = None
             self._front_lock.release()
 
@@ -9976,6 +9980,8 @@ class StudioKernel:
             tries -= 1
             override_bricks = None  # they are on the bus by now, without what was forgotten
         except ServerBusyError:
+            if getattr(self._doing, "repair", False):  # the old brick is still good: for a better place no file leaves the card
+                raise
             if narrowed or not isinstance(adapter, HeliosAdapter):  # only what is kept beside the deck can go
                 with self._lock:
                     kept, self._parked, self._spares = {*self._parked.values(), *self._spares}, {}, {}
@@ -10049,6 +10055,7 @@ class StudioKernel:
             with self._lock:
                 aside = [i for i, b in self.vault_bricks.items() if b.get("aside")]
                 back = [i for i in aside if set(_files_of(self.vault_bricks[i])) & set(files)]
+                back = [i for i in back if i not in self._too_much.get(key, ())]
                 needed = {b["id"] for b in self.active_bricks if set(_files_of(b)) & set(files)} | set(back)
                 self._asked_in_a_row += key not in self._needed_now  # not for every round
                 self._needed_now[key] = needed
@@ -10158,6 +10165,12 @@ class StudioKernel:
                 may_go = [b for b in loaded if not (b.get("pinned") or b.get("tier") == "T2" or b["id"] in stay)]
                 may_go.sort(key=lambda b: self._used.get(b["id"], 0))
                 lines = {b["id"]: bf.front_ids(rec) for b in loaded if (rec := self._fronts.recs.get(b["id"]))}
+                own = next(iter(self._needed_now)) if len(self._needed_now) == 1 else None
+                too_much = bool(refused) and not may_go and own is not None and mine is None
+                if too_much:  # only the files of the one question that is asked are left: it goes on with those that fit
+                    needed = self._needed_now[own]
+                    may_go = [b for b in loaded if b["id"] in needed and not (b.get("pinned") or b.get("tier") == "T2" or b["id"] in {newest, *self._stay})]
+                    may_go.sort(key=lambda b: self._used.get(b["id"], 0))
             gain = room.freed_by(may_go, lines) if room.known else 0
             goal = want if gain >= want - room.free else must  # the answer's room only if it can be had
             leave: list[dict[str, Any]] = []
@@ -10173,10 +10186,15 @@ class StudioKernel:
                     room, need, len(loaded), sum(bool(b.get("pinned")) for b in loaded),
                     sum(b["id"] in self._stay for b in loaded), KV_BYTES_PER_PAGE,
                 ))
+            if leave and too_much:
+                ids = {str(b["id"]) for b in leave}
+                with self._lock:
+                    self._needed_now[own] -= ids
+                    self._too_much.setdefault(own, set()).update(ids)
             if leave:
-                self._put_aside(adapter, leave)
+                self._put_aside(adapter, leave, full_card.too_much_text(len(leave)) if too_much else "")
 
-    def _put_aside(self, adapter: HeliosAdapter, bricks: Sequence[Mapping[str, Any]]) -> None:
+    def _put_aside(self, adapter: HeliosAdapter, bricks: Sequence[Mapping[str, Any]], text: str = "") -> None:
         """Out of the deck: into the computer's memory if its reserve allows it, else as text that is compiled when needed."""
         self._room_moves += 1
         ids = [str(b["id"]) for b in bricks]
@@ -10210,9 +10228,9 @@ class StudioKernel:
             self._update_active_lens_membership()
         if gone:
             adapter.let_go(self, gone)
-        self.tell_aside(ids)
+        self.tell_aside(ids, text)
 
-    def tell_aside(self, ids: Sequence[str]) -> None:
+    def tell_aside(self, ids: Sequence[str], text: str = "") -> None:
         """These bricks have just left a full card: remember why, and say so in one line with a way back. No names: agents listen too."""
         with self._lock:
             here = [b for i in ids if (b := self.vault_bricks.get(i))]
@@ -10220,7 +10238,7 @@ class StudioKernel:
                 b["aside"] = True
             in_memory = sum(b.get("residency") == "RAM_WARM" for b in here)
         self._save_persisted_vault()
-        text = full_card.moved_text(in_memory, len(here) - in_memory)
+        text = text or full_card.moved_text(in_memory, len(here) - in_memory)
         ev = self._push_undo("kv_room", text, {"ids": list(ids)})
         line = {"text": text, "undo_event_id": ev["id"]}
         self.room_told.append(line)
@@ -16051,6 +16069,7 @@ class StudioKernel:
                 self._pinned_generations.pop(gen_id, None)
                 self._asking.discard(gen_id)
                 self._needed_now.pop(gen_id, None)
+                self._too_much.pop(gen_id, None)
             self.on_save.ring()
             if use_native_kv:
                 self._arm_front_refresh()
