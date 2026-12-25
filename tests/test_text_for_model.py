@@ -55,7 +55,7 @@ kernel.py:StudioKernel._agent_hid
 kernel.py:StudioKernel._find_passages
 arena.py:ArenaEngine.capture_index_snapshot
 cockpit_actions.py:CockpitActions._apply
-coding_workspace_api.py:_count_file_lines_safe
+coding_workspace_api.py:_lines_in
 coding_workspace_api.py:_scan_skill_dir
 coding_workspace_api.py:get_git_file_diff
 coding_workspace_api.py:scan_project_customizations

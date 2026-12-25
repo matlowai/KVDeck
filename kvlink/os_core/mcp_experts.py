@@ -1151,7 +1151,7 @@ class MCPToolExpertRegistry:
         dom_filter = str(domain).strip().lower() if domain else None
         if dom_filter in ("", "all", "*"):
             dom_filter = None
-        k = max(1, min(int(top_k or 4), 20))
+        k = max(1, int(top_k or 4))
 
         with self._lock:
             self._ensure_index_unlocked()
@@ -1211,13 +1211,17 @@ class MCPToolExpertRegistry:
             if cards
             else "### ACTIVATED MCP TOOL EXPERT CARDS (T2 VOLATILE)\n(no matching MCP tools)"
         )
+        more = len(scored) - len(cards)
+        if more > 0:
+            t2_block += f"\n({more} more tools match. Ask again with a higher top_k, or with other words.)"
         return {
             "ok": True,
             "tool": "mcp_discover",
             "query": q_str,
             "domain": dom_filter,
             "top_k": k,
-            "matched": len(cards),
+            "matched": len(scored),
+            "more": max(0, more),
             "total_catalog_tools": n_docs,
             "domains_matched": domains_matched,
             "reranked_by_sidecar": reranked_by_sidecar,

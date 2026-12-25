@@ -445,6 +445,11 @@ class CutAndChanged(KeyError):
         return str(self.args[0])
 
 
+def _not_read(names: Sequence[str], why: str = "Not read, because there is no such file or it cannot be read") -> str:
+    """For the model that asked: files that a helper did not get."""
+    return f"\n\n[{why}: {', '.join(map(shown_name, names))}]" if names else ""
+
+
 def _some(names: Sequence[str]) -> str:
     return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "") + ":"
 
@@ -1776,6 +1781,7 @@ class StudioKernel:
     # ------------------------------------------------------------------
 
     MAX_HEADROOM_STAGED: int = 24
+    SEARCH_INCOMPLETE = "Not every file could be searched; grep_code reads the files themselves."
 
     @staticmethod
     def _read_host_mem_available_gib() -> Optional[float]:
@@ -1894,8 +1900,9 @@ class StudioKernel:
             res = self._mem_search_once(query, eff_view, scope=scope, hops=hops, top_k=top_k, seed_entities=seed_entities)
             # A file can be hidden or cut while the search runs. Its place and the numbers come from it too, so search again.
             if self.texts_so_far() == since and all(self.is_path_visible_in_view(str(h["path"]), eff_view) for h in res["hits"]):
-                return res
-        return {**res, "hits": [], "total_candidates": 0}
+                unread = any(self.is_path_visible_in_view(rel, eff_view) for rel in list(self.mem_search.unread))
+                return {**res, "note": self.SEARCH_INCOMPLETE} if unread else res
+        return {**res, "hits": [], "total_candidates": 0, "note": self.SEARCH_INCOMPLETE}
 
     def _mem_search_once(
         self, query: str, eff_view: CallerView, *, scope: str, hops: int, top_k: int, seed_entities: Optional[Sequence[str]],
@@ -8915,7 +8922,10 @@ class StudioKernel:
         self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
         self.emit("state_sync", {"reason": "kv_mount_subdoc", "brick_id": sub_id, "bus_revision": self.bus_revision})
-        return {"ok": True, "brick": brick, "slice_label": slice_label, "source_chars": source_size, "sync": sync_res}
+        more = {}
+        if chars and end_char is None and chars[1] < source_size:  # nobody asked for this end
+            more["more"] = f"The file goes on: this part ends at character {chars[1]} of {source_size}. The next part begins with start_char={chars[1]}."
+        return {"ok": True, **more, "brick": brick, "slice_label": slice_label, "source_chars": source_size, "sync": sync_res}
 
     def mount_entity(
         self,
@@ -10634,7 +10644,8 @@ class StudioKernel:
         def _is_ok(ent: dict[str, Any]) -> bool:
             return self.guardrails.is_entity_visible(ent, actor=actor, extra_deny_tags=lens.extra_deny_tags)
 
-        neighbor_ids = self.graph.compute_auto_mount_neighbors(lens, _tok_est, is_allowed=_is_ok)
+        left_out: list[dict[str, Any]] = []
+        neighbor_ids = self.graph.compute_auto_mount_neighbors(lens, _tok_est, is_allowed=_is_ok, left_out=left_out)
 
         new_bricks: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -10699,11 +10710,12 @@ class StudioKernel:
                 pass
 
         sync_res = self._try_sync_kv_nonfatal()
-        self.emit("state_sync", {"reason": "lens_switch", "lens_id": lens.id, "auto_neighbors": neighbor_ids, "evicted_orphans": orphan_ids})
+        self.emit("state_sync", {"reason": "lens_switch", "lens_id": lens.id, "auto_neighbors": neighbor_ids, "neighbors_left_out": left_out, "evicted_orphans": orphan_ids})
         return {
             "ok": True,
             "lens": lens.to_dict(),
             "auto_mounted_neighbors": neighbor_ids,
+            "neighbors_left_out": left_out,
             "evicted_orphans": orphan_ids,
             "sync": sync_res,
         }
@@ -12490,7 +12502,7 @@ class StudioKernel:
         arguments: dict[str, Any],
         actor: str = "agent",
         wait_for_approval: bool = True,
-        approval_timeout_s: float = 120.0,
+        approval_timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
         webmcp_timeout_s: float = 12.0,
         view: Optional[CallerView] = None,
         owner_id: Optional[str] = None,
@@ -12621,7 +12633,11 @@ class StudioKernel:
             with self._lock:
                 if stopping.stopped():
                     record["status"] = "stopped"
-                final_status = self.pending_approvals.get(approval_id, {}).get("status", "timed_out")
+                if record["status"] == "pending":  # the model goes on without it, so a later click must not look as if it had done something
+                    record["status"] = "timed_out"
+                final_status = record["status"]
+            if final_status == "timed_out":
+                self.emit("state_sync", {"reason": "approval_timed_out", "approval_id": approval_id})
             if final_status != "approved":
                 return {
                     "ok": False,
@@ -12630,7 +12646,8 @@ class StudioKernel:
                     "approval_id": approval_id,
                     "call_id": call_id,
                     "tool_name": tool_name,
-                    "error": f"Tool '{tool_name}' was not approved (status={final_status})",
+                    "error": f"Nobody answered the question whether {tool_name} may run. It was not run. That is not a no."
+                    if final_status == "timed_out" else f"Tool '{tool_name}' was not approved (status={final_status})",
                 }
 
         # Kernel core tools execute directly in Python (NEVER round-trip through WebMCP skin JS!)
@@ -12842,6 +12859,7 @@ class StudioKernel:
                         "brick_id": res["brick"]["id"],
                         "slice_label": res["slice_label"],
                         "tokens": res["brick"]["tokens"],
+                        **({"more": res["more"]} if res.get("more") else {}),
                     },
                 }
             if tool_name == "list_workspace_files":
@@ -13257,7 +13275,7 @@ class StudioKernel:
         tool_name: str,
         arguments: Mapping[str, Any],
         *,
-        timeout_s: float = 60.0,
+        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
     ) -> bool:
         """Route a Coding Agent or External MCP tool call cleanly through `#approval-chrome`."""
         call_id = f"call_{uuid.uuid4().hex[:8]}"
@@ -14023,6 +14041,7 @@ class StudioKernel:
             clean = without_dot_slash(str(p or "").strip())
             if clean and clean not in visible_files and clean not in candidates:
                 candidates.append(clean)
+        named, not_read = set(candidates), []
         if not candidates:
             try:
                 sr = self.mem_search_query(eff_query, top_k=10, view=eff_view)
@@ -14081,7 +14100,9 @@ class StudioKernel:
                     "content": txt,
                 })
             except Exception:
-                continue
+                if rel in named:
+                    not_read.append(rel)
+        not_read_note = _not_read(not_read)
 
         if not scout_docs:
             dur_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -14098,7 +14119,7 @@ class StudioKernel:
                 attributes={"task": eff_task[:240], "visible_files": visible_files, "scout_files": [], "finding": "No unmounted candidate files found."},
             )
             self.emit("timeline_span_end", {"thread_id": tid, "span": span})
-            return {"ok": True, "tool": "kv.scout_blindspots", "scout_files": [], "finding": "No unmounted candidate files found.", "span": span, "raw_text": "No unmounted candidate files found.", "summary": "0 unmounted candidates", "mutated_paths": []}
+            return {"ok": True, "tool": "kv.scout_blindspots", "scout_files": [], "finding": "No unmounted candidate files found." + not_read_note, "not_read": not_read, "span": span, "raw_text": "No unmounted candidate files found." + not_read_note, "summary": "0 unmounted candidates", "mutated_paths": []}
 
         # Run transient inference if backend is live (respecting hard >= 65536 ceiling!), else deterministic AST/symbol digest
         health = self.adapter.health()
@@ -14259,7 +14280,8 @@ class StudioKernel:
             "finding": finding_text,
             "thinking": think_text,
             "span": span,
-            "raw_text": finding_text,
+            "not_read": not_read,
+            "raw_text": finding_text + not_read_note,
             "summary": f"Scouted {len(scout_file_list)} unmounted file(s) in {dur_ms:.0f}ms",
             "mutated_paths": [],
         }
@@ -14288,6 +14310,8 @@ class StudioKernel:
         # Gather allowed context files (sharing existing mounted bricks + any explicit requested paths)
         since = self.texts_so_far()
         ctx_docs: list[dict[str, Any]] = []
+        not_read: list[str] = []  # named by the caller
+        not_given: list[str] = []  # loaded files
         seen: set[str] = set()
         for rel in list(paths or []):
             clean = without_dot_slash(str(rel or "").strip())
@@ -14300,13 +14324,16 @@ class StudioKernel:
                 seen.add(rp)
                 ctx_docs.append({"path": rp, "tokens": max(32, estimate_tokens(txt)), "content": txt})
             except Exception:
-                continue
+                not_read.append(clean)
         with self._lock:
             mine = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=False)
             for b in mine:
                 fp = b.get("file")
-                if fp and fp not in seen and len(ctx_docs) < 6:
+                if fp and fp not in seen:
                     seen.add(fp)
+                    if len(ctx_docs) >= 6:
+                        not_given.append(str(fp))
+                        continue
                     ctx_docs.append({"path": fp, "tokens": int(b.get("tokens") or 64), "content": str(b.get("content") or "")})
 
         health = self.adapter.health()
@@ -14423,6 +14450,7 @@ class StudioKernel:
         )
         self.emit("timeline_span_end", {"thread_id": tid, "live_span_id": live_sub_id, "span": span})
         self.emit("state_sync", {"reason": "subagent_done", "thread_id": tid, "span_id": span["span_id"]})
+        not_given = [f for f in not_given if self.model_may_see(f, eff_view)]
         return {
             "ok": True,
             "tool": "spawn_subagent",
@@ -14432,7 +14460,9 @@ class StudioKernel:
             "duration_ms": dur_ms,
             "output": output_text,
             "span": span,
-            "raw_text": output_text,
+            "not_read": not_read,
+            "not_given": not_given,
+            "raw_text": output_text + _not_read(not_read) + _not_read(not_given, "Loaded files that this helper was not given. Name them in `paths` if it needs them"),
             "summary": f"{clean_role} completed in {dur_ms:.0f}ms",
             "mutated_paths": [],
         }
@@ -15540,6 +15570,8 @@ class StudioKernel:
                                     for h in (raw_payload.get("hits") or [])
                                 ],
                             }
+                            if raw_payload.get("note"):
+                                concise["note"] = raw_payload["note"]
                             t_summary = json.dumps(with_shown_names(concise), ensure_ascii=False)
                         else:
                             t_summary = json.dumps(with_shown_names(raw_payload), ensure_ascii=False)

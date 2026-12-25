@@ -1731,6 +1731,8 @@ class KVOSPolicy:
         files |= {str(f) for b in (*mounted_bricks, *ram_warm) for f in (b.get("file"), *(b.get("members") or ())) if f}
         if ram_warm:
             rw_list = [f"{shown_name(b.get('file') or b.get('title') or b['id'])} ({int(b.get('tokens') or 0)}t, {b.get('residency')})" for b in ram_warm[:12]]
+            if more := [shown_name(b.get("file") or b.get("title") or b["id"]) for b in ram_warm[12:]]:
+                rw_list.append(f"and {len(more)} more, by name only: {', '.join(more)}")
             mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
         if aside:
             mem_table_lines.append(put_aside_line(aside))
@@ -1739,7 +1741,7 @@ class KVOSPolicy:
             rw_pats = g_snap.get("rw_patterns") or []
             def_mode = g_snap.get("default_file_mode", "ro")
             if rw_pats:
-                mem_table_lines.append("WRITABLE_PATHS (rw): " + ", ".join(shown_name(p) for p in rw_pats[:10]) + f" (default: {def_mode})")
+                mem_table_lines.append("WRITABLE_PATHS (rw): " + ", ".join(shown_name(p) for p in rw_pats) + f" (default: {def_mode})")
         except Exception:
             pass
         mem_table_block = "\n".join(mem_table_lines)
@@ -1798,7 +1800,7 @@ class KVOSPolicy:
         w0_on_gpu = "w0_working_memory" in gpu_ids
         w0_block = ""
         if w0_items and not w0_on_gpu:
-            w0_lines = [f"- [{it.get('id')}] ({it.get('section') or it.get('kind', 'fact')}): {it.get('text')}" for it in w0_items[:20]]
+            w0_lines = [f"- [{it.get('id')}] ({it.get('section') or it.get('kind', 'fact')}): {it.get('text')}" for it in w0_items]
             w0_block = f"### W0 WORKING MEMORY (PINNED · rev {w0_snap.get('revision', 0)})\n" + "\n".join(w0_lines)
 
         cmd_block = ""
@@ -3107,8 +3109,8 @@ class CodingAgentRunner:
                     self.policy.session_tail.append({
                         "role": "user",
                         "content": (
-                            "[HARNESS CHECKPOINT] 5 consecutive read-only rounds with no code edits. "
-                            "Your borrowed files are pinned inside your live KV crates — stop re-reading and immediately apply concrete edit_file / write_file changes now."
+                            "[HARNESS CHECKPOINT] 5 rounds in a row only read files. If the request asks for changes and you know enough, make them now. "
+                            "If it asks a question, change nothing: answer it, or read on if something is still missing."
                         ),
                     })
                 if consecutive_cmd_only_rounds >= 4:
@@ -3116,8 +3118,8 @@ class CodingAgentRunner:
                     self.policy.session_tail.append({
                         "role": "user",
                         "content": (
-                            "[HARNESS CHECKPOINT] 4 consecutive command-only rounds with no code edits. "
-                            "Apply a concrete fix to the relevant source/test file now, or if everything passes cleanly, deliver your concise final summary."
+                            "[HARNESS CHECKPOINT] 4 rounds in a row only ran commands. If the request asks for changes and you know the fix, make it now. "
+                            "If it asks a question, or everything passes, change nothing more and give your answer."
                         ),
                     })
                 time_warning = time.perf_counter() >= t_wall0 + 0.82 * self.timeout_s + box.waited_s

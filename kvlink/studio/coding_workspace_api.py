@@ -15,13 +15,13 @@ import os
 import re
 import subprocess
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
 from kvlink import git_safe
 
 MAX_DIFF_BYTES = 262_144
-MAX_UNTRACKED_DIFF_LINES = 600
 GIT_TIMEOUT_S = 5.0
 
 
@@ -89,17 +89,27 @@ def _parse_numstat(text: str) -> dict[str, tuple[int, int]]:
     return stats
 
 
-def _count_file_lines_safe(file_path: Path, max_bytes: int = 131_072) -> int:
+def _count_file_lines_safe(file_path: Path) -> int:
+    """All lines of a text file, 0 for any other."""
     try:
         if not file_path.is_file():
             return 0
-        raw = file_path.read_bytes()[:max_bytes]
-        if b"\x00" in raw:
-            return 0
-        text = raw.decode("utf-8", errors="replace")
-        return len(text.splitlines())
+        st = file_path.stat()
+        return _lines_in(str(file_path), st.st_size, st.st_mtime_ns)
     except OSError:
         return 0
+
+
+@lru_cache(maxsize=1024)
+def _lines_in(path: str, size: int, mtime_ns: int) -> int:
+    """`size`, `mtime_ns`: the page asks again and again, and a file that has not changed is not read again."""
+    lines, last = 0, b"\n"
+    with open(path, "rb") as f:
+        while block := f.read(1 << 20):
+            if b"\x00" in block:
+                return 0
+            lines, last = lines + block.count(b"\n"), block[-1:]
+    return lines + (last != b"\n")
 
 
 def get_git_summary(workspace_root: Path) -> dict[str, Any]:
@@ -234,9 +244,8 @@ def get_git_file_diff(
             diff_text = f"--- /dev/null\n+++ b/{clean_rel}\n@@ -0,0 +0,0 @@\n[Binary file: {len(raw)} bytes]\n"
         else:
             lines = raw.decode("utf-8", errors="replace").splitlines()
-            shown = lines[:MAX_UNTRACKED_DIFF_LINES]
-            header = f"--- /dev/null\n+++ b/{clean_rel}\n@@ -0,0 +1,{len(shown)} @@\n"
-            diff_text = header + "\n".join(f"+{ln}" for ln in shown) + ("\n" if shown else "")
+            header = f"--- /dev/null\n+++ b/{clean_rel}\n@@ -0,0 +1,{len(lines)} @@\n"
+            diff_text = header + "\n".join(f"+{ln}" for ln in lines) + ("\n" if lines else "")
     else:
         status = "D"
 

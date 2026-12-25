@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import glob
+import itertools
 import os
 import re
 import stat
@@ -30,6 +31,8 @@ from kvlink.studio.undo_shelf import NotKept, NotRestored
 COMMAND = "term.run_command"
 NOT_LOOKED_AT = "not looked at"  # a folder with files that nobody notes
 OUTPUT = "term.read_output"  # may the model read what a command printed?
+MOST_LOOKED_AT = 5_000  # files one pattern of a command may name; each is held against the rules. For more the person is asked
+MOST_BRACES = 200  # names that {a,b}{c,d}... stands for, the same way
 _READ_S = 2.0  # so long a command waits at most until the texts of a large project are noted
 
 
@@ -211,7 +214,10 @@ class AgentRuns:
                 found = [name]
                 if re.search(r"[*?\[{]", name):
                     with contextlib.suppress(OSError, ValueError, re.error):
-                        found = [m for n in _braces(name) for _, m in zip(range(500), glob.iglob(n, root_dir=root, recursive=True))]
+                        names = _braces(name)
+                        found = list(itertools.islice((m for n in names for m in glob.iglob(n, root_dir=root, recursive=True)), MOST_LOOKED_AT + 1))
+                        if len(found) > MOST_LOOKED_AT or len(names) >= MOST_BRACES:  # the rest would run without anybody having looked
+                            return f"{raw} names too many files to look at each of them first."
                 for one in found:
                     try:
                         rel = g.canonicalize_path(os.path.expanduser(one))[2]
@@ -770,4 +776,4 @@ _READERS = frozenset("cat ls head tail grep egrep fgrep rg wc diff cmp file stat
 
 def _braces(name: str) -> list[str]:
     m = re.search(r"\{([^{}]*,[^{}]*)\}", name)
-    return [n for alt in m.group(1).split(",") for n in _braces(name[:m.start()] + alt + name[m.end():])][:200] if m else [name]
+    return [n for alt in m.group(1).split(",") for n in _braces(name[:m.start()] + alt + name[m.end():])][:MOST_BRACES] if m else [name]

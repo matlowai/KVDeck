@@ -481,7 +481,8 @@ async function handleSlashDispatch({ cmd, arg }) {
       if (!arg) return showToast("Usage: /lens <lens_id>", true);
       const res = await api.activateLens(arg);
       if (!res || res.ok === false) throw new Error(res?.error || "Lens activation rejected");
-      showToast(`Activated lens: ${res.active_lens || arg}`);
+      const out = res.neighbors_left_out || [];
+      showToast(`Activated lens: ${res.active_lens || arg}` + (out.length ? `. Not loaded with it, no room in its budget: ${out.map((f) => f.title).join(", ")}` : ""));
       await refreshLightState();
     } else if (cmd === "/soul") {
       if (!arg) return showToast("Usage: /soul <preset_id>", true);

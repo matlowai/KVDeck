@@ -1038,6 +1038,7 @@ class ASTQuickLinker:
         selected_items: list[dict[str, Any]] = []
         used_tokens = 0
         surgical_slices: list[dict[str, Any]] = []
+        left_out: list[dict[str, Any]] = []
 
         for rel in ordered_candidates:
             full_path = self.workspace_root / rel
@@ -1056,6 +1057,7 @@ class ASTQuickLinker:
             toks = int(sl["est_tokens"])
             is_pinned = rel in pinned_set or sl["brick_id"] in pinned_set
             if selected_items and not is_pinned and (used_tokens + toks > eff_budget):
+                left_out.append({"path": rel, "est_tokens": toks})
                 continue
             selected_items.append(sl)
             used_tokens += toks
@@ -1148,6 +1150,7 @@ class ASTQuickLinker:
             "not_loaded": not_loaded,
             "yoinked_to_ram": yoinked_to_ram,
             "surgical_slices": surgical_slices,
+            "left_out": left_out,
             "hot_last": hot_last,
             "t0_tokens": t0_tokens,
             "join_table": join_table,

@@ -2977,6 +2977,8 @@ class KVOSRuntime:
                 "output": (
                     f"AST-mounted {len(res['mounted'])} brick(s) ({res['total_tokens']}t/{res['budget_tokens']}t): "
                     f"{res['mounted']} | reloaded={res['reloaded_from_ram']} yoinked={res['yoinked_to_ram']}"
+                    + "".join(f"\nOnly parts of {shown_name(s['rel_path'])} are loaded. /mount {shown_name(s['rel_path'])} loads all of it" for s in res["surgical_slices"])
+                    + "".join(f"\nNot loaded, over the budget: {shown_name(f['path'])} ({f['est_tokens']}t)" for f in res["left_out"])
                     + "".join(f"\n{line}" for line in res["not_loaded"])
                 ),
             }

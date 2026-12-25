@@ -41,13 +41,17 @@ except Exception:  # pragma: no cover
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.S)
 
 
+SKILL_DESCRIPTION_CHARS = 1024  # as long as the format for skills allows; it says when a skill is to be used
+
+
 def _parse_skill_frontmatter(text: str, fallback_name: str) -> tuple[str, str]:
-    """Extract `name` and 1-line `description` from SKILL.md YAML frontmatter without PyYAML."""
+    """`name` and `description` of a SKILL.md without PyYAML. A description may go over several indented lines, also behind `>` or `|`."""
     name = fallback_name
     desc = ""
     m = _FRONTMATTER_RE.match(text or "")
     if m:
-        block = m.group(1)
+        block = re.sub(r"(?mi)^(description:)[ \t]*[>|][+-]?[ \t]*$", r"\1", m.group(1))
+        block = re.sub(r"(?mi)^description:.*(?:\n(?:[ \t]+\S.*|[ \t]*(?=\n[ \t]+\S)))+", lambda d: " ".join(d.group(0).split()), block)
         for line in block.splitlines():
             s = line.strip()
             if s.lower().startswith("name:"):
@@ -62,9 +66,9 @@ def _parse_skill_frontmatter(text: str, fallback_name: str) -> tuple[str, str]:
         for line in (text or "").splitlines():
             s = line.strip()
             if s and not s.startswith("#") and s != "---":
-                desc = s[:160]
+                desc = s
                 break
-    return name[:64], desc[:220]
+    return name[:64], desc[:SKILL_DESCRIPTION_CHARS]
 
 
 CORE_DISCOVERY_AND_KVOS_SPECS: list[dict[str, Any]] = [
@@ -274,7 +278,7 @@ class StudioToolRegistry:
             if not fp.is_file():
                 continue
             try:
-                text, rel_posix = self.kernel.read_for_model(rname, max_bytes=200_000)
+                text, rel_posix = self.kernel.read_for_model(rname)
             except Exception:
                 continue
             headings = [ln.lstrip("#").strip() for ln in text.splitlines() if ln.strip().startswith("#")][:6]
@@ -301,7 +305,7 @@ class StudioToolRegistry:
                     continue
                 try:
                     rel = sm.relative_to(root).as_posix()
-                    text, rel_posix = self.kernel.read_for_model(rel, max_bytes=200_000)
+                    text, rel_posix = self.kernel.read_for_model(rel)
                 except Exception:
                     continue
                 sname, sdesc = _parse_skill_frontmatter(text, child.name)
@@ -381,7 +385,7 @@ class StudioToolRegistry:
                         "name": spec["name"],
                         "group": "coding",
                         "source": "studio_coding",
-                        "summary": str(spec.get("description") or "")[:180],
+                        "summary": str(spec.get("description") or ""),
                         "schema": copy.deepcopy(spec.get("parameters") or {}),
                         "policy": "confirm" if spec["name"] in ("write_file", "edit_file", "run_command") else "auto",
                     })
@@ -406,7 +410,7 @@ class StudioToolRegistry:
                     "raw_name": t.name,
                     "group": "extension",
                     "source": t.source or "extension",
-                    "summary": str(t.description or "")[:180],
+                    "summary": str(t.description or ""),
                     "schema": copy.deepcopy(t.schema or {"type": "object", "properties": {}}),
                     "policy": "confirm",
                 })
@@ -420,7 +424,7 @@ class StudioToolRegistry:
                     "server_id": mt["server_id"],
                     "group": "mcp",
                     "source": f"mcp:{mt['server_id']}",
-                    "summary": str(mt.get("description") or "")[:180],
+                    "summary": str(mt.get("description") or ""),  # whole: it says how the tool is to be used
                     "schema": copy.deepcopy(mt.get("input_schema") or {}),
                     "policy": mt.get("policy", "confirm"),
                 })
@@ -431,7 +435,7 @@ class StudioToolRegistry:
                 "name": str(wname),
                 "group": "webmcp",
                 "source": f"skin:{wspec.get('skin_id', 'ui')}",
-                "summary": str(wspec.get("description") or "")[:180],
+                "summary": str(wspec.get("description") or ""),
                 "schema": copy.deepcopy(wspec.get("input_schema") or wspec.get("parameters") or {}),
                 "policy": str(wspec.get("policy_tier") or "confirm"),
             })
@@ -484,7 +488,7 @@ class StudioToolRegistry:
         if exts["tools"]:
             lines.append(f"- Pi Extensions: {', '.join(t['name'] for t in exts['tools'])}")
         if sk["skills"]:
-            lines.append("- Skills (SKILL.md): " + "; ".join(f"{shown_name(s['name'])} ({s['description'][:48]})" for s in sk["skills"][:10])
+            lines.append("- Skills (SKILL.md): " + "; ".join(f"{shown_name(s['name'])} ({s['description']})" for s in sk["skills"][:10])
                          + ("; and by name only: " + ", ".join(shown_name(s["name"]) for s in sk["skills"][10:]) if len(sk["skills"]) > 10 else ""))
         if sk["rules"]:
             lines.append("- Workspace Rules: " + ", ".join(r["name"] for r in sk["rules"]))
@@ -526,14 +530,16 @@ class StudioToolRegistry:
                 "policy": e["policy"],
                 "summary": e["summary"],
             }
-            for _, e in scored[: max(1, min(int(limit), 30))]
+            for _, e in scored[: max(1, int(limit))]
         ]
         return {
             "ok": True,
             "query": query,
             "hits": hits,
-            "raw_text": "\n".join(f"- {h['name']} [{h['group']}/{h['policy']}]: {h['summary']}" for h in hits) or "No matching tools.",
-            "summary": f"{len(hits)} matching tool(s)",
+            "total": len(scored),
+            "raw_text": ("\n".join(f"- {h['name']} [{h['group']}/{h['policy']}]: {h['summary']}" for h in hits) or "No matching tools.")
+            + (f"\n({len(scored) - len(hits)} more tools match. Ask for them with a higher `limit`.)" if len(scored) > len(hits) else ""),
+            "summary": f"{len(scored)} matching tool(s)" + (f", {len(hits)} shown" if len(scored) > len(hits) else ""),
         }
 
     def describe_tools(self, names: Sequence[str], *, mount_t3: bool = True) -> dict[str, Any]:
@@ -615,8 +621,9 @@ class StudioToolRegistry:
             eff_view = self.kernel.resolve_view(view, actor=actor)
             res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), view=eff_view)
             hits = res.get("hits") or []
-            txt = "\n".join(f"- {shown_name(h.get('path'))} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" for h in hits)
-            return {"ok": True, "tool": "mem.search", "hits": hits, "raw_text": txt or "No hits.", "summary": f"{len(hits)} mem.search hit(s)", "mutated_paths": []}
+            txt = "\n".join(f"- {shown_name(h.get('path'))} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" + (f" {h['at']}" if h.get("at") else "") for h in hits)
+            txt = "\n".join(x for x in (txt or "No hits.", res.get("note")) if x)
+            return {"ok": True, "tool": "mem.search", "hits": hits, "raw_text": txt, "summary": f"{len(hits)} mem.search hit(s)", "mutated_paths": []}
         if tname == "catalog.query":
             eff_view = self.kernel.resolve_view(view, actor=actor)
             if args.get("kql"):

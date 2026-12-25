@@ -4807,7 +4807,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             rel_path = str(body.get("path") or "").strip()
             if not raw_jsonl and rel_path:
                 try:
-                    raw_jsonl, _, _, _ = self.kernel.guardrails.safe_read_text(rel_path, actor="human", max_bytes=2_000_000)
+                    raw_jsonl, _, _, _ = self.kernel.guardrails.safe_read_text(rel_path, actor="human")
                 except Exception as exc:
                     self.send_json(400, {"ok": False, "error": f"Failed to read KVFR-v1 file: {exc}"})
                     return

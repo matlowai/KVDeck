@@ -374,9 +374,9 @@ def _format_direct_audio_system_prompt(
     """Build the concise Direct Neural Audio system prompt with active `.kvcore/` facts."""
     user_facts = [
         f
-        for f in list(b10_facts)[:12]
+        for f in b10_facts
         if f.get("key") and str(f.get("source") or "") not in ("kvcore_starter", "standing_order")
-    ]
+    ][:12]  # counted after KVDeck's own facts are out: they took the places of the person's
     fact_lines = "; ".join(f"{f['key']}={f['value']}" for f in user_facts)
     tomb_clause = ""
     if recent_tombstones:

@@ -55,6 +55,34 @@ _CODE_NAME_RE = re.compile(r"[A-Za-z0-9]_|_[A-Za-z0-9]|[a-z][A-Z]|[A-Z]{2}[a-z]"
 _PY_SYM_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
 _RS_SYM_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+([A-Za-z_][A-Za-z0-9_]*)")
 _JS_SYM_RE = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)")
+_TICKED_NAME_RE = re.compile(r"`([^`\s]*\w[^`\s]*)`")
+
+
+def _word(name: str) -> "re.Pattern[str]":
+    return re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+
+
+def _lone_name(query: str) -> str:
+    """The query if it is one name and nothing else, whatever its shape: `dry-run`, `a.b`, `MARKER`."""
+    q = query.strip().strip("`'\"").rstrip("?!,;:").removesuffix("()").strip("`'\"")
+    return q if re.fullmatch(r"\S*\w\S*", q) else ""
+
+
+def _line_with(chunk: Mapping[str, Any], names: Sequence[str]) -> Optional[Tuple[int, str]]:
+    """(line number in the file, the text from that line on) where a piece sets one of these names, or else first has it."""
+    text = str(chunk["text"])
+    for w in names:
+        esc = re.escape(w)
+        m = re.search(rf"(?m)^[ \t]*[\"']?(?<!\w){esc}(?!\w)[\"']?[ \t]*[:=]", text) or _word(w).search(text)
+        if m:
+            start = text.rfind("\n", 0, m.start()) + 1
+            end = text.find(w, m.start())
+            start = max(start, end - 60)  # a very long line: around the name
+            shown = " ".join(text[start:start + 400].split())[:180]
+            return int(chunk["line_start"]) + text.count("\n", 0, end), shown
+    return None
+
+
 _MD_HDR_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 _PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.]+))")
 
@@ -173,6 +201,7 @@ class StudioMemSearchIndex:
         self._lock = threading.RLock()
         self._file_fingerprints: Dict[str, Tuple[int, int, int, int, str, int]] = {}  # rel_path -> (mtime_ns, ctime_ns, size, inode, scope, cut_state)
         self._py_imports_cache: Dict[str, List[str]] = {}  # entity_id -> list[module]
+        self.unread: Set[str] = set()  # files the last sync could not take in; a search cannot find anything in them
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
             owner_only(self.db_path)  # it holds the texts of files
@@ -440,6 +469,7 @@ class StudioMemSearchIndex:
             if not self._guardrail_allow(rel, tags):
                 self.remove_brick(eid)
                 self._file_fingerprints.pop(rel, None)
+                self.unread.discard(rel)
                 continue
             seen_eids.add(eid)
 
@@ -467,11 +497,14 @@ class StudioMemSearchIndex:
                 try:
                     txt = read(rel, fpath.resolve(strict=False))
                 except OSError:
+                    self.unread.add(rel)
                     continue
                 if txt is None:
                     self.remove_brick(eid)
                     self._file_fingerprints[rel] = fp
+                    self.unread.add(rel)
                     continue
+                self.unread.discard(rel)
                 self.replace_file_brick(
                     entity_id=eid,
                     rel_path=rel,
@@ -502,6 +535,8 @@ class StudioMemSearchIndex:
                         (res, scope, eid),
                     )
                     self._conn.commit()
+
+        self.unread.intersection_update(rel_files)
 
         # Reap deleted files
         with self._lock:
@@ -584,14 +619,19 @@ class StudioMemSearchIndex:
     ) -> Tuple[Dict[str, float], Dict[str, Dict[str, Any]]]:
         """Files that the question means by name: a named path, then `Class.part`, then who defines the name, then who uses it.
 
-        Only names that look like code count, so a question in plain words is ranked as before. How many files hold a name
-        is counted over the files this caller may see.
+        In a sentence only names that look like code or stand in backticks count, so a question in plain words is ranked
+        as before. How many files hold a name is counted over the files this caller may see. A query that is one name and
+        nothing else is meant literally: every file that holds it comes before the files that do not.
         """
         paths = [without_dot_slash(p.lower()) for p in _PATH_TOKEN_RE.findall(query) if p.rsplit(".", 1)[-1].lower() in _NOISE_EXTS | _MORE_EXTS]
         rest = _PATH_TOKEN_RE.sub(lambda m: " " if without_dot_slash(m.group(0).lower()) in paths else m.group(0), query)
         parts = [tuple(re.split(r"\.|::", x)[-2:]) for x in re.findall(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+", rest)]
         ticked = {w for x in re.findall(r"`([^`\n]+)`", rest) for w in _TOKEN_RE.findall(x)}
-        names = {w for w in _TOKEN_RE.findall(rest) if len(w) > 2 and (w in ticked or _CODE_NAME_RE.search(w))} | {w for x in parts for w in x}
+        names = {w for w in re.findall(r"[A-Za-z_]\w+", rest) if len(w) > 2 and (w in ticked or _CODE_NAME_RE.search(w))} | {w for x in parts for w in x}
+        lone = _lone_name(query)
+        if lone and not paths and not names and not parts:  # a plain word or a name like `dry-run`, and nothing else
+            return self._holders(lone, allowed_ids, allow_fn)
+        names |= set(_TICKED_NAME_RE.findall(query)) | ({lone} if lone else set())
         if not paths and not names:
             return {}, {}
         rows: Dict[str, List[Any]] = {}
@@ -612,7 +652,7 @@ class StudioMemSearchIndex:
                 points[eid], best[eid] = value, dict(chunk)
 
         uses = {w: [] for w in names}  # type: Dict[str, List[Tuple[str, Dict[str, Any]]]]
-        word = {w: re.compile(rf"(?<!\w){re.escape(w)}(?!\w)") for w in names}
+        word = {w: _word(w) for w in names}
         for eid, chunks in rows.items():
             low = chunks[0]["path"].lower()
             if any(low == q or low.endswith("/" + q) for q in paths):
@@ -641,6 +681,34 @@ class StudioMemSearchIndex:
             if len(held) <= max(4, len(allowed_ids) // 20):  # a name that many files hold leads nowhere
                 for eid, ch in found:
                     give(eid, 1.0 + 0.5 / len(held), ch)
+        if lone:
+            for eid, chunks in rows.items():
+                had = points.get(eid, 0.0)
+                holds = [ch for ch in chunks if word[lone].search(ch["text"])]
+                if holds and had < 3.0:  # a named path and `Class.part` stay in front; a definition stays before a use
+                    points[eid] = 2.1 + had / 10
+                    if eid not in best or not word[lone].search(best[eid]["text"]):
+                        best[eid] = dict(holds[0])
+        shown = [lone] if lone else sorted(names, key=lambda w: (-len(w), w))
+        for ch in best.values():
+            ch["asked"] = shown
+        return points, best
+
+    def _holders(self, name: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate) -> Tuple[Dict[str, float], Dict[str, Dict[str, Any]]]:
+        """Like `_named_search` for one name that may stand in most files: one pass, and only over the pieces with it."""
+        points: Dict[str, float] = {}
+        best: Dict[str, Dict[str, Any]] = {}
+        word = _word(name)
+        for r in self._conn.execute(
+            "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks WHERE instr(text, ?) ORDER BY rowid", (name,)
+        ):
+            eid = r["brick_entity_id"]
+            if points.get(eid, 0.0) > 2.2 or eid not in allowed_ids or not word.search(r["text"]) or not allow_fn(r["path"], _tags(r["tags_json"])):
+                continue
+            defines = (r["kind"] == "symbol" and r["symbol"] == name) or next(code_names.definitions(r["path"], r["text"], name), None) is not None
+            value = 2.3 if defines else 2.2
+            if value > points.get(eid, 0.0):
+                points[eid], best[eid] = value, {**dict(r), "asked": [name]}
         return points, best
 
     def _files_with(self, names: Set[str], paths: Sequence[str]) -> Set[str]:
@@ -903,6 +971,12 @@ class StudioMemSearchIndex:
                     "line_start": l0,
                     "line_end": l1,
                 })
+                found = _line_with(best_ch, best_ch["asked"]) if best_ch and "asked" in best_ch else None
+                if found:  # the line with the name, also when it is far down in a long piece
+                    at = "L{}: {}".format(*found)
+                    hits[-1]["at"] = at
+                    if not any(_word(w).search(snippet) for w in best_ch["asked"]):
+                        hits[-1]["snippet"] = at
 
             return {
                 "ok": True,

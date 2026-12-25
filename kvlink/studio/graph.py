@@ -1390,7 +1390,9 @@ class StudioGraph:
         lens: ContextLens,
         token_estimator: Callable[[dict[str, Any]], int],
         is_allowed: Optional[Callable[[dict[str, Any]], bool]] = None,
+        left_out: Optional[list[dict[str, Any]]] = None,
     ) -> list[str]:
+        """`left_out` gets the title and tokens of each neighbour that `token_budget` of the lens has no room for."""
         cfg = lens.auto_mount_neighbors or {}
         if not cfg.get("enabled", False):
             return []
@@ -1424,6 +1426,8 @@ class StudioGraph:
             if used + est <= budget:
                 selected.append(cid)
                 used += est
+            elif left_out is not None:
+                left_out.append({"title": str(ent.get("title") or cid), "tokens": est})
         return selected
 
     # ------------------------------------------------------------------
