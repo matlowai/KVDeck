@@ -264,6 +264,12 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
       const at = view.state.doc.line(Math.max(1, Math.min(range.startLine, view.state.doc.lines))).from;
       change({ selection: { anchor: at }, effects: [setLines.of([[range.startLine, range.endLine]]), EditorView.scrollIntoView(at, { y: "center" })] });
     },
+    /** Mark this part of a line and bring it into sight. */
+    select({ line, column = 1, length = 0 }) {
+      const { from, to } = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
+      const anchor = Math.min(from + column - 1, to);
+      change({ selection: { anchor, head: Math.min(anchor + length, to) }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+    },
     async clip(what) {
       const { from, to } = view.state.selection.main;
       if (what === "paste") {

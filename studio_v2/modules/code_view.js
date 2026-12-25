@@ -6,6 +6,7 @@ import { api } from "./api_client.js";
 import { ask } from "./ask.js";
 import { createEditorTabs } from "./editor_tabs.js";
 import { isPhone } from "./phone.js";
+import { createSearchPane } from "./search_pane.js";
 import { escapeHtml, showToast } from "./utils.js";
 import { createWorkspaceFilesDrawer } from "./workspace_files.js";
 
@@ -61,6 +62,28 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     },
   });
 
+  const search = createSearchPane({
+    onOpen(path, { stay, ...place }) {
+      emitLocal("open_file", { path, ...place, stay: stay || isPhone() });
+      if (!stay) uncover();
+    },
+  });
+  /** The sheet of the pane at the left: "files" or "search". */
+  function sheet(name) {
+    $("workspace-files-drawer")?.classList.remove("is-hidden");
+    for (const id of ["files", "search"]) {
+      $(`side-${id}`)?.classList.toggle("is-hidden", id !== name);
+      $(`btn-side-${id}`)?.setAttribute("aria-selected", String(id === name));
+    }
+    if (name === "files") files.render();
+    else search.draw();
+  }
+  function startSearch() {
+    const marked = String(window.getSelection?.() || "");
+    sheet("search");
+    search.start(marked.includes("\n") ? "" : marked.trim());
+  }
+
   sdk.ui.onLocal("unsaved_files", ({ paths }) => {
     unsaved = paths;
     files.setUnsaved(paths);
@@ -89,7 +112,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   }
   async function load() {
     emitLocal("files_changed", {});
-    await Promise.all([files.load(), git()]);
+    await Promise.all([files.load(), git(), search.again()]);
   }
 
   /** On a phone the list of files covers the editor. */
@@ -106,9 +129,18 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     if (on) $("workspace-lab-menu")?.querySelector("button")?.focus();
   }
 
+  const inSight = () => shown && $("door-workspace")?.classList.contains("is-active");
   function onKey(ev) {
-    if (!shown || !ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey || !$("door-workspace")?.classList.contains("is-active")) return;
-    if (ev.key.toLowerCase() === "w") tabs.active() && tabs.close(tabs.active().key);
+    if (!inSight()) return;
+    const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey;
+    const key = ev.key.toLowerCase();
+    if (ctrl && ev.shiftKey && key === "f") startSearch();
+    else if (ctrl && ev.shiftKey && key === "e") {
+      sheet("files");
+      $("workspace-files-list")?.focus();
+    } else if (ctrl && !ev.shiftKey && key === "b") $("workspace-files-drawer")?.classList.toggle("is-hidden");
+    else if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    else if (ev.key.toLowerCase() === "w") tabs.active() && tabs.close(tabs.active().key);
     else if (ev.key === "PageDown" || ev.key === "PageUp") tabs.step(ev.key === "PageDown" ? 1 : -1);
     else if (/^[1-9]$/.test(ev.key)) tabs.nth(Number(ev.key) - 1);
     else return;
@@ -119,6 +151,8 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   function wire() {
     files.wire();
     tabs.wire();
+    search.wire();
+    for (const id of ["files", "search"]) $(`btn-side-${id}`)?.addEventListener("click", () => (id === "search" ? startSearch() : sheet(id)));
     $("btn-workspace-preview")?.addEventListener("click", () => look("preview"));
     $("btn-workspace-lab")?.addEventListener("click", () => menu());
     $("workspace-lab-menu")?.addEventListener("click", (ev) => {
@@ -142,7 +176,12 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   }
 
   return {
-    load, wire,
+    load, wire, startSearch, sheet,
+    /** For Ctrl+P: {paths, lately}. */
+    async files() {
+      if (!files.paths().length) await files.load();
+      return { paths: files.paths(), lately: tabs.lately() };
+    },
     /** The views of the skin: the editor is for the files, the others stand in the menu "Lab" and have a tab while they are open. */
     showViews(all, activeId) {
       views = all;

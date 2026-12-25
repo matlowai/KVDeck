@@ -40,7 +40,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
-from kvlink.studio import cloud_chat, first_place, old_answers, second_look, second_try, stopping
+from kvlink.studio import cloud_chat, first_place, old_answers, second_look, second_try, stopping, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -1405,6 +1405,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ),
                 **({"rest": rest} if rest is not None else {}),
             })
+            return
+
+        if path == "/api/studio/files/search":
+            view = self._resolve_caller_view(qs)
+            if view.principal != "human":  # hidden files are looked at too. Agents have grep_code
+                self.send_json(403, {"ok": False, "error": "This search is the person's", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            on = {k: (qs.get(k) or [""])[0] == "1" for k in ("case", "word", "regex")}
+            query = (qs.get("q") or [""])[0]
+            try:
+                found = text_search.search(self.kernel, view, query=query, where=(qs.get("in") or [""])[0], waits_at=self.connection, **on) if query else {"files": [], "more": False, "looked_at": 0}
+            except re.error as e:
+                self.send_json(400, {"ok": False, "error": f"This pattern cannot be used: {e}", "code": "BAD_PATTERN"})
+                return
+            if found is not None:
+                self.send_json(200, {"ok": True, **found})
             return
 
         if path == "/api/studio/files/folder":

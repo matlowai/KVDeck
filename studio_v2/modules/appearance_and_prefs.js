@@ -23,7 +23,7 @@ export const DEFAULT_APPEARANCE_PREFS = {
 export const DEFAULT_SHORTCUTS = [
   { id: "cmd_palette", label: "Command Palette", keys: "Ctrl+K", category: "Navigation" },
   { id: "settings", label: "Open Settings", keys: "Ctrl+/", category: "Navigation" },
-  { id: "file_search", label: "Quick File Search", keys: "Ctrl+P", category: "Navigation" },
+  { id: "file_search", label: "Open a File by its Name", keys: "Ctrl+P", category: "Navigation" },
   { id: "cmd_palette_alt", label: "Command Palette (Extended)", keys: "Ctrl+Shift+P", category: "Navigation" },
   { id: "maximize_pane", label: "Maximize Split Pane", keys: "Ctrl+Shift+M", category: "Workspace" },
   { id: "overview_hud", label: "Toggle Overview HUD", keys: "Ctrl+Alt+O", category: "Workspace" },

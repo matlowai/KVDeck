@@ -1042,6 +1042,15 @@ async function openWorkspace(workspaceId, opts = {}) {
   return res;
 }
 
+/** The code view in front. If it is there already, it stays as it is. */
+async function showCode() {
+  if (state.activeDoor !== "workspace" || skinHost.getActiveWorkspaceId() !== "code_ide") await openWorkspace("code_ide");
+}
+async function openInEditor(path, place) {
+  await showCode();
+  skinHost.openFile(path, place);
+}
+
 function applyTopologyUpdate(topo, caps = null) {
   if (topo) {
     state.topology = topo;
@@ -1522,7 +1531,7 @@ function wireEvents() {
     },
     onPlayPreviewSound: () => a11yCtrl?.playEarcon("stream_done"),
     onShortcutAction: (act) => {
-      if (act === "file_search" || act === "cmd_palette_alt") cmdPalette?.open();
+      if (act === "file_search" || act === "cmd_palette_alt") cmdPalette?.open(act === "file_search" ? "files" : "commands");
       else if (act === "prev_chat" || act === "next_chat") {
         const threads = state.studioState?.threads || [];
         if (threads.length < 2) return;
@@ -1688,6 +1697,12 @@ function wireEvents() {
     onToggleVoice: () => enterVoiceMode(),
     onToggleSrPassthrough: () => a11yCtrl?.toggleSrPassthrough(),
     onDescribeView: () => a11yCtrl?.describeCurrentView(),
+    files: () => skinHost.codeView.files(),
+    onOpenFile: openInEditor,
+    onSearchFiles: async () => {
+      await showCode();
+      skinHost.codeView.startSearch();
+    },
   });
 
   skinHost = createSkinHostController({
@@ -1722,10 +1737,7 @@ function wireEvents() {
     pane: { show: rightSplit.openView, close: rightSplit.closeView, shown: (id) => rightSplit.getState().open && rightSplit.getState().activeId === id },
     list: async () => (await api.listFiles("", { includeHashes: false })).files.map((f) => f.path),
     read: async (path) => (await api.readFile(path)).content,
-    edit: async (path) => {
-      await openWorkspace("code_ide");
-      skinHost.openFile(path);
-    },
+    edit: openInEditor,
     onChange: () => firstPlace?.render(),
   });
   firstPlace = createFirstPlace({

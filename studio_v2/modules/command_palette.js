@@ -1,6 +1,7 @@
 /**
  * KVDeck Studio v2 — Global Ctrl+K Fuzzy Command Palette
  */
+import { findFiles, splitQuery } from "./quick_open.js";
 import { STUDIO_THEMES } from "./theme_manager.js";
 import { V2_TUTORIALS } from "./tutorial_scripts.js";
 import { escapeHtml } from "./utils.js";
@@ -41,11 +42,33 @@ export function createCommandPaletteController({
   onToggleVoice,
   onToggleSrPassthrough,
   onDescribeView,
+  files = async () => ({ paths: [], lately: [] }), // the files of the project, for Ctrl+P
+  onOpenFile,
+  onSearchFiles,
 } = {}) {
   const $ = (id) => document.getElementById(id);
   let open = false;
   let filtered = [];
   let selectedIdx = 0;
+  let known = null; // {paths, lately} while files are looked for, null for commands
+  let more = 0;
+
+  /** In both the same list: commands, or files. A ">" before the words asks for commands, as in VS Code. */
+  function look(text) {
+    selectedIdx = 0;
+    more = 0;
+    if (!known || text.startsWith(">")) filtered = fuzzyFilterCommands(buildCommands(), text.replace(/^>/, ""));
+    else {
+      const { words, line, column } = splitQuery(text);
+      const all = findFiles(known.paths, words, known.lately);
+      more = Math.max(0, all.length - 50); // nobody reads further down, a few more letters are quicker
+      filtered = all.slice(0, 50).map((path) => ({
+        label: path.split("/").pop() + (line ? `:${line}` : ""), category: path.split("/").slice(0, -1).join("/") || "/",
+        action: () => onOpenFile?.(path, line ? { line, column } : {}),
+      }));
+    }
+    renderList();
+  }
 
   function buildCommands() {
     const base = [
@@ -55,6 +78,8 @@ export function createCommandPaletteController({
       { id: "door:mission-control", label: "Mission Control (Plugin Seam & HITL Inbox)", category: "Doors", keywords: "mission control arcs hitl triage lab-ops beads", action: () => onSwitchDoor?.("mission-control") },
       { id: "door:tools", label: "Tools, WebMCP & Companion KB", category: "Doors", keywords: "tools webmcp kb packs", action: () => onSwitchDoor?.("tools") },
       { id: "door:guardrails", label: "Guardrails & Security Audit", category: "Doors", keywords: "guardrails audit security ro rw", action: () => onSwitchDoor?.("guardrails") },
+      { id: "files:open", label: "Open a file by its name", category: "Files", keywords: "quick open go to", shortcut: "Ctrl+P", action: () => openPalette("files") },
+      { id: "files:search", label: "Search in all files", category: "Files", keywords: "find text grep", shortcut: "Ctrl+Shift+F", action: () => onSearchFiles?.() },
       { id: "ws:chronicler", label: "Chronicler Manuscript (Prose + Craft)", category: "Workspaces", keywords: "novel book chronicler craft", action: () => onOpenWorkspace?.("chronicler") },
       { id: "ws:code_ide", label: "Files and code", category: "Workspaces", keywords: "code editor ide workbench tree search", action: () => onOpenWorkspace?.("code_ide") },
       { id: "ws:graph", label: "Knowledge Graph Explorer", category: "Workspaces", keywords: "graph entities sandbox", action: () => onOpenWorkspace?.("graph_explorer") },
@@ -105,7 +130,7 @@ export function createCommandPaletteController({
     const listEl = $("cmd-palette-list");
     if (!listEl) return;
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="muted-xs" style="padding:12px;">No matching commands.</div>`;
+      listEl.innerHTML = `<div class="muted-xs" style="padding:12px;">${known ? "No file with this name." : "No matching commands."}</div>`;
       return;
     }
     listEl.innerHTML = filtered
@@ -119,10 +144,14 @@ export function createCommandPaletteController({
           ${c.shortcut ? `<span class="pill pill-mono">${escapeHtml(c.shortcut)}</span>` : ""}
         </button>`,
       )
-      .join("");
+      .join("") + (more ? `<div class="muted-xs" style="padding:8px 12px;">${more.toLocaleString()} more. Type more letters.</div>` : "");
+    listEl.querySelector?.(".is-selected")?.scrollIntoView?.({ block: "nearest" });
   }
 
-  function openPalette() {
+  async function openPalette(what = "commands") {
+    known = null;
+    const list = what === "files" ? await files() : null;
+    known = list;
     open = true;
     const bd = $("cmd-palette-backdrop");
     const inp = $("cmd-palette-input");
@@ -130,10 +159,9 @@ export function createCommandPaletteController({
       bd.classList.remove("is-hidden");
       bd.setAttribute("aria-hidden", "false");
     }
-    filtered = fuzzyFilterCommands(buildCommands(), "");
-    selectedIdx = 0;
-    renderList();
+    look("");
     if (inp) {
+      inp.placeholder = known ? "Name of a file. :42 goes to a line, > finds commands" : "Commands, places, themes";
       inp.value = "";
       inp.focus();
     }
@@ -160,9 +188,7 @@ export function createCommandPaletteController({
       if (ev.target.id === "cmd-palette-backdrop") closePalette();
     });
     $("cmd-palette-input")?.addEventListener("input", (ev) => {
-      filtered = fuzzyFilterCommands(buildCommands(), ev.target.value);
-      selectedIdx = 0;
-      renderList();
+      look(ev.target.value);
     });
     $("cmd-palette-input")?.addEventListener("keydown", (ev) => {
       if (ev.key === "ArrowDown") {

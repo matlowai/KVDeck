@@ -2897,9 +2897,11 @@ export async function mount(sdk, container, ctx) {
   const unsubTheme = sdk.ui.onLocal("theme_changed", () => {
     if (activeTab === "preview") refreshPreview();
   });
-  const unsubOpen = sdk.ui.onLocal("open_file", async ({ path, stay = false }) => {
+  const unsubOpen = sdk.ui.onLocal("open_file", async ({ path, stay = false, line, column, length }) => {
     sdk.ui.openTab("editor");
-    if ((await openFile(path)).ok && box && !stay) textarea.focus();
+    const { ok } = path === currentFile?.path && line ? { ok: true } : await openFile(path);
+    if (ok && box && line) box.select({ line, column, length });
+    if (ok && box && !stay) textarea.focus();
   });
   // Version 2 has tabs: a file can be closed, saved from outside, and shown anew when somebody else has written it.
   const unsubTabs = [

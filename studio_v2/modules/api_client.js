@@ -101,13 +101,14 @@ export async function authFetch(url, init = {}) {
   return resp;
 }
 
-export async function requestJson(path, { method = "GET", body = undefined } = {}) {
+export async function requestJson(path, { method = "GET", body = undefined, signal = undefined } = {}) {
   const hasBody = body !== undefined;
   const resp = await authFetch(path, {
     method,
     headers: buildHeaders(hasBody),
     body: hasBody ? JSON.stringify(body) : undefined,
     cache: "no-store",
+    signal,
   });
   const text = await resp.text();
   let parsed = {};

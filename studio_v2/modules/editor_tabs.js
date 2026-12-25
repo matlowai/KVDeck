@@ -122,7 +122,8 @@ export function createEditorTabs({ host, show, leave, store = globalThis.localSt
   return {
     render, close, closeAll, keep, wire,
     active: () => find(active) || null,
-    paths: () => tabs.filter((t) => t.path).map((t) => t.path),
+    /** The open files, the one that was used last first. */
+    lately: () => [...tabs].filter((t) => t.path).sort((a, b) => used.indexOf(b.key) - used.indexOf(a.key)).map((t) => t.path),
     /** The editor shows this file now. `was`: the name that it had until now. */
     file(path, was) {
       const old = was && find(was);

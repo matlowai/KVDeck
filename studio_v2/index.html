@@ -623,12 +623,27 @@
           </header>
           <div class="workspace-body-wrap">
             <aside id="workspace-files-drawer" class="workspace-files-drawer is-hidden" aria-label="Workspace Files">
+              <div class="side-sheets" role="tablist" aria-label="Files and search">
+                <button type="button" id="btn-side-files" class="side-sheet-btn" role="tab" aria-selected="true" aria-controls="side-files" title="Files of this project (Ctrl+Shift+E)">Files</button>
+                <button type="button" id="btn-side-search" class="side-sheet-btn" role="tab" aria-selected="false" aria-controls="side-search" title="Search in all files (Ctrl+Shift+F)">Search</button>
+              </div>
+              <div id="side-search" class="side-sheet is-hidden" role="tabpanel" aria-labelledby="btn-side-search">
+                <div class="search-head">
+                  <input id="search-query" type="search" class="input input-sm" placeholder="Search in all files" aria-label="Search in all files" autocomplete="off" spellcheck="false" />
+                  <div id="search-switches" class="search-switches"></div>
+                  <input id="search-where" type="search" class="input input-sm" placeholder="Only in: src, *.vue, !tests" aria-label="Only in these folders or files" title="Folders and patterns with commas between them. ! leaves out" autocomplete="off" spellcheck="false" />
+                </div>
+                <div id="search-said" class="search-said" role="status"></div>
+                <div id="search-list" class="workspace-files-list" role="tree" tabindex="0" aria-label="Places found"></div>
+              </div>
+              <div id="side-files" class="side-sheet" role="tabpanel" aria-labelledby="btn-side-files">
               <div class="workspace-files-head">
                 <input id="workspace-files-filter" type="search" class="input input-sm" placeholder="Find a file by its name" aria-label="Find a file by its name" />
                 <button type="button" id="btn-files-open-all" class="btn btn-ghost btn-xs" title="Open all folders" aria-label="Open all folders">⊞</button>
                 <button type="button" id="btn-files-close-all" class="btn btn-ghost btn-xs" title="Close all folders" aria-label="Close all folders">⊟</button>
               </div>
               <div id="workspace-files-list" class="workspace-files-list" role="tree" tabindex="0" aria-label="Files of this project"></div>
+              </div>
             </aside>
             <div id="workspace-skin-host" class="v2-skin-host"></div>
             <div id="workspace-companion-host" class="v2-skin-host is-hidden"></div>

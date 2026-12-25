@@ -3,6 +3,7 @@
  */
 import { api } from "./api_client.js";
 import { above, buildTree, countAbove, openAtFirst, rowsOf } from "./file_tree.js";
+import { bringIntoSight, drawRows, rowHeight } from "./rows_in_sight.js";
 import { escapeHtml } from "./utils.js";
 
 export function resolveWorkspaceFileTierLabel(file) {
@@ -89,7 +90,6 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
     }
   }
   const tierOf = (f) => (tiers ? tiers.get(f.path) || "" : f.kv_tier || (f.mounted ? "Mounted" : ""));
-  const rowHeight = () => parseFloat(globalThis.getComputedStyle?.($("workspace-files-list"))?.getPropertyValue("--row")) || 24;
 
   function count() {
     const there = new Set(files.map((f) => f.path));
@@ -103,7 +103,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
   function render() {
     const list = $("workspace-files-list");
     if (!list) return;
-    if (open === null && files.length) open = openAtFirst(tree, list.clientHeight ? Math.floor(list.clientHeight / rowHeight()) : Infinity);
+    if (open === null && files.length) open = openAtFirst(tree, list.clientHeight ? Math.floor(list.clientHeight / rowHeight(list)) : Infinity);
     rows = rowsOf(tree, open || new Set(), filter);
     focus = Math.max(0, Math.min(focus, rows.length - 1));
     draw();
@@ -116,15 +116,13 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
       list.innerHTML = `<div class="muted-xs" style="padding:10px;">${filter ? "No matching files." : workspaceFilesEmptyText(status)}</div>`;
       return;
     }
-    const high = rowHeight();
-    const seen = list.clientHeight || Infinity; // a page without a screen draws all
-    const top = Math.max(0, Math.min(list.scrollTop || 0, rows.length * high - seen)); // the list may have become shorter
-    const first = Math.max(0, Math.floor(top / high) - 10);
-    const last = Math.min(rows.length, Math.ceil((top + seen) / high) + 10);
-    const html = rows.slice(first, last).map((row, n) => rowHtml(row, first + n, row.kind === "folder"
-      ? { focused: first + n === focus, loaded: counts.loaded.get(row.path), unsaved: counts.unsaved.get(row.path), changed: counts.changed.get(row.path) }
-      : { focused: first + n === focus, active: row.path === active, unsaved: unsaved.includes(row.path), changed: changed.get(row.path), tier: tierOf(row) })).join("");
-    list.innerHTML = `<div class="ws-rows" role="none" style="height:${rows.length * high}px"><div role="none" style="transform:translateY(${first * high}px)">${html}</div></div>`;
+    drawRows(list, rows.length, (i) => {
+      const row = rows[i];
+      const { path } = row;
+      return rowHtml(row, i, row.kind === "folder"
+        ? { focused: i === focus, loaded: counts.loaded.get(path), unsaved: counts.unsaved.get(path), changed: counts.changed.get(path) }
+        : { focused: i === focus, active: path === active, unsaved: unsaved.includes(path), changed: changed.get(path), tier: tierOf(row) });
+    });
     list.setAttribute?.("aria-activedescendant", `ws-row-${focus}`);
   }
 
@@ -133,9 +131,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
     let to = Math.max(0, Math.min(i, rows.length - 1));
     if (rows[to]?.kind === "why") to = Math.max(0, Math.min(to + (to > focus ? 1 : -1), rows.length - 1));
     focus = to;
-    const high = rowHeight();
-    if (focus * high < list.scrollTop) list.scrollTop = focus * high;
-    else if ((focus + 1) * high > list.scrollTop + list.clientHeight) list.scrollTop = (focus + 1) * high - list.clientHeight;
+    bringIntoSight(list, focus);
     draw();
   }
 
@@ -278,6 +274,8 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
   return {
     sync, load, wire, render, show,
     project: () => project,
+    /** All files that can be opened, also those that are no text by their ending. */
+    paths: () => [...files.map((f) => f.path), ...rest.filter((r) => !r.endsWith("/"))],
     setUnsaved(paths) {
       unsaved = paths;
       count();
