@@ -315,6 +315,19 @@ class CodingToolbox:
                 },
             },
             {
+                "name": "mem_search",
+                "description": "Find the files that fit a question, error message or report, best first, by its words, names and imports. For an exact piece of text use grep_code.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "top_k": {"type": "integer"},
+                        "skip": {"type": "integer", "description": "Leave out the first so many, to get the next ones."},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
                 "name": "read_file",
                 "description": "Read a workspace file (optionally bounded by 1-based start_line..end_line).",
                 "parameters": {
@@ -715,7 +728,7 @@ class CodingToolbox:
             # Unified Tool Registry: KV-OS discovery, mem.search, catalog.query, skills, Pi extensions, MCP client, Scouts & Subagents!
             reg = getattr(self.kernel, "tool_registry", None)
             if reg is not None:
-                unified = reg.dispatch_unified_tool(tname, a, actor=self.actor, view=self._view())
+                unified = reg.dispatch_unified_tool("mem.search" if tname == "mem_search" else tname, a, actor=self.actor, view=self._view())
                 if unified is not None:
                     return unified
             return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}

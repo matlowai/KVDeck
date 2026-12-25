@@ -49,6 +49,7 @@ from kvlink.studio import brick_fronts as bf
 from kvlink.studio import cloud_chat, servers
 from kvlink.studio import conversation
 from kvlink.studio import cuts
+from kvlink.studio import found_files as by_search
 from kvlink.studio import last_step
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.refused_call import MOST_REFUSALS
@@ -702,6 +703,8 @@ class StudioKernel:
         self._pending_edit_context: Optional[dict[str, Any]] = None
         self._last_kvlink_sample: Optional[dict[str, Any]] = None
         self.t3_tombstones: list[str] = []
+        self._size_of_project: dict[str, tuple[str, int]] = {}  # conversation -> (what may be seen, how many files that is)
+        self._found_for: dict[str, dict[str, Any]] = {}  # conversation -> what the search found for its first question (`found_files`)
         self._chat_ctx = threading.local()
         self._looked = threading.local()  # see `_looking`
         self.bus_revision: int = 1
@@ -1890,6 +1893,7 @@ class StudioKernel:
         scope: str = "all",
         hops: int = 1,
         top_k: int = 10,
+        skip: int = 0,
         seed_entities: Optional[Sequence[str]] = None,
         view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
@@ -1897,7 +1901,7 @@ class StudioKernel:
         eff_view = self.resolve_view(view, actor="agent")
         for _ in range(3):
             since = self.texts_so_far()
-            res = self._mem_search_once(query, eff_view, scope=scope, hops=hops, top_k=top_k, seed_entities=seed_entities)
+            res = self._mem_search_once(query, eff_view, scope=scope, hops=hops, top_k=top_k, skip=skip, seed_entities=seed_entities)
             # A file can be hidden or cut while the search runs. Its place and the numbers come from it too, so search again.
             if self.texts_so_far() == since and all(self.is_path_visible_in_view(str(h["path"]), eff_view) for h in res["hits"]):
                 unread = any(self.is_path_visible_in_view(rel, eff_view) for rel in list(self.mem_search.unread))
@@ -1905,7 +1909,7 @@ class StudioKernel:
         return {**res, "hits": [], "total_candidates": 0, "note": self.SEARCH_INCOMPLETE}
 
     def _mem_search_once(
-        self, query: str, eff_view: CallerView, *, scope: str, hops: int, top_k: int, seed_entities: Optional[Sequence[str]],
+        self, query: str, eff_view: CallerView, *, scope: str, hops: int, top_k: int, skip: int = 0, seed_entities: Optional[Sequence[str]],
     ) -> dict[str, Any]:
         q = str(query or "").strip()
         sync_stats = self._sync_mem_search_index()
@@ -1951,6 +1955,7 @@ class StudioKernel:
             scope=scope,
             hops=hops,
             top_k=top_k,
+            skip=skip,
             seed_entities=mapped_seeds,
             view_allow=_view_allow,
             view_asks_all=True,
@@ -2560,10 +2565,13 @@ class StudioKernel:
 
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         noted = self.record.begins("agent", str(tid), message)
-        noted.sent(self.active_bricks if eff_mode == "kv_os" else ())
         final_receipt: dict[str, Any] = {}
         deferred_done_payload: Optional[dict[str, Any]] = None
         try:
+            found = self._search_for(message, str(tid), self.model_view(tid), self.adapter.health()) if eff_mode == "kv_os" else None
+            noted.sent(self.active_bricks if eff_mode == "kv_os" else ())
+            if found:
+                yield ("files_found", {**found, "thread_id": tid, **({"session_id": session_id} if session_id is not None else {})})
             for ev_name, payload in runner.run(message, prior_turns=stopping.as_told(prior_turns)):
                 if scope is not None and scope.is_cancelled:
                     runner.abort()
@@ -8168,6 +8176,29 @@ class StudioKernel:
             self.emit("notice", {"text": res["error"], "brick_id": brick_id, "level": "warning"})
         return res
 
+    def about_the_project(self, view: CallerView, tid: str, shown: Collection[str], search: str = "mem.search", read: str = "read_workspace_file") -> tuple[list[str], set[str]]:
+        """(lines for the model, the files they name): that there is a project, how much of it the model sees, and what the search for the first question found."""
+        key = repr((view, self.guardrails.get_policy()))
+        seen, files = self._size_of_project.get(tid) or ("", 0)
+        if seen != key:  # counted once for a conversation: with thousands of files it takes a second
+            files = len(self.list_files(view=view, include_hashes=False))
+            self._size_of_project[tid] = (key, files)
+        lines = [by_search.the_project(self.workspace_root.name, files, len(shown), search, read)] if files else []
+        first = dict(self._found_for.get(tid) or {})
+        for part in ("next", "not_read"):
+            first[part] = [f for f in first.get(part) or () if f not in shown and self.is_path_visible_in_view(f, view)]
+        if left := by_search.for_the_model(first, shown, read):
+            lines.append(left)
+        return lines, {*first["next"], *first["not_read"]}
+
+    def _search_for(self, question: str, tid: str, view: CallerView, health: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        """The first question of a conversation loads the files that the search finds, if the person has switched that on (`found_files`)."""
+        how = str(self.config_store.get(by_search.SETTING))
+        if how == "off" or not self._adapter_holds_kv() or self.threads[tid].get("turns"):
+            return None
+        self._found_for[tid] = by_search.load_for(self, question, view, health, how)
+        return self._found_for[tid]
+
     def _build_live_os_memory_table(self, eff_view: CallerView, active: Sequence[Mapping[str, Any]]) -> str:
         """Compact live OS residency table prepended to T0 so the agent knows VRAM, RAM Warm & Graph state.
 
@@ -8197,6 +8228,7 @@ class StudioKernel:
             )
         if aside := self.files_aside(eff_view):
             lines.append(full_card.put_aside_line(aside))
+        lines += self.about_the_project(eff_view, str(getattr(self._chat_ctx, "thread_id", None)), {f for b in active for f in _files_of(b)})[0]
         if ram_warm:
             rw_items = [
                 f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
@@ -8820,6 +8852,28 @@ class StudioKernel:
             brick.update(id=number, entity_id=number, kind="file", title=Path(rel_posix).name)
             for key in ("slice_key", "slice_label", "source_chars", "asked"):
                 brick.pop(key, None)
+
+    def load_together(self, files: Sequence[str], view: CallerView, label: str) -> list[str]:
+        """Load these files as one step that one Undo takes back, also when an error ends it half way. A file that is gone, hidden or unreadable
+        by now is left out; the names that come back are the loaded ones. Nothing is compiled yet."""
+        with self._lock:
+            before = {"active_bricks": [bf.copy_of(b) for b in self.active_bricks], "vault_bricks": bf.copy_of(self.vault_bricks)}
+        had = [b["id"] for b in before["active_bricks"]]
+        done: list[str] = []
+        quiet, self._doing.quiet = getattr(self._doing, "quiet", False), True
+        try:
+            with self.defer_kv_sync(), self.graph.many_files():
+                for rel in files:
+                    with contextlib.suppress(OSError, ValueError, AccessDeniedByGuardrail, cuts.CutUnclear):
+                        self.mount_file(rel, actor=view.principal, view=view)
+                        done.append(rel)
+        finally:
+            self._doing.quiet = quiet
+            if [b["id"] for b in self.active_bricks] != had:
+                self._push_undo("kv_mount", label, before)
+                self._note_deck()
+                self.emit("state_sync", {"reason": "files_loaded", "bus_revision": self.bus_revision})
+        return done
 
     def mount_subdoc(
         self,
@@ -12762,6 +12816,7 @@ class StudioKernel:
                     scope=str(args.get("scope") or "all"),
                     hops=int(args.get("hops") if args.get("hops") is not None else 1),
                     top_k=int(args.get("top_k") if args.get("top_k") is not None else 10),
+                    skip=int(args.get("skip") or 0),
                     seed_entities=args.get("seed_entities"),
                     view=eff_view,
                 )
@@ -14590,7 +14645,7 @@ class StudioKernel:
             "\n### AVAILABLE STUDIO TOOLS (When useful, emit <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call> as it stands here, not in backticks)",
             "Core KV, Catalog & Workspace tools:",
             "- `catalog.query(plan)` — read-only typed JSON query over `bricks`, `benchmarks`, `residency`, `edges`, `facts`",
-            "- `mem.search(query, scope, hops, top_k)` — read-only Hybrid GraphRAG search (`Exact + 5-arg FTS5 + 1-hop PPR`, guardrail & horizon safe)",
+            "- `mem.search(query, scope, hops, top_k, skip)` — read-only Hybrid GraphRAG search (`Exact + 5-arg FTS5 + 1-hop PPR`, guardrail & horizon safe)",
             "- `kv.update_memory(ops)` — edit the in-KV `W0` Working Memory board (`add`, `update`, `resolve`, `remove`, `compact` across `verified_facts`, `active_hypotheses`, `call_graph_links`, `ruled_out`)",
             "- `kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)` — emit a ~120-200 tok Micro-Compact handoff capsule into `W0` before this turn is archived out of VRAM",
             "- `kv.apply_ids(action, ids, tier, slice_key, target)` — explicit ID-list mutation (`mount`, `evict`, `pin`, `offload`, `reload`, max 12 IDs, confirm-gated)",
@@ -15054,6 +15109,10 @@ class StudioKernel:
             model_id = req_model
         else:
             model_id = str(health.get("model_id") or getattr(active_adapter, "default_model", None) or "qwen4")
+        found: Optional[dict[str, Any]] = None
+        if use_native_kv and answerer is None and not (is_ephemeral or as_it_is) and (found := self._search_for(cleaned_msg, tid, chat_view, health)):
+            yield ("files_found", found)
+            health = active_adapter.health()  # the room is another one now
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         with self._lock:
@@ -15558,6 +15617,7 @@ class StudioKernel:
                                 "scope": raw_payload.get("scope"),
                                 "hops": raw_payload.get("hops"),
                                 "elapsed_ms": raw_payload.get("elapsed_ms"),
+                                **by_search.how_many(raw_payload),
                                 "hits": [
                                     {
                                         "path": h.get("path"),
@@ -15785,6 +15845,7 @@ class StudioKernel:
             "config_receipt": config_receipt,
             "ephemeral": is_ephemeral,
             "persisted": not is_ephemeral,
+            **({"files_found": {k: v for k, v in found.items() if k != "next"}} if found else {}),
             **({"second_reader": second_note} if second_note else {}),
             **({"answered_by": cloud_chat.receipt(answerer, ended_rounds, composed, read_files)} if answerer is not None else {}),
             **({"broke_off": str(broke)} if broke else {}),

@@ -647,6 +647,21 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="load_found_files",
+        group="keystone",
+        label="Load the files a question needs",
+        kind="select",
+        default="off",
+        choices=("off", "100k", "200k", "all"),
+        description=(
+            "At the first question of a conversation KVDeck searches the project and loads what it finds, best first: up to "
+            "100,000 or 200,000 tokens, or all that the server has room for. The first answer "
+            "begins later for it: about 10 seconds with 100,000 tokens on a free server, minutes with all or on a busy one. "
+            "Nothing that you have loaded leaves for it, and Undo takes it back. The coding agent keeps these files as long as the server "
+            "has room for them."
+        ),
+    ),
+    ConfigField(
         key="needed_files",
         group="keystone",
         label="Remember which files were needed",

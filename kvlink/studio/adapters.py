@@ -2578,6 +2578,9 @@ class HeliosAdapter:
             known.update(self._reloaded, self._away)
             if known or found:
                 inventory = self.list_engine_bricks()
+                if inventory.get("status") == 503:  # a busy server is slow to answer: asked once more, with time, before the answer is given up
+                    code, said = self._get_json("/v1/kv/bricks", timeout=30)
+                    inventory = {"status": code, "data": said}
                 rows = inventory.get("data", inventory).get("bricks")
                 if isinstance(rows, list):
                     plan.resident = {row["brick_id"] for row in rows}

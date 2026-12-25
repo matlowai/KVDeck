@@ -29,7 +29,7 @@ from typing import Any, Mapping, Optional, Sequence
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_behind, shown_name, with_shown_names
-from kvlink.studio import stopping
+from kvlink.studio import found_files, stopping
 from kvlink.studio.cut_note import cut_at_line
 
 try:
@@ -100,7 +100,7 @@ CORE_DISCOVERY_AND_KVOS_SPECS: list[dict[str, Any]] = [
         "name": "mem.search",
         "group": "kvos",
         "summary": "Hybrid Exact + FTS5 BM25 + 1-hop PPR symbol/file search across workspace.",
-        "schema": {"type": "object", "properties": {"query": {"type": "string"}, "top_k": {"type": "integer"}}, "required": ["query"]},
+        "schema": {"type": "object", "properties": {"query": {"type": "string"}, "top_k": {"type": "integer"}, "skip": {"type": "integer"}}, "required": ["query"]},
     },
     {
         "name": "catalog.query",
@@ -619,10 +619,10 @@ class StudioToolRegistry:
             return self.load_skill_brick(str(args.get("name") or ""), tier=str(args.get("tier") or "T3"))
         if tname == "mem.search":
             eff_view = self.kernel.resolve_view(view, actor=actor)
-            res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), view=eff_view)
+            res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), skip=int(args.get("skip") or 0), view=eff_view)
             hits = res.get("hits") or []
             txt = "\n".join(f"- {shown_name(h.get('path'))} (L{h.get('line_start')}-{h.get('line_end')}, score={h.get('score')})" + (f" {h['at']}" if h.get("at") else "") for h in hits)
-            txt = "\n".join(x for x in (txt or "No hits.", res.get("note")) if x)
+            txt = "\n".join(x for x in (txt or "No hits.", found_files.how_many(res).get("not_shown"), res.get("note")) if x)
             return {"ok": True, "tool": "mem.search", "hits": hits, "raw_text": txt, "summary": f"{len(hits)} mem.search hit(s)", "mutated_paths": []}
         if tname == "catalog.query":
             eff_view = self.kernel.resolve_view(view, actor=actor)

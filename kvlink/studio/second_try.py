@@ -35,7 +35,7 @@ except ImportError:  # Windows
 Files = dict[str, Optional[bytes]]  # None: there is no such file
 
 IN_A_SECOND_TRY = frozenset({
-    "read_file", "list_files", "grep_code", "edit_file", "write_file", "run_command", "kv_w0_pin", "kv_w0_unpin", "kv_offload",
+    "read_file", "list_files", "grep_code", "mem_search", "edit_file", "write_file", "run_command", "kv_w0_pin", "kv_w0_unpin", "kv_offload",
 })
 MOST_BYTES = 8_000_000  # of the files that are set aside
 MOST_EDITS = 40_000  # characters of the failed edits that are shown

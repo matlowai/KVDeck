@@ -344,12 +344,14 @@ export function createSettingsModalController({
       <div id="set-compose-mode-row" class="setting-row" hidden></div>
       <div id="set-second-reader-row" class="setting-row" hidden></div>
       <div id="set-second-try-row" class="setting-row" hidden></div>
+      <div id="set-load-found-files-row" class="setting-row" hidden></div>
       <div id="set-needed-files-row" class="setting-row" hidden></div>
       <div id="set-needed-files-line" class="setting-row" hidden></div>
     `;
     renderChoiceRow(host.querySelector("#set-compose-mode-row"), "compose_mode");
     renderChoiceRow(host.querySelector("#set-second-reader-row"), "second_reader");
     renderChoiceRow(host.querySelector("#set-second-try-row"), "second_try");
+    renderChoiceRow(host.querySelector("#set-load-found-files-row"), "load_found_files");
     renderChoiceRow(host.querySelector("#set-needed-files-row"), "needed_files");
     showRecord(host.querySelector("#set-needed-files-line"));
 

@@ -62,10 +62,10 @@ DEFAULT_CONTEXT_MODE: str = "kv_os"
 # KVDeck-OS checkpoint policy and file working set
 MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
-# Off until a comparison is won. On: how many files stay loaded, how much of a file or an output is shown and when the talk is
+# On: how many files stay loaded, how much of a file or an output is shown and when the talk is
 # folded follow what the connected server says of its context and its free pages (`agent_room`). A server that does not say: the
 # fixed numbers here.
-ROOM_FROM_SERVER: bool = False
+ROOM_FROM_SERVER: bool = True
 WHOLE_IN_FRONT: str = "THIS FILE IS IN FRONT OF YOU, WHOLE"
 TARGET_TAIL_TOKENS: int = 7_500
 TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
@@ -1736,6 +1736,10 @@ class KVOSPolicy:
             mem_table_lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_list))
         if aside:
             mem_table_lines.append(put_aside_line(aside))
+        if hasattr(self.kernel, "about_the_project"):
+            told, named = self.kernel.about_the_project(view, str(self.thread_id), here, "mem_search", "read_file")
+            mem_table_lines += told
+            files |= named
         try:
             g_snap = self.kernel.guardrails.get_summary() if hasattr(self.kernel, "guardrails") else {}
             rw_pats = g_snap.get("rw_patterns") or []
@@ -3024,7 +3028,7 @@ class CodingAgentRunner:
                         round_had_code_edit = True
                     elif call["name"] == "run_command":
                         round_had_cmd = True
-                    elif call["name"] in ("read_file", "list_files", "grep_code"):
+                    elif call["name"] in ("read_file", "list_files", "grep_code", "mem_search"):
                         round_had_read = True
                     tc_rel_start = _rel_ms()
                     live_tc_sid = f"live_tc_r{round_idx}_{len(tool_events)}_{int(time.time() * 1000) % 100000}"

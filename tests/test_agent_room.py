@@ -101,9 +101,10 @@ def opening(k: StudioKernel) -> str:
     return k.adapter.sent[-1]["messages"][1]["content"]
 
 
-def test_the_switch_is_off_and_then_the_fixed_limits_hold(k, monkeypatch) -> None:
+def test_with_the_switch_off_the_fixed_limits_hold(k, monkeypatch) -> None:
     monkeypatch.undo()
-    assert ap.ROOM_FROM_SERVER is False
+    assert ap.ROOM_FROM_SERVER is True
+    monkeypatch.setattr(ap, "ROOM_FROM_SERVER", False)
     assert ap.CodingAgentRunner(k).policy.room is None and ap.CodingAgentRunner(k).n_ctx == ap.KVOS_CONTEXT_WINDOW
     load(k, 6, 9_000)
     policy = ap.KVOSPolicy(k, [])

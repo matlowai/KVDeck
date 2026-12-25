@@ -68,6 +68,10 @@ def _lone_name(query: str) -> str:
     return q if re.fullmatch(r"\S*\w\S*", q) else ""
 
 
+def _any_case(name: str) -> "re.Pattern[str]":
+    return re.compile(rf"(?<!\w){re.escape(name)}(?!\w)", re.IGNORECASE)
+
+
 def _line_with(chunk: Mapping[str, Any], names: Sequence[str]) -> Optional[Tuple[int, str]]:
     """(line number in the file, the text from that line on) where a piece sets one of these names, or else first has it."""
     text = str(chunk["text"])
@@ -637,7 +641,7 @@ class StudioMemSearchIndex:
         rows: Dict[str, List[Any]] = {}
         pieces = "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks"
         if len(names) <= FEW_NAMES:  # files without any of the names or paths can get no point below
-            some = self._files_with(names, paths) & allowed_ids
+            some = self._files_with(names, paths, lone) & allowed_ids
             found = (r for eid in some for r in self._conn.execute(f"{pieces} WHERE brick_entity_id = ? ORDER BY rowid", (eid,)).fetchall())
         else:
             found = iter(self._conn.execute(f"{pieces} ORDER BY rowid"))
@@ -682,6 +686,7 @@ class StudioMemSearchIndex:
                 for eid, ch in found:
                     give(eid, 1.0 + 0.5 / len(held), ch)
         if lone:
+            any_case = _any_case(lone)
             for eid, chunks in rows.items():
                 had = points.get(eid, 0.0)
                 holds = [ch for ch in chunks if word[lone].search(ch["text"])]
@@ -689,30 +694,42 @@ class StudioMemSearchIndex:
                     points[eid] = 2.1 + had / 10
                     if eid not in best or not word[lone].search(best[eid]["text"]):
                         best[eid] = dict(holds[0])
+                elif not holds and had < 2.0:  # the name with other capitals: behind every file that has it as it was asked for
+                    for ch in chunks:
+                        if other := any_case.search(ch["text"]):
+                            defines = (ch["kind"] == "symbol" and ch["symbol"] == other[0]) or next(code_names.definitions(ch["path"], ch["text"], other[0]), None) is not None
+                            give(eid, 2.0 if defines else 1.9, ch)
+                            if points[eid] == (2.0 if defines else 1.9) and "asked" not in best[eid]:
+                                best[eid]["asked"] = [other[0]]
         shown = [lone] if lone else sorted(names, key=lambda w: (-len(w), w))
         for ch in best.values():
-            ch["asked"] = shown
+            ch.setdefault("asked", shown)
         return points, best
 
     def _holders(self, name: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate) -> Tuple[Dict[str, float], Dict[str, Dict[str, Any]]]:
         """Like `_named_search` for one name that may stand in most files: one pass, and only over the pieces with it."""
         points: Dict[str, float] = {}
         best: Dict[str, Dict[str, Any]] = {}
-        word = _word(name)
+        word, any_case = _word(name), _any_case(name)
         for r in self._conn.execute(
-            "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks WHERE instr(text, ?) ORDER BY rowid", (name,)
+            "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks "
+            "WHERE instr(text, ?) OR instr(lower(text), ?) ORDER BY rowid", (name, name.lower())
         ):
             eid = r["brick_entity_id"]
-            if points.get(eid, 0.0) > 2.2 or eid not in allowed_ids or not word.search(r["text"]) or not allow_fn(r["path"], _tags(r["tags_json"])):
+            if points.get(eid, 0.0) > 2.2 or eid not in allowed_ids or not allow_fn(r["path"], _tags(r["tags_json"])):
                 continue
-            defines = (r["kind"] == "symbol" and r["symbol"] == name) or next(code_names.definitions(r["path"], r["text"], name), None) is not None
-            value = 2.3 if defines else 2.2
+            as_asked = word.search(r["text"])
+            if not (at := as_asked or any_case.search(r["text"])):
+                continue
+            written = at[0]
+            defines = (r["kind"] == "symbol" and r["symbol"] == written) or next(code_names.definitions(r["path"], r["text"], written), None) is not None
+            value = (2.3 if defines else 2.2) if as_asked else (2.0 if defines else 1.9)  # with other capitals: behind every file that has it as it was asked for
             if value > points.get(eid, 0.0):
-                points[eid], best[eid] = value, {**dict(r), "asked": [name]}
+                points[eid], best[eid] = value, {**dict(r), "asked": [written]}
         return points, best
 
-    def _files_with(self, names: Set[str], paths: Sequence[str]) -> Set[str]:
-        """The files that hold one of these names, or have one of these paths. SQLite looks, so no text has to be fetched."""
+    def _files_with(self, names: Set[str], paths: Sequence[str], any_case: str = "") -> Set[str]:
+        """The files that hold one of these names (`any_case`: with any capitals), or have one of these paths. SQLite looks, so no text has to be fetched."""
         out: Set[str] = set()
         if paths:
             for r in self._conn.execute("SELECT DISTINCT brick_entity_id, path FROM chunks"):
@@ -720,8 +737,9 @@ class StudioMemSearchIndex:
                 if any(low == q or low.endswith("/" + q) for q in paths):
                     out.add(r["brick_entity_id"])
         if names:
-            holds = " OR ".join(["instr(text, ?)"] * len(names))
-            out.update(r["brick_entity_id"] for r in self._conn.execute(f"SELECT DISTINCT brick_entity_id FROM chunks WHERE {holds}", tuple(names)))
+            holds = " OR ".join(["instr(text, ?)"] * len(names) + ["instr(lower(text), ?)"] * bool(any_case))
+            asked = (*names, *([any_case.lower()] if any_case else ()))
+            out.update(r["brick_entity_id"] for r in self._conn.execute(f"SELECT DISTINCT brick_entity_id FROM chunks WHERE {holds}", asked))
         return out
 
     @staticmethod
@@ -742,42 +760,47 @@ class StudioMemSearchIndex:
                 give(3.0 if holders else 2.0, ch)
 
     def _fts_search(
-        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
+        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate, most: Optional[int] = 500
     ) -> Tuple[Dict[str, float], Dict[str, List[Dict[str, Any]]]]:
         toks = list(dict.fromkeys(tokenize_code_and_prose(query)))
         if not toks or not allowed_ids:
             return {}, {}
         fts_expr = " OR ".join(f'"{t}"' for t in toks)
         cur = self._conn.cursor()
+        places: List[Tuple[int, float]] = []  # the best pieces of files that may be seen: hidden ones take nobody's place
         try:
-            rows = cur.execute(
+            for r in cur.execute(
                 """
-                SELECT c.chunk_id, c.brick_entity_id, c.path, c.symbol, c.text, c.line_start, c.line_end,
-                       c.tags_json,
-                       bm25(chunks_fts, 0.0, 0.0, 1.0, 3.0, 1.0) AS rank_score
+                SELECT c.fts_rowid, c.brick_entity_id, c.path, c.tags_json, bm25(chunks_fts, 0.0, 0.0, 1.0, 3.0, 1.0) AS rank_score
                 FROM chunks_fts
                 JOIN chunks c ON c.fts_rowid = chunks_fts.rowid
                 WHERE chunks_fts MATCH ?
                 ORDER BY rank_score ASC
-                LIMIT 500
                 """,
                 (fts_expr,),
-            ).fetchall()
+            ):
+                if r["brick_entity_id"] in allowed_ids and allow_fn(r["path"], _tags(r["tags_json"])):
+                    places.append((r["fts_rowid"], float(r["rank_score"])))
+                    if len(places) == most:
+                        break
         except sqlite3.OperationalError:
             return {}, {}
 
+        texts: Dict[int, Dict[str, Any]] = {}
+        for at in range(0, len(places), 900):
+            some = [row for row, _ in places[at : at + 900]]
+            for r in cur.execute(
+                "SELECT fts_rowid, chunk_id, brick_entity_id, path, symbol, text, line_start, line_end, tags_json "
+                f"FROM chunks WHERE fts_rowid IN ({','.join('?' * len(some))})", some,
+            ):
+                texts[r["fts_rowid"]] = dict(r)
+
         brick_scores: Dict[str, float] = {}
         brick_chunks: Dict[str, List[Dict[str, Any]]] = {}
-        for r in rows:
-            eid = r["brick_entity_id"]
-            if eid not in allowed_ids:
-                continue
-            tags = _tags(r["tags_json"])
-            if not allow_fn(r["path"], tags):
-                continue
-            pos_score = -float(r["rank_score"]) + 1e-6
-            brick_chunks.setdefault(eid, []).append(dict(r))
-            brick_scores[eid] = max(brick_scores.get(eid, 0.0), pos_score)
+        for row, rank in places:
+            eid = texts[row]["brick_entity_id"]
+            brick_chunks.setdefault(eid, []).append({**texts[row], "rank_score": rank})
+            brick_scores[eid] = max(brick_scores.get(eid, 0.0), -rank + 1e-6)
         return brick_scores, brick_chunks
 
     def _ppr_graph_search(
@@ -862,6 +885,7 @@ class StudioMemSearchIndex:
         scope: str = "all",
         hops: int = 1,
         top_k: int = 10,
+        skip: int = 0,
         seed_entities: Optional[Sequence[str]] = None,
         exclude_entity_ids: Optional[Sequence[str]] = None,
         view_allow: Optional[GuardrailPredicate] = None,
@@ -869,12 +893,13 @@ class StudioMemSearchIndex:
     ) -> Dict[str, Any]:
         """Run Hybrid GraphRAG RRF (`Exact + 5-arg FTS5 + Hub-Normalized 1-hop PPR`).
 
+        `skip`: leave out the first so many hits, to get the next ones.
         `view_asks_all`: `view_allow` begins with what the filter of the index asks, so that one is not asked before it.
         """
         t0 = time.perf_counter()
         eff_scope = scope if scope in ("all", "workspace", "libraries") else "all"
         eff_hops = max(0, min(2, int(hops)))
-        eff_k = max(1, min(30, int(top_k)))
+        eff_k, skip = max(1, int(top_k)), max(0, int(skip))
         w = {"exact": 2.2, "fts5": 1.1, "ppr_graph": 1.0}
         ask_once: Dict[Tuple[str, Tuple[str, ...]], bool] = {}  # one answer per file for this one search, not longer
         ask = view_allow if view_asks_all and view_allow is not None else self._effective_allow(view_allow)
@@ -902,7 +927,7 @@ class StudioMemSearchIndex:
                 }
 
             exact_scores, exact_chunks = self._exact_match_search(query, allowed_ids, allow_fn)
-            fts_scores, fts_chunks = self._fts_search(query, allowed_ids, allow_fn)
+            fts_scores, fts_chunks = self._fts_search(query, allowed_ids, allow_fn, None if skip + eff_k > 30 else 500)
 
             ppr_seeds: Dict[str, float] = {}
             for sid in seed_entities or ():
@@ -937,7 +962,7 @@ class StudioMemSearchIndex:
                     rrf_totals[eid] = rrf_totals.get(eid, 0.0) + points
                     rrf_parts.setdefault(eid, {})["named"] = round(points, 5)
 
-            ranked_eids = sorted(rrf_totals.items(), key=lambda kv: (-kv[1], kv[0]))[:eff_k]
+            ranked_eids = sorted(rrf_totals.items(), key=lambda kv: (-kv[1], kv[0]))[skip:skip + eff_k]
             hits: List[Dict[str, Any]] = []
             for eid, total_score in ranked_eids:
                 b = bricks_map[eid]
@@ -984,6 +1009,8 @@ class StudioMemSearchIndex:
                 "scope": eff_scope,
                 "hops": eff_hops,
                 "total_candidates": len(allowed_ids),
+                "found": len(rrf_totals),
+                "skipped": skip,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "hits": hits,
             }
