@@ -56,6 +56,8 @@ Our best explanation so far: the model ties a line to its file only after it has
 
 Muse Glimmer 1.5 30B and Inkling 2 Mini show the same fault. The same repair brings their values back: **compile each new file behind the files that are already loaded.** Muse still mixes up the order of the files after a shuffle, and its test was small.
 
+On December 25 we had to correct a guess of ours. Qwen4 keeps a running summary next to the KV cache, and we had come to suspect that this summary was to blame. It is not needed. Qwen3-8B, an ordinary model with attention only, got 31 of 64 right when three of eight files had been compiled alone. Normal reading got 55, and so did the three files compiled again behind their neighbours. (64 questions, one run, thinking on. They ask for a name that two loaded files set differently.)
+
 → [Other models](other-models.md)
 
 There is a limit that we have to state plainly. Suppose a file that stood in front is taken out later. Can the bricks behind it still quote wording that they shared with it? **No, not if the files look alike.** Of 12 paragraphs from look-alike sheets, none came back word for word, and normal reading got all 14 of its own. Real library files did not suffer: 24 of 24. Real files that are nearly identical did: 23 of 32, against 29 of 32. **Since the afternoon of December 22, KVDeck Studio repairs this by itself:** when a file leaves, it compiles only those bricks again that shared wording with it. On the nearly identical files that brought copies from 19 of 32 to 28 of 32 through Studio. The same files as plain text got 29.

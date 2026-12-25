@@ -102,7 +102,7 @@ The model is a community build of Qwen4-35B-A3B. It carries a switch that makes 
 - **Right after an edit** the first token can come later than with a prompt cache, because the changed file is read when you ask. [Times for everyday work](docs/journey/real-codebases.md#everyday-work-timed-fairly).
 - **Old text stays on your disk.** Undo works after a restart, so the text from before an edit is kept, also after you close KVDeck. The files stored behind an edited one can hold traces of the old text until they are stored again, shortly after the next answer. "Forget" removes a file's text from Undo and from the engine, but not from recorded chats. [What stays where](docs/STUDIO.md#what-stays-on-your-disk).
 - **Hidden files are hidden from the model's file tools and searches.** What a command prints is not checked. If a project holds secrets, work on a copy.
-- **One model.** Nearly all our tests used Qwen4-35B-A3B. With others we have [small tests only](docs/journey/other-models.md).
+- **One model.** Nearly all our tests used Qwen4-35B-A3B. With others we have [small tests only](docs/journey/other-models.md). The main fault, files that were stored without their neighbours, was the same in all four others that we tried.
 
 It is alpha software. Commands and file formats change.
 

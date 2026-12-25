@@ -60,6 +60,16 @@ The misses at the server are mostly files that were compiled late and then moved
 
 Muse ran in our own PyTorch test engine with its 4-bit weights, not in KVDeck. One run per model.
 
+**Also without recurrent layers, on real files** (December 25, 2026). Eight real files, three of them compiled behind the opening text only, as law 10 wants it. 64 questions for a name that another loaded file sets to another value, thinking on. Right answers, one run:
+
+| Model | Normal reading | Three files under the old law | The three compiled again behind the others |
+|---|---|---|---|
+| Qwen3-8B, attention only | 55 | 31 | 55 |
+| Inkling 2 Mini, no recurrent layers | 60 | 28 | 60 |
+| Qwen3.5-4B, 24 of 32 layers recurrent | 57 | 21 | 55 |
+
+Names that only one file sets lose less (33 questions, same order of columns): Qwen3-8B 32 / 31 / 32; Inkling 33 / 30 / 33; Qwen3.5-4B 33 / 25 / 32. In all 64 questions the file with the other value stood in front of the asked one; the other order is not tested. Not tested either: Muse and Gemma 4 with these files, and how often this happens in use. The two Qwen models ran in our own PyTorch test engine. [The whole story, with a wrong guess of ours](journey/other-models.md#december-25-real-files-and-a-wrong-guess).
+
 **Still wrong on Muse:** the file order. After a new order, bricks under the new rule got the first and last file right in 2 of 8 cases, normal reading in 8 of 8. In all 6 cases with a wrong first file, Muse named the file that was compiled first.
 
 With setting names of their own, Inkling's bricks under the old law got 83 of 96. Questions like that hide most of the fault.
@@ -94,6 +104,8 @@ With setting names of their own, Inkling's bricks under the old law got 83 of 96
 | 8 Most relevant file last | Open | Open | Open | Open | Open |
 | 9 Only name what is loaded | Open | Open | Open | Open | Open |
 | 10 Same text in front of every brick | **Wrong** | **Wrong**, small run | **Wrong** | Possibly wrong, open | Possibly wrong, open |
+
+Law 10 is also **wrong** for Qwen3-8B and Qwen3.5-4B (December 25, above). The other nine have not been tried on them.
 
 Order: Muse and Inkling first, then Gemma 4. Qwen2.5 and Llama 3 come last. On Muse only law 10 has been tried so far.
 

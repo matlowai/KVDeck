@@ -2001,7 +2001,7 @@
           </div>
           <div class="catch-card">
             <h3><a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/inside-a-brick.md">Inside a brick</a></h3>
-            <p>The content stays. The lines lose the name of their file. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/other-models.md">Muse and Inkling do it too.</a></p>
+            <p>The content stays. The lines lose the name of their file. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/other-models.md">Four other models do it too, one of them with attention only.</a></p>
           </div>
           <div class="catch-card">
             <h3><a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/what-did-not-work.md">What did not work</a></h3>
@@ -3008,7 +3008,9 @@
           invalidates the entire suffix prefix cache, forcing seconds of redundant prefill compute on every iteration.
           Naive independent KV concatenation fails even harder: without warm-manifold grounding, recurrent state
           reconciliation, and seam-valid tokenization, hybrid linear-sparse models suffer severe attention drift and
-          multi-thousand-token verification loops.
+          multi-thousand-token verification loops. Models with attention only are not spared: files stored without their
+          neighbours lose values there too
+          (<a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/other-models.md">measured on Qwen3-8B</a>).
         </p>
         <p>
           KVDeck separates GPU memory into an immutable system primer (<code>T0</code>), a mutable workspace state

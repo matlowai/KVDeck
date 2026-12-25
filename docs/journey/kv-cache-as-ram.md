@@ -40,7 +40,7 @@ Compiling each file behind the files already loaded is a simple form of linking.
 | What happens when the *first* file of a workspace is removed? | **A fault that Studio now repairs.** Values were right after removals. But a brick cannot quote wording that it shared with the removed file. Studio now compiles such bricks again, or sends them as text while it does. [Before and after](how-a-perfect-law-fell.md#when-a-file-leaves) |
 | How good are bricks on ordinary codebases, taken as they are? | **As good as normal reading in a first test** of [four projects](real-codebases.md), one run each |
 | And without thinking? | **Weaker.** "Which file has the largest value?", after the largest was taken out: 35 of 83, normal reading 49 of 83 |
-| Other models? | **Open** for Gemma 4, Qwen2.5 and Llama 3. [Muse still mixes up file order](other-models.md) |
+| Other models? | **The same fault in all four that got hard questions,** also in Qwen3-8B, which has attention only. [The numbers](other-models.md). **Open** for Gemma 4, Qwen2.5 and Llama 3. Muse still mixes up file order |
 | The other nine laws? | **Open.** [None has been tested again](../ENGINE_LAWS_STATUS.md) with look-alike files |
 
 ## Earlier work by others
