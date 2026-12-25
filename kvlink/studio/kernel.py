@@ -15059,7 +15059,7 @@ class StudioKernel:
         reg = getattr(self, "tool_registry", None)
         return reg is not None and reg.can_dispatch(name)
 
-    def _reader_for_calls(self) -> written_calls.WrittenCalls:
+    def _reader_for_calls(self, own_forms: str = "") -> written_calls.WrittenCalls:
         """Reads the calls that a model writes into one answer of this chat."""
         reg = getattr(self, "tool_registry", None)
         with self._lock:
@@ -15069,7 +15069,7 @@ class StudioKernel:
         def wants(tool: str, key: str) -> Optional[str]:
             return ("string" if key in _CORE_TEXT_ARGUMENTS else None) if tool in _CORE_CHAT_TOOLS | _AGENTS_READERS else declared(tool, key)
 
-        return written_calls.WrittenCalls(self._is_chat_tool, wants)
+        return written_calls.WrittenCalls(self._is_chat_tool, wants, own_forms)
 
     def _read_with_agents_tool(self, name: str, args: Mapping[str, Any], view: CallerView) -> dict[str, Any]:
         """`read_file`, `list_files` or `grep_code` for the chat, with the chat's view."""
@@ -15611,7 +15611,7 @@ class StudioKernel:
         noted = self.record.begins("chat", tid, cleaned_msg, chat_view)
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         most_rounds = max(1, int(max_rounds)) if enable_tools and max_rounds is not None else None if enable_tools else 1
-        repeats, why_last, only_said = last_step.Repeats(), "", False
+        repeats, why_last, only_said, own_form = last_step.Repeats(), "", False, False
         unreadable = unreadable_in_a_row = 0  # answers with a tool call that nobody could read
         final_answer = ""
         last_stats: dict[str, Any] = {}
@@ -15758,7 +15758,7 @@ class StudioKernel:
                     messages = composed["messages"]
 
                     content_acc = []
-                    call_filter = self._reader_for_calls()  # also without tools: a model may call all the same, and nobody wants to read that
+                    call_filter = self._reader_for_calls(("once_more" if own_form else "ask") if enable_tools else "")  # also without tools: a model may call all the same, and nobody wants to read that
                     native_calls: list[dict[str, Any]] = []
                     think_from = len(think_acc)
                     stream_req_id = f"{turn_id}_r{round_idx}"
@@ -16025,11 +16025,11 @@ class StudioKernel:
                     unread, empty = list(call_filter.errors), not "".join([*content_acc, tail]).strip()
                     if empty and not calls and not unread and written_calls.holds_a_call("".join(think_acc[think_from:])):
                         unread = [written_calls.IN_THINKING]
-                    if enable_tools and not calls and not unread and written_calls.ends_in_a_call("".join([*content_acc, tail]), self._is_chat_tool):
-                        unread = [written_calls.OWN_FORM]
+                    own, asked_before = {written_calls.OWN_FORM, written_calls.MADE_UP} & set(unread), own_form
+                    own_form = bool(own) or own_form
                     if enable_tools and not calls and not unread and not only_said and written_calls.only_said("".join([*content_acc, tail])):
                         unread, only_said = [written_calls.ONLY_SAID], True  # asked for once in an answer: it may be meant as it stands
-                    ask_again = bool(unread) and not calls and not last_round and not round_stats.get("cutoff")
+                    ask_again = bool(unread) and not calls and not last_round and not round_stats.get("cutoff") and not (own and asked_before)
                     if not enable_tools and (calls or unread):
                         tail += ("" if empty else "\n\n") + written_calls.TOOLS_OFF
                     elif last_round and (calls or unread or why_last and empty):

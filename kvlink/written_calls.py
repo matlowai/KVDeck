@@ -31,6 +31,7 @@ MOST_CALLS = 100  # against a reply that goes round in circles; the model is tol
 FORM = 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
 BROKEN_OFF = "it breaks off before its end"
 OWN_FORM = "it is in a form that is not known here"
+MADE_UP = "it is in a form that is not known here, and what stood behind it as a result was written by you: nothing was run and nothing was read"
 ONLY_SAID = "you wrote that you will look something up, and then ended without a tool call"
 IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
 TOOLS_OFF = "(The model asked for a tool. Tools are off for this question, so nothing was run.)"
@@ -65,6 +66,19 @@ _BEGINNINGS = ("<tool_call>", "</tool_call>", "[tool_call]", "[/tool_call]", "[T
 _PART_OF_A_TAG = re.compile(rf"</?{_NS}[\w-]*(?:\s*=[^<>\n]*|\s[^<>\n]*)?")
 _MAY_BEGIN = re.compile(r"<(?:[|/\w\uff5c]|\Z)|\[(?:/?[tT]|/?\Z)|assistant to=")  # quick, for texts full of brackets
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+# A call in a form of the model's own. Every form is another one, so this asks for no form, only for the place of the name:
+# `<NAME>`, `[NAME {...}]`, `<tool_call NAME>`, `<tool_use>{"name": "NAME"`, `<multitool_call><tool_name>NAME`, `[{"name": "NAME"`.
+_LINE_BEGINS = re.compile(r"^[ \t]*(?=[<\[{])", re.M)
+_NAME = r"[\"']?([A-Za-z][\w.\-]*)[\"']?"
+_NAME_IS_A_MARK = re.compile(rf"[<\[]\s*{_NAME}\s*(?=[>{{(\[]|\s[\w-]+=)")
+_NAME_IN_A_MARK = re.compile(rf"(?:<[^<>\n]{{1,60}}>\s*)*<[\w-]*(?:tool|call|invoke|function)[\w-]*[\s=]+(?:name=|code=)?{_NAME}[^<>\n]*>?")
+_NAME_BEHIND_A_KEY = re.compile(r"(?:\"(?:name|tool|tool_name|function)\"\s*:\s*\"|<(?:tool_name|name|function)>\s*)([\w.\-]+)")
+_ARGUMENTS = re.compile(r"\"(?:arguments|args|parameters|params|input)\"\s*:")
+_NAME_COMES = 240  # signs from the beginning of the markup; the farthest name of the real ones stood at 45
+_WORDS_BETWEEN = 3  # so many words outside quotes, marks and values may be left over in markup; more is a sentence
+_A_RESULT = re.compile(r"<[\w-]*(?:response|results?|output)\b|\"(?:type|role)\"\s*:\s*\"(?:text|tool_result|tool_reference|tool)\"", re.I)
+_RESULTS_BEGIN = re.compile(r"[>\]}][ \t]*\n\s*(?:\*\*|#+ *|\()?(?:tool )?(?:results?|outputs?|response|returned|ergebnis(?:se)?)\b[^\n]{0,40}\n", re.I)
 
 Wants = Callable[[str, str], Optional[str]]
 
@@ -126,14 +140,102 @@ def _from_object(obj: Any, to: Optional[str]) -> dict[str, Any]:
     return {"name": name.strip(), "arguments": args}
 
 
+def _names_a_tool(head: str, known: Callable[[str], bool]) -> bool:
+    if re.match(r"\[[^\]\n]*\]\(", head):
+        return False  # a link
+    of_a_tool = head[0] in "[{" or re.match(r"<[^<>\n]*(?:tool|call|invoke|function)", head)  # another mark can hold a name too
+    if re.match(r"\[?\s*\{", head) and not _ARGUMENTS.search(head):
+        return False  # an object with a name, such as a package
+    found = (_NAME_IS_A_MARK.match(head), _NAME_IN_A_MARK.match(head), _NAME_BEHIND_A_KEY.search(head) if of_a_tool else None)
+    return any(m and known(m.group(1).strip(".-")) for m in found)
+
+
+def _only_markup(text: str, known: Callable[[str], bool]) -> bool:
+    """No sentence stands between the pieces. Also for a beginning: what is open at the end counts as closed."""
+    text = re.sub(r'"(?:\\.|[^"\\])*(?:"|\\?\Z)', "", text, flags=re.S)
+    text = re.sub(r"<(?:parameter|arg)\b[^<>]*>[^<>]*", "", text)  # its end mark is not always there
+    text = re.sub(r"<([\w.:-]+)[^<>]*>[^<>]*(?:</\1[^<>]*>|</?[\w.:-]*\Z|\Z)", "", text)
+    text = re.sub(r"<[^<>\n]*(?:>|\Z)", "", text)
+    words = re.sub(r"[\[\]{}(),:=|/\s]+|\b(?:true|false|null|\d[\d.]*)\b", " ", text).split()
+    return sum(not known(x.strip(".-")) for x in words) <= _WORDS_BETWEEN
+
+
+def _wrote_its_result(text: str, known: Callable[[str], bool]) -> bool:
+    """Behind the markup comes a line such as "Results:", and then what the model thinks that the tool would say."""
+    m = _RESULTS_BEGIN.search(text)
+    return bool(m) and _only_markup(text[: m.start() + 1], known)
+
+
+class _OwnForms:
+    """Holds back text that begins as a call in a form of the model's own does, until it is clear whether it goes on to the end that way.
+
+    Then nobody reads markup, or a "result" that the model has written itself. Other text passes at once."""
+
+    def __init__(self, known: Callable[[str], bool]) -> None:
+        self._known, self._held, self._sure, self._looked = known, "", False, 0
+        self._line_begins, self._blocks = True, 0
+
+    def _let_through(self, n: int) -> str:
+        out, self._held = self._held[:n], self._held[n:]
+        self._sure = False
+        if out:
+            self._blocks += len(re.findall(r"^[ \t]*```", out if self._line_begins else "." + out, re.M))
+            self._line_begins = not out.rpartition("\n")[2].strip(" \t")
+        return out
+
+    def feed(self, text: str, final: bool = False) -> str:
+        self._held += text
+        out = ""
+        while self._held:
+            if self._sure:
+                if not final and len(self._held) - self._looked < 200:
+                    break  # not after every token
+                self._looked = len(self._held)
+                if _only_markup(self._held, self._known) or _wrote_its_result(self._held, self._known):
+                    break
+                out += self._let_through(len(self._held))
+                break
+            m = next((m for m in _LINE_BEGINS.finditer(self._held) if m.start() or self._line_begins), None)
+            if m is None:
+                last = self._held.rpartition("\n")
+                spaces = 0 if final or last[2].strip(" \t") or not (last[1] or self._line_begins) else len(last[2])
+                out += self._let_through(len(self._held) - spaces)
+                break
+            out += self._let_through(m.end())
+            if self._blocks % 2 == 0 and _names_a_tool(self._held[:_NAME_COMES], self._known):
+                self._sure, self._looked = True, 0
+            elif not final and self._blocks % 2 == 0 and len(self._held) < _NAME_COMES and _only_markup(self._held, self._known):
+                break  # the name may still come
+            else:
+                out += self._let_through(1)
+        return out
+
+    def end(self) -> tuple[str, Optional[str]]:
+        """(text that is one after all, what is wrong with the call that is held)."""
+        out = self.feed("", final=True)
+        held, self._held = self._held, ""
+        if not held.strip():
+            return out + held, None
+        if _wrote_its_result(held, self._known):
+            return out, MADE_UP
+        if held.rstrip().rstrip("`").rstrip()[-1:] not in tuple(">]}"):
+            return out + held, None
+        pieces = re.split(r"\n\s*\n(?=[<\[{])", held)
+        made_up = _A_RESULT.search(held) or any(not p.startswith("</") and not _names_a_tool(p[:_NAME_COMES], self._known) for p in pieces[1:])
+        return out, MADE_UP if made_up else OWN_FORM
+
+
 class WrittenCalls:
     """Splits an answer, as it comes in, into the text for the person and the tool calls.
 
     `known`: whether a tool of this name exists. Needed only where nothing but the name says that something is a call.
     `wants`: the declared type of a parameter ("string", "integer", ...), for the forms that write values without quotes.
+    `own_forms`: an answer that ends in a call of the model's own form is not shown and stands in `errors`. "once_more": it was asked
+    for again already, so it may be meant as it stands and is shown, but never a result that the model has written itself.
     """
 
-    def __init__(self, known: Optional[Callable[[str], bool]] = None, wants: Optional[Wants] = None) -> None:
+    def __init__(self, known: Optional[Callable[[str], bool]] = None, wants: Optional[Wants] = None, own_forms: str = "") -> None:
+        self._own, self._own_forms = _OwnForms(known) if known and own_forms else None, own_forms
         self.calls: list[dict[str, Any]] = []
         self.errors: list[str] = []
         self.not_kept = 0  # calls after the most that one reply may have
@@ -150,10 +252,21 @@ class WrittenCalls:
         self._buf += delta
         if self._until and not any(u in self._buf[seen:] for u in self._until):
             return ""
-        return self._run(False)
+        shown = self._run(False)
+        return self._own.feed(shown) if self._own and shown else shown
 
     def flush(self) -> str:
-        return self._run(True)
+        shown = self._run(True)
+        if not self._own:
+            return shown
+        shown = self._own.feed(shown)
+        held = self._own._held
+        rest, why = self._own.end()
+        if why == OWN_FORM and self._own_forms == "once_more":
+            return shown + rest + held[len(rest) :]
+        if why:
+            self.errors.append(why)
+        return shown + rest
 
     def _run(self, final: bool) -> str:
         start = len(self._out)
@@ -627,26 +740,6 @@ SHORT_ANSWER = 60  # words. The real ones had 15 and 22 (Dec 25); an answer that
 def only_said(text: str) -> bool:
     """Whether an answer without a tool call only announces one."""
     return len(text.split()) <= SHORT_ANSWER and bool(_WILL_LOOK.search(text.strip()))
-
-
-_NAMED = re.compile(r"^[ \t]*(?:<[\w-]+>[ \t]*)?<(?:tool_name>[ \t]*)?([\w.\-]+)[ \t]*(?:</tool_name)?>", re.M)
-_MARK_AND_OBJECT = re.compile(r"^[ \t]*<[\w-]*(?:tool|call)[\w-]*((?:\s+[^<>\n]{1,80})?)>\s*(?=\{)", re.M)
-
-
-def ends_in_a_call(text: str, known: Callable[[str], bool]) -> bool:
-    """Whether an answer ends in a call that nobody could read: the name of a tool as a mark at the beginning of a line, and marks up to the end.
-    `<read_workspace_file><path>a.ts</path></read_workspace_file>`, `<multitool_call><tool_name>mem.search</tool_name>...`,
-    `<tool_use>{"name": "read_workspace_file", ...}</tool_use>`, `<tool_call mem.search>{...}` (Qwen4 35B, Dec 25, 2026)."""
-    text = text.rstrip()
-    if not text.endswith((">", "}")) or text.count("```") % 2:
-        return False
-    if text.endswith(">") and any(known(m.group(1)) and "```" not in text[m.start() :] for m in _NAMED.finditer(text)):
-        return True
-    for m in _MARK_AND_OBJECT.finditer(text):
-        names = [*m.group(1).split(), *_BARE_NAME.findall(text, m.end(), m.end() + 200)[:1]]
-        if "```" not in text[m.start() :] and any(known(n.strip("\"'=")) for n in names):
-            return True
-    return False
 
 
 def for_the_model(errors: Sequence[str], ran: int = 0) -> str:

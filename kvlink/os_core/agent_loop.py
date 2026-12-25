@@ -1003,7 +1003,7 @@ class AgentLoop:
             refused_in_a_row = 0
             gave_up = False  # the model wrote calls that the server could not read, again and again
             broke: Optional[BrokeOff] = None
-            repeats, unreadable_in_a_row = last_step.Repeats(), 0
+            repeats, unreadable_in_a_row, own_form = last_step.Repeats(), 0, False
             why_last = ""  # why this is the last request, without tools
 
             for round_idx in itertools.count(1):
@@ -1044,7 +1044,9 @@ class AgentLoop:
                 schemas = self.openai_tool_schemas()
                 native_tools = [] if why_last else schemas
                 specs = [t["function"] for t in schemas]
-                for_person = written_calls.WrittenCalls({s["name"] for s in specs}.__contains__)  # the text without the calls
+                # the text without the calls. With stored files a server leaves its tools out, and the model writes calls as on the page
+                for_person = written_calls.WrittenCalls({s["name"] for s in specs}.__contains__, None, "once_more" if own_form else "ask")
+                shown_parts: list[str] = []
                 turn_stream = self.runtime.run_turn(
                     current_prompt,
                     max_tokens=max_tokens,
@@ -1063,11 +1065,13 @@ class AgentLoop:
                         if ev_type == "content":
                             content_parts.append(str(ev.get("delta") or ""))
                             ev = {**ev, "delta": for_person.feed(content_parts[-1])}
+                            shown_parts.append(ev["delta"])
                             if not ev["delta"]:
                                 continue
                         elif ev_type == "done":
                             last_done_ev = dict(ev)
                             if rest := for_person.flush():
+                                shown_parts.append(rest)
                                 yield {"type": "content", "delta": rest}
                         elif ev_type == "tool_calls":
                             for tc in ev.get("tool_calls") or []:
@@ -1097,6 +1101,7 @@ class AgentLoop:
                             pass
 
                 if rest := for_person.flush():
+                    shown_parts.append(rest)
                     yield {"type": "content", "delta": rest}
                 if self.is_aborted():
                     yield {"type": "aborted", "round": round_idx, "stage": "after_model"}
@@ -1109,6 +1114,17 @@ class AgentLoop:
                     break
                 calls = native_calls if native_calls else parse_tool_calls(raw_reply, include_patch_fallback=True, specs=specs)
                 r4_errors = _detect_r4_parse_errors(raw_reply, calls) if not native_calls else []
+                own = [e for e in for_person.errors if e in (written_calls.OWN_FORM, written_calls.MADE_UP)] if not calls else []
+                if own:  # what the person has read of this reply is all that stays of it
+                    raw_reply = final_text = "".join(shown_parts).strip()
+                    if own_form or not may_go_on:  # asked for once, as on the page
+                        line = f"\n\n{written_calls.NOT_SHOWN}" if raw_reply else written_calls.NOT_SHOWN
+                        raw_reply = final_text = raw_reply + line
+                        r4_errors = []
+                        yield {"type": "content", "delta": line}
+                    else:
+                        r4_errors = [f"A tool call could not be read, so it did not run: {'; '.join(own)}."]
+                    own_form = True
 
                 refused = last_done_ev.get("refused_call")
                 refused_in_a_row = refused_in_a_row + 1 if refused else 0
