@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_meant, shown_name
-from kvlink.studio import cloud_chat, first_place, old_answers, pilot_actions, stopping
+from kvlink.studio import cloud_chat, fetched, first_place, old_answers, pilot_actions, stopping
 from kvlink.studio.adapters import CloudAdapter, HybridOracleAdapter
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -335,7 +335,7 @@ class Pilots(Work):
         self.k.emit("pilots", self.for_the_page())
 
     def for_the_page(self) -> dict[str, Any]:
-        """`here`: connected agents, the last active first. `threads`: conversations of agents. `loaded`: who loaded a file, if not only the person.
+        """`here`: connected agents, the last active first. `threads`: conversations of agents. `loaded`: who loaded a file, if not only the person. `why`: why it is there whole or in part.
         `every`: what the person has given to every session of an agent. `not_done`: a yes that was not carried out. `left`: agents that have gone while files stay that only they had loaded. `asked_above`: questions of helpers to the agent that started them.
         `yes_for_run`: helpers that have the person's yes for all of a kind. `aside`: conversations that an agent has deleted."""
         with self._lock:
@@ -350,7 +350,8 @@ class Pilots(Work):
                 "every": self.rights.every(now),
                 "not_done": [{"id": n["id"], "text": n["text"]} for n in self._not_done],
                 "threads": {t: p["name"] for w, p in self.known.items() for t in self._threads(w)},
-                "loaded": {i: self.holders(i) for p in self.known.values() for i in p["loaded"]},
+                "loaded": {i: self.holders(i) for i in {*fetched.all_of(self.k), *(i for p in self.known.values() for i in p["loaded"])}},
+                "why": {str(b["id"]): b["why"] for b in list(self.k.active_bricks) if b.get("fetched") and b.get("why")},
                 "left": [{"id": w, "name": self.known[w]["name"], "files": len(ids)} for w, ids in alone.items() if ids],
                 "yes_for_run": [{"id": h.id, "name": f"{h.name[:1].upper()}{h.name[1:]}, for {h.agent.name},", "what": sorted(h.by_person)} for h in helpers if h.by_person],
                 "aside": self.k.conversations_aside(),
@@ -422,7 +423,8 @@ class Pilots(Work):
         """Who uses a loaded file; `but`: this agent is called "you". What no agent has loaded is the person's."""
         with self._lock:
             use = [w for w, p in self.known.items() if brick in p["loaded"]]
-            return ["you"] * (but in use) + [PERSON.name] * (brick in self.persons or not use) + [self.known[w]["name"] for w in use if w != but]
+            by = fetched.by(self.k, brick) if not use else ""
+            return ["you"] * (but in use) + ([by] if by else [PERSON.name] * (brick in self.persons or not use)) + [self.known[w]["name"] for w in use if w != but]
 
     def person_loads(self, brick: str) -> None:
         with self._lock:

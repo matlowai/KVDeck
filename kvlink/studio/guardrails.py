@@ -257,6 +257,7 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "read_workspace_file",
             "kv_mount_file",
             "kv_evict_brick",
+            "put_away",
             "cockpit.briefing",
             "cockpit.focus_view",
             "cockpit.list_inbox",

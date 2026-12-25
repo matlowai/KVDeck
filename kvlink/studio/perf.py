@@ -587,6 +587,11 @@ class PerfMonitor:
     # Recorders
     # ------------------------------------------------------------------
 
+    def stored_lately(self) -> list[dict[str, Any]]:
+        """The measured times of storing, without what was there already."""
+        with self._lock:
+            return [s for s in self._indexing if not s["cached"] and s["kind"] == "extract"]
+
     def record_indexing(
         self,
         *,

@@ -54,7 +54,7 @@ from kvlink.studio.coding_tools import (
 )
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio import second_try as second
-from kvlink.studio import mailbox, stopping
+from kvlink.studio import fetched, mailbox, stopping
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
@@ -1475,9 +1475,9 @@ class KVOSPolicy:
                     try:
                         # Mount read-only `&T` files in T1 (reserve Hot T2 strictly for `&mut` writes/edits!)
                         if slice_meta is not None:
-                            self.kernel.mount_file(rel, tier="T1", content_override=mount_text, slice_meta=slice_meta)
+                            self.kernel.mount_file(rel, tier="T1", content_override=mount_text, slice_meta=slice_meta, by=fetched.AGENT)
                         else:
-                            self.kernel.mount_file(rel, tier="T1")
+                            self.kernel.mount_file(rel, tier="T1", by=fetched.AGENT)
                     except Exception:
                         pass
                     self.extract_tokens_total += estimate_tokens(mount_text)

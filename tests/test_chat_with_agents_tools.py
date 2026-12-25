@@ -34,8 +34,8 @@ def test_the_agents_reading_tools_read(k: StudioKernel) -> None:  # noqa: F811
         k, says("read_file", path="src/plain.md") + says("read_file", path="one.md", start_line=6, end_line="6")
         + says("grep_code", pattern="ONE-TEXT") + says("list_files", subdir="src", pattern="*.md"),
     )
-    assert "SRC/PLAIN-TEXT" in read["result"]["text"] and read["result"]["path"] == "src/plain.md"
-    assert "lines 6..6" in part["result"]["text"] and "ONE-TEXT" not in part["result"]["text"]
+    assert (read["result"].get("loaded") or "SRC/PLAIN-TEXT" in read["result"]["text"]) and read["result"]["path"] == "src/plain.md"
+    assert part["result"].get("loaded") or "lines 6..6" in part["result"]["text"] and "ONE-TEXT" not in part["result"]["text"]
     assert found["result"]["files"] == ["one.md"] and "one.md:7: ONE-TEXT" in found["result"]["text"]
     assert set(listed["result"]["text"].split()) == {"src/plain.md", "src/x.md"}
     assert "SRC/PLAIN-TEXT" in text_of(k)  # the model has it

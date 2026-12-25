@@ -53,7 +53,7 @@ def test_the_same_call_again_and_again_ends_with_an_answer(notes: Any, mode: str
     done = list(k.stream_chat("Read", context_mode=mode))[-1][1]["turn"]
     assert len(k.adapter.asked) == 5 and done["assistant"] == "CODE02X. The first note is missing." and done["receipt"]["last_step"] == "same_call"
     assert SAME in k.adapter.asked[-1] and "say what" in k.adapter.asked[-1] and "CODE02X" in k.adapter.asked[-1]
-    assert "read_workspace_file(path)" in k.adapter.asked[-2] and "read_workspace_file(path)" not in k.adapter.asked[-1]
+    assert "read_workspace_file(path" in k.adapter.asked[-2] and "read_workspace_file(path" not in k.adapter.asked[-1]
 
 
 def test_who_calls_even_then_is_told_to_have_stopped(notes: Any) -> None:

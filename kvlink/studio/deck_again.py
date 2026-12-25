@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 KEY = "deck"
+MARKS = ("pinned", "fetched", "why")
 LIBRARY = ("readonly", "pinned_library_id", "primer_id", "state_kind", "prefix_zone", "mount_mode")  # what a library writes on its files
 GONE, HIDDEN, CUT, OTHER = "not there any more", "hidden from models", "a cut does not fit any more", "cannot be loaded"
 PASSAGE = "only a passage of it was loaded, and that is not in the file any more"
@@ -33,7 +34,7 @@ def row_of(brick: Mapping[str, Any]) -> dict[str, Any]:
     """What is needed to load this brick again. No text of it."""
     kind = str(brick.get("kind") or "file")
     row = {"id": str(brick["id"]), "kind": kind, "file": brick.get("file"), "tier": str(brick.get("tier") or "T1")}
-    row.update({k: brick[k] for k in ("pinned", *LIBRARY) if brick.get(k) and (k in ("pinned", "readonly") or brick.get("pinned_library_id"))})
+    row.update({k: brick[k] for k in (*MARKS, *LIBRARY) if brick.get(k) and (k in (*MARKS, "readonly") or brick.get("pinned_library_id"))})
     if kind == "subdoc":
         row["asked"] = brick.get("asked") or {"slice_key": brick.get("slice_key")}
     elif kind == "crate":
@@ -55,7 +56,7 @@ def _is_row(row: Any) -> bool:
         and all(type(asked.get(k)) in (int, type(None)) for k in ("start_char", "end_char"))
         and isinstance(members, list) and all(isinstance(m, str) for m in members) and (row["kind"] != "crate" or bool(members))
         and isinstance(place, list) and len(place) == 2 and all(type(n) is int and n >= 0 for n in place)
-        and all(isinstance(row.get(k, ""), str) for k in ("title", "hash", "crate_dir", *LIBRARY[1:]) if row.get(k) is not None)
+        and all(isinstance(row.get(k, ""), str) for k in ("title", "hash", "crate_dir", "fetched", *LIBRARY[1:]) if row.get(k) is not None)
     )
 
 
@@ -208,7 +209,7 @@ class DeckAgain:
                     row = came.get(str(b["id"]))
                     if row:
                         b["tier"] = row["tier"]
-                        b.update({key: row[key] for key in ("pinned", *LIBRARY) if row.get(key)})
+                        b.update({key: row[key] for key in (*MARKS, *LIBRARY) if row.get(key)})
                 k.active_bricks = k._order_bricks_by_laws(sorted(k.active_bricks, key=lambda b: place.get(str(b["id"]), len(place))))
                 k.bus_revision += 1
         k._save_persisted_vault()

@@ -188,7 +188,8 @@ def test_chat_tools_find_the_file(k: StudioKernel) -> None:
     seen = list(k.stream_chat("Read it."))
     results = [d for name, d in seen if name == "tool_result"]
     assert [r["ok"] for r in results] == [True] * 4, results
-    assert results[0]["result"]["files"] == [LINE] and results[1]["result"]["content"] == body(0) and results[2]["result"]["mounted"] == CODE
+    assert results[0]["result"]["files"] == [LINE] and (results[1]["result"].get("content") == body(0) or results[1]["result"]["path"] == LINE and results[1]["result"]["loaded"]) and results[2]["result"]["mounted"] == CODE
+    assert body(0) in [b.get("content") for b in k.active_bricks if b.get("file") == LINE] or "content" in results[1]["result"]
     looks_right(*words(sent), *(str(b.get("content")) for b in k.active_bricks))
 
 

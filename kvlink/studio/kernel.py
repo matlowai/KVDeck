@@ -51,7 +51,7 @@ from kvlink.studio import conversation
 from kvlink.studio import cuts, git_source
 from kvlink.folder_walk import BUILT
 from kvlink.studio import found_files as by_search
-from kvlink.studio import last_step
+from kvlink.studio import fetched, last_step, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.refused_call import MOST_REFUSALS
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
@@ -226,7 +226,7 @@ def _describe_tool_args(schema: Any) -> str:
 _CORE_CHAT_TOOLS = frozenset((
     "catalog.query", "mem.search", "kv.update_memory", "kv.commit_turn", "kv.apply_ids", "kv.mount_subdoc",
     "book.add_margin_comment", "list_workspace_files", "read_workspace_file", "kv_mount_file",
-    "kv_evict_brick", "kv_switch_lens", "kv_excise_range",
+    "kv_evict_brick", "kv_switch_lens", "kv_excise_range", fetched.PUT_AWAY,
 ))
 # Tools of the coding agent that only read. After one of its runs the stored files still stand behind its list of tools, and a model in
 # the chat asks for these however often it is told that they are not there. So the chat runs them, and sees with them what it sees anyway.
@@ -686,6 +686,7 @@ class StudioKernel:
         self._told_not_forgotten: set[str] = set()  # the person knows that something is left, and hears when it is gone
         self._told_left_out: dict[str, str] = {}  # conversation -> the last line about old answers that no model gets
         self._not_forgotten: dict[str, str] = {}  # brick versions that the model server still holds after a Forget -> title
+        self.step_ms: deque[float] = deque(maxlen=50)  # how long the last steps took that ended with a tool call
         self._parked: dict[str, str] = {}  # taken-out bricks still on the model server, oldest first: id -> handle
         self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
         self._front_timer: Optional[threading.Timer] = None
@@ -8469,8 +8470,10 @@ class StudioKernel:
             lines.append("TEXT_ONLY (mounted, sent as prompt text): " + _items(as_text))
         gone = [
             str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
-            for b in vault if b.get("kind") != "tool_output" and not b.get("aside")
+            for b in vault if b.get("kind") != "tool_output" and not b.get("aside") and not b.get("fetched")
         ]
+        if ready := [str(b["file"]) for b in vault if b.get("fetched") and b.get("file") and not b.get("aside")]:
+            lines.append(fetched.ready_line(ready))
         if gone:
             lines.append(
                 "TAKEN_OUT (not in your context, their text cannot be read now; earlier replies about them may be out of date): "
@@ -8489,7 +8492,7 @@ class StudioKernel:
             lines.append("RAM_WARM (0 attn tok): (empty)")
         lines.append(
             f"W0_WORKING_MEMORY: rev {self.working_memory.revision} ({self.working_memory.snapshot()['tokens']}t) · "
-            "Tools: mem.search | catalog.query | kv.apply_ids(mount|offload|reload|evict) | kv.update_memory(ops) | kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)"
+            "Tools: mem.search | catalog.query | kv.update_memory(ops) | kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)"
         )
         return "\n".join(lines) + "\n\n"
 
@@ -8665,7 +8668,9 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         content_override: Optional[str] = None,
         slice_meta: Optional[Mapping[str, Any]] = None,
+        by: str = "",
     ) -> dict[str, Any]:
+        """`by`: who loads it, if not the person (see `fetched.py`): such a file leaves a full card first."""
         eff_view = self.resolve_view(view, actor=actor)
         try:
             resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=eff_view.principal)
@@ -8743,7 +8748,10 @@ class StudioKernel:
                 else:
                     existing.pop("slice_meta", None)
                 brick = existing
+                if eff_view.principal == "human" and not by:
+                    brick.pop("fetched", None)  # the person wants it too, so it stays like all their files
             else:
+                own = prior is not None and prior.get("aside") and not prior.get("fetched")  # the person's, it only had to leave a full card
                 brick = {
                     "id": ent["id"],
                     "entity_id": ent["id"],
@@ -8762,6 +8770,8 @@ class StudioKernel:
                     "tags": list(ent.get("tags") or []),
                     "excised_ranges": cut_out,
                 }
+                if by and not own:
+                    brick["fetched"], brick["why"] = by, whole_or_part.because(self, int(brick["tokens"]), True)
                 if slice_info is not None:
                     brick["slice_meta"] = slice_info
                 if insert_index is not None and tier == "T1":
@@ -9084,7 +9094,7 @@ class StudioKernel:
             for key in ("slice_key", "slice_label", "source_chars", "asked"):
                 brick.pop(key, None)
 
-    def load_together(self, files: Sequence[str | tuple[str, int, int]], view: CallerView, label: str) -> list[str | tuple[str, int, int]]:
+    def load_together(self, files: Sequence[str | tuple[str, int, int]], view: CallerView, label: str, by: str = "") -> list[str | tuple[str, int, int]]:
         """Load these files, or a part of one (name, first character, last), as one step that one Undo takes back, also when an error ends it half
         way. A file that is gone, hidden or unreadable by now is left out; what comes back is loaded. Nothing is compiled yet."""
         with self._lock:
@@ -9097,9 +9107,9 @@ class StudioKernel:
                 for what in files:
                     with contextlib.suppress(OSError, ValueError, AccessDeniedByGuardrail, cuts.CutUnclear):
                         if isinstance(what, str):
-                            self.mount_file(what, actor=view.principal, view=view)
+                            self.mount_file(what, actor=view.principal, view=view, by=by)
                         else:
-                            self.mount_subdoc(what[0], start_char=what[1], end_char=what[2], actor=view.principal, view=view)
+                            self.mount_subdoc(what[0], start_char=what[1], end_char=what[2], actor=view.principal, view=view, by=by)
                         done.append(what)
         finally:
             self._doing.quiet = quiet
@@ -9118,6 +9128,7 @@ class StudioKernel:
         tier: str = "T1",
         actor: str = "human",
         view: Optional[CallerView] = None,
+        by: str = "",
     ) -> dict[str, Any]:
         """Mount a targeted slice (`slice_key` in JSON or char range) from a large file (>80 KB) as `kind='subdoc'`."""
         resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=actor)
@@ -9201,6 +9212,8 @@ class StudioKernel:
                 "excised_ranges": [],
                 **place,
             }
+            if by and not any(b["id"] == sub_id and not b.get("fetched") for b in self.active_bricks):  # else the person has it here already
+                brick["fetched"], brick["why"] = by, whole_or_part.because(self, source_size // 4, False)
             self.active_bricks = [b for b in self.active_bricks if b["id"] != sub_id] + [brick]
             self.vault_bricks.pop(sub_id, None)
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
@@ -9878,6 +9891,8 @@ class StudioKernel:
             if not target:
                 return {"ok": False, "error": f"Brick not found: {brick_id}"}
             target["pinned"] = bool(pinned)
+            if pinned:
+                target.pop("fetched", None)
             if pinned and target.get("tier") == "T3":
                 target["tier"] = "T1"
                 target["ttl_turns"] = None
@@ -9895,7 +9910,8 @@ class StudioKernel:
         with self._lock:
             self._parked.pop(brick["id"], None)
             self._parked[brick["id"]] = handle
-            over = [self._parked.pop(i) for i in [i for i in self._parked if i != bf.MAP_ID][: -bf.KEEP_TAKEN_OUT]]
+            mine = [i for i in self._parked if i != bf.MAP_ID and not (self.vault_bricks.get(i) or {}).get("fetched")]  # the others stay until room is needed
+            over = [self._parked.pop(i) for i in mine[: -bf.KEEP_TAKEN_OUT]]
         for h in over:
             self.adapter.evict_brick(h)
         return {"ok": True, "status": 200, "evicted": 0, "kept": True}
@@ -10207,7 +10223,7 @@ class StudioKernel:
                 if (mine := getattr(self._chat_ctx, "may_leave", None)) is not None:  # a pilot moves nobody else's files
                     stay |= {b["id"] for b in loaded if not mine(str(b["id"]))}
                 may_go = [b for b in loaded if not (b.get("pinned") or b.get("tier") == "T2" or b["id"] in stay)]
-                may_go.sort(key=lambda b: self._used.get(b["id"], 0))
+                may_go.sort(key=lambda b: (not b.get("fetched"), self._used.get(b["id"], 0)))  # first what no person has loaded
                 lines = {b["id"]: bf.front_ids(rec) for b in loaded if (rec := self._fronts.recs.get(b["id"]))}
                 own = next(iter(self._needed_now)) if len(self._needed_now) == 1 else None
                 too_much = bool(refused) and not may_go and own is not None and mine is None
@@ -13029,6 +13045,7 @@ class StudioKernel:
             "kv_evict_brick",
             "kv_switch_lens",
             "kv_excise_range",
+            fetched.PUT_AWAY,
         ):
             return self._execute_core_tool(tool_name, arguments, actor=eff_view.principal, view=eff_view, call_id=call_id, tier=tier)
 
@@ -13265,6 +13282,9 @@ class StudioKernel:
                     },
                 }
             if tool_name == "kv_mount_file":
+                if eff_view.principal == "agent" and str(args.get("tier") or "T1") == "T1" and args.get("insert_index") is None and (
+                        kept := fetched.load(self, str(args.get("path") or ""), eff_view)):
+                    return {"ok": True, "status": "completed", "tool_name": tool_name, "result": {"mounted": kept["path"], "tier": "T1", **kept}}
                 res = self.mount_file(
                     str(args.get("path") or ""),
                     tier=str(args.get("tier") or "T1"),
@@ -13278,6 +13298,10 @@ class StudioKernel:
                     "tool_name": tool_name,
                     "result": {"mounted": res["brick"]["file"], "tier": res["brick"]["tier"], "tokens": res["brick"]["tokens"]},
                 }
+            if tool_name == fetched.PUT_AWAY:
+                names = args.get("paths") if args.get("paths") is not None else args.get("path")
+                res = fetched.put_away(self, names if isinstance(names, list) else [names], eff_view)
+                return {"ok": bool(res["put_away"]) or not res["not_done"], "status": "completed", "tool_name": tool_name, "result": res, "error": "; ".join(res["not_done"]) or None}
             if tool_name == "kv_evict_brick":
                 res = self.evict_brick(str(args.get("brick_id") or ""), actor=eff_view.principal, exact_only=True)
                 return {"ok": res.get("ok", False), "status": "completed", "tool_name": tool_name, "result": res}
@@ -13560,6 +13584,7 @@ class StudioKernel:
         if refs:
             # Replace non-T0/non-W0 active bricks with this conversation's exact targets cleanly
             with self._lock:
+                by = {str(b["id"]): b["fetched"] for b in (*self.vault_bricks.values(), *self.active_bricks) if b.get("fetched")}
                 self.active_bricks = [
                     b for b in self.active_bricks
                     if b.get("tier") in ("T0", "W0") or b.get("id") == "t0_repo_anchor"
@@ -13570,7 +13595,7 @@ class StudioKernel:
                         continue
                     tier = "T2" if (hot_target and clean == str(hot_target)) else "T1"
                     try:
-                        self.mount_file(now.get(clean, clean), tier=tier, actor="human")
+                        self.mount_file(now.get(clean, clean), tier=tier, actor="human", by=by.get(str(ids.get(clean, "")), ""))
                         mounted_count += 1
                     except Exception:
                         try:
@@ -15008,16 +15033,14 @@ class StudioKernel:
             "- `mem.search(query, scope, hops, top_k, skip)` — read-only Hybrid GraphRAG search (`Exact + 5-arg FTS5 + 1-hop PPR`, guardrail & horizon safe)",
             "- `kv.update_memory(ops)` — edit the in-KV `W0` Working Memory board (`add`, `update`, `resolve`, `remove`, `compact` across `verified_facts`, `active_hypotheses`, `call_graph_links`, `ruled_out`)",
             "- `kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)` — emit a ~120-200 tok Micro-Compact handoff capsule into `W0` before this turn is archived out of VRAM",
-            "- `kv.apply_ids(action, ids, tier, slice_key, target)` — explicit ID-list mutation (`mount`, `evict`, `pin`, `offload`, `reload`, max 12 IDs, confirm-gated)",
-            "- `kv.mount_subdoc(path, slice_key, tier)` — mount a specific task/slice from a large JSON/text file without truncation",
             "- `list_workspace_files(prefix)` — list allowed workspace files",
-            "- `read_workspace_file(path)` — read an allowed workspace file",
-            "- `kv_mount_file(path, tier)` — mount a workspace file onto GPU KV bus (`T1` or `T2`)",
+            fetched.HOW_TO_READ if self._adapter_holds_kv() and not incognito else "- `read_workspace_file(path, start_line?, end_line?)` — read a workspace file, or some lines of it",
             "- `kv_excise_range(brick_id, start_char, end_char, text)` — cut a passage out of a mounted brick; `text` is the passage itself, "
             "so that a place that has moved cuts nothing",
-            "- `kv_evict_brick(brick_id)` — evict an exact brick ID from active GPU VRAM to T4 Vault",
         ]
         # The stored files stand behind the agent's list then. A tool that is only named there, and not here, confuses the model.
+        if self._adapter_holds_kv() and not incognito:
+            lines.append(fetched.HOW_TO_PUT_AWAY)
         after_the_agent = "<tools>" in (self._default_brick_system_prompt or "")
         if after_the_agent:
             lines += [
@@ -15964,6 +15987,7 @@ class StudioKernel:
                     continue
                 if calls and not last_round:
                     unreadable_in_a_row = 0
+                    self.step_ms.append(float(norm_rr.get("total_ms") or 0.0))
                     for tc in calls:
                         tname = str(tc["name"])
                         targs = names_meant(tc.get("arguments"), self.workspace_root, PATH_ARGUMENTS)
@@ -15985,6 +16009,9 @@ class StudioKernel:
                                 )
                         if not tres.get("ok"):
                             stopping.check()  # its question to the person was open, or it was left behind
+                        elif use_native_kv and not is_ephemeral and tname in fetched.READERS:
+                            with self._chat_scope(tid, is_ephemeral):
+                                tres = fetched.instead_of_text(self, tname, targs, tres, chat_view, found_files)
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         read_now = self.in_the_project(files_read_by(tname, targs, tres.get("result"))) if tres.get("ok") else set()
                         found_files |= read_now
@@ -16026,6 +16053,10 @@ class StudioKernel:
                         else:
                             t_summary = json.dumps(with_shown_names(raw_payload), ensure_ascii=False)
 
+                        if use_native_kv and self._adapter_holds_kv() and not is_ephemeral and not refusal and fetched.goes_as_text(tname, targs, tres):
+                            tool_transcript += fetched.as_text(tname, targs, tres)
+                            read_files |= read_now - self.loaded_files(chat_view)
+                            continue
                         # Stored bricks only for a kept turn's own data; anything else lives in this request's prompt.
                         if not use_native_kv or is_ephemeral or refusal or self._is_ui_tool(tname):
                             tool_transcript += (
@@ -16092,7 +16123,7 @@ class StudioKernel:
                     elif most_rounds is not None and round_idx + 2 >= most_rounds:
                         why_last = last_step.ROUNDS
                     elif most := self._most_to_send(active_adapter, health):
-                        sends = est_msg_prompt_tokens + int(mount_info.get("total_tokens") or 0) + estimate_tokens(json.dumps([t["result"] for t in new], default=str))
+                        sends = est_msg_prompt_tokens + int(mount_info.get("total_tokens") or 0) + estimate_tokens(json.dumps([t["result"] for t in new], default=str)) + fetched.tokens_of(new)
                         if sends > most * 3 // 4:  # a quarter is for what this round and the next one bring
                             why_last = last_step.ROOM
                             if sends > most and not use_native_kv:

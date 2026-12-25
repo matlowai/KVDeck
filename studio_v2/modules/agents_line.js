@@ -84,10 +84,11 @@ export function agentsSettingsHtml(st, sure = "") {
     ${aside && `<h4>Conversations that agents have deleted</h4><p>You can still bring them back. \u201cDelete for good\u201d takes a conversation out of KVDeck; its text stays in KVDeck's own log on this computer (<code>session_tree_*.jsonl</code>).</p>${aside}`}`;
 }
 
-/** Who loaded a file, if an agent did. */
+/** Who loaded a file, if an agent or the model did, and why it is there whole or in part. */
 export function loadedBy(st, brickId) {
   const who = st?.pilots?.loaded?.[brickId];
-  return who ? `loaded by ${who.map((w) => (w === "the person" ? "you" : w)).join(", ")}` : "";
+  const why = st?.pilots?.why?.[brickId];
+  return who ? `loaded by ${who.map((w) => (w === "the person" ? "you" : w)).join(", ")}${why ? `; ${why}` : ""}` : "";
 }
 
 export function createAgentsLine({ state, onOpenThread, onMore = () => {}, send = async () => {}, say = () => {}, doc = globalThis.document }) {

@@ -21,6 +21,7 @@ from kvlink.text_files import is_program
 
 SETTING = "load_found_files"
 MOST = {"100k": 100_000, "200k": 200_000}  # tokens that are stored for one question; "all": what the server has room for
+FETCHED = "KVDeck's search"  # stands in the deck as who loaded these files
 NAMES = 60  # so many names of files without room are told to the model, best first
 
 _ABOUT = re.compile(r"(?i)\b(tests?|testing|test suite|docs?|documentation|readme|changelog|docstrings?|typos?)\b")
@@ -100,7 +101,7 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
     searched = time.perf_counter()
     loaded = kernel.loaded_files(view) | aside  # what had to leave a full card does not come back by a search
     files, _, no_room = pick(in_order(one_by_one(hits), question), loaded, tokens, pages, room.page, room.state)
-    done = set(kernel.load_together([w.what for w in files], view, f"Loaded {len({w.path for w in files})} files for your question")) if files else set()
+    done = set(kernel.load_together([w.what for w in files], view, f"Loaded {len({w.path for w in files})} files for your question", FETCHED)) if files else set()
     got = [w for w in files if w.what in done]
     names = list(dict.fromkeys(w.path for w in got))
     used = sum(w.tokens for w in got)
