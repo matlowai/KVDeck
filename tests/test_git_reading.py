@@ -80,7 +80,8 @@ def test_with_the_real_git_nothing_changes(tmp_path: Path) -> None:
     sh = lambda c: subprocess.run(["bash", "-c", c], cwd=ws, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)  # noqa: E731
     (ws / "calc.py").write_text("def add(a, b):\n    return a - b\n" * 20)
     (ws / "src" / "a.py").write_text("x = 1\n")
-    made = sh("git init -q -b main . && git config user.name n && git config user.email e@example.invalid && git add . && git commit -qm one && echo y >> src/a.py && git commit -qam two && echo z >> calc.py")
+    # Without `maintenance.auto false` a commit starts git's own housekeeping in the background, and its lock file can come in between.
+    made = sh("git init -q -b main . && git config maintenance.auto false && git config user.name n && git config user.email e@example.invalid && git add . && git commit -qm one && echo y >> src/a.py && git commit -qam two && echo z >> calc.py")
     assert made.returncode == 0, made.stderr
 
     def state() -> dict[str, str]:
