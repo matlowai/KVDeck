@@ -174,13 +174,13 @@ def test_what_counts_as_text_of_a_hidden_file(k, command, asks):
     put(k, ".env", ENV)
     put(k, ".env.example", "# Database settings\nDB_PASS=\n")
     put(k, "compose.yml", "db: shop_v2_dev\n")
-    who, *_ = played(k, sh("ls"), sh(command))
+    who, *_ = played(k, sh("touch l"), sh(command))
     assert [a["tool_name"] for a in who.asked[1:]] == ["term.read_output"] * asks
 
 
 def test_a_file_that_the_run_wrote_does_not_make_a_secret_public(k):
     put(k, ".env", ENV)
-    who, *_ = played(k, sh("ls"), sh("python3 -c \"open('copy.txt','w').write(open('.e'+'nv').read())\""), sh("cat copy.txt"))
+    who, *_ = played(k, sh("touch l"), sh("python3 -c \"open('copy.txt','w').write(open('.e'+'nv').read())\""), sh("cat copy.txt"))
     assert who.asked[-1]["tool_name"] == "term.read_output"
 
 
@@ -280,7 +280,7 @@ def test_a_large_file_is_read_once_and_not_held(k, monkeypatch):
 
 
 def asked(k, command):
-    who, *_ = played(k, sh("ls"), sh(command), say=lambda a: {"approved": a["arguments"].get("command") != command, "for_run": True})
+    who, *_ = played(k, sh("touch l"), sh(command), say=lambda a: {"approved": a["arguments"].get("command") != command, "for_run": True})
     return who.asked[1]["why"] if len(who.asked) > 1 else ""
 
 

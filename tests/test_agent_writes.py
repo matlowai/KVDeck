@@ -127,6 +127,7 @@ def line(k) -> dict:
 
 
 def test_one_undo_takes_back_edits_new_files_moves_and_deletes(k):
+    k.update_studio_config({"agent_commands": "ask"})
     was, asked = files(k), []
     go(k, edit("app.py", "x = 1", "x = 2"), call("write_file", path="lib/new.py", content="n = 1\n"), edit("run.sh", "hi", "ho"),
        sh("rm old.py pic.bin && mv run.sh go.sh && sed -i s/2/3/ app.py && echo made > made.txt"), edit("app.py", "x = 3", "x = 4"), asked=asked)

@@ -480,6 +480,7 @@ def test_the_coding_agent_is_waiting(studio: Studio, model: Model, before: list[
 
 
 def test_the_coding_agent_asks(studio: Studio, model: Model) -> None:
+    studio.kernel.update_studio_config({"agent_commands": "ask"})
     model.scripts = [[("call", "run_command", {"command": "touch made"}), ("end",)]]
     q = run_agent(studio, "First?", auto_approve_commands=False, interactive_approvals=True)
     until(lambda: studio.kernel.pending_approvals)

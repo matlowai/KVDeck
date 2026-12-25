@@ -169,7 +169,8 @@ def test_the_record_of_commands(p):
     with path.open("a") as f:
         f.write(others)
     write = f"cat > story.md <<'X'\nShe did it, with the {WORD}.\nX"
-    ask(p.k, "ls", write, f"printf 'She did it, with the {WORD}.' | wc", "touch other.txt", say=lambda a: {"approved": True, "for_run": True})
+    p.k.update_studio_config({"agent_commands": "ask"})
+    ask(p.k, "touch l", write, f"printf 'She did it, with the {WORD}.' | wc", "touch other.txt", say=lambda a: {"approved": True, "for_run": True})
     assert path.read_text().count(WORD) == 3
     size, before = path.stat().st_size, len(path.read_text().splitlines())
     forget(p.k, "story.md")

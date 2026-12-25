@@ -157,6 +157,8 @@ pilot_rights.py:Rights._change
 pilot_rights.py:Rights._kept
 pilot_rights.py:Rights._put
 pilot_rights.py:Rights._seals
+ordinary_harm.py:_ours
+ordinary_harm.py:_stat
 pilot_rights.py:Rights._set_aside_if_damaged
 pilots.py:Pilots._renew
 pilots.py:Pilots.close

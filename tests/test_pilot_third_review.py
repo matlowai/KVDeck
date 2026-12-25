@@ -131,7 +131,7 @@ def test_a_copy_to_far_away_is_asked_about(why, command) -> None:
 
 @pytest.mark.parametrize("command", [
     "rclone copy gdrive:x ./b", "rclone copy 'gdrive:My Drive/x' ./b > down.log", "rclone copy -P --transfers 4 gdrive:x ./b", "rclone copy a b", "rclone lsd gdrive:", "rsync -a src/ backup/ --delete",
-    "rsync -avz -e ssh host:/x ./y", "rsync -avz -e 'ssh -p 22' host:/x ./y --delete", "scp -i ~/.ssh/key host:x .", "scp -P 22 host:x . > /dev/null", "pip install rclone",
+    "rsync -avz -e ssh host:/x ./y", "rsync -avz -e 'ssh -p 22' host:/x ./y --delete", "scp -i ~/.ssh/key host:x .", "scp -P 22 host:x . > /dev/null", ".venv/bin/pip install rclone",
 ])
 def test_a_copy_from_there_or_at_home_is_not(why, command) -> None:
     assert why(command) == ""

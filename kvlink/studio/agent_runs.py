@@ -4,6 +4,7 @@ The steps of a run are ordinary steps of the undo list (`StudioKernel._push_undo
 about what a run changed is read from there, so it is there wherever the undo list is.
 
 "Yes for this run" is a yes to commands, given by a click. It ends with the run, with Stop, or with a click. What it does not
+With the setting "Commands of the coding agent" on auto, as it comes, each run of KVDeck's own agent begins with it. What it does not
 cover is asked about as before (`asks_anyway`), and output that holds the text of a hidden file waits for the person (`shows_hidden`).
 Neither sees through everything: a program can put a name together, or send a file away without printing it. That holds for every
 command that a person says yes to.
@@ -31,6 +32,7 @@ from kvlink.studio import second_try, stopping, undo_marks
 from kvlink.studio.file_tags import settled
 from kvlink.studio.key_texts import hides_keys, holds_keys, keys_in, not_keys, value_of
 from kvlink.studio.mcp_connector import agents_folder, notices_folder
+from kvlink.studio.ordinary_harm import harm, only_looks, without_texts
 from kvlink.studio.undo_shelf import NotKept, NotRestored
 
 COMMAND = "term.run_command"
@@ -46,6 +48,7 @@ class Run:
         self.id = f"run_{uuid.uuid4().hex[:10]}"
         self.thread_id = thread_id
         self.yes = False
+        self.auto = False  # it came with the setting, not with a click
         self.on_right_of = ""  # an outside agent whose right this yes is (`pilot_rights`). It has a line of its own on the page
         self.covered = 0  # commands that ran without a question
         self.gate: Any = None  # of a helper: asks the agent that started it (`pilots.Pilots`), before it writes and before it runs a command
@@ -165,8 +168,15 @@ class AgentRuns:
         """Called where a question is answered with yes, by the person."""
         run = self._now.get(run_id)
         if run is not None:
-            run.yes = True
+            run.yes, run.auto = True, False
         return run is not None
+
+    def begin_with_yes(self, run: Run) -> None:
+        run.yes = run.auto = True
+
+    def is_open(self, run: Run) -> bool:
+        """Whether commands of this run need no question now. The setting counts at once."""
+        return run.yes and not (run.auto and self.kernel.config_store.get("agent_commands") != "auto")
 
     def ask_again(self, run_id: str = "") -> dict[str, Any]:
         with self.kernel._lock:
@@ -182,24 +192,29 @@ class AgentRuns:
 
     def yes_now(self) -> list[dict[str, Any]]:
         with self.kernel._lock:
-            return [{"run_id": r.id, "thread_id": r.thread_id, "commands": r.covered} for r in self._now.values() if r.yes and not r.on_right_of]
+            return [{"run_id": r.id, "thread_id": r.thread_id, "commands": r.covered} for r in self._now.values() if r.yes and not r.auto and not r.on_right_of]
 
     def covers(self, run: Optional[Run], command: str) -> bool:
-        """Whether this command runs without a question, because the person said yes for the run."""
-        if run is None or not run.yes or stopping.stopped() or self.asks_anyway(command):
+        """Whether this command runs without a question: the person said yes for the run, or has the setting on auto, or it only looks."""
+        if run is None or stopping.stopped() or run.id not in self._now:
+            return False
+        looks = run.gate is None and not run.on_right_of and only_looks(command)
+        if not (looks or self.is_open(run)) or self.asks_anyway(command):
             return False
         with self.kernel._lock:
-            if not run.yes or run.id not in self._now:
+            if not (looks or self.is_open(run)) or run.id not in self._now:
                 return False
             run.covered += 1
-        self.kernel.guardrails.record_audit("approval_resolve", "human", COMMAND, "allow", "Yes for this run", {"run_id": run.id, "command": command[:2000]})
+        why = "It only looks" if not self.is_open(run) else "Commands of the coding agent: auto" if run.auto else "Yes for this run"
+        self.kernel.guardrails.record_audit("approval_resolve", "human", COMMAND, "allow", why, {"run_id": run.id, "command": command[:2000]})
         self.kernel.emit("state_sync", {"reason": "agent_run_command", "run_id": run.id})
         return True
 
     def asks_anyway(self, command: str) -> str:
         """Why a yes for the run does not cover this command: it names or takes away a hidden file, it writes where a rule keeps agents
-        from it, it sends work to others, or it reaches for KVDeck itself, where the rights of agents are kept."""
+        from it, it sends work to others, it reaches for KVDeck itself, where the rights of agents are kept, or it does harm that Undo does not reach."""
         g, root = self.kernel.guardrails, self.kernel.workspace_root
+        command = without_texts(command)
         plain = re.sub(r"\d*>&[\d-]", " ", re.sub(r"\\\n", "", command))
         while (less := _SAID.sub(r"\1text", plain)) != plain:
             plain = less
@@ -245,7 +260,7 @@ class AgentRuns:
                         continue  # `npm test`: a word, and nobody has written a rule about it
                     if mode != "rw" and (sign or not only_reads):
                         return f"It names {shown_name(rel)}, and there agents have to ask."
-        return ""
+        return harm(command, root)
 
     def _pieces(self, command: str) -> Iterator[tuple[str, str, list[str]]]:
         """The commands in one line, each with what stands behind it (`&&`, `|`), and the folder in which it runs: `cd docs && rm a.md` is about

@@ -2567,6 +2567,8 @@ class StudioKernel:
         prior_turns, runner.behind, _ = old_answers.without_hidden(self, prior_turns, self.model_view(tid))
         runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
         runner.toolbox.run.gate = gate
+        if gate is None and interactive_approvals and self.config_store.get("agent_commands") == "auto":
+            self.agent_runs.begin_with_yes(runner.toolbox.run)
         if gate is not None and self.pilots is not None:  # a helper of an agent from outside
             runner.toolbox.keys, runner.toolbox.may_show = self.pilots.keys, ()
         with self._lock:
@@ -13491,8 +13493,9 @@ class StudioKernel:
             "_event": ev,
         }
         if (run := self.agent_runs.current()) is not None and tool_name == agent_runs.COMMAND:
-            if run.yes:
+            if self.agent_runs.is_open(run):
                 record["why"] = self.agent_runs.asks_anyway(str(args_dict.get("command") or ""))
+                record["auto"] = run.auto  # nobody has said yes for this run; the setting did
             else:
                 record["run_id"] = run.id  # this question can be answered with "Yes for this run"
         with self._lock:

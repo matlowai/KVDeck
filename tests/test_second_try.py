@@ -321,6 +321,7 @@ def test_files_of_the_test_itself(k) -> None:
 @pytest.mark.parametrize("tests_itself", [True, False])
 def test_only_commands_that_ran_and_each_is_asked_for(k, monkeypatch, tests_itself: bool) -> None:
     """A yes is for one run. That to the test command also covers the one run that KVDeck makes to compare."""
+    k.update_studio_config({"agent_commands": "ask"})
     asked, out = [], k.workspace_root.parent / "outside.txt"
     monkeypatch.setattr(k, "request_tool_approval_blocking", lambda tool, a, **kw: asked.append(a.get("command")) or True)
     send = f"echo sent >> {out}"
@@ -332,6 +333,7 @@ def test_only_commands_that_ran_and_each_is_asked_for(k, monkeypatch, tests_itse
 
 
 def test_no_yes_left_for_a_test_before_the_second_try(k, monkeypatch) -> None:
+    k.update_studio_config({"agent_commands": "ask"})
     monkeypatch.setattr(k, "request_tool_approval_blocking", lambda *a, **kw: True)
     model(k, *FIRST[:2], edit(WRONG, RIGHT), "Done.")
     events, done = turn(k, auto_approve_commands=False, interactive_approvals=True)

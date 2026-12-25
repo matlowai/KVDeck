@@ -633,6 +633,20 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="agent_commands",
+        group="keystone",
+        label="Commands of the coding agent",
+        kind="select",
+        default="auto",
+        choices=("auto", "ask"),
+        description=(
+            "auto: KVDeck's own agent runs its commands without asking, and Undo takes back what they did to the files of the project. You are still "
+            "asked before a command whose words show that it sends something away, touches hidden files, deletes or writes outside of the project, "
+            "takes the rights of the administrator, installs for the whole computer or ends other programs. KVDeck does not look into scripts. "
+            "ask: before each command, except those that only look, such as ls or git status."
+        ),
+    ),
+    ConfigField(
         key="second_try",
         group="keystone",
         label="Second try when tests fail",

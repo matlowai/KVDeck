@@ -42,6 +42,7 @@ from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
+from kvlink.studio import ordinary_harm
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.os_core.behavioral_digest import (
@@ -917,7 +918,8 @@ class CodingToolbox:
         }
 
     def asks_for_commands(self) -> bool:
-        return not self.auto_approve_commands and self.kernel.guardrails.get_webmcp_tier("term.run_command") == "confirm"
+        return (not self.auto_approve_commands and self.kernel.guardrails.get_webmcp_tier("term.run_command") == "confirm"
+                and not (self.run is not None and self.run.auto and self.kernel.agent_runs.is_open(self.run)))
 
     def _request_approval(self, tool: str, arguments: dict[str, Any]) -> bool:
         if self.log is not None and self.log.second and tool != "term.run_command":
@@ -1273,6 +1275,7 @@ class CodingToolbox:
                 start_new_session=True,
             )
             self._running = proc
+            ordinary_harm.started(proc.pid)
             guard = _ends_with_us(proc.pid)
             if self._stopped:
                 self.stop()
