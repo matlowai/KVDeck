@@ -25,10 +25,11 @@ import re
 import signal
 import stat
 import subprocess
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
@@ -38,9 +39,11 @@ from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.edit_miss import edit_miss
 from kvlink.studio.git_reading import git_may_change, git_state
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
+from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
+from kvlink.studio.mcp_connector import stored_keys, without_keys
 from kvlink.studio.runs_later import WHY
-from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog
+from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
     classify_file_change,
@@ -211,10 +214,23 @@ def _scrubbed_shell_env() -> dict[str, str]:
         except ValueError:
             cur = 8
         env[tk] = str(max(1, min(cur, 8)))
+    env["KVDECK_SHELL_OF"] = str(os.getpid())  # an agent that is started from here is a helper, not the person's own (`started_by.py`)
     return env
 
 
 MATCHED_FILE_TOOLS = frozenset({"read_file", "list_files", "edit_file", "write_file"})
+
+
+TAKEN_BACK = "The right for it was taken back."
+
+
+def _ends_with_us(group: int) -> Optional[subprocess.Popen[bytes]]:
+    """A small shell that ends this group of programs when KVDeck has ended, however that ended: then the pipe to it closes. A line tells it
+    that it is not needed any more."""
+    with contextlib.suppress(OSError):
+        return subprocess.Popen(["sh", "-c", 'read -r _ || kill -s KILL -- "-$1"', "sh", str(group)], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return None
 
 
 OWN_CHANGES = ("write_file", "edit_file", "run_command")
@@ -230,6 +246,13 @@ class _Picture(dict):
         self.hidden: dict[str, tuple[int, int]] = {}
         self.whole: dict[str, tuple[int, ...]] = {}  # of files, also of hidden ones: all that shows a change (`agent_runs.whole`)
         self.other: dict[str, str] = {}  # what is no file of its own: links and where they lead, what lies behind a link, empty folders
+
+
+class ChangedSince(Exception):
+    """A file is not any more what it was when the yes for it was asked for."""
+
+    def __init__(self, rel: str) -> None:
+        super().__init__(f"{shown_name(rel)} was changed after the question, so the yes does not hold for it. Nothing was written. Read it again, then ask again.")
 
 
 class CodingToolbox:
@@ -276,7 +299,14 @@ class CodingToolbox:
         self.log: Optional[RunLog] = None  # only while a second try is possible (`second_try`)
         self._running: Optional[subprocess.Popen[str]] = None
         self._stopped = False
+        self._end_now = False  # the command that runs has lost its right
         self.run: Optional[Run] = None  # as the person meets it (`agent_runs`)
+        # For an agent from outside, and a helper of one (`pilots.Pilots`):
+        self.one_write = threading.RLock()
+        self.must_stand: dict[str, str] = {}  # file -> the mark of what stood there when its yes was asked for
+        self.may_show: Optional[Collection[str]] = None  # the hidden files that the yes for this command named. None: it is not looked at
+        self.held_back: dict[str, list[str]] = {}  # command -> the hidden files whose text was in its output, which was left out
+        self.keys: Optional[KeyTexts] = None  # their texts stay out of what a command printed
         self._texts = Texts(self.workspace_root)
         self._said_yes: set[tuple[str, str]] = set()  # files that run by themselves later (`runs_later`), each with the text that was shown: a yes holds for that
         self.bash_refreshed_files: list[str] = []
@@ -912,6 +942,9 @@ class CodingToolbox:
         resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
         if resolved.exists() and not self._may_see(rel_posix):
             raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=self.actor, mode="deny")
+        by_gate = self.run is not None and self.run.gate is not None  # a helper: each write needs the yes of the agent above, and that is enough
+        if by_gate and not self._request_approval(tool_name, {"path": str(path), "text": text}):
+            raise AccessDeniedByGuardrail(rel_posix, "The agent that you work for did not allow this", actor=self.actor, mode="deny")
         try:
             resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(
                 path,
@@ -927,7 +960,7 @@ class CodingToolbox:
                 and getattr(exc, "mode", "") in ("confirm_write", "ro")
                 and hasattr(self.kernel, "request_tool_approval_blocking")
             ):
-                approved = WHY in str(exc) and (rel_posix, text) in self._said_yes or self._request_approval(tool_name, {"path": str(path), "text": text})
+                approved = by_gate or WHY in str(exc) and (rel_posix, text) in self._said_yes or self._request_approval(tool_name, {"path": str(path), "text": text})
                 if approved:
                     self._said_yes.add((rel_posix, text))
                     # The question may have stood for a while: what was hidden or locked meanwhile stays so.
@@ -937,6 +970,19 @@ class CodingToolbox:
                     self.kernel.guardrails.check_file_access(path, op="write", actor="human", approval_granted=True)
                     return resolved, rel_posix, True
             raise
+
+    def _before_write(self) -> Optional[Callable[[str, Optional[bytes], bytes], None]]:
+        """The last look before the text of a file is exchanged: nobody else can write it in between here."""
+        if not self.must_stand:
+            return self.log.will_write if self.log is not None else None
+
+        def look(rel: str, was: Optional[bytes], new: bytes) -> None:
+            if (asked := self.must_stand.pop(rel, None)) is not None and asked != _mark(was):
+                raise ChangedSince(rel)
+            if self.log is not None:
+                self.log.will_write(rel, was, new)
+
+        return look
 
     def edits_not_to_make(self, calls: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, Any]]:
         """The tool calls of one answer, before the first is run -> the results of those edits that are left out (`edits_made.one_version`)."""
@@ -1018,7 +1064,7 @@ class CodingToolbox:
             auto_mount_hot=(self.mode == "kv_os" and not self.defer_brick_refresh),
             expected_hash=expected_hash,
             defer_brick_refresh=self.defer_brick_refresh,
-            before_write=self.log.will_write if self.log is not None else None,
+            before_write=self._before_write(),
         )
         if self.log is not None:
             self.log.wrote("edit_file", {"path": rel_posix, "old_text": old_text, "new_text": new_text}, asked=allowed and not self.auto_approve_writes)
@@ -1121,7 +1167,7 @@ class CodingToolbox:
                 ),
                 expected_hash=expected_hash,
                 defer_brick_refresh=self.defer_brick_refresh,
-                before_write=self.log.will_write if self.log is not None else None,
+                before_write=self._before_write(),
             )
         except RevisionConflictError:  # in this very moment
             return self._read_it_again(rel_posix)
@@ -1159,6 +1205,7 @@ class CodingToolbox:
                 return {"ok": False, "tool": "run_command", "denied": True, "error": no, "raw_text": no, "mutated_paths": []}
             timeout = self.log.allowed[cmd_str]
 
+        self._end_now = False
         covered = False  # by a yes for the whole run
         # Respect Studio Layer-1 Guardrails webmcp policy for `term.run_command`
         if not self.auto_approve_commands:
@@ -1176,7 +1223,8 @@ class CodingToolbox:
                             "tool": "run_command",
                             "approval_required": True,
                             "denied": True,
-                            "error": "Human rejected term.run_command in Studio approval queue." if self.kernel.was_answered("term.run_command", asked) else
+                            "error": "The agent that you work for did not allow this command." if self.run is not None and self.run.gate is not None else
+                            "Human rejected term.run_command in Studio approval queue." if self.kernel.was_answered("term.run_command", asked) else
                             "Nobody answered the question whether term.run_command may run. It was not run. That is not a no.",
                             "mutated_paths": [],
                         }
@@ -1189,7 +1237,11 @@ class CodingToolbox:
                         "mutated_paths": [],
                     }
 
+        if self._end_now:
+            return {"ok": False, "tool": "run_command", "denied": True, "error": f"It was not run. {TAKEN_BACK}", "mutated_paths": []}
         before_snap = self._snapshot_stat()
+        if self.keys is not None:
+            self.keys.look()
         known = {f for f in self._knows if not self._changed_by_others(f, self._text_now(f))}
         steps = self.kernel.steps_that_stand()
         env = _scrubbed_shell_env()
@@ -1208,6 +1260,8 @@ class CodingToolbox:
         stdout_txt = ""
         stderr_txt = ""
         proc: Optional[subprocess.Popen[str]] = None
+        guard: Optional[subprocess.Popen[bytes]] = None
+        keys = stored_keys()
         try:
             proc = subprocess.Popen(
                 ["bash", "-lc", cmd_str],
@@ -1219,29 +1273,29 @@ class CodingToolbox:
                 start_new_session=True,
             )
             self._running = proc
+            guard = _ends_with_us(proc.pid)
             if self._stopped:
                 self.stop()
+            elif self._end_now:
+                self._end_it()
+            streamed = callable(self.on_command_chunk)
             try:
-                if callable(self.on_command_chunk):
+                if streamed:
                     import threading as _th
                     out_lines: list[str] = []
                     err_lines: list[str] = []
 
-                    def _pump(pipe: Any, stream_name: str, acc: list[str]) -> None:
+                    def _pump(pipe: Any, acc: list[str]) -> None:
                         if pipe is None:
                             return
                         try:
                             for ln in pipe:
                                 acc.append(ln)
-                                try:
-                                    self.on_command_chunk(stream_name, ln)
-                                except Exception:
-                                    pass
                         except Exception:
                             pass
 
-                    t_out = _th.Thread(target=_pump, args=(proc.stdout, "stdout", out_lines), daemon=True)
-                    t_err = _th.Thread(target=_pump, args=(proc.stderr, "stderr", err_lines), daemon=True)
+                    t_out = _th.Thread(target=_pump, args=(proc.stdout, out_lines), daemon=True)
+                    t_err = _th.Thread(target=_pump, args=(proc.stderr, err_lines), daemon=True)
                     t_out.start()
                     t_err.start()
                     proc.wait(timeout=wait_s)
@@ -1253,7 +1307,7 @@ class CodingToolbox:
                 else:
                     stdout_txt, stderr_txt = proc.communicate(timeout=wait_s)
                     exit_code = int(proc.returncode or 0)
-            except subprocess.TimeoutExpired as exc:
+            except subprocess.TimeoutExpired:
                 timed_out = True
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
@@ -1262,12 +1316,21 @@ class CodingToolbox:
                         proc.kill()
                     except OSError:
                         pass
-                out_p, err_p = proc.communicate(timeout=5)
-                stdout_txt = (exc.stdout or "") + (out_p or "")
-                stderr_txt = (exc.stderr or "") + (err_p or "")
+                if streamed:  # the two threads read on, and nobody else may read beside them
+                    t_out.join(timeout=5.0)
+                    t_err.join(timeout=5.0)
+                    stdout_txt, stderr_txt = "".join(out_lines), "".join(err_lines)
+                else:
+                    try:
+                        stdout_txt, stderr_txt = proc.communicate(timeout=5)  # with what came before
+                    except subprocess.TimeoutExpired as exc:  # something that it started lives on and holds the pipes
+                        stdout_txt, stderr_txt = (said.decode("utf-8", "replace") if isinstance(said, bytes) else said or "" for said in (exc.stdout, exc.stderr))
                 exit_code = 124
         finally:
             self._running = None
+            if guard is not None:
+                with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
+                    guard.communicate(b"\n", timeout=5)
             if proc is not None:
                 for pipe in (proc.stdout, proc.stderr):
                     try:
@@ -1284,10 +1347,27 @@ class CodingToolbox:
                 cmd_str, self._texts, before_snap, after_snap, began, steps, newer, self.run, git is not False and git != git_state(self.workspace_root))
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        if covered and (shown := self.kernel.agent_runs.shows_hidden(
-                f"{stdout_txt}\n{stderr_txt}", {*before_snap.hidden, *after_snap.hidden}, self._texts, self.run)):
-            if not self._request_approval(OUTPUT, {"command": cmd_str, "holds text of": shown}):
+        keys = {*keys, *stored_keys()}
+        stdout_txt, stderr_txt = without_keys(stdout_txt, keys), without_keys(stderr_txt, keys)
+        hidden, printed = {*before_snap.hidden, *after_snap.hidden}, f"{stdout_txt}\n{stderr_txt}"
+        if self.keys is not None:
+            self.keys.look()
+            own = set(rescan["created"]) | {c["path"] for c in rescan["changed"]}
+            may_have = None if not covered and self.may_show is None else self.may_show or ()  # a yes to `cat .env` is one to its remarks
+            stdout_txt, stderr_txt = (self.keys.hide_from_output(t, lambda v: self._texts.shown(v, own), may_have) for t in (stdout_txt, stderr_txt))
+            hidden = not_keys(hidden, self.keys.on())
+        if (covered or self.may_show is not None) and (shown := self.kernel.agent_runs.shows_hidden(printed, hidden, self._texts, self.run)):
+            if not (set(shown) <= set(self.may_show) if self.may_show is not None else self._request_approval(OUTPUT, {"command": cmd_str, "holds text of": shown})):
+                if self.may_show is not None:
+                    self.held_back[cmd_str] = shown
                 stdout_txt, stderr_txt = "[KVDeck left the output out: it holds text of a file that is hidden from models. The command ran.]", ""
+        if callable(self.on_command_chunk):  # only now: what is left out for the model is no preview either
+            for stream_name, text in (("stdout", stdout_txt), ("stderr", stderr_txt)):
+                for ln in text.splitlines(keepends=True):
+                    with contextlib.suppress(Exception):
+                        self.on_command_chunk(stream_name, ln)
+        if self._end_now:
+            stderr_txt = f"{stderr_txt}\n[{TAKEN_BACK} So the command was ended. What it had changed until then stays.]".lstrip()
         self.command_run_count += 1
         is_test_cmd = bool(re.search(r"\b(pytest|unittest|cargo\s+test|npm\s+test|vitest)\b", cmd_str))
         if is_test_cmd and exit_code == 0 and not timed_out:
@@ -1338,7 +1418,16 @@ class CodingToolbox:
         """The person pressed Stop: a command that runs ends now, with everything it has started."""
         if self.log is not None and self.log.second:
             self.log.stopped = True
-        self._stopped, proc = True, self._running
+        self._stopped = True
+        self._end_it()
+
+    def end_command(self) -> None:
+        """The right for the command that runs, or is about to, was taken back. The run itself goes on."""
+        self._end_now = True
+        self._end_it()
+
+    def _end_it(self) -> None:
+        proc = self._running
         if proc is not None and proc.poll() is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # it has its own group (`start_new_session`)

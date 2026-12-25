@@ -7,6 +7,17 @@
 
 import { RELOAD_TEXT, createSessionRecovery } from "./session_recovery.js";
 
+/** What the coding agent sends, as the events of an ordinary answer. `step`: what it does now. */
+export function agentEvent(name, payload) {
+  if (name === "token") return [["content", payload]];
+  if (name === "reasoning") return [["think", payload]];
+  if (name === "tool_call") return [["step", { text: [payload.tool, payload.arguments?.command || payload.arguments?.path].filter(Boolean).join(" · ").slice(0, 160) }]];
+  if (name === "context_relief") return payload.action === "card_full" || payload.action === "left_out" ? [["card_full", { text: payload.honest_label }]] : [];
+  if (name === "timeout") return [["card_full", { text: `The coding agent stopped here: ${Math.round(payload.timeout_s / 60)} minutes are the longest that it may work on one request.` }]];
+  if (name === "done" && payload.turn_id) return [["done", { ...payload, turn: { id: payload.turn_id, thread_id: payload.thread_id, content: payload.final_text, receipt: payload } }]];
+  return name === "error" || name === "done" ? [[name, payload]] : [];
+}
+
 export const DEFAULT_MAX_TOKENS = 262144;
 export const MIN_THINKING_MAX_TOKENS = 65536;
 
@@ -335,6 +346,22 @@ export const api = {
     return requestJson(`/api/mission_control/l0_brick${q}`);
   },
 
+  agentPass(tab) {
+    return requestJson("/api/studio/agent_pass", { method: "POST", body: { tab } });
+  },
+  /** What the person presses beside an agent: `choose` what it may do, `unload` or `keep` its files, `ask_me` instead of the agent. */
+  aboutAgent(body) {
+    return requestJson("/api/studio/agents", { method: "POST", body });
+  },
+  async asAgent(pass, who, body) {
+    // Not `requestJson`: that one sends the person's token along.
+    const resp = await fetch("/api/studio/mcp", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-KVDeck-Pass": pass, "X-KVDeck-Agent": who }, body: JSON.stringify(body), cache: "no-store",
+    });
+    const said = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw Object.assign(new Error(said.error || `HTTP ${resp.status}`), { status: resp.status });
+    return said;
+  },
   registerWebMCPTools(skinId, tools) {
     return requestJson("/api/studio/webmcp/tools", { method: "POST", body: { skin_id: skinId, tools } });
   },
@@ -602,7 +629,7 @@ export const api = {
       body.incognito = true;
     }
     if (maxTokens) body.max_tokens = Math.max(MIN_THINKING_MAX_TOKENS, Number(maxTokens));
-    if (codingAgent) body.coding_agent = true;
+    if (codingAgent) body.interactive_approvals = true; // it asks before a command that the rules do not allow by themselves
     if (cloudProvider) body.cloud_provider = cloudProvider;
     if (answerWith) body.answer_with = answerWith;
     if (sessionId) body.session_id = sessionId;
@@ -613,7 +640,7 @@ export const api = {
     if (backendUrlOverride) body.backend_url_override = backendUrlOverride;
     if (laneId) body.lane_id = laneId;
 
-    const resp = await authFetch("/api/studio/chat", {
+    const resp = await authFetch(codingAgent ? "/api/studio/agent/run" : "/api/studio/chat", {
       method: "POST",
       headers: buildHeaders(true),
       body: JSON.stringify(body),
@@ -650,7 +677,7 @@ export const api = {
       } catch {
         payload = { raw: dataLines.join("\n") };
       }
-      if (handlers.onEvent) handlers.onEvent(eventName, payload);
+      for (const [name, said] of codingAgent ? agentEvent(eventName, payload) : [[eventName, payload]]) handlers.onEvent?.(name, said);
     };
 
     while (true) {
@@ -714,6 +741,7 @@ export const api = {
       "swarm_lane_tick",
       "kv_offload",
       "card_full",
+      "pilots",
       "timeline_span_start",
       "timeline_span_end",
       "loop_telemetry",

@@ -209,6 +209,7 @@ class Lists:
         self._lock = threading.Lock()
         self._asking = {service: threading.Lock() for service in NAMES}
         self._trouble: dict[str, tuple[str, str]] = {}
+        self._unwritten: dict[str, Any] = {}  # lists that the disk did not take; the next one that it takes brings them along
 
     @staticmethod
     def _account(service: str, address: str, key: str) -> str:
@@ -219,8 +220,8 @@ class Lists:
         try:
             kept = json.loads(self.file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {}
-        return {s: v for s, v in kept.items() if isinstance(v, dict) and isinstance(v.get("models"), list)} if isinstance(kept, dict) else {}
+            kept = {}
+        return {**({s: v for s, v in kept.items() if isinstance(v, dict) and isinstance(v.get("models"), list)} if isinstance(kept, dict) else {}), **self._unwritten}
 
     def kept(self, service: str, address: str, key: str) -> dict[str, Any]:
         """What is known without asking: `models` may be empty, `trouble` says why the last asking has failed."""
@@ -247,9 +248,8 @@ class Lists:
             else:
                 with self._lock:
                     self._trouble.pop(service, None)
-                    self._write({**self._read(), service: new})
-                if not self.kept(service, address, key)["at"]:  # nothing can be written there
-                    return {**{k: new[k] for k in ("models", "at", "left_out")}, "trouble": ""}
+                    self._unwritten[service] = new
+                    self._write(self._read())
             return self.kept(service, address, key)
 
     def _write(self, lists: Mapping[str, Any]) -> None:
@@ -257,8 +257,9 @@ class Lists:
 
         try:
             _atomic_write_0600(self.file, (json.dumps(lists, indent=1) + "\n").encode())
+            self._unwritten.clear()
         except OSError:
-            pass  # then it is asked for again
+            pass  # after a restart it is asked for again
 
 
 def successor(service: str, model: str, listed: Any) -> str:

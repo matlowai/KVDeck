@@ -181,7 +181,7 @@ flowchart TD
 - **Code Anchors:** `kvlink/studio/memory_core.py`, `kvlink/studio/agent_gateway.py`, `kvlink/studio/mcp_server.py`, `kvlink/studio/reflection_engine.py`, `tests/test_memory_core.py`, `tests/test_auto_router_and_gateway.py`.
 - **Interactive Notebook (`notebooks/M07_agentic_memory_and_kvcores.ipynb`):** Fork two starter Souls (`strict_systems_engineer` vs. `exploratory_architect`) on a shared mock repo using `DualCoreSessionRunner`, broadcast cosmetic & semantic edits, inspect `diff_cores().convergence_score`, run a `2×2` `compose_cores()` swap, and verify tamper detection (`CoreIntegrityError`).
 - **Study Protocol A Live Receipt (`VERDICT=PASS`, Ready for `M07` Fold-In):** `520/520` audited calls (`0` cutoffs, `0` leaked KV pages, `0` duplicate VRAM pages across `11` arms): `strict_s42` **`+18.75pp`** vs. Stateless `Core_v0` (`p=0.031250`), **`+25.78pp`** vs. Shuffled Placebo (`p=0.015625`), `CSI = +0.3477` empirical / `+0.5244` official (`p=0.007812`, `8/8` repos), `2×2` Soul×Memory double dissociation **`Δ_soul(SEI) = +0.606` (`p=0.0000`)**, **Strict Soul × Arch Mem = `96.09%`**, live AST-CoW `16/16` cosmetic skip + `16/16` semantic catch, and `112/112` SHA-256 checkpoints verified (`RESULTS_PROTOCOL_A_KVCORE.md`).
-- **Potential Gap to Watch:** Add a concrete guide on **wiring `kvlink.studio.mcp_server` into Antigravity / Claude Code** + reading `AgentTelemetryLog` (`Seam 3`) so learners immediately dogfood KVDeck in their own daily editor!
+- **Potential Gap to Watch:** Module 7 shows how to connect Claude Code, Codex, agy or Pi with **`kvdeck mcp`**; still missing is a guide to reading `AgentTelemetryLog` (`Seam 3`) so learners immediately dogfood KVDeck in their own daily editor!
 
 ---
 

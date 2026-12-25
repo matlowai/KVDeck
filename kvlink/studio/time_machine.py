@@ -35,6 +35,7 @@ except Exception:  # pragma: no cover - defensive fallback
 
 SCHEMA_VERSION = 2
 MAX_ARCHIVED_BLOB_CHARS = 8_000_000  # a longer text is not kept here; a part of it would look like a file that lost its end
+FIRST_WORDS = 160  # letters of the first question beside a deleted conversation: about two lines in Settings, enough to know it by
 
 
 def _sha256_short(text: str, length: int = 16) -> str:
@@ -978,6 +979,22 @@ class StudioTimeMachineDB:
             self._conn.execute("DELETE FROM threads WHERE id = ?", (tid,))
             self._conn.commit()
 
+    def put_thread_aside(self, thread_id: str, aside: bool = True) -> None:
+        """Out of the list, but still in the file (`load_all_threads`)."""
+        with self._lock:
+            self._conn.execute("UPDATE threads SET archived = ? WHERE id = ?", (2 if aside else 0, str(thread_id)))
+            self._conn.commit()
+
+    def threads_aside(self) -> list[dict[str, Any]]:
+        """What `put_thread_aside` has put aside, the last changed first: id, title, how the first question begins, and the number of answers."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, title, (SELECT COUNT(*) FROM turn_frames WHERE thread_id = threads.id AND assistant_text != '') AS answers, "
+                "(SELECT substr(trim(user_text, char(32, 9, 10, 13)), 1, ?) FROM turn_frames WHERE thread_id = threads.id ORDER BY turn_index LIMIT 1) AS first "
+                "FROM threads WHERE archived = 2 ORDER BY updated_at DESC", (FIRST_WORDS + 1,)).fetchall()
+        return [{"id": str(r["id"]), "title": str(r["title"]), "answers": int(r["answers"]),
+                 "first": " ".join(str(r["first"] or "")[:FIRST_WORDS].split()) + ("\u2026" if len(r["first"] or "") > FIRST_WORDS else "")} for r in rows]
+
     def record_turn_frame(
         self,
         *,
@@ -1482,7 +1499,7 @@ class StudioTimeMachineDB:
         """Hydrate all persisted threads + lightweight turn summaries (full thinking stays on-demand in turn_frames)."""
         out: dict[str, dict[str, Any]] = {}
         with self._lock:
-            t_rows = self._conn.execute("SELECT * FROM threads ORDER BY updated_at DESC, created_at DESC").fetchall()
+            t_rows = self._conn.execute("SELECT * FROM threads WHERE archived != 2 ORDER BY updated_at DESC, created_at DESC").fetchall()
             for r in t_rows:
                 tid = str(r["id"])
                 f_rows = self._conn.execute(

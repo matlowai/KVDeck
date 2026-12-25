@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import sqlite3
+import time
 import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Optional
@@ -28,10 +29,10 @@ if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 SHARE = 100
-KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen")
+KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen", "who")
 FILES = ("file_write", "multi_file_commit", "file_split")
 DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
-PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete")
+PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete", "thread_delete", "thread_rename", "thread_open", "kv_pin")
 ROOM = "the disk had no room for its texts"
 FORGOTTEN = "a file in it was forgotten, and its text is gone"
 HIDDEN = "a file in it is hidden from models now, and its text is not kept"
@@ -86,11 +87,16 @@ class UndoKept:
                 db.close()
                 if again:
                     raise
-                os.replace(path, path.with_suffix(".damaged"))  # kept, and a new one is begun
+                aside = path.with_suffix(f".damaged{time.time_ns()}")
+                os.replace(path, aside)  # kept, and a new one is begun
                 for end in ("-wal", "-shm"):
                     with contextlib.suppress(OSError):
-                        os.replace(f"{path}{end}", f"{path}.damaged{end}")
+                        os.replace(f"{path}{end}", f"{aside}{end}")
         raise AssertionError
+
+    def damaged(self) -> list[Path]:
+        """Lists that nobody could read and that were put aside. The second name is that of a journal until December 25, 2026."""
+        return [] if self._path is None else [p for name in (self._path.stem, self._path.name) for p in self._path.parent.glob(f"{name}.damaged*")]
 
     # -- writing
 
@@ -140,36 +146,40 @@ class UndoKept:
                 out[e["id"]] = {**e, "left": left, "lost": why, "revert": {}}
         return out
 
-    def forget(self, names: Collection[str]) -> tuple[int, str]:
-        """The texts of these files leave the undo list, in memory and on disk. Returns how many steps held one, and what could not be cleaned."""
+    def forget(self, names: Collection[str], before: Optional[float] = None) -> tuple[int, dict[str, str]]:
+        """The texts of these files leave the undo list, in memory and on disk. Returns how many steps held one, and what could not be
+        cleaned: `shelf` and `undo` can be tried again (see `forget_left`), the rest only by the person. `before`: only steps from until then."""
         k = self.kernel
         with k._lock:
+            steps = [e for e in k.undo_stack if before is None or e["ts"] <= before]
             marks = set()  # of every text that these files had, for what lies on the shelf under another name (a copy)
-            for e in k.undo_stack:
+            for e in steps:
                 if e["kind"] in FILES and e["revert"]:
                     marks |= {undo_marks.mark(d) for f, d in k._files_before(e).items() if f in names} | {m for f, m in (e["revert"].get("wrote") or {}).items() if f in names}
             marks |= {m for f in names if " " not in (m := undo_marks.mark_now(k, f))}
-            now = self._without(k.undo_stack, names.__contains__, FORGOTTEN)
-            held = sum(e["id"] in now and now[e["id"]].get("left") != e.get("left") for e in k.undo_stack)
-            for e in k.undo_stack:  # the same objects: a command that runs has them in its hands
+            now = self._without(steps, names.__contains__, FORGOTTEN)
+            held = sum(e["id"] in now and now[e["id"]].get("left") != e.get("left") for e in steps)
+            for e in steps:  # the same objects: a command that runs has them in its hands
                 if now.get(e["id"], e).get("left") != e.get("left") and e["label"].startswith("Command "):
                     now[e["id"]]["label"] = "A command"  # its words can be words of the file
                 e.update(now.get(e["id"], {}))
-            shelf = "" if k.agent_runs.forget(names, marks) else "what Undo keeps, in the state folder"
+            left = {} if k.agent_runs.forget(names, marks, before) else {"shelf": "what Undo keeps, in the state folder"}
+            if n := len(k.shelf._damaged()):  # they may hold the only copy of other files, so they do not go with this one
+                left["aside"] = f"{n} damaged {'file' if n == 1 else 'files'} of Undo that KVDeck put aside and does not read any more (“Empty it” under “Kept by Undo” in the settings deletes {'it' if n == 1 else 'them'})"
             for name in names:
                 k._file_marks.pop(name, None)
             if self._elsewhere:
-                return held, "the undo list of another Studio that is open on this project"
-            if self._path is None:
-                return held, shelf
-            whole = self.keep(look=True)
-            with contextlib.suppress(sqlite3.Error, AttributeError):  # the journal can still hold a name of a step
-                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-            for part in self._path.parent.glob(f"{self._path.stem}.damaged*"):  # nobody can tell what is in it, and nothing reads it
-                with contextlib.suppress(OSError):
-                    part.unlink()
-                whole = whole and not part.exists()
-        return held, shelf if whole else "the undo list in the state folder"
+                left["other"] = "the undo list of another Studio that is open on this project"
+            elif self._path is not None and not self.keep_all():
+                left["undo"] = "the undo list in the state folder"
+        return held, left
+
+    def keep_all(self) -> bool:
+        """The file gets what is in memory, and nothing older stays in its journal. False: it did not work."""
+        whole = self.keep(look=True)
+        with contextlib.suppress(sqlite3.Error, AttributeError):  # the journal can still hold a name of a step
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        return whole
 
     def _row(self, e: Mapping[str, Any], texts: dict[str, bytes]) -> str:
         kind, rev = e["kind"], e["revert"]
@@ -193,7 +203,7 @@ class UndoKept:
             out["revert"] = {"rows": deck, "vault_ids": list(rev["vault_ids"] if "rows" in rev else rev["vault_bricks"]),
                              **{key: rev[key] for key in ("active_lens_id", "cut_ids") if key in rev}}
         elif kind in PLAIN:
-            out["revert"] = rev
+            out["revert"] = {key: value for key, value in rev.items() if key != "thread"}  # a conversation lies in a file of its own
         else:
             out["lost"] = SESSION
         try:

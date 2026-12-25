@@ -1,8 +1,8 @@
 """Standalone MCP JSON-RPC 2.0 Stdio Server for KVDeck Agentic Memory Gateway.
 
 Exposes the 9 Seam 1 + Seam 2 + `.kvcore` production tools backed directly by
-`StudioKernel` so external agents (Antigravity, Claude Code, local Qwen4 runners)
-share exact kernel state with the Studio HTTP API:
+`StudioKernel` with a kernel of its own on a folder.
+To let an agent use the Studio that is open, use `kvdeck mcp` (`mcp_connector.py`) instead. The nine tools:
   1. `kvdeck_classify_and_route(text_or_path, query)`
   2. `kvdeck_check_cow_edit(brick_id, old_source, new_source, lang)`
   3. `kvdeck_check_context_reset(current_tokens, window_tokens, l3_ledger)`

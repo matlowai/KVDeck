@@ -512,23 +512,25 @@ def forget(kernel: Any) -> dict[str, Any]:
     return {"ok": True}
 
 
-def forget_texts(kernel: Any, names: Collection[str]) -> str:
-    """These files leave the record of a second try that was broken off. Returns what could not be cleaned."""
+def forget_texts(kernel: Any, names: Collection[str]) -> dict[str, str]:
+    """These files leave the record of a second try that was broken off. Returns what could not be cleaned: `second` can be tried again."""
     if fcntl is None or not kernel.auto_persist or not Note.path(kernel).exists():
-        return ""
+        return {}
     note = Note.claim(kernel)
     if note is None:
-        return "the coding agent's second try that runs now, until it ends"
+        return {"second": "the coding agent's second try that runs now, until it ends"}
     try:
         found = note.read()
-        if found is not None and not names & found["first"].keys():
-            return ""
-        os.ftruncate(note._fd, 0)  # a damaged one cannot be used any more, and nobody can tell what is in it
-        if found is not None and (first := {f: d for f, d in found["first"].items() if f not in names}):
+        if found is None:  # damaged: nobody can tell what is in it, and it may hold the only copy of another file
+            return {"damaged": "KVDeck's damaged record of a second try (“Delete the record” in the line about it deletes it)"} if os.fstat(note._fd).st_size else {}
+        if not names & found["first"].keys():
+            return {}
+        os.ftruncate(note._fd, 0)
+        if first := {f: d for f, d in found["first"].items() if f not in names}:
             note.add(first, {f: m for f, m in found["now"].items() if f in first}, thread=found["thread"])
-        return ""
+        return {}
     except OSError:
-        return "the record of the coding agent's second try"
+        return {"second": "the record of the coding agent's second try"}
     finally:
         note.close(keep=True)
 

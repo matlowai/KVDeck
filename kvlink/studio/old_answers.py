@@ -1,4 +1,10 @@
-"""An old answer says which of its files have changed or were put away since.
+"""What a model reads of old answers.
+
+An answer that rests on a file which is hidden from models now is left out, whoever answers next. It rests on the files that the
+model had in front of it, and on those behind the earlier answers that it read then: `behind` in the receipt of the turn. What the
+person wrote always stays. (`without_hidden`)
+
+An old answer says which of its files have changed or were put away since. (`as_told`)
 
 Without that, a model that reads the conversation finds an answer that the files in front of it do not bear out, and calls it wrong or
 invented, although it was right when it was given. The note stands at the answer itself. It is made anew for each question and is
@@ -7,11 +13,13 @@ is then sent anew anyway, so the note costs a server's cached beginning nothing.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
 
 MOST_NAMES = 3
+WITHHELD = "[This answer is left out here: it was given with a file that is hidden from models now.]"
+UNSURE = " Answers after that are from before KVDeck wrote down what they rest on, so they may still repeat something of it."
 _READERS = ("read_workspace_file", "read_file", "kv.mount_subdoc")  # tools that give the text of one file
 
 Then = tuple[tuple[str, str, Optional[str]], ...]  # (id of the brick, file, hash of its text; no hash: read with a tool)
@@ -85,3 +93,62 @@ def as_told(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any, thread_i
             turn = {**turn, "assistant": f"{str(turn['assistant']).rstrip()}\n{line}"}
         out.append(turn)
     return out
+
+
+def _behind(kernel: Any, turn: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[str], bool, bool]:
+    """The files that this answer rests on, as far as Studio has written it down; those of them that it read with tools; whether it
+    also had results of tools from earlier turns; and whether all is written down (since December 25, 2026)."""
+    from kvlink.studio.kernel import files_read_by
+
+    receipt = turn.get("receipt") or {}
+    look = receipt.get("second_look") or {}
+    named = [receipt.get("behind"), (receipt.get("answered_by") or {}).get("files"), *([look.get("files"), look.get("behind")] if look.get("shown") else [])]
+    files, read, earlier = {f for names in named for f in names or ()}, set(), False
+    for call in receipt.get("tool_calls") or ():
+        result = call.get("result") or {}
+        read |= files_read_by(str(call.get("name")), call.get("arguments") or {}, result.get("result")) if result.get("ok") else set()
+    seen = {i for r in receipt.get("round_receipts") or () for i in r.get("bricks_mounted") or ()}
+    if seen and "behind" not in receipt:
+        frame = kernel.time_machine.get_turn_frame(str(turn.get("id"))) or {}
+        files |= {b["file"] for b in (frame.get("world_inputs") or {}).get("bricks") or () if b.get("file") and b.get("id") in seen}
+        earlier = any(i.startswith("t3_") for i in seen)
+    return frozenset(files | read), frozenset(read), earlier, "behind" in receipt and (not look.get("shown") or "behind" in look)
+
+
+def rests_on(kernel: Any, turns: Sequence[Mapping[str, Any]]) -> list[tuple[frozenset[str], bool]]:
+    """For each turn the files that its answer rests on, and whether these are all."""
+    known: dict[str, Any] = kernel.__dict__.setdefault("_files_behind_turns", {})
+    out, read_before = [], frozenset()
+    for t in turns:
+        key = str(t.get("id") or "")
+        found = known.get(key) or _behind(kernel, t)
+        if key:
+            known[key] = found
+        files, read, earlier, whole = found
+        out.append((files | read_before if earlier else files, whole))
+        read_before |= read
+    return out
+
+
+def hidden_now(kernel: Any, files: Collection[str], view: Any) -> set[str]:
+    """Those of these files that this view may not see now, also under a name that they got later."""
+    later = kernel.graph.names_now(files)
+    hidden = set(kernel.hidden_since(view, set(files).union(*later.values())))
+    return {f for f in files if f in hidden or later.get(f, set()) & hidden}
+
+
+def without_hidden(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any) -> tuple[list[Mapping[str, Any]], set[str], str]:
+    """The turns without the answers that rest on a file hidden since; the files behind the others; and a line for the person about what
+    is left out, and about answers after that of which it is not known."""
+    of = rests_on(kernel, turns)
+    behind: set[str] = set().union(*(files for files, _ in of))
+    hidden = hidden_now(kernel, behind, view) if behind else set()
+    out, left_out, unsure = [], 0, ""
+    for t, (files, whole) in zip(turns, of):
+        if files & hidden:
+            t, left_out = {**t, "assistant": WITHHELD}, left_out + 1
+        elif left_out and not whole and t.get("assistant"):
+            unsure = UNSURE
+        out.append(t)
+    what = "An earlier answer is" if left_out == 1 else f"{left_out} earlier answers are"
+    return out, behind - hidden, f"{what} left out for the model: a file that stood behind is hidden from models now.{unsure}" if left_out else ""

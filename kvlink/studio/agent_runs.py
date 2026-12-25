@@ -16,16 +16,21 @@ import itertools
 import os
 import re
 import stat
+import subprocess
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Any, Collection, Iterable, Mapping, Optional
+from typing import Any, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
+from kvlink import git_safe
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names, walk_place
 from kvlink.host_memory import total_ram_gib
 from kvlink.shown_name import shown_name
 from kvlink.studio import second_try, stopping, undo_marks
 from kvlink.studio.file_tags import settled
+from kvlink.studio.key_texts import hides_keys, holds_keys, keys_in, not_keys, value_of
+from kvlink.studio.mcp_connector import agents_folder, notices_folder
 from kvlink.studio.undo_shelf import NotKept, NotRestored
 
 COMMAND = "term.run_command"
@@ -41,7 +46,9 @@ class Run:
         self.id = f"run_{uuid.uuid4().hex[:10]}"
         self.thread_id = thread_id
         self.yes = False
+        self.on_right_of = ""  # an outside agent whose right this yes is (`pilot_rights`). It has a line of its own on the page
         self.covered = 0  # commands that ran without a question
+        self.gate: Any = None  # of a helper: asks the agent that started it (`pilots.Pilots`), before it writes and before it runs a command
         self.seen = False  # the line about it was closed
         self.not_back: list[str] = []  # what Undo cannot take back
         self.wrote = False  # to files, as far as Undo can take it back
@@ -163,16 +170,19 @@ class AgentRuns:
 
     def ask_again(self, run_id: str = "") -> dict[str, Any]:
         with self.kernel._lock:
-            for run in self._now.values():
-                if run_id in ("", run.id):
-                    run.yes = False
+            asked = [run for run in self._now.values() if run_id in ("", run.id)]
+            for run in asked:
+                run.yes = False
+        for who in {run.on_right_of for run in asked if run.on_right_of}:  # else the next command would have the same yes again
+            with contextlib.suppress(KeyError, ValueError):  # it has left meanwhile
+                self.kernel.pilots.choose(who, "asks")
         self.kernel.guardrails.record_audit("approval_resolve", "human", COMMAND, "deny", "Yes for this run taken back")
         self.kernel.emit("state_sync", {"reason": "agent_run_asks_again", "run_id": run_id})
         return {"ok": True}
 
     def yes_now(self) -> list[dict[str, Any]]:
         with self.kernel._lock:
-            return [{"run_id": r.id, "thread_id": r.thread_id, "commands": r.covered} for r in self._now.values() if r.yes]
+            return [{"run_id": r.id, "thread_id": r.thread_id, "commands": r.covered} for r in self._now.values() if r.yes and not r.on_right_of]
 
     def covers(self, run: Optional[Run], command: str) -> bool:
         """Whether this command runs without a question, because the person said yes for the run."""
@@ -188,41 +198,42 @@ class AgentRuns:
 
     def asks_anyway(self, command: str) -> str:
         """Why a yes for the run does not cover this command: it names or takes away a hidden file, it writes where a rule keeps agents
-        from it, or it sends work to others."""
+        from it, it sends work to others, or it reaches for KVDeck itself, where the rights of agents are kept."""
         g, root = self.kernel.guardrails, self.kernel.workspace_root
         plain = re.sub(r"\d*>&[\d-]", " ", re.sub(r"\\\n", "", command))
         while (less := _SAID.sub(r"\1text", plain)) != plain:
             plain = less
-        pieces = re.split(r"([;&|\n]+)", _LEFT_OUT.sub(" ", plain))
-        for part, then in zip(pieces[::2], [*pieces[1::2], ""]):
+        if _TO_A_SHELL.search(plain) and _SENDS.search(plain):  # `echo 'git push' | sh`
+            return "It sends work to others, and Undo does not reach that."
+        if any(_posts_away(piece) for piece in _IN_ONE_PIECE.findall(plain) if _POSTS.match(piece.lstrip())):  # `curl "https://a.example/?b=1&c=2" -d @file`
+            return "It sends work to others, and Undo does not reach that."
+        if any(port in _ports() for port in _HERE.findall(plain)):
+            return "It talks to KVDeck itself, where you choose what an agent may do."
+        for part, then, folders in self._pieces(_LEFT_OUT.sub(" ", plain)):
             words = part.split()
             first = os.path.basename(words[0].strip("'\"")) if words else ""
             only_names = first in _ONLY_NAMES and not (then.startswith("|") and then != "||") and not re.search(r"\$\(|`|<\(", part)
-            runs = part if first not in _READERS or first in ("git", "python", "python3") else "".join(re.findall(r"(?:\$\(|`|<\().*", part))  # `echo $(git push)`
-            if not only_names and _SENDS.search(runs):
+            runs = part if first not in _READERS or first in ("git", "python", "python3", "node", "pytest", "find") else "".join(re.findall(r"(?:\$\(|`|<\().*", part))  # `echo $(git push)`
+            if not only_names and (_SENDS.search(runs) or _to_far_away(runs) or _posts_away(runs)):
                 return "It sends work to others, and Undo does not reach that."
-            if re.search(r"\bgit\s(?:.*\s)?clean\s(?:.*\s)?-[a-zA-Z]*[xX]", part) and (one := self._hidden_in(".")):
-                return f"It deletes {shown_name(one)}, which is hidden from models."
+            if not (only_names and ">" not in part) and self._names_our_own(part, folders):
+                return "It names a place where KVDeck keeps its own things, such as the rights of agents."
+            if cleans := re.search(r"\bgit\s(?:.*\s)?clean(\s.*)", part):
+                also_ignored = re.search(r"\s-[a-zA-Z]*[xX]", cleans[1])
+                really = re.search(r"\s(?:-[a-zA-Z]*f|--force\b)", cleans[1]) and not re.search(r"\s(?:-[a-zA-Z]*n|--dry-run\b)", cleans[1])
+                for folder in self._in_project(folders) if also_ignored or really else ():
+                    if one := self._hidden_in(folder) if also_ignored else self._hidden_unknown_to_git(folder):
+                        return f"It deletes {shown_name(one)}, which is hidden from models."
             only_reads = first in _READERS and not re.search(r"\s-(?:delete|exec|i\b|-in-place)", part)
             if first in ("sed", "awk"):  # `-i` stands also in `-ni`, and `w` writes a file
                 only_reads = not re.search(r"\s-(?:[a-zA-Z]*i|-in-place)|(?:[\s\d/;{'\"$])w\s", part)
             takes_away = first in ("rm", "mv") or re.search(r"\s-delete\b|\bgit\s+(?:rm|mv)\s(?!.*--cached)", part)
-            for sign, raw in re.findall(r"(>?)\s*((?:[^\s<>()`=,:@;&|]|\\.)+)", part):
-                name = re.sub(r"[\\'\"]", "", raw)
-                if not name or name.startswith("-") and "/" not in name or only_names and not sign:
+            for sign, raw, found in self._named(part, folders):
+                if only_names and not sign:
                     continue
-                found = [name]
-                if re.search(r"[*?\[{]", name):
-                    with contextlib.suppress(OSError, ValueError, re.error):
-                        names = _braces(name)
-                        found = list(itertools.islice((m for n in names for m in glob.iglob(n, root_dir=root, recursive=True)), MOST_LOOKED_AT + 1))
-                        if len(found) > MOST_LOOKED_AT or len(names) >= MOST_BRACES:  # the rest would run without anybody having looked
-                            return f"{raw} names too many files to look at each of them first."
-                for one in found:
-                    try:
-                        rel = g.canonicalize_path(os.path.expanduser(one))[2]
-                    except (PermissionError, OSError, ValueError, RuntimeError):
-                        continue  # not in this project
+                if found is None:  # the rest would run without anybody having looked
+                    return f"{shown_name(raw)} names too many files to look at each of them first."
+                for rel in found:
                     if rel == ".":
                         continue
                     mode, why = g.evaluate_path_mode(rel)[:2]
@@ -230,11 +241,131 @@ class AgentRuns:
                         return f"It names {shown_name(rel)}, which is hidden from models."
                     if takes_away and (root / rel).is_dir() and (inside := self._hidden_in(rel)):
                         return f"It takes away {shown_name(inside)}, which is hidden from models."
-                    if not sign and why.startswith("Default mode") and re.fullmatch(r"[\w-]+", rel) and not os.path.lexists(root / rel):
+                    if not sign and why.startswith("Default mode") and re.fullmatch(r"['\"]?[\w-]+['\"]?", raw) and not os.path.lexists(root / rel):
                         continue  # `npm test`: a word, and nobody has written a rule about it
                     if mode != "rw" and (sign or not only_reads):
                         return f"It names {shown_name(rel)}, and there agents have to ask."
         return ""
+
+    def _pieces(self, command: str) -> Iterator[tuple[str, str, list[str]]]:
+        """The commands in one line, each with what stands behind it (`&&`, `|`), and the folder in which it runs: `cd docs && rm a.md` is about
+        docs/a.md. More than one folder where it is not sure that the `cd` will work."""
+        pieces = re.split(r"([;&|\n]+)", _no_sums(re.sub(r"(?:&|\d*)>{1,2}\s*/dev/null\b", " ", command)))
+        folders, outside, been = ["."], [], []
+        for part, then in zip(pieces[::2], [*pieces[1::2], ""]):
+            yield part, then, folders
+            if re.match(r"\s*\(", part):  # `(cd docs && ls)`: behind the bracket it is the old folder again
+                outside.append(folders)
+            if re.match(r"[\s({]*(?:popd\b|cd\s+-\s*$)", part):  # back to one that it was in
+                folders = list(dict.fromkeys([".", *been]))
+            elif (goes := _GOES.match(part)) and then not in ("|", "|&", "&"):
+                to = os.path.expanduser(re.sub(r"\\(.)", r"\1", goes[1].strip("'\"")))
+                new = [os.path.normpath(os.path.join(f, to)) for f in folders]
+                certain = then != "||" and "$" not in to and all((self.kernel.workspace_root / n).is_dir() for n in new)
+                folders = new if certain else list(dict.fromkeys([".", folders[-1], new[-1]]))
+                been += folders
+            if outside and part.count(")") > part.count("("):
+                folders = outside.pop()
+
+    def _in_project(self, folders: Iterable[str]) -> list[str]:
+        """These folders by their names in the project, without those outside. A folder around the project stands for all of it."""
+        root, out = self.kernel.workspace_root, []
+        for folder in folders:
+            with contextlib.suppress(PermissionError, OSError, ValueError, RuntimeError):
+                around = root.resolve().is_relative_to((root / folder).resolve())
+                out.append("." if around else self.kernel.guardrails.canonicalize_path(folder)[2])
+        return out
+
+    def _hidden_unknown_to_git(self, folder: str) -> str:
+        """The first hidden file that `git clean -f` takes away: Git does not know it and does not ignore it."""
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            place = self.kernel.workspace_root / folder
+            got = git_safe.run(place, "ls-files", "-z", "--others", "--exclude-standard", timeout=5)
+            if got.returncode == 0:
+                names = [os.path.normpath(f"{folder}/{os.fsdecode(n)}").replace(os.sep, "/") for n in got.stdout.split(b"\0") if n]
+                with self.kernel.guardrails.one_look():
+                    return next((n for n in names if not self.kernel.model_may_see(n)), "")
+        return self._hidden_in(folder)
+
+    def _named(self, part: str, folders: Sequence[str] = (".",)) -> Iterator[tuple[str, str, Optional[list[str]]]]:
+        """The places in the project that a piece of a command names, each with ">" before it if it is written to, and the word that names
+        them. None instead of the places: they are too many to look at each of them. `folders`: where the command runs (`_pieces`)."""
+        for sign, raw, name in self._words(part, folders):
+            if not name or name.startswith("-") and "/" not in name:
+                continue
+            found = [_below(f, os.path.expanduser(name)) for f in folders]
+            if re.search(r"[*?\[{]", name):
+                with contextlib.suppress(OSError, ValueError, re.error):
+                    names = _braces(name)
+                    found = list(itertools.islice((_below(f, m) for f in folders for n in names for m in glob.iglob(n, root_dir=self.kernel.workspace_root / f, recursive=True)), MOST_LOOKED_AT + 1))
+                    if len(found) > MOST_LOOKED_AT or len(names) >= MOST_BRACES:
+                        yield sign, raw, None
+                        continue
+            there = []
+            for one in found:
+                with contextlib.suppress(PermissionError, OSError, ValueError, RuntimeError):  # not in this project
+                    there.append(self.kernel.guardrails.canonicalize_path(one)[2])
+            yield sign, raw, there
+
+    def _words(self, part: str, folders: Sequence[str]) -> Iterator[tuple[str, str, str]]:
+        """The words of a piece of a command that can be names: the ">" before each, the word as it stands there, and without its quotes. A name with
+        spaces is in quotes, and so is much else. So it counts only if such a file or folder is there, or the folder in which it would be made."""
+        for sign, raw in re.findall(r"(>?)\s*((?:\\[ (),;&'=:@]|[^\s<>()`=,:@;&|])+)", part):
+            if re.search(r"\w|[*?.~/]", raw):
+                yield sign, raw, re.sub(r"[\\'\"]", "", raw)
+        for sign, raw in _WITH_QUOTES.findall(part):
+            for said in (raw, *(m[0] for m in _IN_QUOTES.finditer(raw[1:-1]))):  # `python3 -c "open('my notes/a.md')"`
+                name = re.sub(r"\\(.)|['\"]", r"\1", said)
+                if not re.search(r"[\s(),;&=:@]", name) or "\n" in name or len(name) > 1000:
+                    continue
+                with contextlib.suppress(OSError, ValueError):
+                    for place in (self.kernel.workspace_root / f / os.path.expanduser(name) for f in folders):
+                        if os.path.lexists(place) or re.search(r"[*?\[]", name) and "/" in name or (sign or "/" in name) and place.parent.is_dir():
+                            yield sign, said, name
+                            break
+
+    def _names_our_own(self, part: str, folders: Sequence[str]) -> bool:
+        """Whether this piece of a command names the folder where KVDeck keeps the rights of agents and the texts for Undo, or something in it."""
+        root = self.kernel.workspace_root
+        own = {os.path.realpath(p) for p in (agents_folder().parent, self.kernel.state_dir)}
+        own = {p for p in own if not os.path.realpath(root).startswith(p + os.sep) and p != os.path.realpath(root)}
+        for _, _, name in self._words(re.sub(r"\$(?:HOME\b|\{HOME\})", "~", part), folders):
+            with contextlib.suppress(OSError, ValueError):
+                if any(os.path.commonpath([os.path.realpath(os.path.join(root, f, os.path.expanduser(name))), p]) == p for f in folders for p in own):
+                    return True
+        return False
+
+    def hidden_named(self, command: str) -> list[str]:
+        """The files hidden from models whose text this command can bring out, as far as its words show it: those that it names, and for a
+        search through folders all that lie there. Of files that hold keys only those that it names itself: the keys come out in no case, and the
+        rest only after a yes to exactly this file."""
+        out: set[str] = set()
+        keys: set[str] = set()
+        for part, _, folders in self._pieces(re.sub(r"\\\n", "", command)):
+            words = part.split()
+            first = os.path.basename(words[0].strip("'\"")) if words else ""
+            if first in _ONLY_NAMES and not re.search(r"\$\(|`|<\(", part):
+                continue
+            through = first in ("rg", "ag", "ack") or first.endswith("grep") and re.search(r"\s-(?:[a-zA-Z]*[rR]|-(?:dereference-)?recursive)", part) or first == "git" and " grep " in part
+            named = []
+            for _, _, found in self._named(part, folders):
+                if found is None:  # any of them may be among so many
+                    out.update(self._all_hidden_in("."))
+                named += found or ()
+            places = [rel for rel in named if (self.kernel.workspace_root / rel).is_dir()]
+            for folder in (places or self._in_project(folders)) if through else ():
+                out.update(self._all_hidden_in(folder))
+            hidden = {rel for rel in named if (self.kernel.workspace_root / rel).is_file() and not self.kernel.model_may_see(rel)}
+            out |= hidden
+            keys.update(filter(holds_keys, hidden))
+        return sorted(not_keys(out, hides_keys(self.kernel)) | keys)
+
+    def _all_hidden_in(self, folder: str) -> list[str]:
+        from kvlink.studio.coding_tools import _SCAN_SKIP_DIRS
+
+        inside = walk_names(str(self.kernel.workspace_root / folder), _SCAN_SKIP_DIRS, PICTURE_LIMIT)[0]
+        with self.kernel.guardrails.one_look():
+            return [n for f in inside if not self.kernel.model_may_see(n := os.path.normpath(f"{folder}/{f}").replace(os.sep, "/"))]
 
     def _hidden_in(self, folder: str) -> str:
         """The first file below this folder that is hidden from models."""
@@ -265,9 +396,12 @@ class AgentRuns:
                 text = path.read_bytes().decode("utf-8", "replace")
             except OSError:
                 continue
+            if any(key in said and not texts.shown(key, own) for key in (keys_in(name, text) if holds_keys(name) else ())):
+                found.append(name)
+                continue
             for line in map(str.strip, text.splitlines()):
                 setting = re.match(r"(?:export\s+)?([\w.-]+)\s*=\s*(.*)", line)
-                value = setting[2].strip().strip("'\"") if setting else ""
+                value = value_of(setting[2]) if setting else ""
                 if setting and _NO_SECRET.fullmatch(value) and not _SECRET.search(setting[1]):
                     continue
                 shown = value if len(value) >= 8 and value in said else line if len(line) >= 20 and line in said or len(line) >= 12 and line in lines else ""
@@ -707,16 +841,16 @@ class AgentRuns:
                 {"id": r["id"], "path": shown_name(r["path"]), "size": r["size"], "saved": r["saved"], "ts": r["ts"], "why": r["why"],
                  "stands": undo_marks.mark_now(k, r["path"]) == r["sha"]} for r in rows]}
 
-    def forget(self, names: Collection[str], marks: Collection[str] = ()) -> bool:
+    def forget(self, names: Collection[str], marks: Collection[str] = (), before: Optional[float] = None) -> bool:
         """The texts of these files leave what "Bring it back" holds, and what the running agent holds for Undo. `marks`: more texts that go.
-        False: the shelf could not be cleaned."""
+        `before`: of the shelf only what was kept until then. False: the shelf could not be cleaned."""
         back = self._back
         for i, (e, rev) in enumerate(back["steps"] if back is not None else ()):
             if rev is not None:
                 back["steps"][i] = e, {**rev, "files": [f for f in rev["files"] if f["path"] not in names], "wrote": {f: m for f, m in rev["wrote"].items() if f not in names}}
         for runner in list(self.kernel._active_coding_runners.values()):
             runner.toolbox._texts.forget(names)
-        return self.kernel.shelf.forget(names, marks)
+        return self.kernel.shelf.forget(names, marks, before)
 
     def _rights(self, files: Iterable[str]) -> dict[str, Optional[int]]:
         out: dict[str, Optional[int]] = {}
@@ -766,12 +900,118 @@ _SENDS = re.compile(r"(?<![\w.-])(?:" + "|".join((
     r"(?:docker|podman|buildah|helm|oras)\s+(?:(?:image|compose|manifest)\s+)?push|docker\s.*\s--push(?![\w-])|skopeo\s+copy",
     r"(?:netlify|firebase|fly|flyctl|serverless|sls|eb|heroku|gcloud\s.*)\s+deploy|vercel(?![\w./])|(?:mvn|mvnw)\s(?:.*\s)?deploy|gradlew?\s(?:.*\s)?publish\w*",
     r"make\s(?:.*\s)?(?:publish|deploy|upload)(?![\w./])",
-    r"(?:rsync|scp|rclone\s+(?:copy|sync|move|copyto|moveto))\s.*\s(?:[\w.@-]+:|rsync://)\S*\s*$|(?:aws\s+s3|gsutil(?:\s+-\w+)*|gcloud\s+storage)\s+(?:cp|mv|sync|rsync)\s.*\s(?:s3|gs)://\S*\s*$",
+    r"(?:rsync|scp)\s.*\s(?:[\w.@-]+:|rsync://)\S*\s*$|"
+    r"rclone\s(?:.*\s)?(?:copy|copyto|sync|move|moveto)\s(?:.*\s)?[^\s-]\S*\s+['\"]?:?[\w.@-]+:\S*(?:\s+-\S+(?:\s+[^\s-]\S*)?)*\s*$|"  # its goal, with options behind it
+    r"(?:aws\s+s3|gsutil(?:\s+-\w+)*|gcloud\s+storage)\s+(?:cp|mv|sync|rsync)\s.*\s(?:s3|gs)://\S*(?:\s+-\S+(?:\s+[^\s-]\S*)?)*(?:\s+\d*>.*)?\s*$",  # its goal, with options behind it
+    r"gh\s+pr\s+(?:create|comment|edit|merge|close|review)\b|(?:vercel|netlify|flyctl|fly)\s+(?:.*\s)?--prod\b",
+    r"(?:scp|rsync)(?=\s.*\s[\w.@-]+:\S*\s*$)",
 )) + ")")
+_TO_A_SHELL = re.compile(r"\|\s*(?:\S*/)?(?:ba|z|da|k)?sh(?:\s|$)")
 _NO_SECRET = re.compile(r"[A-Za-z]*|(?:[a-z]+://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:/[a-z/]*)?")
 _SECRET = re.compile(r"key|token|secret|pass|pwd|cred|auth|private|salt|seed|pin|dsn", re.I)
 _ONLY_NAMES = frozenset("echo printf ls test [".split())  # they do not open the files that they name
 _READERS = frozenset("cat ls head tail grep egrep fgrep rg wc diff cmp file stat less more echo printf tree du find sort uniq cut jq git pytest python python3 node test cd".split())
+
+
+# Options with a word behind them, which is no folder.
+_TAKES_A_WORD = {
+    "rclone": frozenset("--exclude --exclude-from --include --include-from --filter --filter-from --files-from --config --log-file --log-level --bwlimit "
+                        "--transfers --checkers --max-depth --tpslimit --buffer-size --drive-chunk-size --timeout --compare-dest --copy-dest --max-age --min-age --max-size --min-size --backup-dir --suffix --stats --retries".split()),
+    "rsync": frozenset("-e --rsh -f --filter --exclude --exclude-from --include --include-from --files-from --log-file --bwlimit --backup-dir --suffix "
+                       "--partial-dir --link-dest --compare-dest --copy-dest --port --timeout --chmod --password-file --rsync-path --max-size --min-size -T --temp-dir".split()),
+    "scp": frozenset("-c -D -F -i -J -l -o -P -S -X".split()),
+}
+
+
+def _to_far_away(part: str) -> bool:
+    """`rclone copy|sync|move`, `rsync` and `scp`: whether a place on another computer (`name:folder`) stands behind the first one."""
+    words = [re.sub(r"['\"]|\\(?=.)", "", w) for w in re.findall(r"(?:'[^']*'|\"[^\"]*\"|\\.|[^\s\\])+", part)]
+    at = next((i for i, w in enumerate(words) if os.path.basename(w.lstrip("$(`{")) in _TAKES_A_WORD), None)
+    if at is None:
+        return False
+    program, rest = os.path.basename(words[at].lstrip("$(`{")), iter(words[at + 1:])
+    if program == "rclone" and not any(w in ("copy", "copyto", "sync", "move", "moveto") for w in rest):  # `rest` goes on behind this word
+        return False
+    places = []
+    for w in rest:
+        if w in _TAKES_A_WORD[program]:
+            next(rest, "")
+        elif not w.startswith("-"):
+            places.append(w)
+    return any(re.match(r":?[\w.@ -]+:|rsync://", w) for w in places[1:])
+
+
+# `curl` and `wget` send a file. To a program on this computer that is ordinary work; so each address counts, not a word somewhere in the line.
+_POSTS = re.compile(r"(?<![\w.-])(?:curl(?=.*\s(?:-[a-zA-Z]*T|--upload-file|(?:-[a-zA-Z]*[dF]|--json|--data(?:-\w+)?|--form)[\s=]*['\"]?(?:[\w-]+=)?@))|wget(?=.*\s--(?:post|body)-file))")
+_IN_ONE_PIECE = re.compile(r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^;&|\n'"\\])+""")
+_WORD = re.compile(r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s\\])+""")
+_VALUE_BEHIND = "AbcCdDeEFhHKmoPQrtTuUwxXyYz"  # curl: these letters take the next word, or the rest of this one
+_NO_VALUE = frozenset("--silent --show-error --fail --fail-with-body --location --insecure --include --head --verbose --compressed --globoff --get --http1.1 --http2 "
+                      "--no-buffer --no-progress-meter --progress-bar --parallel --remote-name --remote-header-name --ipv4 --ipv6 --create-dirs --location-trusted "
+                      "--quiet --no-verbose --no-check-certificate --server-response --content-on-error --spider --debug --no-proxy --continue --timestamping".split())
+
+
+def _posts_away(part: str) -> bool:
+    """Whether a `curl` or `wget` in here sends a file to an address that is not on this computer, or to one that nobody can see here."""
+    for m in _POSTS.finditer(part):
+        words, places, curl = iter(_WORD.findall(part[m.end():])), [], m[0] == "curl"
+        for w in words:
+            w = re.sub(r"\\(.)|['\"]", r"\1", w)
+            if w.startswith("#"):
+                break
+            if re.match(r"\d*[<>]", w):
+                if re.fullmatch(r"\d*[<>]+", w):
+                    next(words, "")
+            elif w.startswith("--"):
+                name, _, value = w.partition("=")
+                value = value or ("" if "=" in w or name in _NO_VALUE else re.sub(r"['\"]", "", next(words, "")))
+                places += [value] if name in ("--url", "--proxy", "--connect-to") else []
+            elif w.startswith("-") and len(w) > 1:
+                at = next((i for i, c in enumerate(w) if i and c in (_VALUE_BEHIND if curl else "OoPUeaitTwQDIXRAlB")), 0)
+                value = (w[at + 1:] or re.sub(r"['\"]", "", next(words, ""))) if at else ""
+                places += [value] if curl and at and w[at] == "x" else []
+            else:
+                places.append(w)
+        if not places or not all(map(_on_this_computer, places)):
+            return True
+    return False
+
+
+def _on_this_computer(address: str) -> bool:
+    with contextlib.suppress(ValueError):
+        host = urllib.parse.urlsplit(address if "://" in address else f"//{address}").hostname or ""
+        return host == "localhost" or host.endswith(".localhost") or host in ("::1", "0.0.0.0") or bool(re.fullmatch(r"127(?:\.\d{1,3}){3}", host))
+    return False
+
+
+_HERE = re.compile(r"(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]):(\d+)")
+
+
+def _ports() -> set[str]:
+    """Where a KVDeck of this person listens now."""
+    return {p.stem for p in notices_folder().glob("*.json")}
+
+
+# A step into a folder, also `cd -P docs` and `pushd docs`, and with its output sent somewhere.
+_GOES = re.compile(r"""[\s({]*(?:(?:builtin|command)\s+)?(?:cd|pushd)\s+(?:-[LPe@n]+\s+|--\s+)*('[^']*'|"[^"]*"|(?:[^\s'"\\<>-]|\\.)(?:[^\s'"\\<>]|\\.)*)\s*(?:\d*>{1,2}\s*[^\s<>]+\s*)*$""")
+_IN_QUOTES = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*\"""")
+_WITH_QUOTES = re.compile(r"""(>?)\s*((?:[^\s'"<>();&|`]*(?:'[^']*'|"(?:[^"\\]|\\.)*"))+[^\s'"<>();&|`]*)""")
+_QUOTED = re.compile(r"""\\.|(?:(?<=\s)|^)#[^\n]*|'[^']*'|"(?:[^"\\]|\\.)*\"""")
+_LONE_STAR = re.compile(r"(?<![^\W\d])(?<![./*-])\*+(?![./*-])(?![^\W\d])")
+# Here a star in quotes is a list of files all the same: what is in the quotes is run, or it is a pattern of names. Or it is not sure where the quotes end.
+_STAR_COUNTS = re.compile(r"\$\(|\$'|`|<<|(?:^|[^\w.-])(?:(?:ba|z|da|fi|k)?sh|eval|watch|su|find|git\s+rm)\s|\b(?:system|popen|subprocess|child_process|i?glob)\b")
+
+
+def _no_sums(command: str) -> str:
+    """Without stars in quotes that no letter, dot or slash touches: in `python3 -c "print(2 * 3)"` and `select * from users` they name no files."""
+    if _STAR_COUNTS.search(command):
+        return command
+    quoted = [m.span() for m in _QUOTED.finditer(command)]
+    return _LONE_STAR.sub(lambda m: " " if any(a < m.start() < b for a, b in quoted) else m[0], command)
+
+
+def _below(folder: str, name: str) -> str:
+    return name if folder == "." else os.path.join(folder, name)
 
 
 def _braces(name: str) -> list[str]:

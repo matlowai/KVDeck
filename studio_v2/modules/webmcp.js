@@ -1,10 +1,10 @@
 /**
  * KVDeck Studio v2 — Always-Active WebMCP Bridge & Companion KB / Seam Packs Surface
  *
- * Mirrors canonical `kvlink_*` + active workspace skin (`book.*`, `craft.*`, `graph.*`,
+ * Mirrors the actions that Studio has for every agent + active workspace skin (`book.*`, `craft.*`, `graph.*`,
  * `ui.*`, `kv.*`) tools onto native `document.modelContext ?? navigator.modelContext`.
  */
-import { createCockpitTools } from "./cockpit_tools.js";
+import { clientId, createCockpitTools } from "./cockpit_tools.js";
 import { api } from "./api_client.js";
 import { escapeHtml, showToast } from "./utils.js";
 
@@ -99,7 +99,7 @@ export function computeWebMCPPolicyCounts(tools = [], guardrailPolicy = null) {
   };
 }
 
-export function createWebMCPController({ state, cockpit, onOpenWorkspace, onDescribeView, onRefreshLight } = {}) {
+export function createWebMCPController({ cockpit } = {}) {
   const $ = (id) => document.getElementById(id);
   let abortCtrl = null;
   let mirroredNames = [];
@@ -111,113 +111,44 @@ export function createWebMCPController({ state, cockpit, onOpenWorkspace, onDesc
   let packsReadError = null;
 
   const core = createCockpitTools({ cockpit, normalize: normalizeToolResultForMCP });
+  let actions = []; // the table of Studio, the same as for `kvdeck mcp` (`pilot_actions.py`)
+  let agentPass = null;
+
+  /** An agent that calls a tool of the page is an agent for Studio too: it goes with a pass of its own, never with the person's token. */
+  async function askStudio(method, params) {
+    for (const again of [true, false]) {
+      agentPass ||= api.agentPass(clientId);
+      try {
+        const said = await api.asAgent((await agentPass).pass, clientId, { jsonrpc: "2.0", id: 1, method, params });
+        if (said.error) throw new Error(said.error.message);
+        return said.result;
+      } catch (err) {
+        if (err.status !== 403 || !again) throw err;
+        agentPass = null; // it lasts an hour, and ends with Studio
+      }
+    }
+  }
+  async function callAsAgent(name, args) {
+    try {
+      return await askStudio("tools/call", { name, arguments: args });
+    } catch (err) {
+      return { content: [{ type: "text", text: `KVDeck did not answer: ${err.message}` }], isError: true };
+    }
+  }
+  async function loadActions() {
+    actions = (await askStudio("tools/list", {})).tools;
+    return mirrorToNativeWebMCP();
+  }
+
   function buildCanonicalTools() {
     return [
       ...core.descriptors(),
-      {
-        name: "kvlink_kb_search",
-        description: "Zero-VRAM SQLite FTS5 search over KVDeck Companion KB.",
-        risk: "read_ui",
-        inputSchema: {
-          type: "object",
-          properties: { query: { type: "string" }, top_k: { type: "integer" } },
-          required: ["query"],
-        },
-        annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
-        async execute(args) {
-          const check = checkArgs(this.inputSchema, args);
-          if (!check.ok) return normalizeToolResultForMCP(check);
-          return normalizeToolResultForMCP(await api.kbSearch(args.query, args.top_k || 6));
-        },
-      },
-      {
-        name: "kvlink_describe_view",
-        description: "Return blind-friendly canonical semantic summary of the active KVDeck Studio v2 view.",
-        risk: "read_ui",
-        inputSchema: { type: "object", properties: {} },
-        annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
-        async execute() {
-          const pkt = onDescribeView?.() || { door: state.activeDoor, summary: "KVDeck Studio v2 active." };
-          return normalizeToolResultForMCP({ ok: true, packet: pkt });
-        },
-      },
-      {
-        name: "kvlink_list_bricks",
-        description: "Inspect active mounted KV bricks, token count, and busRevision.",
-        risk: "read_ui",
-        inputSchema: { type: "object", properties: {} },
-        annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
-        async execute() {
-          const st = state.studioState || {};
-          return normalizeToolResultForMCP({
-            ok: true,
-            busRevision: st.busRevision ?? 1,
-            activeBricks: (st.activeBricks || []).map((b) => ({
-              id: b.id,
-              file: b.file,
-              tier: b.tier,
-              tokens: b.tokens,
-            })),
-          });
-        },
-      },
-      {
-        name: "kvlink_propose_mount",
-        description: "Propose or mount a workspace file onto KV-as-RAM with optimistic if_revision guard.",
-        risk: "mutate",
-        inputSchema: {
-          type: "object",
-          properties: {
-            path: { type: "string" },
-            tier: { type: "string", enum: ["T1", "T2"] },
-            if_revision: { type: "integer" },
-            propose: { type: "boolean" },
-            dry_run: { type: "boolean" },
-          },
-          required: ["path"],
-        },
-        annotations: { readOnlyHint: false, consequentialHint: true, untrustedContentHint: false },
-        async execute(args) {
-          const check = checkArgs(this.inputSchema, args);
-          if (!check.ok) return normalizeToolResultForMCP(check);
-          const curRev = Number(state.studioState?.busRevision ?? 1);
-          if (args.if_revision !== undefined && Number(args.if_revision) !== curRev) {
-            return normalizeToolResultForMCP({ ok: false, code: "REVISION_CONFLICT", current: curRev });
-          }
-          if (args.propose !== false || args.dry_run) {
-            return normalizeToolResultForMCP({
-              ok: true,
-              proposal_only: true,
-              dry_run: Boolean(args.dry_run),
-              path: args.path,
-              tier: args.tier || "T1",
-              busRevision: curRev,
-            });
-          }
-          const res = await api.mountFile(args.path, args.tier || "T1");
-          await onRefreshLight?.();
-          return normalizeToolResultForMCP({ ok: true, mounted: res });
-        },
-      },
-      {
-        name: "kvlink_switch_workspace",
-        description: "Open a KVDeck workspace skin (chronicler, code_ide, graph_explorer, spatial_lens).",
-        risk: "read_ui",
-        inputSchema: {
-          type: "object",
-          properties: {
-            workspace: { type: "string", enum: ["chronicler", "code_ide", "graph_explorer", "spatial_lens"] },
-          },
-          required: ["workspace"],
-        },
-        annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
-        async execute(args) {
-          const check = checkArgs(this.inputSchema, args);
-          if (!check.ok) return normalizeToolResultForMCP(check);
-          await onOpenWorkspace?.(args.workspace);
-          return normalizeToolResultForMCP({ ok: true, workspace: args.workspace });
-        },
-      },
+      ...actions.map((t) => ({
+        ...t,
+        risk: t.annotations.readOnlyHint ? "read_ui" : "mutate",
+        annotations: { ...t.annotations, untrustedContentHint: true },
+        execute: (args) => callAsAgent(t.name, args || {}),
+      })),
     ];
   }
 
@@ -409,6 +340,7 @@ export function createWebMCPController({ state, cockpit, onOpenWorkspace, onDesc
   const initialMirror = mirrorToNativeWebMCP();
   const controller = {
     mirrorToNativeWebMCP,
+    loadActions,
     loadCockpit: () => core.load().then(mirrorToNativeWebMCP),
     dispatchCockpit: core.dispatch,
     setSkinTools,

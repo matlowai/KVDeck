@@ -124,7 +124,7 @@ def test_a_file_that_is_hidden_now_is_not_named(studio) -> None:
     hidden = {**policy, "rules": [*policy["rules"], {"pattern": "src/shelves.py", "mode": "deny"}]}
     kernel.update_guardrails_policy(hidden, headers={"X-Studio-Human-Token": kernel.guardrails.human_token}, actor="human")
     told = ask(kernel, "Go on.", "Yes.")
-    assert "9695" in told and "shelves" not in told
+    assert old_answers.WITHHELD in told and "9695" not in told and "shelves" not in told and "How many jars?" in told
 
 
 def test_a_cloud_service_reads_it_too(studio) -> None:

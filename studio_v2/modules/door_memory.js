@@ -1,6 +1,7 @@
 /**
  * KVDeck Studio v2 — Door 2: KV-as-RAM Memory Lab (Slot Ribbon + 4-Layer .kvcore/)
  */
+import { loadedBy } from "./agents_line.js";
 import { DEFAULT_MAX_TOKENS, api } from "./api_client.js";
 import {
   createLazyMemoryVizBridge,
@@ -88,6 +89,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
                   <span>${escapeHtml(fmtNum(b.tokens || 0))} tok</span>
                   <span>·</span>
                   <span>${escapeHtml(fmtNum(b.pages || 1))} pg</span>
+                  ${loadedBy(st, b.id) ? `<span>·</span><span>${escapeHtml(loadedBy(st, b.id))}</span>` : ""}
                 </div>
                 <div class="brick-actions">
                   ${brickActionsHtml(b)}

@@ -181,6 +181,38 @@ def test_two_bricks_with_the_same_front_are_told_apart(k: StudioKernel, monkeypa
     assert front(k, "elm") == elm and (front(k, "birch") == elm) is not repair
 
 
+def test_two_that_are_joined_already_with_the_same_front_are_told_apart(k: StudioKernel) -> None:
+    """A conversation that is opened brings the front of one of them back as it was, and the other one has the same by now."""
+    a, b, c = add(k, "ash", "birch", "cedar")
+    ids = [a, b, c]
+    with k._fronts._lock:
+        k._fronts._set(c, bf.same_pieces(k._fronts.recs[b]))
+        k._fronts.recs[c]["body"] = bf.sha(k.adapter.made[next(x["helios_brick_id"] for x in k.active_bricks if x["id"] == c)][1])
+    k._last_sync_fast_key = None
+    done = compiled(k, lambda: k.sync_kv())
+    assert set(ids) >= set(done) and front(k, "birch") != front(k, "cedar")
+    assert compiled(k, lambda: k.sync_kv()) == []
+
+
+def test_a_large_deck_is_not_worked_out_again_and_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bf, "MOST_TEXTS", 4)
+    store, bodies = bf.FrontStore(None), {n: text_of(n) for n in (f"n{i}" for i in range(12))}
+    bricks, done = [{"id": i} for i in bodies], []
+    monkeypatch.setattr(bf, "all_lines", lambda text, real=bf.all_lines: (done.append(1), real(text))[1])
+
+    def plan() -> int:
+        done.clear()
+        texts: dict[str, str] = {}
+        slot0 = bf.piece_of({"id": "t0"}, "top", texts)
+        made = store.plan(bricks, bodies, slot0, texts, remember=True, own_slot0=False, may_see=lambda *a: True)
+        store.publish({i: rec for i, (_, rec) in made.items()}, texts, {i: bf.sha(t) for i, t in bodies.items()})
+        for i in bodies:
+            store.lines(bf.sha(bodies[i]))
+        return len(done)
+
+    assert plan() > 4 and plan() == 0
+
+
 def test_a_front_that_changed_too_often_is_made_again_when_idle(k: StudioKernel) -> None:
     _, _, c = add(k, "ash", "birch", "cedar")
     more = lambda r: text_of("ash", 0) + "".join(f"\nMARK-ash-r{i}.\n" for i in range(1, r + 1))  # only adds lines; see test_deleted_lines.py  # noqa: E731

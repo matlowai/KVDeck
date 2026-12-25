@@ -23,6 +23,7 @@ import urllib.request
 import time
 from pathlib import Path
 
+from kvlink.studio import pilot_actions
 from kvlink.studio.coding_workspace_api import (
     _OVERVIEW_FILE_COUNT_CACHE,
     build_overview_snapshot,
@@ -169,6 +170,9 @@ def test_p1_5_webmcp_policy_counts_consistent_between_door5_and_door6():
         globalThis.document = { getElementById: () => null };
         import { createWebMCPController, computeWebMCPPolicyCounts } from "./studio_v2/modules/webmcp.js";
         const ctrl = createWebMCPController({ state: { activeDoor: "chat", studioState: { activeBricks: [] } } });
+        const tools = __TOOLS__;
+        globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => "{}", json: async () => ({ result: { tools } }) });
+        await ctrl.loadActions();
         ctrl.setSkinTools([
           { name: "graph.focus_node", risk: "read_ui", handler: async () => ({ ok: true }) },
           { name: "ui.write_file", risk: "mutate", handler: async () => ({ ok: true }) },
@@ -176,11 +180,11 @@ def test_p1_5_webmcp_policy_counts_consistent_between_door5_and_door6():
         const door5Counts = ctrl.getStatus().policyCounts;
         const door6Counts = computeWebMCPPolicyCounts(ctrl.getAllToolDescriptors(), {});
         console.log(JSON.stringify({ door5Counts, door6Counts }));
-        """
+        """.replace("__TOOLS__", json.dumps(pilot_actions.tools()))
     )
     assert res["door5Counts"] == res["door6Counts"]
-    assert res["door5Counts"]["auto"] == 5
-    assert res["door5Counts"]["confirm"] == 2
+    assert res["door5Counts"]["auto"] == 1 + sum(a["kind"] == "reads" for a in pilot_actions.ACTIONS)
+    assert res["door5Counts"]["confirm"] == 1 + sum(a["kind"] != "reads" for a in pilot_actions.ACTIONS)
     assert res["door5Counts"]["deny"] == 0
 
 

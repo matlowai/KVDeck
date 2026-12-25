@@ -49,8 +49,8 @@ def without(value: Any, hit: Callable[[str], bool]) -> Any:
     return [without(v, hit) for v in value] if isinstance(value, (list, tuple)) else value
 
 
-def clean_audit(path: Path, root: str, names: Collection[str], texts: Collection[bytes]) -> bool:
-    """The commands of this project that are about these files leave the record. False: it did not work.
+def clean_audit(path: Path, root: str, names: Collection[str], texts: Collection[bytes], before: float = float("inf")) -> bool:
+    """The commands of this project that are about these files leave the record, those until `before`. False: it did not work.
 
     Each line keeps its length and its place, filled up with blanks. So a line that another Studio adds meanwhile is not lost, and a crash
     in the middle spoils nothing."""
@@ -60,9 +60,9 @@ def clean_audit(path: Path, root: str, names: Collection[str], texts: Collection
             for line in f:
                 try:
                     entry = json.loads(line)
-                    if entry.get("workspace") == root and entry.get("meta"):
+                    if entry.get("workspace") == root and entry.get("meta") and entry.get("ts", 0) <= before:
                         mine.append((at, len(line), entry))
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, TypeError):
                     pass
                 at += len(line)
             hit = about(names, texts, (s for _, _, e in mine for s in strings(e["meta"])))

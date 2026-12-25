@@ -2393,6 +2393,7 @@ class CodingAgentRunner:
             self.policy._freeze_h_bus_mid_turn = True
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)
 
+        self.behind: set[str] = set()  # the files whose text it had, and those behind the earlier answers that it had
         self._aborted: bool = False
         self._answer = stopping.current() or stopping.Answer(self.thread_id)
         self.mailbox = self._answer.mailbox
@@ -2466,6 +2467,7 @@ class CodingAgentRunner:
                 return
             view = self.kernel.model_view(self.thread_id)
             def send(req: ComposedRequest) -> Iterator[dict[str, Any]]:
+                self.behind |= {*req.files, *self.toolbox.read_files, *self.kernel.files_joined(view, req.joined)}
                 return self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, since=since, **kwargs)
 
             stream = send(req)

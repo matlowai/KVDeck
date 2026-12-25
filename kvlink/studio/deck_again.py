@@ -8,7 +8,9 @@ or asks a question waits until the files are read (`ready`). They are compiled a
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
+import re
 import threading
 from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Optional
 
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
 KEY = "deck"
 LIBRARY = ("readonly", "pinned_library_id", "primer_id", "state_kind", "prefix_zone", "mount_mode")  # what a library writes on its files
 GONE, HIDDEN, CUT, OTHER = "not there any more", "hidden from models", "a cut does not fit any more", "cannot be loaded"
+PASSAGE = "only a passage of it was loaded, and that is not in the file any more"
 
 
 def row_of(brick: Mapping[str, Any]) -> dict[str, Any]:
@@ -56,6 +59,10 @@ def _is_row(row: Any) -> bool:
     )
 
 
+class PassageGone(LookupError):
+    """The excerpt that was loaded is not in the file as it is now. The whole file is more than the person chose."""
+
+
 class DeckAgain:
     def __init__(self, kernel: StudioKernel) -> None:
         self.kernel = kernel
@@ -65,6 +72,7 @@ class DeckAgain:
         self._shown = False
         self._still = 0  # above 0 the deck is on its way to another state, which is not the one to remember
         self._last: Optional[str] = None
+        self._unwritten = False  # what is loaded now could not be written down
         self.noted: Any = None  # state of the deck that was looked at last
         self._left: dict[str, list[str]] = {}  # why -> what did not come
         self._thread: Optional[threading.Thread] = None
@@ -96,12 +104,13 @@ class DeckAgain:
             ]
             said = json.dumps({"thread": k.active_thread_id, "bricks": rows}, ensure_ascii=False)
             if said == self._last:
+                self._unwritten = False
                 return
             try:
                 k.time_machine.set_meta(KEY, said)
-                self._last = said
+                self._last, self._unwritten = said, False
             except Exception:
-                self.noted = None  # a full disk is no reason to refuse a file; the next change tries again
+                self.noted, self._unwritten = None, True  # a full disk is no reason to refuse a file; the next join tries again
 
     def rows(self) -> Optional[list[dict[str, Any]]]:
         """The deck that was written down for the open conversation. None: there is none, or it is damaged."""
@@ -189,6 +198,8 @@ class DeckAgain:
                     left.setdefault(HIDDEN, []).append(self._name(row))
                 except (cuts.CutUnclear, cuts.CutRefused):
                     left.setdefault(CUT, []).append(self._name(row))
+                except PassageGone:
+                    left.setdefault(PASSAGE, []).append(self._name(row))
                 except Exception:
                     left.setdefault(OTHER, []).append(self._name(row))
             with k._lock:
@@ -239,7 +250,9 @@ class DeckAgain:
             asked = {key: row["asked"].get(key) for key in ("slice_key", "start_char", "end_char")}
             return str(k.mount_subdoc(rel, **asked, tier=tier)["brick"]["id"])
         text, rel = self._text(rel)
-        part = _part(text, row) if row.get("range") else None  # an excerpt that is not in the file any more: the whole file comes
+        part = _part(text, row) if row.get("range") else None
+        if row.get("range") and part is None:
+            raise PassageGone(rel)
         return str(k.mount_file(rel, tier=tier, content_override=part)["brick"]["id"])
 
     def _load_group(self, row: Mapping[str, Any], now: Mapping[str, str]) -> str:
@@ -270,7 +283,8 @@ class DeckAgain:
     def lines(self, person: bool = True) -> list[str]:
         if self.line and person:
             self._shown = True
-        return [self.line] if self.line else []
+        unwritten = "Which files are loaded now could not be written down (is the disk full?). Until that works, a restart brings back the files from before."
+        return [*filter(None, [self.line, unwritten if self._unwritten and person else ""])]
 
     def asked(self) -> None:
         """With the next question the line has done its work, if somebody saw it."""
@@ -287,7 +301,7 @@ def _part(text: str, row: Mapping[str, Any]) -> Optional[str]:
     if size <= 0:
         return None
     at = a
-    starts = iter([0, *(i + 1 for i, c in enumerate(text) if c == "\n")][: 50_000_000 // size])
+    starts = itertools.islice(itertools.chain([0], (m.end() for m in re.finditer("\n", text))), 50_000_000 // size)
     while at is not None:
         if _content_hash(text[at : at + size]) == row.get("hash"):
             return text[at : at + size]

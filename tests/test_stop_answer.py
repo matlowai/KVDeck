@@ -571,3 +571,35 @@ def test_the_page() -> None:
     code = PAGE % (ROOT / "studio_v2" / "modules" / "stop_answer.js").as_uri()
     done = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, timeout=30)
     assert done.stdout == "fine\n", done.stderr[-2000:]
+
+
+def test_the_switch_of_the_page_sends_the_question_to_the_coding_agent(studio: Studio, model: Model) -> None:
+    """With the page's own client: what the agent writes comes as an ordinary answer, Stop knows it by its name, and nothing else is asked."""
+    page = r"""
+      const [client, address, token] = process.argv.slice(1), real = globalThis.fetch, urls = [];
+      globalThis.window = { __STUDIO_HUMAN_TOKEN__: token };
+      globalThis.fetch = (url, how) => (urls.push(url), real(`http://${address}${url}`, how));
+      const { api, requestJson } = await import(client);
+      const events = [], named = [];
+      const ask = (message, codingAgent, onEvent) => api.streamChat({ message, contextMode: "legacy", codingAgent }, { onNamed: (id) => named.push(id), onEvent });
+      await ask("Edit it", true, (name, said) => events.push([name, said]));
+      const done = events.at(-1)[1];
+      const shown = { content: events.filter(([n]) => n === "content").map(([, p]) => p.delta).join(""), steps: events.filter(([n]) => n === "step").map(([, p]) => p.text) };
+      let stopped;
+      await ask("And now?", true, (name, said) => {
+        if (name === "content") requestJson("/api/studio/chat/stop", { method: "POST", body: { answer_id: named.at(-1) } });
+        if (name === "done") stopped = said.turn.receipt.stopped;
+      });
+      await ask("Only a question", false, () => {});
+      console.log(JSON.stringify({ urls: urls.filter((u) => !u.includes("stop")), named, shown, turn: [done.turn.content, done.turn.thread_id, Boolean(done.turn.id)], stopped, others: [...new Set(events.map(([n]) => n))] }));"""
+    edit = {"path": "words.py", "old_text": "A = 1", "new_text": "A = 2"}
+    model.scripts = [[("text", "I look."), ("call", "edit_file", edit), ("end",)], [("text", "Done."), ("end",)], [("text", "Well"), HOLD]]
+    client = (Path(__file__).resolve().parents[1] / "studio_v2/modules/api_client.js").as_uri()
+    ran = subprocess.run(["node", "--input-type=module", "-e", page, client, studio.address, studio.headers["X-Studio-Human-Token"]], capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stderr[-1500:]
+    out = json.loads(ran.stdout)
+    assert out["urls"] == ["/api/studio/agent/run"] * 2 + ["/api/studio/chat"] and all(n.startswith("ans_") for n in out["named"])
+    assert "Done." in out["shown"]["content"] and out["shown"]["steps"] == ["edit_file · words.py"] and set(out["others"]) <= {"content", "think", "step", "card_full", "done"}
+    kept = studio.turns(out["turn"][1])
+    assert (studio.workspace / "words.py").read_text() == "A = 2\n" and out["turn"][0] == kept[0]["assistant"] and out["turn"][2]
+    assert out["stopped"] == kept[1]["receipt"]["stopped"] and kept[1]["assistant"] == "Well"

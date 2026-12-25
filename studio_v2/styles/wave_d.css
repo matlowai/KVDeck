@@ -78,6 +78,75 @@
     color: var(--text-1);
     font-size: 12px;
   }
+  /* Many questions, or a long one, on a small screen: they scroll here, else the top of the first one cannot be read. */
+  .approval-chrome {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 45vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .agents-line {
+    padding: 0 12px 6px;
+    font-size: 12px;
+  }
+  .agents-line-row > span {
+    opacity: 0.8;
+  }
+  .agents-line-row.is-me > span {
+    opacity: 1;
+  }
+  .agents-line-choice {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid currentColor;
+    border-radius: 6px;
+    padding: 1px 4px;
+    opacity: 0.8;
+  }
+  .agents-line-choice option {
+    color: initial;
+    background: initial;
+  }
+  .agents-settings-one {
+    display: grid;
+    gap: 10px;
+    margin: 12px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border, #8886);
+    border-radius: 8px;
+  }
+  .agents-settings-one label {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    min-height: 44px;
+  }
+  .agents-settings-every {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 760px) {
+    .agents-line-choice,
+    .agents-settings-every .btn,
+    .agents-line .btn {
+      min-height: 40px;
+    }
+  }
+  .agents-line-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    overflow-wrap: anywhere;
+  }
+  .agents-line-row + .agents-line-row {
+    margin-top: 6px;
+  }
   .context-wrap-banner.is-hidden {
     display: none;
   }

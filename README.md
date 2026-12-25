@@ -51,7 +51,7 @@ You need Linux, an RTX PRO 6000 Blackwell (96 GB), 45 GB of disk for the model, 
 sudo apt install build-essential \
   cmake ninja-build nasm pkg-config \
   protobuf-compiler \
-  libssl-dev liburing-dev
+  libssl-dev liburing-dev python3-venv
 git clone \
   https://github.com/matlowai/hyperflare-inference
 cd hyperflare-inference
@@ -90,6 +90,14 @@ kvdeck chat \
 ```
 
 `/mount src/app.py` loads a file. If the answer is `Mounted src/app.py ... into VRAM`, the engine has stored it.
+
+Your own agents can use the page that is open. For Claude Code:
+
+```bash
+claude mcp add --scope user kvdeck -- kvdeck mcp
+```
+
+Codex, agy and Pi: [course, module 7](docs/course/modules/M07_agentic_memory_and_kvcores.md).
 
 *What we checked on December 25, 2026: the build of step 1 from a fresh archive, and step 3 in the terminal against our own server, which runs a build of the same code with the same model. Step 2 has not been run in exactly this form, because our server starts from a local copy of the model.*
 

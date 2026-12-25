@@ -36,6 +36,7 @@ import { applyTheme, initThemeAndPrefs } from "./modules/theme_manager.js";
 import { createTutorialEngineController } from "./modules/tutorial_engine.js";
 import { clientId as cockpitClient } from "./modules/cockpit_tools.js";
 import { createWebMCPController } from "./modules/webmcp.js";
+import { createAgentsLine } from "./modules/agents_line.js";
 import {
   TIER0_CHECK_SUBTITLE,
   escapeHtml,
@@ -55,6 +56,7 @@ import { authFetch, requestJson } from "./modules/api_client.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
+import { createLiveAnswer, fillRow } from "./modules/live_answer.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { wireWithout, withoutHtml } from "./modules/without_files.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
@@ -156,6 +158,7 @@ let arenaCompare = null;
 let settingsModal = null;
 let skinHost = null;
 let webmcp = null;
+let agentsLine = null;
 let guardrailsCtrl = null;
 let missionControlCtrl = null;
 let deskCtrl = null;
@@ -180,18 +183,33 @@ let threadMenu = null;
 let cloudProvidersUi = null;
 let appearancePrefs = null;
 
+let hinted = "";
+/** Questions stand above the chat. Elsewhere one line says that somebody waits; closed, it comes again only for another question. */
+function hintAtQuestions(pending) {
+  const asks = state.activeDoor === "chat" ? [] : pending.filter((a) => a.asks);
+  const now = asks.map((a) => a.id).join(" ");
+  if (now === hinted) return;
+  hinted = now;
+  if (!now) return void notices.drop("agent_asks");
+  const more = asks.length > 1 ? ` ${asks.length - 1} more ${asks.length > 2 ? "questions wait" : "question waits"}.` : "";
+  notices.add(`${asks[0].asks.title}.${more}`, "agent_asks", { button: "Show", run: async () => switchDoor("chat") });
+}
+
 function renderApprovalsChrome() {
   missionControlCtrl?.renderPending();
   const host = $("approval-chrome");
   if (!host) return;
+  const pending = (state.studioState?.pendingApprovals || []).filter((a) => !a.cockpit && (!a.status || a.status === "pending"));
+  hintAtQuestions(pending);
   renderApprovals(host, {
-    pending: (state.studioState?.pendingApprovals || []).filter((a) => !a.cockpit && (!a.status || a.status === "pending")),
+    pending,
     yes: state.studioState?.yesForRun || [],
     answer: async (a, { approved, forRun }) => {
       try {
         const res = await api.resolveApproval({ approvalId: a.id || a.approval_id, callId: a.call_id || null, argsSha256: a.args_sha256 || null, approved, forRun });
         if (!res || res.ok === false) throw new Error(res?.error || "Approval resolution rejected");
-        showToast(!approved ? "Not allowed" : forRun ? "Commands of this run are allowed" : "Allowed once");
+        showToast(!approved ? "Not allowed" : !forRun ? "Allowed once" : !a.asks ? "Commands of this run are allowed"
+          : a.asks.all === "Yes for this session" ? "Allowed until this agent ends" : "Allowed for this run");
         await refreshLightState();
       } catch (err) {
         showToast(`That did not work: ${err.message}`, true);
@@ -234,6 +252,7 @@ function renderChrome() {
   if ($("hero-subtitle")) {
     $("hero-subtitle").textContent = cloud ? [cloud.name, cloud.model].filter(Boolean).join(" · ") : `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
   }
+  agentsLine?.render();
   const cloudNote = $("cloud-note");
   if (cloudNote) {
     const said = noteHtml(state);
@@ -336,6 +355,17 @@ function syncComposerButtons() {
   stopper.show();
 }
 
+const answerBody = (t) => (t.content ? applyDisplayRenderFilters(t.content, state.displayFilters) : t.streaming ? "…" : "");
+
+/** More words of the answer that is being written. */
+const renderLiveAnswer = createLiveAnswer((turn) => {
+  const host = $("chat-messages");
+  const idx = state.chatTurns.indexOf(turn);
+  if (idx < 0 || !host || !fillRow(host.children[idx], turn, answerBody)) return renderChatMessages();
+  host.scrollTop = host.scrollHeight;
+  renderWorkspaceChatFeed();
+});
+
 /** `stay`: something changed within an answer, so the page does not jump to the end. */
 function renderChatMessages({ stay = false } = {}) {
   const stage = $("chat-stage");
@@ -351,6 +381,7 @@ function renderChatMessages({ stay = false } = {}) {
   }
   const mixed = isMixed(state);
   const at = host.scrollTop;
+  const readNow = new Set([...host.querySelectorAll(".msg-think[open]")].map((d) => d.dataset.of)); // opened by the person
   host.innerHTML = state.chatTurns
     .map((t, idx) => {
       const actionBar = renderMessageActionBarHtml(t, idx);
@@ -359,7 +390,7 @@ function renderChatMessages({ stay = false } = {}) {
         return `<div class="msg-row is-user">${bubble}${actionBar}</div>`;
       }
       const thinkBlock = t.think
-        ? `<details class="msg-think"><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
+        ? `<details class="msg-think" data-of="${escapeHtml(t.id || "")}"${t.id && readNow.has(String(t.id)) ? " open" : ""}><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
         : "";
       let metaLine = "";
       const cardLine = t.cardFull ? `<div class="msg-meta-line">${escapeHtml(t.cardFull)}</div>` : "";
@@ -387,11 +418,7 @@ function renderChatMessages({ stay = false } = {}) {
         : "";
       const stoppedRow = stopped ? `<div class="msg-meta-line msg-stopped"><span>${escapeHtml(stopped)}</span>${askAgain}</div>` : "";
       const sourceLine = readAgain ? `<div class="msg-meta-line">${escapeHtml(readAgain)}</div>` : "";
-      const renderedBody = t.content
-        ? applyDisplayRenderFilters(t.content, state.displayFilters)
-        : t.streaming
-          ? "…"
-          : "";
+      const renderedBody = answerBody(t);
       return `
         <div class="msg-row is-assistant">
           <div class="msg-assistant-block">
@@ -403,7 +430,7 @@ function renderChatMessages({ stay = false } = {}) {
               ${t.comparing && t.receipt?.second_look
                 ? bothHtml(t.receipt.second_look, t.receipt.second_look.shown, `data-idx="${idx}"`)
                 : `<div class="msg-body">${renderedBody}</div>`}
-              ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
+              ${t.looking || (t.streaming && t.step) ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking || t.step)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
               ${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
               ${actionBar}
@@ -548,9 +575,16 @@ async function answerWith(choice) {
     $("backbone-popover")?.classList.add("is-hidden");
     await refreshLightState();
     renderChatMessages();
+    if (agentWaits()) showToast(`Coding Agent ON${agentWaits()}`);
   } catch (err) {
     showToast(err.message, true);
   }
+}
+
+/** Why the coding agent does not take the next message although it is on. */
+function agentWaits() {
+  if (!state.codingAgentMode || !(choiceOf(state) || state.ephemeralMode)) return "";
+  return state.ephemeralMode ? ". It does not work in an incognito chat" : `. It works with the local model only, so here ${modelLabel(state)} answers as before`;
 }
 
 async function streamAssistantReply(msg, assistantTurn) {
@@ -559,12 +593,13 @@ async function streamAssistantReply(msg, assistantTurn) {
   const streamThreadId = state.studioState?.activeThreadId || assistantTurn.threadId || null;
   const isMultiSwipe = Array.isArray(assistantTurn.swipes) && assistantTurn.swipes.length > 1;
   const choice = choiceOf(state);
-  assistantTurn.answerWith = choice && (chosenModel(state).name || modelLabel(state));
+  const agent = state.codingAgentMode && !choice && !reqIncognito; // it works with the local model, and its answers are kept
+  assistantTurn.answerWith = agent ? "The coding agent" : choice && (chosenModel(state).name || modelLabel(state));
   state.chatStreaming = true;
   $("plus-popover")?.classList.add("is-hidden"); // the menu of the question that has gone
   $("btn-composer-plus")?.setAttribute("aria-expanded", "false");
   const run = stopper.begin();
-  if (!choice) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
+  if (!choice && !agent) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
   renderChatMessages();
 
   try {
@@ -576,7 +611,7 @@ async function streamAssistantReply(msg, assistantTurn) {
         allowNativeBricks: allowNative,
         ephemeral: reqIncognito,
         incognito: reqIncognito,
-        codingAgent: Boolean(state.codingAgentMode),
+        codingAgent: agent,
         answerWith: choice,
       },
       {
@@ -589,12 +624,15 @@ async function streamAssistantReply(msg, assistantTurn) {
           } else if (evName === "card_full" || evName === "files_found") {
             assistantTurn.cardFull = payload.text;
             renderChatMessages();
+          } else if (evName === "step") {
+            assistantTurn.step = payload.text;
+            renderChatMessages();
           } else if (evName === "think" && payload.delta) {
             assistantTurn.think += String(payload.delta);
-            renderChatMessages();
+            renderLiveAnswer(assistantTurn);
           } else if (evName === "content" && payload.delta) {
             assistantTurn.content += String(payload.delta);
-            renderChatMessages();
+            renderLiveAnswer(assistantTurn);
           } else if (evName === "done") {
             assistantTurn.streaming = false;
             assistantTurn.receipt = payload?.turn?.receipt || payload?.receipt || null;
@@ -631,7 +669,7 @@ async function streamAssistantReply(msg, assistantTurn) {
                 }
               }
             }
-            if (!assistantTurn.content && payload?.turn?.content) {
+            if ((agent || !assistantTurn.content) && payload?.turn?.content) {
               assistantTurn.content = String(payload.turn.content);
             }
             ensureTurnSwipes(assistantTurn);
@@ -730,7 +768,7 @@ async function lookAtAnswerAgain(idx) {
   try {
     const res = await lookAgain({
       thread_id: turn.threadId || state.studioState?.activeThreadId, context_mode: state.ephemeralMode ? "legacy" : state.policyMode, answer_with: choice,
-      ...(kept ? { turn_id: turn.serverTurnId } : { task: question, draft: turn.content }),
+      ...(kept ? { turn_id: turn.serverTurnId } : { task: question, draft: turn.content, behind: turn.receipt?.behind }),
     }, { who, progress, signal: run.signal, onNamed: run.named });
     if (res.look) showVersion(turn, res.look.texts[1], res.turn?.receipt || { ...turn.receipt, second_look: res.look });
     else showToast(res.error || (res.nothing ? `${who} found nothing to change.` : "Stopped. The answer is as it was."), Boolean(res.error));
@@ -920,6 +958,7 @@ function switchDoor(door) {
     skinHost.unmountWorkspace();
   }
   state.activeDoor = door;
+  renderApprovalsChrome();
   $("plus-popover")?.classList.add("is-hidden");
   $("backbone-popover")?.classList.add("is-hidden");
   $("sidebar-more-flyout")?.classList.add("is-hidden");
@@ -1157,6 +1196,13 @@ function startSse() {
     },
     onEvent(evName, payload) {
       if (evName === "desk_changed") deskCtrl?.refresh();
+      if (evName === "pilots") {
+        const { open, replayed, ...now } = payload; // all of it: also the rights that hold while nobody is here
+        if (state.studioState) state.studioState.pilots = now;
+        agentsLine?.render();
+        if (open && !replayed) openWorkspace(open);
+        return;
+      }
       if (evName === "card_full") {
         notices.add(payload.text, "card_full", {
           button: "Undo",
@@ -1255,6 +1301,7 @@ async function bootstrap() {
     }
 
     renderChrome();
+    renderApprovalsChrome(); // a question may have waited before this page was opened, for example on the phone
     renderSidebarLists();
     layoutModes?.renderProjectRail();
     overviewHud?.renderPreComposerBar();
@@ -1271,6 +1318,7 @@ async function bootstrap() {
     skinHost?.notifyState(state.studioState);
     webmcp?.mirrorToNativeWebMCP();
     webmcp?.loadCockpit().catch(() => {});
+    webmcp?.loadActions().catch(() => {});
     startSse();
   } catch (err) {
     showToast(`Failed to connect KVDeck: ${err.message}`, true);
@@ -1412,6 +1460,7 @@ function wireEvents() {
     },
     onRenderProjectsTab: (host) => appearancePrefs?.renderProjectsTab(host),
     onRenderShortcutsTab: (host) => appearancePrefs?.renderShortcutsTab(host),
+    onRenderAgentsTab: (host) => agentsLine?.renderSettings(host),
     onRenderNotificationsTab: (host) => appearancePrefs?.renderNotificationsTab(host),
   });
 
@@ -1619,16 +1668,9 @@ function wireEvents() {
 
   webmcp = createWebMCPController({
     cockpit: missionControlCtrl,
-    state,
-    onOpenWorkspace: (wsId) => openWorkspace(wsId),
-    onDescribeView: () => ({
-      door: state.activeDoor,
-      workspace: skinHost?.getActiveWorkspaceId() || null,
-      model: state.topology?.brain?.active?.model_id || state.capabilities?.deployment?.model_id || "KVDeck",
-      bricks: (state.studioState?.activeBricks || []).length,
-      chatTurns: state.chatTurns.length,
-    }),
-    onRefreshLight: refreshLightState,
+  });
+  agentsLine = createAgentsLine({
+    state, send: (body) => api.aboutAgent(body), say: showToast, onOpenThread: (id) => changeThread(id), onMore: () => settingsModal?.open("agents"),
   });
 
   voiceStage.wire();
@@ -1768,7 +1810,7 @@ function wireEvents() {
   $("btn-hairline-coding-agent")?.addEventListener("click", () => {
     state.codingAgentMode = !state.codingAgentMode;
     renderChrome();
-    showToast(`Coding Agent ${state.codingAgentMode ? "ON" : "OFF"}`);
+    showToast(`Coding Agent ${state.codingAgentMode ? "ON" : "OFF"}${agentWaits()}`);
   });
   $("btn-hairline-tools")?.addEventListener("click", () => {
     state.enableToolsMode = !state.enableToolsMode;

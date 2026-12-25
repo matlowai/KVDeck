@@ -287,7 +287,7 @@ def asked(k, command):
 @pytest.mark.parametrize("command, why", [
     ("sed -n 1,5p .github/workflows/ci.yml", ""), ("awk 1 .github/workflows/ci.yml | head", ""), ("git commit -m 'load .env; and more' -m \"x .env\"", ""), ("echo '.env' >> .gitignore", ""),
     ("grep -rn foo . --exclude=.env", ""), ("test -f .env && echo there", ""), ("git stash push", ""), ("gh release view v1", ""), ("echo git push", ""), ("git log --oneline | cat", ""),
-    ("curl -s http://127.0.0.1:9/", ""), ("git clean -fd", ""),
+    ("curl -s http://127.0.0.1:9/", ""), ("git clean -nd", ""), ("git clean -fd", "deletes .env"),
     ("sed -i s/a/b/ .github/workflows/ci.yml", "agents have to ask"), ("sed -ni p .github/workflows/ci.yml", "agents have to ask"), ("sed -n 'w .github/workflows/ci.yml' app.py", "agents have to ask"),
     ("awk '{print > \".github/workflows/ci.yml\"}' app.py", "agents have to ask"), ("echo .env | xargs cat", "hidden"), ("echo $(cat .env)", "hidden"), ("grep x --exclude=a .env", "hidden"),
     ("git commit -m \"$(cat .env)\"", "hidden"), ("git clean -fdx", "deletes .env"), ("rm -rf api", "takes away api/.env"), ("mv api b", "takes away api/.env"), ("find api -delete", "takes away"),

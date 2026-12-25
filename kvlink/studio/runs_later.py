@@ -34,7 +34,7 @@ _FILES = (
     r"\.gitlab-ci\.yml", r"\.travis\.yml", r"azure-pipelines\.yml", r"bitbucket-pipelines\.yml", r"\.drone\.yml", r"\.woodpecker\.ya?ml", r"jenkinsfile",
     r"\.?appveyor\.yml",
     r"\.mcp\.json", r"opencode\.jsonc?", r"\.roo/mcp\.json", r"\.devin/hooks[^/]*\.json",
-    r"\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|inputrc)", r"\.?mise\.toml", r"\.gitconfig",
+    r"\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|inputrc)", r"\.?mise\.toml", r"\.envrc", r"\.gitconfig",
 )
 _THESE = re.compile(rf"(?:.*/)?(?:(?:{'|'.join(_FOLDERS)})(?:/.*)?|(?:{'|'.join(_AGENTS)})(?:/(?!.*\.mdc?\Z).*)?|(?:{'|'.join(_FILES)}))", re.S)
 

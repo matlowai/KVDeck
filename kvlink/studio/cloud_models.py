@@ -290,7 +290,7 @@ _SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"),
     re.compile(r"\bAIza[A-Za-z0-9_\-]{16,}"),
     re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{8,}", flags=re.IGNORECASE),
-    re.compile(r"(x-api-key[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._\-]{8,}", flags=re.IGNORECASE),
+    re.compile(r"(x-(?:goog-)?api-key[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._\-]{8,}", flags=re.IGNORECASE),
 ]
 
 
@@ -362,7 +362,7 @@ class CloudRefusal(urllib.error.HTTPError):
         name, default = NAMES[service], DEFAULT_MODELS.get(service)
         self.instead: Optional[str] = None
         unknown = kind in ("not_found_error", "NOT_FOUND") or service == OPENAI and _code(said) == "model_not_found"
-        if is_official(service, address, path) and exc.code == 404 and unknown:
+        if is_official(service, address, path) and exc.code == 404 and unknown and service in MODEL_PAGES:
             self.plain = f"{name} does not offer the model {model} any more, or not to you, or the name is misspelled."
             if (new := SUCCESSORS[service].get(model, default)) != model:  # the one that the maker names, if it names one
                 self.instead = f"{service}/{new}"

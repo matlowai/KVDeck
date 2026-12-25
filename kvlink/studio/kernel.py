@@ -121,6 +121,7 @@ from kvlink.studio.guardrails import (
 )
 from kvlink.studio.deck_again import DeckAgain
 from kvlink.studio.record import Record
+from kvlink.studio.forget_left import ForgetLeft
 from kvlink.studio.forget_words import about, clean_audit, strings, without
 from kvlink.studio.undo_kept import UndoKept, not_kept
 from kvlink.studio.undo_shelf import NotKept, NotRestored, Shelf
@@ -476,7 +477,7 @@ def _files_of(brick: Mapping[str, Any]) -> list[str]:
 # Our tools whose answer holds text of files of the project. Another tool (MCP, extension) can use `path` for anything,
 # for example a file of another computer, so nothing is noted for it.
 READING_TOOLS = frozenset((
-    "read_file", "read_workspace_file", "edit_file", "grep_code", "mem.search", "kv.mount_subdoc", "kv.scout_blindspots", "spawn_subagent",
+    "read_file", "read_workspace_file", "edit_file", "grep_code", "mem.search", "mem_search", "kv.mount_subdoc", "kv.scout_blindspots", "spawn_subagent",
     "kv_mount_file", "kv_excise_range",
 ))
 
@@ -595,6 +596,7 @@ class StudioKernel:
         self._check_lock = threading.Lock()
         self._docs_kb: Optional[CompanionKBIndex] = None
         self._mcp_bridge: Optional[StudioMCPBridge] = None
+        self.pilots: Any = None  # `pilots.Pilots`, set by the server: agents that use this Studio, and what they have loaded
         from kvlink.studio.pipeline_topology import (
             ArenaEloLedger,
             _format_active_backbone_label,
@@ -679,6 +681,7 @@ class StudioKernel:
         self._forgotten_titles: dict[str, str] = {}
         self._hidden_by_agent: dict[str, str] = {}  # file -> the text with a hiding tag that an agent wrote
         self._told_not_forgotten: set[str] = set()  # the person knows that something is left, and hears when it is gone
+        self._told_left_out: dict[str, str] = {}  # conversation -> the last line about old answers that no model gets
         self._not_forgotten: dict[str, str] = {}  # brick versions that the model server still holds after a Forget -> title
         self._parked: dict[str, str] = {}  # taken-out bricks still on the model server, oldest first: id -> handle
         self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
@@ -934,6 +937,7 @@ class StudioKernel:
         self.on_card = OnCard(self)
         self._fronts.tidy(keep={*self.vault_bricks, *self.deck.ids(), bf.MAP_ID, "t0_repo_anchor"})
         self.record = Record(self)
+        self.forget_left = ForgetLeft(self)
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -2503,8 +2507,9 @@ class StudioKernel:
         auto_approve_writes: bool = False,
         auto_approve_commands: bool = False,
         interactive_approvals: bool = False,
+        gate: Optional[Callable[[str, Mapping[str, Any]], bool]] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode."""
+        """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode. `gate`: who decides instead of the person."""
         eff_mode = (
             validate_context_mode(context_mode)
             if context_mode is not None
@@ -2559,7 +2564,11 @@ class StudioKernel:
             loop_breaker_mode=self.runtime_params.get("loop_breaker_mode"),
             second_try=self.config_store.get("second_try") == "on",
         )
+        prior_turns, runner.behind, _ = old_answers.without_hidden(self, prior_turns, self.model_view(tid))
         runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
+        runner.toolbox.run.gate = gate
+        if gate is not None and self.pilots is not None:  # a helper of an agent from outside
+            runner.toolbox.keys, runner.toolbox.may_show = self.pilots.keys, ()
         with self._lock:
             self._active_coding_runners[tid] = runner
 
@@ -2677,6 +2686,7 @@ class StudioKernel:
                     "offloads": final_receipt.get("offloads", 0),
                     "shadow_ledger": final_receipt.get("shadow_ledger"),
                     "tool_events": final_receipt.get("tool_events", []),
+                    "behind": sorted(runner.behind),
                     **({"messages": final_receipt["messages"]} if final_receipt.get("messages") else {}),
                     **({"second_try": final_receipt["second_try"]} if final_receipt.get("second_try") else {}),
                 },
@@ -2725,6 +2735,7 @@ class StudioKernel:
             self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode}, session_id=session_id)
             if deferred_done_payload is not None:
                 deferred_done_payload["turn_id"] = turn_id
+                deferred_done_payload.update({k: v for k, v in turn_rec["receipt"].items() if k == "stopped"})
                 deferred_done_payload["cached_tokens"] = cached_toks
                 yield ("done", deferred_done_payload)
         elif deferred_done_payload is not None:
@@ -4507,14 +4518,16 @@ class StudioKernel:
     # ------------------------------------------------------------------
 
     @contextlib.contextmanager
-    def steps_of_an_agent(self, run: Optional[Run] = None) -> Iterator[None]:
-        """While an agent works in this thread: the files that it loads or takes out are no steps of the person (see `undo_event`)."""
-        before = getattr(self._doing, "agent", False), getattr(self._doing, "run", "")
-        self._doing.agent, self._doing.run = True, run.id if run is not None else ""
+    def steps_of_an_agent(self, run: Optional[Run] = None, by: str = "", who: str = "", aside: bool = True) -> Iterator[None]:
+        """While an agent works in this thread: the files that it loads or takes out are no steps of the person (see `undo_event`), unless
+        that is what it was told to do (`aside` False). `by`: its name, for the list of steps; `who`: which one it is."""
+        doing = self._doing
+        before = getattr(doing, "agent", False), getattr(doing, "run", ""), getattr(doing, "by", ""), getattr(doing, "who", "")
+        doing.agent, doing.run, doing.by, doing.who = aside, run.id if run is not None else "", by, who
         try:
             yield
         finally:
-            self._doing.agent, self._doing.run = before
+            doing.agent, doing.run, doing.by, doing.who = before
 
     @contextlib.contextmanager
     def quietly(self) -> Iterator[None]:
@@ -4528,6 +4541,8 @@ class StudioKernel:
             self._doing.quiet = False
 
     def _push_undo(self, kind: str, label: str, revert_data: dict[str, Any]) -> dict[str, Any]:
+        if by := getattr(self._doing, "by", ""):
+            label = f"{label} ({by})"
         ev = {
             "id": f"ev_{uuid.uuid4().hex[:10]}",
             "kind": kind,
@@ -4540,6 +4555,8 @@ class StudioKernel:
             ev["aside"] = True
         if run := getattr(self._doing, "run", ""):
             ev["run"] = run
+        if who := getattr(self._doing, "who", ""):
+            ev["who"] = who
         if getattr(self._doing, "quiet", False):
             return ev
         with self._lock:
@@ -4584,7 +4601,7 @@ class StudioKernel:
                         with contextlib.suppress(FileExistsError, NotADirectoryError):  # a file has to go first where its folder will be
                             ready[rel] = self._beside(places[rel])
                             places[rel].parent.mkdir(parents=True, exist_ok=True)
-                            ready[rel].write_bytes(data)
+                            self._write_beside(ready[rel], data, places[rel])
                 for rel, data in sorted(files.items(), key=lambda f: f[1] is not None):  # what goes makes room for a folder of its name
                     if data != was[rel]:
                         self._put_file(places[rel], data, was[rel], rel, keep is not None, ready.get(rel))
@@ -4619,6 +4636,13 @@ class StudioKernel:
     def _beside(place: Path) -> Path:
         return place.with_name(f"{place.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
 
+    @staticmethod
+    def _write_beside(tmp: Path, data: bytes, place: Path) -> None:
+        """For the owner only until it gets the rights of the file that it replaces. A new file has the usual ones."""
+        if place.is_file():
+            tmp.touch(0o600, exist_ok=False)
+        tmp.write_bytes(data)
+
     def _put_file(self, place: Path, data: Optional[bytes], was: Optional[bytes], rel: str, undo: bool = False, ready: Optional[Path] = None) -> None:
         """Write this file (None: it goes) if `was` still stands there. Everything slow comes first. What another program writes
         between the last look and the exchange is lost, but that is a fraction of a millisecond. Not in `undo`: there it is looked
@@ -4628,7 +4652,7 @@ class StudioKernel:
             if data is not None:
                 if ready is None or not ready.exists():
                     place.parent.mkdir(parents=True, exist_ok=True)
-                    tmp.write_bytes(data)
+                    self._write_beside(tmp, data, place)
                 if was is not None:
                     with contextlib.suppress(OSError):
                         shutil.copymode(place, tmp)  # a script stays one that can be run
@@ -4851,6 +4875,7 @@ class StudioKernel:
         if before and not rev.get("wrote"):
             unknown = {rel: now for rel, data in before.items() if (now := second_try._on_disk(self, rel)) != data}
         marks = rev.get("wrote") or {rel: second_try._mark(unknown.get(rel, data)) for rel, data in before.items()}
+        back = self._way_back(target, before) if getattr(self._doing, "by", "") else None  # an agent does it, so the person can undo that too
         try:
             self._undo_step(target, before, marks)
         except RevisionConflictError as e:  # in this very moment
@@ -4871,7 +4896,12 @@ class StudioKernel:
         with self._lock:
             self.agent_runs.step_taken_back(target)
             next(e for e in self.undo_stack if e["id"] == target["id"])["reverted"] = True
-            if unknown:
+            for e in self.undo_stack:
+                if e["id"] == rev.get("undid"):  # the Undo of an agent is taken back: the step stands again
+                    e["reverted"] = False
+            if back is not None:
+                self._push_undo(back[0], f"Undo of: {target['label']}", {**back[1], "undid": target["id"]})
+            elif unknown:
                 self._push_undo("multi_file_commit", f"What stood in {second_try._names(unknown)} before Undo", {
                     "files": [{"path": rel, "previous_bytes": now} for rel, now in unknown.items()],
                     "wrote": {rel: second_try._mark(before[rel]) for rel in unknown},
@@ -4882,6 +4912,16 @@ class StudioKernel:
         if target.get("left"):
             more += f". Not taken back: {agent_runs._some(target['left'])}"
         return {"ok": True, "undone_id": target["id"], "label": target["label"] + more}
+
+    def _way_back(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]]) -> Optional[tuple[str, dict[str, Any]]]:
+        """The step by which what stands before an Undo comes back. None: this kind only brings something back itself, or has no such step."""
+        if target["kind"] in ("file_write", "multi_file_commit"):
+            now = {rel: second_try._on_disk(self, rel) for rel in before}
+            return "multi_file_commit", {"files": [{"path": rel, "previous_bytes": data} for rel, data in now.items()],
+                                         "wrote": {rel: second_try._mark(data) for rel, data in before.items()}, "rights": self.agent_runs._rights(before)}
+        if target["kind"] in ("kv_mount", "kv_evict", "kv_reorder", "headroom_promote"):
+            return "kv_mount", self._bricks_snapshot()
+        return None
 
     def _undo_step(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]], marks: Mapping[str, str]) -> None:
         """Take this step back. `before`: its files as they were, `marks`: what must stand there now (see `_put_files`)."""
@@ -5076,6 +5116,16 @@ class StudioKernel:
             self._persist_thread_context(tid)
             self._persist_thread_context(tid)
             self._try_sync_kv_nonfatal()
+        elif kind == "thread_delete":
+            self._bring_back_thread(rev)
+        elif kind == "thread_rename":
+            if rev["thread_id"] in self.threads:
+                self.rename_thread(rev["thread_id"], rev["title"])
+        elif kind == "thread_open":
+            if rev["thread_id"] in self.threads:
+                self.select_as_one_step(rev["thread_id"])
+        elif kind == "kv_pin":
+            self.pin_brick(rev["brick_id"], pinned=rev["pinned"])
         else:
             raise NotImplementedError(kind)
 
@@ -5505,6 +5555,7 @@ class StudioKernel:
             if f"cut:{name}" not in self._not_forgotten.values():
                 return ""
             self._told_not_forgotten.add(f"cut:{name}")
+        self.forget_left.write()
         return " The model server still holds the text from before the cut, because a request uses it or the server does not answer. Studio tries again with every question."
 
     def cut_question(self, name: str) -> dict[str, Any]:
@@ -5912,13 +5963,17 @@ class StudioKernel:
 
         `moved`: files that the model has read and then itself deleted, moved or given another chapter. Nobody hid those.
         """
-        names = {str(f) for f in files}
-        with self._lock:
-            names.update(f for b in self.active_bricks if b["id"] in joined for f in _files_of(b))
-            if view.horizon_rank is None and not view.strip_summaries:  # else the fronts were made for this view, from `files`
-                names.update(f for p in self._fronts.pieces(joined) for f in _files_of(p))
+        names = {str(f) for f in files} | self.files_joined(view, joined)
         with self.guardrails.one_look():
             return sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved) and not self._agent_hid(f))
+
+    def files_joined(self, view: CallerView, joined: Collection[str]) -> set[str]:
+        """The files in these bricks and in their fronts."""
+        with self._lock:
+            names = {f for b in self.active_bricks if b["id"] in joined for f in _files_of(b)}
+            if view.horizon_rank is None and not view.strip_summaries:  # else the fronts were made for this view, from the loaded files
+                names.update(f for p in self._fronts.pieces(joined) for f in _files_of(p))
+        return names
 
     def written_by_agent(self, rel_posix: str, content: str) -> None:
         """An agent has written this text. If a tag in it hides the file, nobody took anything away from the agent."""
@@ -5945,6 +6000,9 @@ class StudioKernel:
         Nothing leaves if a file in it was hidden while the request was put together, or if any file was forgotten or cut
         `since` it was begun (see `texts_so_far`).
         """
+        only = getattr(self._chat_ctx, "only_files", None)  # a service was allowed to have these
+        if only is not None and (more := {str(f) for f in files} - only):
+            raise RuntimeError(f"Nothing was sent: {', '.join(map(shown_name, sorted(more)))} would have gone along, and the question did not say so. Ask again.")
         if self.texts_so_far() != since:
             raise RuntimeError("Nothing was sent: files were forgotten or cut while this request was put together. Ask again.")
         if hidden := self.hidden_since(view, files, joined, moved):
@@ -6002,6 +6060,8 @@ class StudioKernel:
             extra_deny_tags=eff_view.extra_deny_tags,
         ):
             return False
+        if not self._may_rest_on((entity.get("meta") or {}).get("from_files") or (), eff_view):  # a turn that was put away, with its answer
+            return False
 
         if rel_posix:
             if not self.is_path_visible_in_view(rel_posix, eff_view, content=content or entity.get("content")):
@@ -6022,6 +6082,10 @@ class StudioKernel:
         """The T0 map the kernel builds itself. It is rebuilt from the mounted files, so evicting it means nothing."""
         return b.get("id") == "t0_repo_anchor" or bool(b.get("tier") == "T0" and b.get("auto_generated"))
 
+    def _may_rest_on(self, files: Collection[str], view: CallerView) -> bool:
+        """Whether this view may see all these files, also under the names that they got later."""
+        return all(self.is_path_visible_in_view(f, view) for f in (set(files).union(*self.graph.names_now(files).values()) if files else ()))
+
     def _brick_visible(self, b: Mapping[str, Any], eff_view: CallerView) -> bool:
         """Whether this view may see a brick that is not the map of names."""
         if b.get("kind") == "crate":
@@ -6029,7 +6093,7 @@ class StudioKernel:
             return bool(members) and all(self.is_path_visible_in_view(m, eff_view) for m in members)
         if eff_view.principal == "agent" and self._is_other_threads_brick(b):
             return False
-        if not all(self.is_path_visible_in_view(f, eff_view) for f in b.get("from_files") or ()):
+        if not self._may_rest_on(b.get("from_files") or (), eff_view):
             return False  # the answer of a tool that read a file which is hidden now
         rel_file = b.get("file") or b.get("source_file")
         ent = self.graph.to_look_at(str(b["id"])) or {
@@ -7088,6 +7152,8 @@ class StudioKernel:
         `saved`: no question, only these files have just been saved (see `read_saved_files`).
         """
         ahead = saved is not None
+        if not ahead and self.forget_left.left:
+            self.forget_left.again()
         with self._lock:
             left = any(
                 not (self.workspace_root / f).exists() for b in self.active_bricks
@@ -8027,14 +8093,18 @@ class StudioKernel:
         of conversations too, and the ways back (taken-out list, undo). Past chats and the recorded turns are not changed.
 
         `ok` is True only if all of that is done. Else `left` says what is not; `_finish_forgetting` tries again for the
-        model server with every sync, and the same call can be made again.
+        model server with every sync, `forget_left` for the disk with every question, and the same call can be made again.
         """
         with self._lock:
             brick = next((b for b in self.active_bricks if b["id"] == brick_id), None) or self.vault_bricks.get(brick_id)
-            again_only = brick is None and brick_id in set(self._not_forgotten.values())
+            again_only = brick is None and (brick_id in set(self._not_forgotten.values()) or brick_id in self.forget_left.left)
         if again_only:
             self._finish_forgetting()
-            return self._forget_result(brick_id, [], {}, [])
+            title = (self.forget_left.left.get(brick_id) or {}).get("title")
+            self.forget_left.again()
+            with self._lock:
+                self._forgotten_titles.setdefault(brick_id, title or brick_id)
+            return self._forget_result(brick_id, [], {}, [*(self.forget_left.left.get(brick_id) or {"what": {}})["what"].values()])
         with self._lock:
             if brick is None or self._is_auto_anchor(brick):
                 return {"ok": False, "error": "That brick is not here"}
@@ -8080,9 +8150,9 @@ class StudioKernel:
             self._last_sync_fast_key = None
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
-        left = [why for why in (not_clean, second_try.forget_texts(self, names)) if why]
+        left = {**not_clean, **second_try.forget_texts(self, names)}
         if not clean_audit(self.guardrails.audit_path, str(self.workspace_root), names, [*now, *old]):
-            left.append(f"commands in the record of what was allowed ({self.guardrails.audit_path})")
+            left["audit"] = f"commands in the record of what was allowed ({self.guardrails.audit_path})"
         asked = [a for a in self.pending_approvals.values() if a["status"] != "pending"]
         about_it = about(names, [*now, *old], [s for a in asked for s in strings(a.get("arguments"))])
         for a in asked:
@@ -8096,13 +8166,13 @@ class StudioKernel:
             for thr in changed_threads:
                 self.time_machine.save_thread(thr)
         except Exception as e:  # goes on with the rest: the more is gone the better
-            left.append(f"the saved conversations ({e})")
+            left["threads"] = f"the saved conversations ({e})"
         answers = {i: self._drop_on_server(i) for i in (brick_id, *parked)}
         refused = {i for i, why in answers.items() if why}
         if not self._save_persisted_vault():
-            left.append(f"the list of taken-out files ({self.vault_path})")
+            left["vault"] = f"the list of taken-out files ({self.vault_path})"
         if not self.record.forget_files(_files_of(brick)):
-            left.append(f"the record of needed files ({self.record.key_path})")
+            left["record"] = f"the record of needed files ({self.record.key_path})"
         sync_res = self._try_sync_kv_nonfatal()
         with self._lock:
             here = {b["id"] for b in self.active_bricks} | set(self.vault_bricks)
@@ -8114,14 +8184,16 @@ class StudioKernel:
                 there = {h: key[0] for h, key in self.adapter._id_to_key.items() if h in before}
             refused = {h for h, i in there.items() if i == brick_id or i in here and h not in in_use}
         if not self._fronts.tidy():
-            left.append("saved beginnings of other bricks in the state folder")
+            left["fronts"] = "saved beginnings of other bricks in the state folder"
         again = [str(m["title"]) for m in sync_res.get("brick_meta") or [] if m["id"] in hit and not m.get("cached")]
         self.emit("state_sync", {"reason": "kv_forget", "brick_id": brick_id, "bus_revision": self.bus_revision})
         with self._lock:
             self._forgotten_titles[brick_id] = title
             self._not_forgotten.update(dict.fromkeys(refused, brick_id))
+        self.forget_left.note(brick_id, title, names, refs - {brick_id} | set(_files_of(brick)), [str(t["id"]) for t in changed_threads],
+                              {place: words for place, words in left.items() if place not in ("aside", "other", "damaged")})
         busy = bool(refused) and not left and set(answers.values()) <= {"", "in use"}
-        return self._forget_result(brick_id, again, sync_res, left, busy=busy)
+        return self._forget_result(brick_id, again, sync_res, [*left.values()], busy=busy)
 
     def _renames(self) -> list[tuple[str, str]]:
         """(old name, new name) of files: renames that Studio followed, and moves by commands in the undo list."""
@@ -8155,6 +8227,7 @@ class StudioKernel:
         with self._lock:
             done = (set(waiting.values()) - set(self._not_forgotten.values())) & self._told_not_forgotten
             self._told_not_forgotten -= done
+        self.forget_left.write()
         for brick_id in done:
             self.emit("notice", {"text": f"{self._forgotten_titles.get(brick_id, brick_id)} is forgotten on the model server too.", "brick_id": brick_id})
 
@@ -8165,6 +8238,7 @@ class StudioKernel:
                 pass
             elif versions := sum(b == brick_id for b in self._not_forgotten.values()):
                 self._told_not_forgotten.add(brick_id)
+                self.forget_left.write()
                 left = [*left, f"{versions} version(s) on the model server, which are tried again with every question"]
         res = {
             "ok": not left, "forgotten": title, "read_again": again, "sync": sync_res, "left": left,
@@ -8173,6 +8247,8 @@ class StudioKernel:
         }
         if left:
             res["error"] = f"{title} is out of the deck but not fully forgotten. Its text may still be in: {'; '.join(left)}."
+            if brick_id in self.forget_left.left:
+                res["error"] += " What could not be written is tried again with every question."
             self.emit("notice", {"text": res["error"], "brick_id": brick_id, "level": "warning"})
         return res
 
@@ -8553,6 +8629,8 @@ class StudioKernel:
             self.bus_revision += 1
             self._update_active_lens_membership()
 
+        if self.pilots is not None and eff_view.principal == "human" and not (self.deck and self.deck._still):  # not when a deck is put back
+            self.pilots.person_loads(str(brick["id"]))
         self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
         mount_receipt: Optional[dict[str, Any]] = None
@@ -9912,6 +9990,34 @@ class StudioKernel:
         here = wanted & self.loaded_files(self.resolve_view(None, actor="human"))
         return {"ok": True, "back": sorted(here), "text": full_card.back_text(len(here), len(wanted))}
 
+    def _let_go_of_spares(self, adapter: HeliosAdapter) -> bool:
+        """What nobody misses: second versions and taken-out bricks that are kept on the card. False if there was nothing."""
+        with self._lock:
+            kept, self._parked, self._spares = {*self._parked.values(), *self._spares}, {}, {}
+        if kept:
+            adapter.let_go(self, kept)
+        return bool(kept)
+
+    def room_for_one_more(self, tokens: int) -> bool:
+        """Would a file of this size fit beside all that is loaded, so that the next question moves nothing out of the way?"""
+        adapter = self.adapter
+        with self._lock:
+            loaded = sum(int(b.get("tokens") or 0) for b in self.active_bricks)
+        most = self._most_to_send(adapter, adapter.health())
+        if most and loaded + tokens > most:
+            return False
+        if not isinstance(adapter, HeliosAdapter) or not self._adapter_holds_kv():
+            return True
+        with self._room_lock:
+            for again in (True, False):
+                room = full_card.Room(adapter.metrics())
+                want = room.for_bricks([*self._files_on_card(), {"tokens": tokens}]) + room.for_answer(self.default_max_tokens) if room.known else 0
+                if not room.known or want <= room.free:
+                    return True
+                if not again or not self._let_go_of_spares(adapter):
+                    break
+        return False
+
     def make_room(self, said: Optional[Mapping[str, Any]] = None, answer: int = 0, refused: int = 0) -> None:
         """Take files off a full card until the question fits. Tells it in one line with a way back.
 
@@ -9931,10 +10037,7 @@ class StudioKernel:
             want = must + room.for_answer(answer) if room.known else 0
             if want <= room.free and not refused:
                 return
-            with self._lock:
-                kept, self._parked, self._spares = {*self._parked.values(), *self._spares}, {}, {}
-            if kept:
-                adapter.let_go(self, kept)
+            if self._let_go_of_spares(adapter):
                 room = full_card.Room(adapter.metrics())
                 if want <= room.free or not room.known:
                     return
@@ -9942,6 +10045,8 @@ class StudioKernel:
             with self._lock:
                 newest = max((b["id"] for b in loaded), key=lambda i: self._used.get(i, 0), default=None)
                 stay = {newest, *self._stay}.union(*self._needed_now.values())
+                if (mine := getattr(self._chat_ctx, "may_leave", None)) is not None:  # a pilot moves nobody else's files
+                    stay |= {b["id"] for b in loaded if not mine(str(b["id"]))}
                 may_go = [b for b in loaded if not (b.get("pinned") or b.get("tier") == "T2" or b["id"] in stay)]
                 may_go.sort(key=lambda b: self._used.get(b["id"], 0))
                 lines = {b["id"]: bf.front_ids(rec) for b in loaded if (rec := self._fronts.recs.get(b["id"]))}
@@ -12422,7 +12527,17 @@ class StudioKernel:
         if not ok_tok:
             self.guardrails.record_audit("approval_resolve", "unknown", approval_id, "deny", reason)
             raise AccessDeniedByGuardrail(approval_id, reason, actor="unknown", mode="deny")
+        return self._resolve_approval(approval_id, approved, call_id, args_sha256, for_run)
 
+    def answer_as_the_person(self, approval_id: str, approved: bool, by: str) -> dict[str, Any]:
+        """The answer of an agent that acts as the person. `pilots.Pilots` has asked whether it may."""
+        with self._lock:
+            req = dict(self.pending_approvals.get(approval_id) or {})
+        return self._resolve_approval(approval_id, approved, req.get("call_id"), req.get("args_sha256"), by=by)
+
+    def _resolve_approval(
+        self, approval_id: str, approved: bool, call_id: Optional[str], args_sha256: Optional[str], for_run: bool = False, by: str = "",
+    ) -> dict[str, Any]:
         with self._lock:
             req = self.pending_approvals.get(approval_id)
             if not req:
@@ -12452,8 +12567,8 @@ class StudioKernel:
             "human",
             req["tool_name"],
             "allow" if approved else "deny",
-            f"Human {'approved' if approved else 'rejected'} {req['tool_name']}",
-            {"approval_id": approval_id, "call_id": req["call_id"], "args_sha256": req["args_sha256"]},
+            f"{by or 'Human'} {'approved' if approved else 'rejected'} {req['tool_name']}",
+            {**({"by": by} if by else {}), "approval_id": approval_id, "call_id": req["call_id"], "args_sha256": req["args_sha256"]},
         )
         self.emit("approval_resolved", {
             "approval_id": approval_id,
@@ -12461,7 +12576,31 @@ class StudioKernel:
             "status": req["status"],
             "tool_name": req["tool_name"],
         })
+        if answered := req.get("_answered"):
+            answered(bool(approved), bool(for_run), by)
         return {"ok": True, "approval_id": approval_id, "call_id": req["call_id"], "status": req["status"]}
+
+    def ask_the_person(self, tool_name: str, arguments: Mapping[str, Any], shown: Mapping[str, Any], answered: Callable[[bool, bool, str], None]) -> str:
+        """Put a question on the page and do not wait. `shown`: the words. `answered` hears yes or no, whether it holds for all that follow, and
+        who has answered in the person's place, if somebody did."""
+        args = dict(arguments)
+        record = {
+            "id": f"apr_{uuid.uuid4().hex[:10]}", "call_id": f"call_{uuid.uuid4().hex[:8]}", "args_sha256": canonical_args_sha256(args), "tool_name": tool_name,
+            "arguments": args, "status": "pending", "consumed": False, "created_at": round(time.time(), 3), "asks": dict(shown), "_answered": answered,
+        }
+        with self._lock:
+            self.pending_approvals[record["id"]] = record
+        self.emit("approval_required", {k: record[k] for k in ("call_id", "args_sha256", "tool_name")} | {"approval_id": record["id"], "title": shown.get("title")})
+        return record["id"]
+
+    def take_question_back(self, approval_id: str) -> None:
+        """Nobody waits for the answer any more, or somebody else has given it."""
+        with self._lock:
+            req = self.pending_approvals.get(approval_id)
+            if req is None or req["status"] != "pending":
+                return
+            req["status"] = "taken back"
+        self.emit("state_sync", {"reason": "question_taken_back", "approval_id": approval_id})
 
     def _check_tool_arguments_under_view(
         self,
@@ -13333,6 +13472,8 @@ class StudioKernel:
         timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
     ) -> bool:
         """Route a Coding Agent or External MCP tool call cleanly through `#approval-chrome`."""
+        if (run := self.agent_runs.current()) is not None and run.gate is not None:
+            return run.gate(tool_name, arguments)  # a helper asks the agent that started it
         call_id = f"call_{uuid.uuid4().hex[:8]}"
         args_dict = dict(arguments or {})
         args_hash = canonical_args_sha256(args_dict)
@@ -13507,6 +13648,15 @@ class StudioKernel:
             self._keep_thread_files(tid, ids, gone, told=gone)
         return {"ok": True, "thread": thr, **ctx_res, "missing": missing}
 
+    def select_as_one_step(self, thread_id: str) -> None:
+        """`select_thread`, but the files that come and go with the conversation are no steps of their own."""
+        mark = f"select {uuid.uuid4().hex}"
+        with self.steps_of_an_agent(who=mark):
+            self.select_thread(thread_id)
+        with self._lock:
+            self.undo_stack = [e for e in self.undo_stack if e.get("who") != mark]
+            self.undo_kept.keep()
+
     def pin_thread(self, thread_id: str, pinned: bool = True) -> dict[str, Any]:
         tid = str(thread_id or "").strip()
         with self._lock:
@@ -13549,12 +13699,13 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "answer_with", "thread_id": thread_id})
         return {"ok": True, "thread_id": thread_id, "answer_with": choice}
 
-    def delete_thread(self, thread_id: str) -> dict[str, Any]:
+    def delete_thread(self, thread_id: str, aside: bool = False) -> dict[str, Any]:
+        """`aside`: an agent does it. Then the conversation only leaves the list, and Undo brings it back."""
         tid = str(thread_id or "").strip()
         with self._lock:
             if tid not in self.threads:
                 raise KeyError(f"Unknown thread: {tid}")
-            self.threads.pop(tid, None)
+            gone = self.threads.pop(tid)
             self._fronts.forget_thread(tid)
             if not self.threads:
                 fallback = self.create_thread(title="Main Workbench", select=True, project_id=self.active_lens_id)
@@ -13564,12 +13715,52 @@ class StudioKernel:
                 self.active_thread_id = next_tid
             else:
                 next_tid = self.active_thread_id
-        self.time_machine.delete_thread(tid)
         self.record.forget_conversation(tid)
-        self.time_machine.set_meta(f"answer_with:{tid}", None)
+        if aside:
+            self.time_machine.put_thread_aside(tid)
+            self.time_machine.set_meta(f"put_aside:{tid}", json.dumps({"by": getattr(self._doing, "by", ""), "at": round(time.time())}))
+            self._push_undo("thread_delete", f"Deleted the conversation \u201c{gone.get('title') or ''}\u201d", {"thread_id": tid, "thread": gone})
+        else:
+            self.time_machine.delete_thread(tid)
+            self.time_machine.set_meta(f"answer_with:{tid}", None)
         self.time_machine.set_meta("active_thread_id", next_tid)
         self.emit("state_sync", {"reason": "thread_deleted", "deleted_id": tid, "active_thread_id": next_tid})
         return {"ok": True, "deleted_id": tid, "active_thread_id": next_tid}
+
+    def conversations_aside(self) -> list[dict[str, Any]]:
+        """Conversations that agents have deleted and the person has not: who did it, and when. They stay here also when Undo knows of them no more."""
+        return [{**row, **json.loads(self.time_machine.get_meta(f"put_aside:{row['id']}") or "{}")} for row in self.time_machine.threads_aside()]
+
+    def end_aside(self, thread_id: str, back: bool) -> None:
+        """The person brings back a conversation that an agent has deleted, or deletes it for good. KeyError: it is not among them any more."""
+        with self._lock:
+            if thread_id not in {row["id"] for row in self.time_machine.threads_aside()}:
+                raise KeyError(thread_id)
+            step = next((e for e in reversed(self.undo_stack) if e["kind"] == "thread_delete" and not e["reverted"] and (e["revert"] or {}).get("thread_id") == thread_id), None)
+            if back and step is None:
+                self._bring_back_thread({"thread_id": thread_id})
+            elif not back:
+                self.undo_stack = [e for e in self.undo_stack if e is not step]  # it holds the answers too
+                self.undo_kept.keep()
+                self.time_machine.delete_thread(thread_id)
+                for name in ("answer_with", "put_aside"):
+                    self.time_machine.set_meta(f"{name}:{thread_id}", None)
+        if back and step is not None:
+            self.undo_event(step["id"])
+        else:
+            self.emit("state_sync", {"reason": "thread_back" if back else "thread_deleted", "thread_id": thread_id})
+
+    def _bring_back_thread(self, step: Mapping[str, Any]) -> None:
+        tid = str(step["thread_id"])
+        self.time_machine.put_thread_aside(tid, False)
+        self.time_machine.set_meta(f"put_aside:{tid}", None)
+        there = step.get("thread") or self.time_machine.load_all_threads().get(tid)  # from the disk after a restart
+        if there is None:
+            raise NotImplementedError("thread_delete")
+        if choice := self.time_machine.get_meta(f"answer_with:{tid}"):
+            there["answer_with"] = choice
+        with self._lock:
+            self.threads[tid] = there
 
     def rewind_thread(
         self,
@@ -14532,6 +14723,7 @@ class StudioKernel:
                 return {"ok": False, "error": f"Unknown turn: {turn_id}"}
             turn["paged_out"] = True
             ep_id = f"ep_{turn_id}"
+            behind, _ = old_answers.rests_on(self, thr["turns"][:thr["turns"].index(turn) + 1])[-1]
             ep_text = f"### EPISODE: {turn_id}\nUser: {turn.get('user', '')}\n\nAssistant: {turn.get('assistant', '')}\n"
             vault_entry = {
                 "id": ep_id,
@@ -14545,6 +14737,7 @@ class StudioKernel:
                 "pinned": bool(save_episode),
                 "tokens": max(64, estimate_tokens(ep_text)),
                 "content": ep_text,
+                "from_files": sorted(behind),
             }
             self.vault_bricks[ep_id] = vault_entry
         self._save_persisted_vault()
@@ -14557,6 +14750,7 @@ class StudioKernel:
                 "tags": ["episode"],
                 "pinned": True,
                 "content": ep_text,
+                "meta": {"from_files": sorted(behind)},
             })
         self.emit("state_sync", {"reason": "turn_paged_out", "turn_id": turn_id, "episode_id": ep_id})
         return {"ok": True, "turn_id": turn_id, "episode_id": ep_id}
@@ -14875,6 +15069,7 @@ class StudioKernel:
             with self._lock:
                 thr = self.threads.get(tid) or {}
                 linear_turns = stopping.as_told((thr.get("turns") or []) if history is None else history)
+            linear_turns, behind, left_out = old_answers.without_hidden(self, linear_turns, eff_view)
             tools_section = self._build_tools_prompt_block() if enable_tools else ""
             messages: list[dict[str, Any]] = []
             sys_chunks = [c for c in (ephemeral_system_text, tools_section.strip()) if c]
@@ -14892,6 +15087,8 @@ class StudioKernel:
                 "inline_blocks": [],
                 "user_tail": cur_user,
                 "messages": messages,
+                "behind": behind,
+                "left_out_line": left_out,
             }
 
         eff_auto_page = self.auto_page_turns if auto_page_turns is None else bool(auto_page_turns)
@@ -14904,7 +15101,7 @@ class StudioKernel:
             else:
                 active_turns = stopping.as_told([t for t in ((thr.get("turns") or []) if history is None else history) if not t.get("paged_out")])
             tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
-        active_turns = old_answers.as_told(self, active_turns, eff_view, tid)
+        active_turns, behind, left_out = old_answers.without_hidden(self, old_answers.as_told(self, active_turns, eff_view, tid), eff_view)
         foreign = [eid for eid, ent in self.graph.entities.items() if (ent.meta or {}).get("thread_id") not in (None, tid)]
         tombstones = [t for t in tombstones if not any(f"({eid})" in t for eid in foreign)]
 
@@ -14958,6 +15155,8 @@ class StudioKernel:
             "inline_blocks": inline_blocks,
             "user_tail": user_tail,
             "messages": messages,
+            "behind": behind,
+            "left_out_line": left_out,
         }
 
     def _read_directly(
@@ -15006,11 +15205,13 @@ class StudioKernel:
         answerer: Any = None,
         history: Optional[Sequence[Mapping[str, Any]]] = None,
         as_it_is: bool = False,
+        behind: Collection[str] = (),
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Streaming Studio chat with policy-based execution (`kv_os` | `legacy`), per-session isolation, and normalized receipts.
 
         `answerer`: the adapter of a cloud service that the person has chosen for this question (see `cloud_chat`).
         `history`: these turns in place of the conversation so far. `as_it_is`: `@file` and commands in the message are only text.
+        `behind`: files that the message itself rests on, because an answer of a model stands in it.
         """
         is_ephemeral = bool(ephemeral or incognito)
         eff_max_tokens = enforce_thinking_max_tokens(
@@ -15127,6 +15328,7 @@ class StudioKernel:
         tool_transcript = ""
         read_files: set[str] = set()  # whose text is in the transcript
         found_files: set[str] = set()  # read or found by any tool
+        rests_on = set(behind)  # the files whose text the model had, and those behind the earlier answers that it had
         room_seen = len(self.room_told)
         without: dict[str, Any] = {}  # loaded files that had to leave a full card and are not in this answer
         here = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_of(b)}
@@ -15274,7 +15476,11 @@ class StudioKernel:
                         )
                     noted.sent(composed["bricks"] if answerer is None else self.active_bricks, mount_info["brick_meta"], composed.get("files"))
                     if answerer is not None:
-                        files = {*composed["files"], *composed["behind"], *read_files}
+                        files = {*composed["files"], *read_files}
+                    files |= {*composed["behind"], *behind}
+                    if (line := composed["left_out_line"]) and self._told_left_out.get(tid) != line:
+                        self._told_left_out[tid] = line
+                        yield ("card_full", {"text": line})
 
                     cur_bricks = composed["bricks"]
                     messages = composed["messages"]
@@ -15340,6 +15546,7 @@ class StudioKernel:
                     raise RuntimeError(
                         "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
                     )
+                rests_on |= {*composed["behind"], *composed.get("files", ()), *read_files, *(f for b in cur_bricks for f in _files_of(b)), *self.files_joined(chat_view, gpu_ids)}
                 round_stats: dict[str, Any] = {}
                 if round_idx == 0 and lane_id is None and stream_kwargs.get("brick_ids") and self.config_store.get("second_reader") == "on":
                     joined = {b["id"]: b for b in cur_bricks if b["id"] in gpu_ids}
@@ -15841,6 +16048,7 @@ class StudioKernel:
             "tombstones_applied": eff_tombstones_applied,
             "round_receipts": list(chat_round_timings),
             "tool_calls": tool_calls_log,
+            "behind": sorted(rests_on),
             "ttl_evicted": expired_t3,
             "config_receipt": config_receipt,
             "ephemeral": is_ephemeral,
@@ -16907,6 +17115,7 @@ class StudioKernel:
                     "dpo_scale": lane_dpo,
                     "loop_detector_profile": active_loop_prof,
                     "brick_ids": [b["id"] for b in lane_bricks],
+                    "behind": sorted({f for b in lane_bricks for f in _files_of(b)}),
                     "titles": [str(b.get("title") or b.get("file") or b["id"]) for b in lane_bricks],
                     "view_horizon_rank": lane_view.horizon_rank,
                     "strip_summaries": lane_view.strip_summaries,
@@ -16958,6 +17167,7 @@ class StudioKernel:
                     "dpo_scale": lane_dpo,
                     "loop_detector_profile": active_loop_prof,
                     "brick_ids": [b["id"] for b in lane_bricks],
+                    "behind": sorted({f for b in lane_bricks for f in _files_of(b)}),
                     "titles": [str(b.get("title") or b.get("file") or b["id"]) for b in lane_bricks],
                     "view_horizon_rank": lane_view.horizon_rank,
                     "strip_summaries": lane_view.strip_summaries,
@@ -17182,6 +17392,7 @@ class StudioKernel:
             "p_loop": lane.get("p_loop"),
             "nudge_close_think": lane.get("nudge_close_think"),
             "mounted_bricks": [b["id"] for b in self.active_bricks],
+            "behind": sorted({f for b in self.active_bricks for f in _files_of(b)} | set(lane.get("behind") or ())),  # a lane reads its bricks, not the conversation
             "trimmed_count": lane.get("trimmed_count", 0),
             "token_savings_pct": lane.get("token_savings_pct", 0.0),
         }
@@ -17852,7 +18063,7 @@ class StudioKernel:
         return [text for text in (
             self.guardrails.damage(), self.guardrails.odd_words(), self.guardrails.not_followed(),
             f"The model server still holds the text of {', '.join(waiting)}. Studio tries again with every question." if waiting else "",
-            *self.deck.lines(),
+            *self.forget_left.lines(), *self.deck.lines(),
         ) if text]
 
     def get_state(
@@ -17896,7 +18107,7 @@ class StudioKernel:
                 []
                 if is_agent
                 else [
-                    {k: v for k, v in a.items() if k != "_event"}
+                    {k: v for k, v in a.items() if not k.startswith("_")}
                     for a in self.pending_approvals.values()
                     if a.get("status") == "pending" and (not a.get("cockpit") or a["expires_at"] > time.time())
                 ]
@@ -17919,6 +18130,7 @@ class StudioKernel:
                         if isinstance(rcpt, dict):
                             rcpt.pop("second_look", None)
                             rcpt.pop("without", None)
+                            rcpt.pop("behind", None)
                         if isinstance(rcpt, dict) and rcpt.get("answered_by"):
                             rcpt["answered_by"] = {k: v for k, v in rcpt["answered_by"].items() if k not in ("files", "left_out")}
                     threads_pub.append(thr)
@@ -18015,6 +18227,7 @@ class StudioKernel:
             "yesForRun": [] if is_agent else self.agent_runs.yes_now(),
             "notice_buttons": [] if is_agent else self.notice_buttons(),
             "awayFiles": [] if is_agent else self.away_files(),
+            "pilots": {} if is_agent or self.pilots is None else self.pilots.for_the_page(),
             "cuts": {} if is_agent else self.cuts_for_the_page(),
             "t3Tombstones": tombstones_pub,
             "lastSwarmRun": swarm_pub,

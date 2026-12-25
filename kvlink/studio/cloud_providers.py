@@ -295,19 +295,10 @@ class TieredSecretStore:
 
     def _keyring_store(self, provider: str, secret: str) -> bool:
         if sys.platform == "darwin":
-            cmd = [
-                "security",
-                "add-generic-password",
-                "-U",
-                "-s",
-                "kvdeck-studio",
-                "-a",
-                provider,
-                "-w",
-                secret,
-            ]
-            proc = self._runner(cmd, capture_output=True, text=True, timeout=4.0, check=False)
-            return proc.returncode == 0
+            # `-i`: the program reads the command from stdin. In its arguments every user of the computer could see the key.
+            said = f"add-generic-password -U -s kvdeck-studio -a {provider} -X {secret.encode().hex()}\n"
+            proc = self._runner(["security", "-i"], input=said, capture_output=True, text=True, timeout=4.0, check=False)
+            return proc.returncode == 0 and self._keyring_lookup(provider) == secret
 
         secret_tool = shutil.which("secret-tool") or "secret-tool"
         # Pass secret STRICTLY via stdin (`input=secret`), NEVER in argv!
@@ -1240,17 +1231,15 @@ class CloudProviderManager:
                         self._openai_limits.keep(chosen_model, named)
                     break
                 except urllib.error.HTTPError as exc:
-                    if official:
-                        said = exc.read()
-                        if exc.code == 400 and not named and (maximum := maximum_in(said, sent)):
-                            named = maximum
-                            continue
-                        refusal = CloudRefusal(OPENAI, chosen_model, exc, said, address=url, key=secret, path=OPENAI_PATH)
-                        where = " (Settings, Models & Cloud, OpenAI-Compatible Endpoint)" if refusal.instead else ""
-                        raise RuntimeError(f"{refusal}{where}") from exc
-                    raise RuntimeError(redact_secrets(f"{pid} request failed: {exc}")) from exc
+                    said = exc.read()
+                    if official and exc.code == 400 and not named and (maximum := maximum_in(said, sent)):
+                        named = maximum
+                        continue
+                    refusal = CloudRefusal(SERVICE_OF[pid], chosen_model, exc, said, address=url, key=secret, path=OPENAI_PATH)
+                    where = " (Settings, Models & Cloud, OpenAI-Compatible Endpoint)" if refusal.instead else ""
+                    raise RuntimeError(f"{refusal}{where}") from exc
                 except Exception as exc:
-                    raise RuntimeError(redact_secrets(f"{pid} request failed: {exc}")) from exc
+                    raise RuntimeError(redact_secrets(f"{pid} request failed: {exc}", secret)) from exc
 
             choice = (raw.get("choices") or [{}])[0]
             msg = choice.get("message") if isinstance(choice, dict) else {}

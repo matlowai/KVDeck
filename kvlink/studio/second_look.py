@@ -9,9 +9,9 @@ The two calls and their words are those of that test, without the order that bel
 from __future__ import annotations
 
 import re
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Collection, Iterator, Mapping, Optional
 
-from kvlink.studio import stopping
+from kvlink.studio import old_answers, stopping
 
 LOOK = (
     "Below are a task and a finished draft for it. Read the draft again against the task. Note in a few lines what is "
@@ -46,9 +46,10 @@ def _all_usage(receipts: list[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def look_again(
-    kernel: Any, *, thread_id: str, turn_id: str = "", task: str = "", draft: str = "", answerer: Any = None, **asked: Any,
+    kernel: Any, *, thread_id: str, turn_id: str = "", task: str = "", draft: str = "", behind: Collection[str] = (), answerer: Any = None, **asked: Any,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
-    """`turn_id`: an answer of the conversation, which then keeps both versions. Else a text that nobody keeps here.
+    """`turn_id`: an answer of the conversation, which then keeps both versions. Else a text that nobody keeps here. `behind`: the files
+    that such a text rests on, if a model wrote it.
 
     Events: `look` {step: 1, 2}, `think` and `content` (the second version as it is written), `done` {ok, text, turn, nothing, stopped}.
     """
@@ -63,16 +64,20 @@ def look_again(
         if (turn.get("receipt") or {}).get("second_look"):
             raise ValueError("This answer has two versions already")
         task, draft = str(turn.get("user") or ""), str(turn.get("assistant") or "")
+        behind = old_answers.rests_on(kernel, turns[: at + 1])[-1][0]
     if not draft.strip():
         raise ValueError("There is no text to look at")
+    view = kernel._effective_chat_view(thread_id, view=asked.get("view"))
+    if old_answers.hidden_now(kernel, behind, view):
+        raise ValueError("This answer was given with a file that is hidden from models now, so no model gets it to read again")
     work = _work(task.strip() or NO_TASK, draft)
-    receipts, texts = [], []
+    receipts, texts, files = [], [], set()  # `files`: those that were loaded for one of the two calls
     for step in (1, 2):
         yield "look", {"step": step}
         message = f"{LOOK}\n\n{work}" if step == 1 else f"{HAND_IN}\n\n{work}\n\nYour notes:\n{texts[0]}"
         end: Mapping[str, Any] = {}
         for name, payload in kernel.stream_chat(
-            message, thread_id=thread_id, enable_tools=False, ephemeral=True, history=before, as_it_is=True,
+            message, thread_id=thread_id, enable_tools=False, ephemeral=True, history=before, as_it_is=True, behind=behind,
             **({"answerer": answerer} if answerer is not None else {}), **asked,
         ):
             if name in ("think", "error", "card_full") or name == "content" and step == 2:
@@ -84,13 +89,14 @@ def look_again(
             yield "done", {"ok": False, "stopped": stopping.stopped()}
             return
         receipts.append(end["receipt"])
+        behind = {*behind, *end["receipt"]["behind"]}  # the notes of the first call go along in the second
+        files |= set((end["receipt"].get("answered_by") or {"files": kernel.loaded_files(view)})["files"])
         texts.append(said)
     second = _LEAD.sub("", texts[1], count=1).strip()
     if second == draft.strip():
         yield "done", {"ok": True, "nothing": True}
         return
-    look = {"texts": [draft, second], "shown": 1, "notes": texts[0].strip(), "receipt": _all_usage(receipts),
-            "files": sorted(set(receipts[-1].get("answered_by", {}).get("files") or kernel.loaded_files(kernel._effective_chat_view(thread_id))))}
+    look = {"texts": [draft, second], "shown": 1, "notes": texts[0].strip(), "receipt": _all_usage(receipts), "files": sorted(files), "behind": sorted(behind)}
     yield "done", {"ok": True, "look": look, "turn": keep(kernel, thread_id, turn_id, look) if turn else None}
 
 

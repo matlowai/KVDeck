@@ -23,6 +23,7 @@ EDIT_KEEPS_FRONT = True  # an edited or swapped-in brick uses the front of the b
 # Two bricks that never read each other, but stand behind different fronts, are left as they are. In 8 decks of ordinary files
 # with such a pair, 69 of 72 answers were right, 71 with one of the two compiled again and 70 with all files as plain text (one
 # run). Look-alikes share wording, and SHARED_WORDS takes care of them.
+MOST_TEXTS = 1024
 REPAIR_SAME_FRONT = True  # a brick put back beside one with the very same front is compiled again, or they hide each other
 MAX_FRONT_CHANGES = 3  # so many edits or removals of files in a front, then the brick is compiled again when idle
 IDLE_SECONDS = 20.0
@@ -242,6 +243,7 @@ class FrontStore:
             path = self._path = None
         self._dir = path.with_suffix("") if path else None
         self._texts: dict[str, str] = {}
+        self._unwritten: set[str] = set()  # texts that did not get to the disk yet
         self.recs: dict[str, dict[str, Any]] = {}
         self.threads: dict[str, dict[str, dict[str, Any]]] = {}
         self._bodies: dict[str, str] = {}
@@ -253,6 +255,7 @@ class FrontStore:
         self.older: dict[str, list[dict[str, Any]]] = {}
         self._runs: dict[str, tuple[frozenset[int], frozenset[int]]] = {}  # of texts, by hash; numbers only, no text
         self._lines: dict[str, frozenset[int]] = {}
+        self._most_texts = MOST_TEXTS  # in the two above. `plan` makes room for a larger deck, or they are worked out again and again
         self._shares: dict[tuple[str, str], bool] = {}
         self._alike: dict[tuple[str, str], bool] = {}
         self._lost: dict[tuple[str, str], bool] = {}  # old text, new text (by hash) -> the old one has a line that the new one has not
@@ -336,15 +339,21 @@ class FrontStore:
         with self._lock:
             if key not in self._texts:
                 self._texts[key] = text
-                if self._dir:
-                    try:
-                        self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        target = self._dir / f"{key}.txt"
-                        if not target.exists():
-                            self._write(target, text.encode("utf-8", errors="surrogatepass"))
-                    except OSError:
-                        pass
+                self._store([key])
         return key
+
+    def _store(self, keys: Iterable[str]) -> None:
+        """Write these texts to the disk. What does not get there, a full disk say, is written with the next join."""
+        with self._lock:
+            for key in [k for k in keys if k in self._texts] if self._dir else ():
+                try:
+                    self._dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    target = self._dir / f"{key}.txt"
+                    if not target.exists():
+                        self._write(target, self._texts[key].encode("utf-8", errors="surrogatepass"))
+                    self._unwritten.discard(key)
+                except OSError:
+                    self._unwritten.add(key)
 
     def text(self, key: str) -> Optional[str]:
         with self._lock:
@@ -369,7 +378,7 @@ class FrontStore:
                 text = self.text(key) if text is None else text
                 if text is None:
                     return None
-                if len(self._runs) >= 1024:  # more than a deck has files, or they are worked out again and again
+                if len(self._runs) >= self._most_texts:
                     self._runs.clear()
                 if len(self._shares) >= 1 << 19:
                     self._shares.clear()
@@ -384,7 +393,7 @@ class FrontStore:
                 text = self.text(key) if text is None else text
                 if text is None:
                     return None
-                if len(self._lines) >= 1024:
+                if len(self._lines) >= self._most_texts:
                     self._lines.clear()
                 found = self._lines[key] = all_lines(text)
             return found
@@ -572,6 +581,7 @@ class FrontStore:
         `bodies` are the hashes of all shared bricks joined now, `others` those of bricks that were taken out. Returns the
         bricks that are not joined and lost their front, because it held a deleted line.
         """
+        self._store(self._unwritten)
         for name in {p["sha"] for rec in recs.values() for p in (rec["slot0"], *rec["files"])}:
             if name in texts and name not in self._texts:
                 self.put(texts[name])
@@ -667,6 +677,7 @@ class FrontStore:
         top = functools.lru_cache(maxsize=None)(top) if top else None  # slot 0 is the same for nearly all
         with self._lock:
             slot0 = self._shared(slot0)
+            self._most_texts = max(MOST_TEXTS, 3 * len(bricks))  # of each file the text now, and older ones
             pieces = {str(b["id"]): self._shared(piece_of(b, body[str(b["id"])], texts)) for b in bricks}
 
         def visible(p: Mapping[str, Any]) -> bool:
@@ -858,16 +869,19 @@ class FrontStore:
                 broken.append(str(again))  # its turn, see repair_old_lines; until then the front it has is good enough
             settle()
             if REPAIR_SAME_FRONT:
-                was = set(joined_before)
+                was, held = set(joined_before), set()
                 for b in shared:
                     bid = str(b["id"])
-                    # Only a brick that is new here, or that took up an older front of its own. The others are joined already.
+                    # First a brick that is new here, or that took up an older front of its own; of two that are joined already
+                    # (a conversation brought the front of one back) the later one.
                     now = (self.recs.get(bid) or {}).get("front")
-                    if bid in plan and (bid not in was or plan[bid][1]["front"] != now) and any(
+                    if bid in plan and (plan[bid][1]["front"] in held or (bid not in was or plan[bid][1]["front"] != now) and any(
                         o != bid and o in plan and plan[o][1]["front"] == plan[bid][1]["front"] for o in shared_ids
-                    ):
+                    )):
                         place(bid, fresh(b))
                         late.append(bid)
+                    if bid in plan:
+                        held.add(plan[bid][1]["front"])
             for bid, front in hidden:
                 self.drop_version(bid, front)
         for b in (*shared, *(b for b in bricks if is_private(b))):
@@ -956,6 +970,7 @@ class FrontStore:
             every = [*self.recs.values(), *(r for rows in self.older.values() for r in rows), *(r for rows in self.threads.values() for r in rows.values())]
             used = {p["sha"] for r in every for p in (r["slot0"], *r["files"])}
             self._texts = {k: v for k, v in self._texts.items() if k in used}
+            self._unwritten &= used
             self._pieces = {k: p for k, p in self._pieces.items() if p["sha"] in used}
             if self._dir and self._dir.is_dir():
                 for f in self._dir.iterdir():

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from kvlink.studio import pilot_actions
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
 from kvlink.studio.server import StudioHTTPServer
@@ -170,6 +171,9 @@ def test_wave_c_webmcp_mirror_checkargs_and_skin_namespaces():
         const ctrl = createWebMCPController({
           state: { activeDoor: "chat", studioState: { busRevision: 3, activeBricks: [] } },
         });
+        const tools = __TOOLS__;
+        globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => "{}", json: async () => ({ result: { tools } }) });
+        await ctrl.loadActions();
         const beforeNames = [...registered.keys()];
 
         ctrl.setSkinTools([
@@ -179,7 +183,7 @@ def test_wave_c_webmcp_mirror_checkargs_and_skin_namespaces():
         ]);
         const afterNames = [...registered.keys()];
         const counts = computeWebMCPPolicyCounts(
-          afterNames.map((n) => ({ name: n, risk: n === "kvlink_propose_mount" ? "mutate" : "read_ui" })),
+          afterNames.map((n) => ({ name: n, risk: n === "load" ? "mutate" : "read_ui" })),
           { webmcp_policies: { "graph.focus_node": "deny" } }
         );
         ctrl.destroy();
@@ -195,7 +199,7 @@ def test_wave_c_webmcp_mirror_checkargs_and_skin_namespaces():
           counts,
           afterDestroy,
         }));
-        """
+        """.replace("__TOOLS__", json.dumps(pilot_actions.tools()))
     )
 
     assert out["missing"]["ok"] is False and "query" in out["missing"]["missing"]

@@ -117,17 +117,24 @@ def test_what_a_command_made_of_a_forgotten_file_stays(k):
     assert res["ok"] and "plan.md" in res["stays"] and (k.workspace_root / "old.py").exists()
 
 
-def test_a_damaged_list_and_the_record_of_a_second_try(k):
+def test_the_record_of_a_second_try(k):
     write(k, "plan.md", OLD)
-    db = next(k.state_dir.glob("undo_*.db"))
-    db.with_suffix(".damaged").write_bytes(b"x" + zlib.compress(OLD.encode(), 1))
     note = second_try.Note.begin(k)
     note.add({"plan.md": OLD.encode(), "app.py": b"x = 7\n"}, {"plan.md": ["a"], "app.py": ["b"]}, thread=k.active_thread_id)
     note.close(keep=True)
-    assert len(on_disk(k)) == 2
+    assert len(on_disk(k)) == 1
     forget(k, "plan.md")
     assert on_disk(k) == []
     assert json.loads(second_try.Note.path(k).read_text())["first"].keys() == {"app.py"}
+
+
+def test_a_damaged_record_of_a_second_try_stays_and_is_said(k):
+    write(k, "plan.md", OLD)
+    second_try.Note.path(k).write_bytes(b"half a record of another file")
+    k.mount_file("plan.md")
+    res = k.forget_brick(next(b["id"] for b in k.active_bricks if b.get("file") == "plan.md"))
+    assert not res["ok"] and "Delete the record" in res["error"] and second_try.Note.path(k).read_bytes().startswith(b"half")
+    assert second_try.notice(k)["button"] == "Delete the record"
 
 
 def test_a_list_that_cannot_be_cleaned_is_said(k, monkeypatch):

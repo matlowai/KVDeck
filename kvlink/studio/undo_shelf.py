@@ -5,7 +5,8 @@ ask. It takes the file back, says so, and offers it again ("Bring it back"), als
 
 It is one data base in the state folder, for the owner only. The order is: write the texts here, read them again from the disk and
 compare them, and only then touch the files. If a text cannot be kept, Undo leaves that file as it is and names it. Nothing leaves
-by itself. The settings show the size, with "Empty it". Forget takes the texts of a file out, under every name that it had. No model
+by itself. The settings show the size, with "Empty it". Forget takes the texts of a file out, under every name that it had. A damaged
+data base stays aside until "Empty it": nobody can tell whose texts are in it, and it may hold the only copy of another file. No model
 gets anything from here, and no search looks here: only calls with the person's token read it.
 """
 from __future__ import annotations
@@ -235,7 +236,8 @@ class Shelf:
         return out if self._ask("SELECT 1 FROM files LIMIT 1") or self._damaged() else 0
 
     def _damaged(self) -> list[Path]:
-        return [] if self._path is None else list(self._path.parent.glob(f"{self._path.stem}.damaged*"))
+        """Put aside, here and by the undo list. Nothing reads them."""
+        return [] if self._path is None else [*self._path.parent.glob(f"{self._path.stem}.damaged*"), *self.kernel.undo_kept.damaged()]
 
     def _parts(self) -> list[Path]:
         return [] if self._path is None else [p for p in (self._path, self._path.with_name(self._path.name + "-journal"), *self._damaged()) if p.exists()]
@@ -274,11 +276,11 @@ class Shelf:
 
     # -- what goes
 
-    def forget(self, names: Collection[str], marks: Collection[str] = ()) -> bool:
+    def forget(self, names: Collection[str], marks: Collection[str] = (), before: Optional[float] = None) -> bool:
         """The texts of these files go, also from before a move, and the same texts under other names (`marks`: more of them).
-        False: it could not be done."""
+        `before`: only what was kept until then. False: it could not be done."""
         names = set(names)
-        return self._take_out(lambda rows: {s for _, p, s, came in rows if p in names or came in names} | set(marks), names)
+        return self._take_out(lambda rows: {s for _, p, s, came in rows if p in names or came in names} | set(marks), names, before=before)
 
     def drop(self, number: int) -> bool:
         """The person does not want this text any more. It may be here under this name more than once."""
@@ -289,18 +291,19 @@ class Shelf:
         """The person wants the room back."""
         return self._take_out(lambda rows: set(), None)
 
-    def _take_out(self, which: Callable[[list[tuple[Any, ...]]], set[str]], names: Optional[Collection[str]], these: Collection[tuple[str, str]] = ()) -> bool:
-        """`names` None: everything."""
+    def _take_out(self, which: Callable[[list[tuple[Any, ...]]], set[str]], names: Optional[Collection[str]], these: Collection[tuple[str, str]] = (),
+                  before: Optional[float] = None) -> bool:
+        """`names` None: everything, also what is damaged."""
         with self._lock:
-            damaged = [] if these else self._damaged()
-            for part in damaged:  # nobody can tell what is in it, and nothing reads it
+            damaged = self._damaged() if names is None else []
+            for part in damaged:
                 with contextlib.suppress(OSError):
                     part.unlink()
             if self._ready() is None:
                 return False
             try:
                 with self._writing() as db:
-                    rows = db.execute("SELECT undo, path, sha, came FROM files").fetchall()
+                    rows = db.execute("SELECT undo, path, sha, came FROM files WHERE ts <= ?", (float("inf") if before is None else before,)).fetchall()
                     gone = which(rows) - {""}
                     out = [r for r in rows if names is None or r[1] in names or r[2] in gone or (r[1], r[2]) in these]
                     db.executemany("DELETE FROM files WHERE undo=? AND path=? AND sha=? AND came=?", out)

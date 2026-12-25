@@ -1,8 +1,9 @@
 """The one place that calls Git.
 
 Git answers here as in the user's own terminal, with one difference: the settings that come with a project never name a
-program. Git lists all settings with their origin; what the project itself sets and is not on the list below is set
-back for this one call, to the user's own value if there is one. What the user has set for all projects always counts.
+program, and never lead Git to files outside of it. Git lists all settings with their origin; what the project itself sets
+and is not on the list below is set back for this one call, to the user's own value if there is one. What the user has set
+for all projects always counts.
 """
 from __future__ import annotations
 
@@ -72,6 +73,12 @@ def _once(read: Callable[..., Any]) -> Callable[..., Any]:
     return kept
 
 
+def _top(folder: Path | str) -> str:
+    """The folder that the project's `.git` stands in."""
+    here = os.path.realpath(folder)
+    return next((str(p) for p in (Path(here), *Path(here).parents) if os.path.lexists(p / ".git")), here)
+
+
 @_once
 def _set_back(folder: Path | str, env: Mapping[str, str]) -> list[tuple[str, str]]:
     """What has to be set differently for this call. `git config` only reads: it starts nothing."""
@@ -86,6 +93,11 @@ def _set_back(folder: Path | str, env: Mapping[str, str]) -> list[tuple[str, str
         else:
             users.setdefault(name, []).append(value)
     out: list[tuple[str, str]] = []
+    if any(n == "core.worktree" for n, _ in projects) and not env.get("GIT_WORK_TREE") and not env.get("GIT_DIR"):
+        # Files somewhere else as the files of the project: a difference would show their text. Submodules use it too, and stay inside.
+        tree, top = subprocess.run([_program(), "rev-parse", "--show-toplevel"], cwd=folder, env=env, capture_output=True, timeout=5), _top(folder)
+        if tree.returncode or not Path(os.path.realpath(os.fsdecode(tree.stdout.rstrip(b"\n")))).is_relative_to(top):
+            out.append(("core.worktree", top))  # see `_with`
     for name in dict.fromkeys(n for n, v in projects if not HARMLESS.fullmatch(n) and not KNOWN.fullmatch(f"{n}\n{v}") and not (n == "core.fsmonitor" and v.lower() in ON_OR_OFF)):
         out += [(name, value) for value in ["", *users.get(name, [])]]
         if name.startswith("filter.") and not users.get(name):
@@ -105,6 +117,8 @@ def _inner_projects(folder: Path | str, env: Mapping[str, str]) -> list[Path]:
 
 
 def _with(env: dict[str, str], settings: list[tuple[str, str]]) -> dict[str, str]:
+    if tree := dict(settings).get("core.worktree"):  # Git reads this one from the project only, but the variable counts more
+        env["GIT_WORK_TREE"] = tree
     first = int(env.get("GIT_CONFIG_COUNT") or 0)
     for i, (name, value) in enumerate(settings, first):
         env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = name, value

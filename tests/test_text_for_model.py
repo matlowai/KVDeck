@@ -45,9 +45,13 @@ server.py:StudioRequestHandler.do_GET
 source_views.py:resolve_python_view
 """
 # The person at the page sees it, or it is written, counted, hashed, compared or only looked at for tags and names.
+# `Pilots._read` and `Work._write` read so only for an agent that the person lets act as themselves.
 # `_no_link_in` opens a file without the right to read it (O_PATH) and asks only for its name.
 PERSON_OR_WRITING = """
 guardrails.py:_no_link_in
+pilots.py:Pilots._read
+pilot_work.py:Work._mark
+pilot_work.py:Work._write_now
 kernel.py:StudioKernel.read_changed_files
 kernel.py:StudioKernel._follow_renamed.look
 kernel.py:StudioKernel.check_project
@@ -140,6 +144,22 @@ guardrails.py:GuardrailsEngine.safe_read_text
 hardware.py:_probe_host_ram_gib
 hardware.py:verify_and_install_artifact
 harness_bridge.py:HarnessBridge._agy_history
+mcp_connector.py:_notes
+mcp_connector.py:Connector._keep_key
+mcp_connector.py:Connector._own_key
+mcp_connector.py:Connector._every_key
+mcp_connector.py:stored_keys
+key_texts.py:KeyTexts._text
+started_by.py:_from_proc
+started_by.py:_had
+started_by.py:_marks
+pilot_rights.py:Rights._change
+pilot_rights.py:Rights._kept
+pilot_rights.py:Rights._put
+pilot_rights.py:Rights._seals
+pilot_rights.py:Rights._set_aside_if_damaged
+pilots.py:Pilots._renew
+pilots.py:Pilots.close
 harness_bridge.py:HarnessBridge._codex_head
 harness_bridge.py:HarnessBridge._codex_titles
 harness_bridge.py:HarnessBridge._json
@@ -207,7 +227,7 @@ TWICE = {
     "memory_core.py:save_checkpoint": 3, "memory_core.py:load_checkpoint": 2,
     "mission_control_plugin.py:MissionControlPluginRegistry.queue_action": 2, "pipeline_topology.py:read_platoear_adapter_metadata": 2,
     "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6, "stopping.py:urlopen": 2,
-    "graph.py:_key_in": 3, "runs_later.py:hooks_folder": 2, "hidden_marks.py:HiddenMarks._load": 2,
+    "graph.py:_key_in": 3, "runs_later.py:hooks_folder": 2, "pilots.py:Pilots._renew": 2, "pilot_work.py:Work._write_now": 2, "pilot_rights.py:Rights._put": 2, "started_by.py:_from_proc": 2, "mcp_connector.py:Connector._keep_key": 2, "mcp_connector.py:stored_keys": 2, "hidden_marks.py:HiddenMarks._load": 2,
 }
 
 # Who opens a connection by itself, and to whom. Hidden files and keys go only where one of these places sends them.
@@ -242,9 +262,11 @@ cloud_models.py:open_here
 cloud_providers.py:CloudProviderManager.complete_openrouter_pkce
 cloud_providers.py:CloudProviderManager.execute_cloud_chat
 """
-# To 127.0.0.1 only, to see which model servers run here; and the function that all the others go through.
+# To 127.0.0.1 only, to see which model servers run here, or from `kvdeck mcp` to the Studio that left its note; and the function that all the others go through.
 TO_THIS_COMPUTER = """
 hardware.py:probe_local_port
+mcp_connector.py:Connector._open
+mcp_connector.py:_notes
 servers.py:on_this_computer.look
 stopping.py:urlopen
 """

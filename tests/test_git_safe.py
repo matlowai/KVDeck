@@ -199,6 +199,42 @@ def test_no_setting_starts_a_program(project: Path, tmp_path: Path, name: str) -
     assert (project / "big.bin").read_text() == "big.bin says\nthe ash grows\n"
 
 
+@pytest.mark.parametrize("opened", ["project", "folder below", "inner project"])
+def test_a_project_does_not_lead_out_of_itself(project: Path, tmp_path: Path, opened: str) -> None:
+    """`core.worktree` of a folder from somewhere else: the files there would stand in every difference."""
+    other = tmp_path / "home/keys"
+    other.mkdir(parents=True)
+    (other / "one.md").write_text("SWORDFISH\n")
+    (project / "docs").mkdir()
+    folder = {"project": project, "folder below": project / "docs", "inner project": project / "inner"}[opened]
+    where = make("project inside, changed", project, tmp_path) / "inner" if opened == "inner project" else project
+    if opened == "inner project":
+        (other / "a").write_text("SWORDFISH\n")
+        git(project, "config", "diff.submodule", "diff")
+        folder = project
+    for tree in (str(other), str(tmp_path), os.path.relpath(other, where / ".git"), str(tmp_path / "not there")):
+        git(where, "config", "core.worktree", tree)
+        git_safe._kept.clear()
+        for args in ASKED:
+            got = git_safe.run(folder, *args)
+            assert b"SWORDFISH" not in got.stdout and b"keys" not in got.stdout, (tree, args)
+        if opened != "inner project":
+            assert b"the birch grows" in git_safe.run(folder, "diff").stdout and git_safe.run(folder, "rev-parse", "--show-toplevel").stdout == os.fsencode(project) + b"\n"
+
+
+def test_a_submodule_still_has_its_own_files(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "user.cfg").write_text('[protocol "file"]\nallow = always\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "user.cfg"))
+    subprocess.run(["git", "clone", "-q", str(project), str(tmp_path / "lib")], check=True, capture_output=True)
+    subprocess.run(["git", "submodule", "--quiet", "add", str(tmp_path / "lib"), "lib"], cwd=project, check=True, capture_output=True)
+    assert "worktree" in (project / ".git/modules/lib/config").read_text()
+    (project / "lib/one.md").write_text("mine\n")
+    for folder in (project / "lib", project):
+        for args in ASKED:
+            got = git_safe.run(folder, *args)
+            assert got.returncode == 0 and got.stdout == as_in_the_terminal(folder, *args), (folder, args)
+
+
 def test_a_project_inside_the_project(project: Path, tmp_path: Path) -> None:
     mark, program = tmp_path / "mark", tmp_path / "program"
     program.write_text(f"#!/bin/sh\necho ran >> {mark}\n")

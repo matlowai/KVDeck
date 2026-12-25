@@ -1159,6 +1159,15 @@ class StudioGraph:
             now = [e.uri[7:] for e in self.entities.values() if rel_posix in e.also]
         return now[0] if len(now) == 1 else None
 
+    def names_now(self, paths: Collection[str]) -> dict[str, set[str]]:
+        """{old path: paths of the files that had it before}, for those of `paths` that a file had."""
+        found: dict[str, set[str]] = {}
+        with self._lock:
+            for e in self._up_to_date().entries.under(("before", p) for p in paths):
+                for p in e.also:
+                    found.setdefault(p, set()).add(e.uri.removeprefix("file://"))
+        return found
+
     def renames(self) -> list[tuple[str, str]]:
         """(old name, next name) of every file that got another name, as Studio followed it."""
         with self._lock:

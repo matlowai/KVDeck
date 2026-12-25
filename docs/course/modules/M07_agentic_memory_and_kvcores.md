@@ -127,7 +127,7 @@ Two ready-to-inspect starter `.kvcore/` bundles ship right inside this course un
 
 ### 5. Live Editor Dogfooding: All 9 MCP Tools & Seam 3 Zero-Trace Telemetry
 
-You do not have to wait for a custom IDE to use KVDeck's two-plane memory and `.kvcore` checkpoints in your daily coding workflow. [`kvlink/studio/mcp_server.py`](../../../kvlink/studio/mcp_server.py) exposes **9 live JSON-RPC 2.0 MCP tools** sharing exact `StudioKernel` state over stdio:
+You do not have to wait for a custom IDE to use KVDeck's two-plane memory and `.kvcore` checkpoints in your daily coding workflow. [`kvlink/studio/mcp_server.py`](../../../kvlink/studio/mcp_server.py) exposes **9 live JSON-RPC 2.0 MCP tools** over stdio, backed by a `StudioKernel` of their own:
 
 | # | MCP Tool Name | Plane / Layer | What It Does |
 |---:|---|---|---|
@@ -141,27 +141,19 @@ You do not have to wait for a custom IDE to use KVDeck's two-plane memory and `.
 | 8 | `kvdeck_core_fork` | `.kvcore` Lifecycle | Forks a `.kvcore/` checkpoint with `parent_sha256` lineage and optional `soul_preset_override` |
 | 9 | `kvdeck_core_diff` | `.kvcore` Benchmarking | Computes 4-layer SHA diff, invariant Jaccard, routing/Hebbian divergence, and `convergence_score` |
 
-#### Concrete Setup Snippet (Antigravity / Claude Code MCP Config)
-Add this server entry to your editor's MCP configuration (`mcp_config.json` / `.mcp.json`):
+#### Connect your own agent to the KVDeck that is open
+`kvdeck mcp` is a small connector without a kernel of its own. It finds the Studio that runs on this computer, so your agent asks the same local model and sees the same loaded files as you do. Add it once, in a terminal:
 
-```json
-{
-  "mcpServers": {
-    "kvdeck-memory-gateway": {
-      "command": "python3",
-      "args": [
-        "-m",
-        "kvlink.studio.mcp_server",
-        "--workspace",
-        "/path/to/KVDeck"
-      ],
-      "env": {
-        "PYTHONPATH": "/path/to/KVDeck"
-      }
-    }
-  }
-}
-```
+| Agent | Line |
+|---|---|
+| Claude Code | `claude mcp add --scope user kvdeck -- kvdeck mcp` |
+| Codex | `codex mcp add kvdeck -- kvdeck mcp` |
+| agy | `agy mcp add kvdeck kvdeck mcp` |
+| Pi | `pi mcp add kvdeck -- kvdeck mcp` |
+
+Then start Studio (`kvlink-studio --workspace .`) and tell your agent, for example: "Load docs/plan.md in KVDeck and ask the local model what is missing." Its questions stand in a conversation with its name. Before it writes a file, runs a command or uses one of your accounts, it asks you on the page. Beside its name you choose what it may do: "Asks me", "Yes for this session", or "Acts as me", for this session or also for its new ones; Take back ends that at once. What it gets from KVDeck goes to the company behind its model, as everything it reads does. If several Studios run, start the agent in the folder of the project, or add `--port NUMBER` after `kvdeck mcp`.
+
+The nine tools in the table above belong to `kvlink.studio.mcp_server`. It opens a **second kernel** on a folder and does not see what is open in Studio. Use it for `.kvcore` experiments in this lesson, not to connect your daily agent.
 
 #### Reading Seam 3 Telemetry (`AgentTelemetryLog`) Without Leaking Traces
 [`AgentTelemetryLog`](../../../kvlink/studio/agent_gateway.py#L716-L865) enforces a strict **zero-trace-leak allowlist** (`TELEMETRY_ALLOWED_FIELDS`): only scalar operational telemetry (`ts`, `event_type`, `branch_chosen`, `channel_used`, `idf_margin`, `sigreg_margin`, `ast_cow_skipped`, `compose_mode`, `prefill_saved_pct`, `reset_triggered`, `outcome_ok`, `latency_ms`) is ever persisted to JSONL. Raw prompts, source code, and model `<think>` traces are stripped on ingress — so you can safely inspect `kvdeck_telemetry_summary(include_recent=true)` to monitor routing health and AST-CoW skip rates without risking trace leakage!

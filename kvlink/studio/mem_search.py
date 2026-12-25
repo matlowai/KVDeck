@@ -484,14 +484,24 @@ class StudioMemSearchIndex:
                     py_module_to_eid[mod[:-9]] = eid
                 py_module_to_eid[Path(rel).stem] = eid
 
+            def not_searched(note: bool = True) -> None:
+                """What was read earlier may no longer be what the file says: it goes, and the next sync reads the file again."""
+                if eid in held:
+                    self.remove_brick(eid)
+                self._file_fingerprints.pop(rel, None)
+                (self.unread.add if note else self.unread.discard)(rel)
+
             fpath = workspace_root / rel
             try:
                 st = os.stat(fpath)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                not_searched(note=not isinstance(exc, FileNotFoundError))
                 continue
             if not stat.S_ISREG(st.st_mode):
+                not_searched(note=False)
                 continue
             if max_file_bytes is not None and max_file_bytes > 0 and st.st_size > max_file_bytes:
+                not_searched()
                 continue
 
             # some edits keep size and time (unpacking, `touch -r`): the time of the last change of the entry and its number tell
@@ -501,7 +511,7 @@ class StudioMemSearchIndex:
                 try:
                     txt = read(rel, fpath.resolve(strict=False))
                 except OSError:
-                    self.unread.add(rel)
+                    not_searched()
                     continue
                 if txt is None:
                     self.remove_brick(eid)

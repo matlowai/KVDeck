@@ -71,6 +71,7 @@ export function createSettingsModalController({
   onRenderProjectsTab = () => {},
   onRenderShortcutsTab = () => {},
   onRenderNotificationsTab = () => {},
+  onRenderAgentsTab = () => {},
 }) {
   const $ = (id) => document.getElementById(id);
   let activeTab = "general";
@@ -614,6 +615,7 @@ export function createSettingsModalController({
     else if (activeTab === "projects") onRenderProjectsTab($("settings-pane-projects"));
     else if (activeTab === "shortcuts") onRenderShortcutsTab($("settings-pane-shortcuts"));
     else if (activeTab === "notifications") onRenderNotificationsTab($("settings-pane-notifications"));
+    else if (activeTab === "agents") onRenderAgentsTab($("settings-pane-agents"));
     else if (activeTab === "memory") renderMemoryTab();
     else if (activeTab === "avatar") renderAvatarTab();
   }

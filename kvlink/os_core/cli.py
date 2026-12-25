@@ -1191,6 +1191,10 @@ def main(
     argv_list = list(sys.argv[1:] if argv is None else argv)
     if argv_list:
         head = str(argv_list[0]).strip().lower()
+        if head == "mcp":
+            from kvlink.studio.mcp_connector import main as run_connector
+
+            return run_connector(argv_list[1:])
         if head == "pi":
             return run_pi_launcher(argv_list[1:], stdout=stdout)
         if head == "chat":

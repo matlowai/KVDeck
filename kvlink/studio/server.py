@@ -40,7 +40,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
-from kvlink.studio import cloud_chat, second_look, second_try, stopping
+from kvlink.studio import cloud_chat, old_answers, second_look, second_try, stopping
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -59,6 +59,8 @@ from kvlink.studio.cockpit_actions import CockpitActions, voice_session
 from kvlink.studio.cockpit_media import CockpitMediaManager, stream_verified_media_to_handler
 from kvlink.studio.cockpit_ops import CockpitOperationError
 from kvlink.studio.desk import DeskApi
+from kvlink.studio.mcp_connector import ADDRESS as FOR_AGENTS, PASS as AGENT_PASS
+from kvlink.studio.pilots import Pilots
 from kvlink.studio.mission_control_plugin import (
     MissionControlPluginRegistry,
     build_default_mission_control_registry,
@@ -352,6 +354,8 @@ class StudioHTTPServer(ThreadingHTTPServer):
             )
         self.cockpit_media = CockpitMediaManager()
         self.desk = DeskApi()
+        self.pilots = kernel.pilots = Pilots(kernel)
+        self.pilots.accounts = self.cloud_manager
         self.cockpit_actions = CockpitActions(kernel, self.mission_control)
         kernel.cockpit_actions = self.cockpit_actions
         if hasattr(kernel, "register_backbone_audio_url_overrides"):
@@ -380,6 +384,7 @@ class StudioHTTPServer(ThreadingHTTPServer):
 
     def shutdown(self) -> None:
         # An open voice socket waits for the browser in a pool thread, and Python waits for that thread before it exits.
+        self.pilots.close()
         open_now = list(self.voice_sockets.items())
         for sock, _thread in open_now:
             try:
@@ -1097,6 +1102,20 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     # HEAD Routes (RFC 9110 metadata-only probes for protected media)
     # ------------------------------------------------------------------
 
+    def _for_agents(self, with_body: bool = False) -> bool:
+        """The one address where a pass of an agent counts. Everywhere else it is no pass at all."""
+        if self.headers.get(AGENT_PASS) is None or urllib.parse.urlparse(self.path).path != FOR_AGENTS:
+            return False
+        if self._require_valid_host():
+            try:
+                body = self.read_json_body() if with_body else None
+            except ValueError:
+                self.send_json(400, {"ok": False, "error": "This is not JSON"})
+                return True
+            self.kernel.deck.wait()
+            self.server.pilots.serve(self, body)
+        return True
+
     def do_HEAD(self) -> None:
         if not self._require_valid_host():
             return
@@ -1176,6 +1195,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(409, {"ok": False, "error": str(e), "code": "CUT_UNCLEAR", "file": e.path, "question": self.kernel.cut_question(name)})
 
     def do_GET(self) -> None:
+        if self._for_agents():
+            return
         if not self._require_valid_host():
             return
 
@@ -2762,6 +2783,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
 
     def do_POST(self) -> None:
+        if self._for_agents(with_body=True):
+            return
         if not self._require_human_json_request():
             return
 
@@ -4255,6 +4278,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/agent_pass":  # for the tools of the page: an agent that calls them is not the person
+            tab = re.sub(r"[^\w-]", "", str(body.get("tab") or ""))[:60]
+            self.send_json(200, {"ok": True, "pass": self.server.pilots.page_pass(tab)})
+            return
+
+        if path == "/api/studio/agents":  # what the person presses beside an agent: what it may do, and the files it has left
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.server.pilots.person_says(body)
+                self.send_json(200, {"ok": True, **self.server.pilots.for_the_page()})
+            except (KeyError, StopIteration, ValueError):
+                self.send_json(409, {"ok": False, "error": "This is not there any more."})
+            return
+
         if path == "/api/studio/mcp":
             want_mode = (
                 self.headers.get("X-KVLink-MCP-Mode")
@@ -4742,7 +4781,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            self.send_json(200, self.kernel.answers.stop(str(body.get("answer_id") or "")))
+            answer = str(body.get("answer_id") or "")
+            for tid in [t for t, runner in list(self.kernel._active_coding_runners.items()) if runner._answer.id == answer]:
+                self.kernel.abort_coding_agent(tid)
+            self.send_json(200, self.kernel.answers.stop(answer))
             return
 
         if path == "/api/studio/agent/ask_again":  # the end of "Yes for this run"
@@ -5401,6 +5443,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
+        self._name_the_answer()
         self.end_headers()
 
         try:
@@ -5472,6 +5515,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             for ev_name, payload in second_look.look_again(
                 self.kernel, thread_id=str(body.get("thread_id") or self.kernel.active_thread_id), turn_id=str(body.get("turn_id") or ""),
                 task=str(body.get("task") or ""), draft=str(body.get("draft") or ""), answerer=answerer, view=view,
+                behind=[str(f) for f in body.get("behind") or ()],
                 context_mode=body.get("context_mode"), max_tokens=int(body.get("max_tokens") or 262144),
             ):
                 self._send_sse(ev_name, payload)
@@ -5543,6 +5587,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     thread_id=tid,
                     view=view,
                 )
+                turns = [] if body.get("history") or body.get("messages") else (self.kernel.threads.get(tid) or {}).get("turns") or []
+                _, behind, _ = old_answers.without_hidden(self.kernel, turns, self.kernel._effective_chat_view(tid, view=view))
                 try:
                     res = self.server.cloud_manager.execute_cloud_chat(
                         own_sampling=self.kernel.own_sampling,
@@ -5562,6 +5608,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 receipt = dict(res.get("receipt") or {})
                 receipt["ephemeral"] = ephemeral
                 receipt["persisted"] = kept
+                receipt["behind"] = sorted(behind)
                 turn_id = f"turn_{uuid.uuid4().hex[:8]}"
                 turn_payload: dict[str, Any] = {
                     "id": turn_id,
@@ -5896,6 +5943,7 @@ def main() -> None:
         mission_control_source=args.mission_control_source,
         mission_control_etm_seed=args.mission_control_etm_seed,
     )
+    srv.pilots.leave_note(args.host, args.port or srv.server_address[1])
     h = srv.kernel.adapter.health()
     print(
         f"KVDeck Studio running at http://{args.host}:{args.port}/ "

@@ -172,9 +172,20 @@ def test_excerpts_and_parts(s: Studio) -> None:
     s.k.mount_subdoc("birch.md", start_char=0, end_char=200)
     was = deck(s.k)
     assert deck(s.again()) == was
-    (s.ws / "ash.md").write_text("a new first line\n" + whole, encoding="utf-8")
-    now = deck(s.again())
-    assert now[0][4] == was[0][4] or now[0][4] == "a new first line\n" + whole
+
+
+def test_a_passage_that_is_not_in_the_file_any_more_does_not_become_the_whole_file(s: Studio) -> None:
+    lines = text("ash").splitlines(keepends=True)
+    s.k.mount_file("ash.md", content_override="".join(lines[3:6]))
+    s.k.mount_file("birch.md")
+    was = deck(s.k)
+    (s.ws / "ash.md").write_text("a new first line\n" + "".join(lines), encoding="utf-8")
+    k = s.again()
+    assert deck(k) == was and k.standing_notices() == []  # it is found at its new place
+    (s.ws / "ash.md").write_text("".join(lines).replace("line 4", "line four"), encoding="utf-8")
+    k = s.again()
+    assert [b["file"] for b in k.active_bricks if b.get("file")] == ["birch.md"] and "line four" not in ask(k)
+    assert k.deck.line == "Not loaded again after the restart: ash.md (only a passage of it was loaded, and that is not in the file any more)."
 
 
 def test_several_files_in_one_brick(s: Studio) -> None:
