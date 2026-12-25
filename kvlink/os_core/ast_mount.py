@@ -1007,6 +1007,7 @@ class ASTQuickLinker:
             base = lid.split("::", 1)[0]
             residency_map.setdefault(base, "RAM_WARM")
 
+        cuts = self.runtime.tools.cuts.look()  # before any text is read: what is cut out meanwhile is newer
         sync_stats = self.index.sync(residency_by_file=residency_map)
         search_res = self.index.search(query, top_k=max(top_k, 8), hops=1)
 
@@ -1089,7 +1090,7 @@ class ASTQuickLinker:
         if rebuild_t0 or getattr(self.runtime, "_t0_handle", None) is None:
             t0_pairs = [(item["rel_path"], item["text"]) for item in ordered_items]
             t0_text = self.build_warm_t0(t0_pairs)
-            self.runtime.ensure_t0_anchor(force_text=t0_text)
+            self.runtime.ensure_t0_anchor(force_text=t0_text, files=[rel for rel, _ in t0_pairs] or list(self.index.files), cuts=cuts)
 
         # Auto-yoink stale/cold currently mounted bricks to RAM_WARM
         yoinked_to_ram: list[str] = []

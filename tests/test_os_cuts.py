@@ -523,3 +523,83 @@ def test_without_any_cut_no_real_path_is_looked_up(tmp_path: Path, start: Any, m
     rt = start(whole_project(tmp_path))
     monkeypatch.setattr(Path, "resolve", lambda *a, **k: 1 / 0)
     assert rt.tools.cut_text(rt.workspace_root / "door.py") is None and rt.tools.cut_state("door.py") == 0
+
+
+# --- the text before all files: names of files, and with /ast-mount lines of them ---
+
+
+def test_the_text_before_the_files_is_made_anew_after_a_cut(tmp_path: Path, start: Any) -> None:
+    """/ast-mount of two files puts lines of both into the text before all files, and that text used to stay."""
+    ws = whole_project(tmp_path)
+    rt = start(ws)
+    rt.handle_slash_command("/ast-mount opens_the_door open_word --budget 60000")
+    assert set(rt._mounted) == {"door.py::opens_the_door", "open.py"} and "hunter2" in rt._t0_text
+    rt.yoink_brick("open.py")
+    node = rt.bookmark_session("one").node_id
+    cut_in_the_studio(ws, "door.py")
+    ask(rt)
+    assert "hunter2" not in rt._t0_text + sent_now(rt) and "7919" in sent_now(rt)
+    assert rt.reload_brick("open.py")["ok"] and "hunter2" not in sent_now(rt)  # it was parked, made behind the old text
+    assert rt.switch_session(node)["ok"] and "hunter2" not in rt._t0_text + sent_now(rt)
+
+
+def test_a_cut_elsewhere_leaves_the_text_before_the_files(tmp_path: Path, start: Any) -> None:
+    ws = whole_project(tmp_path)
+    (ws / "other.py").write_text(CODE)
+    rt = start(ws)
+    tool(rt, "read", path="open.py")
+    before = rt._t0_text, list(rt._active_engine_ids())
+    cut_in_the_studio(ws, "other.py")
+    ask(rt)
+    assert (rt._t0_text, rt._active_engine_ids()) == before
+
+
+def test_a_cut_in_the_instructions_of_the_project(tmp_path: Path, start: Any) -> None:
+    ws = whole_project(tmp_path)
+    (ws / "AGENTS.md").write_text(f"Be kind.\n{SECRET}Be quick.\n")
+    rt = start(ws)
+    tool(rt, "read", path="open.py")
+    assert "hunter2" in sent_now(rt)
+    cut_in_the_studio(ws, "AGENTS.md")
+    ask(rt)
+    assert "hunter2" not in sent_now(rt) and "Be kind." in sent_now(rt) and "open_word" in sent_now(rt)
+
+
+@pytest.mark.parametrize("then", [ask, pi_asks])
+def test_a_slice_after_a_cut_and_a_change_on_disk(tmp_path: Path, start: Any, then: Any) -> None:
+    ws = whole_project(tmp_path)
+    rt = start(ws)
+    rt.handle_slash_command("/ast-mount opens_the_door open_word --budget 60000")
+    cut_in_the_studio(ws, "door.py")
+    for more in ("# a line\n" * 60, "# a line\n" * 61):
+        (ws / "door.py").write_text(more + CODE)
+        then(rt)
+        assert "hunter2" not in rt._t0_text + sent_now(rt) and "7919" in sent_now(rt)
+
+
+def test_instructions_with_a_cut_from_before_their_first_use_and_once_is_enough(tmp_path: Path, start: Any, monkeypatch: Any) -> None:
+    ws = whole_project(tmp_path)
+    (ws / "AGENTS.md").write_text(f"Be kind.\n{SECRET}Be quick.\n")
+    rt = start(ws)  # they are read here, and go into a text only with the first question
+    cut_in_the_studio(ws, "AGENTS.md")
+    tool(rt, "read", path="open.py")
+    ask(rt)
+    assert "hunter2" not in sent_now(rt) and "Be kind." in sent_now(rt)
+    before = rt._t0_text, list(rt._active_engine_ids())
+    cut_in_the_studio(ws, "door.py", what="    return x + 1\n")
+    ask(rt)
+    assert (rt._t0_text, rt._active_engine_ids()) == before
+    monkeypatch.setattr(rt, "_renew_slot0", lambda: 1 / 0)
+    ask(rt)
+
+
+def test_a_cut_in_the_description_of_a_skill(tmp_path: Path, start: Any) -> None:
+    ws = whole_project(tmp_path)
+    (ws / ".agents/skills/good").mkdir(parents=True)
+    (ws / ".agents/skills/good/SKILL.md").write_text("---\ndescription: opens with hunter2-very-long\n---\nBODY\n")
+    rt = start(ws)
+    tool(rt, "read", path="open.py")
+    assert "hunter2" in sent_now(rt)
+    cut_in_the_studio(ws, ".agents/skills/good/SKILL.md", what="hunter2-very-long")
+    ask(rt)
+    assert "hunter2" not in sent_now(rt) and "open_word" in sent_now(rt)

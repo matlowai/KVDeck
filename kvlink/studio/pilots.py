@@ -634,6 +634,13 @@ class Pilots(Work):
                 raise No(f"{shown_name(path)} has {len(rows)} lines. Give `from` and `to` inside of it, `from` first.")
             span = (sum(map(len, rows[:first - 1])), sum(map(len, rows[:last])))
             text = text[slice(*span)]
+            if agent.trust == ME and k.has_cut(path):  # it reads the file whole and counts lines in that; what is loaded has gaps
+                try:
+                    span = k.place_after_cuts(path, *span)
+                except CutUnclear:
+                    raise No("Something was cut out of this file, and the place of the cut is not clear. The person has to look at it in KVDeck.") from None
+                if span[0] == span[1]:
+                    raise No(f"These lines of {shown_name(path)} are cut out, so that no model reads them. The person can put them back in KVDeck.")
         name, own, seen = shown_name(path), self.known[who]["loaded"], {}
         if (there := self._brick(path)) is None:
             tokens = estimate_tokens(text)

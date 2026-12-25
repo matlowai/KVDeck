@@ -658,7 +658,7 @@ class KVDeckDaemon:
             mem_lines = [
                 "### LIVE KV-OS MEMORY TABLE",
                 f"VRAM_ACTIVE: {', '.join(map(shown_name, rt._mounted)) if rt._mounted else '(none)'}",
-                f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, sorted(rt._ram_warm))) if rt._ram_warm else '(none)'}",
+                f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, rt.parked())) or '(none)'}",
             ]
             two_plane = TwoPlanePromptBuilder.build(
                 system_prompt=base_sys,

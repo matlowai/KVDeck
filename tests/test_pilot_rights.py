@@ -887,3 +887,28 @@ def test_what_the_app_can_and_agents_cannot() -> None:
     there = {a for a in there if not a.startswith("v1/")}
     assert set(SAME) <= there and set(SAME.values()) <= set(ALL), set(SAME) - there
     print(f"\n{len(SAME)} of {len(there)} things that the app does have an action; missing: {', '.join(sorted(there - set(SAME)))}")
+
+
+@pytest.mark.parametrize("trust", ["asks", "me"])
+def test_lines_of_a_file_with_a_cut(world, trust: str) -> None:
+    """A program that acts as the person reads the file whole and counts lines in that; one with fewer rights sees the gap. Both get the lines that they
+    have read, and what was cut out goes into no brick."""
+    srv = world.studio()
+    k, c = srv.kernel, world.client()
+    if trust == "me":
+        choose(srv, "me")
+    b = k.mount_file("long.md")["brick"]
+    lines = b["content"].splitlines(keepends=True)
+    out = "".join(lines[2:12])
+    at = b["content"].index(out)
+    assert k.excise_brick_range(b["id"], at, at + len(out))["ok"]
+    k.evict_brick(b["id"], actor="human")
+    seen = c.tool("read", path="long.md")[1].splitlines()
+    n = next(i for i, x in enumerate(seen) if x.strip() == lines[30].strip()) - next(i for i, x in enumerate(seen) if x.strip() == lines[0].strip()) + 1
+    ok, text, _ = c.tool("load_part", path="long.md", **{"from": n, "to": n + 1})
+    assert ok, text
+    got = next(b["content"] for b in k.active_bricks if b.get("file") == "long.md")
+    assert lines[30] in got and lines[31] in got and lines[29] not in got and lines[32] not in got
+    k.evict_brick(next(b["id"] for b in k.active_bricks if b.get("file") == "long.md"), actor="human")
+    ok, text, _ = c.tool("load_part", path="long.md", **{"from": 3, "to": 5})
+    assert not [x for x in lines[2:12] if any(x in b["content"] for b in k.active_bricks)] and (trust != "me" or "are cut out" in text)

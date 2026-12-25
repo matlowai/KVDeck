@@ -6,6 +6,7 @@ such as `.env`. From then on the model may work on it.
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -696,3 +697,53 @@ def test_pi_is_told_of_a_damaged_rules_file_by_the_launcher(ws: Path, monkeypatc
     monkeypatch.setattr(cli.shutil, "which", lambda *a, **k: "/bin/true")
     assert cli.run_pi_launcher(["--workspace", str(ws), "--backend", "http://127.0.0.1:9", "--no-canary"], stdout=io.StringIO()) == 0
     assert ran and capsys.readouterr().err.count("are damaged, so models see no files") == 1
+
+
+@pytest.mark.parametrize("how", ["read", "/ast-mount"])
+@pytest.mark.parametrize("then", ["chat", "Pi"])
+def test_a_file_that_is_hidden_while_it_is_loaded(ws: Path, start: Any, how: str, then: str) -> None:
+    """It leaves with the next question, with its name and its lines in the text before the files, and the person hears why."""
+    (ws / "help.py").write_text("def helps_a_lot(z):\n    return z * 4242\n")
+    rt = start(ws)
+    if how == "read":
+        for name in ("open.py", "help.py"):
+            assert rt.agent_loop.dispatch_tool("read", {"path": name})["ok"]
+    else:
+        rt.handle_slash_command(f"/ast-mount helps_a_lot {word('open.py')} --budget 60000")
+    assert {"open.py", "help.py"} <= {m.partition("::")[0] for m in rt._mounted}
+    now = lambda: "".join(str(rt.engine.held.get(i)) for i in rt._active_engine_ids())
+    assert word("open.py") in now()
+    (ws / ".kvstudio/guardrails.json").write_text(json.dumps({**RULES, "locked_paths": ["open.py"]}))
+    if then == "chat":
+        with contextlib.suppress(OSError):
+            list(rt.run_turn("Well?"))
+    else:
+        KVDeckDaemon(rt, port=0, backend_url="http://127.0.0.1:9").handle_prepare_turn({"messages": [{"role": "user", "content": "Well?"}]})
+    assert [m.partition("::")[0] for m in rt._mounted] == ["help.py"] and "4242" in now()
+    assert word("open.py") not in now() and "open.py" not in now() + rt._t0_text and "open.py" not in str(rt._pending_notices)
+    assert "help.py" in rt._t0_text and ("only some of the files" in rt._t0_text) == (how == "/ast-mount")
+
+
+def test_the_name_of_a_parked_file_that_is_hidden_since(ws: Path, start: Any) -> None:
+    rt = start(ws)
+    assert rt.agent_loop.dispatch_tool("read", {"path": "open.py"})["ok"]
+    rt.yoink_brick("open.py")
+    daemon = KVDeckDaemon(rt, port=0, backend_url="http://127.0.0.1:9")
+    said = lambda: str(daemon.handle_prepare_turn({"messages": [{"role": "user", "content": "Well?"}]})) + str(rt.build_two_plane_prompt("Well?"))
+    table = lambda text: [line for line in text.replace("\\n", "\n").split("\n") if line.startswith("RAM_WARM")]
+    assert table(said()) and all("open.py" in line for line in table(said()))
+    (ws / ".kvstudio/guardrails.json").write_text(json.dumps({**RULES, "locked_paths": ["open.py"]}))
+    assert table(said()) and not any("open.py" in line for line in table(said()))
+
+
+def test_a_file_with_a_new_name_is_not_added_to_the_text_before_the_files(ws: Path, start: Any) -> None:
+    """It could be the hidden one. With /ast-mount too, where that text had lines and becomes a list."""
+    (ws / "help.py").write_text("def helps_a_lot(z):\n    return z * 4242\n")
+    rt = start(ws)
+    rt.handle_slash_command(f"/ast-mount helps_a_lot {word('open.py')} --budget 60000")
+    (ws / ".kvstudio/guardrails.json").write_text(json.dumps({**RULES, "locked_paths": ["open.py"]}))
+    (ws / "open.py").rename(ws / "delta.py")
+    with contextlib.suppress(OSError):
+        list(rt.run_turn("Well?"))
+    assert "help.py" in rt._t0_text and "open.py" not in rt._t0_text and "delta.py" not in rt._t0_text
+    assert word("open.py") not in "".join(str(rt.engine.held.get(i)) for i in rt._active_engine_ids())

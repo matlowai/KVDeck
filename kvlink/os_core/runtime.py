@@ -31,7 +31,7 @@ import time
 import urllib.error
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Collection, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink import kept_start
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
@@ -158,6 +158,16 @@ class _Compiled(NamedTuple):
 
     def stands_behind(self, rel_path: str) -> bool:
         return any(lid == rel_path for lid, _ in self.front)
+
+
+class _Slot0(NamedTuple):
+    """What the text before the files says of files. It is kept as long as it can be, so somebody has to know when it says too much."""
+
+    names: tuple[str, ...]  # files that it names
+    texts: frozenset[str]  # files of which it has lines
+    notes: tuple[Path, ...]  # AGENTS.md and its like, and the skills, of which it has the descriptions
+    cuts: int  # `CutList.version` when it was made
+    more: str = ""  # the line that says that it does not name all
 
 
 class KVOSRuntime:
@@ -311,6 +321,8 @@ class KVOSRuntime:
         # Live KV bus tracking (true CoW handle-level + logical tracking)
         self._t0_text: str = ""
         self._t0_handle: Optional[str] = None
+        self._slot0s: dict[str, _Slot0] = {}  # each text that has stood before the files -> what it says of them
+        self._old_slot0s: set[str] = set()  # those with something that was cut out or hidden since: nothing made behind them is used again
         self._handles: dict[str, str] = {}  # logical_id -> active engine brick handle
         self._content_shas: dict[str, str] = {}  # logical_id -> sha12(content)
         self._file_sources: dict[str, str] = {}  # logical_id -> latest disk text (for AST-CoW & TEXT_API)
@@ -734,6 +746,7 @@ class KVOSRuntime:
 
     def reload_discovery(self) -> dict[str, Any]:
         """Refresh upward `AGENTS.md`/`CLAUDE.md`, progressive-disclosure `SKILL.md` index, and prompt templates."""
+        self._notes_cuts = self.tools.cuts.look()  # before anything is read
         self.context_files = (
             []
             if self.no_context_files
@@ -934,16 +947,29 @@ class KVOSRuntime:
     def _skill_index(self) -> str:
         return render_skill_index([s for s in self.skills if s.path not in self._hidden_skills])
 
-    def ensure_t0_anchor(self, force_text: Optional[str] = None) -> dict[str, Any]:
-        """Build and freeze the immutable Slot-0 workspace repo anchor once per runtime."""
+    def ensure_t0_anchor(
+        self, force_text: Optional[str] = None, *, files: Collection[str] = (), cuts: Optional[int] = None, instead: Optional[_Slot0] = None,
+    ) -> dict[str, Any]:
+        """Build and freeze the Slot-0 workspace repo anchor. It stays until something in it is cut out or hidden (`_look_at_slot0`).
+        `force_text` has lines of these `files`, read when the list of cuts had the version `cuts`. `instead`: what the text before this one said."""
         if self._t0_handle is not None and force_text is None:
             return {"helios_brick_id": self._t0_handle, "cached": True}
+        says = None
+        version = self.tools.cuts.look() if cuts is None else cuts
+        if self._notes_cuts != version and not (self._t0_text and force_text is None):
+            self.reload_discovery()  # AGENTS.md and its like were read before the last cut
+        notes = (*(cf.path for cf in self.context_files), *(sk.path for sk in self.skills if sk.path not in self._hidden_skills))
         if force_text is not None:
             self._t0_text = force_text
+            says = _Slot0(tuple(files), frozenset(files), notes, version)
         elif not self._t0_text:
             _skip_dirs = {".git", ".kv_os", ".kvstudio", ".kvcore", ".kvdeck", "node_modules", "__pycache__", ".venv", "venv"}
             files, more = [], ""
-            for rel in files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _skip_dirs and self.tools.may_enter(folder)):
+            if instead is not None:  # what it named, without what is hidden now. A new name could be the new one of the file that was hidden
+                files, more = [f for f in instead.names if self.tools.may_refresh(f)], instead.more
+                if instead.texts:
+                    more = "\n(These are only some of the files. Look for others with `bash`, for instance `ls` or `grep -rl`.)"
+            for rel in () if instead is not None else files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _skip_dirs and self.tools.may_enter(folder)):
                 if rel.rsplit("/", 1)[-1] in _skip_dirs or not self.tools.may_load(rel):
                     continue
                 if len(files) >= 200:  # not how many: the anchor would change with every new file, and all bricks stand behind it
@@ -962,18 +988,22 @@ class KVOSRuntime:
             skill_section = self._skill_index()
             if skill_section:
                 t0_sections.append(skill_section)
+            says = _Slot0(tuple(files), frozenset(), notes, version, more)
             raw_t0 = "\n\n".join(t0_sections) + "\n"
             self._t0_text = ensure_warm_manifold_floor(
                 raw_t0,
                 [("workspace_manifest.md", raw_t0)],
                 min_tokens=512,
             )
+        says = says or self._slot0s[self._t0_text]
+        self._note_slot0(says)
         if not self._uses_adapter_brick_store():
             self._t0_handle = "text_api:t0"
             self._vram_handles.add(self._t0_handle)
             self._handle_tokens[self._t0_handle] = estimate_tokens(self._t0_text)
             return {"helios_brick_id": self._t0_handle, "tokens": self._handle_tokens[self._t0_handle], "tier": "text_api"}
         self._t0_text = self.bridge.whole_pages(self._t0_text, self.system_prompt)
+        self._note_slot0(says)
         info = self.room.fit(lambda: self.adapter.extract_brick(
             "t0_anchor",
             self._t0_text,
@@ -1222,9 +1252,42 @@ class KVOSRuntime:
             self.ast_index.sync()  # it knows on which lines the parts of this text are
         return str(self.ast_index.extract_surgical_slice(base, text, name).get("text") or text) if name else text
 
+    def _note_slot0(self, says: _Slot0) -> None:
+        if self._slot0s.get(self._t0_text) is not says:  # made now of what may be said, also if it is word for word an older one
+            self._slot0s[self._t0_text] = says
+            self._old_slot0s.discard(self._t0_text)
+
+    def _look_at_slot0(self, names: bool = True) -> None:
+        """Whether a text before the files has lines of a file with a newer cut, or names one that is hidden now (`names`: ask that too)."""
+        version = self.tools.cuts.look()
+        for text, says in self._slot0s.items():
+            if text not in self._old_slot0s and (
+                says.cuts != version and any(map(self.tools.has_cut, says.texts))
+                or says.cuts != version and any(self.tools.cut_text(p) is not None for p in says.notes)
+                or names and (any(map(self.rules.person_hides, says.notes)) or not all(map(self.tools.may_refresh, says.names)))
+            ):
+                self._old_slot0s.add(text)
+
+    def _renew_slot0(self) -> None:
+        """Another text before the files, made of what may be said now. What was compiled behind the old one follows in `follow_cuts`."""
+        said = self._slot0s[self._t0_text]
+        old, self._t0_handle, self._t0_text = self._t0_handle, None, ""
+        self.reload_discovery()
+        self.ensure_t0_anchor(instead=said)
+        if old and old != self._t0_handle and not self.session_tree.is_handle_referenced(old):
+            self._evict_exact_handle_safe(old)
+            self._vram_handles.discard(old)
+
+    def parked(self, but: Collection[str] = ()) -> list[str]:
+        """Files in memory that a model may hear of: one that was hidden since is not named."""
+        return sorted(lid for lid in self._ram_warm.difference(but) if self.tools.may_refresh(lid.partition("::")[0]))
+
     def _before_a_cut(self, handle: str) -> bool:
-        """Whether a brick was made before the last cut, and something is cut out of its file or of one it stands behind."""
+        """Whether a brick was made before the last cut, and something is cut out of its file or of one it stands behind.
+        Or something that stood before all files is cut out or hidden since."""
         made = self._compiled.get(handle)
+        if made is not None and made.slot0 in self._old_slot0s:
+            return True
         return made is not None and not self.tools.cuts.empty() and made.cuts != self.tools.cuts.version and any(
             self.tools.has_cut(lid.partition("::")[0]) for lid in (self._handle_to_logical.get(handle, ""), *(lid for lid, _ in made.front))
         )
@@ -1232,11 +1295,22 @@ class KVOSRuntime:
     def follow_cuts(self, only: str = "", but: str = "") -> None:
         """The person can cut something out in the studio while a chat runs. What was loaded before is loaded again without
         it, or taken out. Asked before each question, and for `only` one file when it is loaded; `but` is that brick itself."""
-        if self._following or self.tools.cuts.empty():
+        if self._following:
+            return
+        self._look_at_slot0(names=not only)
+        if renew := self._t0_text in self._old_slot0s:
+            only = ""  # all files stand behind it
+        hidden = [] if only else [lid for lid in self._mounted if not self.tools.may_refresh(lid.partition("::")[0])]
+        if not (renew or hidden) and self.tools.cuts.empty():
             return
         self._following = True
         out = False
         try:
+            for lid in hidden:  # the person hears of it, and the model hears no name
+                self.yoink_brick(lid, keep_in_ram=False)
+                self.room.tell(f"{shown_name(lid.partition('::')[0])} is not loaded: {self.tools.why_not(lid.partition('::')[0])}")
+            if renew:
+                self._renew_slot0()
             files_first = sorted(self._mounted, key=lambda lid: not self.tools.has_cut(lid.partition("::")[0]))  # then those behind them
             for lid in files_first:
                 if lid == but or only not in ("", lid.partition("::")[0]) or not self._before_a_cut(self._handles.get(lid, "")):
@@ -1247,7 +1321,8 @@ class KVOSRuntime:
                     out = True
                     if lid in self._mounted:
                         self.yoink_brick(lid, keep_in_ram=False)
-                    self._pending_notices.append(f"{shown_name(lid)} is not loaded any more. {WAITS}" if isinstance(exc, CutWaits) else str(exc))
+                    if self.tools.may_refresh(lid.partition("::")[0]):  # a hidden name is not told to the model
+                        self._pending_notices.append(f"{shown_name(lid)} is not loaded any more. {WAITS}" if isinstance(exc, CutWaits) else str(exc))
         finally:
             self._following = False
             if out and self.tools.cuts.damage:  # damaged while the chat runs: once, not for every file
@@ -1581,6 +1656,7 @@ class KVOSRuntime:
         if self.disk.newer(rel_path):
             return {"ok": True, "recompiled": True, "changed_on_disk": True, **self.disk._load_now(rel_path)}
         hid = self._handles[rel_path]
+        self._look_at_slot0()
         if self._before_a_cut(hid):
             return {"ok": True, "recompiled": True, **self.mount_file_text(rel_path, self._text_now(rel_path))}
         clashes = self.capability().native_kv_bricks and rel_path not in self._mounted and self._front_clashes(rel_path)
@@ -1688,6 +1764,7 @@ class KVOSRuntime:
 
         # Resolve target VRAM handles (prefer exact handle stored in target manifest!)
         target_vram_handle_by_lid: dict[str, str] = {}
+        self._look_at_slot0()
         for lid in want_mounted:
             h = want_handles.get(lid) or self._handles.get(lid)
             if h and not self._before_a_cut(h):
@@ -2372,7 +2449,7 @@ class KVOSRuntime:
         parts = [
             "### LIVE KV-OS MEMORY TABLE",
             f"VRAM_ACTIVE: {', '.join(map(shown_name, self._mounted)) if self._mounted else '(none)'}",
-            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, sorted(self._ram_warm.difference(self.room.aside())))) or '(none)'}",
+            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, self.parked(self.room.aside()))) or '(none)'}",
             *self.room.lines_for_model(),
         ]
         w0_md = self.compactor.render_w0_markdown()
@@ -2399,7 +2476,7 @@ class KVOSRuntime:
         mem_lines = [
             "### LIVE KV-OS MEMORY TABLE",
             f"VRAM_ACTIVE: {', '.join(map(shown_name, self._mounted)) if self._mounted else '(none)'}",
-            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, sorted(self._ram_warm))) if self._ram_warm else '(none)'}",
+            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, self.parked())) or '(none)'}",
         ]
         if self._last_join_table:
             mem_lines.append(self._last_join_table.rstrip())

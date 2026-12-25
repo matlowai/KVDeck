@@ -5315,6 +5315,14 @@ class StudioKernel:
     def has_cut(self, rel_posix: str) -> bool:
         return self._cuts.touches(self._cut_path(rel_posix))
 
+    def place_after_cuts(self, rel_posix: str, start: int, end: int) -> tuple[int, int]:
+        """Where a stretch of the whole file lies in what a model may read of it. Both the same: all of it is cut out."""
+        after = self._look_once(self._cut_path(rel_posix), {})[1]
+        if any(a <= start and end <= b for a, b in after.gaps):
+            return 0, 0
+        first = len(after.of_file(0, start)) if start else 0
+        return first, max(first, len(after.of_file(0, end)))
+
     def _no_agent_writes_over_a_cut(self, rel_posix: str, resolved: Path, principal: str) -> None:
         if principal == "agent" and resolved.exists() and self.has_cut(rel_posix):
             raise AccessDeniedByGuardrail(rel_posix, self.CUT_WHOLE, actor=principal, mode="ro")

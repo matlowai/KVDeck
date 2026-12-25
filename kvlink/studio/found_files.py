@@ -146,7 +146,7 @@ def for_the_model(found: Mapping[str, Any], loaded: Collection[str], read: str =
     lines = []
     if parts := {n: p for n, p in (found.get("parts") or {}).items() if n in loaded}:
         lines.append(
-            f"LOADED IN PART (long files: only these lines are in front of you, {read} shows the others): "
+            f"LOADED IN PART (long files: only these lines are in front of you, counted when they were loaded; {read} shows the others): "
             + "; ".join(f"{shown_name(n)} lines {', '.join(f'{a}-{b}' for a, b in p)}" for n, p in parts.items())
         )
     if names := [n for n in found["next"] if n not in loaded]:
