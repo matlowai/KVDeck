@@ -239,8 +239,10 @@ class CodingToolbox:
         on_command_chunk: Optional[Any] = None,
         allowed_tools: Optional[frozenset[str]] = None,
         thread_id: str = "",
+        view: Optional[Any] = None,
     ) -> None:
         self.kernel = kernel
+        self._own_view = view  # of a caller that sees less than the conversation
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self.mode = "legacy" if str(mode).strip().lower() == "legacy" else "kv_os"
         self.actor = actor
@@ -394,14 +396,17 @@ class CodingToolbox:
     # Workspace snapshot / rescan helpers (Mythos 5.2 bash-blindness fix)
     # ------------------------------------------------------------------
 
+    def _view(self) -> Any:
+        return self._own_view or self.kernel.model_view(self.thread_id)
+
     def _may_see(self, rel_posix: str, view: Optional[Any] = None) -> bool:
         """The one question for listing, searching, reading and writing."""
-        return self.kernel.model_may_see(rel_posix, view or self.kernel.model_view(self.thread_id))
+        return self.kernel.model_may_see(rel_posix, view or self._view())
 
     def _snapshot_stat(self, max_files: Optional[int] = None, since: Optional[Mapping[str, tuple[int, int]]] = None) -> _Picture:
         """The picture of the folder. `since`: the picture from before, then only what differs is asked about again."""
         root = str(self.workspace_root)
-        view = self.kernel.model_view(self.thread_id)
+        view = self._view()
         names, more = walk_names(root, _SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files)
         picture = _Picture()
         if more and names:
@@ -608,7 +613,7 @@ class CodingToolbox:
         self.moved_files -= read_now
         changed = {f for f, was in before.items() if was != self._state_of(f)} | self.read_files.intersection(result.get("mutated_paths") or ())
         if changed and tname in OWN_CHANGES:
-            view = self.kernel.model_view(self.thread_id)
+            view = self._view()
             self.moved_files |= {f for f in changed if not self.kernel.model_may_see(f, view)}
         return result
 
@@ -674,7 +679,7 @@ class CodingToolbox:
             # Unified Tool Registry: KV-OS discovery, mem.search, catalog.query, skills, Pi extensions, MCP client, Scouts & Subagents!
             reg = getattr(self.kernel, "tool_registry", None)
             if reg is not None:
-                unified = reg.dispatch_unified_tool(tname, a, actor=self.actor, view=self.kernel.model_view(self.thread_id))
+                unified = reg.dispatch_unified_tool(tname, a, actor=self.actor, view=self._view())
                 if unified is not None:
                     return unified
             return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}
@@ -686,7 +691,7 @@ class CodingToolbox:
         patterns = _expand_glob_braces(pattern)
         most = max(1, min(limit, 500))
         root = str(self.workspace_root)
-        view = self.kernel.model_view(self.thread_id)
+        view = self._view()
         names, too_large = walk_names(root, _SCAN_SKIP_DIRS, LIST_LIMIT)
         matched: list[str] = []
         more = False
@@ -730,7 +735,7 @@ class CodingToolbox:
         waiting: list[str] = []
         cap = max(1, min(max_matches, 200))
         more = False
-        view = self.kernel.model_view(self.thread_id)
+        view = self._view()
         names, too_large = walk_names(str(self.workspace_root), _SCAN_SKIP_DIRS, SEARCH_LIMIT)
         for rel in sorted(names):
             if sub and not (rel == sub or rel.startswith(sub + "/")):

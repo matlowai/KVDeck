@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.studio import brick_fronts as bf
-from kvlink.studio import stopping
+from kvlink.studio import old_answers, stopping
 from kvlink.studio.cloud_models import CHARS_PER_TOKEN, CLAUDE, OPENAI, OPENROUTER, is_official, openai_input_limit
 
 INSTRUCTIONS = (
@@ -77,7 +77,7 @@ def _so_far(kernel: Any, thread_id: str, view: Any, history: Optional[Sequence[M
     behind = set().union(*files_of)
     hidden = set(kernel.hidden_since(view, behind))
     out = []
-    for t, files in zip(stopping.as_told(turns), files_of):
+    for t, files in zip(old_answers.as_told(kernel, stopping.as_told(turns), view, thread_id), files_of):
         answer = WITHHELD if files & hidden else str(t.get("assistant") or "")
         out += [{"role": role, "content": text} for role, text in (("user", str(t.get("user") or "")), ("assistant", answer)) if text]
     return out, behind - hidden

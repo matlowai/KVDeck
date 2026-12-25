@@ -20,6 +20,7 @@ import re
 import threading
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
+from kvlink import written_calls
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.studio import last_step
@@ -39,7 +40,6 @@ from .tool_repair import (
 )
 from .tools import FileNotLoaded, normalize_cosmetic_aliases
 
-_TOOL_TAG_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S | re.I)
 _TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
 _PATCH_TAG_RE = re.compile(r"<patch>\s*(.*?)\s*</patch>", re.S | re.I)
 _SEARCH_REPLACE_RE = re.compile(
@@ -179,15 +179,13 @@ def parse_tool_calls(
     *,
     include_patch_fallback: bool = True,
     include_invoke_fallback: bool = True,
+    specs: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Extract structured tool calls from `<tool_call>{...}</tool_call>`, ```tool_call, `<patch>`, or leaked `<invoke>` blocks."""
+    """Extract structured tool calls from a reply (see `written_calls`), ```tool_call, `<patch>`, or leaked `<invoke>` blocks."""
     raw = str(text or "")
-    matches = list(_TOOL_TAG_RE.finditer(raw))
-    if not matches:
-        matches = list(_TOOL_FENCE_RE.finditer(raw))
-
-    calls: list[dict[str, Any]] = []
-    for m in matches:
+    names = {str(s.get("name")) for s in specs}
+    calls, _errors, _shown = written_calls.read_reply(raw, names.__contains__, written_calls.declared_types(specs))
+    for m in () if calls else _TOOL_FENCE_RE.finditer(raw):
         body = m.group(1).strip()
         if not body:
             continue
@@ -219,9 +217,9 @@ def parse_tool_calls(
 
 def without_calls(text: str) -> str:
     """What a reply says besides its tool calls. A model that reads such a call in the conversation copies it."""
-    for call in (_TOOL_TAG_RE, _TOOL_FENCE_RE, _PATCH_TAG_RE):
+    for call in (_TOOL_FENCE_RE, _PATCH_TAG_RE):
         text = call.sub("", text)
-    return text.partition("<tool_call>")[0].strip()  # one that was still being written
+    return written_calls.read_reply(text)[2].strip()
 
 
 def _detect_r4_parse_errors(text: str, parsed_calls: list[dict[str, Any]]) -> list[str]:
@@ -230,8 +228,9 @@ def _detect_r4_parse_errors(text: str, parsed_calls: list[dict[str, Any]]) -> li
         return []
     raw = str(text or "")
     errors: list[str] = []
-    if _TOOL_TAG_RE.search(raw) or _TOOL_FENCE_RE.search(raw):
-        errors.append("Found <tool_call> block but JSON payload was invalid or missing `name`/`arguments`.")
+    unread = written_calls.read_reply(raw)[1]
+    if unread or _TOOL_FENCE_RE.search(raw):
+        errors.append(f"A tool call could not be read, so it did not run: {'; '.join(unread) or 'its JSON is invalid or has no name'}.")
     if _PATCH_TAG_RE.search(raw):
         _pc, perrs = parse_patch_blocks(raw)
         errors.extend(perrs or ["Found <patch> block but no valid hunk could be parsed."])
@@ -1041,7 +1040,10 @@ class AgentLoop:
                 content_parts: list[str] = []
                 native_calls: list[dict[str, Any]] = []
                 last_done_ev: dict[str, Any] = {}
-                native_tools = [] if why_last else self.openai_tool_schemas()
+                schemas = self.openai_tool_schemas()
+                native_tools = [] if why_last else schemas
+                specs = [t["function"] for t in schemas]
+                for_person = written_calls.WrittenCalls({s["name"] for s in specs}.__contains__)  # the text without the calls
                 turn_stream = self.runtime.run_turn(
                     current_prompt,
                     max_tokens=max_tokens,
@@ -1059,8 +1061,13 @@ class AgentLoop:
                             return
                         if ev_type == "content":
                             content_parts.append(str(ev.get("delta") or ""))
+                            ev = {**ev, "delta": for_person.feed(content_parts[-1])}
+                            if not ev["delta"]:
+                                continue
                         elif ev_type == "done":
                             last_done_ev = dict(ev)
+                            if rest := for_person.flush():
+                                yield {"type": "content", "delta": rest}
                         elif ev_type == "tool_calls":
                             for tc in ev.get("tool_calls") or []:
                                 if isinstance(tc, Mapping) and tc.get("name"):
@@ -1088,6 +1095,8 @@ class AgentLoop:
                         except Exception:
                             pass
 
+                if rest := for_person.flush():
+                    yield {"type": "content", "delta": rest}
                 if self.is_aborted():
                     yield {"type": "aborted", "round": round_idx, "stage": "after_model"}
                     return
@@ -1095,9 +1104,9 @@ class AgentLoop:
                 raw_reply = "".join(content_parts)
                 final_text = raw_reply
                 if broke:  # no tool call of half an answer runs
-                    final_text = f"{raw_reply}\n\n{broke}".lstrip()
+                    final_text = f"{without_calls(raw_reply)}\n\n{broke}".lstrip()
                     break
-                calls = native_calls if native_calls else parse_tool_calls(raw_reply, include_patch_fallback=True)
+                calls = native_calls if native_calls else parse_tool_calls(raw_reply, include_patch_fallback=True, specs=specs)
                 r4_errors = _detect_r4_parse_errors(raw_reply, calls) if not native_calls else []
 
                 refused = last_done_ev.get("refused_call")

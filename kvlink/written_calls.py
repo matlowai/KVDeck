@@ -1,0 +1,570 @@
+"""Tool calls that a model writes into its answer as text: the one reader for Studio's chat, the coding agent and `kvdeck chat`.
+
+A server that is given `tools` reads the calls itself. The chat does not send them: behind stored files a server leaves its own list
+of tools out, so the list would have to stand before the files, and each change of it (another skin, an MCP server, a private
+question) would compile all files again. So the chat describes its tools behind the files and reads the calls here. A model that is
+asked for one form often writes the one it was trained on, so all of these are read:
+
+    <tool_call>{"name": ..., "arguments": {...}}</tool_call>          what KVDeck asks for; also [tool_call], and a list of calls
+    <tool_call><function=NAME><parameter=KEY>VALUE</parameter>...      Qwen, with or without the outer tag
+    <function=NAME>{...}</function>, {"name": ..., "parameters": ...}  Llama, the second only as the whole answer
+    <invoke name="NAME"><parameter name="KEY">VALUE</parameter>...     MiniMax, Muse
+    <tool_call>NAME<arg_key>KEY</arg_key><arg_value>VALUE</arg_value>  GLM
+    [TOOL_CALLS][{...}], [TOOL_CALLS]NAME[ARGS]{...}                   Mistral
+    <|start|>assistant to=NAME<|message|>{...}                         turns addressed to a tool
+
+Markup in a Markdown code block or between backticks, with an answer around it, is an example: it stays text and never runs. But some
+models put the call itself between backticks. So one on a line of its own that names a tool which exists, with nothing behind it but
+more of them, is a call. A call that cannot be read is not shown and does not run. It is in `errors`, so that the model can be told.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+MOST_CALLS = 100  # against a reply that goes round in circles; the model is told what did not run
+FORM = 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
+BROKEN_OFF = "it breaks off before its end"
+IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
+TOOLS_OFF = "(The model asked for a tool. Tools are off for this question, so nothing was run.)"
+NOT_SHOWN = "(A tool call came through malformed and was not run.)"
+
+_NS = r"(?:[\w-]{1,24}:)?"  # some makers put a name before their tags
+_OPEN = re.compile(rf"<tool_call>|\[tool_call\]|\[TOOL_CALLS\]|<\|python_tag\|>|<{_NS}(?:function_calls|tool_call)>")
+_AGAIN = re.compile(rf"\s*(?:<?tool_call>|<{_NS}(?:function_calls|tool_call)>|<\|message\|>)")
+_FUNCTION = re.compile(rf"<{_NS}(?:function\s*=\s*\"?([\w.\-]+)\"?|invoke\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
+_FUNCTION_END = re.compile(rf"</{_NS}(?:function|invoke)>")
+_PARAMETER = re.compile(rf"<{_NS}parameter(?:\s*=\s*\"?([\w.\-]+)\"?|\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
+_PARAMETER_END = re.compile(rf"</{_NS}parameter>")
+_CALL_END = re.compile(rf"</{_NS}(?:tool_call|function_calls)>|\[/tool_call\]|<\|eom\|>|<\uff5ctool\u2581calls\u2581end\uff5c>")
+_BEHIND_A_CALL = re.compile(rf"\s*(?:{_CALL_END.pattern}|{_FUNCTION_END.pattern})")
+_UNKNOWN_FORM = re.compile(r"<\|tool_calls?(?:_\w+)?\|>|<\uff5ctool\u2581calls?\u2581begin\uff5c>")
+_GLM = re.compile(r"([\w.\-]+)\s*((?:<arg_key>.*?</arg_key>\s*<arg_value>.*?</arg_value>\s*)*)</tool_call>", re.S)
+_GLM_PAIR = re.compile(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", re.S)
+_MISTRAL = re.compile(r"([\w.\-]+)\s*(?:\[ARGS\])?\s*(?=\{)")
+_TOKEN = re.compile(r"<\|([A-Za-z_]{1,32})\|>")
+_ADDRESSED = "assistant to="
+_HEADER = re.compile(r"(<\|start\|>\s*)?assistant(?:\s+to=([\w.\-]+))?\s*<\|message\|>")
+_NOT_A_TOOL = ("final", "all", "user", "self")
+_QUOTE = re.compile(r"```[\w-]*[ \t]*\r?\n\s*|`{1,3}(?!`)[ \t]*")  # a code block or a code span that begins
+_PART_OF_A_QUOTE = re.compile(r"`{1,3}[\w-]{0,20}[ \t]*\r?")
+_LINE_WITH_A_QUOTE = re.compile(r"^[ \t]*(?=`)", re.M)
+_BARE = re.compile(r'\{\s*"(?:type|name|function|tool)"\s*:')
+_BARE_NAME = re.compile(r'"(?:name|tool)"\s*:\s*"([^"]*)"')
+_BEGINNINGS = ("<tool_call>", "</tool_call>", "[tool_call]", "[/tool_call]", "[TOOL_CALLS]", "<function=", "<invoke name=", "<function_calls>", "<arg_key>")
+_PART_OF_A_TAG = re.compile(rf"</?{_NS}[\w-]*(?:\s*=[^<>\n]*|\s[^<>\n]*)?")
+_MAY_BEGIN = re.compile(r"<(?:[|/\w\uff5c]|\Z)|\[(?:/?[tT]|/?\Z)|assistant to=")  # quick, for texts full of brackets
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+Wants = Callable[[str, str], Optional[str]]
+
+
+class _More(Exception):
+    """Cannot be decided before more text has come. `until`: nothing changes before one of these is in it."""
+
+    def __init__(self, until: Sequence[str] = ()) -> None:
+        super().__init__()
+        self.until = tuple(until)
+
+
+class _Unreadable(Exception):
+    """Meant as a call. `end`: where it is over, if that is known."""
+
+    def __init__(self, why: str, end: Optional[int] = None) -> None:
+        super().__init__(why)
+        self.end = end
+
+
+def _value(raw: str, want: Optional[str]) -> Any:
+    """A value between tags. `want`: its type as the tool declares it. Without one, only what cannot be anything else is not a string."""
+    raw = raw[1:] if raw.startswith("\n") else raw
+    raw = raw[:-1] if raw.endswith("\n") else raw
+    text = raw.strip()
+    if want == "string" or not text:
+        return raw
+    if want == "boolean" and text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    if want or text in ("true", "false", "null") or text[0] in '[{"' or _NUMBER.fullmatch(text):
+        try:
+            return json.loads(text, strict=False)
+        except ValueError:
+            pass
+    return raw
+
+
+def _from_object(obj: Any, to: Optional[str]) -> dict[str, Any]:
+    if not isinstance(obj, dict):
+        raise _Unreadable("it must be a JSON object")
+    if isinstance(obj.get("function"), dict):
+        obj = obj["function"]
+    name = obj.get("name") or obj.get("tool")
+    key = next((k for k in ("arguments", "args", "parameters", "params") if k in obj), None)
+    if name and isinstance(name, str) and (key or to is None):
+        args = obj.get(key) if key else None
+    elif to is not None:
+        name, args = to, obj
+    else:
+        raise _Unreadable("it has no name")
+    if isinstance(args, str) and args.strip():
+        try:
+            args = json.loads(args, strict=False)
+        except ValueError:
+            pass
+    args = {} if args in (None, "") else args
+    if not isinstance(args, dict):
+        raise _Unreadable(f"the arguments of {name} must be a JSON object")
+    return {"name": name.strip(), "arguments": args}
+
+
+class WrittenCalls:
+    """Splits an answer, as it comes in, into the text for the person and the tool calls.
+
+    `known`: whether a tool of this name exists. Needed only where nothing but the name says that something is a call.
+    `wants`: the declared type of a parameter ("string", "integer", ...), for the forms that write values without quotes.
+    """
+
+    def __init__(self, known: Optional[Callable[[str], bool]] = None, wants: Optional[Wants] = None) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.errors: list[str] = []
+        self.not_kept = 0  # calls after the most that one reply may have
+        self._known, self._wants = known or (lambda name: False), wants or (lambda tool, key: None)
+        self._buf = self._out = self._line = ""  # `_line`: the last one that the person has so far
+        self._fences = 0
+        self._mode = "text"  # text | after (a call) | skip (the rest of one that cannot be read)
+        self._beginning = True  # nothing but the answer's first characters can make a whole answer one call
+        self._until: tuple[str, ...] = ()
+        self._braces: Optional[tuple[int, int, int, bool, bool]] = None
+
+    def feed(self, delta: str) -> str:
+        seen = max(0, len(self._buf) - 24)
+        self._buf += delta
+        if self._until and not any(u in self._buf[seen:] for u in self._until):
+            return ""
+        return self._run(False)
+
+    def flush(self) -> str:
+        return self._run(True)
+
+    def _run(self, final: bool) -> str:
+        start = len(self._out)
+        self._until = ()
+        while self._buf:
+            try:
+                self._step(final)
+            except _More as more:
+                self._until = more.until
+                break
+        return self._out[start:]
+
+    def _take(self, n: int, *, show: bool = False) -> None:
+        piece, self._buf = self._buf[:n], self._buf[n:]
+        self._braces = None
+        if show:
+            self._out += piece
+            *whole, self._line = (self._line + piece).split("\n")
+            self._fences += sum(line.lstrip(" \t").startswith("```") for line in whole)
+            self._beginning = self._beginning and not piece.strip()
+
+    def _in_block(self) -> bool:
+        return (self._fences + self._line.lstrip(" \t").startswith("```")) % 2 == 1
+
+    def _in_code(self) -> bool:
+        return self._in_block() or self._line.replace("```", "").count("`") % 2 == 1
+
+    def _step(self, final: bool) -> None:
+        """Takes what can be decided now out of the buffer, or raises `_More`."""
+        if self._mode == "after":
+            return self._after(final)
+        if self._mode == "skip":
+            return self._skip(final)
+        if self._beginning and self._whole_answer(final):
+            return None
+        quote = self._next_quote()
+        if quote == 0:
+            if self._in_block() or not self._quoted(final):
+                self._take(len(self._buf) - len(self._buf.lstrip("`")), show=True)
+            return None
+        at = min((i for i in (*map(self._buf.find, ("<", "[", _ADDRESSED)), quote) if i >= 0), default=-1)
+        if at < 0:
+            keep = 0 if final else next((n for n in range(len(_ADDRESSED) - 1, 0, -1) if self._buf.endswith(_ADDRESSED[:n])), 0)
+            self._take(len(self._buf) - keep, show=True)
+            if self._buf:
+                raise _More
+            return None
+        if at:
+            return self._take(at, show=True)
+        if not _MAY_BEGIN.match(self._buf) or self._in_code():
+            return self._take(1, show=True)
+        try:
+            begun = self._opened()
+            if begun is None:
+                return self._take(1, show=True)
+            n, to, sure = begun
+            if n and to is None and not sure:  # a mark that says nothing to the person
+                return self._take(n)
+            found = self._body(n, to, final, sure)
+        except _More:
+            if not final:
+                raise
+            if self._is_a_call_that_begins():
+                self._note(BROKEN_OFF)
+                return self._take(len(self._buf))
+            # The first characters of a mark that did not come any more. One or two of them can be ordinary text.
+            cut = self._buf.startswith("<|") or len(self._buf) > 2 and any(b.startswith(self._buf) for b in _BEGINNINGS)
+            return self._take(len(self._buf), show=not cut)
+        except _Unreadable as exc:
+            self._note(str(exc))
+            self._mode = "after" if exc.end else "skip"
+            mark = _OPEN.match(self._buf)
+            return self._take(exc.end or (mark.end() if mark else 1))
+        if found is None:
+            return self._take(1, show=True)
+        end, calls = found
+        self._keep(calls)
+        self._take(end)
+        self._mode, self._beginning = "after", False
+
+    def _next_quote(self) -> int:
+        """Where the next line begins whose first sign is a backtick, or -1. 0: the buffer begins with that sign."""
+        for m in _LINE_WITH_A_QUOTE.finditer(self._buf):
+            if m.start() or not self._line.strip():
+                return m.start() or m.end()
+        return -1
+
+    def _quoted(self, final: bool) -> bool:
+        """The buffer begins with a backtick. Takes calls between backticks that end the answer. False: it is ordinary text."""
+        buf, at, calls, errors = self._buf, 0, [], []
+        while True:
+            mark = _QUOTE.match(buf, at)
+            if not final and (_PART_OF_A_QUOTE.fullmatch(buf, at) or mark and mark.end() >= len(buf)):
+                raise _More
+            if not mark:
+                return False
+            inside = buf[mark.end() :]
+            if not final and self._may_open(inside):
+                raise _More
+            named = _BARE_NAME.search(inside) if _BARE.match(inside) else None
+            if not (named and self._known(named.group(1)) or any(m.match(inside) for m in (_OPEN, _FUNCTION, _HEADER))):
+                return False
+            ticks = re.match("`+", mark.group(0)).group(0)  # type: ignore[union-attr]
+            closing = "\n" + ticks if "\n" in mark.group(0) else ticks
+            end = inside.find(closing)
+            if end < 0 and not final:
+                raise _More((ticks,))
+            reader = WrittenCalls(self._known, self._wants)
+            shown = reader.feed(inside[: end if end >= 0 else len(inside)]) + reader.flush()
+            if shown.strip() or not (reader.calls or reader.errors) or not all(self._known(c["name"]) for c in reader.calls):
+                return False
+            calls, errors = calls + reader.calls, errors + reader.errors
+            behind = inside[end + len(closing) :] if end >= 0 else ""
+            at = len(buf) - len(behind.lstrip())
+            if at >= len(buf):
+                if not final:
+                    raise _More
+                break
+            if any(m.match(buf, at) for m in (_OPEN, _FUNCTION, _HEADER)):
+                break  # one without backticks follows
+            if buf[at] != "`":
+                if not final and any(b.startswith(buf[at:]) for b in _BEGINNINGS):
+                    raise _More
+                self._take(at, show=True)
+                return True
+        self._keep(calls)
+        self.errors += errors
+        self._take(at)
+        self._mode, self._beginning = "after", False
+        return True
+
+    def _keep(self, calls: Sequence[dict[str, Any]]) -> None:
+        room = MOST_CALLS - len(self.calls)
+        self.calls += calls[:room]
+        self.not_kept += max(0, len(calls) - room)
+
+    def _note(self, why: str) -> None:
+        self._beginning = False
+        self.errors.append(why)
+
+    def _is_a_call_that_begins(self) -> bool:
+        head = _HEADER.match(self._buf)
+        return bool(_OPEN.match(self._buf) or _FUNCTION.match(self._buf) or head and head.group(2))
+
+    # What stands at the beginning of the buffer
+
+    def _opened(self) -> Optional[tuple[int, Optional[str], bool]]:
+        """(length of the mark, tool that a turn is addressed to, whether a call must follow), or None for ordinary text."""
+        buf = self._buf
+        if buf.startswith((_ADDRESSED, "<|start|>")):
+            head = _HEADER.match(buf)
+            if head:
+                to = head.group(2)
+                return head.end(), None if to in (None, *_NOT_A_TOOL) else to.removeprefix("functions."), to not in (None, *_NOT_A_TOOL)
+            if len(buf) < 160 and "<|message|>" not in buf and not (buf.startswith(_ADDRESSED) and "\n" in buf):
+                raise _More
+            return None if buf.startswith(_ADDRESSED) else (len("<|start|>"), None, False)
+        if _UNKNOWN_FORM.match(buf):
+            raise _Unreadable("its form is not known here")
+        if m := _OPEN.match(buf):
+            return m.end(), None, True
+        if _FUNCTION.match(buf):
+            return 0, None, False
+        if m := _BEHIND_A_CALL.match(buf):
+            return m.end(), None, False
+        if m := _TOKEN.match(buf):
+            return m.end(), None, False
+        if any(b.startswith(buf) for b in _BEGINNINGS) or re.fullmatch(rf"<\|[A-Za-z_]{{0,32}}\|?|<\uff5c[^\s<>]{{0,24}}|</?{_NS}\w{{0,24}}|<{_NS}function\s*=[\w.\-\"\s]{{0,80}}|<{_NS}invoke\s[^<>\n]{{0,80}}", buf):
+            raise _More
+        return None
+
+    def _body(self, at: int, to: Optional[str], final: bool, sure: bool) -> Optional[tuple[int, list[dict[str, Any]]]]:
+        """The call that begins at `at`: (its end, the calls). None: it was only spoken of. `sure`: a mark for calls stands before it."""
+        buf = self._buf
+        while m := _AGAIN.match(buf, at):
+            at = m.end()
+        at += len(buf[at:]) - len(buf[at:].lstrip())
+        rest = buf[at : at + 200]
+        if not rest or any(b.startswith(rest) for b in (*_BEGINNINGS, "tool_call>", "<|message|>")):
+            raise _More
+        if rest[0] == "{" or re.match(r"\[\s*(\{|$)", rest):
+            return self._json(at, to, final)
+        if _FUNCTION.match(buf, at):
+            return self._tags(at, final, sure)
+        if re.fullmatch(rf"<{_NS}(?:function|invoke)[^<>]*|<[\w-]*:?\w*", rest):
+            raise _More
+        if buf.startswith("[TOOL_CALLS]") and (m := _MISTRAL.match(buf, at)):
+            return self._json(m.end(), m.group(1), final)
+        if buf.startswith("<tool_call>") and (m := re.match(r"([\w.\-]+)\s*(<arg_key>|</tool_call>|(?:<[\w/]*)?$)", rest)):
+            if whole := _GLM.match(buf, at):
+                name, pairs = whole.group(1), _GLM_PAIR.findall(whole.group(2))
+                if not pairs and not self._known(name):
+                    return None
+                return whole.end(), [{"name": name, "arguments": {k.strip(): _value(v, self._wants(name, k.strip())) for k, v in pairs}}]
+            if final and m.group(2) == "":
+                return None
+            raise _More(("</tool_call>",) if m.group(2) == "<arg_key>" else ())
+        if to or buf.startswith(("[TOOL_CALLS]", "<|python_tag|>")):
+            if buf.startswith("[TOOL_CALLS]") and re.fullmatch(r"[\w.\-]*(?:\[\w*\]?)?\s*", rest):
+                raise _More
+            raise _Unreadable("what stands in it is neither JSON nor tags")
+        if sure and re.match(r'[^\s{<]{1,40}\s{0,2}(?:\{\s*"name"|<function=)', rest):
+            raise _Unreadable("something stands between its tag and its JSON")
+        return None
+
+    # The forms
+
+    def _json(self, at: int, to: Optional[str], final: bool) -> Optional[tuple[int, list[dict[str, Any]]]]:
+        end, in_string = self._closing_brace(at)
+        if end is None:
+            if not final:
+                raise _More
+            raise _Unreadable(BROKEN_OFF, len(self._buf) if in_string or not _CALL_END.search(self._buf, at) else None)
+        raw = self._buf[at:end]
+        try:
+            obj = json.loads(raw, strict=False)
+        except ValueError as exc:
+            if to is None and '"name"' not in raw:
+                return None  # `<tool_call>{...}` as an example
+            raise _Unreadable(f"its JSON cannot be read ({getattr(exc, 'msg', exc)}, near: {raw[max(0, getattr(exc, 'pos', 0) - 40) :][:80]!r})", end)
+        try:
+            return end, [_from_object(o, None if to == "tool_call" else to) for o in (obj if isinstance(obj, list) else [obj])]
+        except _Unreadable as exc:
+            raise _Unreadable(str(exc), end) from None
+
+    def _closing_brace(self, at: int) -> tuple[Optional[int], bool]:
+        """The index behind the JSON value that begins at `at`, and whether the text ends inside a string. Goes on where it was."""
+        begun, i, depth, in_string, escaped = self._braces if self._braces and self._braces[0] == at else (at, at, 0, False, False)
+        buf = self._buf
+        while i < len(buf):
+            ch = buf[i]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                if depth <= 0:
+                    return i + 1, False
+            i += 1
+        self._braces = (begun, i, depth, in_string, escaped)
+        return None, in_string
+
+    def _tags(self, at: int, final: bool, sure: bool) -> Optional[tuple[int, list[dict[str, Any]]]]:
+        buf = self._buf
+        m = _FUNCTION.match(buf, at)
+        name, args = (m.group(1) or m.group(2)).strip(), {}
+        at = m.end()
+        first = True
+        while True:
+            at += len(buf[at:]) - len(buf[at:].lstrip())
+            if at >= len(buf):
+                raise _More
+            if m := _FUNCTION_END.match(buf, at):
+                return m.end(), [{"name": name, "arguments": args}]
+            if not first and _CALL_END.match(buf, at):  # all its values are whole, only the inner end is missing
+                return at, [{"name": name, "arguments": args}]
+            if m := _PARAMETER.match(buf, at):
+                key, begin = (m.group(1) or m.group(2)).strip(), m.end()
+                if key in args:  # nobody knows which one is meant
+                    raise _Unreadable(f"the parameter {key} of {name} is written twice")
+                end, at = self._value_end(begin, final)
+                args[key], first = _value(buf[begin:end], self._wants(name, key)), False
+                continue
+            if first and buf[at] == "{":
+                end, _ = self._closing_brace(at)
+                if end is None:
+                    raise _More
+                try:
+                    args = json.loads(buf[at:end], strict=False)
+                except ValueError as exc:
+                    raise _Unreadable(f"the arguments of {name} cannot be read ({getattr(exc, 'msg', exc)})", end) from None
+                at, first = end, False
+                continue
+            if _PART_OF_A_TAG.fullmatch(buf, at):
+                raise _More
+            if re.match(r"<parameter\s*=\s*>", buf[at : at + 40]):
+                raise _Unreadable(f"a parameter of {name} has no name")
+            if first and not sure:
+                return None  # `<function=name>` in a sentence
+            raise _Unreadable(f"between the parameters of {name} stands text without a tag")
+
+    def _value_end(self, begin: int, final: bool) -> tuple[int, int]:
+        """Where a value ends, and where its closing tag does. The value may hold such tags itself, for example in a file about them."""
+        buf, depth, inner = self._buf, 0, None
+        for m in re.finditer(rf"{_PARAMETER.pattern}|{_PARAMETER_END.pattern}", buf[begin:]):
+            if not m.group(0).startswith("</"):
+                depth += 1
+                continue
+            behind = buf[begin + m.end() :].lstrip()
+            ends = bool(_PARAMETER.match(behind) or _FUNCTION_END.match(behind) or _CALL_END.match(behind))
+            if depth:
+                depth -= 1
+                inner = inner or (begin + m.start(), begin + m.end()) if ends else inner
+                continue
+            if ends:
+                return begin + m.start(), begin + m.end()
+            if not behind or _PART_OF_A_TAG.fullmatch(behind) or re.fullmatch(r"\[/?\w*", behind):
+                raise _More
+        if final and inner:  # the value names an opening tag that is never closed
+            return inner
+        raise _More(("parameter>", "function>", "invoke>", "tool_call>", "function_calls>"))
+
+    # Around the calls
+
+    def _after(self, final: bool) -> None:
+        if m := _BEHIND_A_CALL.match(self._buf):
+            return self._take(m.end())
+        rest = self._buf.lstrip()
+        if not rest or re.fullmatch(rf"</?{_NS}\w*|\[/?\w*|<\|\w*\|?", rest):
+            if not final:
+                raise _More
+            return self._take(len(self._buf))
+        self._mode = "text"
+        another = _OPEN.match(rest) or _FUNCTION.match(rest) or _HEADER.match(rest)
+        if another:
+            self._take(len(self._buf) - len(rest))
+        elif not final and re.fullmatch(r'[,;]?\s*(?:\{\s*(?:"\w{0,4}"?\s*)?)?', rest):
+            self._mode = "after"
+            raise _More
+        elif re.match(r'[,;]?\s*\{\s*"name"\s*:', rest):  # several in one tag
+            self._buf = "<tool_call>" + rest.lstrip(",; \n")
+        return None
+
+    def _skip(self, final: bool) -> None:
+        following = _OPEN.search(self._buf)
+        region = self._buf[: following.start()] if following else self._buf
+        ends = list(_CALL_END.finditer(region))
+        if ends:
+            self._mode = "after"
+            return self._take(ends[-1].end())
+        if following:
+            self._mode = "text"
+            return self._take(following.start())
+        self._take(len(self._buf) if final else max(0, len(self._buf) - 40))
+        if not final:
+            raise _More
+        return None
+
+    def _whole_answer(self, final: bool) -> bool:
+        """An answer that is nothing but one call without a mark."""
+        lead = self._buf.lstrip()
+        if not lead:
+            if final:
+                self._beginning = False
+                return False
+            raise _More
+        if lead[0] == "{":
+            named = _BARE_NAME.search(lead)
+            if _BARE.match(lead) and (self._known(named.group(1)) if named else len(lead) < 300) or not final and re.fullmatch(r'\{\s*(?:"\w{0,8}"?\s*)?', lead):
+                if not final:
+                    raise _More(("}", '"'))
+                calls = self._bare(lead)
+                if calls:
+                    self._keep(calls)
+                    self._note_nothing_shown()
+                    return True
+        self._beginning = False
+        return False
+
+    @staticmethod
+    def _may_open(text: str) -> bool:
+        return any(b.startswith(text) for b in _BEGINNINGS) or bool(re.fullmatch(r'<\|?\w*\|?|\{\s*(?:"\w{0,8}"?\s*:?\s*(?:"[^"]*)?)?', text))
+
+    def _note_nothing_shown(self) -> None:
+        self._beginning = False
+        self._take(len(self._buf))
+        self._mode = "after"
+
+    def _bare(self, text: str) -> list[dict[str, Any]]:
+        calls: list[dict[str, Any]] = []
+        read = json.JSONDecoder(strict=False)
+        while text:
+            try:
+                obj, end = read.raw_decode(text)
+                call = _from_object(obj, None)
+            except (ValueError, _Unreadable):
+                return []
+            inner = obj["function"] if isinstance(obj.get("function"), dict) else obj
+            if not self._known(call["name"]) or not {"arguments", "args", "parameters"} & set(inner):
+                return []
+            calls.append(call)
+            text = text[end:].lstrip(" \t\r\n;,")
+        return calls
+
+
+def read_reply(
+    text: str, known: Optional[Callable[[str], bool]] = None, wants: Optional[Wants] = None,
+) -> tuple[list[dict[str, Any]], list[str], str]:
+    """The calls of a whole reply, what is wrong with those that cannot be read, and the text without either."""
+    reader = WrittenCalls(known, wants)
+    shown = reader.feed(str(text or "")) + reader.flush()
+    return reader.calls, reader.errors, shown
+
+
+def holds_a_call(text: str) -> bool:
+    calls, errors, _ = read_reply(text)
+    return bool(calls or errors)
+
+
+def declared_types(specs: Sequence[Mapping[str, Any]], schema: str = "parameters") -> Wants:
+    """`wants` for tools with a JSON schema under the key `schema`."""
+    types = {
+        (str(s.get("name")), str(key)): spec["type"]
+        for s in specs for key, spec in ((s.get(schema) or {}).get("properties") or {}).items()
+        if isinstance(spec, Mapping) and isinstance(spec.get("type"), str)
+    }
+    return lambda tool, key: types.get((tool, key))
+
+
+def for_the_model(errors: Sequence[str], ran: int = 0) -> str:
+    """What to say about calls that could not be read. `ran`: how many others of the same reply did."""
+    why = "; ".join(dict.fromkeys(errors))
+    if ran:
+        return f"{len(errors)} more tool call(s) of that reply could not be read and did not run: {why}. {FORM}"
+    return f"Your last reply had a tool call that could not be read, so nothing in it ran: {why}. If you still need it, write it again. {FORM}"

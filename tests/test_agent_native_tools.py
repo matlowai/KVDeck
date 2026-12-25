@@ -29,6 +29,7 @@ MUSE_ATEM = (
     "<|start|>assistant to=read_file<|message|><atem:function_calls>\n<atem:invoke name=\"read_file\">\n"
     "<atem:parameter name=\"path\">textkit/words.py</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"
 )
+MUSE_CUT = MUSE_ATEM[: MUSE_ATEM.index("</atem:parameter>")]  # the same, broken off
 MUSE_BARE = (
     "Fixing the even-count median \u2014 inspecting the implementation and its test."
     "<|start|>assistant to=read_file<|message|>path: src/tally.py<|eom|>"
@@ -183,7 +184,7 @@ class TestRuns(AgentCase):
         self.assertNotIn("<tools>", text)
 
     def test_unreadable_call_is_retried_and_can_recover(self) -> None:
-        for text in (MUSE_ATEM, MUSE_BARE, QWEN_XML):
+        for text in (MUSE_CUT, MUSE_BARE):
             with self.subTest(text[:30]):
                 (self.ws / "words.py").write_text("A = 1\n", encoding="utf-8")
                 done, sent, events = self.run_agent([say(text), native("edit_file", self.EDIT), say("A is now 2.")])
@@ -198,10 +199,23 @@ class TestRuns(AgentCase):
                 self.assertNotIn("function_calls>", json.dumps(sent[1]["messages"]))
                 self.assertTrue(next(p for n, p in events if n == "tool_parse_error")["will_retry"])
 
+    def test_a_call_in_the_form_of_the_models_maker_runs(self) -> None:
+        for text in (MUSE_ATEM.replace("textkit/words.py", "words.py"), QWEN_XML.replace("src/tally.py", "words.py")):
+            with self.subTest(text[:30]):
+                done, sent, events = self.run_agent([say(text), say("A is 1.")])
+                self.assertEqual((done["ok"], done["unreadable_tool_calls"], len(sent)), (True, 0, 2))
+                self.assertEqual([p["ok"] for n, p in events if n == "tool_result"], [True])
+                self.assertNotIn("function_calls>", json.dumps(sent[1]["messages"]))
+
+    def test_a_call_that_is_only_quoted_does_not_run(self) -> None:
+        said = "A call looks like this:\n```\n<tool_call>\n" + QWEN_XML.replace("src/tally.py", "words.py") + "\n</tool_call>\n```\nNothing to do."
+        done, sent, events = self.run_agent([say(said)])
+        self.assertEqual((done["ok"], len(sent), [n for n, _ in events if n == "tool_result"]), (True, 1, []))
+
     def test_twice_in_a_row_ends_as_failed(self) -> None:
         for mode in ("kv_os", "legacy"):
             with self.subTest(mode):
-                done, sent, events = self.run_agent([say(MUSE_ATEM), say(MUSE_BARE)], mode=mode)
+                done, sent, events = self.run_agent([say(MUSE_CUT), say(MUSE_BARE)], mode=mode)
                 self.assertFalse(done["ok"])
                 self.assertEqual(done["failure_reason"], "unreadable_tool_call")
                 self.assertIn("could not read, twice in a row", done["final_text"])
@@ -211,7 +225,7 @@ class TestRuns(AgentCase):
 
     def test_a_good_call_in_between_gives_a_new_retry(self) -> None:
         done, _, _ = self.run_agent([
-            say(MUSE_ATEM), native("read_file", {"path": "words.py"}), say(MUSE_ATEM),
+            say(MUSE_CUT), native("read_file", {"path": "words.py"}), say(MUSE_CUT),
             native("edit_file", self.EDIT), say("Done."),
         ])
         self.assertTrue(done["ok"])
@@ -222,7 +236,7 @@ class TestRuns(AgentCase):
         self.assertFalse(self.run_agent([say(bad), say(bad)])[0]["ok"])
 
     def test_no_rounds_left_is_not_a_success(self) -> None:
-        done, _, _ = self.run_agent([say(MUSE_ATEM)], max_rounds=1)
+        done, _, _ = self.run_agent([say(MUSE_CUT)], max_rounds=1)
         self.assertFalse(done["ok"])
         self.assertEqual(done["failure_reason"], "unreadable_tool_call")
         self.assertNotIn("twice", done["final_text"])

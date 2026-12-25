@@ -19,6 +19,7 @@ import functools
 import hashlib
 import hmac
 import inspect
+import io
 import itertools
 import json
 import os
@@ -36,7 +37,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
-from kvlink import git_safe, host_memory
+from kvlink import git_safe, host_memory, written_calls
 from kvlink.paths import owner_only, without_dot_slash
 from kvlink.join_table import (
     parse_file_ast,
@@ -49,6 +50,7 @@ from kvlink.studio import conversation
 from kvlink.studio import cuts
 from kvlink.studio import last_step
 from kvlink.studio.cut_note import cut_at_line
+from kvlink.refused_call import MOST_REFUSALS
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
 from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
 from kvlink.typed_text import as_typed, load_named_files
@@ -99,7 +101,7 @@ from kvlink.studio.brick_mount_guard import (
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio import full_card, line_ends, renames, second_reader, second_try, stopping
+from kvlink.studio import full_card, line_ends, old_answers, renames, second_reader, second_try, stopping
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
@@ -196,207 +198,6 @@ STUDIO_SYS_PROMPT = (
     "Ground every answer strictly in the exact files and bricks currently mounted in your context — never fabricate missing code or files."
 )
 
-_CALL_OPEN, _CALL_CLOSE, _NATIVE_OPEN = "<tool_call>", "</tool_call>", "assistant to="
-_SPECIAL_TOKEN_RE = re.compile(r"<\|([A-Za-z_]{1,32})\|>")
-_NATIVE_HEADER_RE = re.compile(r"(<\|start\|>\s*)?assistant(?:\s+to=([\w.\-]+))?\s*<\|message\|>")
-_MAX_CALLS_PER_REPLY = 100  # against a reply that goes round in circles; the model is told what did not run
-_MALFORMED_CALL_NOTE = "(A tool call came through malformed and was not run.)"
-
-
-def _json_object_end(text: str) -> Optional[int]:
-    """Index just past the `{...}` that starts `text`, or None while it is still open."""
-    depth, in_str, esc = 0, False, False
-    for i, ch in enumerate(text):
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-    return None
-
-
-class ToolCallStreamFilter:
-    """Split a streamed reply into visible text and tool calls.
-
-    Understands `<tool_call>{...}</tool_call>` and the model's own form
-    `<|start|>assistant to=<tool><|message|>{...}`, with or without the tags, ended by
-    `<|eom|>` or nothing, several per reply, and cut anywhere between stream pieces.
-    Markup inside a Markdown code block or code span is ordinary text.
-    """
-
-    def __init__(self) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.not_kept = 0  # calls after the most that one reply may have
-        self.malformed = False
-        self._buf = ""
-        self._out = ""
-        self._mode = "text"          # text | call | after
-        self._to: Optional[str] = None
-        self._head = ""              # markup consumed for the call being read
-
-    def feed(self, delta: str) -> str:
-        self._buf += delta
-        start = len(self._out)
-        while self._buf and self._step():
-            pass
-        return self._out[start:]
-
-    def flush(self) -> str:
-        start = len(self._out)
-        buf, self._buf = self._buf, ""
-        if self._mode == "call":
-            if self._to or '"name"' in buf:
-                self.malformed = True
-            else:
-                self._out += self._head + buf
-        elif self._mode == "text" and buf:
-            partial_markup = (
-                buf.startswith("<|")
-                or (len(buf) > 2 and (_CALL_CLOSE.startswith(buf) or _CALL_OPEN.startswith(buf)))
-            )
-            if self._in_code() or not partial_markup:
-                self._out += buf
-        self._mode = "text"
-        return self._out[start:]
-
-    def _in_code(self) -> bool:
-        if len(re.findall(r"(?m)^[ \t]*```", self._out)) % 2:
-            return True
-        return self._out.rsplit("\n", 1)[-1].replace("```", "").count("`") % 2 == 1
-
-    def _take(self, n: int, *, show: bool = False) -> str:
-        piece, self._buf = self._buf[:n], self._buf[n:]
-        if show:
-            self._out += piece
-        return piece
-
-    def _step(self) -> bool:
-        """Consume what can be decided now; False means wait for more text."""
-        if self._mode == "call":
-            return self._step_call()
-        if self._mode == "after":
-            rest = self._buf.lstrip()
-            if _CALL_CLOSE.startswith(rest):
-                if rest != _CALL_CLOSE:
-                    return False
-            if rest.startswith(_CALL_CLOSE):
-                self._buf = rest[len(_CALL_CLOSE):]
-            self._mode = "text"
-            return True
-
-        found = [i for i in (self._buf.find("<"), self._buf.find(_NATIVE_OPEN)) if i >= 0]
-        if not found:
-            keep = next((n for n in range(len(_NATIVE_OPEN) - 1, 0, -1) if self._buf.endswith(_NATIVE_OPEN[:n])), 0)
-            self._take(len(self._buf) - keep, show=True)
-            return False
-        self._take(min(found), show=True)
-        if self._in_code():
-            self._take(1, show=True)
-            return True
-        buf = self._buf
-
-        if buf.startswith(_NATIVE_OPEN):
-            m = _NATIVE_HEADER_RE.match(buf)
-            if m and m.group(2):
-                return self._header(m)
-            if not m and len(buf) < 120 and "\n" not in buf:
-                return False
-            self._take(1, show=True)
-            return True
-        if any(o.startswith(buf) for o in (_CALL_OPEN, _CALL_CLOSE, "<|")):
-            return False
-        if buf.startswith(_CALL_CLOSE):
-            self._take(len(_CALL_CLOSE))
-            return True
-        if buf.startswith(_CALL_OPEN):
-            rest = buf[len(_CALL_OPEN):].lstrip()
-            if not rest or "<|".startswith(rest):
-                return False
-            if rest.startswith("{"):
-                self._head, self._to, self._mode = self._take(len(_CALL_OPEN)), None, "call"
-            elif rest.startswith("<|") or rest.startswith(_NATIVE_OPEN):
-                self._take(len(_CALL_OPEN))
-            else:
-                self._take(1, show=True)
-            return True
-        if buf.startswith("<|"):
-            token = _SPECIAL_TOKEN_RE.match(buf)
-            if not token:
-                if re.fullmatch(r"<\|[A-Za-z_]{0,32}\|?", buf):
-                    return False
-                self._take(1, show=True)
-                return True
-            if token.group(1) == "start":
-                m = _NATIVE_HEADER_RE.match(buf)
-                if m:
-                    return self._header(m)
-                if len(buf) < 160 and "<|message|>" not in buf:
-                    return False
-            self._take(token.end())
-            return True
-        self._take(1, show=True)
-        return True
-
-    def _header(self, m: "re.Match[str]") -> bool:
-        head = self._take(m.end())
-        to = m.group(2)
-        if to and to not in ("final", "all", "user"):
-            self._head, self._to, self._mode = head, to, "call"
-        return True
-
-    def _step_call(self) -> bool:
-        rest = self._buf.lstrip()
-        if not rest or _CALL_OPEN.startswith(rest):
-            return False
-        if rest.startswith(_CALL_OPEN):
-            self._head += self._buf[: len(self._buf) - len(rest) + len(_CALL_OPEN)]
-            self._buf = rest[len(_CALL_OPEN):]
-            return True
-        if not rest.startswith("{"):
-            self._mode = "text"
-            return True
-        end = _json_object_end(rest)
-        if end is None:
-            return False
-        try:
-            obj = json.loads(rest[:end], strict=False)
-        except ValueError:
-            obj = None
-        name, args = None, None
-        if isinstance(obj, dict):
-            if obj.get("name") and ("arguments" in obj or self._to in (None, "tool_call")):
-                name, args = str(obj["name"]), obj.get("arguments")
-            elif self._to not in (None, "tool_call"):
-                name, args = self._to, obj
-        args = {} if args is None else args
-        if name and isinstance(args, dict):
-            if len(self.calls) < _MAX_CALLS_PER_REPLY:
-                self.calls.append({"name": name, "arguments": args})
-            else:
-                self.not_kept += 1
-            self._buf = rest[end:]
-            self._mode = "after"
-        elif self._to or '"name"' in rest[:end]:
-            self.malformed = True
-            self._buf = rest[end:]
-            self._mode = "after"
-        else:  # `<tool_call>{...}` written as an example, not a call
-            self._out += self._head + self._buf[: len(self._buf) - len(rest) + end]
-            self._buf = rest[end:]
-            self._mode = "text"
-        return True
-
-
 def _describe_tool_args(schema: Any) -> str:
     """`door?: a|b, ref` — argument names (`?` = optional), with the allowed values where the schema limits them."""
     out = []
@@ -414,10 +215,15 @@ _CORE_CHAT_TOOLS = frozenset((
     "book.add_margin_comment", "list_workspace_files", "read_workspace_file", "kv_mount_file",
     "kv_evict_brick", "kv_switch_lens", "kv_excise_range",
 ))
+# Tools of the coding agent that only read. After one of its runs the stored files still stand behind its list of tools, and a model in
+# the chat asks for these however often it is told that they are not there. So the chat runs them, and sees with them what it sees anyway.
+_AGENTS_READERS = frozenset(("read_file", "list_files", "grep_code"))
+# Their arguments that are always text, also when what stands in them looks like a number or like JSON.
+_CORE_TEXT_ARGUMENTS = frozenset(("path", "prefix", "query", "scope", "text", "tier", "brick_id", "slice_key", "turn_summary", "action", "target", "pattern", "subdir"))
 # The only non-UI tools an incognito turn may run: none of them keeps anything.
 _INCOGNITO_TOOLS = frozenset((
     "catalog.query", "mem.search", "list_workspace_files", "read_workspace_file",
-    "tools.search", "skills.list", "docs_kb.search",
+    "tools.search", "skills.list", "docs_kb.search", *_AGENTS_READERS,
 ))
 
 
@@ -5943,8 +5749,9 @@ class StudioKernel:
                 raise
             return None
         except urllib.error.HTTPError as e:
-            if last or e.code != 409:
-                raise
+            raw = e.read()
+            if last or e.code != 409 and not (e.code == 400 and b"unknown brick_id" in raw):  # another Studio there has just taken it off
+                raise urllib.error.HTTPError(e.url, e.code, e.reason, e.headers, io.BytesIO(raw)) from None
             return None
 
         def go_on() -> Iterator[dict[str, Any]]:
@@ -14446,7 +14253,7 @@ class StudioKernel:
 
     def _is_chat_tool(self, name: str) -> bool:
         """Can chat run this at all? Asked before any approval, so nobody approves a tool that does not exist."""
-        if name in _CORE_CHAT_TOOLS or name in self.webmcp_tools:
+        if name in _CORE_CHAT_TOOLS or name in _AGENTS_READERS or name in self.webmcp_tools:
             return True
         if self.guardrails.get_webmcp_tier(name) == "deny":
             return True  # let dispatch refuse and audit it
@@ -14456,6 +14263,31 @@ class StudioKernel:
             return name in {t["name"] for t in get_cockpit_manifest()["tools"]}
         reg = getattr(self, "tool_registry", None)
         return reg is not None and reg.can_dispatch(name)
+
+    def _reader_for_calls(self) -> written_calls.WrittenCalls:
+        """Reads the calls that a model writes into one answer of this chat."""
+        reg = getattr(self, "tool_registry", None)
+        with self._lock:
+            specs = [{"name": t["name"], "schema": t.get("inputSchema")} for t in self.webmcp_tools.values()]
+        declared = written_calls.declared_types([*specs, *(reg.chat_tool_entries() if reg is not None else ())], "schema")
+
+        def wants(tool: str, key: str) -> Optional[str]:
+            return ("string" if key in _CORE_TEXT_ARGUMENTS else None) if tool in _CORE_CHAT_TOOLS | _AGENTS_READERS else declared(tool, key)
+
+        return written_calls.WrittenCalls(self._is_chat_tool, wants)
+
+    def _read_with_agents_tool(self, name: str, args: Mapping[str, Any], view: CallerView) -> dict[str, Any]:
+        """`read_file`, `list_files` or `grep_code` for the chat, with the chat's view."""
+        from kvlink.studio.coding_tools import CodingToolbox
+
+        if self.guardrails.get_webmcp_tier(name) == "deny":
+            return {"ok": False, "status": "denied", "tool_name": name, "error": f"BlockedByGuardrail: tool '{name}' is denied by Layer 1 policy"}
+        res = CodingToolbox(self, view=view).execute(name, dict(args))
+        if not res.get("ok"):
+            return {"ok": False, "status": "completed", "tool_name": name, "error": str(res.get("error"))}
+        found = {"path": res["path"]} if name == "read_file" else {"files": res["files"]} if name == "grep_code" else {}
+        text = cut_at_line(res["raw_text"], 120_000, of="that result", more="Ask for less, for example with start_line and end_line.")
+        return {"ok": True, "status": "completed", "tool_name": name, "result": {**found, "text": text}}
 
     def _runs_in_incognito(self, name: str, args: Mapping[str, Any]) -> bool:
         if name in _INCOGNITO_TOOLS:
@@ -14471,7 +14303,7 @@ class StudioKernel:
     def _build_tools_prompt_block(self) -> str:
         incognito = bool(getattr(self._chat_ctx, "incognito", False))
         lines = [
-            "\n### AVAILABLE STUDIO TOOLS (Emit `<tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>` when useful)",
+            "\n### AVAILABLE STUDIO TOOLS (When useful, emit <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call> as it stands here, not in backticks)",
             "Core KV, Catalog & Workspace tools:",
             "- `catalog.query(plan)` — read-only typed JSON query over `bricks`, `benchmarks`, `residency`, `edges`, `facts`",
             "- `mem.search(query, scope, hops, top_k)` — read-only Hybrid GraphRAG search (`Exact + 5-arg FTS5 + 1-hop PPR`, guardrail & horizon safe)",
@@ -14486,6 +14318,14 @@ class StudioKernel:
             "so that a place that has moved cuts nothing",
             "- `kv_evict_brick(brick_id)` — evict an exact brick ID from active GPU VRAM to T4 Vault",
         ]
+        # The stored files stand behind the agent's list then. A tool that is only named there, and not here, confuses the model.
+        after_the_agent = "<tools>" in (self._default_brick_system_prompt or "")
+        if after_the_agent:
+            lines += [
+                "- `read_file(path, start_line?, end_line?)` — read a workspace file, with line numbers",
+                "- `list_files(subdir?, pattern?, limit?)` — list workspace files, by folder or glob pattern",
+                "- `grep_code(pattern, subdir?, max_matches?)` — search the text of all workspace files with a regular expression",
+            ]
         if incognito:
             lines = lines[:2] + [ln for ln in lines[2:] if ln[3:].split("(", 1)[0] in _INCOGNITO_TOOLS]
         with self._lock:
@@ -14503,7 +14343,13 @@ class StudioKernel:
                 lines.append("Connected extension and MCP tools:")
                 for e in extra:
                     lines.append(f"- `{e['name']}({_describe_tool_args(e.get('schema'))})` — {e.get('summary', '')}")
-        lines.append("Only the tools listed above exist here; call no others.")
+        lines.append("Only the tools of this list exist here; call no others.")
+        if after_the_agent:
+            lines.append("The other functions named at the very beginning are the coding agent's and do not work here.")
+        lines.append(
+            "A request is also the permission to read what it needs: read files that are not mounted now, several calls in one reply, "
+            "and do not ask first. A search finds whole words only, so a search without a hit does not show that something is not there."
+        )
         lines.append("If no tool is needed, answer directly and concisely.\n")
         return "\n".join(lines)
 
@@ -14719,6 +14565,7 @@ class StudioKernel:
             else:
                 active_turns = stopping.as_told([t for t in ((thr.get("turns") or []) if history is None else history) if not t.get("paged_out")])
             tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
+        active_turns = old_answers.as_told(self, active_turns, eff_view, tid)
         foreign = [eid for eid, ent in self.graph.entities.items() if (ent.meta or {}).get("thread_id") not in (None, tid)]
         tombstones = [t for t in tombstones if not any(f"({eid})" in t for eid in foreign)]
 
@@ -14947,6 +14794,7 @@ class StudioKernel:
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         most_rounds = max(1, int(max_rounds)) if enable_tools and max_rounds is not None else None if enable_tools else 1
         repeats, why_last = last_step.Repeats(), ""
+        unreadable = unreadable_in_a_row = 0  # answers with a tool call that nobody could read
         final_answer = ""
         last_stats: dict[str, Any] = {}
         second_note: dict[str, Any] = {}  # filled when the second reader is wanted
@@ -15081,8 +14929,9 @@ class StudioKernel:
                     messages = composed["messages"]
 
                     content_acc = []
-                    call_filter = ToolCallStreamFilter() if enable_tools else None
+                    call_filter = self._reader_for_calls()  # also without tools: a model may call all the same, and nobody wants to read that
                     native_calls: list[dict[str, Any]] = []
+                    think_from = len(think_acc)
                     stream_req_id = f"{turn_id}_r{round_idx}"
                     stream_label = cleaned_msg[:48] or turn_id
                     t_stream_start = time.perf_counter()
@@ -15208,7 +15057,7 @@ class StudioKernel:
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
                             yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
                         elif etype == "second_reader":
-                            think_acc = [ev["thinking"]]  # what is kept belongs to the answer that is shown
+                            think_acc, think_from = [ev["thinking"]], 0  # what is kept belongs to the answer that is shown
                         elif etype == "content":
                             stream_tok_chunks += 1
                             delta_txt = str(ev.get("delta") or "")
@@ -15230,7 +15079,7 @@ class StudioKernel:
                                     session_id=session_id,
                                 )
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
-                            shown = call_filter.feed(delta_txt) if call_filter else ev["delta"]
+                            shown = call_filter.feed(delta_txt)
                             if shown:
                                 if not content_acc and shown_rounds:
                                     yield ("content", {"delta": "\n\n"})
@@ -15325,31 +15174,38 @@ class StudioKernel:
                     self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": span_status}, session_id=session_id)
 
                 if broke:  # what was written stays, with the reason; no tool call of half an answer runs
-                    rest = call_filter.flush() if call_filter else ""
+                    rest = call_filter.flush()
                     tail = f"{rest}\n\n{broke}" if content_acc or rest else str(broke)
                     if not content_acc and shown_rounds:
                         yield ("content", {"delta": "\n\n"})
                     content_acc.append(tail)
                     yield ("content", {"delta": tail})
-                    calls, last_round = [], True
-                elif call_filter is not None:
+                    calls, last_round, unread, ask_again = [], True, [], False
+                else:
                     tail = call_filter.flush()
                     calls = call_filter.calls + [
                         {"name": str(c.get("name")), "arguments": dict(c.get("arguments") or {})} for c in native_calls if c.get("name")
                     ]
                     calls = list({json.dumps(c, sort_keys=True): c for c in calls}.values())
-                    not_run = call_filter.not_kept + max(0, len(calls) - _MAX_CALLS_PER_REPLY)
-                    calls = calls[:_MAX_CALLS_PER_REPLY]
+                    not_run = call_filter.not_kept + max(0, len(calls) - written_calls.MOST_CALLS)
+                    calls = calls[:written_calls.MOST_CALLS]
                     last_round = bool(why_last) or most_rounds is not None and round_idx + 1 >= most_rounds
-                    if last_round and (calls or why_last and not "".join([*content_acc, tail]).strip()):
-                        tail += f"\n\n(Stopped: {last_step.WHY[why_last or last_step.ROUNDS]}.{' The last tool call was not run.' if calls else ''})"
-                    elif call_filter.malformed and not calls:
-                        tail += ("\n\n" if content_acc or tail else "") + _MALFORMED_CALL_NOTE
+                    unread, empty = list(call_filter.errors), not "".join([*content_acc, tail]).strip()
+                    if empty and not calls and not unread and written_calls.holds_a_call("".join(think_acc[think_from:])):
+                        unread = [written_calls.IN_THINKING]
+                    ask_again = bool(unread) and not calls and not last_round and not round_stats.get("cutoff")
+                    if not enable_tools and (calls or unread):
+                        tail += ("" if empty else "\n\n") + written_calls.TOOLS_OFF
+                    elif last_round and (calls or unread or why_last and empty):
+                        tail += f"\n\n(Stopped: {last_step.WHY[why_last or last_step.ROUNDS]}.{' The last tool call was not run.' if calls or unread else ''})"
+                    elif unread and not calls and not ask_again:
+                        tail += ("\n\n" if content_acc or tail else "") + written_calls.NOT_SHOWN
+                    if unread:
+                        unreadable += 1
+                        yield ("tool_parse_error", {"round": round_idx + 1, "errors": unread, "will_retry": ask_again or bool(calls) and not last_round})
                     if tail:
                         content_acc.append(tail)
                         yield ("content", {"delta": tail})
-                else:
-                    calls, last_round = [], True
 
                 full_content = "".join(content_acc)
                 if full_content.strip():
@@ -15357,7 +15213,16 @@ class StudioKernel:
                 content_acc = []
                 final_answer = full_content if full_content.strip() else "\n\n".join(shown_rounds)
 
+                if ask_again:
+                    unreadable_in_a_row += 1
+                    tool_transcript += f"\n\n[{written_calls.for_the_model(unread)}]\n"
+                    if unreadable_in_a_row > MOST_REFUSALS:
+                        why_last = last_step.UNREADABLE
+                    elif most_rounds is not None and round_idx + 2 >= most_rounds:
+                        why_last = last_step.ROUNDS
+                    continue
                 if calls and not last_round:
+                    unreadable_in_a_row = 0
                     for tc in calls:
                         tname = str(tc["name"])
                         targs = names_meant(tc.get("arguments"), self.workspace_root, PATH_ARGUMENTS)
@@ -15366,14 +15231,17 @@ class StudioKernel:
                         stopping.check()
                         refusal = None
                         if not self._is_chat_tool(tname):
-                            refusal = ("unknown_tool", f"Unknown tool: {tname}. Use only the tools listed for this chat.")
+                            refusal = ("unknown_tool", f"Unknown tool: {tname}. This chat reads files, with read_workspace_file, list_workspace_files and grep_code, but changes none and runs no commands.")
                         elif is_ephemeral and not self._runs_in_incognito(tname, targs):
                             refusal = ("blocked_incognito", f"{tname} keeps state, so it does not run in an incognito turn.")
                         if refusal:
                             tres = {"ok": False, "status": refusal[0], "tool_name": tname, "error": refusal[1]}
                         else:
                             with self._chat_scope(tid, is_ephemeral):
-                                tres = self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
+                                tres = (
+                                    self._read_with_agents_tool(tname, targs, chat_view) if tname in _AGENTS_READERS
+                                    else self.dispatch_tool_call(tname, targs, actor="agent", view=chat_view)
+                                )
                         if not tres.get("ok"):
                             stopping.check()  # its question to the person was open, or it was left behind
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
@@ -15471,7 +15339,9 @@ class StudioKernel:
                             "Use the mounted T3 brick content above to continue answering the user request cleanly.]\n"
                         )
                     if not_run:
-                        tool_transcript += f"\n\n[{not_run} more tool calls of that reply were not run: one reply can have {_MAX_CALLS_PER_REPLY}. Make them again if you still need them.]\n"
+                        tool_transcript += f"\n\n[{not_run} more tool calls of that reply were not run: one reply can have {written_calls.MOST_CALLS}. Make them again if you still need them.]\n"
+                    if unread:
+                        tool_transcript += f"\n\n[{written_calls.for_the_model(unread, ran=len(calls))}]\n"
                     new = tool_calls_log[-len(calls):]
                     if repeats.again((t["name"], t["arguments"], t["result"].get("result") or t["result"].get("error")) for t in new):
                         why_last = last_step.SAME
@@ -15625,6 +15495,7 @@ class StudioKernel:
             **({"answered_by": cloud_chat.receipt(answerer, ended_rounds, composed, read_files)} if answerer is not None else {}),
             **({"broke_off": str(broke)} if broke else {}),
             **({"last_step": why_last} if why_last else {}),
+            **({"unreadable_calls": unreadable} if unreadable else {}),
             **({"stopped": stopping.mark(_files_changed_by(tool_calls_log))} if cancelled else {}),
         }
         thinking_txt = "".join(think_acc)

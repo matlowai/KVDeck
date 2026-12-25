@@ -10,7 +10,8 @@ from pathlib import Path
 
 from kvlink.studio.adapters import OpenAIFallbackAdapter
 from kvlink.studio.guardrails import GuardrailsEngine
-from kvlink.studio.kernel import StudioKernel, ToolCallStreamFilter
+from kvlink.studio.kernel import StudioKernel
+from kvlink.written_calls import WrittenCalls
 
 FOCUS = {"name": "cockpit.focus_view", "arguments": {"door": "code"}}
 NATIVE = "<|start|>assistant to=tool_call<|message|>"
@@ -73,7 +74,7 @@ MENTIONS = [
 
 
 def run_filter(reply, size):
-    filt = ToolCallStreamFilter()
+    filt = WrittenCalls()
     shown = "".join(filt.feed(reply[i : i + size]) for i in range(0, len(reply), size)) + filt.flush()
     return shown, filt
 
@@ -83,7 +84,7 @@ class StreamFilterTests(unittest.TestCase):
         for name, (reply, visible, calls) in CAPTURED.items():
             for size in range(1, len(reply) + 1):
                 shown, filt = run_filter(reply, size)
-                self.assertEqual((shown, filt.calls, filt.malformed), (visible, calls, False), f"{name} size {size}")
+                self.assertEqual((shown, filt.calls, bool(filt.errors)), (visible, calls, False), f"{name} size {size}")
 
     def test_mentions_survive(self):
         for reply in MENTIONS:
@@ -93,10 +94,10 @@ class StreamFilterTests(unittest.TestCase):
 
     def test_cut_off_call_is_hidden_and_reported(self):
         shown, filt = run_filter("Reading." + NATIVE + '{"name": "read_workspace_file", "argu', 5)
-        self.assertEqual((shown, filt.calls, filt.malformed), ("Reading.", [], True))
+        self.assertEqual((shown, filt.calls, bool(filt.errors)), ("Reading.", [], True))
 
     def test_text_before_a_call_is_not_held_back(self):
-        self.assertEqual(ToolCallStreamFilter().feed("Opening the editor. <|sta"), "Opening the editor. ")
+        self.assertEqual(WrittenCalls().feed("Opening the editor. <|sta"), "Opening the editor. ")
 
 
 class ScriptedAdapter(OpenAIFallbackAdapter):
@@ -228,7 +229,7 @@ class ChatToolTests(unittest.TestCase):
                 self.assertNotIn(b"MARMALADE", data, path)
 
     def test_unknown_tool_is_refused_without_asking_anyone(self):
-        k = self.kernel(go=[call("read_file", path="docs/a.md") + "<|eom|>" + call("run_command", cmd="ls"), "ok"])
+        k = self.kernel(go=[call("edit_file", path="docs/a.md") + "<|eom|>" + call("run_command", cmd="ls"), "ok"])
         _, results, _ = self.chat(k, "go", thread_id="t1")
         self.assertEqual([r["status"] for r in results], ["unknown_tool", "unknown_tool"])
         self.assertEqual(k.pending_approvals, {})

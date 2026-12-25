@@ -16,6 +16,8 @@ import urllib.request
 from collections import deque
 from typing import Any, Callable, Iterator, Optional
 
+from kvlink.written_calls import holds_a_call
+
 # The model says that it reads or recalls its prompt again. English only so far: another language is more lines here.
 # None may match more than PHRASE_CHARS characters.
 RE_READING = (
@@ -129,7 +131,7 @@ class SecondReader:
             state = "failed"  # nobody is told: the first answer goes on
         self.thinking, self.answer, self.done = "".join(thinking), "".join(answer), done
         # Wanting a tool is not an answer. Without the count of its prompt the reply has broken off.
-        calls = calls or "<tool_call>" in self.answer or "assistant to=" in self.answer
+        calls = calls or holds_a_call(self.answer)
         if self.answer.strip() and done.get("prompt_tokens") and not done.get("cutoff") and not calls:
             state = "answered"
         self._stopped = time.perf_counter()

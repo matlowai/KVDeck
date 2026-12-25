@@ -33,6 +33,7 @@ from kvlink.os_core.coherency_kernel import (
     route_hotswap_regime,
 )
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
+from kvlink import written_calls
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.shown_name import shown_name, with_shown_names
 from kvlink.studio.adapters import (
@@ -247,140 +248,11 @@ def estimate_tokens(text: str) -> int:
     return max(0, (len(s) + 3) // 4)
 
 
-_QWEN_XML_FN_RE = re.compile(r"<function\s*=\s*([A-Za-z0-9_.\-]+)\s*>(.*?)</function>", re.DOTALL)
-_QWEN_XML_PARAM_RE = re.compile(r"<parameter\s*=\s*([A-Za-z0-9_.\-]+)\s*>(.*?)</parameter>", re.DOTALL)
-
-
-def _parse_qwen_xml_tool_block(snippet: str) -> Optional[dict[str, Any]]:
-    """Parse Qwen3.5/Qwen4 `<function=name><parameter=k>v</parameter></function>` syntax.
-
-    ValueError: a parameter without a name or named twice. Nobody knows which value the model meant, so nothing may run.
-    """
-    m = _QWEN_XML_FN_RE.search(snippet)
-    if not m:
-        return None
-    fn_name = m.group(1).strip()
-    body = m.group(2)
-    args: dict[str, Any] = {}
-    if re.search(r"<parameter\s*=\s*>", _QWEN_XML_PARAM_RE.sub("", body)):
-        raise ValueError(f"A parameter of {fn_name!r} has no name.")
-    for pm in _QWEN_XML_PARAM_RE.finditer(body):
-        key = pm.group(1).strip()
-        if key in args:
-            raise ValueError(f"Parameter {key!r} of {fn_name!r} is written twice.")
-        raw_val = pm.group(2)
-        if raw_val.startswith("\n"):
-            raw_val = raw_val[1:]
-        if raw_val.endswith("\n"):
-            raw_val = raw_val[:-1]
-        trimmed = raw_val.strip()
-        if trimmed in ("true", "false", "null") or (
-            trimmed and (trimmed[0] in "[{\"" or trimmed.lstrip("-").isdigit())
-        ):
-            try:
-                args[key] = json.loads(trimmed)
-                continue
-            except json.JSONDecodeError:
-                pass
-        args[key] = raw_val
-    return {"name": fn_name, "arguments": args}
-
-
-def parse_coding_tool_calls(text: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """String-aware parser for `<tool_call>{...}</tool_call>` AND Qwen4 `<function=...>` tags.
-
-    Never breaks when edited code itself contains the literal string `</tool_call>`
-    (e.g. when self-dogfooding KVDeck!). Returns `(valid_calls, parse_errors)` so
-    malformed calls bounce back to the agent as observations instead of silently ending the turn.
-    """
-    raw = str(text or "")
-    calls: list[dict[str, Any]] = []
-    errors: list[str] = []
-    decoder = json.JSONDecoder()
-    open_tag = "<tool_call>"
-    alt_open_tag = "[tool_call]"
-    close_tag = "</tool_call>"
-    alt_close_tag = "[/tool_call]"
-    pos = 0
-
-    while True:
-        start_xml = raw.find(open_tag, pos)
-        start_alt = raw.find(alt_open_tag, pos)
-        # Only treat [tool_call] as a tool call when immediately followed by JSON `{` or `<function=`
-        while start_alt != -1:
-            probe = start_alt + len(alt_open_tag)
-            while probe < len(raw) and raw[probe] in " \t\r\n":
-                probe += 1
-            if probe < len(raw) and (raw[probe] == "{" or raw.startswith("<function=", probe)):
-                break
-            start_alt = raw.find(alt_open_tag, start_alt + len(alt_open_tag))
-
-        if start_xml == -1 and start_alt == -1:
-            break
-        if start_xml != -1 and (start_alt == -1 or start_xml <= start_alt):
-            start = start_xml
-            used_tag = open_tag
-        else:
-            start = start_alt
-            used_tag = alt_open_tag
-        body_start = start + len(used_tag)
-        # Skip leading whitespace
-        while body_start < len(raw) and raw[body_start] in " \t\r\n":
-            body_start += 1
-        if body_start >= len(raw):
-            errors.append("Unclosed <tool_call> tag at end of response.")
-            break
-        # Support Qwen3.5/Qwen4 native XML <function=...><parameter=...> blocks inside <tool_call>
-        if raw.startswith("<function=", body_start):
-            fn_end = raw.find("</function>", body_start)
-            if fn_end != -1:
-                block_end = fn_end + len("</function>")
-                next_close = raw.find(close_tag, block_end)
-                pos = (next_close + len(close_tag)) if next_close != -1 else block_end
-                try:
-                    parsed_xml = _parse_qwen_xml_tool_block(raw[body_start:block_end])
-                except ValueError as exc:
-                    errors.append(str(exc))
-                    continue
-                if parsed_xml is not None:
-                    calls.append(parsed_xml)
-                    continue
-        try:
-            obj, end_idx = decoder.raw_decode(raw, body_start)
-        except json.JSONDecodeError as exc:
-            # Advance past next close tag or tag start so we can still report error cleanly
-            next_close = raw.find(close_tag, body_start)
-            snippet = raw[body_start : (next_close if next_close != -1 else body_start + 160)].strip()
-            errors.append(f"Malformed JSON in <tool_call>: {exc.msg} (near: {snippet[:120]!r})")
-            pos = (next_close + len(close_tag)) if next_close != -1 else (body_start + 1)
-            continue
-
-        # Advance past matching </tool_call> or [/tool_call] right after JSON value
-        tail_pos = end_idx
-        while tail_pos < len(raw) and raw[tail_pos] in " \t\r\n":
-            tail_pos += 1
-        if raw.startswith(close_tag, tail_pos):
-            pos = tail_pos + len(close_tag)
-        elif raw.startswith(alt_close_tag, tail_pos):
-            pos = tail_pos + len(alt_close_tag)
-        else:
-            pos = end_idx
-
-        if not isinstance(obj, dict) or not str(obj.get("name") or "").strip():
-            errors.append("Each <tool_call> JSON object must contain a non-empty 'name' field.")
-            continue
-        tname = str(obj["name"]).strip()
-        targs = obj.get("arguments")
-        if targs is None:
-            targs = obj.get("args")
-        if targs is None:
-            targs = {}
-        if not isinstance(targs, dict):
-            errors.append(f"Tool {tname!r} 'arguments' must be a JSON object.")
-            continue
-        calls.append({"name": tname, "arguments": targs})
-
-    return calls, errors
+def parse_coding_tool_calls(text: str, specs: Sequence[Mapping[str, Any]] = ()) -> tuple[list[dict[str, Any]], list[str]]:
+    """The calls that stand in a reply as text, and what is wrong with those that cannot be read (see `written_calls`)."""
+    names = {str(s.get("name")) for s in specs}
+    calls, errors, _ = written_calls.read_reply(text, names.__contains__, written_calls.declared_types(specs))
+    return calls, [f"A tool call could not be read, so nothing ran for it: {e}." for e in dict.fromkeys(errors)]
 
 
 # Ways models write a tool call as plain text when nobody parsed it for them. Each one is a call the
@@ -1053,13 +925,13 @@ class KVOSPolicy:
     def record_assistant_reply(self, reply: str) -> None:
         # Strip tool_call payloads without inserting a `[tool_call]` token lookalike
         # (echoing `[tool_call]` into prompt history can cause models to imitate `[tool_call]` instead of `<tool_call>`).
-        cleaned = re.sub(r"<tool_call>.*?</tool_call>", "", str(reply or ""), flags=re.S).strip()
+        cleaned = written_calls.read_reply(reply)[2].strip()
         if cleaned:
             self.round_trace.append(f"Assistant: {cleaned[:600]}")
 
     def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]]) -> list[str]:
         """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`."""
-        cleaned = re.sub(r"<tool_call>.*?</tool_call>", "", str(reply or ""), flags=re.S).strip()
+        cleaned = written_calls.read_reply(reply)[2].strip()
         if cleaned:
             self.round_trace.append(f"Assistant: {cleaned[:600]}")
         if not self._freeze_h_bus_mid_turn:
@@ -2500,7 +2372,8 @@ class CodingAgentRunner:
         cutoffs = 0
         consecutive_cutoffs = 0
         cutoff_recoveries = 0
-        tool_names = [str(sp.get("name") or "") for sp in self.toolbox.tool_specs(include_kv_tools=True)]
+        tool_specs = self.toolbox.tool_specs(include_kv_tools=True)
+        tool_names = [str(sp.get("name") or "") for sp in tool_specs]
         unreadable_in_a_row = 0
         refused_in_a_row = 0
         unreadable_tool_calls = 0
@@ -2893,7 +2766,7 @@ class CodingAgentRunner:
                     self.policy.record_assistant_reply(final_text)
                 break
 
-            calls, parse_errors = parse_coding_tool_calls(reply)
+            calls, parse_errors = parse_coding_tool_calls(reply, tool_specs)
             if native_tool_calls:
                 calls = native_tool_calls + calls
 
