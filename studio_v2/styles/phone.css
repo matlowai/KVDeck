@@ -128,7 +128,7 @@
   .workspace-topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 4px; padding: 4px 6px 0; }
   .workspace-topbar .workspace-topbar-left { display: contents; }
   .workspace-stage-switcher { grid-area: 1 / 1; margin-left: 46px; padding-left: 4px; max-width: none; border-color: transparent; background-color: transparent; font-weight: 600; text-overflow: ellipsis; }
-  .workspace-topbar-right { grid-area: 1 / 2; gap: 2px; margin: 0; }
+  .workspace-topbar-right { grid-area: 1 / 2; justify-self: end; gap: 2px; margin: 0; }
   .workspace-topbar .btn { padding: 0 9px; border-color: transparent; background: transparent; }
   #btn-workspace-chat-drawer, #btn-workspace-close { font-size: 0; }
   #btn-workspace-chat-drawer::after { content: "Chat"; font-size: 14px; }
@@ -142,6 +142,14 @@
   .code-tab-close { width: 40px; height: 40px; }
   .code-tab-x { opacity: 1; }
   .workspace-more-views { grid-area: 2 / 2; }
+  .workspace-bottom { height: 50%; }
+  .terminal-keys { display: flex; }
+  .terminal-keys .btn, #btn-terminal-new, #btn-terminal-close { min-width: var(--touch); min-height: 40px; }
+  .terminal-tabs .code-tab { height: 40px; }
+  .change-open, .change-read summary { min-height: var(--touch); font-size: 15px; }
+  .change-btn { width: var(--touch); height: var(--touch); font-size: 17px; }
+  .change-all { min-height: var(--touch); padding: 0 10px; font-size: 14px; }
+  .change-file .split-pane-toolbar { flex-wrap: wrap; }
   .workspace-lab-menu .flyout-item { min-height: var(--touch); font-size: 15px; }
   .ask-dialog .btn { min-height: var(--touch); }
   .workspace-body-wrap { position: relative; }

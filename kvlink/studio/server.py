@@ -13,6 +13,7 @@ Hardened Localhost Security Boundary:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import hashlib
 import json
@@ -40,7 +41,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
-from kvlink.studio import cloud_chat, first_place, old_answers, second_look, second_try, stopping, text_search
+from kvlink.studio import cloud_chat, first_place, old_answers, second_look, second_try, stopping, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -430,12 +431,15 @@ def say_full_disk(error: Any, root: Any) -> Any:
 
 class StudioRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    _others: Optional[bool] = None  # whether another user of this computer has made this connection
     server: StudioHTTPServer  # type: ignore[assignment]
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # Browser event streams and audio upgrades carry scoped query credentials.
         # Never print URL query parameters in routine access logs.
         import re
+        if re.search(r"/api/studio/terminals/(type|stream) .* 200", fmt % args):
+            return  # one for each key, and many while a program prints much
         line = re.sub(r'\?[^\s"]+', '?[redacted]', fmt % args)
         print(f"[kvlink-studio] {self.address_string()} {line}", flush=True)
 
@@ -901,6 +905,57 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(403, {"error": reason, "code": "INVALID_HOST_HEADER"})
             return False
         return True
+
+    def _at_this_computer(self) -> bool:
+        if self._others is None:  # once for each connection
+            self._others = terminals.somebody_else(self.connection)
+        return not self._others and terminals.local(dict(self.headers.items()), str((self.client_address or ("",))[0]).lower())
+
+    def _not_from_here(self, patch: Any) -> bool:
+        """The switch for typing from other computers is not switched on from one of them."""
+        if not isinstance(patch, dict) or "terminal_from_other_computers" not in patch or self._at_this_computer():
+            return False
+        self.send_json(403, {"ok": False, "error": "This setting can only be changed at the computer on which KVDeck runs", "code": "THIS_COMPUTER_ONLY"})
+        return True
+
+    def _handle_terminals(self, what: str, body: dict[str, Any]) -> None:
+        """The person's terminals. The caller has looked at the key, the Origin and the kind of the request."""
+        ts = self.kernel.terminals
+        types = self._at_this_computer() or ts.from_elsewhere or bool(self.kernel.config_store.get("terminal_from_other_computers"))
+        if what == "stream":
+            at = body.get("at")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            with contextlib.suppress(OSError):
+                self.wfile.write(json.dumps({"types": types, "possible": terminals.possible(), "why": "" if terminals.possible() else terminals.NOT_HERE}).encode() + b"\n")
+                for line in ts.stream({str(k): int(v) for k, v in at.items()} if isinstance(at, dict) else {}, self.connection):
+                    self.wfile.write(line)
+                    self.wfile.flush()
+            return
+        if not types:
+            self.send_json(403, {"ok": False, "error": "From another computer you can read along here, not type. The settings can change that, at the computer on which KVDeck runs.", "code": "THIS_COMPUTER_ONLY"})
+            return
+        try:
+            number = str(body.get("id") or "")
+            if what == "open":
+                self.send_json(200, {"ok": True, "id": ts.open(cols=int(body.get("cols") or 80), rows=int(body.get("rows") or 24)).id})
+                return
+            if what == "type":
+                ts.get(number).write(str(body.get("text") or "").encode("utf-8", "surrogatepass"))
+            elif what == "size":
+                ts.get(number).size(int(body.get("cols") or 80), int(body.get("rows") or 24))
+            elif what == "close":
+                ts.close(number)
+            else:
+                self.send_json(404, {"ok": False, "error": "Unknown terminal endpoint"})
+                return
+            self.send_json(200, {"ok": True})
+        except (TypeError, ValueError) as e:
+            self.send_json(409, {"ok": False, "error": str(e), "code": "NO_TERMINAL"})
 
     def _is_loopback_client(self) -> bool:
         try:
@@ -1405,6 +1460,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ),
                 **({"rest": rest} if rest is not None else {}),
             })
+            return
+
+        if path.startswith("/api/studio/agent/changes"):
+            if self._resolve_caller_view(qs).principal != "human":  # it names hidden files and shows their text
+                self.send_json(403, {"ok": False, "error": "Only the person sees this list", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            if path.endswith("/file"):
+                before, now = self.kernel.agent_runs.before_and_now((qs.get("path") or [""])[0])
+                self.send_json(200, {"ok": True, "before": before, "now": now})
+            else:
+                self.send_json(200, self.kernel.agent_runs.waiting())
             return
 
         if path == "/api/studio/files/search":
@@ -2020,6 +2086,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             from kvlink.studio.coding_workspace_api import get_git_summary
 
             self.send_json(200, get_git_summary(self.kernel.workspace_root))
+            return
+
+        if path == "/api/studio/git/before":
+            if self._resolve_caller_view(qs).principal != "human":  # the text of a hidden file, too
+                self.send_json(403, {"ok": False, "error": "Only the person compares files here", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            from kvlink.studio.coding_workspace_api import get_git_before
+
+            try:
+                self.kernel.guardrails.check_file_access((qs.get("path") or [""])[0], op="read", actor="human")
+                self.send_json(200, get_git_before(self.kernel.workspace_root, (qs.get("path") or [""])[0]))
+            except (ValueError, PermissionError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_GIT_DIFF_PATH"})
             return
 
         if path == "/api/studio/git/diff":
@@ -2707,14 +2786,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True})
             return
 
-        if path in ("/api/studio/agent/changes/undo", "/api/studio/agent/changes/again", "/api/studio/agent/changes/seen"):
+        if path in ("/api/studio/agent/changes/undo", "/api/studio/agent/changes/again", "/api/studio/agent/changes/seen", "/api/studio/agent/changes/keep"):
             ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
             if not ok:
                 self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
             run = (urllib.parse.parse_qs(parsed.query).get("run") or [""])[0]
+            names = body.get("files")
+            if names is not None and not (isinstance(names, list) and all(isinstance(f, str) for f in names)):
+                self.send_json(400, {"ok": False, "error": "files has to be a list of names"})
+                return
             try:
-                res = getattr(self.kernel.agent_runs, path.rsplit("/", 1)[1])(run)
+                runs, what = self.kernel.agent_runs, path.rsplit("/", 1)[1]
+                res = {"keep": runs.keep_files, "undo": runs.undo_files}[what](names or ()) if names is not None or what == "keep" else getattr(runs, what)(run)
             except (OSError, AccessDeniedByGuardrail) as e:
                 res = {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"}
             self.send_json(200 if res["ok"] else 409, res)
@@ -2799,6 +2883,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/config":
             try:
                 patch = body.get("values") if isinstance(body.get("values"), dict) else body
+                if self._not_from_here(patch):
+                    return
                 res = self.kernel.update_studio_config(patch)
                 self.send_json(200 if res.get("ok", True) else int(res.get("status") or 409), res)
             except (ValueError, TypeError) as e:
@@ -2825,6 +2911,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             body = self.read_json_body()
         except Exception as e:
             self.send_json(400, {"error": f"Invalid JSON: {e}"})
+            return
+
+        if path.startswith("/api/studio/terminals/"):  # each key passes here, so before all that takes time
+            self._handle_terminals(path.rsplit("/", 1)[1], body)
             return
 
         self.kernel.deck.wait()
@@ -3488,6 +3578,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             try:
                 raw_patch = body.get("values") if isinstance(body.get("values"), dict) else body
                 patch = {k: v for k, v in raw_patch.items() if k != "actor"} if isinstance(raw_patch, dict) else raw_patch
+                if self._not_from_here(patch):
+                    return
                 res = self.kernel.update_studio_config(patch)
                 self.send_json(200 if res.get("ok", True) else int(res.get("status") or 409), res)
             except (ValueError, TypeError) as e:
@@ -5887,6 +5979,7 @@ def main() -> None:
     ap.add_argument("--extra-receipts-dir", action="append", default=None, help="Optional extra read-only benchmark JSON dir")
     ap.add_argument("--allow-frame", action="append", type=frame_origin, default=None, metavar="ORIGIN", help="A page that may show Studio in a frame, e.g. https://huggingface.co. Without it no other page can.")
     ap.add_argument("--allow-host", action="append", default=None, help="Optional extra allowed Host/Origin hostname or .suffix (e.g. .hf.space for Hugging Face Spaces)")
+    ap.add_argument("--terminal-from-other-computers", action="store_true", help="Let the terminal of the page be used from other computers too, not only read. For a computer without a screen")
     ap.add_argument(
         "--tutorial-audio",
         action=argparse.BooleanOptionalAction,
@@ -5982,6 +6075,7 @@ def main() -> None:
         mission_control_source=args.mission_control_source,
         mission_control_etm_seed=args.mission_control_etm_seed,
     )
+    srv.kernel.terminals.from_elsewhere = args.terminal_from_other_computers
     srv.pilots.leave_note(args.host, args.port or srv.server_address[1])
     h = srv.kernel.adapter.health()
     print(

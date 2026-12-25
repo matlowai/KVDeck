@@ -1,92 +1,77 @@
 /**
- * The files that the coding agent writes, beside the conversation: a tab of the side pane with a list, and below it the text of one file as
- * it is on disk now. It follows the agent from file to file until the person picks one.
+ * What the coding agent does to the files, beside the conversation: a tab of the side pane with the list, and below it one file with before
+ * and after. It follows the agent from file to file until the person picks one.
  */
-import { escapeHtml } from "./utils.js";
+import { changesHtml, createDiffPane, wireChanges } from "./changes.js";
 
-export function filesHtml({ changed, shown, text, others }) {
-  const row = (path, sign) => `<button type="button" class="review-file-row${path === shown ? " is-active" : ""}" data-agent-file="${escapeHtml(path)}">
-      <span class="review-file-path mono">${escapeHtml(path)}</span>${sign ? `<span class="pill pill-emerald">${sign}</span>` : ""}</button>`;
-  const list = [...changed.map((p) => row(p, "written")), ...others.map((p) => row(p, ""))].join("");
-  const lines = text === null ? "" : String(text).split(/\r?\n/)
-    .map((l, i) => `<div class="code-ln"><span class="code-ln-num">${i + 1}</span><span>${escapeHtml(l || " ")}</span></div>`).join("");
-  return `
-    <div class="split-pane-toolbar">
-      <span class="mono muted-xs">${escapeHtml(shown || (changed.length ? "" : "What the coding agent writes appears here."))}</span>
-      ${shown ? `<button type="button" class="btn btn-secondary btn-xs" data-agent-file-edit="${escapeHtml(shown)}">Open in the editor</button>` : ""}
-    </div>
-    <div class="review-file-list">${list || `<div class="muted-xs" style="padding:8px;">The folder has no files yet.</div>`}</div>
-    ${shown ? `<div class="code-viewer mono">${lines}</div>` : ""}`;
-}
-
-/** `pane`: {show(tab), close(id), shown(id)} of the side pane. `list()`: the paths of the project. `read(path)`: its text. */
-export function createAgentFiles({ pane, list, read, edit, onChange = () => {} }) {
-  let changed = []; // the latest first
+/** `pane`: {show(tab), close(id), shown(id)} of the side pane. `edit(path, place)`: open it in the editor. */
+export function createAgentFiles({ pane, changes, edit, onChange = () => {}, diffIn = createDiffPane }) {
+  let latest = ""; // the file that the agent wrote last
   let shown = "";
-  let text = null;
-  let others = [];
+  let from = "agent"; // or "git": since the last commit
   let picked = false;
   let body = null;
-  let turn = 0; // reading takes time, and only the last wish counts
+  let diff = null;
 
+  const inSight = () => body?.isConnected && pane.shown("agent_files");
   function draw() {
-    if (!body?.isConnected || !pane.shown("agent_files")) return;
-    const html = filesHtml({ changed, shown, text, others: others.filter((p) => !changed.includes(p)) });
-    const at = body.querySelector(".review-file-list")?.scrollTop || 0;
-    body.innerHTML = html;
-    body.querySelector(".review-file-list").scrollTop = at;
+    onChange();
+    if (!inSight()) return;
+    const list = body.querySelector(".change-list");
+    const at = list.scrollTop;
+    const open = list.querySelector?.("details")?.open;
+    list.innerHTML = changesHtml(changes, `${from} ${shown}`, { git: true });
+    if (open) list.querySelector("details")?.setAttribute("open", "");
+    list.scrollTop = at;
   }
+  function look(path, source = "agent") {
+    [shown, from] = [path || "", source];
+    draw();
+    if (!inSight()) return;
+    if (shown) diff.show(shown, from);
+    else diff.clear();
+  }
+  /** The list is another one: the file in sight may be kept or taken back now, then the next one comes. */
+  function next() {
+    if (!picked && changes.row(latest)) return look(latest);
+    if (from === "git" && changes.git().some((f) => f.path === shown)) return look(shown, from);
+    look(changes.row(shown) ? shown : changes.files()[0]?.path);
+  }
+  changes.on(next);
+
   function show(host) {
     if (body !== host) {
       body = host;
-      host.addEventListener("click", (ev) => {
-        const file = ev.target.closest("[data-agent-file]")?.dataset.agentFile;
-        const wish = ev.target.closest("[data-agent-file-edit]")?.dataset.agentFileEdit;
-        if (file) {
-          picked = file !== changed[0]; // back at the latest one it follows again
-          look(file);
-        } else if (wish) edit(wish);
+      host.innerHTML = '<div class="change-list"></div><div class="change-file"></div>';
+      diff = diffIn(host.querySelector(".change-file"), changes);
+      wireChanges(host, changes, {
+        choose(path, source) {
+          picked = path !== latest || source === "git"; // back at the latest one it follows again
+          look(path, source);
+        },
+        look: (path) => edit(path),
+        edit: (path) => edit(path, { line: diff.line() }),
       });
     }
-    draw();
-  }
-  async function look(path) {
-    const mine = ++turn;
-    let now;
-    try {
-      now = await read(path);
-    } catch (err) {
-      now = `${path} cannot be read: ${err.message}`;
-    }
-    if (mine !== turn) return;
-    [shown, text] = [path, now];
-    draw();
-  }
-  async function refresh() {
-    others = await list().catch(() => others);
-    draw();
+    next();
   }
 
   return {
-    count: () => changed.length,
+    count: () => changes.files().length,
     /** The agent has changed these files. */
     wrote(paths) {
       if (!paths.length) return;
-      changed = [...paths, ...changed.filter((p) => !paths.includes(p))];
-      onChange();
-      if (!picked || paths.includes(shown)) look(picked ? shown : changed[0]);
-      refresh();
+      [latest] = paths;
+      changes.load();
     },
     open() {
-      pane.show({ id: "agent_files", kind: "view", title: "Files", meta: { show } });
-      refresh();
+      pane.show({ id: "agent_files", kind: "view", title: "Changes", meta: { show } });
+      changes.load();
     },
     close: () => pane.close("agent_files"),
     clear() {
-      [changed, shown, text, picked] = [[], "", null, false];
-      turn++;
+      [latest, shown, picked, from] = ["", "", false, "agent"];
       draw();
-      onChange();
     },
   };
 }

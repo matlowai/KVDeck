@@ -176,7 +176,6 @@ def test_wave_e1_frontend_modules_unit_logic():
         } from "./studio_v2/modules/overview_hud.js";
         import {
           validateLocalPreviewUrl,
-          renderUnifiedDiffHtml,
           createSplitTabStore,
         } from "./studio_v2/modules/right_split_stage.js";
         import {
@@ -218,7 +217,6 @@ def test_wave_e1_frontend_modules_unit_logic():
         const previewOk = validateLocalPreviewUrl("http://127.0.0.1:8770/v2/");
         const previewImg = validateLocalPreviewUrl("http://localhost:18790/frame.png");
         const previewBlocked = validateLocalPreviewUrl("https://evil.example.com/steal");
-        const diffHtml = renderUnifiedDiffHtml("--- a/x.py\\n+++ b/x.py\\n@@ -1 +1 @@\\n-old\\n+new");
 
         const tmenu = buildThreadMenuModel({ threadId: "t1", title: "Fix parser", pinned: true });
         const copyMd = formatThreadCopyMarkdown([{ role: "user", content: "Hi" }, { role: "assistant", content: "Hello" }], "Demo");
@@ -240,7 +238,6 @@ def test_wave_e1_frontend_modules_unit_logic():
           previewOk,
           previewImg,
           previewBlocked,
-          diffHtmlHasAdd: diffHtml.includes("diff-line-add"),
           forkChildren: tmenu.items.find((i) => i.id === "fork").children.map((c) => c.id),
           pinLabel: tmenu.items.find((i) => i.id === "pin").label,
           copyMdHasTitle: copyMd.startsWith("# Demo"),
@@ -264,7 +261,6 @@ def test_wave_e1_frontend_modules_unit_logic():
     assert out["previewOk"]["ok"] is True and out["previewOk"]["mediaKind"] == "iframe"
     assert out["previewImg"]["ok"] is True and out["previewImg"]["mediaKind"] == "image"
     assert out["previewBlocked"]["ok"] is False
-    assert out["diffHtmlHasAdd"] is True
     assert out["forkChildren"] == ["fork_folder", "fork_kvcore"]
     assert out["pinLabel"] == "Unpin Thread"
     assert out["copyMdHasTitle"] is True

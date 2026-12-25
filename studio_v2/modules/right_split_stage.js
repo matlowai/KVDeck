@@ -38,25 +38,6 @@ export function validateLocalPreviewUrl(rawUrl) {
   return { ok: true, url: parsed.toString(), host, mediaKind };
 }
 
-/** Pure helper: render syntax-colored unified diff HTML safely. */
-export function renderUnifiedDiffHtml(diffText = "") {
-  const raw = String(diffText || "");
-  if (!raw.trim()) {
-    return `<div class="muted-xs" style="padding:12px;">No diff changes for this file.</div>`;
-  }
-  const lines = raw.split(/\r?\n/);
-  return `<div class="diff-viewer mono">${lines
-    .map((ln) => {
-      let cls = "diff-ln";
-      if (ln.startsWith("+++") || ln.startsWith("---")) cls += " diff-hdr";
-      else if (ln.startsWith("@@")) cls += " diff-hunk";
-      else if (ln.startsWith("+")) cls += " diff-line-add";
-      else if (ln.startsWith("-")) cls += " diff-line-del";
-      return `<div class="${cls}">${escapeHtml(ln || " ")}</div>`;
-    })
-    .join("")}</div>`;
-}
-
 /** Pure tab store for unit testing & controller use. */
 export function createSplitTabStore() {
   let tabs = [];
@@ -98,12 +79,9 @@ export function createSplitTabStore() {
   return { openTab, closeTab, selectTab, toggleOpen, toggleMaximized, setWidth, getState };
 }
 
-export function createRightSplitStageController({ state, onMountFile = async () => {}, timeline } = {}) {
+export function createRightSplitStageController({ state, onMountFile = async () => {}, onReview = () => {}, onTerminal = () => {}, timeline } = {}) {
   const $ = (id) => document.getElementById(id);
   const store = createSplitTabStore();
-  let gitSummary = null;
-  let selectedDiffPath = "";
-  let selectedDiffData = null;
   const fileCache = new Map();
   let previewUrl = typeof window !== "undefined" ? `${window.location.origin}/v2/` : "http://127.0.0.1:8770/v2/";
   let previewError = "";
@@ -160,33 +138,6 @@ export function createRightSplitStageController({ state, onMountFile = async () 
     }
 
     if (active.kind === "view") return active.meta.show(body); // it draws and listens itself
-    if (active.kind === "review") {
-      const files = gitSummary?.files || [];
-      const listHtml = files.length
-        ? files
-            .map(
-              (f) => `
-              <button type="button" class="review-file-row${f.path === selectedDiffPath ? " is-active" : ""}" data-review-file="${escapeHtml(f.path)}">
-                <span class="pill pill-mono">${escapeHtml(f.status)}</span>
-                <span class="review-file-path mono">${escapeHtml(f.path)}</span>
-                <span class="mono"><span class="diff-add">+${f.added}</span> <span class="diff-del">-${f.deleted}</span></span>
-              </button>`,
-            )
-            .join("")
-        : `<div class="muted-xs" style="padding:8px;">${gitSummary?.is_git_repo === false ? "Workspace is not a git repository." : "Working tree clean — 0 modified files."}</div>`;
-      const diffHtml = selectedDiffData
-        ? renderUnifiedDiffHtml(selectedDiffData.diff)
-        : `<div class="muted-xs" style="padding:12px;">Select a file above to view its unified diff.</div>`;
-      body.innerHTML = `
-        <div class="split-pane-toolbar">
-          <span class="mono muted-xs">${escapeHtml(gitSummary?.branch || "git")} · ${files.length} changed (<span class="diff-add">+${gitSummary?.insertions || 0}</span> <span class="diff-del">-${gitSummary?.deletions || 0}</span>)</span>
-          <button type="button" class="btn btn-ghost btn-xs" data-split-act="refresh_review">Refresh</button>
-        </div>
-        <div class="review-file-list">${listHtml}</div>
-        <div class="review-diff-host">${diffHtml}</div>`;
-      return;
-    }
-
     if (active.kind === "file") {
       const fpath = active.meta?.path || "";
       const cached = fileCache.get(fpath);
@@ -264,26 +215,6 @@ export function createRightSplitStageController({ state, onMountFile = async () 
     if (store.getState().activeId === "timeline") render();
   }
 
-  async function openReviewTab() {
-    store.openTab({ id: "review", kind: "review", title: "Review" });
-    render();
-    try {
-      gitSummary = await api.getGitSummary();
-      if (gitSummary.files?.length) {
-        selectedDiffPath = gitSummary.files.some((f) => f.path === selectedDiffPath)
-          ? selectedDiffPath
-          : gitSummary.files[0].path;
-        selectedDiffData = await api.getGitDiff(selectedDiffPath);
-      } else {
-        selectedDiffPath = "";
-        selectedDiffData = null;
-      }
-      render();
-    } catch (err) {
-      showToast(`Git review failed: ${err.message}`, true);
-    }
-  }
-
   async function openFileTab(relPath) {
     if (!relPath) return;
     const shortName = String(relPath).split("/").pop() || relPath;
@@ -311,14 +242,14 @@ export function createRightSplitStageController({ state, onMountFile = async () 
   }
 
   function openTerminalTab() {
-    store.openTab({ id: "terminal", kind: "terminal", title: "Terminal" });
+    store.openTab({ id: "terminal", kind: "terminal", title: "Events" });
     render();
   }
 
   function togglePane(forceOpen = null) {
     const st = store.getState();
     if (!st.open && !st.tabs.length && forceOpen !== false) {
-      openReviewTab();
+      onReview();
       return true;
     }
     store.toggleOpen(forceOpen);
@@ -328,9 +259,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
 
   function toggleMaximize(forceVal = null) {
     const st = store.getState();
-    if (!st.tabs.length) {
-      openReviewTab();
-    }
+    if (!st.tabs.length) onReview();
     store.toggleMaximized(forceVal);
     render();
     return store.getState().maximized;
@@ -366,9 +295,9 @@ export function createRightSplitStageController({ state, onMountFile = async () 
     $("btn-split-maximize")?.addEventListener("click", () => toggleMaximize());
     $("btn-split-close")?.addEventListener("click", () => togglePane(false));
     $("btn-split-timeline")?.addEventListener("click", () => openTimeline());
-    $("btn-split-new-review")?.addEventListener("click", () => openReviewTab());
+    $("btn-split-new-review")?.addEventListener("click", () => onReview());
     $("btn-split-new-preview")?.addEventListener("click", () => openPreviewTab());
-    $("btn-split-new-terminal")?.addEventListener("click", () => openTerminalTab());
+    $("btn-split-new-terminal")?.addEventListener("click", () => onTerminal());
 
     $("right-split-tabs")?.addEventListener("click", (ev) => {
       const closeBtn = ev.target.closest("[data-close-split-tab]");
@@ -385,17 +314,6 @@ export function createRightSplitStageController({ state, onMountFile = async () 
     });
 
     $("right-split-body")?.addEventListener("click", async (ev) => {
-      const revBtn = ev.target.closest("[data-review-file]");
-      if (revBtn) {
-        selectedDiffPath = revBtn.dataset.reviewFile;
-        try {
-          selectedDiffData = await api.getGitDiff(selectedDiffPath);
-        } catch (err) {
-          selectedDiffData = { diff: `[Diff error: ${err.message}]` };
-        }
-        render();
-        return;
-      }
       const presetBtn = ev.target.closest("[data-preview-preset]");
       if (presetBtn) {
         previewUrl = presetBtn.dataset.previewPreset;
@@ -406,9 +324,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
       const actBtn = ev.target.closest("[data-split-act]");
       if (!actBtn) return;
       const act = actBtn.dataset.splitAct;
-      if (act === "refresh_review") {
-        await openReviewTab();
-      } else if (act === "copy_file") {
+      if (act === "copy_file") {
         const txt = fileCache.get(actBtn.dataset.filePath)?.content || "";
         navigator.clipboard?.writeText(txt).then(() => showToast("Copied file contents")).catch(() => {});
       } else if (act === "mount_file") {
@@ -441,7 +357,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
 
   return {
     wire, render, openTimeline, resumeTimeline,
-    openReviewTab, openView, closeView, openFileTab, openPreviewTab, openTerminalTab,
+    openReviewTab: () => onReview(), openView, closeView, openFileTab, openPreviewTab, openTerminalTab,
     togglePane, toggleMaximize,
     getState: () => store.getState(),
   };

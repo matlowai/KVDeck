@@ -245,21 +245,23 @@ def test_where_it_cannot_go_and_where_there_is_no_answer() -> None:
     assert got["did"] == []  # on a phone the files would cover the conversation: only the button opens them
 
 
-def test_the_files_follow_the_agent_until_the_person_picks_one() -> None:
+def test_the_changes_follow_the_agent_until_the_person_picks_one() -> None:
     got = node(r"""
-      const { createAgentFiles } = await import(process.argv[1]);
-      let press; const inner = { scrollTop: 0 }, host = { isConnected: true, querySelector: () => inner, addEventListener: (_, f) => (press = f) }, edited = [];
-      const click = (kind, path) => press({ target: { closest: (css) => (css === `[${kind}]` ? { dataset: { agentFile: path, agentFileEdit: path } } : null) } });
-      const tick = () => new Promise((r) => setTimeout(r)), texts = { "a.js": "one <b>", "b.js": "two" };
-      const f = createAgentFiles({ pane: { show: (t) => t.meta.show(host), close() {}, shown: () => true }, list: async () => ["a.js", "b.js", "c.js"], read: async (p) => texts[p], edit: (p) => edited.push(p) });
-      const shown = () => host.innerHTML.match(/<span class="mono muted-xs">(.*?)<\/span>/)[1];
-      f.open(); await tick(); const seen = [shown()];
-      f.wrote(["a.js"]); await tick(); seen.push(shown()); const safe = host.innerHTML.includes("one &lt;b&gt;") && !host.innerHTML.includes("one <b>");
-      f.wrote(["b.js"]); await tick(); seen.push(shown());
-      click("data-agent-file", "a.js"); await tick(); f.wrote(["b.js"]); await tick(); seen.push(shown());
-      click("data-agent-file", "b.js"); await tick(); f.wrote(["a.js"]); await tick(); seen.push(shown());
-      click("data-agent-file-edit", "a.js"); console.log(JSON.stringify({ seen, safe, count: f.count(), edited }));""", "agent_files.js")
-    assert got == {"seen": ["What the coding agent writes appears here.", "a.js", "b.js", "a.js", "a.js"], "safe": True, "count": 2, "edited": ["a.js"]}
+      const { createAgentFiles } = await import(process.argv[1]); const { createChanges } = await import(process.argv[1].replace("agent_files", "changes"));
+      let press; const parts = { ".change-list": { scrollTop: 0, innerHTML: "", querySelector: () => null }, ".change-file": {} };
+      const host = { isConnected: true, querySelector: (q) => parts[q], addEventListener: (_, f) => (press = f) }, edited = [], shown = [], asked = [];
+      let now = []; const change = (path) => ({ path, was: "", new: false, gone: false, held: "", added: 1, removed: 0 });
+      const changes = createChanges({ say() {}, call: async (url, how) => { asked.push([url, how?.body?.files]); if (how) now = now.filter((p) => !how.body.files.includes(p)); return url.includes("git") ? { files: [], branch: "" } : { files: now.map(change), read: ["r<1>.js"], works: false }; } });
+      const click = (dataset) => press({ target: { closest: () => ({ dataset }) } }), tick = () => new Promise((r) => setTimeout(r, 5));
+      const f = createAgentFiles({ changes, pane: { show: (t) => t.meta.show(host), close() {}, shown: () => true }, edit: (...a) => edited.push(a), diffIn: () => ({ show: (p) => shown.push(p), clear: () => shown.push(""), line: () => 7 }) });
+      const last = () => shown.at(-1), wrote = async (p) => { if (!now.includes(p)) now = [p, ...now]; f.wrote([p]); await tick(); return last(); };
+      f.open(); await tick(); const seen = [last(), await wrote("a.js"), await wrote("b.js")];
+      click({ change: "a.js", from: "agent" }); seen.push(await wrote("b.js")); click({ change: "b.js", from: "agent" }); seen.push(await wrote("a.js"));
+      const count = f.count(), html = parts[".change-list"].innerHTML; click({ keep: "a.js" }); await tick(); seen.push(last()); click({ edit: "b.js" }); click({ look: "r<1>.js" });
+      console.log(JSON.stringify({ seen, count, edited, escaped: html.includes("r&lt;1&gt;.js") && !html.includes("r<1>"), kept: asked.find(([u]) => u.endsWith("/keep")) }));""", "agent_files.js")
+    assert got == {"seen": ["", "a.js", "b.js", "a.js", "a.js", "b.js"], "count": 2, "edited": [["b.js", {"line": 7}], ["r<1>.js"]], "escaped": True,
+                   "kept": ["/api/studio/agent/changes/keep", ["a.js"]]}
+
 
 
 def test_the_page_asks_before_a_new_request_only() -> None:

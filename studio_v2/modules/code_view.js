@@ -2,15 +2,16 @@
  * What stands around the editor in version 2: the tree of files, the tabs, the menu "Lab", the branch in the status line. The editor itself
  * is the skin `code_ide` (skin_host.js).
  */
-import { api } from "./api_client.js";
 import { ask } from "./ask.js";
+import { changes, changesHtml, createDiffPane, wireChanges } from "./changes.js";
 import { createEditorTabs } from "./editor_tabs.js";
 import { isPhone } from "./phone.js";
 import { createSearchPane } from "./search_pane.js";
+import { createTerminalPanel } from "./terminal_panel.js";
 import { escapeHtml, showToast } from "./utils.js";
 import { createWorkspaceFilesDrawer } from "./workspace_files.js";
 
-const FILES_CHANGED = /^(files_|undo:|pilot_wrote|agent_run_|coding_agent_turn_done|second_try|kept_by_undo)/;
+const FILES_CHANGED = /^(files_|undo:|again:|kept_changes|pilot_wrote|agent_run_|coding_agent_turn_done|second_try|kept_by_undo)/;
 const GIT = { M: "Changed since the last commit", A: "New since the last commit", D: "Deleted since the last commit", U: "New, Git does not know it yet" };
 const NAMES = { diff_tools: "Unsaved lines and tool texts" };
 
@@ -29,7 +30,10 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   let soon = 0;
   let views = [];
   let unsaved = [];
+  let diff = null; // the pane with one file, before and after
+  let compared = ["", "agent"]; // the file in it, and since when
 
+  const terminal = createTerminalPanel();
   const files = createWorkspaceFilesDrawer({
     onOpenFile: (path, { stay } = {}) => emitLocal("open_file", { path, stay: stay || isPhone() }), // on a phone the keyboard waits for a tap in the text
     onKeep: (path) => tabs.keep(path),
@@ -48,11 +52,16 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   const tabs = createEditorTabs({
     host: () => $("workspace-stage-tabs"),
     show({ path, view }) {
+      if (view === "changes") return compare(...compared);
       if (view) return look(view);
       uncover();
       if (path) return emitLocal("open_file", { path, stay: isPhone() });
       emitLocal("close_file", {});
       openTab("editor");
+    },
+    moved(tab) {
+      $("workspace-review")?.classList.toggle("is-hidden", tab?.view !== "changes");
+      $("workspace-skin-host")?.classList.toggle("is-hidden", tab?.view === "changes");
     },
     async leave(path) {
       const answer = await ask(`Save ${path.split("/").pop()} before it closes?`, [["Save", "save"], ["Don't save", "drop"], ["Cancel", null]]);
@@ -71,13 +80,43 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   /** The sheet of the pane at the left: "files" or "search". */
   function sheet(name) {
     $("workspace-files-drawer")?.classList.remove("is-hidden");
-    for (const id of ["files", "search"]) {
+    for (const id of ["files", "changes", "search"]) {
       $(`side-${id}`)?.classList.toggle("is-hidden", id !== name);
       $(`btn-side-${id}`)?.setAttribute("aria-selected", String(id === name));
     }
     if (name === "files") files.render();
-    else search.draw();
+    else if (name === "search") search.draw();
+    else changes.load();
   }
+
+  /** One file with before and after, in the place of the editor. */
+  function compare(path, from) {
+    if (!path) return;
+    compared = [path, from];
+    uncover();
+    tabs.view("changes", `${path.split("/").pop()}: changes`);
+    diff.show(path, from);
+    drawChanges();
+  }
+  function drawChanges() {
+    const n = changes.files().length;
+    if ($("btn-side-changes")) $("btn-side-changes").textContent = n ? `Changes (${n})` : "Changes";
+    if ($("changes-list")) $("changes-list").innerHTML = changesHtml(changes, tabs.active()?.view === "changes" ? `${compared[1]} ${compared[0]}` : "", { git: true });
+  }
+  changes.on(() => {
+    files.setChanged(new Map([...gitSigns({ files: changes.git() }), ...changes.files().map((f) => [f.path, { sign: "✦", words: "Changed by the agent, and you have not looked at it yet" }])]));
+    const branch = $("ide-status-branch");
+    if (branch) [branch.hidden, branch.textContent] = [!changes.branch(), changes.branch()];
+    const there = (compared[1] === "agent" ? changes.files() : changes.git()).some((f) => f.path === compared[0]);
+    if (tabs.active()?.view !== "changes") {
+      if (!there) tabs.close("/view/changes");
+    } else {
+      if (there) diff.show(...compared);
+      else if (changes.files().length) return compare(changes.files()[0].path, "agent"); // this one is decided, so the next
+      else tabs.close("/view/changes");
+    }
+    drawChanges();
+  });
   function startSearch() {
     const marked = String(window.getSelection?.() || "");
     sheet("search");
@@ -96,23 +135,15 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   sdk.subscribe((st) => files.setLoaded(st?.activeBricks));
   for (const event of ["state_sync", "file_saved"]) {
     sdk.onEvent(event, (ev) => {
-      if (!shown || (event === "state_sync" && !FILES_CHANGED.test(String(ev?.reason)))) return;
+      if (event === "state_sync" && !FILES_CHANGED.test(String(ev?.reason))) return;
       clearTimeout(soon);
-      soon = setTimeout(load, 400); // an agent writes several files in a row: once after them, not once for each
+      soon = setTimeout(() => (shown ? load() : changes.load()), 400); // an agent writes several files in a row: once after them, not once for each
     });
   }
 
-  async function git() {
-    const summary = await api.getGitSummary().catch(() => null);
-    files.setChanged(gitSigns(summary));
-    const branch = $("ide-status-branch");
-    if (!branch) return;
-    branch.hidden = !summary?.branch;
-    branch.textContent = summary?.branch || "";
-  }
   async function load() {
     emitLocal("files_changed", {});
-    await Promise.all([files.load(), git(), search.again()]);
+    await Promise.all([files.load(), changes.load(), search.again()]);
   }
 
   /** On a phone the list of files covers the editor. */
@@ -131,14 +162,15 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
 
   const inSight = () => shown && $("door-workspace")?.classList.contains("is-active");
   function onKey(ev) {
-    if (!inSight()) return;
+    if (!inSight() || ev.target.closest?.(".xterm")) return; // these keys belong to the shell
     const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey;
     const key = ev.key.toLowerCase();
     if (ctrl && ev.shiftKey && key === "f") startSearch();
     else if (ctrl && ev.shiftKey && key === "e") {
       sheet("files");
       $("workspace-files-list")?.focus();
-    } else if (ctrl && !ev.shiftKey && key === "b") $("workspace-files-drawer")?.classList.toggle("is-hidden");
+    } else if (ctrl && ev.shiftKey && key === "g") sheet("changes");
+    else if (ctrl && !ev.shiftKey && key === "b") $("workspace-files-drawer")?.classList.toggle("is-hidden");
     else if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
     else if (ev.key.toLowerCase() === "w") tabs.active() && tabs.close(tabs.active().key);
     else if (ev.key === "PageDown" || ev.key === "PageUp") tabs.step(ev.key === "PageDown" ? 1 : -1);
@@ -152,7 +184,13 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     files.wire();
     tabs.wire();
     search.wire();
-    for (const id of ["files", "search"]) $(`btn-side-${id}`)?.addEventListener("click", () => (id === "search" ? startSearch() : sheet(id)));
+    terminal.wire();
+    sdk.ui.onLocal("theme_changed", () => terminal.recolour());
+    diff = createDiffPane($("workspace-review"), changes);
+    const edit = (path, place = {}) => emitLocal("open_file", { path, ...place });
+    const hands = { choose: compare, look: (path) => edit(path, { stay: true }), edit: (path) => edit(path, { line: diff.line() }) };
+    for (const id of ["changes-list", "workspace-review"]) if ($(id)) wireChanges($(id), changes, hands);
+    for (const id of ["files", "changes", "search"]) $(`btn-side-${id}`)?.addEventListener("click", () => (id === "search" ? startSearch() : sheet(id)));
     $("btn-workspace-preview")?.addEventListener("click", () => look("preview"));
     $("btn-workspace-lab")?.addEventListener("click", () => menu());
     $("workspace-lab-menu")?.addEventListener("click", (ev) => {
@@ -176,7 +214,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   }
 
   return {
-    load, wire, startSearch, sheet,
+    load, wire, startSearch, sheet, terminal,
     /** For Ctrl+P: {paths, lately}. */
     async files() {
       if (!files.paths().length) await files.load();
@@ -197,11 +235,12 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
       $("workspace-more-views")?.classList.toggle("is-hidden", !on);
       menu(false);
       await files.sync(on);
+      terminal.sync();
       if (!on) return;
       tabs.unsaved(unsaved);
       const last = tabs.recall(files.project());
       if (last && !tabs.active()?.view) emitLocal("open_file", { path: last, stay: true });
-      await git();
+      await changes.load();
     },
   };
 }

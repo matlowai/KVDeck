@@ -25,6 +25,7 @@ export const DEFAULT_SHORTCUTS = [
   { id: "settings", label: "Open Settings", keys: "Ctrl+/", category: "Navigation" },
   { id: "file_search", label: "Open a File by its Name", keys: "Ctrl+P", category: "Navigation" },
   { id: "cmd_palette_alt", label: "Command Palette (Extended)", keys: "Ctrl+Shift+P", category: "Navigation" },
+  { id: "terminal", label: "Terminal", keys: "Ctrl+`", category: "Workspace" },
   { id: "maximize_pane", label: "Maximize Split Pane", keys: "Ctrl+Shift+M", category: "Workspace" },
   { id: "overview_hud", label: "Toggle Overview HUD", keys: "Ctrl+Alt+O", category: "Workspace" },
   { id: "incognito", label: "Toggle Incognito / Ephemeral Chat", keys: "Ctrl+Shift+I", category: "Privacy" },
@@ -414,10 +415,6 @@ export function createAppearanceAndPrefsController({
     host.querySelector("#notif-test-sound")?.addEventListener("click", () => onPlayPreviewSound());
   }
 
-  function renderProjectsTab(host) {
-    return projectsCtrl.renderProjectsTab(host);
-  }
-
   function wire() {
     if (typeof window === "undefined") return;
     window.addEventListener("keydown", (ev) => {
@@ -427,6 +424,9 @@ export function createAppearanceAndPrefsController({
       } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "p") {
         ev.preventDefault();
         onShortcutAction("cmd_palette_alt");
+      } else if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && (ev.code === "Backquote" || ev.key === "`")) { // by its place too: on some keyboards it is another sign
+        ev.preventDefault();
+        onShortcutAction("terminal");
       } else if (ev.altKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
         ev.preventDefault();
         onShortcutAction(ev.key === "ArrowUp" ? "prev_chat" : "next_chat");
@@ -443,6 +443,6 @@ export function createAppearanceAndPrefsController({
     renderAppearanceTab,
     renderShortcutsTab,
     renderNotificationsTab,
-    renderProjectsTab,
+    renderProjectsTab: projectsCtrl.renderProjectsTab,
   };
 }

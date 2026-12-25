@@ -11,9 +11,10 @@ const view = (id) => `/view/${id}`; // the path of a file in the project never s
 /**
  * @param host    where the tabs stand
  * @param show    ({path} | {view} | {}) => bring it into the editor's place; {}: nothing is open any more
+ * @param moved   the tab in front is another one now, or there is none
  * @param leave   async (path) => may this file with unsaved text be closed? It has been saved or dropped then
  */
-export function createEditorTabs({ host, show, leave, store = globalThis.localStorage }) {
+export function createEditorTabs({ host, show, leave, moved = () => {}, store = globalThis.localStorage }) {
   let tabs = []; // {key, path} or {key, view, label}, and `passing` for the one that the next file takes over
   let active = "";
   let used = []; // keys, the latest last
@@ -52,8 +53,10 @@ export function createEditorTabs({ host, show, leave, store = globalThis.localSt
     used = [...used.filter((k) => k !== key && find(k)), key];
     remember();
     render();
+    moved(find(key));
   }
   function add(tab) {
+    if (tab.view && find(tab.key)) Object.assign(find(tab.key), tab);
     if (!find(tab.key)) {
       const at = tab.passing ? tabs.findIndex((t) => t.passing) : -1;
       if (at >= 0) tabs[at] = tab;
@@ -73,6 +76,7 @@ export function createEditorTabs({ host, show, leave, store = globalThis.localSt
     used = used.filter((k) => k !== key);
     if (key === active) {
       active = "";
+      moved(null);
       const next = find(used.at(-1)) || tabs[Math.min(at, tabs.length - 1)];
       if (next) go(next);
       else show({});

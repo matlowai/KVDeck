@@ -19,7 +19,7 @@ export function placeLineHtml(at, { running = false, files = 0 } = {}) {
   const button = (what, label) => `<button type="button" class="btn btn-secondary btn-xs" data-place="${what}">${escapeHtml(label)}</button>`;
   const row = (text, ...buttons) => `<div class="agents-line-row"><span>${escapeHtml(text)}</span>${buttons.join("")}</div>`;
   if (at?.kind === "moved") {
-    const show = button("files", files ? `Files (${files})` : "Files");
+    const show = button("files", files ? `Changes (${files})` : "Changes");
     return row("Working as coding agent in this folder.", show, button("chat", running ? "Just answer here instead" : "Back to the chat"));
   }
   if (at?.kind === "back") return row("This one is answered in the chat. Nothing is changed in the folder.", button("agent", "Let the coding agent do it"));

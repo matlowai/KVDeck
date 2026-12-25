@@ -648,6 +648,28 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="terminal_from_other_computers",
+        group="keystone",
+        label="Type in the terminal from other computers",
+        kind="bool",
+        default=False,
+        description=(
+            "Whoever has the address of this page with its key could then run any command here, from a phone for example. Without it another computer can "
+            "only read along. It can only be changed at the computer on which KVDeck runs; for one without a screen, start KVDeck with --terminal-from-other-computers."
+        ),
+    ),
+    ConfigField(
+        key="terminal_keep_mb",
+        group="keystone",
+        label="Output that a terminal keeps",
+        kind="int",
+        default=4,
+        min_value=1,
+        max_value=1024,
+        unit="MB",
+        description="So much of the last output comes back after a reload of the page. It is kept in memory only, for each terminal, and counts for terminals that are opened from now on.",
+    ),
+    ConfigField(
         key="second_try",
         group="keystone",
         label="Second try when tests fail",

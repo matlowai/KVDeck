@@ -112,6 +112,7 @@ from kvlink.studio import agent_runs, full_card, line_ends, mailbox, old_answers
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
+from kvlink.studio.terminals import Terminals
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
 from kvlink.studio.guardrails import (
@@ -835,6 +836,7 @@ class StudioKernel:
         # Undoable StudioEvent log
         self.undo_stack: list[dict[str, Any]] = []
         self.agent_runs = AgentRuns(self)
+        self.terminals = Terminals(self)
         self._file_marks: dict[str, tuple[tuple[int, ...], str]] = {}  # of files in the undo list (`undo_marks.mark_now`)
 
         # External derived SQLite catalog
@@ -4851,10 +4853,11 @@ class StudioKernel:
         return newest
 
     def steps_that_stand(self) -> dict[str, dict[str, Any]]:
-        """Before a command of an agent: the newest step of each file that still holds what this step wrote."""
+        """Before a command of an agent: the newest step of each file that still holds what this step wrote. Not one that the person has kept
+        meanwhile: what comes after that waits for them anew."""
         with self._lock:
             return {
-                rel: e for rel, e in self._newest_steps().items() if undo_marks.mark_now(self, rel) == e["revert"]["wrote"][rel]
+                rel: e for rel, e in self._newest_steps().items() if undo_marks.mark_now(self, rel) == e["revert"]["wrote"][rel] and rel not in (e.get("run_kept") or ())
             }
 
     def saved_since(self, last: Sequence[dict[str, Any]]) -> set[str]:
@@ -18952,6 +18955,7 @@ class StudioKernel:
 
     def close(self) -> None:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
+        self.terminals.close_all()
         self.deck.note()
         self.undo_kept.close()
         self.shelf.close()

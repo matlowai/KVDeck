@@ -691,6 +691,8 @@ class CodingToolbox:
         tname = str(name or "").strip()
         read_now = self.kernel.in_the_project(files_read_by(tname, dict(args or {}), result))
         self.read_files |= read_now
+        if self.run is not None:
+            self.run.read |= read_now
         self.moved_files -= read_now
         changed = {f for f, was in before.items() if was != self._state_of(f)} | self.read_files.intersection(result.get("mutated_paths") or ())
         if changed and tname in OWN_CHANGES:
@@ -1372,6 +1374,7 @@ class CodingToolbox:
                         self.on_command_chunk(stream_name, ln)
         if self._end_now:
             stderr_txt = f"{stderr_txt}\n[{TAKEN_BACK} So the command was ended. What it had changed until then stays.]".lstrip()
+        self.kernel.terminals.note(cmd_str, getattr(self.kernel._doing, "by", ""), exit_code, "\n".join(filter(None, (stdout_txt.rstrip("\n"), stderr_txt.rstrip("\n")))))
         self.command_run_count += 1
         is_test_cmd = bool(re.search(r"\b(pytest|unittest|cargo\s+test|npm\s+test|vitest)\b", cmd_str))
         if is_test_cmd and exit_code == 0 and not timed_out:

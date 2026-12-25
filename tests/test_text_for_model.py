@@ -88,6 +88,8 @@ portable_api.py:build_immutable_workspace_manifest
 server.py:StudioRequestHandler.do_POST
 time_machine.py:StudioTimeMachineDB.inspect_turn_frame_with_drift
 hidden_marks.py:HiddenMarks._text
+agent_runs.py:AgentRuns._on_disk
+coding_workspace_api.py:get_git_before
 """
 # No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
 OWN = """
@@ -95,9 +97,12 @@ adapters.py:_inspect_helios_cgroup
 adapters.py:_parse_cgroup_memory_file
 adapters.py:_read_host_meminfo
 agent_runs.py:AgentRuns.shows_hidden
+server.py:StudioRequestHandler._handle_terminals
+terminals.py:Terminal._name_of
 agent_runs.py:Texts.note
 ordinary_harm.py:_ours
 agent_gateway.py:AgentTelemetryLog._load_existing
+terminals.py:somebody_else
 agent_gateway.py:AgentTelemetryLog.record
 arena.py:ArenaEngine.list_traces
 arena.py:ArenaEngine.load_trace

@@ -38,6 +38,7 @@ import { createTutorialEngineController } from "./modules/tutorial_engine.js";
 import { clientId as cockpitClient } from "./modules/cockpit_tools.js";
 import { createWebMCPController } from "./modules/webmcp.js";
 import { createAgentFiles } from "./modules/agent_files.js";
+import { changes } from "./modules/changes.js";
 import { createAgentsLine } from "./modules/agents_line.js";
 import {
   TIER0_CHECK_SUBTITLE,
@@ -1046,6 +1047,12 @@ async function openWorkspace(workspaceId, opts = {}) {
 async function showCode() {
   if (state.activeDoor !== "workspace" || skinHost.getActiveWorkspaceId() !== "code_ide") await openWorkspace("code_ide");
 }
+/** Ctrl+`: from anywhere it opens; in the code view it closes too. */
+async function showTerminal() {
+  const there = state.activeDoor === "workspace" && skinHost.getActiveWorkspaceId() === "code_ide";
+  await showCode();
+  skinHost.codeView.terminal.toggle(there ? undefined : true);
+}
 async function openInEditor(path, place) {
   await showCode();
   skinHost.openFile(path, place);
@@ -1171,7 +1178,8 @@ function takeNotices(studioState) {
       showToast(err.message, true);
       throw err;
     }),
-    more: b.list && (() => import("/kept_by_undo.js").then((m) => m.openKept(keptWith)).catch((err) => showToast(err.message, true))),
+    more: b.list ? () => import("/kept_by_undo.js").then((m) => m.openKept(keptWith)).catch((err) => showToast(err.message, true))
+      : b.call.includes("/agent/changes/undo") && (() => agentFiles.open()),
     close: b.close && (() => requestJson(b.close, { method: "PUT", body: b.body || {} }).catch((err) => showToast(err.message, true))),
   }));
   notices.setStanding(studioState?.notices, buttons);
@@ -1532,6 +1540,7 @@ function wireEvents() {
     onPlayPreviewSound: () => a11yCtrl?.playEarcon("stream_done"),
     onShortcutAction: (act) => {
       if (act === "file_search" || act === "cmd_palette_alt") cmdPalette?.open(act === "file_search" ? "files" : "commands");
+      else if (act === "terminal") showTerminal();
       else if (act === "prev_chat" || act === "next_chat") {
         const threads = state.studioState?.threads || [];
         if (threads.length < 2) return;
@@ -1560,6 +1569,8 @@ function wireEvents() {
   });
 
   rightSplit = createRightSplitStageController({
+    onReview: () => agentFiles.open(),
+    onTerminal: () => showTerminal(),
     timeline: () => skinHost?.timeline,
     state,
     onMountFile: async (path) => {
@@ -1699,6 +1710,7 @@ function wireEvents() {
     onDescribeView: () => a11yCtrl?.describeCurrentView(),
     files: () => skinHost.codeView.files(),
     onOpenFile: openInEditor,
+    onTerminal: () => showTerminal(),
     onSearchFiles: async () => {
       await showCode();
       skinHost.codeView.startSearch();
@@ -1735,9 +1747,7 @@ function wireEvents() {
 
   agentFiles = createAgentFiles({
     pane: { show: rightSplit.openView, close: rightSplit.closeView, shown: (id) => rightSplit.getState().open && rightSplit.getState().activeId === id },
-    list: async () => (await api.listFiles("", { includeHashes: false })).files.map((f) => f.path),
-    read: async (path) => (await api.readFile(path)).content,
-    edit: openInEditor,
+    changes, edit: openInEditor,
     onChange: () => firstPlace?.render(),
   });
   firstPlace = createFirstPlace({

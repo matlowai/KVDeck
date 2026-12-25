@@ -129,6 +129,25 @@ export async function requestJson(path, { method = "GET", body = undefined, sign
   return parsed;
 }
 
+/** POST, and `onLine(text)` for each line of the answer as it comes, until it ends or `signal` ends it. The next line waits until `onLine` is
+ *  done with this one, and so does the server: else what comes faster than the page can show it fills the memory. */
+export async function requestStream(path, { body = {}, signal, onLine }) {
+  const resp = await authFetch(path, { method: "POST", headers: buildHeaders(true), body: JSON.stringify(body), cache: "no-store", signal });
+  if (!resp.ok) {
+    const said = await resp.json().catch(() => ({}));
+    throw Object.assign(new Error(said.error || `HTTP ${resp.status}`), { status: resp.status });
+  }
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    const lines = (rest + value).split("\n");
+    rest = lines.pop();
+    for (const line of lines) if (line) await onLine(line);
+  }
+}
+
 export const api = {
   getCapabilities() {
     return requestJson("/api/studio/capabilities");

@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 SHARE = 100
-KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen", "who")
+KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen", "run_kept", "who")
 FILES = ("file_write", "multi_file_commit", "file_split")
 DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
 PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete", "thread_delete", "thread_rename", "thread_open", "kv_pin")
@@ -215,7 +215,7 @@ class UndoKept:
     def _sign(e: Mapping[str, Any]) -> tuple[Any, ...]:
         """What of a step can change."""
         rev = e["revert"]
-        return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps(e.get("left")), e["label"],
+        return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(e.get("run_kept")), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps(e.get("left")), e["label"],
                 len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
 
     def keep(self, look: bool = False) -> bool:

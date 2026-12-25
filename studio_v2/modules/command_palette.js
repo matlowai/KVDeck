@@ -45,6 +45,7 @@ export function createCommandPaletteController({
   files = async () => ({ paths: [], lately: [] }), // the files of the project, for Ctrl+P
   onOpenFile,
   onSearchFiles,
+  onTerminal,
 } = {}) {
   const $ = (id) => document.getElementById(id);
   let open = false;
@@ -80,6 +81,7 @@ export function createCommandPaletteController({
       { id: "door:guardrails", label: "Guardrails & Security Audit", category: "Doors", keywords: "guardrails audit security ro rw", action: () => onSwitchDoor?.("guardrails") },
       { id: "files:open", label: "Open a file by its name", category: "Files", keywords: "quick open go to", shortcut: "Ctrl+P", action: () => openPalette("files") },
       { id: "files:search", label: "Search in all files", category: "Files", keywords: "find text grep", shortcut: "Ctrl+Shift+F", action: () => onSearchFiles?.() },
+      { id: "files:terminal", label: "Terminal", category: "Files", keywords: "shell console bash output commands", shortcut: "Ctrl+`", action: () => onTerminal?.() },
       { id: "ws:chronicler", label: "Chronicler Manuscript (Prose + Craft)", category: "Workspaces", keywords: "novel book chronicler craft", action: () => onOpenWorkspace?.("chronicler") },
       { id: "ws:code_ide", label: "Files and code", category: "Workspaces", keywords: "code editor ide workbench tree search", action: () => onOpenWorkspace?.("code_ide") },
       { id: "ws:graph", label: "Knowledge Graph Explorer", category: "Workspaces", keywords: "graph entities sandbox", action: () => onOpenWorkspace?.("graph_explorer") },

@@ -290,13 +290,13 @@
               <button type="button" id="btn-split-timeline" class="btn btn-ghost btn-xs split-act-btn" title="Open timeline" aria-label="Open timeline">
                 <svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none" aria-hidden="true"><path d="M2 4h10M6 10h12M2 16h7M14 2v16"/></svg>
               </button>
-              <button type="button" id="btn-split-new-review" class="btn btn-ghost btn-xs split-act-btn" title="Open Git Review Tab" aria-label="Open Git Review Tab">
+              <button type="button" id="btn-split-new-review" class="btn btn-ghost btn-xs split-act-btn" title="Changes: by the agent, and since the last commit" aria-label="Changes">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
               </button>
               <button type="button" id="btn-split-new-preview" class="btn btn-ghost btn-xs split-act-btn" title="Open Local URL Preview Tab" aria-label="Open Local URL Preview Tab">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
               </button>
-              <button type="button" id="btn-split-new-terminal" class="btn btn-ghost btn-xs split-act-btn" title="Open Terminal &amp; Task Log" aria-label="Open Terminal &amp; Task Log">
+              <button type="button" id="btn-split-new-terminal" class="btn btn-ghost btn-xs split-act-btn" title="Terminal (Ctrl+`)" aria-label="Terminal">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
               </button>
               <button type="button" id="btn-split-maximize" class="btn btn-ghost btn-xs split-act-btn" aria-pressed="false" title="Maximize Pane (Ctrl+Shift+M)" aria-label="Maximize Pane">
@@ -611,6 +611,7 @@
               <div id="workspace-stage-tabs" class="workspace-stage-tabs" role="tablist" aria-label="Workspace tabs"></div>
               <div id="workspace-more-views" class="workspace-more-views is-hidden">
                 <button type="button" id="btn-workspace-preview" class="btn btn-ghost btn-sm" title="See the open HTML or Markdown file as a page">Preview</button>
+                <button type="button" id="btn-workspace-terminal" class="btn btn-ghost btn-sm" aria-pressed="false" title="Terminals, and the output of agents' commands (Ctrl+`)">Terminal</button>
                 <button type="button" id="btn-workspace-lab" class="btn btn-ghost btn-sm" aria-haspopup="menu" aria-expanded="false" title="Timeline, comparisons, and a close look at the model's memory">Lab ⌄</button>
                 <div id="workspace-lab-menu" class="workspace-lab-menu is-hidden" role="menu" aria-label="Lab"></div>
               </div>
@@ -625,6 +626,7 @@
             <aside id="workspace-files-drawer" class="workspace-files-drawer is-hidden" aria-label="Workspace Files">
               <div class="side-sheets" role="tablist" aria-label="Files and search">
                 <button type="button" id="btn-side-files" class="side-sheet-btn" role="tab" aria-selected="true" aria-controls="side-files" title="Files of this project (Ctrl+Shift+E)">Files</button>
+                <button type="button" id="btn-side-changes" class="side-sheet-btn" role="tab" aria-selected="false" aria-controls="side-changes" title="What the agent changed, and what is new since the last commit (Ctrl+Shift+G)">Changes</button>
                 <button type="button" id="btn-side-search" class="side-sheet-btn" role="tab" aria-selected="false" aria-controls="side-search" title="Search in all files (Ctrl+Shift+F)">Search</button>
               </div>
               <div id="side-search" class="side-sheet is-hidden" role="tabpanel" aria-labelledby="btn-side-search">
@@ -636,6 +638,7 @@
                 <div id="search-said" class="search-said" role="status"></div>
                 <div id="search-list" class="workspace-files-list" role="tree" tabindex="0" aria-label="Places found"></div>
               </div>
+              <div id="side-changes" class="side-sheet is-hidden" role="tabpanel" aria-labelledby="btn-side-changes"><div id="changes-list" class="change-list"></div></div>
               <div id="side-files" class="side-sheet" role="tabpanel" aria-labelledby="btn-side-files">
               <div class="workspace-files-head">
                 <input id="workspace-files-filter" type="search" class="input input-sm" placeholder="Find a file by its name" aria-label="Find a file by its name" />
@@ -645,8 +648,22 @@
               <div id="workspace-files-list" class="workspace-files-list" role="tree" tabindex="0" aria-label="Files of this project"></div>
               </div>
             </aside>
+            <div class="workspace-middle">
             <div id="workspace-skin-host" class="v2-skin-host"></div>
+            <div id="workspace-review" class="v2-skin-host change-file is-hidden" aria-label="One file with before and after"></div>
             <div id="workspace-companion-host" class="v2-skin-host is-hidden"></div>
+              <section id="workspace-bottom" class="workspace-bottom is-hidden" aria-label="Terminals and output">
+                <div id="terminal-resizer" class="terminal-resizer" role="separator" aria-orientation="horizontal" aria-label="Height of the terminal" tabindex="0"></div>
+                <div class="terminal-head">
+                  <div id="terminal-tabs" class="terminal-tabs" role="tablist" aria-label="Terminals and output"></div>
+                  <button type="button" id="btn-terminal-new" class="btn btn-ghost btn-xs" title="New terminal" aria-label="New terminal">+</button>
+                  <button type="button" id="btn-terminal-close" class="btn btn-ghost btn-xs" title="Close the panel (Ctrl+`). The shells go on" aria-label="Close the panel, the shells go on">×</button>
+                </div>
+                <div id="terminal-said" class="terminal-said" role="status" hidden></div>
+                <div id="terminal-body" class="terminal-body"><div id="terminal-output" class="terminal-output is-hidden" tabindex="0" aria-label="Output of commands"></div></div>
+                <div id="terminal-keys" class="terminal-keys" role="toolbar" aria-label="Keys that a phone does not have"></div>
+              </section>
+            </div>
             <aside id="workspace-chat-drawer" class="workspace-chat-drawer is-hidden" aria-label="Workspace Chat Drawer">
               <div class="workspace-chat-head">
                 <span>Chat alongside workspace</span>

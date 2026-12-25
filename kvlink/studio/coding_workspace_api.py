@@ -11,6 +11,7 @@ Zero third-party dependencies, zero git mutations, zero rogue worktrees.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -127,6 +128,8 @@ def get_git_summary(workspace_root: Path) -> dict[str, Any]:
             "files": [],
         }
 
+    _, inside, _ = _run_git(root, ["rev-parse", "--show-prefix"])  # Git names files from the top of its folder, and the project may lie below
+    inside = inside.strip()
     _, branch_out, _ = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch_out.strip() or "HEAD"
 
@@ -163,9 +166,12 @@ def get_git_summary(workspace_root: Path) -> dict[str, Any]:
         if not path_part or path_part in seen:
             continue
         seen.add(path_part)
+        added, deleted = numstat.get(path_part, (0, 0))
+        if not path_part.startswith(inside) or path_part.startswith(f"{inside}.kvstudio/"):
+            continue  # not of this project, or KVDeck's own
+        path_part = path_part[len(inside):]
 
         status_code = "??" if xy == "??" else (xy.strip() or "M")
-        added, deleted = numstat.get(path_part, (0, 0))
         if status_code == "??" and added == 0 and deleted == 0:
             try:
                 _, safe_p = resolve_safe_workspace_path(root, path_part)
@@ -194,6 +200,21 @@ def get_git_summary(workspace_root: Path) -> dict[str, Any]:
         "deletions": total_del,
         "files": files,
     }
+
+
+def get_git_before(workspace_root: Path, rel_path: str) -> dict[str, Any]:
+    """A file as it was committed last and as it is now, for the person. None: there is none, or it is no text."""
+    root = Path(workspace_root).resolve()
+    name, place = resolve_safe_workspace_path(root, rel_path)
+    out: dict[str, Any] = {"ok": True, "before": None, "now": None}
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        got = git_safe.run(root, "show", f"HEAD:./{name}", timeout=GIT_TIMEOUT_S)
+        if got.returncode == 0 and b"\0" not in got.stdout[:4096]:
+            out["before"] = got.stdout.decode("utf-8", errors="replace")
+    with contextlib.suppress(OSError):
+        raw = place.read_bytes()
+        out["now"] = None if b"\0" in raw[:4096] else raw.decode("utf-8", errors="replace")
+    return out
 
 
 def get_git_file_diff(

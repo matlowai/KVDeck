@@ -21,6 +21,7 @@ import subprocess
 import time
 import urllib.parse
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
@@ -55,6 +56,7 @@ class Run:
         self.seen = False  # the line about it was closed
         self.not_back: list[str] = []  # what Undo cannot take back
         self.wrote = False  # to files, as far as Undo can take it back
+        self.read: set[str] = set()  # files that it has read
         self.beside: set[str] = set()  # runs that were at work at the same time
         self.against: list[str] = []  # files that a command wrote although a rule forbids it to agents
 
@@ -113,6 +115,10 @@ def _files_of(step: Mapping[str, Any]) -> dict[str, str]:
     return step["revert"].get("wrote") or {} if step["kind"] in ("file_write", "multi_file_commit") else {}
 
 
+def _as_text(data: Optional[bytes]) -> Optional[str]:
+    return None if data is None or b"\0" in data[:4096] else data.decode("utf-8", errors="replace")
+
+
 def _some(names: Collection[str], most: int = 2) -> str:
     named = [shown_name(n) for n in list(names)[:most]]
     return ", ".join(named) + (f" and {len(names) - most} more" if len(names) > most else "")
@@ -123,6 +129,7 @@ class AgentRuns:
         self.kernel = kernel
         self._now: dict[str, Run] = {}
         self._ended: dict[str, Run] = {}
+        self._last: Optional[Run] = None
         self._back: Optional[dict[str, Any]] = None  # the steps that `undo` took back last. The texts are on the shelf (`undo_shelf`)
 
     # --- a run ---
@@ -133,7 +140,7 @@ class AgentRuns:
             for other in self._now.values():
                 other.beside.add(run.id)
                 run.beside.add(other.id)
-            self._now[run.id] = run
+            self._now[run.id] = self._last = run
         self._keep(look=True)  # a file can be hidden since the last look, by a rules file written by hand
         return run
 
@@ -554,14 +561,16 @@ class AgentRuns:
     # --- what a run changed, and Undo for all of it ---
 
     def _steps(self, run_id: str) -> list[dict[str, Any]]:
-        return [e for e in self.kernel.undo_stack if e.get("run") == run_id and not e["reverted"]]
+        """`run_id`: one run, or several with "+" between them."""
+        runs = run_id.split("+")
+        return [e for e in self.kernel.undo_stack if e.get("run") in runs and not e["reverted"]]
 
     def _newest(self) -> str:
         return next((e["run"] for e in reversed(self.kernel.undo_stack) if e.get("run")), "")
 
     def _changes(self, run_id: str) -> tuple[dict[str, tuple[Optional[bytes], str, Optional[int]]], list[str]]:
         """Each file of the run: what stood there before it, the mark of what the run left there, its rights. And the files where somebody else
-        wrote in between: to set those back would take that away too."""
+        wrote in between: to set those back would take that away too. A file that the person kept while the run was at work begins there."""
         out: dict[str, tuple[Optional[bytes], str, Optional[int]]] = {}
         broken: set[str] = set()
         for e in self._steps(run_id):
@@ -570,13 +579,97 @@ class AgentRuns:
             if not wrote:
                 continue
             for name, data in self.kernel._files_before(e).items():
-                if name in out:
+                if name in (e.get("run_kept") or ()):
+                    out.pop(name, None)
+                    broken.discard(name)
+                elif name in out:
                     if second_try._mark(data) != out[name][1]:
                         broken.add(name)
                     out[name] = out[name][0], wrote.get(name, ""), rights.get(name) if out[name][2] is None else out[name][2]
                 else:
                     out[name] = data, wrote.get(name, ""), rights.get(name)
         return out, sorted(broken & out.keys())
+
+    # --- file by file: the person looks at each and keeps it, or takes it back ---
+
+    def _waiting(self) -> dict[str, str]:
+        """Files that agents changed and the person has not kept, and the runs that did it since the file was kept last."""
+        out: dict[str, list[str]] = {}
+        for e in self.kernel.undo_stack:
+            if e.get("run") and not e["reverted"]:
+                for f in _files_of(e):
+                    if f in (e.get("run_kept") or ()):
+                        out.pop(f, None)
+                    elif e["run"] not in out.setdefault(f, []):
+                        out[f].append(e["run"])
+        return {f: "+".join(runs) for f, runs in out.items()}
+
+    def waiting(self) -> dict[str, Any]:
+        """For the person: these files, with what is new in them. `read`: what the last run has read besides."""
+        k, rows = self.kernel, []
+        with k._lock:
+            waiting = self._waiting()
+            for runs in dict.fromkeys(waiting.values()):
+                (files, broken), steps = self._changes(runs), self._steps(runs)
+                moved = {new: old for e in steps for old, new in (e["revert"].get("moved") or {}).items()}
+                for f in (f for f in files if waiting.get(f) == runs):
+                    was, mark, _ = files[f]
+                    there = undo_marks.mark_now(k, f)
+                    if undo_marks.mark(was) == there or not there and f in moved.values():
+                        continue  # it has its old text again, or stands in the list under its new name
+                    before, now = _as_text(files.get(moved.get(f, f), (was,))[0]), self._on_disk(f)
+                    old, new = Counter((before or "").splitlines()), Counter((now or "").splitlines())
+                    held = "It may be the only copy of a text that is gone." if mark == undo_marks.STAYS else "Somebody changed it since." if there != mark or f in broken else ""
+                    rows.append({"path": f, "was": moved.get(f, ""), "new": was is None and f not in moved, "gone": not there, "held": held,
+                                 "added": (new - old).total(), "removed": (old - new).total(), "ts": max(e["ts"] for e in steps if f in _files_of(e))})
+            read = sorted(self._last.read - {r["path"] for r in rows}) if self._last is not None else []
+            return {"ok": True, "files": sorted(rows, key=lambda r: -r["ts"]), "read": read, "works": bool(self._now)}
+
+    def before_and_now(self, name: str) -> tuple[Optional[str], Optional[str]]:
+        """A waiting file as it was before the agent, and as it is on the disk. None: there is no such file, or it is no text."""
+        with self.kernel._lock:
+            runs = self._waiting().get(name, "")
+            moved = next((old for e in self._steps(runs) for old, new in (e["revert"].get("moved") or {}).items() if new == name), name)
+            return _as_text(self._changes(runs)[0].get(moved, (None,))[0]), self._on_disk(name)
+
+    def _on_disk(self, name: str) -> Optional[str]:
+        try:
+            return _as_text(self.kernel.guardrails.check_file_access(name, op="read", actor="human")[0].read_bytes())
+        except (OSError, PermissionError):
+            return None
+
+    def keep_files(self, names: Collection[str]) -> dict[str, Any]:
+        """The person has looked at these changes and keeps them. They can still be taken back step by step."""
+        with self.kernel._lock:
+            names = self._with_moves(names)
+            for e in self.kernel.undo_stack:
+                if e.get("run") and not e["reverted"] and (its := _files_of(e).keys() & names):
+                    e["run_kept"] = sorted({*(e.get("run_kept") or ()), *its})
+            done = {e["run"] for e in self.kernel.undo_stack if e.get("run")} - {r for runs in self._waiting().values() for r in runs.split("+")}
+            for run_id in done & {*self._ended, *(e["run"] for e in self.kernel.undo_stack if e.get("run") and not e.get("run_seen"))}:
+                self.seen(run_id)  # the line above the page has nothing left to ask
+        self._keep()
+        self.kernel.emit("state_sync", {"reason": "kept_changes"})
+        return {"ok": True}
+
+    def undo_files(self, names: Collection[str]) -> dict[str, Any]:
+        """Take back what agents did to these files since the person kept them last."""
+        with self.kernel._lock:
+            waiting, names = self._waiting(), self._with_moves(names)
+            groups: dict[str, set[str]] = {}
+            for f in names & waiting.keys():
+                groups.setdefault(waiting[f], set()).add(f)
+            if not groups:
+                return {"ok": False, "code": "NOTHING", "error": "There is nothing to take back."}
+            all_said = [self.undo(runs, only) for runs, only in groups.items()]
+        ok = any(r["ok"] for r in all_said)
+        text = " ".join(r.get("text") or r.get("error") or "" for r in all_said)
+        return {"ok": ok, "text": text} if ok else {"ok": False, "code": all_said[0]["code"], "error": text}
+
+    def _with_moves(self, names: Collection[str]) -> set[str]:
+        """A file that was moved is one change under two names."""
+        pairs = [pair for e in self.kernel.undo_stack if e.get("run") for pair in (e["revert"].get("moved") or {}).items()]
+        return {*names, *(f for pair in pairs if {*pair} & {*names} for f in pair)}
 
     def what_changed(self, run_id: str) -> str:
         """One line for the person. Empty if the run changed nothing."""
@@ -606,8 +699,8 @@ class AgentRuns:
         with self.kernel._lock:
             back = self.kernel.shelf.lines()
             for undo, text in back:
-                out.append({"text": text, "button": "Bring it back", "call": f"/api/studio/agent/changes/again?run={undo}",
-                            "close": f"/api/studio/agent/changes/seen?run={undo}", "list": True})
+                out.append({"text": text, "button": "Bring it back", "call": f"/api/studio/agent/changes/again?run={urllib.parse.quote(undo)}",
+                            "close": f"/api/studio/agent/changes/seen?run={urllib.parse.quote(undo)}", "list": True})
             done = {undo for undo, _ in back} | ({self._back["run"]} if self._back else set())
             if self._now:
                 return out
@@ -633,16 +726,18 @@ class AgentRuns:
         self._keep()
         return {"ok": True}
 
-    def undo(self, run_id: str) -> dict[str, Any]:
-        """Take back what this run did to the files. A file that somebody changed since, or in between, stays as it is and is named."""
+    def undo(self, run_id: str, only: Optional[Collection[str]] = None) -> dict[str, Any]:
+        """Take back what this run did to the files. A file that somebody changed since, or in between, stays as it is and is named.
+        `run_id`: see `_steps`. `only`: these files; without it all that the person has not kept."""
         from kvlink.studio.kernel import RevisionConflictError
 
         k = self.kernel
         with k._lock:
-            if run_id in self._now:
+            if self._now.keys() & {*run_id.split("+")}:
                 return {"ok": False, "code": "STILL_RUNS", "error": "The agent is still at work. Stop it first."}
             files, broken = self._changes(run_id)
             own_steps = [e for e in self._steps(run_id) if _files_of(e)]
+            rest = files.keys() - only if only is not None else ()
             command = {f for e in own_steps for f in e["revert"].get("command") or ()}
             copies = {f for f, (_, mark, _) in files.items() if mark == undo_marks.STAYS}
             large, room = set(), _room()  # what is taken back is held, for "Bring it back"
@@ -654,7 +749,7 @@ class AgentRuns:
                 closed = {f for f in files if f in broken or self._closed(f)}
             while True:
                 try:
-                    return self._undo(run_id, files, own_steps, command, closed, copies, large, unkept, why)
+                    return self._undo(run_id, files, own_steps, command, closed, copies, large, unkept, why, rest)
                 except NotKept as e:  # without these, then. That can hold up others too
                     unkept, why = unkept | set(e.files), e.why
                 except RevisionConflictError as e:
@@ -665,12 +760,14 @@ class AgentRuns:
                     return {"ok": False, "code": "NOT_POSSIBLE", "error": f"A file could not be written ({e.strerror}). Nothing was taken back."}
 
     def _undo(self, run_id: str, files: dict[str, tuple[Optional[bytes], str, Optional[int]]], own_steps: list[dict[str, Any]], command: set[str],
-              closed: set[str], copies: set[str], large: set[str], unkept: set[str], why: str) -> dict[str, Any]:
-        """`closed`, `copies`, `large`, `unkept`: files that stay, each for its reason."""
+              closed: set[str], copies: set[str], large: set[str], unkept: set[str], why: str, rest: Collection[str] = ()) -> dict[str, Any]:
+        """`closed`, `copies`, `large`, `unkept`: files that stay, each for its reason. `rest`: files that nobody wants back."""
         k = self.kernel
+        kept_in = {e["id"]: {*(e.get("run_kept") or ())} for e in own_steps}
+        undo = f"{run_id} {time.time_ns()}" if rest or any(kept_in.values()) else run_id  # a second Undo of the same run is one of its own, with its own "Bring it back"
         with k._lock:
             copies = set(copies)
-            stay = closed | copies | large | unkept
+            stay = closed | copies | large | unkept | {*rest}
             more = {""}
             while more:  # what stays can be the reason why another has to
                 going = {f for f, (was, _, _) in files.items() if was is None and f not in stay}
@@ -678,15 +775,15 @@ class AgentRuns:
                 already = {f for f, (was, mark, _) in files.items() if now[f] == undo_marks.mark(was) != mark} - stay  # an Undo that was broken off did it, or the person
                 more = {f for f in files if now[f] != files[f][1]} - stay - already
                 if not more:
-                    old = {f"{e['id']} {f}": (d, _files_of(e).get(f, "")) for e in own_steps for f, d in k._files_before(e).items() if f in stay}
+                    old = {f"{e['id']} {f}": (d, _files_of(e).get(f, "")) for e in own_steps for f, d in k._files_before(e).items() if f in stay | kept_in[e["id"]]}
                     # What stood in a file before the run may have been packed or copied before the run changed it, not later.
-                    changed = max((i for i, e in enumerate(own_steps) for f, d in k._files_before(e).items() if d and f in stay), default=-1)
+                    changed = max((i for i, e in enumerate(own_steps) for f, d in k._files_before(e).items() if d and f in stay | kept_in[e["id"]]), default=-1)
                     early = any(d is None and f in command for e in own_steps[:changed + 1] for f, d in k._files_before(e).items())
                     made = {f for f in command if early and f in files and files[f][0] is None}
                     more = set(undo_marks.only_copies(old, {f: m for f, m in now.items() if f not in stay}, command, made))
                     copies |= more
                 stay |= more
-            others = sorted(stay - copies - large - unkept)
+            others = sorted(stay - copies - large - unkept - {*rest})
             kept = " ".join(f"{_some(sorted(names))} {reason}." for names, reason in (
                 (others, "changed since, so it stays as it is"), (copies, "may be the only copy of a text that is gone, so it stays"),
                 (large, "is too large to take back now, so it stays"), (unkept, f"could not be kept first, because {why}, so it stays")) if names)
@@ -698,23 +795,24 @@ class AgentRuns:
             between: dict[str, dict[str, bytes]] = {}  # what stood in a file while the run went on
             for e in own_steps:
                 for f, d in k._files_before(e).items():
-                    if d is not None and f in back and d != before[f]:
+                    if d is not None and f in back and f not in kept_in[e["id"]] and d != before[f]:
                         between.setdefault(f, {})[undo_marks.mark(d)] = d
             k._put_files({f: d for f, d in before.items() if f not in already}, marks={f: v[1] for f, v in back.items()},
-                         keep=lambda was, put: k.shelf.keep(run_id, "Undo of a run of the agent", was, put, moved, {f: v[2] for f, v in back.items()}, {f: d.values() for f, d in between.items()}))
+                         keep=lambda was, put: k.shelf.keep(undo, "Undo of a run of the agent", was, put, moved, {f: v[2] for f, v in back.items()}, {f: d.values() for f, d in between.items()}))
             self._set_rights({f: v[2] for f, v in back.items()})
             changed_steps, stays = [], sorted({*stay, *self._left(run_id)})
             for e in self._steps(run_id):
                 own = _files_of(e)
-                if own and not own.keys() & stay:
+                here = stay | kept_in.get(e["id"], set())
+                if own and not own.keys() & here:
                     e["reverted"] = True
                     changed_steps.append((e, None))
-                elif own and own.keys() - stay:
+                elif own and own.keys() - here:
                     changed_steps.append((e, e["revert"]))
-                    e["revert"] = {**e["revert"], "files": [f for f in e["revert"]["files"] if f["path"] in stay], "wrote": {f: m for f, m in own.items() if f in stay}}
+                    e["revert"] = {**e["revert"], "files": [f for f in e["revert"]["files"] if f["path"] in here], "wrote": {f: m for f, m in own.items() if f in here}}
             text = " ".join(filter(None, [f"Taken back: {_some([f for f in back if f not in moved.values()] or list(back), 4)}.", kept]))
-            self._back = {"run": run_id, "steps": changed_steps}
-            self._offer(run_id, text)
+            self._back = {"run": undo, "steps": changed_steps}
+            self._offer(undo, text)
         self._show(before, "undo:agent_run")
         return {"ok": True, "text": text, "stays": stays}
 
