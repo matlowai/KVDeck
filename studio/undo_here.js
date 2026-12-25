@@ -39,7 +39,7 @@ export function mountUndo({ textarea, undoButton, redoButton, file, settled, las
   function here() {
     const f = file();
     if (!f) return null;
-    if (!histories.has(f.path)) histories.set(f.path, { text: textarea.value, back: [], forth: [], saves: 0, kind: "", at: 0 });
+    if (!histories.has(f.path)) histories.set(f.path, { text: textarea.value, back: [], forth: [], saves: 0, kind: "", at: 0, letters: 0 });
     return histories.get(f.path);
   }
 
@@ -59,13 +59,13 @@ export function mountUndo({ textarea, undoButton, redoButton, file, settled, las
     if (now !== h.text) {
       const kind = kindOf(type);
       const last = h.back.at(-1);
-      const goesOn = kind && kind === h.kind && Date.now() - h.at < 1000 && last && last.was.length + last.is.length < 40;
+      const goesOn = kind && kind === h.kind && Date.now() - h.at < 1000 && last && h.letters < 40;
       if (goesOn) {
         h.back.pop();
         h.back.push(change(h.text.slice(0, last.at) + last.was + h.text.slice(last.at + last.is.length), now));
       } else h.back.push(change(h.text, now));
       if (h.back.length > MOST) h.back.shift();
-      Object.assign(h, { text: now, forth: [], kind, at: Date.now() });
+      Object.assign(h, { text: now, forth: [], kind, at: Date.now(), letters: goesOn ? h.letters + 1 : 1 }); // counted, because with several cursors a letter changes much
       warned = null;
     }
     show();

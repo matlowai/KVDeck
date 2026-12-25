@@ -6408,6 +6408,7 @@ class StudioKernel:
         if eff_view.principal == "agent":  # the person sees the whole file, to mark places in it
             text = self.as_model_reads(rel_posix, text)
         chash = _content_hash(text)
+        hidden_lines = self._hidden_lines(rel_posix, text) if eff_view.principal == "human" else []
         if truncated:
             text = text + "\n# ... [truncated at 120,000 bytes]\n"
         brick = self._find_brick_by_path(rel_posix)
@@ -6430,7 +6431,21 @@ class StudioKernel:
             "kv_tier": brick["tier"] if brick else None,
             "brick_id": brick["id"] if brick else None,
             "page_info": page_info,
+            **({"hidden_lines": hidden_lines} if hidden_lines else {}),
         }
+
+    def _hidden_lines(self, rel_posix: str, text: str) -> list[list[int]]:
+        """First and last line of each passage of this file that the person cut out, to show it in an editor. `text` is the whole file."""
+        name = self._cut_path(rel_posix)
+        if not self._cuts.touches(name):
+            return []
+        try:
+            gaps = self._after_cuts(name, text).gaps
+        except cuts.CutUnclear:  # then nothing of the file is loaded, and the person is asked
+            return []
+
+        firsts = [line_ends.plain(text[:a]).count("\n") + 1 for a, _ in gaps]
+        return [[first, first + line_ends.plain(text[a:b]).rstrip("\n").count("\n")] for first, (a, b) in zip(firsts, gaps)]
 
     def _moved_to(self, rel_posix: str, text_hash: str, typed: str) -> dict[str, str]:
         """For the person: where a file is that is gone from this path, if that is sure, and the hash of its text if that is new.

@@ -378,7 +378,7 @@ const cut = (a, b) => skin.slice(skin.indexOf(a), skin.indexOf(b, skin.indexOf(a
 const guard = cut("  const saveConflict = ", "\n\n");
 const page = SKIN === "code_ide"
   ? new Function("mountSaveConflict", "container", "textarea", "statusLeft", "sdk", "nothing",
-      `let currentFile = null, highlightRange, activeTab = "editor"; const updateEditorHeader = nothing, renderGutter = nothing, refreshPreview = nothing;
+      `let currentFile = null, highlightRange, activeTab = "editor"; const updateEditorHeader = nothing, renderGutter = nothing, refreshPreview = nothing, setWrap = nothing, box = null;
       const undoHere = { opened() {}, saved() {} };  // has its own tests
       ${guard}\n${cut("  async function openFile", "  async function exciseSelection")}
       return { open: openFile, save: saveCurrentFile, file: () => currentFile };`)(mountSaveConflict, container, textarea, statusLeft, sdk, nothing)

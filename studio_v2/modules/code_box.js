@@ -1,0 +1,323 @@
+/**
+ * The editor of the code view: CodeMirror in the place of a plain text field.
+ *
+ * The field stays in the page, unseen. Its text, selection and focus are led to CodeMirror, and what is typed there is told as an `input`
+ * of the field. So saving, unsaved texts (/save_conflict.js), Undo (/undo_here.js) and cutting work with either, and if this file or
+ * CodeMirror cannot be loaded, the plain field is still there.
+ *
+ * Undo is not CodeMirror's: ours goes on after a save, and back over the steps of the agent.
+ */
+import { look } from "./code_box_look.js";
+
+const WORDS = {
+  Find: "Find", next: "Next", previous: "Previous", all: "Mark all", "match case": "Same case", regexp: "Pattern (regular expression)", "by word": "Whole words",
+  replace: "Replace", "replace all": "Replace all", close: "Close", "Go to line": "Go to line", go: "Go",
+};
+
+const CODEMIRROR = new URL("../vendor/codemirror.js", import.meta.url).href;
+export const isMarkup = (path) => /\.(md|markdown|mdx|txt)$/i.test(path || "");
+
+/** `kind` of a change for Undo: letters that follow each other go back as one word. */
+export function inputTypeOf(event = "") {
+  if (event.startsWith("input.type")) return "insertText";
+  return event.startsWith("delete") ? "deleteContentBackward" : "";
+}
+
+/** The part that differs, so that a new text leaves the marks, the folds and the place on the screen alone where it is the same. */
+export function smallestChange(from, to) {
+  if (from === to) return null;
+  const most = Math.min(from.length, to.length);
+  let start = 0;
+  while (start < most && from.charCodeAt(start) === to.charCodeAt(start)) start++;
+  let end = 0;
+  while (end < most - start && from.charCodeAt(from.length - 1 - end) === to.charCodeAt(to.length - 1 - end)) end++;
+  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) };
+}
+
+/** Two or four blanks, or a Tab: what the lines of this text begin with. Without any: two. */
+export function indentOf(text) {
+  const steps = new Map();
+  let last = 0;
+  for (const line of text.slice(0, 200000).split("\n")) {
+    if (!line.trim()) continue;
+    if (line[0] === "\t") {
+      steps.set("\t", (steps.get("\t") || 0) + 1);
+      continue;
+    }
+    const now = line.length - line.trimStart().length;
+    const step = now - last;
+    if (step === 2 || step === 4 || step === 8) steps.set(" ".repeat(step), (steps.get(" ".repeat(step)) || 0) + 1);
+    last = now;
+  }
+  return [...steps].sort((a, b) => b[1] - a[1])[0]?.[0] || "  ";
+}
+
+/**
+ * @param field  the <textarea>
+ * @param place    ({line, column, cursors, selected, language, indent}): for the status line, when the cursor or the file is another one
+ * @param wrapping (on): long lines are broken now, or not any more
+ */
+export async function createCodeBox(field, { place = () => {}, wrapping = () => {} } = {}) {
+  const cm = await import(CODEMIRROR);
+  const { EditorView, EditorState, Compartment, Decoration, GutterMarker, StateEffect, StateField, keymap } = cm;
+  const parts = Object.fromEntries(["language", "rights", "wrap", "indent", "name"].map((n) => [n, new Compartment()]));
+  const places = new Map(); // path -> where the person was in it
+  let path = "";
+  let language = "";
+  let ours = false; // a change that nobody typed
+  let known = { doc: null, text: "" };
+
+  // ---- what the model has of this file, and lines that somebody points at ----
+  class Bar extends GutterMarker {
+    constructor(tier) { super(); this.tier = tier; }
+    eq(other) { return other.tier === this.tier; }
+    toDOM() {
+      const bar = document.createElement("span");
+      bar.className = `code-has ${this.tier}`;
+      bar.title = "The model has this line in its memory";
+      return bar;
+    }
+  }
+  class Hidden extends GutterMarker {
+    eq(other) { return other instanceof Hidden; }
+    toDOM() {
+      const bar = document.createElement("span");
+      bar.className = "code-has code-has-not";
+      bar.title = "Hidden from the model";
+      return bar;
+    }
+  }
+  const hiddenHere = new Hidden();
+  const setTier = StateEffect.define();
+  const setHidden = StateEffect.define();
+  const setLines = StateEffect.define();
+  const tier = StateField.define({
+    create: () => null,
+    update: (now, tr) => tr.effects.reduce((v, e) => (e.is(setTier) ? e.value && new Bar(e.value) : v), now),
+  });
+  /** Whole lines with a mark, told as [[first, last], ...]. They move along when something is typed above them. */
+  const markedLines = (effect, attributes) => {
+    const mark = Decoration.line({ attributes });
+    return StateField.define({
+      create: () => Decoration.none,
+      update(now, tr) {
+        for (const e of tr.effects) {
+          if (!e.is(effect)) continue;
+          const doc = tr.state.doc, marks = [];
+          for (const [first, last] of e.value) for (let n = first; n <= Math.min(last, doc.lines); n++) marks.push(mark.range(doc.line(n).from));
+          return Decoration.set(marks, true);
+        }
+        return now.map(tr.changes);
+      },
+      provide: (f) => EditorView.decorations.from(f),
+    });
+  };
+  const shownLines = markedLines(setLines, { class: "code-shown" });
+  const hiddenLines = markedLines(setHidden, { class: "code-hidden", title: "Hidden from the model" });
+  const memory = cm.gutter({
+    class: "code-memory",
+    lineMarker(view, line) {
+      let hidden = false;
+      view.state.field(hiddenLines).between(line.from, line.from, () => { hidden = true; });
+      return hidden ? hiddenHere : view.state.field(tier);
+    },
+    lineMarkerChange: (update) => [tier, hiddenLines].some((f) => update.startState.field(f) !== update.state.field(f)),
+    initialSpacer: () => new Bar(""),
+  });
+
+  // ---- the field ----
+  function toField(ev, more = {}) {
+    const copy = new ev.constructor(ev.type, {
+      key: ev.key, code: ev.code, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey, altKey: ev.altKey, shiftKey: ev.shiftKey,
+      clientX: ev.clientX, clientY: ev.clientY, inputType: ev.inputType, cancelable: true, bubbles: false, ...more,
+    });
+    field.dispatchEvent(copy);
+    if (copy.defaultPrevented) ev.preventDefault();
+    return copy.defaultPrevented;
+  }
+  const events = EditorView.domEventHandlers({
+    keydown: (ev) => (ev.ctrlKey || ev.metaKey) && /^[szy]$/i.test(ev.key) && toField(ev),
+    beforeinput: (ev) => /^history/.test(ev.inputType) && toField(ev),
+    contextmenu: (ev) => toField(ev),
+  });
+
+  function tellPlace() {
+    const { doc, selection } = view.state;
+    const { head, empty } = selection.main;
+    const line = doc.lineAt(head);
+    const selected = selection.ranges.reduce((n, r) => n + r.to - r.from, 0);
+    place({ line: line.number, column: head - line.from + 1, cursors: selection.ranges.length, selected: empty ? 0 : selected, language, indent: view.state.facet(cm.indentUnit), path });
+  }
+
+  const box = document.createElement("div");
+  box.className = "code-box";
+  field.after(box);
+  const view = new EditorView({
+    parent: box,
+    state: EditorState.create({
+      doc: field.value,
+      extensions: [
+        cm.Prec.highest(events),
+        ...look(cm),
+        keysOf(cm, keymap, () => setWrap(!wrapped)),
+        tier, shownLines, hiddenLines, memory,
+        cm.lineNumbers(), cm.highlightActiveLineGutter(), cm.foldGutter({ openText: "⌄", closedText: "›" }), cm.codeFolding(),
+        cm.highlightSpecialChars(), cm.drawSelection(), cm.dropCursor(), cm.highlightActiveLine(), cm.rectangularSelection(), cm.crosshairCursor(),
+        cm.indentOnInput(), cm.bracketMatching(), cm.closeBrackets(), cm.autocompletion(), cm.highlightSelectionMatches(), cm.search({ top: true }), howMany(cm), EditorState.phrases.of(WORDS),
+        EditorState.allowMultipleSelections.of(true),
+        EditorState.languageData.of(() => [{ autocomplete: cm.completeAnyWord }]),
+        parts.language.of([]), parts.rights.of([]), parts.wrap.of([]), parts.indent.of([]), parts.name.of([]),
+        cm.placeholder("Open a file at the left. Its text appears here."),
+        EditorView.updateListener.of((u) => {
+          if (u.docChanged && !ours) {
+            const type = inputTypeOf(u.transactions.map((tr) => tr.annotation(cm.Transaction.userEvent)).find(Boolean));
+            field.dispatchEvent(new InputEvent("input", { inputType: type }));
+          }
+          if (u.docChanged || u.selectionSet) tellPlace();
+        }),
+      ],
+    }),
+  });
+
+  function change(spec) {
+    ours = true;
+    try { view.dispatch(spec); } finally { ours = false; }
+  }
+  let readOnly = false;
+  const rights = () => change({ effects: parts.rights.reconfigure(EditorState.readOnly.of(readOnly || !path)) });
+
+  Object.defineProperties(field, {
+    value: {
+      configurable: true,
+      get() {
+        if (known.doc !== view.state.doc) known = { doc: view.state.doc, text: view.state.doc.toString() };
+        return known.text;
+      },
+      set(text) {
+        if (path) places.set(path, { selection: view.state.selection, top: view.scrollDOM.scrollTop });
+        const changes = smallestChange(field.value, String(text ?? "").replace(/\r\n?/g, "\n"));
+        if (changes) change({ changes });
+      },
+    },
+    selectionStart: { configurable: true, get: () => view.state.selection.main.from },
+    selectionEnd: { configurable: true, get: () => view.state.selection.main.to },
+    readOnly: { configurable: true, get: () => readOnly, set(on) { readOnly = Boolean(on); rights(); } },
+    focus: { configurable: true, value: () => view.focus() },
+    setSelectionRange: {
+      configurable: true,
+      value(from, to) {
+        const end = view.state.doc.length;
+        change({ selection: { anchor: Math.min(from, end), head: Math.min(to, end) }, scrollIntoView: true });
+      },
+    },
+  });
+  field.hidden = true;
+
+  let wrapped = false;
+  function setWrap(on) {
+    wrapped = on;
+    change({ effects: parts.wrap.reconfigure(on ? EditorView.lineWrapping : []) });
+    wrapping(on);
+  }
+  rights();
+
+  async function setLanguage(of) {
+    const found = cm.LanguageDescription.matchFilename(cm.languages, of.split("/").pop());
+    const support = found ? await found.load() : [];
+    if (of !== path) return; // another file meanwhile
+    language = found?.name || "Plain text";
+    change({ effects: parts.language.reconfigure(support) });
+    tellPlace();
+  }
+
+  return {
+    view,
+    setWrap,
+    /** This file is in the field now. Where the person was in it before is shown again. */
+    async opened(now) {
+      if (now === path) return;
+      path = now;
+      const unit = indentOf(field.value);
+      const { selection, top = 0 } = places.get(now) || {};
+      const end = view.state.doc.length;
+      const fits = selection && selection.ranges.every((r) => r.to <= end);
+      change({
+        selection: fits ? selection : { anchor: 0 },
+        effects: [
+          parts.indent.reconfigure([cm.indentUnit.of(unit), EditorState.tabSize.of(unit === "\t" ? 4 : unit.length)]),
+          parts.name.reconfigure(EditorView.contentAttributes.of({ "aria-label": `Text of ${now}` })),
+          setLines.of([]),
+        ],
+      });
+      rights();
+      view.requestMeasure({ read: () => {}, write: () => { view.scrollDOM.scrollTop = top; } });
+      await setLanguage(now);
+    },
+    /** What of the file the model has: the tier of its brick, or "". */
+    setTier(name) {
+      if ((view.state.field(tier)?.tier || "") !== (name || "")) change({ effects: setTier.of(name || null) });
+    },
+    /** Lines that the person hid from the model: [[first, last], ...]. */
+    setHidden: (lines) => change({ effects: setHidden.of(lines || []) }),
+    /** Point at lines, and bring them into sight. */
+    show(range) {
+      const at = view.state.doc.line(Math.max(1, Math.min(range.startLine, view.state.doc.lines))).from;
+      change({ selection: { anchor: at }, effects: [setLines.of([[range.startLine, range.endLine]]), EditorView.scrollIntoView(at, { y: "center" })] });
+    },
+    destroy() {
+      view.destroy();
+      box.remove();
+      for (const name of ["value", "selectionStart", "selectionEnd", "readOnly", "focus", "setSelectionRange"]) delete field[name];
+    },
+  };
+}
+
+/** "3 of 17" in the find row. */
+function howMany(cm) {
+  return cm.EditorView.updateListener.of(({ view, docChanged, selectionSet, transactions }) => {
+    const row = cm.searchPanelOpen(view.state) && view.dom.querySelector(".cm-search");
+    if (!row || !(docChanged || selectionSet || transactions.some((tr) => tr.effects.length) || !row.querySelector(".code-count"))) return;
+    let label = row.querySelector(".code-count");
+    if (!label) {
+      label = Object.assign(document.createElement("span"), { className: "code-count" });
+      label.setAttribute("role", "status");
+      row.querySelector("[name=search]").after(label);
+    }
+    const query = cm.getSearchQuery(view.state);
+    if (!query.valid) return void (label.textContent = query.search ? "This pattern is not complete" : "");
+    const { from, to } = view.state.selection.main;
+    let n = 0, at = 0;
+    for (const found of { [Symbol.iterator]: () => query.getCursor(view.state) }) {
+      n++;
+      if (found.from === from && found.to === to) at = n;
+    }
+    label.textContent = n ? `${at || "?"} of ${n}` : "Not found";
+  });
+}
+
+/** The keys that people know from VS Code. What the editor uses does not reach the page: Alt+Up is the previous talk there. */
+function keysOf(cm, keymap, toggleWrap) {
+  const run = (fn) => (view) => { fn(view); return true; };
+  const keys = [
+    { key: "Mod-f", run: cm.openSearchPanel },
+    { key: "Mod-h", run: run((view) => { cm.openSearchPanel(view); view.dom.querySelector(".cm-search [name=replace]")?.focus(); }) },
+    { key: "F3", run: cm.findNext, shift: cm.findPrevious },
+    { key: "Mod-g", run: cm.gotoLine },
+    { key: "Mod-d", run: cm.selectNextOccurrence },
+    { key: "Mod-Shift-l", run: cm.selectMatches },
+    { key: "Mod-l", run: cm.selectLine },
+    { key: "Mod-/", run: cm.toggleComment },
+    { key: "Shift-Alt-a", run: cm.toggleBlockComment },
+    { key: "Alt-ArrowUp", run: cm.moveLineUp, shift: cm.copyLineUp },
+    { key: "Alt-ArrowDown", run: cm.moveLineDown, shift: cm.copyLineDown },
+    { key: "Mod-Alt-ArrowUp", run: cm.addCursorAbove },
+    { key: "Mod-Alt-ArrowDown", run: cm.addCursorBelow },
+    { key: "Mod-Shift-k", run: cm.deleteLine },
+    { key: "Mod-Enter", run: cm.insertBlankLine },
+    { key: "Alt-z", run: run(toggleWrap) },
+  ].map((k) => ({ ...k, stopPropagation: true, preventDefault: true }));
+  return [
+    cm.Prec.high(keymap.of(keys)),
+    keymap.of([...cm.closeBracketsKeymap, ...cm.completionKeymap, ...cm.searchKeymap, ...cm.foldKeymap, ...cm.defaultKeymap, cm.indentWithTab]),
+  ];
+}

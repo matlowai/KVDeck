@@ -129,6 +129,16 @@ export function resolveSkinStylesheetHref(manifest) {
   return stylesFile ? `${baseUrl}/${stylesFile}` : null;
 }
 
+/** The editor with colours comes only when a view with a text to edit opens. Without it the plain field goes on. */
+async function codeBox(field, told) {
+  try {
+    return await (await import("./code_box.js")).createCodeBox(field, told);
+  } catch (err) {
+    showToast(`The editor with colours could not be loaded (${err.message}). The plain one works as well.`, true);
+    return null;
+  }
+}
+
 export function createSkinHostController({
   state,
   onRefreshLight,
@@ -204,7 +214,7 @@ export function createSkinHostController({
       throw new Error(`Skin '${manifest.id}' does not export mount(sdk, container, ctx)`);
     }
     const session = manifest.id === "code_ide" ? createTimelineSession(sdk, onReplay) : null;
-    const handle = await mod.mount(session?.sdk || sdk, hostEl, { manifest, activeTabId: initTabId });
+    const handle = await mod.mount(session?.sdk || sdk, hostEl, { manifest, activeTabId: initTabId, codeBox });
     const dawHost = hostEl.querySelector("#ide-timeline-daw-host");
     if (session && dawHost) session.attach(dawHost);
     await sdk.webmcp.flushTools(manifest.id);

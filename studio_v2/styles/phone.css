@@ -148,8 +148,8 @@
 
   /* the keyboard is open, or the phone lies on its side, and somebody writes: only the text and its own row stay */
   @media (max-height: 480px) {
-    .v2-workspace-stage:has(.v2-skin-host :is(textarea, input):focus) .workspace-topbar { display: none; }
-    .canvas:has(.v2-skin-host :is(textarea, input):focus) .floating-rail-btn { display: none; }
+    .v2-workspace-stage:has(.v2-skin-host :is(textarea, input, .cm-content):focus) .workspace-topbar { display: none; }
+    .canvas:has(.v2-skin-host :is(textarea, input, .cm-content):focus) .floating-rail-btn { display: none; }
     .chat-hero .hero-emblem, .chat-hero .hero-subtitle { display: none; }
     .chat-hero { margin-bottom: 10px; }
     .hero-title { font-size: 24px; }

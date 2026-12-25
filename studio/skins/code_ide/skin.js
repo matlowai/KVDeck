@@ -550,6 +550,20 @@ export async function mount(sdk, container, ctx) {
   const statusLeft = container.querySelector("#ide-status-left");
   const statusRight = container.querySelector("#ide-status-right");
   const previewFrame = container.querySelector("#preview-iframe");
+  const wrapButton = container.querySelector("#ide-btn-wrap");
+  // Version 2 puts an editor with colours in the place of the field. It answers for the field, so little below asks which of them it is.
+  const box = await ctx?.codeBox?.(textarea, {
+    place: ({ line, column, cursors, selected, language, indent }) => {
+      if (!currentFile) return;
+      const marked = cursors > 1 ? ` (${cursors} cursors)` : selected ? ` (${selected} marked)` : "";
+      statusRight.textContent = `Ln ${line}, Col ${column}${marked} · ${indent === "\t" ? "Tabs" : `Spaces: ${indent.length}`} · ${language}`;
+    },
+    wrapping: (on) => wrapButton?.classList.toggle("btn-accent", on),
+  });
+  if (box) {
+    gutter.hidden = true;
+    container.querySelector(".ide-toolbar").addEventListener("mousedown", (ev) => ev.target.closest("button") && ev.preventDefault()); // the cursor stays in the text
+  }
   const saveConflict = mountSaveConflict({
     host: container.querySelector("#ide-save-conflict"), textarea, open: (path) => openFile(path, { fromDisk: true }), save: (how) => saveCurrentFile(how),
     file: () => currentFile, changed: (paths) => sdk.ui.emitLocal("unsaved_files", { paths }),
@@ -613,7 +627,23 @@ export async function mount(sdk, container, ctx) {
     return (st.activeBricks || []).find((b) => b.file === currentFile.path) || null;
   }
 
+  /** Point at these lines and bring them into sight. */
+  function showLines(range) {
+    highlightRange = range;
+    renderGutter();
+    if (box) return box.show(range);
+    textarea.scrollTop = Math.max(0, (range.startLine - 4) * 18.6);
+    gutter.scrollTop = textarea.scrollTop;
+  }
+
+  function setWrap(on) {
+    if (box) return box.setWrap(on);
+    textarea.classList.toggle("soft-wrap", on);
+    wrapButton?.classList.toggle("btn-accent", on);
+  }
+
   function renderGutter() {
+    if (box) return box.setTier(currentFileBrick(sdk.getState())?.tier);
     const text = textarea.value || "";
     const lineCount = Math.max(1, text.split("\n").length);
     const st = sdk.getState();
@@ -678,6 +708,8 @@ export async function mount(sdk, container, ctx) {
       highlightRange = null;
       const text = left ? left.text : data.content;
       if (textarea.value !== text) textarea.value = text;
+      box?.opened(data.path);
+      box?.setHidden(data.hidden_lines);
       if (!stays) {
         saveConflict.close();
         saveConflict.showKept();
@@ -688,8 +720,7 @@ export async function mount(sdk, container, ctx) {
         await sdk.refreshState();
       }
       const isProseFile = /\.(md|markdown|mdx|txt)$/i.test(data.path || "");
-      textarea.classList.toggle("soft-wrap", isProseFile);
-      container.querySelector("#ide-btn-wrap")?.classList.toggle("btn-accent", isProseFile);
+      setWrap(isProseFile);
       undoHere.opened();
       updateEditorHeader(sdk.getState());
       renderGutter();
@@ -1395,9 +1426,8 @@ export async function mount(sdk, container, ctx) {
     expEl.querySelectorAll("[data-jump-file]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await openFile(btn.dataset.jumpFile);
-        highlightRange = { startLine: Number(btn.dataset.l0), endLine: Number(btn.dataset.l1), label: "KV Page" };
-        renderGutter();
         sdk.ui.openTab("editor");
+        showLines({ startLine: Number(btn.dataset.l0), endLine: Number(btn.dataset.l1), label: "KV Page" });
       });
     });
 
@@ -1859,10 +1889,7 @@ export async function mount(sdk, container, ctx) {
     await sdk.kv.promoteHot(currentFile.path, true);
     await sdk.refreshState();
   });
-  container.querySelector("#ide-btn-wrap")?.addEventListener("click", (ev) => {
-    const wrapped = textarea.classList.toggle("soft-wrap");
-    ev.target.classList.toggle("btn-accent", wrapped);
-  });
+  wrapButton?.addEventListener("click", () => setWrap(!wrapButton.classList.contains("btn-accent")));
 
   container.querySelector("#preview-btn-file").addEventListener("click", () => {
     customPreviewHtml = null;
@@ -2540,10 +2567,7 @@ export async function mount(sdk, container, ctx) {
         if (!p) return;
         sdk.ui.openTab("editor");
         await openFile(p);
-        highlightRange = { startLine: l0, endLine: l1, label: `mem.search hit` };
-        renderGutter();
-        textarea.scrollTop = Math.max(0, (l0 - 4) * 18.6);
-        gutter.scrollTop = textarea.scrollTop;
+        showLines({ startLine: l0, endLine: l1, label: `mem.search hit` });
       });
     });
   }
@@ -2745,15 +2769,12 @@ export async function mount(sdk, container, ctx) {
         if (path && (!currentFile || currentFile.path !== path)) {
           await openFile(String(path));
         }
-        highlightRange = {
+        sdk.ui.openTab("editor");
+        showLines({
           startLine: Math.max(1, Number(start_line)),
           endLine: Math.max(Number(start_line), Number(end_line)),
           label: label || "Highlighted by Agent",
-        };
-        sdk.ui.openTab("editor");
-        renderGutter();
-        textarea.scrollTop = Math.max(0, (highlightRange.startLine - 4) * 18.6);
-        gutter.scrollTop = textarea.scrollTop;
+        });
         statusLeft.textContent = `Highlighted lines ${highlightRange.startLine}–${highlightRange.endLine}`;
         return { ok: true, start_line: highlightRange.startLine, end_line: highlightRange.endLine };
       },
@@ -2841,8 +2862,19 @@ export async function mount(sdk, container, ctx) {
   const unsubSwarmTick = sdk.onEvent("swarm_lane_tick", (tick) => {
     swarmGanttCtrl.applyTick(tick);
   });
+  // A passage was hidden or is shown again, here or in another place of the page.
+  let cutsKnown = "";
+  async function lookAtCuts(st) {
+    const now = JSON.stringify(st?.cuts || {});
+    if (!box || now === cutsKnown) return;
+    cutsKnown = now;
+    const file = currentFile;
+    const data = file && (await sdk.files.read(file.path).catch(() => null)); // gone: opening says so
+    if (data && file === currentFile) box.setHidden(data.hidden_lines);
+  }
   const unsubState = sdk.subscribe((st) => {
     updateEditorHeader(st);
+    lookAtCuts(st);
     renderGutter();
     if (activeTab === "diff_tools") renderDiffAndT3(st);
     if (activeTab === "kv_inspector") renderKVInspector(st);
@@ -2870,6 +2902,7 @@ export async function mount(sdk, container, ctx) {
       sigkvCtrl?.unmount();
       swarmGanttCtrl?.destroy();
       closeCtxMenu();
+      box?.destroy();
       document.removeEventListener("click", onDocClick);
       unsubTab();
       unsubTheme();

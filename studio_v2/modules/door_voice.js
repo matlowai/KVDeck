@@ -912,7 +912,7 @@ export function createVoiceStageController({
       if (evt.code !== "Space" || evt.repeat) return;
       if (!state.voiceModeActive || state.echoMode !== "push_to_talk") return;
       const tag = (document.activeElement?.tagName || "").toUpperCase();
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
       evt.preventDefault();
       setPttPressed(true);
     });

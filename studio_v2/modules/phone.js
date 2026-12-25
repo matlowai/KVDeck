@@ -104,7 +104,7 @@ export function startPhone(doc = globalThis.document) {
   // A tool pressed while writing leaves the writing place focused. Otherwise the keyboard goes, the rows that
   // were hidden come back between press and release, and the press lands on something else (Save did nothing).
   stage?.addEventListener("mousedown", (ev) => {
-    const writing = doc.activeElement?.matches("textarea, input") && stage.contains(doc.activeElement);
+    const writing = doc.activeElement?.matches("textarea, input, .cm-content") && stage.contains(doc.activeElement);
     if (writing && isPhone() && ev.target.closest("button")) ev.preventDefault();
   });
 
