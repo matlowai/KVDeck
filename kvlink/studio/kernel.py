@@ -15454,7 +15454,7 @@ class StudioKernel:
         noted = self.record.begins("chat", tid, cleaned_msg, chat_view)
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         most_rounds = max(1, int(max_rounds)) if enable_tools and max_rounds is not None else None if enable_tools else 1
-        repeats, why_last = last_step.Repeats(), ""
+        repeats, why_last, only_said = last_step.Repeats(), "", False
         unreadable = unreadable_in_a_row = 0  # answers with a tool call that nobody could read
         final_answer = ""
         last_stats: dict[str, Any] = {}
@@ -15868,6 +15868,8 @@ class StudioKernel:
                     unread, empty = list(call_filter.errors), not "".join([*content_acc, tail]).strip()
                     if empty and not calls and not unread and written_calls.holds_a_call("".join(think_acc[think_from:])):
                         unread = [written_calls.IN_THINKING]
+                    if enable_tools and not calls and not unread and not only_said and written_calls.only_said("".join([*content_acc, tail])):
+                        unread, only_said = [written_calls.ONLY_SAID], True  # asked for once in an answer: it may be meant as it stands
                     ask_again = bool(unread) and not calls and not last_round and not round_stats.get("cutoff")
                     if not enable_tools and (calls or unread):
                         tail += ("" if empty else "\n\n") + written_calls.TOOLS_OFF

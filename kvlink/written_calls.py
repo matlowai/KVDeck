@@ -11,15 +11,18 @@ asked for one form often writes the one it was trained on, so all of these are r
     <invoke name="NAME"><parameter name="KEY">VALUE</parameter>...     MiniMax, Muse
     <tool_call name="NAME">{...}</tool_call>                          Qwen, now and then
     <tool_call>NAME<arg_key>KEY</arg_key><arg_value>VALUE</arg_value>  GLM
+    <tool_call {...}, <function=NAME {...}                             the same with a mark that was not closed
+    <tool_call>NAME(KEY="VALUE", KEY=3)                               Qwen, now and then, as the list of tools writes them
     [TOOL_CALLS][{...}], [TOOL_CALLS]NAME[ARGS]{...}                   Mistral
     <|start|>assistant to=NAME<|message|>{...}                         turns addressed to a tool
 
 Markup in a Markdown code block or between backticks, with an answer around it, is an example: it stays text and never runs. But some
 models put the call itself between backticks. So one on a line of its own that names a tool which exists, with nothing behind it but
-more of them, is a call. A call that cannot be read is not shown and does not run. It is in `errors`, so that the model can be told.
+more of them, is a call; so is one at the very end of an answer, in a code block that was never closed. A call that cannot be read is not shown and does not run. It is in `errors`, so that the model can be told.
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -27,23 +30,27 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 MOST_CALLS = 100  # against a reply that goes round in circles; the model is told what did not run
 FORM = 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
 BROKEN_OFF = "it breaks off before its end"
+ONLY_SAID = "you wrote that you will look something up, and then ended without a tool call"
 IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
 TOOLS_OFF = "(The model asked for a tool. Tools are off for this question, so nothing was run.)"
 NOT_SHOWN = "(A tool call came through malformed and was not run.)"
 
 _NS = r"(?:[\w-]{1,24}:)?"  # some makers put a name before their tags
-_OPEN = re.compile(rf"<tool_call>|\[tool_call\]|\[TOOL_CALLS\]|<\|python_tag\|>|<{_NS}(?:function_calls|tool_call)>")
+_OPEN = re.compile(rf"<tool_call(?:\s*>|\s+(?=\{{)|\s+(?!name\b)\w+\s*=\s*\"[\w.\-]+\"\s*>)|\[tool_call\]|\[TOOL_CALLS\]|<\|python_tag\|>|<{_NS}(?:function_calls|tool_call)>")
 _AGAIN = re.compile(rf"\s*(?:<?tool_call>|<{_NS}(?:function_calls|tool_call)>|<\|message\|>)")
 _FUNCTION = re.compile(rf"<{_NS}(?:function\s*=\s*\"?([\w.\-]+)\"?|(?:invoke|tool_call)\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
+_FUNCTION_OPEN = re.compile(rf"<{_NS}function\s*=\s*\"?([\w.\-]+)\"?\s+(?=\{{)")  # `>` was forgotten
 _FUNCTION_END = re.compile(rf"</{_NS}(?:function|invoke)>")
 _PARAMETER = re.compile(rf"<{_NS}parameter(?:\s*=\s*\"?([\w.\-]+)\"?|\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
 _PARAMETER_END = re.compile(rf"</{_NS}parameter>")
 _CALL_END = re.compile(rf"</{_NS}(?:tool_call|function_calls)>|\[/tool_call\]|<\|eom\|>|<\uff5ctool\u2581calls\u2581end\uff5c>")
-_BEHIND_A_CALL = re.compile(rf"\s*(?:{_CALL_END.pattern}|{_FUNCTION_END.pattern})")
+_BEHIND_A_CALL = re.compile(rf"\s*(?:{_CALL_END.pattern}|{_FUNCTION_END.pattern}|{_PARAMETER_END.pattern})")
 _UNKNOWN_FORM = re.compile(r"<\|tool_calls?(?:_\w+)?\|>|<\uff5ctool\u2581calls?\u2581begin\uff5c>")
 _GLM = re.compile(r"([\w.\-]+)\s*((?:<arg_key>.*?</arg_key>\s*<arg_value>.*?</arg_value>\s*)*)</tool_call>", re.S)
 _GLM_PAIR = re.compile(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>", re.S)
 _MISTRAL = re.compile(r"([\w.\-]+)\s*(?:\[ARGS\])?\s*(?=\{)")
+_PYTHON = re.compile(r"""([\w.\-]+)\(((?:[^()"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*)\)""")
+_PYTHON_BEGINS = re.compile(r"([\w.\-]+)\(")
 _TOKEN = re.compile(r"<\|([A-Za-z_]{1,32})\|>")
 _ADDRESSED = "assistant to="
 _HEADER = re.compile(r"(<\|start\|>\s*)?assistant(?:\s+to=([\w.\-]+))?\s*<\|message\|>")
@@ -195,6 +202,11 @@ class WrittenCalls:
             return None
         if at:
             return self._take(at, show=True)
+        if self._in_block() and not self._line.strip():
+            if not final and ("<tool_call".startswith(self._buf) or re.fullmatch(r"<tool_call\s*", self._buf)):
+                raise _More
+            if _OPEN.match(self._buf) and self._behind_a_block_left_open(final):
+                return None
         if not _MAY_BEGIN.match(self._buf) or self._in_code():
             return self._take(1, show=True)
         try:
@@ -225,6 +237,22 @@ class WrittenCalls:
         self._keep(calls)
         self._take(end)
         self._mode, self._beginning = "after", False
+
+    def _behind_a_block_left_open(self, final: bool) -> bool:
+        """A call on a line of its own, in a code block that never ends: the model has forgotten to close the block, and the call is meant.
+        With the end of the block behind it, it is an example."""
+        if "\n```" in self._buf:
+            return False
+        if not final:
+            raise _More(("```",))
+        reader = WrittenCalls(self._known, self._wants)
+        shown = reader.feed(self._buf) + reader.flush()
+        if shown.strip() or reader.errors or not reader.calls or not all(self._known(c["name"]) for c in reader.calls):
+            return False
+        self._keep(reader.calls)
+        self._take(len(self._buf))
+        self._mode, self._beginning = "after", False
+        return True
 
     def _next_quote(self) -> int:
         """Where the next line begins whose first sign is a backtick, or -1. 0: the buffer begins with that sign."""
@@ -309,6 +337,10 @@ class WrittenCalls:
             return m.end(), None, True
         if _FUNCTION.match(buf):
             return 0, None, False
+        if m := _FUNCTION_OPEN.match(buf):
+            return m.end(), m.group(1), True
+        if re.fullmatch(r"<tool_call\s*", buf):
+            raise _More
         if m := _BEHIND_A_CALL.match(buf):
             return m.end(), None, False
         if m := _TOKEN.match(buf):
@@ -330,6 +362,8 @@ class WrittenCalls:
             return self._json(at, to, final)
         if _FUNCTION.match(buf, at):
             return self._tags(at, final, sure)
+        if m := _FUNCTION_OPEN.match(buf, at):
+            return self._json(m.end(), m.group(1), final)
         if re.fullmatch(rf"<{_NS}(?:function|invoke|tool_call\s)[^<>]*|<[\w-]*:?\w*", rest):
             raise _More
         if buf.startswith("[TOOL_CALLS]") and (m := _MISTRAL.match(buf, at)):
@@ -343,6 +377,8 @@ class WrittenCalls:
             if final and m.group(2) == "":
                 return None
             raise _More(("</tool_call>",) if m.group(2) == "<arg_key>" else ())
+        if buf.startswith("<tool_call") and (m := _PYTHON_BEGINS.match(buf, at)) and self._known(m.group(1)):
+            return self._python(at, m.group(1), final)
         if to or buf.startswith(("[TOOL_CALLS]", "<|python_tag|>")):
             if buf.startswith("[TOOL_CALLS]") and re.fullmatch(r"[\w.\-]*(?:\[\w*\]?)?\s*", rest):
                 raise _More
@@ -352,6 +388,22 @@ class WrittenCalls:
         return None
 
     # The forms
+
+    def _python(self, at: int, name: str, final: bool) -> tuple[int, list[dict[str, Any]]]:
+        whole = _PYTHON.match(self._buf, at)
+        if whole is None:
+            if final:
+                raise _Unreadable(BROKEN_OFF)
+            raise _More((")",))
+        try:
+            call = ast.parse(f"f({whole.group(2)})", mode="eval").body
+            if not isinstance(call, ast.Call) or call.args or not all(k.arg for k in call.keywords):
+                raise ValueError
+            words = {"true": True, "false": False, "null": None}
+            args = {str(k.arg): words[k.value.id] if isinstance(k.value, ast.Name) else ast.literal_eval(k.value) for k in call.keywords}
+        except (ValueError, SyntaxError, KeyError, RecursionError, MemoryError):
+            raise _Unreadable(f"the arguments of {name} cannot be read", whole.end()) from None
+        return whole.end(), [{"name": name, "arguments": args}]
 
     def _json(self, at: int, to: Optional[str], final: bool) -> Optional[tuple[int, list[dict[str, Any]]]]:
         end, in_string = self._closing_brace(at)
@@ -563,9 +615,24 @@ def declared_types(specs: Sequence[Mapping[str, Any]], schema: str = "parameters
     return lambda tool, key: types.get((tool, key))
 
 
+_WILL_LOOK = re.compile(
+    r"\b(?:let me|let's|I'll|I will|I need to|I'm going to|I am going to|ich (?:werde|muss)|lass mich)\b[^.:!?\n]*"
+    r"\b(?:search|look|find|check|read|load|open|dig|grep|query|inspect|trace|locate|suche|suchen|schau|schauen|lese|lesen|pr\u00fcfen|laden|\u00f6ffnen)\b[^.:!?\n]*[.:!\u2026\s]*$",
+    re.I,
+)
+SHORT_ANSWER = 60  # words. The real ones had 15 and 22 (Dec 25); an answer that says so at the end of a long text has answered something
+
+
+def only_said(text: str) -> bool:
+    """Whether an answer without a tool call only announces one."""
+    return len(text.split()) <= SHORT_ANSWER and bool(_WILL_LOOK.search(text.strip()))
+
+
 def for_the_model(errors: Sequence[str], ran: int = 0) -> str:
     """What to say about calls that could not be read. `ran`: how many others of the same reply did."""
     why = "; ".join(dict.fromkeys(errors))
+    if list(errors) == [ONLY_SAID]:
+        return f"Your last reply was no answer: {why}. Make the call now, or answer the question with what you have. {FORM}"
     if ran:
         return f"{len(errors)} more tool call(s) of that reply could not be read and did not run: {why}. {FORM}"
     return f"Your last reply had a tool call that could not be read, so nothing in it ran: {why}. If you still need it, write it again. {FORM}"
