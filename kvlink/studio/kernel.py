@@ -2642,6 +2642,7 @@ class StudioKernel:
         noted = self.record.begins("agent", str(tid), message)
         final_receipt: dict[str, Any] = {}
         deferred_done_payload: Optional[dict[str, Any]] = None
+        broken: Optional[Exception] = None
         try:
             found = self._search_for(message, str(tid), self.model_view(tid), self.adapter.health()) if eff_mode == "kv_os" else None
             noted.sent(self.active_bricks if eff_mode == "kv_os" else ())
@@ -2665,6 +2666,11 @@ class StudioKernel:
                 if ev_name == "agent_message":  # also for a page that does not read this answer
                     self.emit(ev_name, out_pl)
                 yield (ev_name, out_pl)
+        except Exception as exc:
+            if self._is_gone(tid):
+                raise
+            broken = exc  # below the turn is kept like any other, and then whoever asked hears of the error
+            final_receipt = {**runner.broken_receipt(exc), "thread_id": tid}
         finally:
             self.agent_runs.end(runner.toolbox.run)
             if late := runner.mailbox.close():  # the page that asked was closed
@@ -2716,6 +2722,7 @@ class StudioKernel:
                     "session_id": session_id or self._default_session_id,
                     "aborted": bool(final_receipt.get("aborted")),
                     **({"stopped": stopping.mark([p for e in final_receipt.get("tool_events") or [] for p in e.get("mutated_paths") or []], final_receipt.get("not_read"))} if final_receipt.get("aborted") else {}),
+                    **({"broke_off": final_receipt["broke_off"]} if broken else {}),
                     "timed_out": bool(final_receipt.get("timed_out")),
                     "timeout_s": final_receipt.get("timeout_s"),
                     "max_rounds_reached": bool(final_receipt.get("max_rounds_reached")),
@@ -2799,6 +2806,8 @@ class StudioKernel:
                     pass
             self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "coding_agent_turn_done"}, session_id=session_id)
             self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode}, session_id=session_id)
+            if broken is not None:
+                raise broken
             if deferred_done_payload is not None:
                 deferred_done_payload["turn_id"] = turn_id
                 deferred_done_payload.update({k: v for k, v in turn_rec["receipt"].items() if k == "stopped"})
@@ -15454,6 +15463,7 @@ class StudioKernel:
         }
         cancelled = False
         broke: Optional[BrokeOff] = None
+        broken: Optional[Exception] = None
         content_acc: list[str] = []
         stream_req_id = live_chat_sid = ""
         composed: dict[str, Any] = {}
@@ -16015,10 +16025,14 @@ class StudioKernel:
                                 tool_transcript = f"\n\n[The first tool results are left out: there is no room for them.]\n{tool_transcript[4 * (sends - most):]}"
                     continue
                 break
-        except Exception:
+        except Exception as exc:
             if not stopping.stopped():
-                raise
-            cancelled = True  # Stop has ended what was waited for
+                if is_ephemeral or tid not in self.threads or not (tool_calls_log or shown_rounds or "".join(content_acc).strip()):
+                    raise
+                broken = exc  # below the turn is kept with what was said and done, and then whoever asked hears of the error
+                end = f"(An error ended this answer: {(' '.join(str(exc).split()) or type(exc).__name__).rstrip('.')}. Ask again, or say \"go on\".)"
+                final_answer = "\n\n".join(filter(str.strip, [*shown_rounds, "".join(content_acc), end]))
+            cancelled = broken is None  # Stop has ended what was waited for
             self.perf.abort_stream(stream_req_id)
             self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "cancelled"}, session_id=session_id)
         finally:
@@ -16155,7 +16169,7 @@ class StudioKernel:
             **({"files_found": {k: v for k, v in found.items() if k != "next"}} if found else {}),
             **({"second_reader": second_note} if second_note else {}),
             **({"answered_by": cloud_chat.receipt(answerer, ended_rounds, composed, read_files)} if answerer is not None else {}),
-            **({"broke_off": str(broke)} if broke else {}),
+            **({"broke_off": str(broke or broken)} if broke or broken else {}),
             **({"last_step": why_last} if why_last else {}),
             **({"unreadable_calls": unreadable} if unreadable else {}),
             **({"stopped": stopping.mark(_files_changed_by(tool_calls_log))} if cancelled else {}),
@@ -16211,6 +16225,9 @@ class StudioKernel:
         self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
         if cancelled:
             self.emit("state_sync", {"reason": "answer_stopped", "thread_id": tid}, session_id=session_id)
+        if broken is not None:
+            self.emit("state_sync", {"reason": "answer_broken", "thread_id": tid}, session_id=session_id)
+            raise broken
 
         with without_process_search():  # after an answer too: eight of them end while the next ones are prepared
             vram_map = self.adapter.vram_map() if use_native_kv else {}

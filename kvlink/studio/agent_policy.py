@@ -2416,6 +2416,7 @@ class CodingAgentRunner:
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)
 
         self.behind: set[str] = set()  # the files whose text it had, and those behind the earlier answers that it had
+        self.so_far: dict[str, Any] = {}  # of the run that goes on now, for `broken_receipt`
         self._aborted: bool = False
         self._answer = stopping.current() or stopping.Answer(self.thread_id)
         self.mailbox = self._answer.mailbox
@@ -2457,6 +2458,22 @@ class CodingAgentRunner:
             raise
         finally:
             events.close()
+
+    def broken_receipt(self, exc: Exception) -> dict[str, Any]:
+        """The end of a run that an error of KVDeck itself has ended: what was said and done until then, and the error in one sentence."""
+        so_far, words = self.so_far, " ".join(str(exc).split()) or type(exc).__name__
+        files = sorted({str(p) for e in so_far.get("tool_events") or () for p in e.get("mutated_paths") or ()})
+        stay = f" The files that it had changed stay as they are: {', '.join(map(shown_name, files))}." if files else " It had changed no file."
+        end = f"(An error ended this run: {words.rstrip('.')}.{stay} Say \"go on\" and it goes on from here.)"
+        said = "".join(so_far.get("content") or ()).split("<tool_call", 1)[0].rstrip()
+        rounds, gen = list(so_far.get("round_timings") or ()), list(so_far.get("gen") or ())
+        return {
+            "ok": False, "broke_off": words, "final_text": "\n\n".join(filter(None, [*(so_far.get("answered") or ()), said, end])),
+            "tool_events": list(so_far.get("tool_events") or ()), "thinking_text": "".join(so_far.get("thinking") or ()), "rounds": len(rounds),
+            "round_timings": rounds, "round_receipts": rounds, "messages": list(so_far.get("messages") or ()), "total_gen": sum(gen), "max_gen": max(gen, default=0),
+            "mean_gen": round(sum(gen) / max(1, len(gen)), 1), "completion_tokens": sum(gen), "context_mode": self.mode, "max_tokens_floor": self.max_tokens,
+            "n_ctx": self.n_ctx, "wall_s": round(time.perf_counter() - so_far["began"], 3) if "began" in so_far else 0.0,
+        }
 
     def _run(
         self,
@@ -2558,6 +2575,10 @@ class CodingAgentRunner:
         in_request = list(asked_by)  # messages in a request that the model has not begun to answer
         messages_read: list[dict[str, Any]] = []
         rounds_executed = 0
+        self.so_far = {
+            "tool_events": tool_events, "thinking": thinking_parts, "round_timings": round_timings, "gen": round_gen_tokens,
+            "answered": answered, "messages": messages_read, "began": t_wall0,
+        }
 
         def _rel_ms() -> float:
             return round(max(0.0, (time.perf_counter() - t_wall0) * 1000.0), 2)
@@ -2746,6 +2767,7 @@ class CodingAgentRunner:
                 stream_kwargs["loop_breaker_mode"] = self.loop_breaker_mode
 
             content_parts: list[str] = []
+            self.so_far["content"] = content_parts
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
