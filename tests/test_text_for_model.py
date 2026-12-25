@@ -48,6 +48,7 @@ source_views.py:resolve_python_view
 # `Pilots._read` and `Work._write` read so only for an agent that the person lets act as themselves.
 # `_no_link_in` opens a file without the right to read it (O_PATH) and asks only for its name.
 PERSON_OR_WRITING = """
+text_search.py:look
 guardrails.py:_no_link_in
 pilots.py:Pilots._read
 pilot_work.py:Work._mark

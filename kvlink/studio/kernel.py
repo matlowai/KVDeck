@@ -9955,9 +9955,9 @@ class StudioKernel:
             else:
                 refused += 1
         except RuntimeError as e:
-            if narrowed or tries <= 1 or self._room_moves == moved or "Studio bus changed" not in str(e):
+            if narrowed or tries <= 1 or "Studio bus changed" not in str(e) or (override_bricks is not None and self._room_moves == moved):
                 raise
-            tries -= 1  # another question made room meanwhile
+            tries -= 1  # a loaded file changed meanwhile (a command of the agent, another window), or another question made room
             override_bricks, refused = None, 0
         finally:
             with self._lock:

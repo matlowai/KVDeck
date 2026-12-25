@@ -114,6 +114,37 @@ class SharedCacheTests(unittest.TestCase):
         self.adapter.release_reader(b)
         self.assertFalse(self.adapter.rows)
 
+    def test_a_file_that_changes_while_a_question_is_put_together(self):
+        """A command of the coding agent did it in the middle of its work, and the whole run ended with "Studio bus changed"."""
+        self.mount()
+        reader, real = self.readers[0], self.adapter._post
+        for times, answered in ((1, True), (3, True), (9, False)):
+            left = [times]
+
+            def meanwhile(path, payload, timeout=180):
+                if path == "/v1/kv/extract" and left[0]:
+                    left[0] -= 1
+                    self.path.write_text(f"value = {times}{left[0]}\n" * 160)
+                    with reader.defer_kv_sync():
+                        reader.mount_file("file.py")
+                return real(path, payload, timeout)
+
+            self.path.write_text(f"begin = {times}\n" * 160)
+            with reader.defer_kv_sync():
+                reader.mount_file("file.py")
+            self.adapter._post = meanwhile
+            with self.subTest(times=times):
+                if answered:
+                    result = reader.sync_kv(skip_mount=True, system_prompt="system", for_question=True)
+                    self.assertEqual(left, [0])
+                    self.assertEqual(result["bus_revision"], reader.bus_revision)
+                    self.assertIn(f"value = {times}0", reader.active_bricks[-1]["content"])
+                    self.assertTrue(set(result["helios_brick_ids"]) <= set(self.adapter.rows))
+                else:  # it does not go on for ever
+                    with self.assertRaisesRegex(RuntimeError, "Studio bus changed"):
+                        reader.sync_kv(skip_mount=True, system_prompt="system", for_question=True)
+            self.adapter._post = real
+
     def test_pending_reader_protects_handle_during_release(self):
         handle = self.mount()
         plan = self.adapter.begin_plan()
