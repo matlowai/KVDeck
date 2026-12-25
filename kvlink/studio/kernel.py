@@ -15886,6 +15886,8 @@ class StudioKernel:
                     unread, empty = list(call_filter.errors), not "".join([*content_acc, tail]).strip()
                     if empty and not calls and not unread and written_calls.holds_a_call("".join(think_acc[think_from:])):
                         unread = [written_calls.IN_THINKING]
+                    if enable_tools and not calls and not unread and written_calls.ends_in_a_call("".join([*content_acc, tail]), self._is_chat_tool):
+                        unread = [written_calls.OWN_FORM]
                     if enable_tools and not calls and not unread and not only_said and written_calls.only_said("".join([*content_acc, tail])):
                         unread, only_said = [written_calls.ONLY_SAID], True  # asked for once in an answer: it may be meant as it stands
                     ask_again = bool(unread) and not calls and not last_round and not round_stats.get("cutoff")

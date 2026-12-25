@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 MOST_CALLS = 100  # against a reply that goes round in circles; the model is told what did not run
 FORM = 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
 BROKEN_OFF = "it breaks off before its end"
+OWN_FORM = "it is in a form that is not known here"
 ONLY_SAID = "you wrote that you will look something up, and then ended without a tool call"
 IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
 TOOLS_OFF = "(The model asked for a tool. Tools are off for this question, so nothing was run.)"
@@ -626,6 +627,18 @@ SHORT_ANSWER = 60  # words. The real ones had 15 and 22 (Dec 25); an answer that
 def only_said(text: str) -> bool:
     """Whether an answer without a tool call only announces one."""
     return len(text.split()) <= SHORT_ANSWER and bool(_WILL_LOOK.search(text.strip()))
+
+
+_NAMED = re.compile(r"^[ \t]*(?:<[\w-]+>[ \t]*)?<(?:tool_name>[ \t]*)?([\w.\-]+)[ \t]*(?:</tool_name)?>", re.M)
+
+
+def ends_in_a_call(text: str, known: Callable[[str], bool]) -> bool:
+    """Whether an answer ends in a call that nobody could read: the name of a tool as a mark at the beginning of a line, and marks up to the end.
+    `<read_workspace_file><path>a.ts</path></read_workspace_file>`, `<multitool_call><tool_name>mem.search</tool_name>...` (Qwen4 35B, Dec 25, 2026)."""
+    text = text.rstrip()
+    if not text.endswith(">") or text.count("```") % 2:
+        return False
+    return any(known(m.group(1)) and "```" not in text[m.start() :] for m in _NAMED.finditer(text))
 
 
 def for_the_model(errors: Sequence[str], ran: int = 0) -> str:

@@ -41,3 +41,24 @@ def test_a_call_whose_mark_has_another_word_in_it_runs() -> None:
     text = '<tool_call code="mem.search">\n{"name": "mem.search", "arguments": {"query": "a"}}\n\n\n<tool_call code="mem.search">\n{"name": "mem.search", "arguments": {"query": "b"}}\n'
     shown = "".join(w.feed(c) for c in text) + w.flush()
     assert [c["arguments"]["query"] for c in w.calls] == ["a", "b"] and not w.errors and not shown.strip()
+
+
+OWN_FORMS = [
+    "I'll ground this in the collab idle reporting code.\n\n<read_workspace_file>\n<path>excalidraw-app/collab/Collab.tsx</path>\n</read_workspace_file>",
+    '<multitool_use parallel_calls>\n<multitool_call><tool_name>mem.search</tool_name><parameter name="query">size</parameter></multitool_call>\n</multitool_use>',
+]
+
+
+@pytest.mark.parametrize("text", OWN_FORMS)
+def test_a_call_in_a_form_of_its_own_is_asked_for_again(k, text: str) -> None:
+    k.adapter.answers = [text, "It is 4 MiB."]
+    events = list(k.stream_chat("How big?"))
+    assert next(p for e, p in events if e == "tool_parse_error") == {"round": 1, "errors": [written_calls.OWN_FORM], "will_retry": True}
+    assert "It is 4 MiB." in "".join(p["delta"] for e, p in events if e == "content")
+
+
+@pytest.mark.parametrize("text", [
+    "```xml\n<read_workspace_file>\n<path>a</path>\n</read_workspace_file>\n```", "It uses `<mem.search>`.", "<read_workspace_file> is how one would write it.", "<div>\n<b>4 MiB</b>\n</div>",
+])
+def test_other_marks_are_an_answer(text: str) -> None:
+    assert not written_calls.ends_in_a_call(text, {"mem.search", "read_workspace_file"}.__contains__)
