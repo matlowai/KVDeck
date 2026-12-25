@@ -1614,6 +1614,7 @@ function wireEvents() {
       }
     },
     onOpenSplit: () => rightSplit?.togglePane(true),
+    onOpenOverview: () => overviewHud?.toggle(true),
     onRefreshLight: refreshLightState,
     onRefreshCore: refreshCoreAndEvents,
   });

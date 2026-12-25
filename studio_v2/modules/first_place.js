@@ -24,7 +24,7 @@ export function placeLineHtml(at, { running = false, files = 0 } = {}) {
   }
   if (at?.kind === "back") return row("This one is answered in the chat. Nothing is changed in the folder.", button("agent", "Let the coding agent do it"));
   if (at?.kind === "wish") return row("This sounds like work in the folder. The coding agent does not work in an incognito chat.");
-  if (at?.kind === "slow") return row("This model takes too long to choose the right place first, so it is not asked any more. The button Coding Agent is under Engineering.");
+  if (at?.kind === "slow") return row("This model takes too long to choose the right place first, so it is not asked any more. The button Coding Agent is under + beside the box.");
   return "";
 }
 

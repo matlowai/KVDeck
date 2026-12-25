@@ -25,14 +25,16 @@
     overflow-y: visible;
   }
 
-  /* Knowledge Work calm mode: hide developer/IDE chrome until Software Engineering layout is active */
+  /* "Knowledge" takes nothing away. These two stand in the menu ⋯ there, and more tools move into "+" and "More" (layout_modes.js). */
   body[data-layout="knowledge"] #btn-chat-overview,
-  body[data-layout="knowledge"] #btn-chat-toggle-split,
-  body[data-layout="knowledge"] #composer-hairline-strip,
-  body[data-layout="knowledge"] .rail-quick-links,
-  body[data-layout="knowledge"] .rail-mode-toggle {
+  body[data-layout="knowledge"] #btn-chat-toggle-split {
     display: none;
   }
+  #tools-in-plus:empty { display: none; }
+  #plus-popover .composer-hairline-strip { justify-content: flex-start; margin: 0; padding: 0; }
+  #sidebar-more-flyout .rail-quick-links { display: block; margin: 0; padding: 0; }
+  #sidebar-more-flyout .rail-quick-btn { width: 100%; padding: 8px 10px; border: 0; background: none; color: var(--text-1); font-size: 13px; justify-content: flex-start; text-align: left; }
+  #sidebar-more-flyout .rail-quick-btn:hover { background: var(--hover-bg); }
 
   /* Chat + Right Split container inside Door 1 */
   .door-view#door-chat:has(#voice-stage:not(.is-hidden)) .chat-workspace-split {

@@ -18,10 +18,10 @@
           <span class="brand-ver">v2</span>
         </div>
         <div class="rail-mode-toggle" role="group" aria-label="Workspace mode" data-target="studio.mode_toggle">
-          <button type="button" id="btn-mode-chat" class="rail-mode-btn is-active" title="Calm Chat" aria-label="Calm Chat mode">
+          <button type="button" id="btn-mode-chat" class="rail-mode-btn is-active" title="Chat" aria-label="Chat">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           </button>
-          <button type="button" id="btn-mode-code" class="rail-mode-btn" title="Code IDE Workbench" aria-label="Code IDE mode">
+          <button type="button" id="btn-mode-code" class="rail-mode-btn" title="Files and code" aria-label="Files and code">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           </button>
         </div>
@@ -35,7 +35,7 @@
         <button type="button" id="btn-layout-engineering" class="layout-mode-btn" aria-pressed="false" title="Software Engineering coding layout">Engineering</button>
       </div>
 
-      <div class="rail-quick-links">
+      <div id="rail-quick-links" class="rail-quick-links">
         <button type="button" id="btn-rail-automations" class="rail-quick-btn" title="Automations &amp; Scheduled Tasks">Automations</button>
         <button type="button" id="btn-rail-plugins" class="rail-quick-btn" title="Plugins, MCP &amp; WebMCP">Plugins</button>
       </div>
@@ -95,6 +95,7 @@
               <span>Guardrails &amp; Audit</span>
               <span class="flyout-item-sub">Layer 1</span>
             </button>
+            <div id="links-in-more"></div>
           </div>
         </div>
         <button type="button" id="nav-inspector" class="nav-item dev-only" aria-expanded="false" aria-controls="config-drawer">
@@ -186,6 +187,7 @@
 
           <div class="composer-dock">
             <div id="plus-popover" class="floating-popover is-hidden" role="dialog" aria-label="Quick Context Actions">
+              <div id="tools-in-plus" class="popover-section"></div>
               <div class="popover-section">
                 <div class="popover-label">Context Policy</div>
                 <div class="popover-row">
@@ -238,7 +240,7 @@
             <div id="pre-composer-diff-bar" class="pre-composer-diff-bar is-hidden" role="status"></div>
 
             <form id="chat-form" class="pill-composer" autocomplete="off" data-target="studio.composer">
-              <button type="button" id="btn-composer-plus" class="pill-icon-btn" title="Mount context or swap soul" aria-label="Add context" aria-expanded="false">
+              <button type="button" id="btn-composer-plus" class="pill-icon-btn" title="Tools and files for this talk" aria-label="Tools and files for this talk" aria-expanded="false">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
 

@@ -16,7 +16,8 @@ export function buildThreadMenuModel({ threadId = null, title = "Current Chat", 
     items: [
       { id: "rename", label: "Rename", kind: "action" },
       { id: "pin", label: pinned ? "Unpin Thread" : "Pin Thread", kind: "action" },
-      { id: "split", label: "Split Side Pane", kind: "action" },
+      { id: "overview", label: "Overview", kind: "action" },
+      { id: "split", label: "Files and changes beside the talk", kind: "action" },
       { id: "copy", label: "Copy Transcript", kind: "action" },
       {
         id: "fork",
@@ -56,6 +57,7 @@ export function createThreadMenuController({
   onToggleLocalPin = () => false,
   onArchiveLocal = () => {},
   onOpenSplit = () => {},
+  onOpenOverview = () => {},
   onRefreshLight = async () => {},
   onRefreshCore = async () => {},
 } = {}) {
@@ -152,6 +154,11 @@ export function createThreadMenuController({
 
     if (actionId === "split") {
       onOpenSplit();
+      return;
+    }
+
+    if (actionId === "overview") {
+      onOpenOverview();
       return;
     }
 

@@ -156,6 +156,22 @@ export function getSavedLayoutPrefs() {
   return { layoutMode, chatWidth, chatSteps };
 }
 
+/** Where tools stand in "Knowledge": in a menu, not in sight, but none is missing. In "Engineering" they are at their place in the page. */
+const IN_A_MENU = { "composer-hairline-strip": "tools-in-plus", "rail-quick-links": "links-in-more" };
+export function placeTools(mode, doc = globalThis.document) {
+  for (const [name, menu] of Object.entries(IN_A_MENU)) {
+    const tools = doc?.getElementById?.(name);
+    const there = doc?.getElementById?.(menu);
+    if (!tools || !there) continue;
+    if (!tools.ownPlace) {
+      tools.ownPlace = doc.createComment(name);
+      tools.before(tools.ownPlace);
+    }
+    if (mode === "engineering") tools.ownPlace.after(tools);
+    else there.append(tools);
+  }
+}
+
 export function applyLayoutPrefs({ layoutMode, chatWidth, chatSteps } = {}) {
   const mode = normalizeLayoutMode(layoutMode);
   const width = normalizeChatWidth(chatWidth);
@@ -164,6 +180,7 @@ export function applyLayoutPrefs({ layoutMode, chatWidth, chatSteps } = {}) {
     document.body.setAttribute("data-layout", mode);
     document.body.setAttribute("data-chat-width", width);
     document.body.setAttribute("data-chat-steps", steps);
+    placeTools(mode);
   }
   try {
     if (typeof localStorage !== "undefined") {
@@ -376,6 +393,7 @@ export function createLayoutModesController({
 
     $("btn-layout-knowledge")?.addEventListener("click", () => setLayoutMode("knowledge"));
     $("btn-layout-engineering")?.addEventListener("click", () => setLayoutMode("engineering"));
+    $("rail-quick-links")?.addEventListener("click", () => $("sidebar-more-flyout")?.classList.add("is-hidden"));
     $("btn-rail-automations")?.addEventListener("click", () => toggleAutomationsDrawer());
     $("btn-automations-close")?.addEventListener("click", () => toggleAutomationsDrawer(false));
     $("btn-rail-plugins")?.addEventListener("click", () => onOpenPlugins());
