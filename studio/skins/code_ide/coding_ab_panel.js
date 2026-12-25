@@ -732,6 +732,11 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
               row.className = "agent-step-chip is-amend";
               row.textContent = `✏ Amended R${p.round || 1}: ${String(p.new_request || "").slice(0, 100)}`;
               c.steps.appendChild(row);
+            } else if (ev === "agent_message" && p.state === "too_late") {
+              const row = document.createElement("div");
+              row.className = "agent-step-chip is-amend";
+              row.textContent = `Too late, not read: ${p.messages.map((m) => m.text).join(" · ")}`;
+              c.steps.appendChild(row);
             } else if (ev === "context_relief") {
               const row = document.createElement("div");
               row.className = "agent-step-chip is-relief";
@@ -907,14 +912,14 @@ export function mountCodingABPanel(sdk, hostEl, { onActivateTab } = {}) {
   });
 
   const handleSteer = async (lane) => {
-    const label = lane === "left" ? "Amend KVDeck-OS request in place (next round):" : "Send mid-turn steering message to Pi / Classic:";
+    const label = lane === "left" ? "Write to the KVDeck-OS agent (it reads this before its next step):" : "Send mid-turn steering message to Pi / Classic:";
     const msg = window.prompt(label, "");
     if (!msg || !msg.trim()) return;
     try {
       const res = await sdk.ab.steer(lane, msg.trim());
       setStatus(res.ok ? `Steering queued for ${lane}.` : res.error || "Steer rejected.");
     } catch (err) {
-      setStatus(`Steer failed: ${err.message}`);
+      setStatus(`Not sent: ${msg.trim()} (${err.message})`);
     }
   };
   $("#cab-steer-left")?.addEventListener("click", () => handleSteer("left"));

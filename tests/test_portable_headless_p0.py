@@ -877,7 +877,7 @@ class TestP012ThinkingOutputFloorGuard(unittest.TestCase):
             self.assertGreaterEqual(seen_max[0], MIN_THINKING_MAX_TOKENS)
 
             # 2. Huge prompt on 128k server where estimated avail < 65,536 MUST hold the 65,536 floor
-            huge_msg = "x" * 240_000  # ~80k est prompt tokens -> avail ~50k < 65,536
+            huge_msg = "x" * 320_000  # about 80k tokens by the estimate -> about 50k left, under 65,536
             list(ad.stream_completion("igor-30b", [{"role": "user", "content": huge_msg}]))
             self.assertEqual(seen_max[-1], MIN_THINKING_MAX_TOKENS)
         finally:

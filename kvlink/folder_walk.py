@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from typing import Collection
+from typing import Collection, Optional
 
 # Last limits, against folders with hundreds of thousands of files. A model is told when one of them is reached.
 LIST_LIMIT = 200_000  # only names are looked at
@@ -10,12 +10,20 @@ SEARCH_LIMIT = 50_000  # every file is read
 PICTURE_LIMIT = 20_000  # every command pays this, before and after
 
 
-def walk_names(root: str, skip_dirs: Collection[str], limit: int) -> tuple[list[str], bool]:
-    """Names of the files below `root`, "/" between folders, always in the same order. True: there are more than `limit`."""
+def walk_names(root: str, skip_dirs: Collection[str], limit: int, odd: Optional[set[str]] = None) -> tuple[list[str], bool]:
+    """Names of the files below `root`, "/" between folders, always in the same order. True: there are more than `limit`.
+
+    `odd` gets the links to folders and, with a "/" behind them, the empty folders and those that are skipped."""
     names: list[str] = []
     for folder, folders, files in os.walk(root):
+        skipped = [d for d in folders if d in skip_dirs]
         folders[:] = sorted(d for d in folders if d not in skip_dirs and not d.startswith(".kv"))
         inside = folder[len(root):].strip(os.sep).replace(os.sep, "/")
+        if odd is not None:
+            odd.update(f"{inside}/{d}" if inside else d for d in folders if os.path.islink(os.path.join(folder, d)))
+            odd.update(f"{inside}/{d}/" if inside else f"{d}/" for d in skipped)
+            if inside and not files and not folders and not os.listdir(folder):
+                odd.add(f"{inside}/")
         for name in sorted(files):
             if len(names) >= limit:
                 return names, True

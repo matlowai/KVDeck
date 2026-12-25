@@ -10,6 +10,7 @@ over the folder sees that.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -261,6 +262,21 @@ def _only_reads(command: str) -> bool:
 
 def _spoken_of(text: str) -> bool:
     return bool(_GIT.search(re.sub(r"\\\n|[\\'\"]", "", text)))
+
+
+def git_state(folder: Path) -> list[tuple[str, int, int]]:
+    """What git keeps of a project, to see whether a command changed it: commits, branches, tags, the stash, the index, the settings."""
+    own = os.path.join(folder, ".git")
+    places = [*(os.path.join(own, n) for n in ("HEAD", "index", "config", "packed-refs", "logs/HEAD"))]
+    places += [os.path.join(at, n) for at, folders, files in os.walk(os.path.join(own, "refs")) for n in (*folders, *files)]
+    out = []
+    for place in sorted(places):
+        try:
+            st = os.stat(place)
+        except OSError:
+            continue
+        out.append((place, st.st_mtime_ns, st.st_size))
+    return out
 
 
 def git_may_change(command: str, folder: Path) -> bool:

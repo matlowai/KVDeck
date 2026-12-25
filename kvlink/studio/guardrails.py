@@ -41,10 +41,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
+from kvlink.paths import owner_only
 from kvlink.shown_name import shown_name
 from kvlink.studio.cuts import state_folder
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled
 from kvlink.studio.hidden_marks import HiddenMarks, beside
+from kvlink.studio.old_defaults import RULES_VERSION, agent_writes, without_old_default
+from kvlink.studio.runs_later import WHY, hooks_folder, runs_later
 
 
 @dataclass(frozen=True)
@@ -206,8 +209,8 @@ DEFAULT_USER_SECURITY_FLOOR: dict[str, Any] = {
 }
 
 DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
-    "version": 1,
-    "default_file_mode": "ro",
+    "version": RULES_VERSION,
+    "default_file_mode": "rw",  # agents write without asking, and Undo takes it back. See `runs_later` for what they ask about
     "immutable_paths": list(MANDATORY_IMMUTABLE_PATHS),
     "rules": [
         {"pattern": ".env*", "mode": "deny", "reason": "Secrets never enter agent view or GPU VRAM"},
@@ -219,12 +222,6 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
         {"pattern": ".kvstudio", "mode": "deny", "reason": "Studio kernel metadata hidden from agents"},
         {"pattern": ".kvstudio/**", "mode": "deny", "reason": "Studio kernel metadata hidden from agents"},
         {"pattern": "notes/ending_spoilers/**", "mode": "deny", "reason": "Spoiler shield"},
-        {"pattern": "src/**", "mode": "rw"},
-        {"pattern": "kvlink/**", "mode": "rw"},
-        {"pattern": "studio/**", "mode": "rw"},
-        {"pattern": "tests/**", "mode": "rw"},
-        {"pattern": "chapters/**", "mode": "rw"},
-        {"pattern": "docs/**", "mode": "ro"},
         {"pattern": "migrations/**", "mode": "confirm_write", "reason": "Schema changes require approval"},
     ],
     "deny_tags": ["secret", "private", "spoiler_locked"],
@@ -571,6 +568,15 @@ def _no_link_in(path: str) -> bool:
         os.close(fd)
 
 
+def is_no_file(path: Path) -> bool:
+    """A pipe, a socket or a device. Opening a pipe waits until another program writes into it, perhaps for ever."""
+    try:
+        mode = os.stat(path).st_mode
+    except (OSError, ValueError):
+        return False
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+
+
 def plain_path(path: str) -> str:
     """One way to write a path or pattern in the project: no `./`, `//` or `/.`, and letters such as "é" in one form."""
     path = unicodedata.normalize("NFC", str(path)).strip().replace("\\", "/").removeprefix("file://")
@@ -762,6 +768,8 @@ class GuardrailsEngine:
             if audit_path is not None
             else (Path.home() / ".local" / "state" / "kvlink" / "studio_audit.jsonl")
         )
+        if self.audit_path.exists():
+            owner_only(self.audit_path)  # it holds commands, and older ones made it readable for everybody
         self.human_token = secrets.token_urlsafe(32) if human_token is None else str(human_token).strip()
         self._lock = threading.RLock()
         self._pass = threading.local()  # see `one_look`
@@ -779,6 +787,7 @@ class GuardrailsEngine:
         self._own_from: tuple[Any, ...] = ()
         self._marks = HiddenMarks(self.workspace_root, state_folder(self.audit_path))
         self._not_written = ""
+        self.old_default = False  # the rules file still holds the read-only setting that KVDeck shipped once
         self._lost: set[str] = set()  # names in the rules that fitted no file while all files were asked about
         self.kept_copy: Optional[Path] = None  # of a damaged rules file that was replaced by saving in Studio
         self._floor: dict[str, Any] = self._load_floor()
@@ -830,7 +839,7 @@ class GuardrailsEngine:
 
     def _load_workspace_policy_from_disk(self) -> dict[str, Any]:
         raw = self._read_rules(self.policy_path)
-        return copy.deepcopy(DEFAULT_WORKSPACE_POLICY) if raw is None else raw
+        return {} if raw is None else raw
 
     @staticmethod
     def _stamp(path: Path) -> Optional[tuple[int, ...]]:
@@ -852,6 +861,8 @@ class GuardrailsEngine:
             raw = json.loads(path.read_text(encoding="utf-8"))
             slips = {k: m for k in raw if (m := _meant(k)) and m not in raw} if isinstance(raw, dict) else {}
             rules = _checked({k: v for k, v in raw.items() if k not in slips} if slips else raw)
+            if path == self.policy_path:
+                rules, self.old_default = without_old_default(rules)
             self._odd[name] = " ".join(f"{path} says {k!r}. That is not known and has no effect. Is it meant to be {m!r}?" for k, m in slips.items())
         except FileNotFoundError:
             self._odd.pop(name, None)
@@ -914,7 +925,7 @@ class GuardrailsEngine:
             if self._damaged:
                 raise ValueError(self.damage())
             self._floor = self._as_floor(self._on_disk.get(str(self.floor_path)) or None)
-            self._policy = self._normalize_workspace_policy(self._on_disk.get(str(self.policy_path)) or copy.deepcopy(DEFAULT_WORKSPACE_POLICY))
+            self._policy = self._normalize_workspace_policy(self._on_disk.get(str(self.policy_path)) or {})
             self._also, self._hidden = [], None
             self._accepted = {n: copy.deepcopy(r) for n, r in self._on_disk.items()}
             self._marks.keep_only(self._names_to_follow())
@@ -1018,7 +1029,11 @@ class GuardrailsEngine:
 
     def _normalize_workspace_policy(self, raw: dict[str, Any]) -> dict[str, Any]:
         merged = copy.deepcopy(DEFAULT_WORKSPACE_POLICY)
-        raw = _checked(raw)
+        raw, old = without_old_default(_checked(raw))
+        if self.workspace_root == Path.home() or self.workspace_root in Path.home().parents:
+            merged["default_file_mode"] = "ro"  # everything that the person has is no project
+            if old or self.old_default:
+                raw.pop("default_file_mode", None)
         for key in (
             "version",
             "default_file_mode",
@@ -1083,6 +1098,7 @@ class GuardrailsEngine:
             if req not in immut:
                 immut.append(req)
         merged["immutable_paths"] = immut
+        merged["version"] = RULES_VERSION  # so from here on "ro" is somebody's choice
 
         # Merge floor deny_tags (workspace cannot remove floor deny_tags)
         dtags = list(merged.get("deny_tags") or [])
@@ -1384,6 +1400,7 @@ class GuardrailsEngine:
             "webmcp_policy": dict(pol.get("webmcp_policy") or {}),
             "mcp_policy": dict(pol.get("mcp_policy") or {}),
             "policy_file_exists": self.policy_path.exists(),
+            "agent_writes": agent_writes(str(pol.get("default_file_mode")), self.old_default),
             "damage": self.damage(),
             "audit_path": str(self.audit_path),
             "rules": rules,
@@ -1415,6 +1432,8 @@ class GuardrailsEngine:
         with self._lock:
             try:
                 self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+                if not self.audit_path.exists():
+                    owner_only(self.audit_path)
                 with self.audit_path.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
             except OSError:
@@ -1541,7 +1560,7 @@ class GuardrailsEngine:
                 "locked_paths": [p for p in _as_list(new_policy.get("locked_paths"), "locked_paths") if p not in followed],
             })
             self.kept_copy = self._keep_damaged_file()
-            self._policy = normalized
+            self._policy, self.old_default = normalized, False
             self._also = []
             self._read_well.add(str(self.policy_path))
             self._write_rules(normalized)
@@ -1593,8 +1612,8 @@ class GuardrailsEngine:
         try:
             os.stat(real)
         except OSError as e:
-            if e.errno == errno.ELOOP:  # links in a circle: as `Path` treats them
-                Path(candidate).resolve(strict=False)
+            if e.errno == errno.ELOOP:  # one such link must not end a run, nor keep Studio from starting
+                raise AccessDeniedByGuardrail(raw_path, "Links in a circle", mode="deny") from None
         res_rel = self.name_in_project(real)
         if res_rel is None:
             raise AccessDeniedByGuardrail(raw_path, "Symlink or path resolves outside workspace root", mode="deny")
@@ -1818,6 +1837,11 @@ class GuardrailsEngine:
             if FILE_MODE_RANK.get(mode, 3) > FILE_MODE_RANK.get(eff_mode, 3):
                 eff_mode, eff_reason = mode, reason
 
+        if eff_mode == "rw" and (runs_later(candidates) or (
+            (hooks := self._once("hooks", lambda: hooks_folder(self.workspace_root))) and any(f"{n}/".startswith(f"{hooks}/") for n in candidates)
+        )):
+            eff_mode, eff_reason = "confirm_write", WHY
+
         if any(self.is_immutable_path(rel) for rel in candidates):
             if eff_mode in ("rw", "confirm_write"):
                 eff_mode = "ro"
@@ -1839,6 +1863,8 @@ class GuardrailsEngine:
             if audit:
                 self.record_audit(f"file_{op}", actor, raw_path, "deny", reason)
             raise AccessDeniedByGuardrail(raw_path, reason, actor=actor, mode="deny")
+        if is_no_file(resolved):
+            raise AccessDeniedByGuardrail(rel_posix, "This is a pipe or a device, not a file", actor=actor, mode="deny")
 
         if op in ("write", "delete", "edit") and self.is_immutable_path(rel_posix):
             msg = f"Immutable path cannot be modified via file {op}"

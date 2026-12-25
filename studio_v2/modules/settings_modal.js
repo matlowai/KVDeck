@@ -184,6 +184,8 @@ export function createSettingsModalController({
         </div>
       </div>
 
+      <div class="subcard" style="margin-top:12px;"><div id="set-kept-by-undo"></div></div>
+
       ${getGeneralAdditionsHtml()}
       ${getTutorialsHubHtml()}
     `;

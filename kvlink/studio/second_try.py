@@ -22,8 +22,10 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
+from kvlink.studio import mailbox
 from kvlink.studio.git_reading import git_may_change
-from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
+from kvlink.studio.undo_marks import last_steps, mark as _mark
 
 try:
     import fcntl
@@ -318,7 +320,7 @@ class RunLog:
         self._exchange()
         with self.kernel._lock:
             known = {e["id"] for e in self._undo}
-            self.kernel.undo_stack = [*self._undo, *(e for e in self.kernel.undo_stack if e["id"] not in known and not self._mine(e))][-80:]
+            self.kernel.undo_stack = last_steps([*self._undo, *(e for e in self.kernel.undo_stack if e["id"] not in known and not self._mine(e))])
         self.kernel.undo_kept.keep()
 
     def _mine(self, event: Mapping[str, Any]) -> bool:
@@ -343,6 +345,8 @@ class RunLog:
 
 
 def _on_disk(kernel: Any, rel: str) -> Optional[bytes]:
+    if is_no_file(Path(kernel.workspace_root) / rel):
+        return None
     try:
         return _bytes_of(Path(kernel.workspace_root) / rel)
     except OSError:
@@ -353,12 +357,8 @@ def _bytes_of(place: Path) -> Optional[bytes]:
     """What stands there. None: there is no such file."""
     try:
         return place.read_bytes()
-    except (FileNotFoundError, NotADirectoryError):
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
-
-
-def _mark(data: Optional[bytes]) -> str:
-    return "" if data is None else hashlib.sha256(data).hexdigest()
 
 
 def _names(files: Collection[str]) -> str:
@@ -512,6 +512,27 @@ def forget(kernel: Any) -> dict[str, Any]:
     return {"ok": True}
 
 
+def forget_texts(kernel: Any, names: Collection[str]) -> str:
+    """These files leave the record of a second try that was broken off. Returns what could not be cleaned."""
+    if fcntl is None or not kernel.auto_persist or not Note.path(kernel).exists():
+        return ""
+    note = Note.claim(kernel)
+    if note is None:
+        return "the coding agent's second try that runs now, until it ends"
+    try:
+        found = note.read()
+        if found is not None and not names & found["first"].keys():
+            return ""
+        os.ftruncate(note._fd, 0)  # a damaged one cannot be used any more, and nobody can tell what is in it
+        if found is not None and (first := {f: d for f, d in found["first"].items() if f not in names}):
+            note.add(first, {f: m for f, m in found["now"].items() if f in first}, thread=found["thread"])
+        return ""
+    except OSError:
+        return "the record of the coding agent's second try"
+    finally:
+        note.close(keep=True)
+
+
 def _reason(exc: Exception) -> str:
     if files := [c["path"] for c in getattr(exc, "conflicts", ())]:
         return f"{_names(files)} changed meanwhile"
@@ -560,7 +581,7 @@ def show_first_try(runner: Any, calls: Sequence[Mapping[str, Any]], test: Option
 
 _ADDED = ("rounds", "completion_tokens", "total_gen", "think_tokens", "cutoffs", "ttft_ms", "total_ttft_ms", "model_s", "tool_s",
           "cutoff_recoveries", "unreadable_tool_calls", "loop_triggers")
-_JOINED = ("round_timings", "round_receipts", "tool_events", "ttft_list_ms", "p_loop_series", "h_top20_series", "bricks_mounted")
+_JOINED = ("round_timings", "round_receipts", "tool_events", "messages", "ttft_list_ms", "p_loop_series", "h_top20_series", "bricks_mounted")
 _HOW_IT_ENDED = ("ok", "timed_out", "incomplete_cutoff", "failure_reason", "max_rounds_reached", "unreadable_reply", "unverified_edits", "final_text")
 
 
@@ -584,21 +605,54 @@ def _both(one: Mapping[str, Any], two: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _part(runner: Any, text: str, used: int, **how: Any) -> Iterator[tuple[str, dict[str, Any]]]:
+    """One run more on the same clock and the same number of rounds."""
+    limit = runner.max_rounds
+    runner.max_rounds = None if limit is None else limit - used
+    try:
+        with contextlib.closing(runner._run(text, **how)) as events:
+            for name, data in events:
+                yield name, data if name == "done" else _later(data, used)
+    finally:
+        runner.max_rounds = limit
+
+
 def run(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: Optional[Callable[..., Any]]) -> Iterator[tuple[str, dict[str, Any]]]:
     """`CodingAgentRunner.run` with a second try. The events are those of one run."""
+    started, limit, out = time.perf_counter(), runner.max_rounds, None
+    runner.toolbox.waited_s = 0.0
+    with contextlib.closing(_tries(runner, prompt, prior, check, started)) as events:
+        for name, data in events:
+            if name == "done":
+                out = data
+            else:
+                yield name, data
+    if out is None:
+        return
+    # What the person wrote meanwhile is the next question. When nothing is left, the mailbox closes.
+    while out["ok"] and not runner._aborted and (limit is None or out["rounds"] < limit) and time.perf_counter() - started - runner.toolbox.waited_s < runner.timeout_s:
+        said = runner.mailbox.take_or_close()
+        if not said:
+            break
+        runner.toolbox.log = None
+        text, now = "\n\n".join(m.text for m in said), None
+        yield "agent_followup", {"round": out["rounds"], "message": text, "notice": ""}
+        before = mailbox.as_told({"user": prompt, "assistant": out["final_text"], "receipt": out})
+        with contextlib.closing(_part(runner, text, out["rounds"], started=started, prior_turns=[*prior, before], on_amendment_check=check, asked_by=said)) as events:
+            for name, data in events:
+                if name == "done":
+                    now = data
+                else:
+                    yield name, data
+        if now is None:
+            return
+        out = {**_both(out, now), "final_text": f"{out['final_text']}\n\n{now['final_text']}".rstrip(), **({"second_try": out["second_try"]} if "second_try" in out else {})}
+    yield "done", out
+
+
+def _tries(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: Optional[Callable[..., Any]], started: float) -> Iterator[tuple[str, dict[str, Any]]]:
     kernel, toolbox, limit = runner.kernel, runner.toolbox, runner.max_rounds
     log = toolbox.log = RunLog(toolbox)
-    started, toolbox.waited_s = time.perf_counter(), 0.0
-
-    def part(text: str, used: int, **how: Any) -> Iterator[tuple[str, dict[str, Any]]]:
-        """One run more on the same clock and the same number of rounds."""
-        runner.max_rounds = None if limit is None else limit - used
-        try:
-            with contextlib.closing(runner._run(text, started=started, **how)) as events:
-                for name, data in events:
-                    yield name, data if name == "done" else _later(data, used)
-        finally:
-            runner.max_rounds = limit
 
     def test(command: str, events: list[dict[str, Any]], at: int) -> Iterator[tuple[str, dict[str, Any]]]:
         """KVDeck runs the agent's test command. It is shown like a call of the agent."""
@@ -664,26 +718,26 @@ def run(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: Opt
         yield "done", {**first, "final_text": f"{first['final_text']}\n\n{line}", "second_try": {"kept": None, "line": line}}
         return
 
-    second, taken, line, result = None, False, "The second try was broken off before it was done.", None
+    second, taken, changed, line, result = None, False, False, "The second try was broken off before it was done.", None
     stuck: Optional[Exception] = None
     closed = False
     try:
         yield "token", {"delta": "\n\nThe tests still fail. KVDeck set these edits aside and tries once more.\n\n", "round": used}
         calls, tests = list(log.calls), len(log.tests)
         try:
-            for name, data in part(prompt, used, prior_turns=prior, take_follow_ups=False, after_start=lambda: show_first_try(runner, calls, shown)):
+            for name, data in _part(runner, prompt, used, started=started, prior_turns=prior, reads_mail=False, after_start=lambda: show_first_try(runner, calls, shown)):
                 if name == "done":
                     second = data
                 elif name == "error":
                     line = f"The second try was broken off ({data.get('error')})."
                 elif name != "timeout":
                     yield name, data
-                if runner._pending_amendment is not None:
-                    line = "You changed the request, so the second try was ended."
+                if runner.mailbox.waiting(mailbox.NEXT_STEP):
+                    changed, line = True, "You changed the request, so the second try was ended."
                     break
         except Exception as exc:  # without a second try this run would have ended well
             line = f"The second try was broken off ({exc})."
-        if not runner._aborted and second is not None and second["ok"] and runner._pending_amendment is None:
+        if not runner._aborted and second is not None and second["ok"] and not changed:
             if len(log.calls) == len(calls):
                 line = "The second try changed nothing."
             else:
@@ -735,22 +789,4 @@ def run(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: Opt
     }
     yield "token", {"delta": f"\n\n{line}", "round": out["rounds"]}
 
-    # What the person said meanwhile is the next question, as it would have been without a second try.
-    said = ""
-    if runner._pending_amendment is not None:
-        said, runner._pending_amendment = runner._pending_amendment[0], None
-    elif runner._follow_up_queue:
-        said = runner._follow_up_queue.pop(0)
-    if said and not runner._aborted and (limit is None or out["rounds"] < limit):
-        toolbox.log = None
-        yield "agent_followup", {"round": out["rounds"], "message": said, "notice": ""}
-        now = None
-        for name, data in part(said, out["rounds"], prior_turns=[*prior, {"user": prompt, "assistant": out["final_text"]}], on_amendment_check=check):
-            if name == "done":
-                now = data
-            else:
-                yield name, data
-        if now is None:
-            return
-        out = {**_both(out, now), "final_text": f"{out['final_text']}\n\n{now['final_text']}".rstrip(), "second_try": out["second_try"]}
     yield "done", out

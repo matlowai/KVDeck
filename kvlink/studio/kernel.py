@@ -27,6 +27,7 @@ import sys
 import queue
 import re
 import secrets
+import shutil
 import subprocess
 import stat
 import tempfile
@@ -55,6 +56,7 @@ from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_n
 from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
 from kvlink.typed_text import as_typed, load_named_files
 from kvlink.studio.adapters import (
+    small_model_line,
     DEFAULT_DPO_SCALE,
     DEFAULT_LOOP_BREAKER_MODE,
     DEFAULT_LOOP_DETECTOR_PROFILE,
@@ -102,9 +104,10 @@ from kvlink.studio.brick_mount_guard import (
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
-from kvlink.studio import full_card, line_ends, old_answers, renames, second_reader, second_try, stopping
+from kvlink.studio import agent_runs, full_card, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
+from kvlink.studio.agent_runs import AgentRuns, Run
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
 from kvlink.studio.guardrails import (
@@ -114,7 +117,9 @@ from kvlink.studio.guardrails import (
     canonical_args_sha256,
 )
 from kvlink.studio.deck_again import DeckAgain
+from kvlink.studio.forget_words import about, clean_audit, strings, without
 from kvlink.studio.undo_kept import UndoKept, not_kept
+from kvlink.studio.undo_shelf import NotKept, NotRestored, Shelf
 from kvlink.studio.docs_kb import CompanionKBIndex
 from kvlink.studio.hardware import (
     build_hf_install_proposal,
@@ -812,6 +817,8 @@ class StudioKernel:
 
         # Undoable StudioEvent log
         self.undo_stack: list[dict[str, Any]] = []
+        self.agent_runs = AgentRuns(self)
+        self._file_marks: dict[str, tuple[tuple[int, ...], str]] = {}  # of files in the undo list (`undo_marks.mark_now`)
 
         # External derived SQLite catalog
         self.catalog = StudioCatalog(
@@ -907,6 +914,9 @@ class StudioKernel:
         self._hydrate_persisted_threads()
         self.deck = DeckAgain(self)
         self.undo_kept = UndoKept(self, self.state_dir / f"undo_{ws_sha}.db" if self.auto_persist else None)
+        # "secrets": the rules close every folder of that name to models, also if somebody opens the home folder as a project
+        self.shelf = Shelf(self, self.state_dir / "secrets" / f"kept_by_undo_{ws_sha}.db" if self.auto_persist else None)
+        self.shelf.tidy()
         self.undo_stack = self.undo_kept.load()
         self.undo_kept.keep(look=True)  # a rule may have come meanwhile
         self.on_card = OnCard(self)
@@ -2389,53 +2399,55 @@ class StudioKernel:
             "runtime_params": self.get_runtime_params(),
         }
 
-    def amend_coding_agent(self, thread_id: Optional[str], new_request: str, note: str = "") -> dict[str, Any]:
-        """Queue a round-boundary Amend-in-Place steering update onto a running coding agent turn."""
-        clean_req = str(new_request or "").strip()
-        if not clean_req:
-            return {"ok": False, "code": "EMPTY_AMENDMENT", "error": "new_request must be non-empty"}
+    def write_to_coding_agent(self, thread_id: Optional[str], text: str, when: str = mailbox.NEXT_STEP) -> dict[str, Any]:
+        """The person writes to the agent that is working. Too late: nothing is kept here, the words go back in the answer."""
         tid = thread_id or self.active_thread_id
         with self._lock:
             runner = self._active_coding_runners.get(tid) if tid else None
-        if runner is None or runner._aborted:
-            return {
-                "ok": False,
-                "code": "NO_ACTIVE_RUNNER",
-                "error": f"No active coding agent turn running on thread {tid!r}",
-            }
-        runner.queue_amendment(clean_req, note=str(note or ""))
+        put = runner.mailbox.put(text, when) if runner is not None and not runner._aborted else None
+        if put is None:
+            return {"ok": False, "code": "NO_ACTIVE_RUNNER", "error": f"No active coding agent turn running on thread {tid!r}", "state": mailbox.TOO_LATE, "text": text}
+        return {"ok": True, "thread_id": tid, "mode": runner.mode, "message": put.shown(), "queue_depth": runner.mailbox.waiting(when)}
+
+    def amend_coding_agent(self, thread_id: Optional[str], new_request: str, note: str = "", when: str = mailbox.NEXT_STEP) -> dict[str, Any]:
+        """A message for the next step of a running coding agent."""
+        text = as_typed(new_request)
+        if not text:
+            return {"ok": False, "code": "EMPTY_AMENDMENT", "error": "new_request must be non-empty"}
+        if when not in mailbox.KINDS:
+            return {"ok": False, "code": "UNKNOWN_KIND", "error": f"when must be one of {', '.join(mailbox.KINDS)}"}
+        out = self.write_to_coding_agent(thread_id, "\n".join(filter(None, [text, as_typed(note)])), when)
+        if not out["ok"]:
+            return out
         self.time_machine.record_standalone_span(
-            thread_id=tid,
+            thread_id=out["thread_id"],
             track="user",
             kind="amend",
-            label=f"Amend: {clean_req[:60]}",
+            label=f"Amend: {text[:60]}",
             duration_ms=40.0,
-            attributes={"new_request": clean_req, "note": note, "mode": runner.mode},
+            attributes={"new_request": text, "note": note, "mode": out["mode"]},
         )
-        self.emit("agent_amendment_queued", {"thread_id": tid, "mode": runner.mode, "new_request": clean_req})
-        return {"ok": True, "thread_id": tid, "mode": runner.mode, "queued": True}
+        self.emit("agent_amendment_queued", {"thread_id": out["thread_id"], "mode": out["mode"], "new_request": text, "message": out["message"]})
+        return {**out, "queued": True}
 
     def queue_followup_coding_agent(self, thread_id: Optional[str], message: str) -> dict[str, Any]:
-        """Queue a Pi-style follow-up prompt onto a running coding agent turn."""
-        clean = as_typed(message)
-        if not clean:
+        """A message that waits until a running coding agent is done, and is its next task."""
+        text = as_typed(message)
+        if not text:
             return {"ok": False, "error": "message must be non-empty"}
-        tid = thread_id or self.active_thread_id
-        with self._lock:
-            runner = self._active_coding_runners.get(tid) if tid else None
-        if runner is None or runner._aborted:
-            return {"ok": False, "code": "NO_ACTIVE_RUNNER", "error": f"No active coding agent turn running on thread {tid!r}"}
-        depth = runner.queue_follow_up(clean)
+        out = self.write_to_coding_agent(thread_id, text, mailbox.WHEN_DONE)
+        if not out["ok"]:
+            return out
         self.time_machine.record_standalone_span(
-            thread_id=tid,
+            thread_id=out["thread_id"],
             track="user",
             kind="follow_up",
-            label=f"Follow-up: {clean[:60]}",
+            label=f"Follow-up: {text[:60]}",
             duration_ms=35.0,
-            attributes={"message": clean, "queue_depth": depth},
+            attributes={"message": text, "queue_depth": out["queue_depth"]},
         )
-        self.emit("agent_followup_queued", {"thread_id": tid, "message": clean, "queue_depth": depth})
-        return {"ok": True, "thread_id": tid, "queue_depth": depth}
+        self.emit("agent_followup_queued", {"thread_id": out["thread_id"], "message": text, "queue_depth": out["queue_depth"], "id": out["message"]["id"]})
+        return out
 
     def abort_coding_agent(self, thread_id: Optional[str] = None) -> dict[str, Any]:
         """Request clean cancellation of an active coding agent loop."""
@@ -2445,6 +2457,8 @@ class StudioKernel:
         if runner is None:
             return {"ok": False, "code": "NO_ACTIVE_RUNNER", "error": f"No active coding agent turn running on thread {tid!r}"}
         runner.abort()
+        if (run := runner.toolbox.run) is not None and run.yes:
+            self.agent_runs.ask_again(run.id)
         self.time_machine.record_standalone_span(
             thread_id=tid,
             track="user",
@@ -2528,6 +2542,7 @@ class StudioKernel:
             loop_breaker_mode=self.runtime_params.get("loop_breaker_mode"),
             second_try=self.config_store.get("second_try") == "on",
         )
+        runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
         with self._lock:
             self._active_coding_runners[tid] = runner
 
@@ -2550,8 +2565,14 @@ class StudioKernel:
                 out_pl = {**payload, "thread_id": tid}
                 if session_id is not None:
                     out_pl["session_id"] = session_id
+                if ev_name == "agent_message":  # also for a page that does not read this answer
+                    self.emit(ev_name, out_pl)
                 yield (ev_name, out_pl)
         finally:
+            self.agent_runs.end(runner.toolbox.run)
+            if late := runner.mailbox.close():  # the page that asked was closed
+                name, told = mailbox.event(late, mailbox.TOO_LATE, 0)
+                self.emit(name, {**told, "thread_id": tid})
             self.time_machine.end_active_turn_ms(tid)
             with self._lock:
                 self._needed_now.pop(runner.policy, None)
@@ -2634,6 +2655,7 @@ class StudioKernel:
                     "offloads": final_receipt.get("offloads", 0),
                     "shadow_ledger": final_receipt.get("shadow_ledger"),
                     "tool_events": final_receipt.get("tool_events", []),
+                    **({"messages": final_receipt["messages"]} if final_receipt.get("messages") else {}),
                     **({"second_try": final_receipt["second_try"]} if final_receipt.get("second_try") else {}),
                 },
             }
@@ -4415,14 +4437,14 @@ class StudioKernel:
     # ------------------------------------------------------------------
 
     @contextlib.contextmanager
-    def steps_of_an_agent(self) -> Iterator[None]:
+    def steps_of_an_agent(self, run: Optional[Run] = None) -> Iterator[None]:
         """While an agent works in this thread: the files that it loads or takes out are no steps of the person (see `undo_event`)."""
-        before = getattr(self._doing, "agent", False)
-        self._doing.agent = True
+        before = getattr(self._doing, "agent", False), getattr(self._doing, "run", "")
+        self._doing.agent, self._doing.run = True, run.id if run is not None else ""
         try:
             yield
         finally:
-            self._doing.agent = before
+            self._doing.agent, self._doing.run = before
 
     @contextlib.contextmanager
     def quietly(self) -> Iterator[None]:
@@ -4446,45 +4468,73 @@ class StudioKernel:
         }
         if kind in ("kv_mount", "kv_evict") and getattr(self._doing, "agent", False):
             ev["aside"] = True
+        if run := getattr(self._doing, "run", ""):
+            ev["run"] = run
         if getattr(self._doing, "quiet", False):
             return ev
         with self._lock:
-            self.undo_stack.append(ev)
-            if len(self.undo_stack) > 80:
-                self.undo_stack = self.undo_stack[-80:]
+            if run and revert_data.get("wrote"):
+                self.agent_runs.first_step(run)
+            self.undo_stack = undo_marks.last_steps([*self.undo_stack, ev])
             self.undo_kept.keep()
         self.emit("undo_event", {"event": {k: v for k, v in ev.items() if k != "revert"}})
         return ev
 
     def _put_files(
         self, files: Mapping[str, Optional[bytes]], expected: Optional[Mapping[str, Optional[bytes]]] = None,
-        marks: Optional[Mapping[str, str]] = None,
+        marks: Optional[Mapping[str, str]] = None, keep: Optional[Callable[..., None]] = None,
     ) -> dict[str, Optional[bytes]]:
         """Write all of these files or none (None: the file goes). Returns what stood there.
+
+        `keep`: Undo writes. It gets what stands there and what comes, before any file is touched (`Shelf.keep`), and then nothing is
+        lost that another program writes in this very moment.
 
         `expected`: what must stand there now, or `marks` of it (`second_try._mark`). If one differs, somebody else changed it:
         `RevisionConflictError`, and nothing is written.
         """
         with self._lock:
-            places = {rel: self.guardrails.check_file_access(rel, op="write", actor="human")[0] for rel in files}
+            with self.guardrails.one_look():
+                found = {rel: self.guardrails.check_file_access(rel, op="write", actor="human") for rel in files}
+            places = {rel: f[0] for rel, f in found.items()}
             was = {rel: second_try._bytes_of(p) for rel, p in places.items()}
             other = [
                 rel for rel in files
-                if expected is not None and was[rel] != expected.get(rel) or marks is not None and second_try._mark(was[rel]) != marks.get(rel)
+                if found[rel][1] != rel  # a link stands there now
+                or expected is not None and was[rel] != expected.get(rel) or marks is not None and second_try._mark(was[rel]) != marks.get(rel)
             ]
             if other:
                 raise RevisionConflictError(other[0], "the text from before", "another text", conflicts=[{"path": rel} for rel in other])
+            if keep is not None:
+                keep(was, files)
             done: list[str] = []
+            ready: dict[str, Path] = {}
             try:
-                for rel, data in files.items():
+                for rel, data in files.items() if keep is not None else ():  # all that needs room on the disk comes before the first change
+                    if data is not None and data != was[rel]:
+                        with contextlib.suppress(FileExistsError, NotADirectoryError):  # a file has to go first where its folder will be
+                            ready[rel] = self._beside(places[rel])
+                            places[rel].parent.mkdir(parents=True, exist_ok=True)
+                            ready[rel].write_bytes(data)
+                for rel, data in sorted(files.items(), key=lambda f: f[1] is not None):  # what goes makes room for a folder of its name
                     if data != was[rel]:
-                        self._put_file(places[rel], data, was[rel], rel)
+                        self._put_file(places[rel], data, was[rel], rel, keep is not None, ready.get(rel))
                         done.append(rel)
-            except (OSError, RevisionConflictError):
+                if keep is not None:  # the undo list lets go of these texts next
+                    undo_marks.on_the_disk(places[rel] for rel in done if files[rel] is not None)
+            except (OSError, RevisionConflictError) as e:
+                gone = []
                 for rel in reversed(done):
-                    with contextlib.suppress(OSError, RevisionConflictError):
-                        self._put_file(places[rel], was[rel], files[rel], rel)
+                    try:
+                        self._put_file(places[rel], was[rel], files[rel], rel, keep is not None)
+                    except (OSError, RevisionConflictError):
+                        gone.append(rel)
+                if gone and keep is not None:
+                    raise NotRestored(gone, getattr(e, "strerror", None) or "another program changed a file") from e
                 raise
+            finally:
+                for tmp in ready.values():
+                    with contextlib.suppress(OSError):
+                        tmp.unlink(missing_ok=True)
             for rel in done:
                 self._file_revisions[rel] = self._file_revisions.get(rel, 1) + 1
         return was
@@ -4495,23 +4545,40 @@ class StudioKernel:
             st = os.stat(place)
             self._numbers[rel] = st.st_dev, st.st_ino
 
-    def _put_file(self, place: Path, data: Optional[bytes], was: Optional[bytes], rel: str) -> None:
+    @staticmethod
+    def _beside(place: Path) -> Path:
+        return place.with_name(f"{place.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+
+    def _put_file(self, place: Path, data: Optional[bytes], was: Optional[bytes], rel: str, undo: bool = False, ready: Optional[Path] = None) -> None:
         """Write this file (None: it goes) if `was` still stands there. Everything slow comes first. What another program writes
-        between the last look and the exchange is lost, but that is a fraction of a millisecond."""
-        tmp = place.with_name(f"{place.name}.kvstudio.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+        between the last look and the exchange is lost, but that is a fraction of a millisecond. Not in `undo`: there it is looked
+        at once more when it is out of the way, and comes back if it is another text. `ready`: a file beside it that has the text already."""
+        tmp = ready or self._beside(place)
         try:
             if data is not None:
-                place.parent.mkdir(parents=True, exist_ok=True)
-                tmp.write_bytes(data)
+                if ready is None or not ready.exists():
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    tmp.write_bytes(data)
+                if was is not None:
+                    with contextlib.suppress(OSError):
+                        shutil.copymode(place, tmp)  # a script stays one that can be run
             if (now := second_try._bytes_of(place)) != was:
                 before, after = (None if d is None else _content_hash(line_ends.text_of(d)) for d in (was, now))
                 raise RevisionConflictError(
                     rel, before, after, expected_hash=before, current_hash=after,
                     conflicts=[{"path": rel, "expected_hash": before, "current_hash": after}],
                 )
-            if data is None:
+            if undo and not place.is_dir():
+                if not undo_marks.change_places(tmp if data is not None else None, place, was, data):
+                    raise RevisionConflictError(rel, "the text from before", "another text", conflicts=[{"path": rel}])
+                if data is not None:
+                    self._note_number(rel, place)
+            elif data is None:
                 place.unlink(missing_ok=True)
             else:
+                if place.is_dir():  # with empty folders in it at most, else this fails and nothing is lost
+                    for folder, _, _ in os.walk(place, topdown=False):
+                        os.rmdir(folder)
                 os.replace(tmp, place)
                 self._note_number(rel, place)
         finally:
@@ -4520,13 +4587,14 @@ class StudioKernel:
     def _show_files(self, files: Mapping[str, Optional[bytes]]) -> None:
         """The graph and the loaded bricks after `_put_files`."""
         evict_ids: list[str] = []
-        for rel, data in files.items():
-            if data is not None:
-                text = line_ends.text_of(data)
-                ent = self.index_file(rel, text)
-                brick = self._refresh_mounted_file_brick(rel, text, promote_hot=False, entity_id=ent["id"])
-                if brick:
-                    evict_ids.append(brick["id"])
+        with self.graph.many_files():  # the graph is written once, not once for each file
+            for rel, data in files.items():
+                if data is not None:
+                    text = line_ends.text_of(data)
+                    ent = self.index_file(rel, text)
+                    brick = self._refresh_mounted_file_brick(rel, text, promote_hot=False, entity_id=ent["id"])
+                    if brick:
+                        evict_ids.append(brick["id"])
         with self._lock:
             for bid in evict_ids:
                 self._pending_patch_ids.add(bid)
@@ -4540,6 +4608,8 @@ class StudioKernel:
 
     def exchange_files(self, files: Mapping[str, Optional[bytes]], expected: Mapping[str, Optional[bytes]], label: str = "") -> None:
         """Another version of several files, all or none (see `_put_files`). With a label it is one entry in the undo list."""
+        rights = self.agent_runs._rights(expected)
+        self.shelf.add(label or "A second try of the coding agent", {rel: (data, rights.get(rel) or 0o644) for rel, data in expected.items() if data is not None and data != files.get(rel)})
         was = self._put_files(files, expected)
         if label:
             self._push_undo("multi_file_commit", label, {
@@ -4554,6 +4624,8 @@ class StudioKernel:
     def _files_before(event: Mapping[str, Any]) -> dict[str, Optional[bytes]]:
         """The files that a step wrote, as they were before it."""
         rev = event["revert"]
+        if not rev:  # its texts are gone (`lost`)
+            return {}
         if event["kind"] == "file_write":
             return {str(rev["path"]): rev["previous_bytes"]}
         if event["kind"] == "file_split":
@@ -4564,24 +4636,31 @@ class StudioKernel:
         """The step to take back, or the steps that are left out and were not named yet, with their files.
 
         A step is left out while its file holds something else than it wrote (`wrote`), and with it every older one on the same files:
-        it would write over the same text.
+        it would write over the same text. And with it every older one that would take away what may be the only copy of a text that
+        does not come back now (`undo_marks.only_copies`).
         """
         left_out: list[dict[str, Any]] = []
         files: list[str] = []
         blocked: set[str] = set()
+        old: dict[str, tuple[Optional[bytes], str]] = {}  # of the steps that are left out: what stood there, and the mark of what they wrote
         for e in reversed(self.undo_stack):
             if e["reverted"]:
                 continue
             if e.get("lost"):
                 if event_id in (None, "", e["id"]):
                     return e, [] if event_id else left_out, files
+                blocked.update(e.get("left") or ())
                 continue
-            rev = e["revert"]
-            own = list(self._files_before(e))
-            later = [rel for rel, mark in (rev.get("wrote") or {}).items() if second_try._mark(second_try._on_disk(self, rel)) != mark]
+            rev, before = e["revert"], self._files_before(e)
+            own, wrote = list(before), rev.get("wrote") or {}
+            going = {rel for rel, data in before.items() if data is None}
+            later = [rel for rel, mark in wrote.items() if undo_marks.mark_now(self, rel, going) != mark]
+            command = rev.get("command") or ()
+            later += undo_marks.only_copies(old, {rel: mark for rel, mark in wrote.items() if rel not in later}, command, going & set(command))
             if later or blocked & set(own):
                 its = list(dict.fromkeys([*later, *(f for f in own if f in blocked), *own]))
                 blocked.update(its)
+                old.update({rel: (data, wrote.get(rel, "")) for rel, data in before.items()})
                 if e["id"] == event_id:
                     return None, [e], its
                 if not e.get("told"):
@@ -4604,8 +4683,18 @@ class StudioKernel:
         """Before a command of an agent: the newest step of each file that still holds what this step wrote."""
         with self._lock:
             return {
-                rel: e for rel, e in self._newest_steps().items() if second_try._mark(second_try._on_disk(self, rel)) == e["revert"]["wrote"][rel]
+                rel: e for rel, e in self._newest_steps().items() if undo_marks.mark_now(self, rel) == e["revert"]["wrote"][rel]
             }
+
+    def saved_since(self, last: Sequence[dict[str, Any]]) -> set[str]:
+        """Files that the person saved in Studio since `last` was the newest step (a list with that step, or an empty one)."""
+        out: set[str] = set()
+        with self._lock:
+            for e in reversed(self.undo_stack):
+                if last and e is last[0]:
+                    break
+                out.update(e["revert"].get("wrote") or {})
+        return out
 
     def command_belongs_to(self, steps: Mapping[str, dict[str, Any]]) -> None:
         """After the command: what it made of these files (a formatter, say) goes with their steps, and one Undo takes both back.
@@ -4614,17 +4703,22 @@ class StudioKernel:
             newest = self._newest_steps()
             for rel, e in steps.items():
                 if newest.get(rel) is e:
-                    e["revert"]["wrote"][rel] = second_try._mark(second_try._on_disk(self, rel))
+                    now = undo_marks.mark_now(self, rel)
+                    e["revert"]["wrote"][rel] = undo_marks.STAYS if " " in now else now  # a link or a folder now
         self.undo_kept.keep()
 
     def _undo_left_out(self, steps: Sequence[dict[str, Any]], files: Sequence[str], one: bool) -> dict[str, Any]:
         """What the person is told. `one`: they asked for this step and not for the last one, so there is no step before it."""
         for e in steps:
             e["told"] = True
-        what = "changed" if second_try._on_disk(self, files[0]) is not None else "deleted or renamed"
+        now = undo_marks.mark_now(self, files[0])
+        what = "changed" if now else "deleted or renamed"
         it = "it as it is" if len(files) == 1 else f"it and {len(files) - 1} more as they are"
         then = "" if one else " Press Undo again for the step before." if self._next_undo(None)[0] else " There is no other step to undo."
-        return {"ok": False, "code": "CHANGED_SINCE", "error": f"{shown_name(files[0])} was {what} after this step, so Undo leaves {it}.{then}"}
+        why = f"was {what} after this step"
+        if any((e["revert"].get("wrote") or {}).get(files[0]) in (now or None, undo_marks.STAYS) for e in steps):
+            why = "may be the only copy of a text that is gone"
+        return {"ok": False, "code": "CHANGED_SINCE", "error": f"{shown_name(files[0])} {why}, so Undo leaves {it}.{then}"}
 
     def last_step_in(self, rel_path: str) -> Optional[dict[str, Any]]:
         """What Undo in an editor would take back: the last step that changed the text of this file. None: there is none, or the
@@ -4691,13 +4785,21 @@ class StudioKernel:
             self._undo_step(target, before, marks)
         except RevisionConflictError as e:  # in this very moment
             return self._undo_left_out([target], [e.path], bool(event_id))
+        except NotKept as e:
+            return {"ok": False, "code": "NO_ROOM", "error": f"{agent_runs._some(e.files)} could not be kept first, because {e.why}. So Undo changed nothing."}
+        except NotRestored as e:
+            return {"ok": False, "code": "NOT_POSSIBLE", "error": str(e)}
+        except OSError as e:
+            return {"ok": False, "code": "NOT_POSSIBLE", "error": f"A file could not be written ({e.strerror}). Nothing was taken back."}
         except NotImplementedError:
             return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
-        for rel in [rel for rel, data in before.items() if data is None and kind != "file_split"]:
-            with contextlib.suppress(OSError, AccessDeniedByGuardrail):
-                self._index_file(rel, "")  # a file that is gone links to nothing
+        with self.graph.many_files():
+            for rel in [rel for rel, data in before.items() if data is None and kind != "file_split"]:
+                with contextlib.suppress(OSError, AccessDeniedByGuardrail):
+                    self._index_file(rel, "")  # a file that is gone links to nothing
 
         with self._lock:
+            self.agent_runs.step_taken_back(target)
             next(e for e in self.undo_stack if e["id"] == target["id"])["reverted"] = True
             if unknown:
                 self._push_undo("multi_file_commit", f"What stood in {second_try._names(unknown)} before Undo", {
@@ -4706,13 +4808,20 @@ class StudioKernel:
                 })
         self.emit("state_sync", {"reason": f"undo:{kind}", "event_id": target["id"]})
         more = ". The next Undo brings back what stood there" if unknown else f". Not loaded: {', '.join(map(shown_name, missed))}" if missed else ""
+        if target.get("left"):
+            more += f". Not taken back: {agent_runs._some(target['left'])}"
         return {"ok": True, "undone_id": target["id"], "label": target["label"] + more}
 
     def _undo_step(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]], marks: Mapping[str, str]) -> None:
         """Take this step back. `before`: its files as they were, `marks`: what must stand there now (see `_put_files`)."""
         rev, kind = target["revert"], target["kind"]
+
+        def keep(was: Mapping[str, Optional[bytes]], put: Mapping[str, Optional[bytes]]) -> None:
+            self.shelf.keep(target["id"], f"Undo of “{target['label']}”", was, put, rev.get("moved") or {}, rev.get("rights") or {})
+
         if kind == "file_write":
-            self._put_files(before, marks=marks)
+            self._put_files(before, marks=marks, keep=keep)
+            self.agent_runs._set_rights(rev.get("rights") or {})
             for rel, data in before.items():
                 if data is not None:
                     text = line_ends.text_of(data)
@@ -4767,7 +4876,8 @@ class StudioKernel:
                 self.pinned_libraries = copy.deepcopy(rev.get("pinned_libraries") or [])
             self._save_persisted_pinned_libraries()
         elif kind == "multi_file_commit":
-            self._put_files(before, marks=marks)
+            self._put_files(before, marks=marks, keep=keep)
+            self.agent_runs._set_rights(rev.get("rights") or {})
             self._show_files(before)
         elif kind == "file_split":
             p1_rel = str(rev["part1_path"])
@@ -4790,7 +4900,7 @@ class StudioKernel:
 
             # Part 1 gets its exact bytes, part 2 goes
             try:
-                self._put_files(before, marks=marks)
+                self._put_files(before, marks=marks, keep=keep)
             except (OSError, RevisionConflictError):
                 if cuts_before:
                     self._cuts.put_rows(cuts_before)
@@ -5980,6 +6090,8 @@ class StudioKernel:
                     stamp = (st_res.st_mtime_ns, st_res.st_ctime_ns, sz, st_res.st_ino)
                 except OSError:
                     continue
+                if stat.S_ISFIFO(st_res.st_mode):
+                    continue  # opening a pipe waits for ever
                 there[rel] = st_res
                 if max_file_bytes is not None and max_file_bytes > 0 and sz > max_file_bytes:
                     continue
@@ -6097,6 +6209,7 @@ class StudioKernel:
                 if not had_cuts or self._cuts.touches(self._cut_path(new)):  # else what was cut out would be loaded again
                     self._move_bricks(old, new, taken_out)
         if moved:
+            self.agent_runs._keep(look=True)  # a rule can hide the file under its new name
             self.emit("state_sync", {"reason": "files_renamed", "paths": [m["to"] for m in moved], "renamed": moved, "bus_revision": self.bus_revision})
         return {m["from"]: m["to"] for m in moved}
 
@@ -7853,6 +7966,10 @@ class StudioKernel:
             self._away.pop(str(rel), None)
             refs = {brick_id, *([rel] if rel else [])}
         before = set(self.adapter._id_to_key) if isinstance(self.adapter, HeliosAdapter) else set()  # what is made later is clean
+        names = undo_marks.names_of([str(f) for f in (rel, *(brick.get("members") or ())) if f], self._renames())
+        now = [d for f in names if (d := second_try._on_disk(self, f))]
+        old = [d for e in self.undo_stack if e["revert"] for f, d in self._files_before(e).items() if f in names and d]
+        old += [d for r in self.shelf.all() if (r["path"] in names or r["came"] in names) and (d := self.shelf.text(r["sha"]))]
         with self.defer_kv_sync():
             self.evict_brick(brick_id, exact_only=True)
         with self._lock:
@@ -7864,7 +7981,7 @@ class StudioKernel:
                         ev["revert"][key] = [b for b in kept if b.get("id") != brick_id]
                     elif isinstance(kept, dict):
                         kept.pop(brick_id, None)
-            self.undo_kept.keep()
+            steps, not_clean = self.undo_kept.forget(names)
             hit = self._fronts.forget(brick_id, [rel] if rel else [])
             for i in (brick_id, *hit):
                 self._parked.pop(i, None)
@@ -7887,7 +8004,18 @@ class StudioKernel:
             self._last_sync_fast_key = None
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
-        left: list[str] = []
+        left = [why for why in (not_clean, second_try.forget_texts(self, names)) if why]
+        if not clean_audit(self.guardrails.audit_path, str(self.workspace_root), names, [*now, *old]):
+            left.append(f"commands in the record of what was allowed ({self.guardrails.audit_path})")
+        asked = [a for a in self.pending_approvals.values() if a["status"] != "pending"]
+        about_it = about(names, [*now, *old], [s for a in asked for s in strings(a.get("arguments"))])
+        for a in asked:
+            a["arguments"] = without(a.get("arguments"), about_it)
+        self.event_journal.forget(names, [*now, *old])
+        if also := sorted({f for d in now if len(d.strip()) >= 20 for f in self.shelf.with_text(d.strip())}):
+            self.emit("notice", {"text": f"Undo also keeps {_some(also)}, with the whole text of {shown_name(title)} in it. If that has to go too, delete it in the list “Kept by Undo”."})
+        if steps:
+            self.emit("notice", {"text": f"Undo cannot take back {steps} {'step' if steps == 1 else 'steps'} on {shown_name(title)} any more: the text is forgotten.", "brick_id": brick_id})
         try:
             for thr in changed_threads:
                 self.time_machine.save_thread(thr)
@@ -7916,6 +8044,10 @@ class StudioKernel:
             self._not_forgotten.update(dict.fromkeys(refused, brick_id))
         busy = bool(refused) and not left and set(answers.values()) <= {"", "in use"}
         return self._forget_result(brick_id, again, sync_res, left, busy=busy)
+
+    def _renames(self) -> list[tuple[str, str]]:
+        """(old name, new name) of files: renames that Studio followed, and moves by commands in the undo list."""
+        return [*self.graph.renames(), *(pair for e in self.undo_stack for pair in (e["revert"].get("moved") or {}).items())]
 
     def _drop_on_server(self, handle: str, exact: bool = False) -> str:
         """Why the model server still holds this ("in use": a request needs it), or nothing. A text server holds nothing."""
@@ -12153,8 +12285,10 @@ class StudioKernel:
         headers: dict[str, str],
         call_id: Optional[str] = None,
         args_sha256: Optional[str] = None,
+        for_run: bool = False,
     ) -> dict[str, Any]:
-        """Single-use human approval cryptographically bound to `(call_id, args_sha256)`."""
+        """Single-use human approval cryptographically bound to `(call_id, args_sha256)`. `for_run`: and a yes to the other commands
+        of the same run (`agent_runs`)."""
         ok_tok, reason = self.guardrails.verify_human_request(headers)
         if not ok_tok:
             self.guardrails.record_audit("approval_resolve", "unknown", approval_id, "deny", reason)
@@ -12177,6 +12311,8 @@ class StudioKernel:
 
             req["consumed"] = True
             req["status"] = "approved" if approved else "rejected"
+            if approved and for_run and req.get("run_id"):
+                self.agent_runs.say_yes(req["run_id"])
             req["resolved_at"] = round(time.time(), 3)
             ev = req.get("_event")
             if ev:
@@ -13077,6 +13213,11 @@ class StudioKernel:
             "created_at": round(time.time(), 3),
             "_event": ev,
         }
+        if (run := self.agent_runs.current()) is not None and tool_name == agent_runs.COMMAND:
+            if run.yes:
+                record["why"] = self.agent_runs.asks_anyway(str(args_dict.get("command") or ""))
+            else:
+                record["run_id"] = run.id  # this question can be answered with "Yes for this run"
         with self._lock:
             self.pending_approvals[approval_id] = record
         self.emit("approval_required", {
@@ -17542,7 +17683,7 @@ class StudioKernel:
         text = self.guardrails.looser_on_disk()
         rules = [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
         broken_off = second_try.notice(self)
-        return [*rules, *([broken_off] if broken_off else []), *self.guardrails.followed_notices()]
+        return [*rules, *([broken_off] if broken_off else self.agent_runs.notices()), *self.guardrails.followed_notices()]
 
     def standing_notices(self) -> list[str]:
         """What the person has to know as long as it holds. Not for models: it can name hidden files."""
@@ -17674,6 +17815,7 @@ class StudioKernel:
             "horizonRank": eff_view.horizon_rank,
             "busRevision": bus_rev,
             "adapter": adapter_health,
+            "modelNote": small_model_line(adapter_health.get("max_model_len")),
             "runtimeParams": self.get_runtime_params(),
             "contextMode": self.runtime_params.get("context_mode", DEFAULT_CONTEXT_MODE),
             "activeCodingThreads": [] if is_agent else list(self._active_coding_runners.keys()),
@@ -17710,6 +17852,7 @@ class StudioKernel:
             "pendingApprovals": approvals_pub,
             "undoStack": undo_pub,
             "notices": [] if is_agent else self.standing_notices(),
+            "yesForRun": [] if is_agent else self.agent_runs.yes_now(),
             "notice_buttons": [] if is_agent else self.notice_buttons(),
             "awayFiles": [] if is_agent else self.away_files(),
             "cuts": {} if is_agent else self.cuts_for_the_page(),
@@ -18291,6 +18434,7 @@ class StudioKernel:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
         self.deck.note()
         self.undo_kept.close()
+        self.shelf.close()
         with self._lock:
             self._closed = True
             if self._front_timer is not None:

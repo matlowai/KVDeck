@@ -237,6 +237,7 @@
               <span class="badge badge-emerald">Kernel Enforced</span>
             </div>
             <div id="guardrails-summary" class="guard-summary"></div>
+            <div id="kept-by-undo-row"></div>
             <div class="section-hdr" style="margin-top: 10px;">
               <span>Quick Rule Add</span>
             </div>
@@ -417,13 +418,14 @@
             data-target="studio.chat.input"
             placeholder="Ask about mounted bricks, or type @file.py · /kql … · /unmount <id> · /lens…"
           ></textarea>
+          <div id="model-note" class="muted-label hidden" role="status"></div>
           <div class="composer-bar">
             <div class="composer-left-controls">
               <div class="mode-seg-pill" id="context-mode-toggle" role="radiogroup" aria-label="Memory architecture mode" data-target="studio.context_mode">
                 <button type="button" class="mode-seg-btn active" role="radio" aria-checked="true" data-context-mode="kv_os" title="KV-OS Agentic Memory: composable KV bricks, W0 working memory, AST slicing &amp; RAM-warm paging">KV-OS</button>
                 <button type="button" class="mode-seg-btn" role="radio" aria-checked="false" data-context-mode="legacy" title="Legacy Turn-Based: classic append-only linear history control baseline">Legacy</button>
               </div>
-              <label class="toggle-inline" title="Autonomous multi-round Coding Agent loop (read/grep/edit/run_command + Shadow Ledger + Amend-in-Place)">
+              <label class="toggle-inline" title="Autonomous multi-round Coding Agent loop (read/grep/edit/run_command + Shadow Ledger + messages while it works)">
                 <input type="checkbox" id="chk-coding-agent" data-target="studio.chat.coding_agent" />
                 <span>Coding Agent</span>
               </label>

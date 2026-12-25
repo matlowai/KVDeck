@@ -35,7 +35,7 @@ import math
 from pathlib import Path
 import threading
 import time
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
@@ -44,6 +44,7 @@ from kvlink.studio.adapters import (
     select_compose_mode_for_k,
 )
 from kvlink.studio.config_registry import FIELD_BY_KEY as CONFIG_FIELDS_BY_KEY
+from kvlink.studio.forget_words import about, strings, without
 from kvlink.studio.memory_core import (
     HARD_FLOOR_CORE_MAX_TOKENS,
     MemoryCore,
@@ -101,6 +102,7 @@ LEGACY_TO_CANONICAL_EVENT_KIND: dict[str, str] = {
     "agent_abort_requested": "turn.cancelled",
     "agent_amendment_queued": "turn.updated",
     "agent_followup_queued": "turn.updated",
+    "agent_message": "turn.updated",
     "webmcp_dispatch": "tool.requested",
     "webmcp_tools_updated": "tool.discovered",
 }
@@ -220,6 +222,15 @@ class UnifiedEventJournal:
             )
             self._ring.append(env)
             return dict(env)
+
+    def forget(self, names: Collection[str], texts: Collection[bytes]) -> None:
+        """What these files are about leaves the questions and the steps of the undo list, and their text every event."""
+        with self._lock:
+            said = [s for e in self._ring for s in strings(e.get("payload"))]
+            hit, has_text = about(names, texts, said), about((), texts, said)
+            for e in self._ring:
+                own = e.get("legacy_type") in ("approval_required", "undo_event")
+                e["payload"] = without(e.get("payload"), hit if own else has_text)
 
     @staticmethod
     def is_visible_to_principal(envelope: Mapping[str, Any], principal: str) -> bool:

@@ -7,7 +7,8 @@
  *  - Right Workbench: Dynamic Skin Loader (trusted module OR sandboxed iframe microfrontend) + Tab Strip
  */
 
-import { createStudioSDK } from "/studio-sdk.js";
+import { createStudioSDK, keptCalls } from "/studio-sdk.js";
+import { mountKept, openKept } from "/kept_by_undo.js";
 import { createOscilloscopeController } from "/viz_oscilloscope.js";
 import { renderSlotRibbon } from "/viz_slot_ribbon.js";
 import { createW0RailController } from "/viz_w0_memory.js";
@@ -16,6 +17,7 @@ import { renderPerfScatterPanel, formatScatterHoverHtml } from "/viz_perf_scatte
 import { initVoiceAndWizard } from "/voice_wizard.js";
 import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
 import { createCodingAgentController } from "/viz_coding_agent.js";
+import { renderApprovals } from "/v2/modules/approvals.js";
 import { initTutorials } from "/tutorials.js";
 import { initConfigAndReflectionUI } from "/config_reflection_ui.js";
 import { initChimeraVoiceUI } from "/chimera_voice_ui.js";
@@ -2008,7 +2010,8 @@ function renderThreads(st) {
 function renderGuardrails(st) {
   const gs = st.guardrailsSummary || {};
   $("#guardrails-summary").innerHTML = `
-    <div><strong>Default mode:</strong> <span class="badge">${esc(gs.default_file_mode || "ro")}</span></div>
+    <div><strong>Default mode:</strong> <span class="badge">${esc(gs.default_file_mode || "rw")}</span></div>
+    <div>${esc(gs.agent_writes || "")}</div>
     <div><strong>Deny patterns:</strong> <code>${esc((gs.deny_patterns || []).join(", "))}</code></div>
     <div><strong>Deny tags:</strong> <code>${esc((gs.deny_tags || []).join(", "))}</code></div>
     <div><strong>WebMCP auto:</strong> ${(gs.webmcp_policy?.auto || []).length} · <strong>confirm:</strong> ${(gs.webmcp_policy?.confirm || []).length} · <strong>deny:</strong> ${(gs.webmcp_policy?.deny || []).length}</div>
@@ -2172,42 +2175,12 @@ function renderContextRibbon(st) {
 
 function renderApprovalsChrome(st) {
   const host = $("#approval-chrome");
-  const pending = st.pendingApprovals || [];
-  if (!pending.length) {
-    host.classList.add("hidden");
-    host.innerHTML = "";
-    return;
-  }
-  host.classList.remove("hidden");
-  host.innerHTML = pending
-    .map(
-      (a) => `
-    <div class="approval-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>🛡️ Approval Required: <code>${esc(a.tool_name)}</code></strong>
-        <span class="badge badge-warn">${esc(a.call_id)}</span>
-      </div>
-      <pre tabindex="0">${esc(JSON.stringify(a.arguments, null, 2))}</pre>
-      <div style="display:flex;gap:6px;justify-content:flex-end;">
-        <button class="btn btn-xs btn-danger" data-apr-reject="${esc(a.id)}" data-call="${esc(a.call_id)}" data-sha="${esc(a.args_sha256)}">Reject</button>
-        <button class="btn btn-xs btn-emerald" data-apr-ok="${esc(a.id)}" data-call="${esc(a.call_id)}" data-sha="${esc(a.args_sha256)}">Approve (Human Token)</button>
-      </div>
-    </div>
-  `
-    )
-    .join("");
-
-  host.querySelectorAll("[data-apr-ok]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await sdk.events.resolveApproval(btn.dataset.aprOk, btn.dataset.call, btn.dataset.sha, true);
-      await sdk.refreshState();
-    });
-  });
-  host.querySelectorAll("[data-apr-reject]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await sdk.events.resolveApproval(btn.dataset.aprReject, btn.dataset.call, btn.dataset.sha, false);
-      await sdk.refreshState();
-    });
+  renderApprovals(host, {
+    pending: st.pendingApprovals || [],
+    yes: st.yesForRun || [],
+    hidden: "hidden",
+    answer: (a, { approved, forRun }) => sdk.events.resolveApproval(a.id, a.call_id, a.args_sha256, approved, forRun).then(() => sdk.refreshState()),
+    askAgain: (runId) => sdk.events.askAgain(runId).then(() => sdk.refreshState()),
   });
 }
 
@@ -2665,7 +2638,10 @@ async function mountSkin(skinManifest) {
 // Top-Level Boot & Wiring
 // ---------------------------------------------------------------------------
 
-/** A line that stays until one of its two buttons is pressed (`StudioKernel.notice_buttons`). */
+/** What the list "Kept by Undo" needs of this page. */
+const keptWith = { ...keptCalls, say: (text) => showBreadcrumb(text), changed: () => sdk.refreshState() };
+
+/** A line that stays until one of its buttons is pressed (`StudioKernel.notice_buttons`). */
 function renderNoticeBar(notice) {
   const bar = $("#notice-bar");
   if (!bar || bar.dataset.text === (notice?.text || "")) return;
@@ -2674,10 +2650,12 @@ function renderNoticeBar(notice) {
   bar.innerHTML = notice
     ? `<span>${esc(notice.text)}</span>
     <span style="display:flex;gap:6px;align-items:center;">
-      <button class="btn btn-xs" data-call="${esc(notice.call)}">${esc(notice.button)}</button>
-      <button class="btn btn-xs" data-call="${esc(notice.close)}">Close</button>
+      <button type="button" class="btn btn-xs" style="min-height:44px;min-width:44px;" data-call="${esc(notice.call)}">${esc(notice.button)}</button>
+      ${notice.list ? `<button type="button" class="btn btn-xs" style="min-height:44px;min-width:44px;" data-kept>Each file</button>` : ""}
+      <button type="button" class="btn btn-xs" style="min-height:44px;min-width:44px;" data-call="${esc(notice.close)}">Close</button>
     </span>`
     : "";
+  if (notice?.list) bar.querySelector("[data-kept]").addEventListener("click", () => openKept(keptWith));
   bar.querySelectorAll("[data-call]").forEach((b) =>
     b.addEventListener("click", async () => {
       await sdk.events.call(b.dataset.call).catch((err) => showBreadcrumb(err.message));
@@ -2690,6 +2668,8 @@ function renderShell(st) {
   if (!st) return;
   renderNoticeBar((st.notice_buttons || []).find((n) => n.close));
   $("#workspace-pill").textContent = st.workspace_name || "workspace";
+  $("#model-note").textContent = st.modelNote || "";
+  $("#model-note").classList.toggle("hidden", !st.modelNote);
 
   const bp = $("#backend-pill");
   const engineCapsule = $("#engine-status-pill");
@@ -2874,6 +2854,7 @@ function wireEvents() {
       b.setAttribute("tabindex", act ? "0" : "-1");
     });
     $$(".rail-panel").forEach((p) => p.classList.toggle("active", p.dataset.railPanel === target));
+    if (target === "guardrails") mountKept($("#kept-by-undo-row"), keptWith).catch((err) => showBreadcrumb(err.message));
     if (moveFocus) btn.focus();
     window.dispatchEvent(new CustomEvent("kvlink:rail-changed", { detail: { railId: target } }));
   };
@@ -3606,6 +3587,14 @@ function buildCommandPaletteItems(rawQuery) {
         showBreadcrumb(res.ok ? `Undid: ${res.label}` : res.error);
         await sdk.refreshState();
       },
+    },
+    {
+      id: "act_kept_by_undo",
+      icon: "↶",
+      title: "Kept by Undo",
+      sub: "Every text that Undo took away. Bring one back, save it somewhere else, or empty the list",
+      keywords: "undo kept bring back restore recover lost file empty settings",
+      run: () => openKept(keptWith),
     },
     {
       id: "act_sync_kv",

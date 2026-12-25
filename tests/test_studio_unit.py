@@ -106,6 +106,9 @@ class TestGuardrailsReferenceMonitor(unittest.TestCase):
         self.assertEqual(mode, "rw")
 
         # ro allowed for read, blocked for agent write
+        rules = self.guard.get_policy()
+        rules["rules"].append({"pattern": "docs/**", "mode": "ro"})
+        self.guard.update_policy(rules, {"Host": "127.0.0.1:8770", "X-Studio-Human-Token": self.guard.human_token})
         self.guard.check_file_access("docs/readme.md", op="read", actor="agent")
         with self.assertRaises(AccessDeniedByGuardrail):
             self.guard.check_file_access("docs/readme.md", op="write", actor="agent")

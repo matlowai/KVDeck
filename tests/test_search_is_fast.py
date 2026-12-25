@@ -40,8 +40,8 @@ def by_pathlib(g: GuardrailsEngine, raw: str) -> tuple[Path, str, str]:
 def answer(ask, raw: str) -> object:
     try:
         return ask(raw)
-    except (AccessDeniedByGuardrail, RuntimeError) as e:
-        return type(e)
+    except (AccessDeniedByGuardrail, RuntimeError):  # links in a circle are refused like any other path that leads nowhere
+        return AccessDeniedByGuardrail
 
 
 @pytest.mark.parametrize("system", ["as it is", "without /proc", "without O_PATH"])

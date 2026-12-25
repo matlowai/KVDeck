@@ -1159,6 +1159,11 @@ class StudioGraph:
             now = [e.uri[7:] for e in self.entities.values() if rel_posix in e.also]
         return now[0] if len(now) == 1 else None
 
+    def renames(self) -> list[tuple[str, str]]:
+        """(old name, next name) of every file that got another name, as Studio followed it."""
+        with self._lock:
+            return [pair for e in self.entities.values() if e.kind == "file" and e.also for pair in zip(e.also, [*e.also[1:], e.uri.removeprefix("file://")])]
+
     def get_entity(self, entity_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
             ent = self.entities.get(entity_id)

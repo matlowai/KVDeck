@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import functools
 import http.client
 import io
 import json
@@ -42,7 +43,7 @@ from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Proto
 from kvlink import host_memory
 from kvlink.model_settings import CODING, THINKING, sampling_for
 from kvlink.refused_call import refused_call
-from kvlink.studio import stopping
+from kvlink.studio import mailbox, stopping
 from kvlink.studio.brick_fronts import LateText
 from kvlink.studio.chat_stream import LOST, SILENT, ChatStream
 from kvlink.studio.cloud_lists import openrouters_limits, takes
@@ -383,6 +384,13 @@ DEFAULT_NVME_ROOT = Path(
     os.environ.get("KVLINK_NVME_ROOT")
     or str(Path.home() / ".local" / "state" / "kvlink")
 )
+
+
+def small_model_line(holds: Optional[int], margin: int = 1024) -> str:
+    """What the person is told about a model that has no room for the usual answer of 65,536 tokens. Empty if it has."""
+    if not holds or int(holds) - margin >= MIN_THINKING_MAX_TOKENS:
+        return ""
+    return f"This model holds {int(holds):,} tokens in all. Question, files and answer share them."
 
 
 def enforce_thinking_max_tokens(requested: Optional[int]) -> int:
@@ -3266,6 +3274,7 @@ class OpenAIFallbackAdapter:
         self.is_thinking_model = bool(is_thinking_model)
         self._max_model_len: Optional[int] = int(max_model_len) if max_model_len and int(max_model_len) > 0 else None
         self._max_model_len_probed: bool = self._max_model_len is not None
+        self._sizes: Optional[dict[str, Optional[int]]] = None  # of each model that the server lists, None where it says nothing
         self.dpo_scale = validate_dpo_scale(dpo_scale)
         self.loop_detector_profile: str = "python"
         self.loop_breaker_mode: str = validate_loop_breaker_mode(loop_breaker_mode)
@@ -3423,15 +3432,10 @@ class OpenAIFallbackAdapter:
             req = urllib.request.Request(f"{self.base_url}/v1/models", headers=headers)
             with self._open(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                first_item = (data.get("data") or [{}])[0] if isinstance(data, dict) else {}
-                mid = first_item.get("id") if isinstance(first_item, dict) and first_item.get("id") else self.default_model
-                if isinstance(first_item, dict):
-                    for lk in ("max_model_len", "context_window", "max_context_length", "n_ctx"):
-                        lv = first_item.get(lk)
-                        if isinstance(lv, (int, float)) and int(lv) > 0:
-                            self._max_model_len = int(lv)
-                            self._max_model_len_probed = True
-                            break
+                self._note_sizes(data)
+                mid = self.default_model if self.default_model in self._sizes else next(iter(self._sizes), "") or self.default_model
+                if self._sizes.get(mid):
+                    self._max_model_len, self._max_model_len_probed = self._sizes[mid], True
                 return {
                     "live": True,
                     "adapter": self.name,
@@ -3670,7 +3674,39 @@ class OpenAIFallbackAdapter:
         # `loop_breaker_mode` is not sent: its words are Studio's own, and no server behind this adapter is known to take them.
         return payload
 
-    def _resolve_max_model_len(self) -> Optional[int]:
+    def _context_said(self, item: Mapping[str, Any], props: Callable[[], Optional[int]]) -> Optional[int]:
+        """The context that a server names for a model in `/v1/models`. llama-server names there only what the model was trained for; what it was started with stands in `/props`."""
+        for key in ("max_model_len", "context_window", "max_context_length", "n_ctx"):
+            if isinstance(item.get(key), (int, float)) and int(item[key]) > 0:
+                return int(item[key])
+        if str(item.get("owned_by") or "").lower() not in ("llamacpp", "llama.cpp", "llama-server"):
+            return None
+        return props()
+
+    def _size_in_props(self) -> Optional[int]:
+        try:
+            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+            with self._open(urllib.request.Request(f"{self.base_url}/props", headers=headers), timeout=2.5) as resp:
+                return int((json.loads(resp.read().decode("utf-8")).get("default_generation_settings") or {}).get("n_ctx") or 0) or None
+        except Exception:
+            return None
+
+    def _note_sizes(self, listed: Any) -> None:
+        """How much each model takes, from the list of a server. One address can serve several."""
+        items = [i for i in (listed.get("data") or [] if isinstance(listed, dict) else []) if isinstance(i, dict)]
+        sizes: dict[str, Optional[int]] = {}
+        props = functools.lru_cache(self._size_in_props)  # one question for a look, however many models there are
+        for item in items:
+            sizes[str(item.get("id") or "")] = self._context_said(item, props)
+        for item in items:  # an adapter (LoRA) is as large as its model
+            if item.get("parent"):
+                sizes[str(item.get("id") or "")] = sizes[str(item.get("id") or "")] or sizes.get(str(item["parent"]))
+        self._sizes = sizes
+
+    def _resolve_max_model_len(self, model: str = "") -> Optional[int]:
+        """How much this model takes (none named: the usual one of this address). None: the server does not say."""
+        if self._sizes is not None:
+            return self._size_of(model)
         if self._max_model_len_probed:
             return self._max_model_len
         self._max_model_len_probed = True
@@ -3678,18 +3714,19 @@ class OpenAIFallbackAdapter:
             headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
             req = urllib.request.Request(f"{self.base_url}/v1/models", headers=headers)
             with self._open(req, timeout=1.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                for item in (data.get("data") or []) if isinstance(data, dict) else []:
-                    if not isinstance(item, dict):
-                        continue
-                    for lk in ("max_model_len", "context_window", "max_context_length", "n_ctx"):
-                        lv = item.get(lk)
-                        if isinstance(lv, (int, float)) and int(lv) > 0:
-                            self._max_model_len = int(lv)
-                            return self._max_model_len
+                self._note_sizes(json.loads(resp.read().decode("utf-8")))
+                self._max_model_len = self._size_of(model)
         except Exception:
             pass
         return self._max_model_len
+
+    def _size_of(self, model: str) -> Optional[int]:
+        sizes = self._sizes or {}
+        model = model or self.default_model
+        if model in sizes:
+            return sizes[model]
+        known = {n for n in sizes.values() if n}
+        return known.pop() if len(known) == 1 else None  # a name that is not listed: only if all are alike
 
     @staticmethod
     def _estimate_payload_prompt_tokens(messages: list[dict[str, Any]], tools: Optional[list[dict[str, Any]]] = None) -> int:
@@ -3699,16 +3736,16 @@ class OpenAIFallbackAdapter:
                 chars += len(json.dumps(tools, ensure_ascii=False, default=str))
         except Exception:
             chars = sum(len(str(m.get("content") or "")) for m in messages)
-        # Conservative ~3 chars/token + overhead safety margin for chat templates & special tokens
-        return max(128, (chars // 3) + 512)
+        # About 4 letters to a token. If a text has more, the server refuses and names the number, and that one is taken.
+        return max(128, chars // 4)
 
     @staticmethod
     def _parse_context_overflow_max_tokens(err_body: str, requested_max: int) -> Optional[int]:
         """Extract exact server-permitted completion headroom from vLLM/SGLang HTTP 400 messages."""
         import re as _re
 
-        m_ctx = _re.search(r"maximum context length is (\d+) tokens", err_body, _re.IGNORECASE)
-        m_inp = _re.search(r"(\d+) tokens from the input messages", err_body, _re.IGNORECASE)
+        m_ctx = _re.search(r"maximum context length (?:is|of) (\d+) tokens", err_body, _re.IGNORECASE)
+        m_inp = _re.search(r"(\d+) (?:tokens from the input messages|input tokens|in the messages)", err_body, _re.IGNORECASE)
         if m_ctx and m_inp:
             avail = int(m_ctx.group(1)) - int(m_inp.group(1)) - 128
             if 1 <= avail < requested_max:
@@ -3746,11 +3783,15 @@ class OpenAIFallbackAdapter:
         )
         # Context-fit max_tokens dynamically against server max_model_len (zero artificial sandbagging;
         # P0.12 standing order: preserves >= 65536 floor across context-fit and HTTP-retry adjustments).
-        srv_ctx = self._resolve_max_model_len()
+        srv_ctx = self._resolve_max_model_len(payload["model"])
+        floor = MIN_THINKING_MAX_TOKENS
         if srv_ctx and srv_ctx > 0:
             est_prompt = self._estimate_payload_prompt_tokens(payload.get("messages") or [], tools=tools)
             avail = srv_ctx - est_prompt - 1024
-            if self.is_thinking_model:
+            if self.is_thinking_model and srv_ctx - 1024 < MIN_THINKING_MAX_TOKENS:
+                floor = 1  # the model holds less than the floor, so it gets all the room it has
+                payload["max_tokens"] = min(int(payload["max_tokens"]), max(1024, avail))  # an estimate; the server corrects it
+            elif self.is_thinking_model:
                 if avail >= MIN_THINKING_MAX_TOKENS and int(payload["max_tokens"]) > avail:
                     payload["max_tokens"] = avail
                 elif avail < MIN_THINKING_MAX_TOKENS and int(payload["max_tokens"]) > MIN_THINKING_MAX_TOKENS:
@@ -3800,7 +3841,7 @@ class OpenAIFallbackAdapter:
         retried_max = False
         retried_plain = False
         for _attempt in range(4 if official else 3):
-            if self.is_thinking_model:
+            if self.is_thinking_model and floor > 1:
                 payload["max_tokens"] = enforce_thinking_max_tokens(
                     int(payload.get("max_tokens") or DEFAULT_THINKING_MAX_TOKENS)
                 )
@@ -3828,7 +3869,10 @@ class OpenAIFallbackAdapter:
                     else None
                 )
                 if retry_max is not None and retry_max > 0:
-                    if self.is_thinking_model and retry_max < MIN_THINKING_MAX_TOKENS:
+                    holds = re.search(r"maximum context length (?:is|of) (\d+) tokens", err_body, re.IGNORECASE)
+                    if holds and int(holds.group(1)) - 1024 < MIN_THINKING_MAX_TOKENS:
+                        floor = 1
+                    if self.is_thinking_model and retry_max < floor:
                         raise ValueError(
                             f"Refusing to drop thinking-model max_tokens to {retry_max} "
                             f"(< {MIN_THINKING_MAX_TOKENS} hard floor) after HTTP 400 context overflow: "
@@ -3973,7 +4017,7 @@ class OpenRouterAdapter(OpenAIFallbackAdapter):
     def takes_tools(self) -> bool:
         return takes(self.listed, "tools")
 
-    def _resolve_max_model_len(self) -> Optional[int]:
+    def _resolve_max_model_len(self, model: str = "") -> Optional[int]:
         return openrouters_limits(self.listed)[0] or None
 
     def _as_listed(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -4899,7 +4943,8 @@ class GeminiAdapter(CloudAdapter):
             answered = contents[-1]["parts"][-1].get("functionResponse") if contents and role == "user" else None
             if answered and not _A_NOTICE.match(text.lstrip()):
                 # The person says something new after a run that had stopped: a turn of its own, not part of a file's text.
-                contents.append({"role": "model", "parts": [{"text": "[The run ended here, without an answer.]"}]})
+                said = "[I read the new message and go on.]" if mailbox.is_message(text) else "[The run ended here, without an answer.]"
+                contents.append({"role": "model", "parts": [{"text": said}]})
                 add(role, [{"text": text}])
             elif answered:  # a notice that follows a result belongs at the end of it, says Google, not in a part of its own
                 (kind, said), = answered["response"].items()

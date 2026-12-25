@@ -67,6 +67,16 @@ async function apiFetch(url, { method = "GET", body = undefined, privileged = fa
   return data;
 }
 
+/** For the page itself, not for skins (`kept_by_undo.js`): the list can name files that are hidden from models. */
+export const keptCalls = {
+  call: (url, body) => apiFetch(url, body ? { method: "PUT", body } : {}),
+  fetchText: async (url) => {
+    const resp = await authFetch(url, { credentials: "same-origin" });
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || `HTTP ${resp.status}`);
+    return resp.arrayBuffer();
+  },
+};
+
 const IFRAME_RESERVED_WEBMCP_NAMESPACES = new Set([
   "ui",
   "kv",
@@ -1104,10 +1114,11 @@ export function createStudioSDK() {
       call: (address) => apiFetch(address, { method: "PUT", body: {} }), // of a line in `notice_buttons`
       bringBack: (files) => apiFetch("/api/studio/kv/bring_back", { method: "POST", body: { files } }), // that left a full card
       undo: (eventId = null) => apiFetch("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
-      resolveApproval: (approvalId, callId, argsSha256, approved) =>
+      askAgain: (runId) => apiFetch("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId } }), // the end of "Yes for this run"
+      resolveApproval: (approvalId, callId, argsSha256, approved, forRun = false) =>
         apiFetch("/api/studio/approval", {
           method: "POST",
-          body: { approval_id: approvalId, call_id: callId, args_sha256: argsSha256, approved: Boolean(approved) },
+          body: { approval_id: approvalId, call_id: callId, args_sha256: argsSha256, approved: Boolean(approved), ...(forRun ? { for_run: true } : {}) },
         }),
     },
 

@@ -100,6 +100,12 @@ export function createCodingAgentController({
     return Boolean(agentChkEl && agentChkEl.checked);
   }
 
+  // Words that no agent has read go back into the box.
+  function giveBack(texts) {
+    const box = document.getElementById("chat-input");
+    if (box && texts?.length) box.value = [box.value, ...texts].filter(Boolean).join("\n\n");
+  }
+
   async function runTurn(message, { userBubbleEl, contentEl, metaEl, thinkEl }) {
     const mode = currentMode;
     runningThreadId = sdk.getState()?.activeThreadId || null;
@@ -112,29 +118,28 @@ export function createCodingAgentController({
       amendBtn.className = "btn btn-xs agent-amend-btn";
       amendBtn.textContent = "✏ Amend";
       amendBtn.title =
-        mode === "kv_os"
-          ? "Amend active request in place at the next round boundary (superseded wording leaves KV context)"
-          : "Queue a corrective follow-up turn at the next round boundary (Legacy append-only)";
+        "Write to the agent while it works. It reads this before its next step, and the task stays as it is";
       amendBtn.addEventListener("click", async () => {
         if (!runningThreadId) return;
         const promptFn = typeof openPrompt === "function" ? openPrompt : null;
         if (!promptFn) return;
         const updated = await promptFn({
-          title: mode === "kv_os" ? "Amend Request In Place (KV-OS)" : "Append Mid-Turn Update (Legacy)",
-          label: "Updated instruction applied at the next round boundary:",
-          defaultValue: message,
-          confirmLabel: "Queue Amendment",
+          title: "Write to the agent",
+          label: "It reads this before its next step. The task stays as it is:",
+          defaultValue: "",
+          confirmLabel: "Send",
         });
         if (!updated || !updated.trim()) return;
         try {
           await sdk.agent.amend(runningThreadId, updated.trim());
           amendBtn.textContent = "✏ Queued";
           if (typeof onStatusBanner === "function") {
-            onStatusBanner("Amendment queued for next coding-agent round boundary.");
+            onStatusBanner("Waiting for the agent's next step.");
           }
         } catch (err) {
+          giveBack([updated.trim()]);
           if (typeof onStatusBanner === "function") {
-            onStatusBanner(`Amend failed: ${err.message}`);
+            onStatusBanner(`Not sent, your words are in the box: ${err.message}`);
           }
         }
       });
@@ -165,6 +170,9 @@ export function createCodingAgentController({
             row.className = "agent-step-chip is-amend";
             row.textContent = `✏ Round ${d.round} amended (${d.mode}): ${String(d.new_request || "").slice(0, 120)}`;
             stepsEl.appendChild(row);
+          },
+          agent_message(d) {
+            if (d.state === "too_late") giveBack(d.messages.map((m) => m.text));
           },
           context_relief(d) {
             const row = document.createElement("div");
@@ -225,8 +233,6 @@ export function createCodingAgentController({
             if (contentEl) contentEl.textContent = `Coding Agent error: ${d.error}`;
           },
           done(d) {
-            const box = document.getElementById("chat-input");
-            if (d.not_read?.length && box) box.value = [box.value, ...d.not_read].filter(Boolean).join("\n\n");
             if (d.timed_out && contentEl) {
               contentEl.textContent = "Time limit reached. The coding turn is incomplete.";
             } else if (contentAcc.trim() && contentEl) {

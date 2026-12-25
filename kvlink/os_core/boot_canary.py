@@ -22,7 +22,7 @@ import json
 import time
 from typing import Any, Literal, Mapping, Optional, Sequence
 
-from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS, small_model_line
 
 from .backend_discovery import (
     DiscoveredBackend,
@@ -386,13 +386,24 @@ def _check_output_policy(
                 safety_margin_tokens=safety_margin_tokens,
                 strict_floor=True,
             )
-        except ValueError as exc:
+        except ValueError:
+            # `max_tokens` itself is not too small, that was looked at above: the model is. Most people's cards hold no more,
+            # so KVDeck starts and says what there is, instead of refusing.
+            eff_mt = compute_effective_max_tokens(
+                req_mt,
+                max_model_len=int(max_model_len),
+                prompt_est_tokens=prompt_est_tokens,
+                safety_margin_tokens=safety_margin_tokens,
+                strict_floor=False,
+            )
             return CanaryCheck(
                 name="output_policy",
-                status="FAIL",
-                detail=str(exc),
+                status="WARN",
+                detail=small_model_line(max_model_len, safety_margin_tokens) or f"This model holds {int(max_model_len):,} tokens in all, and the question is long",
                 metrics={
-                    "max_tokens": req_mt,
+                    "max_tokens": eff_mt,
+                    "effective_max_tokens": eff_mt,
+                    "requested_max_tokens": req_mt,
                     "requested_default": DEFAULT_THINKING_MAX_TOKENS,
                     "max_model_len": int(max_model_len),
                     "prompt_est_tokens": int(prompt_est_tokens),

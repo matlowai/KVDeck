@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -125,6 +126,8 @@ class HeadReader:
             known = self._known.get(str(path))
             if known is not None and known[0] == now:
                 return known[1]
+            if not stat.S_ISREG(st.st_mode):
+                return frozenset()  # opening a pipe waits for ever
             with open(path, "rb") as f:
                 data = f.read(4096)
                 if data.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"---"):

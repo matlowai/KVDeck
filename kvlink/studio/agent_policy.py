@@ -28,10 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import pack_cohesive_files
-from kvlink.os_core.coherency_kernel import (
-    format_declarative_tool_notice,
-    route_hotswap_regime,
-)
+from kvlink.os_core.coherency_kernel import route_hotswap_regime
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
 from kvlink import written_calls
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
@@ -43,6 +40,7 @@ from kvlink.studio.adapters import (
     came_without_state,
     select_compose_mode_for_k,
 )
+from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.cut_note import cut_at_line, read_window
 from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, left_out_text, named_in, put_aside_line
@@ -55,9 +53,8 @@ from kvlink.studio.coding_tools import (
 )
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio import second_try as second
-from kvlink.studio import stopping
+from kvlink.studio import mailbox, stopping
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
-from kvlink.typed_text import as_typed
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
@@ -65,8 +62,11 @@ DEFAULT_CONTEXT_MODE: str = "kv_os"
 # KVDeck-OS checkpoint policy and file working set
 MAX_HOT_GPU_BRICKS: int = 8
 MAX_HOT_BRICK_TOKENS: int = 36_000
-# Off until a comparison is won. On: what stays loaded follows the room of the connected server (`KVOSPolicy.make_room`).
+# Off until a comparison is won. On: how many files stay loaded, how much of a file or an output is shown and when the talk is
+# folded follow what the connected server says of its context and its free pages (`agent_room`). A server that does not say: the
+# fixed numbers here.
 ROOM_FROM_SERVER: bool = False
+WHOLE_IN_FRONT: str = "THIS FILE IS IN FRONT OF YOU, WHOLE"
 TARGET_TAIL_TOKENS: int = 7_500
 TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
 # Match the absolute trigger in the pi 1.9.0 benchmark (196608 minus 16384).
@@ -417,6 +417,7 @@ class ComposedRequest:
     mounted_files: list[str] = field(default_factory=list)
     files: set[str] = field(default_factory=set)  # whose text or name may be in it, with those on the bus below
     joined: set[str] = field(default_factory=set)
+    safe_tokens: int = 0  # as prompt_tokens, but rather too many than too few
 
 
 class LegacyLinearPolicy:
@@ -437,6 +438,7 @@ class LegacyLinearPolicy:
         self.messages: list[dict[str, str]] = [{"role": "system", "content": self._sys_prompt}]
         self.compactions: int = 0
         self.compaction_tokens_burned: int = 0
+        self._stays: list[dict[str, str]] = []  # the task, then what the person wrote during it
         self.cumulative_prompt_tokens: int = 0
         self.uncached_delta_tokens: int = 0
         self._last_prefix_hash: str = ""
@@ -453,14 +455,12 @@ class LegacyLinearPolicy:
             if a:
                 self.messages.append({"role": "assistant", "content": a})
         self.messages.append({"role": "user", "content": user_prompt})
+        self._stays = [self.messages[-1]]
 
-    def apply_amendment(self, new_request: str, note: str = "") -> str:
-        """In Legacy append-only mode, mid-turn steering must append a new corrective user turn."""
-        msg = f"[USER UPDATE / REQUIREMENT CHANGE]\n{new_request}"
-        if note:
-            msg += f"\nNote: {note}"
-        self.messages.append({"role": "user", "content": msg})
-        return msg
+    def record_message(self, words: str) -> None:
+        """What the person wrote during the run, as the mailbox words it."""
+        self.messages.append({"role": "user", "content": words})
+        self._stays.append(self.messages[-1])
 
     def record_assistant_reply(self, reply: str) -> None:
         if reply:
@@ -470,6 +470,7 @@ class LegacyLinearPolicy:
         tname = str(call.get("name") or "")
         body = str(result.get("raw_text") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.messages.append({"role": "user", "content": f"[TOOL_RESULT {tname}]\n{body}"})
+        mailbox.mark_imitation(self.messages[-1])
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:
@@ -519,13 +520,17 @@ class LegacyLinearPolicy:
         sys_msg = self.messages[0]
         keep_tail = self.messages[-3:]
         dropped = self.messages[1:-3]
+        stays = [m for m in dropped if len(self._stays) > 1 and any(m is s for s in self._stays)]
+        dropped = [m for m in dropped if not any(m is s for s in stays)]
+        if not dropped:
+            return {"action": "none", "compacted_messages": 0}
         dropped_tok = sum(estimate_tokens(m.get("content", "")) for m in dropped)
         summary_lines = [f"- ({m['role']}) {m['content'].splitlines()[0][:140]}" for m in dropped if m.get("content")]
         summary_msg = {
             "role": "user",
             "content": f"[COMPACTED HISTORY · {len(dropped)} messages / ~{dropped_tok}t summarized]\n" + "\n".join(summary_lines[:20]),
         }
-        self.messages = [sys_msg, summary_msg] + keep_tail
+        self.messages = [sys_msg, summary_msg, *stays, *keep_tail]
         self.compactions += 1
         self.compaction_tokens_burned += dropped_tok
         # Compaction invalidates the whole linear prefix cache!
@@ -562,7 +567,8 @@ class KVOSPolicy:
         room_ctx: Optional[int] = None,
     ) -> None:
         self.kernel = kernel
-        self.room_ctx = room_ctx  # the context the server says it has; None: the fixed limits hold
+        thinking = getattr(getattr(kernel.adapter, "capability", lambda: None)(), "is_thinking_model", True)
+        self.room = None if room_ctx is None else Room.of(min(room_ctx, n_ctx), thinking=thinking)  # None: the fixed limits hold
         self.put_aside: list[str] = []  # files that had to leave in this turn, for the model to know
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self._opening_files: set[str] = set()  # loaded files that the kept opening message tells about
@@ -572,14 +578,22 @@ class KVOSPolicy:
         self.n_ctx = int(n_ctx)
         self.output_floor = int(output_floor)
         self.compact_scope = compact_scope
+        # nobody chose a length for the talk: it is folded when the request would be too long for the server, not sooner
+        self._fold_by_room = self.room is not None and compact_scope == "prompt" and compact_high_water in (None, CONTEXT_COMPACT_HIGH_WATER)
+        if self.room is not None:
+            self.output_floor = min(self.output_floor, self.room.answer)
         eff_limit = (
             default_compact_high_water(self.n_ctx, self.output_floor)
             if compact_high_water is None
             else compact_high_water
-        )
-        self.compact_high_water = validate_compaction(
+        ) if not self._fold_by_room else 0
+        self.compact_high_water = self.room.prompt if self._fold_by_room else validate_compaction(
             eff_limit, compact_scope, self.n_ctx, self.output_floor
         )
+        self._in_front: set[str] = set()  # loaded bricks that stand whole in the opening message or as bricks before it
+        self._read_of: dict[str, tuple[str, str]] = {}  # tool call -> (file, its hash) of what was read whole
+        self._capsules = 0  # earlier requests of this conversation at the start of `round_trace`
+        self._talk_seen = 0  # messages of the talk that the last request had
         self.slice_threshold_tokens = int(slice_threshold_tokens)
         self.tool_specs: list[dict[str, Any]] = [dict(sp) for sp in tool_specs]
         self.openai_tools: list[dict[str, Any]] = format_openai_tools(self.tool_specs)
@@ -622,7 +636,10 @@ class KVOSPolicy:
 
         self._ast_index = ASTSymbolIndex(kernel.workspace_root, read=kernel._text_for_search, cut_state=kernel._cut_state)
         self.user_request: str = ""
-        self.amendment_notices: list[str] = []
+        self._first_messages: list[dict[str, Any]] = []  # from the person, before the first request of the run
+        self._later_messages: list[dict[str, Any]] = []  # the others. They stand in the tail too
+        self._glued: Optional[tuple[dict[str, Any], str]] = None  # the end of the last request, and how it was sent: with KVDeck's notices
+        self._fixed: Optional[dict[str, Any]] = None
         self.mutation_notices: list[str] = []
         self.mutable_paths: set[str] = set()
         self.round_trace: list[str] = []
@@ -669,7 +686,7 @@ class KVOSPolicy:
         for b in list(getattr(self.kernel, "active_bricks", []) or []):
             if b.get("tier") in ("T0", "W0") or b.get("id") in ("t0_repo_anchor", "w0_working_memory"):
                 continue
-            members = b.get("members") or () if self.room_ctx is not None else ()
+            members = b.get("members") or () if self.room is not None else ()
             for rel in (str(b.get("file") or "").strip(), *map(str, members)):
                 if rel and rel not in active_files:
                     active_files.append(rel)
@@ -687,13 +704,17 @@ class KVOSPolicy:
         """What the task names and what the agent has read or edited in this run. These are the last to be left out."""
         with self.kernel._lock:
             here = {str(f) for b in (*self.kernel.active_bricks, *self.kernel.vault_bricks.values()) for f in (b.get("file"), *(b.get("members") or ())) if f}
-        return self._turn_borrows | set(named_in(self.user_request, here))
+        return self._turn_borrows | set(named_in(self._asked(), here))
+
+    def _asked(self) -> str:
+        """The task and what the person wrote during it."""
+        return "\n".join([self.user_request, *(m["content"] for m in (*self._first_messages, *self._later_messages))])
 
     def start_request(self, user_prompt: str, prior_turns: Sequence[Mapping[str, Any]] = ()) -> None:
         if self._freeze_h_bus_mid_turn and hasattr(self.kernel, "enable_coding_symbol_anchor"):
             self.kernel.enable_coding_symbol_anchor()
         self.user_request = str(user_prompt or "")
-        self.amendment_notices = []
+        self._first_messages, self._later_messages, self._glued, self._fixed = [], [], None, None
         self.mutation_notices = []
         self.round_trace = []
         self.session_tail = []
@@ -702,19 +723,30 @@ class KVOSPolicy:
         self._opening_user_text = None
         self._mut_borrows = []
         self._turn_borrows = set()
-        self._read_counts = {}
+        self._read_counts, self._read_of, self._talk_seen = {}, {}, 0
         # Retain any previously failed dirty files in self._dirty_files so a later checkpoint can retry them.
         self._turn_touched_files = []
         self.command_t3_outputs = {}
         self._sync_lru_with_active_bricks()
         # Preserve rich <= 1,200-char Turn Capsules across snaps (W0 + VRAM bricks carry code state!)
-        for idx_t, turn in enumerate(list(prior_turns)[-4:], start=1):
+        most_u, most_a, turns = 400, 1200, list(prior_turns)[-4:]
+        if self.room is not None:  # as many of the last ones, whole, as an eighth of the talk's room holds
+            most_u = most_a = left = max(4 * (400 + 1200), 3 * self.room.talk(self.room.files) // 8)
+            turns = []
+            for turn in reversed(list(prior_turns)):
+                left -= len(str(turn.get("user") or "")) + len(str(turn.get("assistant") or ""))
+                if turns and left < 0:
+                    break
+                turns.insert(0, turn)
+        self._capsules = 0
+        for idx_t, turn in enumerate(turns, start=1):
             if turn.get("paged_out"):
                 continue
-            u = cut_at_line(str(turn.get("user") or "").strip(), 400, of="that request")
-            a = cut_at_line(str(turn.get("assistant") or "").strip(), 1200, of="that answer")
+            u = cut_at_line(str(turn.get("user") or "").strip(), most_u, of="that request")
+            a = cut_at_line(str(turn.get("assistant") or "").strip(), most_a, of="that answer")
             if u or a:
                 self.round_trace.append(f"[Prior Turn Capsule #{idx_t}]\nGoal: {u}\nOutcome: {a}")
+                self._capsules += 1
 
     def render_safe_t0_manifest(
         self,
@@ -756,24 +788,21 @@ class KVOSPolicy:
             thinking_open=thinking_open,
         )
 
-    def apply_amendment(self, new_request: str, note: str = "") -> str:
-        """KV-OS Power #2: Amend the active request IN PLACE — superseded wording leaves the prompt!"""
-        old_excerpt = self.user_request.strip()
-        if len(old_excerpt) > 160:
-            old_excerpt = old_excerpt[:160] + " [the rest is not shown]"
-        self.user_request = str(new_request or "").strip()
-        self._opening_user_text = None
-        notice = format_declarative_tool_notice(
-            path="user_request",
-            rev=len(self.amendment_notices) + 2,
-            committer="operator",
-            new_signature=f"amended in place ({note or 'updated requirement'})",
-            preserved_work_note=f"Superseded wording removed (was: {old_excerpt!r}); keep unaffected work.",
-        )
-        self.amendment_notices = [notice]
-        if self.session_tail:
-            self.session_tail.append({"role": "user", "content": notice})
-        return notice
+    def record_message(self, words: str) -> None:
+        """What the person wrote during the run, as the mailbox words it. The task stays, and nothing before this changes."""
+        self._leave_as_sent()
+        message = {"role": "user", "content": words}
+        if not self.session_tail and self._opening_user_text is None:
+            self._first_messages.append(message)
+        else:
+            self._later_messages.append(message)
+            self.session_tail.append(message)
+
+    def _leave_as_sent(self) -> None:
+        """Notices go along at the end of each request and leave it again. Before a message they stay, so the server reads only what is new."""
+        if self._glued is not None:
+            self._fixed, self._fixed["content"] = self._glued
+            self._glued = None
 
     def _estimate_session_tail_tokens(self) -> int:
         tok = 0
@@ -786,7 +815,9 @@ class KVOSPolicy:
 
     def checkpoint_due(self, prompt_tokens: int, tail_tokens: int, brick_tokens: int = 0) -> bool:
         """Use the assembled prompt estimate or just retained tool history, never reasoning length."""
-        if self.room_ctx is not None:  # a big deck is no reason to fold the talk sooner than behind a small one
+        if self._fold_by_room:
+            return prompt_tokens > self.compact_high_water  # `ComposedRequest.safe_tokens`
+        if self.room is not None:  # a big deck is no reason to fold the talk sooner than behind a small one
             prompt_tokens -= max(0, brick_tokens - MAX_HOT_BRICK_TOKENS)
         tokens = prompt_tokens if self.compact_scope == "prompt" else tail_tokens
         return tokens > self.compact_high_water
@@ -815,7 +846,16 @@ class KVOSPolicy:
             self.compact_scope != "tail" or self._estimate_session_tail_tokens() <= self.compact_high_water
         ):
             return
-        for eff_keep in (keep_recent_turns, min(keep_recent_turns, 3), min(keep_recent_turns, 2)):
+        keeps = [keep_recent_turns, min(keep_recent_turns, 3), min(keep_recent_turns, 2)]
+        if self._fold_by_room:  # as many of the last steps as half the room of the talk holds, at least the last one
+            target_tail_tokens, size, steps = self.room.after_fold(self._loaded_tokens()), 0, 0
+            for m in reversed(self.session_tail):
+                size += sure(estimate_tokens(str(m.get("content") or "") + json.dumps(m.get("tool_calls") or "")))
+                if size > target_tail_tokens:
+                    break
+                steps += bool(m.get("tool_calls"))
+            keeps = [max(1, steps)]
+        for eff_keep in keeps:
             spans: list[tuple[int, int, bool]] = []
             i = 0
             n = len(self.session_tail)
@@ -908,7 +948,7 @@ class KVOSPolicy:
                     # `role="assistant"` turns (models imitate repeated assistant prose and exit early!).
                     # Store in user-side `_folded_step_notes` and delete the old span cleanly from `session_tail`.
                     self._folded_step_notes.append(bullet[:420])
-                    if len(self._folded_step_notes) > 48:
+                    if len(self._folded_step_notes) > 48 and self.room is None:
                         self._folded_step_notes = self._folded_step_notes[-48:]
                     idx = end_idx
                 else:
@@ -954,11 +994,11 @@ class KVOSPolicy:
                 })
             self.session_tail.append({
                 "role": "assistant",
-                "content": cleaned[:600] if cleaned else "",
+                "content": cleaned if self.room is not None else cleaned[:600],
                 "tool_calls": tcs_payload,
             })
         elif cleaned:
-            self.session_tail.append({"role": "assistant", "content": cleaned[:1200]})
+            self.session_tail.append({"role": "assistant", "content": cleaned if self.room is not None else cleaned[:1200]})
         return call_ids
 
     def record_cutoff_recovery(self, round_idx: int, think_tokens: int) -> None:
@@ -977,11 +1017,52 @@ class KVOSPolicy:
         if hasattr(self.kernel, "_touch"):
             self.kernel._touch([b["id"] for b in self.kernel.active_bricks if rel_path in (b.get("file"), *(b.get("members") or ()))])
 
+    def _loaded_tokens(self) -> int:
+        counted = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))  # by the server, once a file is compiled
+        return sum(int(b.get("tokens") or 0) if counted and b.get("helios_brick_id") else as_file(int(b.get("tokens") or 0)) for b in self._loaded_bricks())
+
+    def _read_entry(
+        self, rel: str, numbered: str, result: Mapping[str, Any], chash: str, call_id: Optional[str], *, windowed: bool, loaded: bool,
+    ) -> str:
+        """What the agent gets for `read_file` when the server says its room: all of it, or whole lines and what is missing.
+
+        A long text that is whole in front of the model already does not go a second time: a loaded file (asked again it does,
+        so that a model that does not find its way there is not stuck), or one that was read whole and is still in the talk.
+        """
+        name = shown_name(rel)
+        if len(numbered) > FEW_CHARS and not windowed:
+            if loaded:
+                return f"[{WHOLE_IN_FRONT}: {name} (hash={chash}). It is loaded, unchanged, and nothing is left out. With start_line and end_line you get lines with their numbers.]"
+            if any(self._read_of.get(str(m.get("tool_call_id"))) == (rel, chash) for m in self.session_tail):
+                return f"[YOU HAVE READ THIS FILE WHOLE ABOVE: {name} (hash={chash}). It has not changed. With start_line and end_line you get lines with their numbers.]"
+        first, last, total = (int(result.get(key) or 0) for key in ("start_line", "end_line", "total_lines"))
+        added = sum(sure(estimate_tokens(str(m.get("content") or ""))) for m in self.session_tail[self._talk_seen:])
+        entry = read_window(rel, numbered, first=first or 1, last=last, total=total, max_chars=self.room.read_chars(self._loaded_tokens(), added))
+        if entry:
+            return entry
+        if not windowed and call_id:
+            self._read_of[str(call_id)] = (rel, chash)
+        return f"[READ_WINDOW {name} L{first}..{last}]\n{numbered}" if windowed else f"[READ_FILE {name}, whole]\n{numbered}"
+
+    def _output_chars(self, least: int) -> int:
+        return least if self.room is None else self.room.output_chars(self._loaded_tokens(), least)
+
+    def _forget_loaded_texts(self) -> None:
+        """The talk was folded and the files that were read are loaded now: their long texts in what stays of the talk go, or they would be there twice."""
+        for m in self.session_tail:
+            rel, chash = self._read_of.get(str(m.get("tool_call_id")), ("", ""))
+            if not rel or len(str(m.get("content") or "")) <= FEW_CHARS:
+                continue
+            brick, _, stored = self._find_mounted_file(rel)
+            if brick is not None and stored == chash and not brick.get("sliced"):
+                m["content"] = f"[{WHOLE_IN_FRONT}: {shown_name(rel)} (hash={chash}). It was read here and is loaded now.]"
+                del self._read_of[str(m.get("tool_call_id"))]
+
     def _append_tail_tool_result(self, tool_call_id: Optional[str], tname: str, content: str) -> None:
         if not tool_call_id:
             return
         content = str(content or "")
-        if len(content) > 12500:
+        if len(content) > 12500 and self.room is None:
             content = cut_at_line(content, 12200, of="this result")
         self.session_tail.append({
             "role": "tool",
@@ -989,6 +1070,7 @@ class KVOSPolicy:
             "name": str(tname),
             "content": content,
         })
+        mailbox.mark_imitation(self.session_tail[-1])
 
     def _find_mounted_file(self, rel: str) -> tuple[Optional[dict[str, Any]], bool, str]:
         """Locate `rel` in active_bricks either as a standalone file brick or inside an immutable `&T` crate."""
@@ -1360,7 +1442,7 @@ class KVOSPolicy:
                     if est_tok > self.slice_threshold_tokens and rel.endswith(".py"):
                         try:
                             self._ast_index.sync()
-                            sl = self._ast_index.extract_surgical_slice(rel, content, self.user_request)
+                            sl = self._ast_index.extract_surgical_slice(rel, content, self._asked())
                             cand = str(sl.get("text") or "")
                             if cand.strip() and cand != content:
                                 mount_text = cand
@@ -1395,7 +1477,14 @@ class KVOSPolicy:
                 b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"
                 for b in list(self.kernel.active_bricks)
             )
-            if has_window and window_txt:
+            if self.room is not None and (raw_numbered if has_window else content):
+                entry = self._read_entry(
+                    rel, raw_numbered, result, chash, tool_call_id, windowed=has_window,
+                    loaded=already_mounted_unchanged and existing_b["id"] in self._in_front and repeat_read_n == 1,
+                )
+                self.round_trace.append(entry.partition("\n")[0])
+                self._append_tail_tool_result(tool_call_id, tname, entry)
+            elif has_window and window_txt:
                 entry = read_window(
                     rel, raw_numbered, first=int(result.get("start_line") or 1), last=int(result.get("end_line") or 0),
                     total=int(result.get("total_lines") or 0), max_chars=8000,
@@ -1505,7 +1594,7 @@ class KVOSPolicy:
 
         body = str(result.get("raw_text") or result.get("summary") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.round_trace.append(f"[TOOL_RESULT {tname}] {cut_at_line(body, 1600, of='this result')}")
-        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, 3500, of="this result"))
+        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, self._output_chars(3500), of="this result"))
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:
@@ -1545,6 +1634,8 @@ class KVOSPolicy:
             else:  # not in the middle of a run: what was read of it is in the talk, and all would be read again
                 with self.kernel._lock:
                     in_use -= {b.get("file") for b in self.kernel.vault_bricks.values() if b.get("aside") == "agent"} - files
+            if self.room is not None:
+                in_use = self._that_fit(in_use)
             with room(self, in_use, view, answer=self.output_floor) if room else contextlib.nullcontext():
                 sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
                 if self._opening_user_text is None and self._compile_until_the_rest_fits(sync_res, view=view, **sync_kw):
@@ -1586,7 +1677,7 @@ class KVOSPolicy:
         if self._freeze_h_bus_mid_turn and self._opening_joined - gpu_ids:
             self._opening_user_text = None  # it says of a brick that it is joined, and that is no longer so
         mounted_files = [str(b.get("file") or b.get("id")) for b in mounted_bricks]
-        brick_tokens = sum(int(b.get("tokens") or 0) for b in mounted_bricks if b["id"] in gpu_ids or not supports_kv)
+        brick_tokens = sum(int(b.get("tokens") or 0) for b in mounted_bricks if b["id"] in gpu_ids or not supports_kv and self.room is None)
 
         # What is not joined as a brick goes along as text. The table below is written from what is really in the request.
         snippets, as_text = self._loaded_as_text(mounted_bricks, gpu_ids) if supports_kv else ([], {})
@@ -1625,7 +1716,8 @@ class KVOSPolicy:
                 micro_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t, inline)")
         mem_table_lines.append("VRAM_ACTIVE (hot working set in KV prefix): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
         if text_entries:
-            mem_table_lines.append("TEXT_ONLY (mounted; read_file returns the text): " + "; ".join(text_entries))
+            where = "read_file returns the text" if self.room is None else "the whole text is in front of you"
+            mem_table_lines.append(f"TEXT_ONLY (mounted; {where}): " + "; ".join(text_entries))
         if whole_entries:
             mem_table_lines.append("TEXT_BELOW (mounted; the text is in this message): " + "; ".join(whole_entries))
         if left_entries:
@@ -1720,9 +1812,9 @@ class KVOSPolicy:
         if snippets:
             small = set(as_text.values()) <= {"small"}
             inline_bricks_block = ("### ACTIVE MICRO-BRICKS (<900B)\n" if small else "### LOADED FILES AS TEXT\n") + "\n\n".join(snippets)
-        elif not supports_kv and mounted_files and not self.session_tail:
-            snippets = []
-            for rel in self.mounted_files_lru[-6:]:
+        elif not supports_kv and mounted_files and (not self.session_tail or self.room is not None and self._opening_user_text is None):
+            snippets, text_room = [], 12_000 if self.room is None else self._text_room()
+            for rel in self.mounted_files_lru[-6:] if self.room is None else sorted({str(f) for b in mounted_bricks for f in (b.get("file"), *(b.get("members") or ())) if f}):
                 try:
                     text, _ = self.kernel.read_for_model(rel, view)
                 except (FileNotFoundError, AccessDeniedByGuardrail):
@@ -1736,7 +1828,11 @@ class KVOSPolicy:
                     continue
                 files.add(rel)
                 name = shown_name(rel)
-                shown = cut_at_line(text, 12000, of=name, more=f"Read on with read_file path={name} start_line={{next}}.")
+                shown = cut_at_line(text, text_room, of=name, more=f"Read on with read_file path={name} start_line={{next}}.")
+                if self.room is not None:
+                    if len(text) > text_room:
+                        as_text.update({str(b["id"]): "beginning" for b in mounted_bricks if rel in (b.get("file"), *(b.get("members") or ()))})
+                    text_room = max(1_000, text_room - len(text))
                 snippets.append(f"#### MOUNTED BRICK: {name}\n{shown}")
             if snippets:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
@@ -1756,12 +1852,11 @@ class KVOSPolicy:
                 mem_table_block,
                 join_table_block,
                 f"### ACTIVE USER REQUEST\n{self.user_request}",
-                *self.amendment_notices,
                 *self.mutation_notices[-4:],
                 inline_bricks_block,
                 w0_block,
                 cmd_block,
-                "### RECENT STEPS\n" + "\n".join(self.round_trace[-10:]) if self.round_trace else "",
+                "### RECENT STEPS\n" + "\n".join(self.round_trace[-max(10, self._capsules):]) if self.round_trace else "",
             ]
             opening_text = "\n\n".join(s for s in sections if s)
             self._opening_user_text, self._opening_files, self._opening_joined = opening_text, set(files), set(gpu_ids)
@@ -1769,6 +1864,7 @@ class KVOSPolicy:
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._sys_prompt},
                 {"role": "user", "content": opening_text},
+                *(dict(m) for m in self._first_messages),
             ]
         else:
             # Compact older bulky turns ONLY at high-water checkpoints (force=False) so session_tail
@@ -1784,36 +1880,43 @@ class KVOSPolicy:
                     mem_table_block if self._freeze_h_bus_mid_turn else "",
                     join_table_block if self._freeze_h_bus_mid_turn else "",
                     f"### ACTIVE USER REQUEST\n{self.user_request}",
-                    *self.amendment_notices,
                     inline_bricks_block if self._freeze_h_bus_mid_turn else "",
                     w0_block if self._freeze_h_bus_mid_turn else "",
                     "### PRIOR CONTEXT\n" + "\n".join(
-                        ln for ln in self.round_trace[:4]
+                        ln for ln in self.round_trace[:max(4, self._capsules)]
                         if ln.startswith(("[Prior turn]", "[Prior Turn Capsule"))
                     )
-                    if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:4]) else "",
+                    if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:max(4, self._capsules)]) else "",
                 ]
                 self._opening_user_text, self._opening_files = "\n\n".join(s for s in opening_sections if s), set(files)
                 self._opening_joined = set(gpu_ids)
                 self._note_left_out(mounted_bricks, as_text, aside)
             tail_msgs = [dict(m) for m in self.session_tail]
+            self._talk_seen = len(self.session_tail)
             if self._freeze_h_bus_mid_turn:
                 delta_parts = [p for p in self.mutation_notices[-4:] if p]
             else:
                 delta_parts = [p for p in (mem_table_block, join_table_block, inline_bricks_block, w0_block, *self.mutation_notices[-4:]) if p]
-            if delta_parts and tail_msgs and tail_msgs[-1].get("role") in ("tool", "user"):
-                last_m = dict(tail_msgs[-1])
+            by_person = bool(self._later_messages) and self.session_tail[-1] is self._later_messages[-1]
+            end = len(tail_msgs) - 1 - by_person  # KVDeck's notices stand before the words of the person, not in them
+            self._glued = None
+            if delta_parts and end >= 0 and tail_msgs[end].get("role") in ("tool", "user") and self.session_tail[end] is not self._fixed:
+                last_m = dict(tail_msgs[end])
                 last_m["content"] = f"{last_m.get('content') or ''}\n\n" + "\n\n".join(delta_parts)
-                tail_msgs[-1] = last_m
+                tail_msgs[end] = last_m
+                self._glued = (self.session_tail[end], last_m["content"])
+                if by_person:
+                    self._leave_as_sent()
             opening_msg = self._opening_user_text
             if self._folded_step_notes:
                 opening_msg = (
                     f"{opening_msg}\n\n### EARLIER COMPLETED STEPS (FOLDED)\n"
-                    + "\n".join(self._folded_step_notes[-24:])
+                    + "\n".join(self._folded_step_notes[-24 if self.room is None else -self.room.talk(0) // 1_000:])
                 )
             messages = [
                 {"role": "system", "content": self._sys_prompt},
                 {"role": "user", "content": opening_msg},
+                *(dict(m) for m in self._first_messages),
                 *tail_msgs,
             ]
 
@@ -1826,6 +1929,7 @@ class KVOSPolicy:
                 fn = tc.get("function") if isinstance(tc, Mapping) else {}
                 tail_tokens += estimate_tokens(str(fn.get("name") or "")) + estimate_tokens(str(fn.get("arguments") or "")) + 8
         total_prompt_tokens = brick_tokens + tail_tokens
+        opening = estimate_tokens(str(messages[1]["content"]))
         self.cumulative_prompt_tokens += total_prompt_tokens
 
         # #376 Bug #2 client-side guard: unstripped primer-conditioned [b0, f1] (len <= 2) already holds
@@ -1855,6 +1959,7 @@ class KVOSPolicy:
             mounted_files=mounted_files,
             files=files | self._opening_files,
             joined=gpu_ids,
+            safe_tokens=(brick_tokens if supports_kv else as_file(brick_tokens)) + as_file(opening) + sure(tail_tokens - opening),
         )
 
     def _loaded_bricks(self) -> list[dict[str, Any]]:
@@ -1866,26 +1971,29 @@ class KVOSPolicy:
     def _too_much(self) -> Optional[tuple[int, int, int, int]]:
         """(tokens, pages) that have to go because the server has no room for them, then the pages of a state, tokens of a page.
 
-        None: the server does not say, or it has less room than the fixed limits, which then hold. What it calls free is
-        free now, so what others have loaded or are being answered is already taken off.
+        None: the server does not say, then the fixed limits hold. What it calls free is free now, so what others have loaded
+        or are being answered is already taken off. A server without stored files gets them as text: only its context counts.
         """
-        room = self.room_ctx - self.output_floor - self.compact_high_water if self.room_ctx is not None else 0
-        said = self.kernel._get_engine_metrics() if room >= MAX_HOT_BRICK_TOKENS else {}
+        if self.room is None:
+            return None
+        bricks = self._loaded_bricks()
+        tokens = sum(int(b.get("tokens") or 0) for b in bricks) - self.room.files
+        if not getattr(self.kernel.adapter, "supports_kv_bricks", False):
+            return tokens, 0, 0, 1
+        said = self.kernel._get_engine_metrics()
         free, page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 0)
         if free is None or page <= 0:
             return None
         states = int(said.get("flare_snapshot_capacity") or 0) - int(said.get("flare_free_snapshots") or 0)
         state = -(-int(said.get("flare_snapshot_backing_pages") or 0) // states) if states > 0 else 0
         state = state or STATE_PAGES
-        bricks = self._loaded_bricks()
         need = -(-self.output_floor // page) + SPARE_PAGES
         for b in bricks:
             pages = -(-int(b.get("tokens") or 0) // page)
             need += pages  # the server may lay a copy of every file in line for the request
             if not b.get("helios_brick_id"):
                 need += pages + state  # still to be compiled
-        tokens = sum(int(b.get("tokens") or 0) for b in bricks)
-        return tokens - room, need - int(free) - int(said.get("flare_cached_kv_pages_idle") or 0), state, page
+        return tokens, need - int(free) - int(said.get("flare_cached_kv_pages_idle") or 0), state, page
 
     def make_room(self) -> Iterator[dict[str, Any]]:
         """Put files aside, one at a time, until the rest fits. Yields what was done."""
@@ -1904,6 +2012,8 @@ class KVOSPolicy:
         left: list[str] = []
         while tokens > 0 or pages > 0:
             relief = self.relieve(force=False)
+            if relief.get("action") == "none" and tokens > 0 and len(self._loaded_bricks()) > 1:
+                relief = self.relieve(force=True)  # more was read in this run than the context holds: the longest unused of it goes
             if relief.get("action") == "none":
                 break
             left.append(relief["brick_id"])
@@ -1911,11 +2021,33 @@ class KVOSPolicy:
             pages -= 2 * -(-relief["freed_tokens"] // page) + state
             self.kernel._metrics_cache_ts = 0.0  # what was kept of the server's numbers is old now
             yield relief
-        if left:
+        if left and getattr(self.kernel.adapter, "supports_kv_bricks", False):
             self.kernel.tell_aside(left)
 
-    def _text_room(self) -> int:
+    def _that_fit(self, in_use: set[str]) -> set[str]:
+        """Without the files that were put aside and for which the context has no room, also when files that this run does not need go."""
+        with self.kernel._lock:
+            back = [b for b in self.kernel.vault_bricks.values() if b.get("aside") and in_use & {b.get("file"), *(b.get("members") or ())}]
+        back.sort(key=lambda b: int(b.get("tokens") or 0))
+        coming, left = 0, []
+        while back:
+            coming += int(back[0].get("tokens") or 0)
+            while coming + sum(int(b.get("tokens") or 0) for b in self._loaded_bricks()) > self.room.files:
+                relief = self.relieve(force=False)
+                if relief.get("action") == "none":
+                    in_use = in_use - {f for b in back for f in (b.get("file"), *(b.get("members") or ()))}
+                    back = back[:1]
+                    break
+                left.append(relief["brick_id"])
+            back.pop(0)
+        if left and getattr(self.kernel.adapter, "supports_kv_bricks", False):
+            self.kernel.tell_aside(left)
+        return in_use
+
+    def _text_room(self, joined: int = 0) -> int:
         """Characters for loaded files that go as text: what the context holds beside the answer and the talk, 4 for a token."""
+        if self.room is not None:  # 3.5 characters for a token, as in `as_file`
+            return max(12_000, 7 * (self.room.files + self.room.after_fold(self.room.files) - joined) // 2)
         return max(12_000, 4 * (self.n_ctx - self.output_floor - self.compact_high_water))
 
     def _compile_until_the_rest_fits(self, res: Mapping[str, Any], **sync_args: Any) -> bool:
@@ -1924,8 +2056,8 @@ class KVOSPolicy:
         Only when all loaded files then fit and some room for the talk is left. With more, the talk would be folded again and again.
         """
         loaded, done = self._loaded_bricks(), False
-        if not res.get("as_text_ids") or sum(int(b.get("tokens") or 0) for b in loaded) + 2 * TARGET_TAIL_TOKENS > self.compact_high_water:
-            return False
+        if self.room is not None or not res.get("as_text_ids") or sum(int(b.get("tokens") or 0) for b in loaded) + 2 * TARGET_TAIL_TOKENS > self.compact_high_water:
+            return False  # with the room of the server all loaded files fit as text too
         while waiting := set(res.get("waiting_ids") or ()):
             joined = {m["id"] for m in res["brick_meta"]} - waiting
             if sum(len(str(b.get("content") or "")) for b in loaded if b["id"] not in joined) <= self._text_room():
@@ -1939,6 +2071,7 @@ class KVOSPolicy:
     def _note_left_out(self, bricks: Sequence[Mapping[str, Any]], as_text: Mapping[str, str], aside: Sequence[str]) -> None:
         cut = [b for b in bricks if as_text.get(str(b["id"])) in ("nothing", "beginning")]
         self._not_whole = {str(b["id"]) for b in cut}
+        self._in_front = {str(b["id"]) for b in bricks} - self._not_whole
         self.left_out = [*(str(f) for b in cut for f in (b.get("members") or [b.get("file") or b.get("title")])), *aside]
 
     def _loaded_as_text(self, bricks: Sequence[Mapping[str, Any]], joined: Collection[str]) -> tuple[list[str], dict[str, str]]:
@@ -1946,7 +2079,7 @@ class KVOSPolicy:
 
         "small" and "whole" are complete, of "beginning" the end is missing, "nothing" had no room.
         """
-        room = self._text_room()
+        room = self._text_room(sum(int(b.get("tokens") or 0) for b in bricks if str(b["id"]) in joined))
         texts: dict[str, str] = {}
         there: dict[str, str] = {}
         bodies = {
@@ -2033,7 +2166,7 @@ class KVOSPolicy:
         if not force:
             protected.update(needed)
             protected.update(self._mut_borrows[-2:])
-            if len(self.mounted_files_lru) > 2 or self.room_ctx is not None:
+            if len(self.mounted_files_lru) > 2 or self.room is not None:
                 protected.update(self.mounted_files_lru[-2:])
 
         candidates = [
@@ -2047,7 +2180,7 @@ class KVOSPolicy:
 
         target_b: Optional[dict[str, Any]] = None
         victim: Optional[str] = None
-        if self.room_ctx is not None:  # strictly the longest unused one, a crate counts as its last used member
+        if self.room is not None:  # strictly the longest unused one, a crate counts as its last used member
             age = {p: i for i, p in enumerate(self.mounted_files_lru)}
             held = [(b, {str(b.get("file") or ""), *map(str, b.get("members") or ())}) for b in (*brick_by_file.values(), *crate_bricks)]
             open_to_leave = [(max(age.get(n, -1) for n in names), i) for i, (b, names) in enumerate(held)
@@ -2098,7 +2231,7 @@ class KVOSPolicy:
                 self.kernel.evict_brick(target_b["id"], to_vault=True)
             except Exception:
                 pass
-        if self.room_ctx is None:  # else `tell_aside` does it
+        if self.room is None or not getattr(self.kernel.adapter, "supports_kv_bricks", False):  # else `tell_aside` does it
             self._remember_aside(target_b)
         self.offloads += 1
         return {
@@ -2127,8 +2260,8 @@ class ShadowLedger:
     def start_request(self, user_prompt: str, prior_turns: Sequence[Mapping[str, Any]] = ()) -> None:
         self._shadow.start_request(user_prompt, prior_turns=prior_turns)
 
-    def record_amendment(self, new_request: str, note: str = "") -> None:
-        self._shadow.apply_amendment(new_request, note=note)
+    def record_message(self, words: str) -> None:
+        self._shadow.record_message(words)
 
     def record_assistant_reply(self, reply: str) -> None:
         self._shadow.record_assistant_reply(reply)
@@ -2195,15 +2328,15 @@ class CodingAgentRunner:
         self.n_ctx = max(MIN_THINKING_MAX_TOKENS + 4096, int(n_ctx))
         room_ctx = context_of_server(kernel.adapter) if ROOM_FROM_SERVER and self.mode == "kv_os" else None
         if room_ctx is not None:
-            if self.n_ctx == KVOS_CONTEXT_WINDOW:  # nobody chose a window
-                self.n_ctx = max(self.n_ctx, room_ctx)
-            room_ctx = min(room_ctx, self.n_ctx)
+            if n_ctx == KVOS_CONTEXT_WINDOW:  # nobody chose a window
+                self.n_ctx = room_ctx
+            room_ctx = self.n_ctx = min(room_ctx, self.n_ctx)
         # Default to 256k (DEFAULT_CODING_MAX_TOKENS); gracefully fit smaller legacy n_ctx while enforcing >= 64k floor.
         if max_tokens is None:
             eff_max_tokens = default_coding_max_tokens_for_ctx(self.n_ctx)
         else:
             eff_max_tokens = max(MIN_THINKING_MAX_TOKENS, int(max_tokens))
-        self.max_tokens = eff_max_tokens
+        self.max_tokens = eff_max_tokens  # what is asked for. An adapter fits it to a smaller server
         resolved_mid = model_id or getattr(kernel.adapter, "model_id", None) or getattr(kernel.adapter, "default_model", None)
         if not resolved_mid and hasattr(kernel.adapter, "health"):
             try:
@@ -2254,28 +2387,15 @@ class CodingAgentRunner:
             self.policy._freeze_h_bus_mid_turn = True
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)
 
-        self._pending_amendment: Optional[tuple[str, str]] = None
-        self._follow_up_queue: list[str] = []
         self._aborted: bool = False
-        self._answer = stopping.current()
-
-    def queue_amendment(self, new_request: str, note: str = "") -> None:
-        """Queue a mid-turn request amendment applied cleanly at the next round boundary."""
-        self._pending_amendment = (str(new_request or "").strip(), str(note or "").strip())
-
-    def queue_follow_up(self, message: str) -> int:
-        """Queue a Pi-style follow-up message executed cleanly after the current turn completes."""
-        clean = as_typed(message)
-        if clean:
-            self._follow_up_queue.append(clean)
-        return len(self._follow_up_queue)
+        self._answer = stopping.current() or stopping.Answer(self.thread_id)
+        self.mailbox = self._answer.mailbox
 
     def abort(self) -> None:
         """Request clean cancellation of the active coding agent loop."""
         self._aborted = True
         self.toolbox.stop()
-        if self._answer is not None:
-            self._answer.stop()
+        self._answer.stop()
 
     def run(
         self,
@@ -2285,18 +2405,27 @@ class CodingAgentRunner:
         on_amendment_check: Optional[Any] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Yield `(event_name, payload)` SSE tuples across all coding rounds + final receipt."""
+        if self.mailbox.closed:  # the runner is used once more
+            self.mailbox = self._answer.mailbox = mailbox.Mailbox()
         if self.second_try:
             events = second.run(self, user_prompt, prior_turns, on_amendment_check)
         else:
             events = self._run(user_prompt, prior_turns=prior_turns, on_amendment_check=on_amendment_check)
         try:
             while True:
-                with self.kernel.steps_of_an_agent():
+                with self.kernel.steps_of_an_agent(self.toolbox.run):
                     try:
-                        event = next(events)
+                        name, data = next(events)
                     except StopIteration:
                         return
-                yield event
+                if name in ("done", "error") and (late := self.mailbox.close()):
+                    yield mailbox.event(late, mailbox.TOO_LATE, data.get("rounds") or data.get("round") or 0)
+                    data = {**data, "not_read": [m.text for m in late]}  # goes back to the person
+                yield name, data
+        except Exception:
+            if late := self.mailbox.close():
+                yield mailbox.event(late, mailbox.TOO_LATE, 0)
+            raise
         finally:
             events.close()
 
@@ -2308,9 +2437,11 @@ class CodingAgentRunner:
         on_amendment_check: Optional[Any] = None,
         started: Optional[float] = None,
         after_start: Optional[Callable[[], None]] = None,
-        take_follow_ups: bool = True,
+        reads_mail: bool = True,
+        asked_by: Sequence[mailbox.Message] = (),
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """One run. `started`: the clock of the run that this one belongs to. `after_start` may put more behind the question."""
+        """One run. `started`: the clock of the run that this one belongs to. `after_start` may put more behind the question.
+        `asked_by`: the messages that the question was made of."""
         t_wall0 = time.perf_counter() if started is None else started
         box = self.toolbox  # its deadline moves while a question to the person is open
         if started is None:
@@ -2392,6 +2523,10 @@ class CodingAgentRunner:
         p_loop_series: list[float] = []
         h_top20_series: list[float] = []
         final_text = ""
+        answered: list[str] = []  # whole answers, after which a message was still there
+        to_do: list[mailbox.Message] = []  # messages for the next request
+        in_request = list(asked_by)  # messages in a request that the model has not begun to answer
+        messages_read: list[dict[str, Any]] = []
         rounds_executed = 0
 
         def _rel_ms() -> float:
@@ -2419,26 +2554,10 @@ class CodingAgentRunner:
             rounds_executed = round_idx
             since = self.kernel.texts_so_far()
 
-            # Round-boundary safepoint: apply any queued mid-turn amendment!
-            if callable(on_amendment_check):
-                hook_amend = on_amendment_check(round_idx, tool_events)
-                if isinstance(hook_amend, tuple) and hook_amend[0]:
-                    self.queue_amendment(hook_amend[0], hook_amend[1] if len(hook_amend) > 1 else "")
-                elif isinstance(hook_amend, str) and hook_amend.strip():
-                    self.queue_amendment(hook_amend)
-
-            if self._pending_amendment is not None:
-                new_req, note = self._pending_amendment
-                self._pending_amendment = None
-                notice = self.policy.apply_amendment(new_req, note=note)
-                if self.shadow is not None:
-                    self.shadow.record_amendment(new_req, note=note)
-                yield ("agent_amendment", {
-                    "round": round_idx,
-                    "mode": self.mode,
-                    "new_request": new_req,
-                    "notice": notice,
-                })
+            if callable(on_amendment_check) and (said := on_amendment_check(round_idx, tool_events)):
+                said = [said] if isinstance(said, str) else [s for s in said if s]
+                if said and said[0].strip():
+                    self.mailbox.put("\n".join(said))
 
             # KVDeck-OS v3.5 Checkpoint-Composed Frozen-H_bus MMU:
             # - Round 1: pack any inherited standalone files into cohesive `&T` crates ONCE before locking H_bus.
@@ -2459,6 +2578,7 @@ class CodingAgentRunner:
                         flush_res = self.policy.flush_dirty_bricks(sync=False)
                         if not flush_res.get("failed_files"):
                             self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
+                            self.policy._forget_loaded_texts()
                             self.policy._opening_user_text = None
                         yield ("context_relief", {"round": round_idx, "mode": self.mode, **flush_res})
                 else:
@@ -2486,20 +2606,33 @@ class CodingAgentRunner:
                         except Exception:
                             pass
 
+            to_do += self.mailbox.take() if reads_mail else []
+            if to_do:
+                words = self.mailbox.words(to_do)
+                self.policy.record_message(words)
+                if self.shadow is not None:
+                    self.shadow.record_message(words)
+                for kind, old_name, old_key in ((mailbox.WHEN_DONE, "agent_followup", "message"), (mailbox.NEXT_STEP, "agent_amendment", "new_request")):
+                    if some := [m.text for m in to_do if m.when == kind]:
+                        yield (old_name, {"round": round_idx, "mode": self.mode, old_key: "\n\n".join(some), "notice": words})
+                in_request, to_do = [*in_request, *to_do], []
+
             req = self.policy.compose()
             if (isinstance(self.policy, KVOSPolicy) and self.policy.compact_scope == "prompt"
-                    and self.policy.session_tail and self.policy.checkpoint_due(req.prompt_tokens, 0, req.brick_tokens)):
+                    and self.policy.session_tail and self.policy.checkpoint_due(req.safe_tokens if self.policy._fold_by_room else req.prompt_tokens, 0, req.brick_tokens)):
                 # Only the recomposed request goes to inference. Count its prompt once.
                 self.policy.cumulative_prompt_tokens -= req.prompt_tokens
                 flush_res = self.policy.flush_dirty_bricks(sync=False)
                 if not flush_res.get("failed_files"):
                     self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
+                    self.policy._forget_loaded_texts()
                     self.policy._opening_user_text = None
                 yield ("context_relief", {"round": round_idx, "mode": self.mode,
                                           "trigger_prompt_tokens": req.prompt_tokens, **flush_res})
                 req = self.policy.compose()
-            headroom = self.n_ctx - req.prompt_tokens
-            if headroom < self.max_tokens:
+            room = getattr(self.policy, "room", None)
+            headroom = self.n_ctx - (req.prompt_tokens if room is None else req.safe_tokens)
+            if headroom < (self.max_tokens if room is None else room.answer):
                 relief = self.policy.relieve(force=True) if isinstance(self.policy, KVOSPolicy) else self.policy.relieve()
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, **relief})
                 try:
@@ -2521,7 +2654,7 @@ class CodingAgentRunner:
                 except Exception:
                     pass
                 req = self.policy.compose()
-                headroom = self.n_ctx - req.prompt_tokens
+                headroom = self.n_ctx - (req.prompt_tokens if room is None else req.safe_tokens)
             min_headroom = min(min_headroom, headroom)
 
             for line in getattr(self.kernel, "room_told", [])[room_seen:]:
@@ -2552,7 +2685,7 @@ class CodingAgentRunner:
             stream_kwargs: dict[str, Any] = {
                 "model_id": self.model_id,
                 "messages": req.messages,
-                "max_tokens": self.max_tokens,
+                "max_tokens": self.max_tokens if room is None else min(self.max_tokens, max(MIN_THINKING_MAX_TOKENS, headroom - 1_024)),
                 "checkpoint_id": req.checkpoint_id if self.mode == "kv_os" else None,
                 "tail_only": req.tail_only if self.mode == "kv_os" else False,
             }
@@ -2611,6 +2744,11 @@ class CodingAgentRunner:
                 except BrokeOff as exc:
                     broke = exc
                     last_stats = {"finish_reason": "broke_off"}
+                if in_request and not broke and not self._aborted and not timed_out and (ev or {}).get("type") != "error":
+                    self.mailbox.arrived(in_request)
+                    messages_read += [{"round": round_idx, **m.shown()} for m in in_request]
+                    yield mailbox.event(in_request, mailbox.ARRIVED, round_idx)
+                    in_request = []
                 if broke or ev is None:
                     break
                 for line in getattr(self.kernel, "room_told", [])[room_seen:]:  # the server had no room for this request
@@ -2850,11 +2988,12 @@ class CodingAgentRunner:
                     incomplete_cutoff = True
                     break
                 consecutive_cutoffs = refused_in_a_row = 0
-                if self._follow_up_queue and take_follow_ups:
-                    next_fu = self._follow_up_queue.pop(0)
-                    notice = self.policy.apply_amendment(next_fu, note="queued follow-up")
-                    yield ("agent_followup", {"round": round_idx, "message": next_fu, "notice": notice})
-                    continue
+                if reads_mail and (self.max_rounds is None or round_idx < self.max_rounds) and not expired():
+                    to_do = self.mailbox.take_or_close(close=not self.second_try)
+                    if to_do:
+                        answered.append(reply)
+                        final_text = ""
+                        continue
                 completed_reply = bool(reply.strip())
                 break
             consecutive_cutoffs = refused_in_a_row = 0
@@ -2901,6 +3040,8 @@ class CodingAgentRunner:
                         break
                     self._stream_chunks.clear()
                     tc_t0 = time.perf_counter()
+                    if isinstance(self.policy, KVOSPolicy):
+                        self.toolbox.command_chars = self.policy._output_chars(COMMAND_MAX_CHARS)
                     out = left_out.get(idx_c) or self.toolbox.execute(call["name"], call["arguments"])
                     tc_ms = round((time.perf_counter() - tc_t0) * 1000.0, 2)
                     tc_rel_end = _rel_ms()
@@ -3110,8 +3251,10 @@ class CodingAgentRunner:
             "tool_events": tool_events,
             "thinking_text": "".join(thinking_parts),
             "final_text": "" if timed_out else final_text,
+            "messages": messages_read,
         }
         if self._aborted:  # what was written so far stays, but no half tool call
             receipt["final_text"] = final_text.split("<tool_call", 1)[0].rstrip()
-            receipt["not_read"] = [*(self._pending_amendment or ())[:1], *self._follow_up_queue]  # goes back to the person
+        if answered:
+            receipt["final_text"] = "\n\n".join(filter(str.strip, [*answered, receipt["final_text"]]))
         yield ("done", receipt)

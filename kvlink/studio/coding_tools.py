@@ -23,17 +23,23 @@ import hashlib
 import os
 import re
 import signal
+import stat
 import subprocess
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
+from kvlink.studio.agent_runs import NOT_LOOKED_AT, OUTPUT, Run, Texts, whole
+from kvlink.studio.cut_note import cut_middle
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.edit_miss import edit_miss
-from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.studio.git_reading import git_may_change, git_state
+from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
 from kvlink.studio.line_ends import plain
+from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
@@ -64,7 +70,7 @@ _SCAN_SKIP_DIRS = frozenset({
     "dist",
     "build",
 })
-
+_BUILT = frozenset({"target", "dist", "build"})  # of these the only ones that are no store or copy of another program: it is noticed when one goes
 
 
 def _sha256_text(text: str) -> str:
@@ -85,13 +91,14 @@ def format_head_tail(text: str, *, max_chars: int = 4000, head_ratio: float = 0.
     return f"{s[:head_n]}\n... [{omitted} chars omitted; total={len(s)}] ...\n{s[-tail_n:]}"
 
 
-def command_for_model(command: str, status: str, stdout: str, stderr: str, notices: Sequence[str] = (), *, max_chars: int) -> str:
-    """A command and its output in `max_chars`, always with the exit line and with the end of both outputs."""
+def command_for_model(command: str, status: str, stdout: str, stderr: str, notices: Sequence[str] = (), *, max_chars: int, plain: bool = False) -> str:
+    """A command and its output in `max_chars`, always with the exit line and with the end of both outputs. `plain`: a cut names its lines."""
+    cut = (lambda s, n: cut_middle(s, n)) if plain else (lambda s, n: format_head_tail(s, max_chars=n))
     head = f"$ {format_head_tail(command, max_chars=600)}\n{status}"
     note = f"\n\n[Cut here: {len(notices)} notices about changed files, the first 3 follow.]" if len(notices) > 3 else ""
     room = max_chars - len(head) - len(note) - len("\nSTDOUT:\n\n\nSTDERR:\n")
-    err = format_head_tail(stderr, max_chars=max(room // 3, room - len(stdout)))
-    parts = ["STDOUT:\n" + format_head_tail(stdout, max_chars=room - len(err))] if stdout else []
+    err = cut(stderr, max(room // 3, room - len(stdout)))
+    parts = ["STDOUT:\n" + cut(stdout, room - len(err))] if stdout else []
     return head + "\n" + "\n\n".join([*parts, *(["STDERR:\n" + err] if err else [])]) + note
 
 
@@ -221,6 +228,8 @@ class _Picture(dict):
     def __init__(self) -> None:
         super().__init__()
         self.hidden: dict[str, tuple[int, int]] = {}
+        self.whole: dict[str, tuple[int, ...]] = {}  # of files, also of hidden ones: all that shows a change (`agent_runs.whole`)
+        self.other: dict[str, str] = {}  # what is no file of its own: links and where they lead, what lies behind a link, empty folders
 
 
 class CodingToolbox:
@@ -252,6 +261,7 @@ class CodingToolbox:
         self.defer_brick_refresh = bool(defer_brick_refresh)
         self.allowed_tools = allowed_tools
         self.on_command_chunk = on_command_chunk
+        self.command_chars = COMMAND_MAX_CHARS  # of a command and its output for the model. The agent's policy sets it
         self.turn_deadline: Optional[float] = None
         self.turn_s = 0.0  # as long as the turn may last
         self.waited_s = 0.0  # for the person, which does not count
@@ -266,6 +276,9 @@ class CodingToolbox:
         self.log: Optional[RunLog] = None  # only while a second try is possible (`second_try`)
         self._running: Optional[subprocess.Popen[str]] = None
         self._stopped = False
+        self.run: Optional[Run] = None  # as the person meets it (`agent_runs`)
+        self._texts = Texts(self.workspace_root)
+        self._said_yes: set[tuple[str, str]] = set()  # files that run by themselves later (`runs_later`), each with the text that was shown: a yes holds for that
         self.bash_refreshed_files: list[str] = []
         self.command_run_count: int = 0
         self.mutated_paths_since_last_test: set[str] = set()
@@ -407,31 +420,52 @@ class CodingToolbox:
         """The picture of the folder. `since`: the picture from before, then only what differs is asked about again."""
         root = str(self.workspace_root)
         view = self._view()
-        names, more = walk_names(root, _SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files)
-        picture = _Picture()
+        picture, odd = _Picture(), set()
+        names, more = walk_names(root, _SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files, odd)
+        for rel in odd:
+            with contextlib.suppress(OSError):
+                if (skipped := os.path.basename(rel[:-1])) in _SCAN_SKIP_DIRS and skipped not in _BUILT:
+                    continue
+                picture.other[rel] = (NOT_LOOKED_AT if skipped in _BUILT else "") if rel.endswith("/") else os.readlink(os.path.join(root, rel))
         if more and names:
             picture.end = walk_place(names[-1])
         if since is not None:
             seen = set(names)  # what was there before is looked for, also if the walk does not get there this time
-            names += [n for n in since if n not in seen]
+            names += [n for n in (*since, *getattr(since, "hidden", ())) if n not in seen]
+            behind = lru_cache(None)(lambda folder: os.path.realpath(folder) != folder)
         hidden_before = getattr(since, "hidden", {})
-        for rel in names:
-            try:
-                st = os.stat(os.path.join(root, rel))
-            except OSError:
-                continue
-            state = (int(st.st_mtime_ns), int(st.st_size))
-            if since is not None and since.get(rel) == state:
-                picture[rel] = state
-            elif since is None or hidden_before.get(rel) != state:
-                if self._may_see(rel, view):
+        with self.kernel.guardrails.one_look():
+            for rel in names:
+                path = os.path.join(root, rel)
+                try:
+                    st = os.lstat(path)
+                    if stat.S_ISLNK(st.st_mode):
+                        picture.other[rel] = os.readlink(path)
+                        st = os.stat(path)
+                    elif since is not None and rel not in seen and behind(os.path.dirname(path)):
+                        picture.other[rel] = ""
+                    elif stat.S_ISREG(st.st_mode):
+                        picture.whole[rel] = whole(st)
+                    elif not stat.S_ISDIR(st.st_mode):
+                        picture.other[rel] = ""
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                state = (int(st.st_mtime_ns), int(st.st_size))
+                if since is not None and since.get(rel) == state:
                     picture[rel] = state
-                else:
-                    picture.hidden[rel] = state
+                elif since is None or hidden_before.get(rel) != state:
+                    if self._may_see(rel, view):
+                        picture[rel] = state
+                    else:
+                        picture.hidden[rel] = state
         return picture
 
     def _text_now(self, rel_posix: str) -> Optional[str]:
         """What the model would read there now. None: there is no such file, or it waits for the person."""
+        if is_no_file(self.workspace_root / rel_posix):
+            return None
         try:
             return self.kernel.as_model_reads(rel_posix, (self.workspace_root / rel_posix).read_bytes().decode("utf-8", errors="replace"))
         except (OSError, CutUnclear):
@@ -503,10 +537,12 @@ class CodingToolbox:
 
             full = self.workspace_root / rel_posix
             try:
-                raw = full.read_bytes()
+                with open(full, "rb") as f:
+                    raw = f.read(4096)
+                    if _is_binary_bytes(raw):
+                        continue
+                    raw += f.read()
             except OSError:
-                continue
-            if _is_binary_bytes(raw):
                 continue
             text = raw.decode("utf-8", errors="replace")
             try:
@@ -856,9 +892,9 @@ class CodingToolbox:
         self.turn_deadline += waited
         return approved
 
-    def _check_write_access(self, path: str, *, tool_name: str = "write_file") -> tuple[Path, str, bool]:
+    def _check_write_access(self, path: str, text: str, *, tool_name: str = "write_file") -> tuple[Path, str, bool]:
         """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals.
-        The last value: a person allowed this write, so it is made with their rights."""
+        `text`: what the question shows of it. The last value: a person allowed this write, so it is made with their rights."""
         # Always run agent-level read check first so denied/hidden paths (.env, .kv_os, .git) stay 100% invisible & blocked!
         resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
         if resolved.exists() and not self._may_see(rel_posix):
@@ -878,8 +914,9 @@ class CodingToolbox:
                 and getattr(exc, "mode", "") in ("confirm_write", "ro")
                 and hasattr(self.kernel, "request_tool_approval_blocking")
             ):
-                approved = self._request_approval(tool_name, {"path": str(path)})
+                approved = WHY in str(exc) and (rel_posix, text) in self._said_yes or self._request_approval(tool_name, {"path": str(path), "text": text})
                 if approved:
+                    self._said_yes.add((rel_posix, text))
                     # The question may have stood for a while: what was hidden or locked meanwhile stays so.
                     resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")
                     if resolved.exists() and not self._may_see(rel_posix):
@@ -915,7 +952,7 @@ class CodingToolbox:
         }
 
     def edit_file(self, *, path: str, old_text: str, new_text: str) -> dict[str, Any]:
-        resolved, rel_posix, allowed = self._check_write_access(path)
+        resolved, rel_posix, allowed = self._check_write_access(path, f"Instead of:\n{old_text}\n\nThis:\n{new_text}")
         write_actor = "human" if allowed else self.actor
         if not resolved.exists() or not resolved.is_file():
             return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": f"File not found: {shown_name(rel_posix)}", "mutated_paths": []}
@@ -1044,7 +1081,7 @@ class CodingToolbox:
             named = self.kernel.guardrails.canonicalize_path(path)[1]
             if (text := self._text_now(named)) is not None and self._changed_by_others(named, text) and self._may_see(named):
                 return self._read_it_again(named)
-        resolved, rel_posix, allowed = self._check_write_access(path)
+        resolved, rel_posix, allowed = self._check_write_access(path, content)
         write_actor = "human" if allowed else self.actor
         if resolved.exists() and self.kernel.has_cut(rel_posix):
             return {"ok": False, "tool": "write_file", "path": rel_posix, "error": self.kernel.CUT_WHOLE, "mutated_paths": []}
@@ -1109,12 +1146,14 @@ class CodingToolbox:
                 return {"ok": False, "tool": "run_command", "denied": True, "error": no, "raw_text": no, "mutated_paths": []}
             timeout = self.log.allowed[cmd_str]
 
+        covered = False  # by a yes for the whole run
         # Respect Studio Layer-1 Guardrails webmcp policy for `term.run_command`
         if not self.auto_approve_commands:
             pol = self.kernel.guardrails.get_webmcp_tier("term.run_command")
             if pol == "deny":
                 return {"ok": False, "tool": "run_command", "error": "term.run_command denied by Studio guardrails", "mutated_paths": []}
-            if pol == "confirm" and not own:
+            covered = pol == "confirm" and not own and self.interactive_approvals and not self._stopped and self.kernel.agent_runs.covers(self.run, cmd_str)
+            if pol == "confirm" and not own and not covered:
                 if self.interactive_approvals and hasattr(self.kernel, "request_tool_approval_blocking"):
                     asked = {"command": cmd_str, "timeout": int(timeout)}
                     approved = self._request_approval("term.run_command", asked)
@@ -1147,6 +1186,10 @@ class CodingToolbox:
             wait_s = min(wait_s, self.turn_deadline - t0)
             if wait_s <= 0:
                 return {"ok": False, "tool": "run_command", "error": "Turn timed out", "mutated_paths": []}
+        self._texts.note(before_snap)
+        saved = self.kernel.undo_stack[-1:]
+        git = git_may_change(cmd_str, self.workspace_root) and git_state(self.workspace_root)
+        began = time.time_ns()
         timed_out = False
         exit_code = -1
         stdout_txt = ""
@@ -1222,9 +1265,16 @@ class CodingToolbox:
             after_snap = self._snapshot_stat(since=before_snap)
             rescan = self._sync_external_mutations(before_snap, after_snap)
             self._knows.update({f: _sha256_text(text) if (text := self._text_now(f)) is not None else "" for f in known})  # its own doing
-            self.kernel.command_belongs_to(steps)
+            newer = self.kernel.saved_since(saved)
+            steps = {f: e for f, e in steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
+            self.kernel.agent_runs.note_command(
+                cmd_str, self._texts, before_snap, after_snap, began, steps, newer, self.run, git is not False and git != git_state(self.workspace_root))
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if covered and (shown := self.kernel.agent_runs.shows_hidden(
+                f"{stdout_txt}\n{stderr_txt}", {*before_snap.hidden, *after_snap.hidden}, self._texts, self.run)):
+            if not self._request_approval(OUTPUT, {"command": cmd_str, "holds text of": shown}):
+                stdout_txt, stderr_txt = "[KVDeck left the output out: it holds text of a file that is hidden from models. The command ran.]", ""
         self.command_run_count += 1
         is_test_cmd = bool(re.search(r"\b(pytest|unittest|cargo\s+test|npm\s+test|vitest)\b", cmd_str))
         if is_test_cmd and exit_code == 0 and not timed_out:
@@ -1264,8 +1314,8 @@ class CodingToolbox:
             "stdout": format_head_tail(stdout_txt, max_chars=3200),
             "stderr": format_head_tail(stderr_txt, max_chars=1600),
             "raw_text": raw_out,
-            "for_model": raw_out if len(raw_out) <= COMMAND_MAX_CHARS else command_for_model(
-                cmd_str, status, stdout_txt, stderr_txt, rescan["notices"], max_chars=COMMAND_MAX_CHARS),
+            "for_model": raw_out if len(raw_out) <= COMMAND_MAX_CHARS and (self.command_chars == COMMAND_MAX_CHARS or len(stdout_txt) <= 3200 and len(stderr_txt) <= 1600)
+            else command_for_model(cmd_str, status, stdout_txt, stderr_txt, rescan["notices"], max_chars=self.command_chars, plain=self.command_chars > COMMAND_MAX_CHARS),
             "summary": summary,
             "mutated_paths": mutated_paths,
             "rescan": rescan,

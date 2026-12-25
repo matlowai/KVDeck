@@ -11,7 +11,7 @@ from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.studio.kernel import StudioKernel
 from test_renamed_files import lock, make
 
-ASKED = ["calc.py", "migrations/one.py"]  # read-only for agents by default, and one that always asks
+ASKED = ["calc.py", "migrations/one.py"]  # read-only for agents by a rule of the person, and one that always asks
 
 
 @pytest.fixture
@@ -20,6 +20,8 @@ def k(tmp_path: Path):
     for rel in (*ASKED, "src/free.py"):
         (ws / rel).parent.mkdir(parents=True, exist_ok=True)
         (ws / rel).write_text("a = 1\n")
+    (ws / ".kvstudio").mkdir()
+    (ws / ".kvstudio/guardrails.json").write_text('{"default_file_mode": "ro", "rules": [{"pattern": "src/**", "mode": "rw"}, {"pattern": "migrations/**", "mode": "confirm_write"}]}')
     kernel = make(ws, tmp_path / "state")
     yield kernel
     kernel.close()

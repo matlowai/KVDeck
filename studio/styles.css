@@ -1265,6 +1265,12 @@ input[type="radio"] {
   gap: 8px;
 }
 
+/* This page is wider than a phone. What needs an answer stays in sight all the same. */
+@media (max-width: 720px) {
+  #approval-chrome:not(.hidden), #notice-bar:not(.hidden) { position: fixed; inset: 0 0 auto 0; z-index: 9000; max-height: 60vh; overflow: auto; background: var(--bg-elev); }
+  #approval-chrome:not(.hidden) { z-index: 9001; padding: 4px; }
+}
+
 .approval-card {
   background: var(--bg-elev);
   border: 1px solid rgba(245, 158, 11, 0.55);

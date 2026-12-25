@@ -71,6 +71,10 @@ kernel.py:StudioKernel.write_file
 kernel.py:StudioKernel._undo_step
 kernel.py:StudioKernel._moved_to.text_of
 second_try.py:_bytes_of
+undo_marks.py:mark_now
+undo_marks.py:_bytes
+undo_marks.py:_through
+undo_shelf.py:Shelf.tidy
 git_reading.py:git_may_change
 kernel.py:StudioKernel.cut_from_editor
 arena.py:ArenaEngine.stream_turn
@@ -84,6 +88,8 @@ OWN = """
 adapters.py:_inspect_helios_cgroup
 adapters.py:_parse_cgroup_memory_file
 adapters.py:_read_host_meminfo
+agent_runs.py:AgentRuns.shows_hidden
+agent_runs.py:Texts.note
 agent_gateway.py:AgentTelemetryLog._load_existing
 agent_gateway.py:AgentTelemetryLog.record
 arena.py:ArenaEngine.list_traces
@@ -174,13 +180,16 @@ servers.py:named
 server.py:_page_build_stamp
 second_reader.py:SecondReader.connect
 second_try.py:Note.claim
+undo_kept.py:UndoKept._own
 second_try.py:Note.read
+forget_words.py:clean_audit
 stopping.py:urlopen
 graph.py:_key_in
 guardrails.py:GuardrailsEngine._rules_on_disk
 hidden_marks.py:HiddenMarks._load
 hidden_marks.py:HiddenMarks.locked
-undo_kept.py:UndoKept._own
+runs_later.py:hooks_folder
+runs_later.py:_named_in
 """
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {
@@ -194,7 +203,7 @@ TWICE = {
     "memory_core.py:save_checkpoint": 3, "memory_core.py:load_checkpoint": 2,
     "mission_control_plugin.py:MissionControlPluginRegistry.queue_action": 2, "pipeline_topology.py:read_platoear_adapter_metadata": 2,
     "reflection_engine.py:SessionReflectionEngine.run_session_reflection": 2, "server.py:StudioRequestHandler._serve_static": 6, "stopping.py:urlopen": 2,
-    "graph.py:_key_in": 3, "hidden_marks.py:HiddenMarks._load": 2,
+    "graph.py:_key_in": 3, "runs_later.py:hooks_folder": 2, "hidden_marks.py:HiddenMarks._load": 2,
 }
 
 # Who opens a connection by itself, and to whom. Hidden files and keys go only where one of these places sends them.

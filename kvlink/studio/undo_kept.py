@@ -2,7 +2,7 @@
 
 A step on files keeps the bytes that stood there, as in memory; the checks before it is taken back are the same. A step on the
 deck keeps names and places only (`deck_again.row_of`), and its files are read again. The text of a file that models may not
-see now is not kept: such a step stays as a line without texts, and Undo says that it cannot be taken back.
+see now is not kept: the step stays without this file, or as a line without texts, and Undo names the file and says so.
 
 The texts may take 1 % of what is free on that disk, the oldest steps leave first. 80 ordinary steps are far below it (80 saves
 of a file of 100 kB: 8 MB, less when packed), and a disk that runs full loses at most a hundredth of its rest to them.
@@ -17,19 +17,23 @@ import shutil
 import sqlite3
 import zlib
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Optional
 
 from kvlink.paths import owner_only
 from kvlink.shown_name import shown_name
+from kvlink.studio import undo_marks
 from kvlink.studio.deck_again import _is_row, row_of
 
 if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 SHARE = 100
+KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen")
 FILES = ("file_write", "multi_file_commit", "file_split")
 DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
 PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete")
+ROOM = "the disk had no room for its texts"
+FORGOTTEN = "a file in it was forgotten, and its text is gone"
 HIDDEN = "a file in it is hidden from models now, and its text is not kept"
 SESSION = "it belonged to the session before the restart"
 
@@ -38,6 +42,7 @@ class UndoKept:
     def __init__(self, kernel: StudioKernel, path: Optional[Path]) -> None:
         self.kernel, self._db, self._owner = kernel, None, None
         self._said: dict[str, tuple[Any, ...]] = {}  # step -> what of it is on the disk
+        self._path, self._elsewhere = path, False
         if path is None:
             return
         try:
@@ -56,6 +61,7 @@ class UndoKept:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 os.close(fd)
+                self._elsewhere = True
                 raise
             self._owner = fd
 
@@ -90,11 +96,84 @@ class UndoKept:
 
     def _hidden(self, rel: str) -> bool:
         k = self.kernel
+        path = os.path.join(str(k.workspace_root), rel)
+        if os.path.islink(path) or os.path.realpath(path) != path:  # a link stands there now. The old texts are not from behind it, so only the rules for this name count
+            return k.guardrails.hidden_by_name()(rel)
         return not k.is_path_visible_in_view(rel, k.resolve_view(None, actor="agent"))
+
+    def _hidden_now(self) -> Callable[[str], bool]:
+        """Whether a file is hidden, also under a name that it got later: a rule follows a rename, and so the text from before it is hidden too."""
+        renames = self.kernel._renames()
+        return lambda rel: any(self._hidden(n) for n in undo_marks.names_of([rel], renames, later=True))
+
+    def _without(self, steps: Collection[dict[str, Any]], gone: Callable[[str], bool], why: str) -> dict[str, dict[str, Any]]:
+        """The steps on files as they may be kept, if the text of a file in them must not be kept: it is hidden from models now, or forgotten.
+        `left` names it. Empty: there is no such file.
+
+        A file that a command made may be the only copy of such a text later. It stays then (`undo_marks.only_copies`)."""
+        old: dict[str, tuple[Any, str]] = {}
+        dropped = False  # a text that is under no other name now
+        without: dict[str, list[str]] = {}
+        steps = [e for e in steps if e["kind"] in FILES and not e.get("lost") and e["revert"]]
+        for e in steps:
+            moved = e["revert"].get("moved") or {}
+            for rel, data in self.kernel._files_before(e).items():
+                if gone(rel):
+                    without.setdefault(e["id"], []).append(rel)
+                    old[f"{e['id']} {rel}"] = data, (e["revert"].get("wrote") or {}).get(rel) or moved.get(rel, "")
+                    dropped = dropped or bool(data) and rel not in moved
+        out = {}
+        for e in steps if without else ():
+            rev, names = e["revert"], without.get(e["id"], [])
+            wrote = {rel: mark for rel, mark in (rev.get("wrote") or {}).items() if rel not in names}
+            command = rev.get("command") or ()
+            made = [f for f, data in self.kernel._files_before(e).items() if dropped and data is None and f in command]
+            wrote.update(dict.fromkeys(undo_marks.only_copies(old, wrote, command, made), undo_marks.STAYS))
+            if not names:
+                out[e["id"]] = {**e, "revert": {**rev, "wrote": wrote}} if "wrote" in rev else e
+                continue
+            left = list(dict.fromkeys([*(e.get("left") or ()), *names]))
+            if e["kind"] == "multi_file_commit" and wrote:
+                files = [f for f in rev["files"] if f["path"] not in names]
+                out[e["id"]] = {**e, "left": left, "revert": {**rev, "files": files, "wrote": wrote}}
+            else:
+                out[e["id"]] = {**e, "left": left, "lost": why, "revert": {}}
+        return out
+
+    def forget(self, names: Collection[str]) -> tuple[int, str]:
+        """The texts of these files leave the undo list, in memory and on disk. Returns how many steps held one, and what could not be cleaned."""
+        k = self.kernel
+        with k._lock:
+            marks = set()  # of every text that these files had, for what lies on the shelf under another name (a copy)
+            for e in k.undo_stack:
+                if e["kind"] in FILES and e["revert"]:
+                    marks |= {undo_marks.mark(d) for f, d in k._files_before(e).items() if f in names} | {m for f, m in (e["revert"].get("wrote") or {}).items() if f in names}
+            marks |= {m for f in names if " " not in (m := undo_marks.mark_now(k, f))}
+            now = self._without(k.undo_stack, names.__contains__, FORGOTTEN)
+            held = sum(e["id"] in now and now[e["id"]].get("left") != e.get("left") for e in k.undo_stack)
+            for e in k.undo_stack:  # the same objects: a command that runs has them in its hands
+                if now.get(e["id"], e).get("left") != e.get("left") and e["label"].startswith("Command "):
+                    now[e["id"]]["label"] = "A command"  # its words can be words of the file
+                e.update(now.get(e["id"], {}))
+            shelf = "" if k.agent_runs.forget(names, marks) else "what Undo keeps, in the state folder"
+            for name in names:
+                k._file_marks.pop(name, None)
+            if self._elsewhere:
+                return held, "the undo list of another Studio that is open on this project"
+            if self._path is None:
+                return held, shelf
+            whole = self.keep(look=True)
+            with contextlib.suppress(sqlite3.Error, AttributeError):  # the journal can still hold a name of a step
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            for part in self._path.parent.glob(f"{self._path.stem}.damaged*"):  # nobody can tell what is in it, and nothing reads it
+                with contextlib.suppress(OSError):
+                    part.unlink()
+                whole = whole and not part.exists()
+        return held, shelf if whole else "the undo list in the state folder"
 
     def _row(self, e: Mapping[str, Any], texts: dict[str, bytes]) -> str:
         kind, rev = e["kind"], e["revert"]
-        out = {key: e[key] for key in ("id", "kind", "label", "ts", "told", "aside", "lost") if e.get(key)}
+        out = {key: e[key] for key in KEYS if e.get(key)}
         if e.get("lost"):
             return json.dumps(out)
 
@@ -108,10 +187,7 @@ class UndoKept:
             return [plain(v) for v in value] if isinstance(value, (list, tuple)) else value
 
         if kind in FILES:
-            if any(self._hidden(rel) for rel in self.kernel._files_before(e)):
-                out["lost"] = HIDDEN
-            else:
-                out["revert"] = plain(rev)
+            out["revert"] = plain(rev)
         elif kind in DECK:
             deck = rev["rows"] if "rows" in rev else [row_of(b) for b in rev["active_bricks"] if not b.get("auto_generated") and b.get("ttl_turns") is None]
             out["revert"] = {"rows": deck, "vault_ids": list(rev["vault_ids"] if "rows" in rev else rev["vault_bricks"]),
@@ -125,19 +201,29 @@ class UndoKept:
         except (TypeError, ValueError):
             return json.dumps({**{a: b for a, b in out.items() if a != "revert"}, "lost": SESSION})
 
-    def keep(self, look: bool = False) -> None:
-        """Bring the file up to the list in memory. `look`: the rules may have changed, so every step on files is asked again."""
+    @staticmethod
+    def _sign(e: Mapping[str, Any]) -> tuple[Any, ...]:
+        """What of a step can change."""
+        rev = e["revert"]
+        return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps(e.get("left")), e["label"],
+                len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
+
+    def keep(self, look: bool = False) -> bool:
+        """Bring the file up to the list in memory. `look`: the rules may have changed, so every step on files is asked again.
+        False: it did not work, so a text that has to go may still be there."""
         k = self.kernel
         if self._db is None:
-            return
+            return False
         with k._lock:
             steps = {e["id"]: e for e in k.undo_stack if not e["reverted"]}
             gone = [i for i in self._said if i not in steps]
+            some = self._without([e for i, e in steps.items() if look or self._said.get(i, ("",))[1:] != self._sign(e)], self._hidden_now(), HIDDEN)
+            if some and not look:
+                look, some = True, self._without(steps.values(), self._hidden_now(), HIDDEN)
             try:
                 with self._db:
                     for n, (i, e) in enumerate(steps.items()):
-                        rev = e["revert"]
-                        now = (n, e.get("told"), json.dumps(rev.get("wrote")), len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
+                        now = (n, *self._sign(e))
                         if self._said.get(i) == now and not (look and e["kind"] in FILES):
                             continue
                         old = self._said.get(i)
@@ -145,7 +231,7 @@ class UndoKept:
                             self._db.execute("UPDATE steps SET n=? WHERE id=?", (n, i))
                         else:
                             texts: dict[str, bytes] = {}
-                            said = self._row(e, texts)
+                            said = self._row(some.get(i, e), texts)
                             for sha, data in texts.items():
                                 if not self._db.execute("SELECT 1 FROM texts WHERE sha=?", (sha,)).fetchone():
                                     self._db.execute("INSERT INTO texts VALUES(?,?)", (sha, zlib.compress(data, 1)))
@@ -158,9 +244,11 @@ class UndoKept:
                     self._fit()
                     swept = self._sweep() if gone or look else 0
                 if swept:
-                    self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()  # the text is not in the journal either
+                    return not self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]  # the text is not in the journal either
             except (sqlite3.Error, OSError, RecursionError):
                 self._said.clear()  # a full disk is no reason to refuse the save; the next step tries all again
+                return False
+        return True
 
     def _fit(self) -> None:
         assert self._db is not None
@@ -170,7 +258,14 @@ class UndoKept:
             oldest = self._db.execute("SELECT id FROM steps WHERE texts != '[]' ORDER BY n LIMIT 1").fetchone()
             if oldest is None:
                 break
-            self._db.execute("DELETE FROM steps WHERE id=?", oldest)  # it stays in memory as long as Studio runs
+            said = json.loads(self._db.execute("SELECT said FROM steps WHERE id=?", oldest).fetchone()[0])  # in memory it stays as long as Studio runs
+            if said.get("run"):  # Undo of the whole run has to name its files
+                rev = said.pop("revert")
+                names = [f["path"] for f in rev["files"]] if "files" in rev else [str(rev[key]) for key in ("path", "part1_path", "part2_path") if key in rev]
+                said.update(lost=ROOM, left=list(dict.fromkeys([*said.get("left", ()), *names])))
+                self._db.execute("UPDATE steps SET said=?, texts='[]' WHERE id=?", (json.dumps(said), *oldest))
+            else:
+                self._db.execute("DELETE FROM steps WHERE id=?", oldest)
             self._sweep()
             size = self._db.execute("SELECT COALESCE(SUM(LENGTH(data)),0) FROM texts").fetchone()[0]
 
@@ -193,7 +288,8 @@ class UndoKept:
                     steps.append(self._step(json.loads(said)))
         except sqlite3.Error:
             pass
-        return steps[-80:]
+        some = self._without(steps, self._hidden_now(), HIDDEN)
+        return undo_marks.last_steps([some.get(e["id"], e) for e in steps])
 
     def _step(self, said: dict[str, Any]) -> dict[str, Any]:
         def back(value: Any) -> Any:
@@ -207,7 +303,7 @@ class UndoKept:
             return [back(v) for v in value] if isinstance(value, list) else value
 
         e = {"id": str(said["id"]), "kind": str(said["kind"]), "label": str(said["label"]), "ts": float(said["ts"]), "reverted": False, "revert": {}}
-        e.update({key: said[key] for key in ("told", "aside", "lost") if said.get(key)})
+        e.update({key: said[key] for key in KEYS if said.get(key)})
         if e.get("lost"):
             return e
         rev = e["revert"] = back(said["revert"])
@@ -217,8 +313,6 @@ class UndoKept:
             files = self.kernel._files_before(e)
             if not files or not rev.get("wrote") and e["kind"] != "file_split" or not all(isinstance(d, (bytes, type(None))) for d in files.values()):
                 raise ValueError("not a step")
-            if any(self._hidden(rel) for rel in files):
-                e["revert"], e["lost"] = {}, HIDDEN
         elif e["kind"] not in PLAIN:
             raise ValueError("not a step")
         return e

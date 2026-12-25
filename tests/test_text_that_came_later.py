@@ -107,10 +107,10 @@ def test_what_the_agents_command_did_to_its_edit_goes_with_it(k, box, command: s
 def test_a_foreign_change_before_the_command_is_not_taken_along(k, box) -> None:
     agent_edit(box, "Line 3", "Row 3")
     put(k, there(k) + "Their line.\n")
+    before = there(k)
     box.execute("run_command", {"command": FORMAT})
-    now = there(k)
-    assert "  of  the" in now and k.undo_event()["code"] == "CHANGED_SINCE" and there(k) == now
-    assert "Their line." in now
+    assert "  of  the" in there(k) and k.undo_event()["ok"] and there(k) == before  # only what the command did
+    assert "Their line." in before and k.undo_event()["code"] == "CHANGED_SINCE" and there(k) == before
 
 
 def test_a_foreign_change_after_the_command_is_not_taken_along(k, box) -> None:

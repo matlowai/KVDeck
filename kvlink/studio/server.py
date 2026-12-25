@@ -1292,6 +1292,30 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": str(e)})
             return
 
+        if path in ("/api/studio/undo/kept", "/api/studio/undo/kept/text"):  # what Undo took away: for the person only, never for a model
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            if path.endswith("/kept"):
+                self.send_json(200, self.kernel.agent_runs.kept())
+                return
+            number = (qs.get("id") or [""])[0]
+            row = self.kernel.shelf.one(int(number)) if number.isdecimal() else None
+            data = self.kernel.shelf.text(row["sha"]) if row else None
+            if data is None:
+                self.send_json(404, {"ok": False, "error": "This text is not kept any more, or it cannot be read."})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         if path == "/api/studio/files":
             prefix = (qs.get("prefix") or [""])[0]
             raw_limit = (qs.get("limit") or [""])[0].strip()
@@ -2572,6 +2596,40 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True})
             return
 
+        if path in ("/api/studio/agent/changes/undo", "/api/studio/agent/changes/again", "/api/studio/agent/changes/seen"):
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            run = (urllib.parse.parse_qs(parsed.query).get("run") or [""])[0]
+            try:
+                res = getattr(self.kernel.agent_runs, path.rsplit("/", 1)[1])(run)
+            except (OSError, AccessDeniedByGuardrail) as e:
+                res = {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"}
+            self.send_json(200 if res["ok"] else 409, res)
+            return
+
+        if path in ("/api/studio/undo/kept/back", "/api/studio/undo/kept/delete", "/api/studio/undo/kept/empty"):
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            number, what = body.get("id"), path.rsplit("/", 1)[1]
+            if what != "empty" and type(number) is not int:
+                self.send_json(400, {"ok": False, "error": "id has to be a number"})
+                return
+            try:
+                if what == "back":
+                    res = self.kernel.agent_runs.one_back(number)
+                else:
+                    ok = self.kernel.shelf.empty() if what == "empty" else self.kernel.shelf.drop(number)
+                    res = {"ok": True} if ok else {"ok": False, "error": "It could not be deleted from the disk. Try again."}
+            except (OSError, AccessDeniedByGuardrail) as e:
+                res = {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"}
+            self.kernel.emit("state_sync", {"reason": "kept_by_undo"})
+            self.send_json(200 if res["ok"] else 409, res)
+            return
+
         if path in ("/api/studio/second_try/back", "/api/studio/second_try/forget"):
             ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
             if not ok:
@@ -3252,6 +3310,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     headers=dict(self.headers.items()),
                     call_id=body.get("call_id"),
                     args_sha256=body.get("args_sha256"),
+                    for_run=body.get("for_run") is True,
                 )
                 if res.get("ok") and raw_approved:
                     aid = res["approval_id"]
@@ -4593,8 +4652,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 thread_id=body.get("thread_id"),
                 new_request=str(body.get("new_request") or ""),
                 note=str(body.get("note") or ""),
+                when=str(body.get("when") or "next_step"),
             )
-            self.send_json(200 if res.get("ok") else (400 if res.get("code") == "EMPTY_AMENDMENT" else 409), res)
+            self.send_json(200 if res.get("ok") else (400 if res.get("code") in ("EMPTY_AMENDMENT", "UNKNOWN_KIND") else 409), res)
             return
 
         if path == "/api/studio/agent/followup":
@@ -4613,6 +4673,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
             self.send_json(200, self.kernel.answers.stop(str(body.get("answer_id") or "")))
+            return
+
+        if path == "/api/studio/agent/ask_again":  # the end of "Yes for this run"
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, self.kernel.agent_runs.ask_again(str(body.get("run_id") or "")))
             return
 
         if path == "/api/studio/agent/abort":

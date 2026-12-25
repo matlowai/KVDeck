@@ -60,6 +60,13 @@ export function createNotices(doc = globalThis.document) {
         };
         row.append(act);
       }
+      if (notice.button?.more) {
+        const more = doc.createElement("button");
+        more.type = "button";
+        more.textContent = "Each file";
+        more.onclick = notice.button.more;
+        row.append(more);
+      }
       return row;
     }));
     if (at < 0) return;

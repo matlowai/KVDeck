@@ -39,6 +39,7 @@ from kvlink.studio.agent_policy import (
     validate_turn_timeout,
 )
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
+from kvlink.studio.mailbox import TOO_LATE, as_told
 from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary, installed_pi
 from kvlink.typed_text import as_typed
 
@@ -622,17 +623,17 @@ class CodingABCoordinator:
             raise ValueError("Steering message cannot be empty.")
         if ln == "left":
             runner = self._active_left_runner
-            if runner is None:
-                return {"ok": False, "error": "Left KVDeck-OS agent is not currently running a turn."}
-            runner.queue_amendment(msg)
-            return {"ok": True, "lane": "left", "mode": "kvos_amend_in_place"}
+            put = runner.mailbox.put(msg) if runner is not None else None
+            if put is None:
+                return {"ok": False, "error": "Left KVDeck-OS agent is not currently running a turn.", "state": TOO_LATE, "text": msg}
+            return {"ok": True, "lane": "left", "mode": "kvos_amend_in_place", "message": put.shown()}
         if ln == "right":
-            if self._active_right_runner is not None:
-                self._active_right_runner.queue_amendment(msg)
-                return {"ok": True, "lane": "right", "mode": "legacy_builtin_append"}
+            runner = self._active_right_runner
+            if runner is not None and (put := runner.mailbox.put(msg)) is not None:
+                return {"ok": True, "lane": "right", "mode": "legacy_builtin_append", "message": put.shown()}
             if self._pi_session is not None and self._pi_session.is_running():
                 return {"lane": "right", **self._pi_session.steer(msg)}
-            return {"ok": False, "error": "Right Pi/Classic agent is not currently running a turn."}
+            return {"ok": False, "error": "Right Pi/Classic agent is not currently running a turn.", "state": TOO_LATE, "text": msg}
         raise ValueError("lane must be 'left' or 'right'.")
 
     def save_turn_note(
@@ -684,10 +685,8 @@ class CodingABCoordinator:
         for t in self._session.get("turns") or []:
             lane_rec = t.get(lane_key)
             if isinstance(lane_rec, dict) and lane_rec.get("ok"):
-                out.append({
-                    "user": str(t.get("prompt") or ""),
-                    "assistant": str(lane_rec.get("final_text") or ""),
-                })
+                turn = as_told({"user": str(t.get("prompt") or ""), "assistant": str(lane_rec.get("final_text") or ""), "receipt": lane_rec})
+                out.append({"user": turn["user"], "assistant": turn["assistant"]})
         return out
 
     def _run_left_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = DEFAULT_TURN_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -719,6 +718,7 @@ class CodingABCoordinator:
             for ev_name, payload in runner.run(prompt, prior_turns=prior):
                 yield (ev_name, payload)
         finally:
+            runner.mailbox.close()
             if self._active_left_runner is runner:
                 self._active_left_runner = None
 
@@ -757,6 +757,7 @@ class CodingABCoordinator:
                     payload = {**payload, "engine": "legacy_builtin"}
                 yield (ev_name, payload)
         finally:
+            runner.mailbox.close()
             if self._active_right_runner is runner:
                 self._active_right_runner = None
 

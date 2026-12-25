@@ -13,8 +13,8 @@ export function buildUpdatedGuardrailPolicy(
   currentPolicy = {},
   { defaultMode = null, addRule = null, removeRuleIndex = null, addDenyTag = null, removeDenyTag = null } = {},
 ) {
-  const curMode = String(currentPolicy.default_file_mode || currentPolicy.default_mode || "ro").toLowerCase();
-  const effMode = defaultMode === "ro" || defaultMode === "rw" ? defaultMode : curMode === "rw" ? "rw" : "ro";
+  const curMode = String(currentPolicy.default_file_mode || currentPolicy.default_mode || "rw").toLowerCase();
+  const effMode = defaultMode === "ro" || defaultMode === "rw" ? defaultMode : curMode === "ro" ? "ro" : "rw";
   const next = {
     ...currentPolicy,
     default_file_mode: effMode,
@@ -125,7 +125,7 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
     const pol = payload.policy || {};
     const summary = payload.summary || {};
     const audit = Array.isArray(payload.recent_audit) ? payload.recent_audit : [];
-    const defaultMode = String(pol.default_file_mode || summary.default_file_mode || pol.default_mode || "ro").toLowerCase();
+    const defaultMode = String(pol.default_file_mode || summary.default_file_mode || pol.default_mode || "rw").toLowerCase();
     const rules = Array.isArray(pol.rules) ? pol.rules : [];
     const denyPatterns = Array.isArray(summary.deny_patterns) ? summary.deny_patterns : [];
     const denyTags = Array.isArray(pol.deny_tags) ? pol.deny_tags : summary.deny_tags || [];
@@ -139,6 +139,7 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
             <div>
               <h2 class="card-title">Kernel File Access Default Mode</h2>
               <p class="card-sub">Enforced in Layer 1 kernel before any agent tool or iframe skin sees a path.</p>
+              <p class="card-sub">${escapeHtml(summary.agent_writes || "")}</p>
             </div>
             <div class="popover-row">
               <button type="button" class="chip-btn${defaultMode === "ro" ? " is-active" : ""}" data-gr-mode="ro">ro (Read-Only)</button>
@@ -228,7 +229,7 @@ export function createGuardrailsController({ state, getWebMCPTools = () => [] } 
 
   function renderSettingsSummaryHtml() {
     const pol = (lastPayload || state.guardrailsData)?.policy || {};
-    const mode = String(pol.default_file_mode || pol.default_mode || "ro").toUpperCase();
+    const mode = String(pol.default_file_mode || pol.default_mode || "rw").toUpperCase();
     const rulesCount = Array.isArray(pol.rules) ? pol.rules.length : 0;
     const denyTags = Array.isArray(pol.deny_tags) ? pol.deny_tags : ["secret", "private"];
     const counts = computeWebMCPPolicyCounts(getWebMCPTools(), pol);

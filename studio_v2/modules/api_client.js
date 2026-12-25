@@ -353,7 +353,11 @@ export const api = {
     return requestJson("/api/studio/kv/bring_back", { method: "POST", body: { files } });
   },
 
-  resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false } = {}) {
+  askAgain(runId) {
+    return requestJson("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId } });
+  },
+
+  resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false, forRun = false } = {}) {
     return requestJson("/api/studio/approval", {
       method: "POST",
       body: {
@@ -361,6 +365,7 @@ export const api = {
         call_id: callId,
         args_sha256: argsSha256,
         approved: Boolean(approved),
+        ...(forRun ? { for_run: true } : {}),
       },
     });
   },

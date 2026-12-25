@@ -19,6 +19,7 @@ from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
+    small_model_line,
     HOW_NAMES_ARE_READ,
     SERVICE_WORDS,
     CloudAdapter,
@@ -752,6 +753,19 @@ def _probe_loopback_json(url: str, path: str, *, timeout_s: float = 0.8) -> Opti
     return None
 
 
+def _why_not(canary: Optional[Mapping[str, Any]], url: str, *, auto: bool) -> str:
+    """What the person can do when the check at the start failed, a line for each reason."""
+    failed = list((canary or {}).get("failed_checks") or [])
+    lines = []
+    if "backend_url_policy" in failed:
+        lines.append(f"{url} is neither on this computer nor in your own network, and KVDeck sends it your files. If you want that, add --allow-remote.")
+    elif "backend_reachability" in failed:
+        lines.append(backend_down_message(url, auto=auto))
+    said = {"backend_url_policy", "backend_reachability"}
+    lines += [str(c.get("detail")) for c in (canary or {}).get("checks") or [] if c.get("name") in failed and c.get("name") not in said]
+    return "".join(f"{line}\n" for line in lines)
+
+
 def _default_pi_extension_path() -> Path:
     """`pi_extension/` in a checkout, `kvlink/_pi_extension/` in an installed package."""
     here = Path(__file__).resolve()
@@ -961,10 +975,8 @@ def run_pi_launcher(
 
         if not canary_ok:
             badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
-            why = ""
-            if "backend_reachability" in ((canary_dict or {}).get("failed_checks") or []):
-                why = backend_down_message(disc.url, auto=str(args.backend).strip().lower() == "auto") + "\n"
-            out_s.write(f"{badge}\n{why}Refusing to launch pi: Boot Canary failed (pass --allow-offline or fix policy).\n")
+            why = _why_not(canary_dict, disc.url, auto=str(args.backend).strip().lower() == "auto")
+            out_s.write(f"{badge}\n{why}Pi was not started.\n")
             out_s.flush()
             return 2
 
@@ -1135,12 +1147,13 @@ def run_chat_launcher(
 
     if not canary_ok:
         badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
-        why = ""
-        if "backend_reachability" in ((canary_dict or {}).get("failed_checks") or []):
-            why = backend_down_message(disc.url, auto=str(args.backend).strip().lower() == "auto") + "\n"
-        out_s.write(f"{badge}\n{why}Refusing to start chat: Boot Canary failed.\n")
+        why = _why_not(canary_dict, disc.url, auto=str(args.backend).strip().lower() == "auto")
+        out_s.write(f"{badge}\n{why}The chat was not started.\n")
         out_s.flush()
         return 2
+
+    if small := small_model_line(disc.max_model_len):
+        out_s.write(small + "\n")
 
     eff_max_tokens = int(args.max_tokens)
     if disc.max_model_len:

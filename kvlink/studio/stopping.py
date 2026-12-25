@@ -17,6 +17,8 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
+from kvlink.studio import mailbox
+
 HEADER = "X-KVDeck-Answer"  # the name of an answer, by which the page stops this one and no later one
 WAIT_S = 3.0  # so long Stop waits for the end, then it says that something still runs
 ORDER_S = 20.0  # so long the next question waits until a stopped answer is in the conversation
@@ -36,6 +38,7 @@ class Answer:
         self.id = f"ans_{uuid.uuid4().hex[:12]}"
         self.thread_id = thread_id
         self.over = threading.Event()
+        self.mailbox = mailbox.Mailbox()  # what the person writes to it while it works
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
@@ -192,11 +195,11 @@ def mark(files: Sequence[str], not_read: Optional[Sequence[str]] = None) -> dict
 
 
 def as_told(turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The turns of a conversation as a model reads them: a stopped answer says at its end that the person stopped it.
+    """The turns of a conversation as a model reads them: with what the person wrote meanwhile, and a stopped answer says at its end that the person stopped it.
 
     It stays an ordinary answer in words, never empty, so every service takes it.
     """
-    return [_told(t) if (t.get("receipt") or {}).get("stopped") else t for t in turns]
+    return [_told(t) if (t.get("receipt") or {}).get("stopped") else t for t in map(mailbox.as_told, turns)]
 
 
 def _told(turn: Mapping[str, Any]) -> dict[str, Any]:

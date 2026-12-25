@@ -75,6 +75,11 @@ def turn(k: StudioKernel, **how) -> tuple[list[tuple[str, dict]], dict]:
     return events, events[-1][1]
 
 
+def lines(k: StudioKernel) -> list[dict]:
+    """What the person is told, but for the line about what a run changed."""
+    return [n for n in k.get_state()["notice_buttons"] if "/agent/changes/" not in n["call"]]
+
+
 def calc(k: StudioKernel) -> str:
     return (k.workspace_root / "calc.py").read_text()
 
@@ -103,7 +108,7 @@ def test_the_second_is_better(k, mode: str) -> None:
     assert not any("assert add(2, 3)" in w or "a * b" in w for w in words)
     tools = [m["content"] for m in again if m["role"] == "tool" or m["content"].startswith("[TOOL_RESULT run_command]")]
     assert any("E       assert 6 == 5" in t for t in tools) and "a * b" in json.dumps([m for m in again if m["role"] == "assistant"])
-    assert k.notice_buttons() == [] and st.Note.path(k).stat().st_size == 0
+    assert lines(k) == [] and st.Note.path(k).stat().st_size == 0
 
 
 def test_the_agent_did_not_test_the_second_itself(k) -> None:
@@ -230,7 +235,7 @@ def test_changed_during_the_second_try(k, when: str) -> None:
     model(k, *FIRST, edit("x = 1", "x = 2", "other.py"), *after)
     _, done = turn(k)
     assert calc(k).startswith("# mine\n") and (k.workspace_root / "other.py").read_text() == "x = 2\n"  # all as it stands, not a part of it back
-    assert done["second_try"]["kept"] == "neither" and "Undo" not in done["final_text"] and k.notice_buttons() == []
+    assert done["second_try"]["kept"] == "neither" and "Undo" not in done["final_text"] and lines(k) == []
     assert "calc.py changed meanwhile, so KVDeck set nothing back: calc.py as changed, the others as the second try left them." in done["final_text"]
     said = [k.undo_event() for _ in range(4)]
     assert calc(k) == mine  # only the agent's edit in it, never their text
@@ -245,7 +250,7 @@ def test_a_file_that_may_not_be_written_any_more(k) -> None:
     assert "could not be brought back" in done["final_text"] and "calc.py" in done["second_try"]["line"] and "Undo" not in done["final_text"]
     assert not st.bring_back(k)["ok"] and calc(k) == CODE.replace(MINUS, "return b")
     rules(k, rules=before)
-    assert st.bring_back(k)["ok"] and calc(k) == CODE.replace(MINUS, WRONG) and k.notice_buttons() == []
+    assert st.bring_back(k)["ok"] and calc(k) == CODE.replace(MINUS, WRONG) and lines(k) == []
 
 
 def test_a_file_the_agent_did_not_touch_is_no_hindrance(k) -> None:
@@ -341,6 +346,8 @@ def test_also_with_all_commands_allowed_only_those_that_ran(k) -> None:
 
 @pytest.mark.parametrize("whole", [False, True])
 def test_an_edit_that_needed_a_yes(k, monkeypatch, whole: bool) -> None:
+    rules = k.guardrails.get_policy()
+    k.guardrails.update_policy({**rules, "default_file_mode": "ro"}, {"Host": "127.0.0.1", "X-Studio-Human-Token": k.guardrails.human_token})
     monkeypatch.setattr(k, "request_tool_approval_blocking", lambda *a, **kw: True)
     sent = model(k, edit(MINUS, WRONG, str(k.workspace_root / "calc.py") if whole else "calc.py"), run(), "Done.")
     _, done = turn(k, auto_approve_writes=False, interactive_approvals=True)
@@ -471,7 +478,7 @@ def test_the_window_is_closed_in_the_second_try(k) -> None:
         if name == "tool_result" and calc(k) == CODE.replace(MINUS, "return b"):
             break
     events.close()
-    assert calc(k) == CODE.replace(MINUS, WRONG) and k.notice_buttons() == []
+    assert calc(k) == CODE.replace(MINUS, WRONG) and lines(k) == []
 
 
 def boom() -> str:
@@ -535,13 +542,13 @@ def test_after_a_crash_the_person_decides(k, tmp_path: Path) -> None:
     again = crash(k, tmp_path, "edit(MINUS, 'return b')")
     try:
         assert calc(again) == CODE.replace(MINUS, "return b")  # the start writes nothing
-        (line,) = again.get_state()["notice_buttons"]
+        (line,) = lines(again)
         assert "calc.py: as the second try left it" in line["text"] and line["button"] == "Bring back the first try"
         assert not again.get_state(actor="agent")["notice_buttons"]
         other = again.create_thread(title="Other")["id"]
-        assert again.active_thread_id == other and again.notice_buttons() == []
+        assert again.active_thread_id == other and lines(again) == []
         again.select_thread("thr_main")
-        assert st.bring_back(again)["ok"] and calc(again) == CODE.replace(MINUS, WRONG) and again.notice_buttons() == []
+        assert st.bring_back(again)["ok"] and calc(again) == CODE.replace(MINUS, WRONG) and lines(again) == []
         assert again.undo_event()["ok"] and calc(again) == CODE.replace(MINUS, "return b")
     finally:
         again.close()
@@ -553,14 +560,14 @@ def test_after_a_crash_nothing_goes_over_what_the_person_did(k, tmp_path: Path, 
     (k.workspace_root / "calc.py").write_text(text)
     again = studio(tmp_path)
     try:
-        assert "calc.py changed since" in again.notice_buttons()[0]["text"]
+        assert "calc.py changed since" in lines(again)[0]["text"]
         no = st.bring_back(again)
-        assert not no["ok"] and "calc.py changed since" in no["error"] and calc(again) == text and again.notice_buttons()
+        assert not no["ok"] and "calc.py changed since" in no["error"] and calc(again) == text and lines(again)
         model(again, *FIRST)
         if text == CODE:  # no new second try takes the place of the open notice
-            assert "a notice about an earlier second try waits for you" in turn(again)[1]["final_text"] and again.notice_buttons()
+            assert "a notice about an earlier second try waits for you" in turn(again)[1]["final_text"] and lines(again)
         st.forget(again)
-        assert again.notice_buttons() == []
+        assert lines(again) == []
     finally:
         again.close()
 
@@ -582,7 +589,7 @@ def test_the_two_buttons_need_the_person(k, tmp_path: Path) -> None:
             return e.code
 
     try:
-        (line,) = again.notice_buttons()
+        (line,) = lines(again)
         assert press(line["call"], human=False) == press(line["close"], human=False) == 403 and calc(again) == CODE.replace(MINUS, "return b")
         assert press(line["call"]) == 200 and calc(again) == CODE.replace(MINUS, WRONG) and press(line["call"]) == 409 and press(line["close"]) == 200
     finally:
@@ -608,11 +615,11 @@ def test_half_a_line_in_the_note(k) -> None:
 def test_a_damaged_note(k, text: bytes) -> None:
     """The page loads and says so, and the next second try is written as if it had not been there."""
     st.Note.path(k).write_bytes(text)
-    (line,) = k.get_state()["notice_buttons"]
+    (line,) = lines(k)
     assert "damaged" in line["text"] and line["call"].endswith("/forget") and "damaged" in st.bring_back(k)["error"]
     seen = []
     model(k, *FIRST, edit(MINUS, RIGHT), lambda: seen.append([json.loads(x)["thread"] for x in st.Note.path(k).read_text().splitlines()[:1]]) or "Done.")
-    assert turn(k)[1]["second_try"]["kept"] == "second" and seen == [["thr_main"]] and k.notice_buttons() == []
+    assert turn(k)[1]["second_try"]["kept"] == "second" and seen == [["thr_main"]] and lines(k) == []
 
 
 def test_undo_leaves_out_every_older_step_on_a_file_that_the_person_changed(k) -> None:
@@ -677,7 +684,7 @@ def test_a_second_window_leaves_a_running_try_alone(k, tmp_path: Path) -> None:
 
     def look() -> str:
         other = studio(tmp_path)
-        assert other.notice_buttons() == []
+        assert lines(other) == []
         other.close()
         assert calc(k) == CODE.replace(MINUS, RIGHT)
         return "Done."

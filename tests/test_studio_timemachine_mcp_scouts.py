@@ -811,6 +811,7 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
             adapter.supports_brick_ids = True  # type: ignore[attr-defined]
             kernel = StudioKernel(workspace_root=ws, adapter=adapter)
             try:
+                kernel.guardrails._policy["rules"].append({"pattern": "src/**", "mode": "rw"})  # a rule of the person
                 kernel.mount_file("src/big_mod.py", tier="T1")
                 kernel.mount_file("src/caller.py", tier="T1")
                 kernel.mount_file("src/tiny_init.py", tier="T1")

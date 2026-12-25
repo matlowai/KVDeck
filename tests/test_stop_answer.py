@@ -349,7 +349,9 @@ def test_stops_at_every_point_of_an_answer_with_tools(studios: Any, model: Model
             q = s.ask("First?", thread=thread)
             time.sleep(rng.random() * takes * 1.1)
             assert s.stop(q) == {"ok": True, "running": False}
-            done, sent, events = q.end(), len(model.asked) - asked, len(q.events)
+            done = q.end()
+            time.sleep(0.05)  # a request that left just before Stop reaches the model's list a moment later
+            sent, events = len(model.asked) - asked, len(q.events)
             turn, = s.turns(thread)
             stopped = "stopped" in turn["receipt"]
             assert done["ok"] is not stopped and not [e for e in q.events if e[0] == "error"]

@@ -48,6 +48,24 @@ def cut_at_line(text: str, max_chars: int, *, of: str = "this text", more: str =
     return f"{shown}\n{MARK} {note}]{earlier}"
 
 
+def cut_middle(text: str, max_chars: int, *, head_ratio: float = 0.35) -> str:
+    """The output of a command: whole lines from its beginning and its end, and between them which lines are missing and how to see them."""
+    s = str(text or "")
+    if len(s) <= max_chars:
+        return s
+    room = max(0, max_chars - 220)  # the note
+    end = s.rfind("\n", 0, int(room * head_ratio)) + 1
+    start = s.find("\n", len(s) - (room - end)) + 1
+    if not start or start >= len(s):  # one line longer than all there is room for
+        start = len(s) - (room - end)
+    first, last, total = s.count("\n", 0, end) + 1, s.count("\n", 0, start), s.count("\n") + (not s.endswith("\n"))
+    if last < first or start and s[start - 1] != "\n":
+        note = f"{start - end} of {len(s)} characters of this output are not shown, from line {first} on."
+    else:
+        note = f"lines {first} to {last} of {total} of this output are not shown."
+    return f"{s[:end]}{MARK} {note} To see them, run the command again and pass its output through `sed -n '{first},{max(first, last)}p'`.]\n{s[start:]}"
+
+
 def read_window(path: str, numbered: str, *, first: int, last: int, total: int, max_chars: int) -> str:
     """What the coding agent gets for `read_file` with a line range. `numbered` is a header line and the numbered lines."""
     if len(numbered) <= max_chars:

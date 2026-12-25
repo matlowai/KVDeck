@@ -464,9 +464,9 @@ class TestTheAgent(CloudCase):
 
                 self.go(runner, [THREE_STEPS[0]], stop)
                 self.assertEqual([m["role"] for m in runner.policy.session_tail], ["assistant", "tool"])  # two calls, one result
-                runner.policy.apply_amendment("Go on.")
+                runner.policy.record_message("Go on.")
                 self.ask(runner.kernel.adapter, model, runner.policy.compose().messages, runner.policy.openai_tools)
-                said = json.dumps(self.last()[-1])
+                said = json.dumps(self.last())
                 self.assertEqual(said.count("There is no result for this call"), 1)
                 self.assertIn("A = 1", said)
 

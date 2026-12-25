@@ -48,9 +48,10 @@ import {
   showToast,
 } from "./modules/utils.js";
 import { createNotices } from "./modules/notices.js";
+import { renderApprovals } from "./modules/approvals.js";
 import { showAwayFiles } from "./modules/away_files.js";
 import { showCutNotes } from "./modules/cut_notes.js";
-import { requestJson } from "./modules/api_client.js";
+import { authFetch, requestJson } from "./modules/api_client.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
@@ -183,50 +184,21 @@ function renderApprovalsChrome() {
   missionControlCtrl?.renderPending();
   const host = $("approval-chrome");
   if (!host) return;
-  const pending = Array.isArray(state.studioState?.pendingApprovals)
-    ? state.studioState.pendingApprovals.filter((a) => !a.cockpit && (!a.status || a.status === "pending"))
-    : [];
-  if (!pending.length) {
-    host.classList.add("is-hidden");
-    host.innerHTML = "";
-    return;
-  }
-  host.classList.remove("is-hidden");
-  host.innerHTML = pending
-    .map(
-      (a) => `
-    <div class="subcard approval-card" style="margin:8px 16px;">
-      <div class="subcard-title">
-        <span>Approval Required · <code>${escapeHtml(a.tool_name || a.name || "tool")}</code></span>
-        <span class="pill pill-amber mono">${escapeHtml(a.call_id || a.id || "")}</span>
-      </div>
-      <pre class="muted-xs mono" style="max-height:120px;overflow:auto;margin:6px 0;">${escapeHtml(JSON.stringify(a.arguments || {}, null, 2))}</pre>
-      <div class="popover-row" style="justify-content:flex-end;">
-        <button type="button" class="btn btn-danger-ghost btn-xs" data-apr-resolve="reject" data-apr-id="${escapeHtml(a.id || a.approval_id || "")}" data-apr-call="${escapeHtml(a.call_id || "")}" data-apr-sha="${escapeHtml(a.args_sha256 || "")}">Reject</button>
-        <button type="button" class="btn btn-primary btn-xs" data-apr-resolve="approve" data-apr-id="${escapeHtml(a.id || a.approval_id || "")}" data-apr-call="${escapeHtml(a.call_id || "")}" data-apr-sha="${escapeHtml(a.args_sha256 || "")}">Approve (Human)</button>
-      </div>
-    </div>`,
-    )
-    .join("");
-  host.querySelectorAll("[data-apr-resolve]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const approved = btn.dataset.aprResolve === "approve";
-      btn.disabled = true;
+  renderApprovals(host, {
+    pending: (state.studioState?.pendingApprovals || []).filter((a) => !a.cockpit && (!a.status || a.status === "pending")),
+    yes: state.studioState?.yesForRun || [],
+    answer: async (a, { approved, forRun }) => {
       try {
-        const res = await api.resolveApproval({
-          approvalId: btn.dataset.aprId,
-          callId: btn.dataset.aprCall || null,
-          argsSha256: btn.dataset.aprSha || null,
-          approved,
-        });
+        const res = await api.resolveApproval({ approvalId: a.id || a.approval_id, callId: a.call_id || null, argsSha256: a.args_sha256 || null, approved, forRun });
         if (!res || res.ok === false) throw new Error(res?.error || "Approval resolution rejected");
-        showToast(approved ? "Human approval confirmed" : "Tool call rejected");
+        showToast(!approved ? "Not allowed" : forRun ? "Commands of this run are allowed" : "Allowed once");
         await refreshLightState();
       } catch (err) {
-        btn.disabled = false;
-        showToast(`Approval failed: ${err.message}`, true);
+        showToast(`That did not work: ${err.message}`, true);
+        throw err;
       }
-    });
+    },
+    askAgain: (runId) => api.askAgain(runId).then(() => refreshLightState()),
   });
 }
 
@@ -247,6 +219,11 @@ function renderChrome() {
   if ($("conn-dot")) $("conn-dot").className = `status-dot ${live ? "dot-live" : "dot-warn"}`;
   if ($("cursor-badge")) $("cursor-badge").textContent = `c${state.latestCursor}`;
 
+  const note = state.studioState?.modelNote || "";
+  if ($("model-note")) {
+    $("model-note").textContent = note;
+    $("model-note").classList.toggle("is-hidden", !note);
+  }
   const cloud = chosenModel(state);
   const answers = modelLabel(state) || modelId;
   const shortModel = answers.length > 22 ? `${answers.slice(0, 20)}…` : answers;
@@ -1081,6 +1058,17 @@ async function changeThread(threadId = null, projectId = null) {
 }
 
 const notices = createNotices();
+/** What the list "Kept by Undo" (`kept_by_undo.js`, the same for both pages) needs of this page. */
+const keptWith = {
+  call: (address, body) => requestJson(address, body ? { method: "PUT", body } : {}),
+  fetchText: async (address) => {
+    const resp = await authFetch(address);
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || `HTTP ${resp.status}`);
+    return resp.arrayBuffer();
+  },
+  say: showToast,
+  changed: () => refreshLightState().catch(() => {}),
+};
 /** Notices name files that are hidden, so they are taken out of the state before skins get it. */
 function takeNotices(studioState) {
   const buttons = (studioState?.notice_buttons || []).map((b) => ({
@@ -1089,6 +1077,7 @@ function takeNotices(studioState) {
       showToast(err.message, true);
       throw err;
     }),
+    more: b.list && (() => import("/kept_by_undo.js").then((m) => m.openKept(keptWith)).catch((err) => showToast(err.message, true))),
     close: b.close && (() => requestJson(b.close, { method: "PUT", body: b.body || {} }).catch((err) => showToast(err.message, true))),
   }));
   notices.setStanding(studioState?.notices, buttons);
@@ -1407,7 +1396,11 @@ function wireEvents() {
     onDescribeView: () => a11yCtrl?.describeCurrentView(),
     onDisplayFiltersChanged: () => renderChatMessages(),
     getGeneralAdditionsHtml: () => appearancePrefs?.renderGeneralAdditionsHtml() || "",
-    onBindGeneralAdditions: (host) => appearancePrefs?.bindGeneralAdditions(host),
+    onBindGeneralAdditions: (host) => {
+      appearancePrefs?.bindGeneralAdditions(host);
+      const row = host.querySelector("#set-kept-by-undo");
+      if (row) import("/kept_by_undo.js").then((m) => m.mountKept(row, keptWith)).catch((err) => showToast(err.message, true));
+    },
     getLayoutMode: () => state.layoutMode || "knowledge",
     onSelectLayoutMode: (mode) => layoutModes?.setLayoutMode(mode),
     onRenderAppearanceTab: (host) => appearancePrefs?.renderAppearanceTab(host),

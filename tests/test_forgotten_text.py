@@ -141,7 +141,7 @@ def test_what_still_holds_a_line_that_was_edited_out(k: StudioKernel) -> None:
     k.sync_kv(skip_mount=True)
     assert kinds(k) == {"model server", "undo", "fronts", "saved fronts", "content_blobs of the time machine"}
     k.forget_brick(k.ids["ash"])  # type: ignore[attr-defined]
-    assert kinds(k) == {"undo", "content_blobs of the time machine"}
+    assert kinds(k) == {"content_blobs of the time machine"}
 
 
 def test_the_page_counter_never_keeps_a_text(k: StudioKernel) -> None:

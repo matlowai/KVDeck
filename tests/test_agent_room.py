@@ -104,7 +104,7 @@ def opening(k: StudioKernel) -> str:
 def test_the_switch_is_off_and_then_the_fixed_limits_hold(k, monkeypatch) -> None:
     monkeypatch.undo()
     assert ap.ROOM_FROM_SERVER is False
-    assert ap.CodingAgentRunner(k).policy.room_ctx is None and ap.CodingAgentRunner(k).n_ctx == ap.KVOS_CONTEXT_WINDOW
+    assert ap.CodingAgentRunner(k).policy.room is None and ap.CodingAgentRunner(k).n_ctx == ap.KVOS_CONTEXT_WINDOW
     load(k, 6, 9_000)
     policy = ap.KVOSPolicy(k, [])
     assert [r["path"] for r in policy.make_room()] == ["f00.py", "f01.py"] and policy.put_aside == []
@@ -185,17 +185,19 @@ def test_a_hidden_file_that_was_put_aside_is_not_named(k) -> None:
 def test_a_window_that_was_chosen_holds(k) -> None:
     assert ap.CodingAgentRunner(k).n_ctx == 1_048_576
     chosen = ap.CodingAgentRunner(k, n_ctx=600_000)
-    assert chosen.n_ctx == 600_000 == chosen.policy.room_ctx
-    k.adapter.context = 300_000  # too small for more than the fixed limits
-    assert ap.CodingAgentRunner(k).n_ctx == ap.KVOS_CONTEXT_WINDOW and ap.CodingAgentRunner(k).policy._too_much() is None
+    assert chosen.n_ctx == 600_000 == chosen.policy.room.context
+    k.adapter.context = 300_000  # what the server says holds, also when it is less than the fixed window
+    assert ap.CodingAgentRunner(k).n_ctx == 300_000 and ap.CodingAgentRunner(k).policy._too_much()[0] < 0
 
 
-def test_the_talk_is_folded_at_the_same_length_behind_a_big_deck(k) -> None:
-    policy = ap.KVOSPolicy(k, [], room_ctx=1_048_576)
-    top = ap.CONTEXT_COMPACT_HIGH_WATER
-    assert not policy.checkpoint_due(400_000 + top - 36_000, 0, 400_000)
-    assert policy.checkpoint_due(400_000 + top - 36_000 + 1, 0, 400_000)
-    assert ap.KVOSPolicy(k, []).checkpoint_due(top + 1, 0, 400_000)
+def test_the_talk_is_folded_only_when_the_request_would_be_too_long(k) -> None:
+    policy = ap.CodingAgentRunner(k).policy
+    top = policy.room.prompt
+    assert top == 1_048_576 - 262_144 - 32_768 == policy.compact_high_water
+    assert not policy.checkpoint_due(top, 0, 400_000) and policy.checkpoint_due(top + 1, 0, 400_000)
+    chosen = ap.CodingAgentRunner(k, compact_high_water=100_000).policy  # somebody chose a length for the talk: behind a big deck it is the same
+    assert not chosen.checkpoint_due(400_000 + 100_000 - 36_000, 0, 400_000) and chosen.checkpoint_due(400_000 + 100_000 - 36_000 + 1, 0, 400_000)
+    assert ap.KVOSPolicy(k, []).checkpoint_due(ap.CONTEXT_COMPACT_HIGH_WATER + 1, 0, 400_000)
 
 
 def test_the_real_adapter_passes_on_what_the_server_says(monkeypatch) -> None:
