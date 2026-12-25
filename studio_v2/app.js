@@ -56,7 +56,8 @@ import { authFetch, requestJson } from "./modules/api_client.js";
 import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./modules/voice_recordings.js";
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
-import { createLiveAnswer, fillRow } from "./modules/live_answer.js";
+import { answerHtml } from "./modules/answer_text.js";
+import { addStep, addWords, atEnd, createLiveAnswer, fillRow, nowDoes, stepsHtml, thinkOpen, thinkTitle, waitLine } from "./modules/live_answer.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { wireWithout, withoutHtml } from "./modules/without_files.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
@@ -201,6 +202,8 @@ function renderApprovalsChrome() {
   if (!host) return;
   const pending = (state.studioState?.pendingApprovals || []).filter((a) => !a.cockpit && (!a.status || a.status === "pending"));
   hintAtQuestions(pending);
+  const talk = $("chat-messages"), follow = talk && atEnd(talk);
+  if (follow) requestAnimationFrame(() => (talk.scrollTop = talk.scrollHeight)); // the question takes room from the talk
   renderApprovals(host, {
     pending,
     yes: state.studioState?.yesForRun || [],
@@ -233,6 +236,7 @@ function renderChrome() {
     "Default";
 
   if ($("tier-label")) $("tier-label").textContent = tierInfo.short;
+  if ($("tier-pill")) $("tier-pill").title = `${tierInfo.hint} Open the settings for the server and the model.`;
   if ($("model-sub")) $("model-sub").textContent = ctxStr ? `${modelId} · ${ctxStr}` : modelId;
   if ($("conn-dot")) $("conn-dot").className = `status-dot ${live ? "dot-live" : "dot-warn"}`;
   if ($("cursor-badge")) $("cursor-badge").textContent = `c${state.latestCursor}`;
@@ -319,30 +323,6 @@ function renderSidebarLists() {
       .join("");
   }
 
-  const sessHost = $("sidebar-sessions");
-  const threads = (state.studioState?.threads || []).filter(
-    (t) => !t.archived && !layoutModes?.isThreadArchived?.(t.id),
-  );
-  const activeTid = state.studioState?.activeThreadId || null;
-  if (sessHost) {
-    if (threads.length) {
-      sessHost.innerHTML = threads
-        .map((t) => {
-          const title = t.title || t.name || t.id || "Session";
-          const active = t.id === activeTid ? " is-active" : "";
-          return `<button type="button" class="rail-row${active}" data-thread-id="${escapeHtml(t.id)}"><span class="rail-row-label">${escapeHtml(title)}</span></button>`;
-        })
-        .join("");
-    } else {
-      const files = (state.files || []).slice(0, 6);
-      sessHost.innerHTML = files.length
-        ? files
-            .map((f) => `<div class="rail-row"><span class="rail-row-label">${escapeHtml(typeof f === "string" ? f : f.path)}</span></div>`)
-            .join("")
-        : `<div class="muted-xs" style="padding:4px 10px;">Active workspace ready</div>`;
-    }
-  }
-
   const quickSel = $("quick-mount-select");
   if (quickSel) {
     quickSel.innerHTML = workspaceFileOptionsHtml(state.files, state.filesStatus);
@@ -355,15 +335,19 @@ function syncComposerButtons() {
   stopper.show();
 }
 
-const answerBody = (t) => (t.content ? applyDisplayRenderFilters(t.content, state.displayFilters) : t.streaming ? "…" : "");
+const answerBody = (t) => (t.content ? applyDisplayRenderFilters(t.content, state.displayFilters, answerHtml) : t.streaming ? "…" : "");
+
+const questionsOpen = () => (state.studioState?.pendingApprovals || []).filter((a) => !a.cockpit && (!a.status || a.status === "pending")).length;
 
 /** More words of the answer that is being written. */
 const renderLiveAnswer = createLiveAnswer((turn) => {
   const host = $("chat-messages");
   const idx = state.chatTurns.indexOf(turn);
-  if (idx < 0 || !host || !fillRow(host.children[idx], turn, answerBody)) return renderChatMessages();
-  host.scrollTop = host.scrollHeight;
-  renderWorkspaceChatFeed();
+  if (idx < 0 || !host) return;
+  const follow = atEnd(host); // who has scrolled up to read stays there
+  if (!fillRow(host.children[idx], turn, answerBody, questionsOpen())) return renderChatMessages({ stay: !follow });
+  if (follow) host.scrollTop = host.scrollHeight;
+  if (state.activeDoor === "workspace") renderWorkspaceChatFeed();
 });
 
 /** `stay`: something changed within an answer, so the page does not jump to the end. */
@@ -381,7 +365,7 @@ function renderChatMessages({ stay = false } = {}) {
   }
   const mixed = isMixed(state);
   const at = host.scrollTop;
-  const readNow = new Set([...host.querySelectorAll(".msg-think[open]")].map((d) => d.dataset.of)); // opened by the person
+  const readNow = new Set([...host.querySelectorAll(".msg-think[data-by-hand][open]")].map((d) => d.dataset.of)); // opened by the person
   host.innerHTML = state.chatTurns
     .map((t, idx) => {
       const actionBar = renderMessageActionBarHtml(t, idx);
@@ -390,7 +374,7 @@ function renderChatMessages({ stay = false } = {}) {
         return `<div class="msg-row is-user">${bubble}${actionBar}</div>`;
       }
       const thinkBlock = t.think
-        ? `<details class="msg-think" data-of="${escapeHtml(t.id || "")}"${t.id && readNow.has(String(t.id)) ? " open" : ""}><summary>Reasoning</summary><pre>${escapeHtml(t.think)}</pre></details>`
+        ? `<details class="msg-think" data-of="${escapeHtml(t.id || "")}"${t.thinkByHand !== undefined || readNow.has(String(t.id)) ? " data-by-hand" : ""}${thinkOpen(t) || (t.thinkByHand === undefined && t.id && readNow.has(String(t.id))) ? " open" : ""}><summary>${escapeHtml(thinkTitle(t))}</summary><pre>${escapeHtml(t.think)}</pre></details>`
         : "";
       let metaLine = "";
       const cardLine = t.cardFull ? `<div class="msg-meta-line">${escapeHtml(t.cardFull)}</div>` : "";
@@ -405,9 +389,7 @@ function renderChatMessages({ stay = false } = {}) {
         if (effMax) parts.push(`${fmtNum(effMax)} max`);
         metaLine = `<div class="msg-meta-line dev-only">${escapeHtml(parts.join(" · "))}</div>`;
       } else if (t.streaming) {
-        metaLine = t.answerWith
-          ? `<div class="msg-meta-line">${escapeHtml(t.answerWith)} is writing…</div>`
-          : `<div class="msg-meta-line">Generating… (type in composer to steer mid-thought via SIGKV)</div>`;
+        metaLine = `<div class="msg-meta-line msg-wait" role="status">${escapeHtml(waitLine(t, Date.now(), questionsOpen()))}</div>`;
       }
       const readAgain = t.receipt?.second_reader?.note;
       const who = t.streaming ? "" : answeredLine(t, mixed);
@@ -430,7 +412,8 @@ function renderChatMessages({ stay = false } = {}) {
               ${t.comparing && t.receipt?.second_look
                 ? bothHtml(t.receipt.second_look, t.receipt.second_look.shown, `data-idx="${idx}"`)
                 : `<div class="msg-body">${renderedBody}</div>`}
-              ${t.looking || (t.streaming && t.step) ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking || t.step)}</div>` : versionsHtml(t, idx)}
+              ${stepsHtml(t, escapeHtml)}
+              ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
               ${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
               ${actionBar}
@@ -441,6 +424,7 @@ function renderChatMessages({ stay = false } = {}) {
     })
     .join("");
   host.scrollTop = stay ? at : host.scrollHeight;
+  for (const box of host.querySelectorAll(".msg-row:last-child .msg-think[open] pre")) box.scrollTop = box.scrollHeight;
   renderWorkspaceChatFeed();
 }
 
@@ -452,7 +436,7 @@ function renderWorkspaceChatFeed() {
         .slice(-24)
         .map(
           (t) =>
-            `<div class="kv-mini"><div class="kv-mini-label">${escapeHtml(t.role === "user" ? "You" : t.receipt?.answered_by?.name || t.answerWith || "KVDeck")}</div><div class="kv-mini-val" style="white-space:pre-wrap;">${escapeHtml(t.content || (t.streaming ? "…" : ""))}</div></div>`,
+            `<div class="kv-mini"><div class="kv-mini-label">${escapeHtml(t.role === "user" ? "You" : t.receipt?.answered_by?.name || t.answerWith || "KVDeck")}</div>${t.role === "user" ? `<div class="kv-mini-val" style="white-space:pre-wrap;">${escapeHtml(t.content)}</div>` : `<div class="kv-mini-val msg-body">${answerBody(t)}</div>`}</div>`,
         )
         .join("")
     : `<div class="muted-xs">Chat turns appear here while working inside Chronicler, Code IDE, Graph, or 3D Bus.</div>`;
@@ -600,7 +584,9 @@ async function streamAssistantReply(msg, assistantTurn) {
   $("btn-composer-plus")?.setAttribute("aria-expanded", "false");
   const run = stopper.begin();
   if (!choice && !agent) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
+  Object.assign(assistantTurn, { askedAt: Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null });
   renderChatMessages();
+  const clock = setInterval(() => renderLiveAnswer(assistantTurn), 1000); // the time goes on, also when no word comes
 
   try {
     await api.streamChat(
@@ -623,17 +609,20 @@ async function streamAssistantReply(msg, assistantTurn) {
             if (failed.length) showToast(failed.map((a) => `${a.cmd === "mount" ? "Could not load" : `/${a.cmd} failed:`} ${a.target}${a.error ? ` (${a.error})` : ""}`).join("; "), true);
           } else if (evName === "card_full" || evName === "files_found") {
             assistantTurn.cardFull = payload.text;
-            renderChatMessages();
+            renderChatMessages({ stay: !atEnd($("chat-messages")) });
           } else if (evName === "step") {
-            assistantTurn.step = payload.text;
-            renderChatMessages();
+            addStep(assistantTurn, payload.text);
+            renderChatMessages({ stay: !atEnd($("chat-messages")) });
           } else if (evName === "think" && payload.delta) {
-            assistantTurn.think += String(payload.delta);
+            addWords(assistantTurn, "think", payload.delta);
+            nowDoes(assistantTurn, "think");
             renderLiveAnswer(assistantTurn);
           } else if (evName === "content" && payload.delta) {
-            assistantTurn.content += String(payload.delta);
+            addWords(assistantTurn, "content", payload.delta);
+            if (String(payload.delta).trim()) nowDoes(assistantTurn, "write");
             renderLiveAnswer(assistantTurn);
           } else if (evName === "done") {
+            nowDoes(assistantTurn, "");
             assistantTurn.streaming = false;
             assistantTurn.receipt = payload?.turn?.receipt || payload?.receipt || null;
             const isEphemeralDone = Boolean(payload?.ephemeral ?? payload?.turn?.ephemeral ?? assistantTurn.receipt?.ephemeral);
@@ -735,6 +724,8 @@ async function streamAssistantReply(msg, assistantTurn) {
     }
     showToast(run.note() || err.message, true);
   } finally {
+    clearInterval(clock);
+    nowDoes(assistantTurn, "");
     assistantTurn.streaming = false;
     state.chatStreaming = false;
     run.end();
@@ -944,6 +935,27 @@ function setSidebarCollapsed(collapsed) {
   $("btn-sidebar-expand")?.classList.toggle("is-hidden", !state.sidebarCollapsed);
 }
 
+/** Files need the width, so the bar at the left folds while they are open and comes back after them. A click of the person counts and is remembered. */
+const BAR_AT_FILES = "kvdeck_v2_bar_at_files";
+let foldedForFiles = false;
+function makeRoomForFiles(open) {
+  if (isPhone()) return;
+  if (open && !foldedForFiles && !state.sidebarCollapsed && localStorage.getItem(BAR_AT_FILES) !== "open") {
+    foldedForFiles = true;
+    setSidebarCollapsed(true);
+  } else if (!open && foldedForFiles) {
+    foldedForFiles = false;
+    setSidebarCollapsed(false);
+  }
+}
+function barByHand(collapsed) {
+  if (state.activeDoor === "workspace" && !isPhone()) {
+    localStorage.setItem(BAR_AT_FILES, collapsed ? "folded" : "open");
+    foldedForFiles = collapsed;
+  }
+  setSidebarCollapsed(collapsed);
+}
+
 function switchDoor(door) {
   if (door === "mission-control" && state.voiceModeActive) {
     missionControlCtrl?.focus("compact").catch(err=>showToast(err.message,true));
@@ -972,6 +984,7 @@ function switchDoor(door) {
   const isCodeActive = door === "workspace" && skinHost?.getActiveWorkspaceId() === "code_ide";
   $("btn-mode-chat")?.classList.toggle("is-active", !isCodeActive);
   $("btn-mode-code")?.classList.toggle("is-active", isCodeActive);
+  makeRoomForFiles(door === "workspace");
   if (door === "memory") memoryLab?.resumeViz();
   if (door === "chat") rightSplit?.resumeTimeline();
   if (door === "compare") {
@@ -1720,14 +1733,10 @@ function wireEvents() {
       wasMobileViewport = isMobile;
     });
   }
-  $("btn-sidebar-collapse")?.addEventListener("click", () => setSidebarCollapsed(true));
-  $("btn-sidebar-expand")?.addEventListener("click", () => setSidebarCollapsed(false));
+  $("btn-sidebar-collapse")?.addEventListener("click", () => barByHand(true));
+  $("btn-sidebar-expand")?.addEventListener("click", () => barByHand(false));
 
   $("nav-new-chat")?.addEventListener("click", () => changeThread());
-  $("sidebar-sessions")?.addEventListener("click", ev => {
-    const btn = ev.target.closest("[data-thread-id]");
-    if (btn) changeThread(btn.dataset.threadId);
-  });
   $("nav-memory")?.addEventListener("click", () => switchDoor("memory"));
   $("nav-compare")?.addEventListener("click", () => switchDoor("compare"));
   $("nav-mission-control")?.addEventListener("click", () => switchDoor("mission-control"));
@@ -1776,6 +1785,13 @@ function wireEvents() {
   $("chat-messages")?.addEventListener("click", (e) => {
     const b = e.target.closest("[data-ask-again]");
     if (b) askAgain(Number(b.dataset.idx), b.dataset.askAgain === "send");
+    const box = e.target.closest("details > summary")?.parentElement;
+    const turn = box && state.chatTurns[[...$("chat-messages").children].indexOf(box.closest(".msg-row"))];
+    if (turn && box.matches(".msg-steps")) turn.stepsOpen = !box.open;
+    if (turn && box.matches(".msg-think")) { // from now on it stays as the person has set it
+      turn.thinkByHand = !box.open;
+      box.dataset.byHand = "";
+    }
     const version = e.target.closest("[data-look]");
     if (version) pickVersion(Number(version.dataset.idx), version.dataset.look);
   });

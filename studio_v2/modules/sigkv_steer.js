@@ -63,7 +63,7 @@ export function createSigkvController({ state } = {}) {
     const active = (await refreshActive()) || cachedActive || {};
     if (active.supported === false) {
       const msg = active.reason || "SIGKV mid-thought steering unsupported by active backend";
-      showToast(`SIGKV unsupported: ${msg}`, true);
+      showToast("This server cannot take a word in between. Your text stays in the box: stop the answer, or wait for its end.", true);
       return { ok: false, error: msg };
     }
     const built = buildSigkvHotswapPayload({
@@ -104,7 +104,10 @@ export function createSigkvController({ state } = {}) {
     const form = $("chat-form");
     if (!input) return;
     if (streaming) {
-      input.placeholder = "Steer mid-thought (SIGKV)… Enter injects without aborting";
+      input.placeholder = "Write to it while it works";
+      refreshActive().then((active) => { // most servers cannot take a word in between
+        if (active?.supported === false && state.chatStreaming) input.placeholder = "Your next question, when this answer has ended";
+      });
       form?.classList.add("is-sigkv-streaming");
     } else {
       input.placeholder = state.ephemeralMode ? "Ask KVDeck (Incognito — non-persistent turns)" : "Ask KVDeck";

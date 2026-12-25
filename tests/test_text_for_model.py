@@ -94,6 +94,7 @@ adapters.py:_parse_cgroup_memory_file
 adapters.py:_read_host_meminfo
 agent_runs.py:AgentRuns.shows_hidden
 agent_runs.py:Texts.note
+ordinary_harm.py:_ours
 agent_gateway.py:AgentTelemetryLog._load_existing
 agent_gateway.py:AgentTelemetryLog.record
 arena.py:ArenaEngine.list_traces

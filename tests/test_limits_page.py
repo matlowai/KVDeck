@@ -20,5 +20,5 @@ def test_the_page(what: str) -> None:
 def test_every_conversation_and_every_file_can_be_reached() -> None:
     read = lambda name: (ROOT / "studio_v2" / name).read_text(encoding="utf-8")  # noqa: E731
     assert ".slice(0, 14)" not in read("modules/layout_modes.js")
-    assert "sessHost.innerHTML = threads\n        .map(" in read("app.js")
+    assert "ensureFolder(projectName).threads.push(item);" in read("modules/layout_modes.js")  # the one list of all conversations
     assert "const files = state.files || [];" in read("modules/arena_compare.js")

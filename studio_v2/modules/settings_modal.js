@@ -347,6 +347,7 @@ export function createSettingsModalController({
       <div id="set-second-try-row" class="setting-row" hidden></div>
       <div id="set-load-found-files-row" class="setting-row" hidden></div>
       <div id="set-needed-files-row" class="setting-row" hidden></div>
+      <div id="set-agent-commands-row" class="setting-row" hidden></div>
       <div id="set-needed-files-line" class="setting-row" hidden></div>
     `;
     renderChoiceRow(host.querySelector("#set-compose-mode-row"), "compose_mode");
@@ -354,6 +355,7 @@ export function createSettingsModalController({
     renderChoiceRow(host.querySelector("#set-second-try-row"), "second_try");
     renderChoiceRow(host.querySelector("#set-load-found-files-row"), "load_found_files");
     renderChoiceRow(host.querySelector("#set-needed-files-row"), "needed_files");
+    renderChoiceRow(host.querySelector("#set-agent-commands-row"), "agent_commands");
     showRecord(host.querySelector("#set-needed-files-line"));
 
     host.querySelector("#set-shy-sleep")?.addEventListener("click", async (ev) => {

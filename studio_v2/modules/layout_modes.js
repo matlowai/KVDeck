@@ -54,6 +54,17 @@ export function formatRelativeTime(ts, nowMs = Date.now()) {
   return `${Math.floor(diffSec / (86400 * 30))}mo`;
 }
 
+const NO_PROJECT = "code_default"; // the server's name for "none chosen"
+const UNNAMED = new Set(["", "New Chat", "Main Workbench"]);
+
+/** A conversation that nobody has named is called after its first question. */
+export function talkName(raw) {
+  const name = String(raw.title || raw.name || "").trim();
+  const first = String(raw.turns?.[0]?.user || "").replace(/\s+/g, " ").trim();
+  if (!UNNAMED.has(name)) return name;
+  return first ? (first.length > 48 ? `${first.slice(0, 47).trimEnd()}…` : first) : "New chat";
+}
+
 /**
  * Pure helper: group threads into `pinned` and collapsible `projects` folders.
  */
@@ -86,10 +97,11 @@ export function groupThreadsByProject(
     if (!raw || !raw.id) continue;
     if (raw.archived || archSet.has(raw.id)) continue;
     const isPinned = Boolean(raw.pinned || pinSet.has(raw.id));
-    const projectName = String(raw.project || raw.project_id || raw.folder || raw.lens_id || defaultProject).trim() || defaultProject;
+    const given = String(raw.project || raw.project_id || raw.folder || raw.lens_id || "").trim();
+    const projectName = given && given !== NO_PROJECT ? given : defaultProject;
     const item = {
       id: String(raw.id),
-      title: String(raw.title || raw.name || raw.id),
+      title: talkName(raw),
       project: projectName,
       pinned: isPinned,
       relTime: formatRelativeTime(raw.updated_at || raw.updatedAt || raw.created_at || raw.ts, nowMs),

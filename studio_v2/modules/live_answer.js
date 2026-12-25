@@ -2,15 +2,81 @@
  * The answer that is being written. Words come faster than the screen shows pictures, so the page draws once for each picture,
  * and only the texts of this answer: the rest of the conversation, and what the person has opened or marked there, stays as it is.
  */
+import { growInto } from "./answer_text.js";
+
+const lasted = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; };
+
+/** What the model does now: "think", "write", or "" when it has ended. The time of all its thinking is added up. */
+export function nowDoes(turn, what, now = Date.now()) {
+  if (turn.doing === what) return;
+  if (turn.doing === "think") {
+    turn.thinkMs = (turn.thinkMs || 0) + now - turn.thinkSince;
+    turn.timed = turn.think; // another version of this answer has other thoughts, and no time is known for them
+  }
+  if (what === "think") turn.thinkSince = now;
+  turn.doing = what;
+}
+
+const thinks = (turn) => Boolean(turn.streaming && turn.doing === "think");
+
+/** The box with the thinking is open while the model thinks and folds up when it writes. What the person did with it counts more. */
+export const thinkOpen = (turn) => turn.thinkByHand ?? thinks(turn);
+
+export function thinkTitle(turn, now = Date.now()) {
+  if (thinks(turn)) return `Thinking · ${lasted((turn.thinkMs || 0) + now - turn.thinkSince)}`;
+  return turn.thinkMs && turn.timed === turn.think ? `Thought for ${lasted(turn.thinkMs)}` : "Thinking";
+}
+
+/** The line below: only while there is nothing else to see. */
+export function waitLine(turn, now = Date.now(), asks = 0) {
+  if (asks) return "It waits for your answer to the question below.";
+  if (thinks(turn)) return "";
+  if (turn.doing === "write") return `${turn.answerWith || "It"} is writing…`;
+  return `Waiting for the first word · ${lasted(now - (turn.askedAt || now))}`;
+}
+
+/** More words. After a step of an agent they begin a new paragraph, unless they go on with a sentence that the step cut in two. */
+export function addWords(turn, part, words) {
+  const text = String(words), first = turn.afterStep?.[part] && turn[part] && text.trim();
+  turn[part] += first && !/^\s/.test(text) ? `\n\n${text}` : text;
+  if (first) turn.afterStep[part] = false;
+}
+
+/** A step of an agent: a command, a file that it reads or writes. */
+export function addStep(turn, text) {
+  turn.step = text;
+  (turn.steps ||= []).push(text);
+  turn.afterStep = { think: true, content: true };
+}
+
+/** What it has done so far: the last step, and all of them for who opens the list. */
+export function stepsHtml(turn, esc) {
+  const steps = turn.steps || [];
+  if (!steps.length) return "";
+  const title = turn.streaming ? `Step ${steps.length}: ${steps[steps.length - 1]}` : `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
+  return `<details class="msg-steps"${turn.stepsOpen ? " open" : ""}><summary>${esc(title)}</summary><ol>${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`;
+}
+
+/** Is the person at the end, or has scrolled up to read? */
+export const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 60;
 
 /** Put the texts into the row of this answer. False: the row has other parts by now and has to be made anew. */
-export function fillRow(row, turn, bodyHtml) {
+export function fillRow(row, turn, bodyHtml, asks = 0) {
+  const box = row?.querySelector(".msg-think");
   const think = row?.querySelector(".msg-think pre");
   const body = row?.querySelector(".msg-body");
   if (!body || Boolean(think) !== Boolean(turn.think)) return false;
-  if (think && think.textContent !== turn.think) think.textContent = turn.think;
+  if (think) {
+    const follow = atEnd(think);
+    if (think.textContent !== turn.think) think.textContent = turn.think;
+    if (box.open !== thinkOpen(turn)) box.open = thinkOpen(turn);
+    box.querySelector("summary").textContent = thinkTitle(turn);
+    if (follow) think.scrollTop = think.scrollHeight;
+  }
+  const line = row.querySelector(".msg-wait");
+  if (line) line.textContent = waitLine(turn, Date.now(), asks);
   const html = bodyHtml(turn);
-  if (row.shownBody !== html) body.innerHTML = row.shownBody = html;
+  if (row.shownBody !== html) growInto(body, (row.shownBody = html));
   return true;
 }
 
@@ -21,7 +87,7 @@ export function createLiveAnswer(draw, nextPicture = (f) => requestAnimationFram
     if (!waiting) nextPicture(() => {
       const last = waiting;
       waiting = null;
-      draw(last);
+      if (last.streaming) draw(last); // it may have ended meanwhile, and then the page has been drawn
     });
     waiting = turn;
   };

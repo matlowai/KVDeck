@@ -35,7 +35,7 @@ export function approvalsHtml(pending, yes = []) {
       <strong style="overflow-wrap:anywhere;">${esc(title)}</strong>
       <pre tabindex="0" style="max-height:120px;overflow:auto;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;">${esc(body)}</pre>
       ${lines > 6 || body.length > 600 ? `<div style="font-size:12px;opacity:.8;">${lines > 1 ? `${lines} lines` : `${body.length} characters`}. Scroll in the box to see all.</div>` : ""}
-      ${a.why ? `<div style="margin:6px 0;overflow-wrap:anywhere;">${esc(a.why)} So your yes for this run does not cover it.</div>` : ""}
+      ${a.why ? `<div style="margin:6px 0;overflow-wrap:anywhere;">${esc(a.why)}${a.auto ? "" : " So your yes for this run does not cover it."}</div>` : ""}
       ${a.asks?.note ? `<div style="margin:6px 0;overflow-wrap:anywhere;">${esc(a.asks.note)}</div>` : ""}
       <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;">
         ${its.length > 1 && its[0] === a ? button(a, "none", `No to all ${its.length}`, "btn-danger-ghost btn-danger") : ""}

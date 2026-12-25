@@ -80,7 +80,10 @@
   }
   /* Many questions, or a long one, on a small screen: they scroll here, else the top of the first one cannot be read. */
   .approval-chrome {
-    flex: 0 1 auto;
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    flex: 0 0 auto; /* the talk above gives way, not the question */
     min-height: 0;
     max-height: 45vh;
     overflow-y: auto;
@@ -188,4 +191,10 @@
     flex-direction: column;
     gap: 12px;
   }
+
+  /* What is needed seldom stands behind "More". */
+  .msg-more { display: inline-flex; align-items: center; gap: 4px; }
+  .msg-more > summary { list-style: none; cursor: pointer; }
+  .msg-more > summary::-webkit-details-marker { display: none; }
+  .msg-more-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 }

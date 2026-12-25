@@ -18,6 +18,7 @@ export function createNotices(doc = globalThis.document) {
     if (!shown.length) {
       const wasHere = box?.contains(doc.activeElement);
       box?.remove();
+      doc.documentElement?.style?.removeProperty?.("--notices");
       if (wasHere) doc.getElementById("chat-input")?.focus();
       return;
     }
@@ -69,6 +70,7 @@ export function createNotices(doc = globalThis.document) {
       }
       return row;
     }));
+    doc.documentElement?.style?.setProperty?.("--notices", `${box.offsetHeight || 0}px`); // the conversation begins below them
     if (at < 0) return;
     // The keyboard was on a button here. It stays with the same notice, or goes on to the next one.
     const same = shown.findIndex((n) => n.text === words);

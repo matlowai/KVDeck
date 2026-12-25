@@ -6,10 +6,12 @@
  *  - Display-ONLY post-render formatting (STRICTLY zero prompt/KV buffer mutation!)
  *  - 1-Click Export: Markdown, JSONL, Self-Contained HTML, and `.kvcore/` bundle
  */
+import { copyCodeOf, copyText } from "./copy_text.js";
 import { api } from "./api_client.js";
 import { lookButton } from "./look_again.js";
 import { downloadJson, escapeHtml, showToast } from "./utils.js";
 
+const EXPORTS = { markdown: "Markdown (.md)", jsonl: "JSONL (.jsonl)", html: "Self-Contained HTML", kvcore: ".kvcore/ Bundle" };
 const DISPLAY_FILTERS_KEY = "kvdeck_v2_display_filters";
 
 export const DEFAULT_DISPLAY_FILTERS = {
@@ -36,15 +38,15 @@ export function saveDisplayFilters(next) {
 /**
  * Display-ONLY post-render transform. Never mutates `turn.content` or any KV prompt payload!
  */
-export function applyDisplayRenderFilters(rawText = "", filters = DEFAULT_DISPLAY_FILTERS) {
+export function applyDisplayRenderFilters(rawText = "", filters = DEFAULT_DISPLAY_FILTERS, asHtml = escapeHtml) {
   let out = String(rawText || "");
   if (filters?.collapseMetaTags) {
     out = out.replace(/<(meta|note|ooc)>[\s\S]*?<\/\1>/gi, "[collapsed note]");
   }
-  if (filters?.trimExtraBlankLines) {
+  if (filters?.trimExtraBlankLines && !/^\s*(?:`{3}|~{3})/m.test(out)) { // code keeps its lines
     out = out.replace(/\n{3,}/g, "\n\n");
   }
-  let html = escapeHtml(out);
+  let html = asHtml(out);
   if (filters?.styleDialogueQuotes) {
     html = html.replace(/&quot;([^&]{2,260})&quot;/g, '<span class="msg-dialogue">&quot;$1&quot;</span>');
   }
@@ -246,21 +248,17 @@ export function renderMessageActionBarHtml(turn, idx) {
   return `
     <div class="msg-hover-bar" role="toolbar" aria-label="Assistant message actions">
       ${swipePager}
-      <button type="button" class="msg-act-btn" data-msg-act="regenerate" data-msg-idx="${idx}">Regenerate</button>
+      <button type="button" class="msg-act-btn" data-msg-act="copy" data-msg-idx="${idx}">Copy</button><button type="button" class="msg-act-btn" data-msg-act="regenerate" data-msg-idx="${idx}">Regenerate</button>
       ${lookButton(turn, idx)}
-      <button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}">Fork</button>
+      <details class="msg-more"><summary class="msg-act-btn">More</summary><div class="msg-more-row"><button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}">Fork</button>
       <button type="button" class="msg-act-btn" data-msg-act="inspect" data-msg-idx="${idx}">Inspect</button>
       <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}">Episode</button>
       <button type="button" class="msg-act-btn msg-act-accent" data-msg-act="challenge" data-msg-idx="${idx}">Challenge</button>
       <button type="button" class="msg-act-btn" data-msg-act="scout" data-msg-idx="${idx}">Scout / SR</button>
       <button type="button" class="msg-act-btn" data-msg-act="lock_fields" data-msg-idx="${idx}" title="Lock snapshot fields for this swipe">Lock</button>
       <select class="msg-export-select" data-msg-export="${idx}" aria-label="Export chat">
-        <option value="">Export ▾</option>
-        <option value="markdown">Markdown (.md)</option>
-        <option value="jsonl">JSONL (.jsonl)</option>
-        <option value="html">Self-Contained HTML</option>
-        <option value="kvcore">.kvcore/ Bundle</option>
-      </select>
+        <option value="">Export ▾</option>${Object.entries(EXPORTS).map(([kind, name]) => `<option value="${kind}">${name}</option>`).join("")}
+      </select></div></details>
     </div>
   `;
 }
@@ -274,6 +272,7 @@ export function createMessageActionsController({
   async function handleAction(act, idx) {
     const turn = state.chatTurns[idx];
     if (!turn) return;
+    if (act === "copy") return copyText(turn.content);
     if (["edit_rewind", "inspect", "fork", "page_out"].includes(act)) {
       const st = state.studioState;
       const thread = st?.threads?.find(t => t.id === st.activeThreadId);
@@ -428,6 +427,7 @@ export function createMessageActionsController({
 
   function wire() {
     $("chat-messages")?.addEventListener("click", (ev) => {
+      copyCodeOf(ev.target);
       const btn = ev.target.closest("[data-msg-act]");
       if (btn) handleAction(btn.dataset.msgAct, Number(btn.dataset.msgIdx));
     });
