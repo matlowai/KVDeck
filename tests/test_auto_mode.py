@@ -148,11 +148,11 @@ def test_the_text_of_a_file_is_no_command(k) -> None:  # noqa: F811
 
 @pytest.mark.parametrize("text", ["a " * 50_000, "'" + "x(" * 3000, "$(" * 3000, "cat <<A\n" * 500, '"' * 5000, "((" * 3000])
 def test_a_strange_line_takes_no_time(text: str) -> None:
-    began = time.monotonic()
+    began = time.process_time()  # its own work: on a busy computer the clock on the wall says little
     harm(text, Path("/home/somebody/shop"))
     only_looks(text)
     without_texts(text)
-    assert time.monotonic() - began < 2
+    assert time.process_time() - began < 2
 
 
 # ------------------------------------------------------------------ in a run

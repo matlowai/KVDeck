@@ -134,8 +134,9 @@ def _said(word: str, known: dict[str, Optional[str]]) -> str:
     """A word without its quotes, with the variables that are known."""
     if word.startswith("'") and word.endswith("'") and len(word) > 1:
         return word[1:-1]
-    values = {"HOME": str(Path.home()), "TMPDIR": tempfile.gettempdir(), "PWD": ".", **{k: v for k, v in known.items() if v}}
-    word = _VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), word)
+    if "$" in word:
+        values = {"HOME": str(Path.home()), "TMPDIR": tempfile.gettempdir(), "PWD": ".", **{k: v for k, v in known.items() if v}}
+        word = _VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), word)
     return re.sub(r"\\(.)|['\"]", r"\1", word)
 
 
