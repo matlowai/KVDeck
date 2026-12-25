@@ -149,7 +149,7 @@ class Terminal:
     def in_front(self) -> int:
         """The group of the program that has the keyboard now: the shell itself, or what runs in it."""
         with contextlib.suppress(OSError):
-            return os.tcgetpgrp(self.fd)
+            return os.tcgetpgrp(self.fd) or self.proc.pid  # 0: the shell has only just been started and has not taken the terminal yet
         return self.proc.pid
 
     def takes_lines(self) -> bool:

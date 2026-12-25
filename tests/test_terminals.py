@@ -277,3 +277,12 @@ def test_keys_arrive_one_after_the_other_and_colours_come_from_the_theme() -> No
       const type = createTyping((t) => new Promise((r) => { sent.push(t); go = r; })); type("l"); type("s"); type("\\\\r"); await rest(); out.first = [...sent]; go(); await rest(); out.then = sent; go();
       out.colours = terminalColours((n) => ({ "--red": "#f00", "--surface": "#111" })[n]);""")
     assert got["first"] == ["l"] and got["then"] == ["l", "s\\r"] and got["colours"]["red"] == "#f00" and got["colours"]["background"] == "#111"
+
+
+def test_a_shell_that_takes_its_time_to_begin(monkeypatch, kernel):  # noqa: F811
+    """Until it has taken the terminal the system names no program (0). That is the shell, not a program that runs in it."""
+    monkeypatch.setattr(terminals, "_BECOMES_THE_SHELL", "import time;time.sleep(.4);" + terminals._BECOMES_THE_SHELL)
+    t = kernel.terminals.open()
+    assert t.in_front() == t.proc.pid and not t.runs()
+    until(lambda: out(t).strip(), "it does not begin")
+    assert t.in_front() == t.proc.pid
