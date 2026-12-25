@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from kvlink import git_safe
+from kvlink.shown_name import shown_name
 
 MAX_DIFF_BYTES = 262_144
 GIT_TIMEOUT_S = 5.0
@@ -329,12 +330,7 @@ def build_overview_snapshot(
             mcp_servers = list(kernel.mcp_client.list_servers() or [])
         except Exception:
             mcp_servers = []
-    skins_list: list[dict[str, Any]] = []
-    if hasattr(kernel, "list_skins"):
-        try:
-            skins_list = list(kernel.list_skins() or [])
-        except Exception:
-            skins_list = []
+    skins_list = kernel.discover_skins()
 
     plugin_items: list[dict[str, Any]] = []
     for name in sorted(webmcp_tools.keys()):
@@ -404,19 +400,13 @@ def build_overview_snapshot(
 
     active_bricks = list(getattr(kernel, "active_bricks", None) or [])
     recent_logs: list[dict[str, Any]] = []
-    if hasattr(kernel, "guardrails") and hasattr(kernel.guardrails, "tail_audit"):
-        try:
-            for row in (kernel.guardrails.tail_audit(limit=24) or []):
-                if isinstance(row, dict):
-                    recent_logs.append(
-                        {
-                            "ts": row.get("ts") or row.get("timestamp") or "",
-                            "kind": str(row.get("action") or row.get("event") or "audit"),
-                            "message": str(row.get("detail") or row.get("path") or row.get("reason") or ""),
-                        }
-                    )
-        except Exception:
-            pass
+    if view is None or view.principal == "human":  # it names files that are hidden from models
+        for row in kernel.guardrails.recent_audit(limit=24):
+            why = f": {row['reason']}" if row.get("reason") else ""
+            recent_logs.append({
+                "ts": row.get("ts") or "", "kind": str(row.get("event") or "audit"),
+                "message": f"{shown_name(row.get('target') or '')} ({row.get('decision')}, {row.get('actor')}{why})",
+            })
 
     running_tasks = [t for t in bg_tasks if str(t.get("status", "")).lower() in ("running", "active", "pending")]
     active_subagents = [s for s in subagent_items if str(s.get("status", "")).lower() in ("running", "active", "busy")]
