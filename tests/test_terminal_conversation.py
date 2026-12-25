@@ -276,6 +276,26 @@ def test_an_attached_file_stands_in_it_by_name(ws: Path, texts: Texts) -> None:
     assert said(texts.asked[1])[0] == ("user", f"[Attached file: notes.txt]\n\n{FIRST}") and "river" not in str(texts.asked[1]["messages"][1:])
 
 
+def test_switch_takes_what_tree_shows_and_a_wrong_id_does_not_end_the_chat(ws: Path, texts: Texts) -> None:
+    for text in (FIRST, "Another one."):
+        kvdeck(ws, texts.url, "-p", text)
+    shown = re.search(rf"(tu_[0-9a-f]+) \(turn\): {re.escape(FIRST[:20])}", kvdeck(ws, texts.url, typed="/tree\n/quit\n"))
+    assert shown and len(shown[1]) < len("tu_12345678")
+    out = kvdeck(ws, texts.url, typed=f"/switch tu_nothing\n/switch\n/tree fork tu_nothing\n/diff-branch a b\n/switch tu_\n/switch {shown[1]}\n{SECOND}\n/quit\n")
+    assert out.count("There is no 'tu_nothing' here. /tree shows the ids") == 2 and "There is no 'a' here" in out and "Which one?" in out and "Goodbye" in out
+    assert [t for _, t in said(texts.asked[-1])][0] == FIRST and "Another one." not in str(texts.asked[-1])
+
+
+def test_an_id_that_fits_several_names_them(start: Any) -> None:
+    tree = start().session_tree
+    for n in ("tu_12345678", "tu_12399999"):
+        tree.nodes[n] = tree.head
+    assert tree.resolve_ref("tu_1234") == "tu_12345678"
+    with pytest.raises(KeyError) as several:
+        tree.resolve_ref("tu_123")
+    assert str(several.value) == "tu_123 is the beginning of several: tu_12345678, tu_12399999"
+
+
 def test_a_first_question_goes_out_as_before(start: Any) -> None:
     rt = start()
     ask(rt, FIRST)

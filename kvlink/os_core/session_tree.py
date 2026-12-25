@@ -84,6 +84,13 @@ class SessionNode:
         )
 
 
+class NotThere(KeyError):
+    """The person has named something that is not there. `str` is a line for them."""
+
+    def __str__(self) -> str:
+        return str(self.args[0])
+
+
 class SessionTree:
     """Single-file append-only JSONL directed tree of CoW KV-backed agent session states."""
 
@@ -201,13 +208,18 @@ class SessionTree:
         return self.nodes[self.head_id]
 
     def resolve_ref(self, node_id_or_bookmark: str) -> str:
-        """Resolve either a direct `node_id` or a named bookmark into a `node_id`."""
+        """A `node_id`, a bookmark, or the beginning of an id as `/tree` shows it, if only one begins so."""
         key = str(node_id_or_bookmark or "").strip()
         if key in self.nodes:
             return key
         if key in self.bookmarks and self.bookmarks[key] in self.nodes:
             return self.bookmarks[key]
-        raise KeyError(f"Unknown node_id or bookmark: {node_id_or_bookmark!r}")
+        fits = [n for n in self.nodes if n.startswith(key)] if key[2:3] == "_" and len(key) > 3 else []
+        if len(fits) == 1:
+            return fits[0]
+        if fits:
+            raise NotThere(f"{key} is the beginning of several: {', '.join(fits)}")
+        raise NotThere(f"There is no {key!r} here. /tree shows the ids and bookmarks." if key else "Which one? /tree shows the ids and bookmarks.")
 
     def append_node(
         self,

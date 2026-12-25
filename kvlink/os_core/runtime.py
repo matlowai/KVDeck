@@ -78,6 +78,7 @@ from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.hippocampal_index import HippocampalIndex
 from kvlink.studio.memory_core import (
+    CoreIntegrityError,
     CausalEvent,
     MemoryCore,
     SoulBasis,
@@ -120,7 +121,7 @@ from .disk_look import DiskLook
 from .extensions import ExtensionManager, GateDecision
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
-from .session_tree import SessionNode, SessionTree
+from .session_tree import NotThere, SessionNode, SessionTree
 from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError, text_sha as _sha12
 from .watcher import ConstitutionalWatcher, WatchReport
 
@@ -1533,7 +1534,7 @@ class KVOSRuntime:
     def yoink_brick(self, rel_path: str, *, keep_in_ram: bool = True) -> dict[str, Any]:
         """Move `rel_path` out of active VRAM into Host CPU RAM (or hard-evict if unreferenced)."""
         if rel_path not in self._handles:
-            raise KeyError(f"Brick not mounted: {rel_path!r}")
+            raise NotThere(f"{f'{shown_name(rel_path)} is not loaded' if rel_path else 'Usage: /yoink <file>'}. Loaded: {', '.join(map(shown_name, self._mounted)) or 'nothing'}.")
         self.room.forget(rel_path)
         hid = self._handles[rel_path]
         is_tail = bool(self._mounted and self._mounted[-1] == rel_path)
@@ -1574,7 +1575,7 @@ class KVOSRuntime:
         file has another text by now, that one is loaded.
         """
         if rel_path not in self._handles:
-            raise KeyError(f"Brick not known (hard-evicted or never read): {rel_path!r}")
+            raise NotThere(f"{shown_name(rel_path)} is not known here. /mount {shown_name(rel_path)} loads it." if rel_path else "Usage: /reload-brick <file>")
         self._refuse_hidden(rel_path)  # it may have been hidden while it was parked
         if self.disk.newer(rel_path):
             return {"ok": True, "recompiled": True, "changed_on_disk": True, **self.disk._load_now(rel_path)}
@@ -2619,7 +2620,7 @@ class KVOSRuntime:
         """Dispatch built-in Pi-style slash commands or dynamically loaded extension commands."""
         try:
             res = self._slash_command(line)
-        except (FileNotLoaded, FileNotFoundError, WorkspaceSecurityError, ServerBusyError) as exc:
+        except (FileNotLoaded, OSError, WorkspaceSecurityError, ServerBusyError, NotThere, CoreIntegrityError) as exc:  # a chat does not end with a wrong word
             res = {"ok": False, "error": str(exc)}
         if lines := self.room.told():
             key = "output" if res.get("output") or not res.get("error") else "error"
@@ -2631,7 +2632,7 @@ class KVOSRuntime:
         if not raw.startswith("/"):
             return {"ok": False, "error": "Not a slash command"}
         parts = raw[1:].split(None, 1)
-        cmd = parts[0].lower()
+        cmd = parts[0].lower() if parts else "help"
         arg = parts[1].strip() if len(parts) > 1 else ""
 
         if cmd == "model":
@@ -2957,7 +2958,10 @@ class KVOSRuntime:
                 "output": f"GC evicted {res['evicted_count']} unreferenced handle(s); remaining={res['remaining_handles']}",
             }
         if cmd == "mount":
-            res = self.tools.read(arg, mount_to_kv=True, person=True)
+            try:
+                res = self.tools.read(arg, mount_to_kv=True, person=True)
+            except ValueError as exc:  # no text, as a picture
+                return {"ok": False, "error": str(exc)}
             return {**res, "output": f"Mounted {res['path']} ({res['total_lines']} lines) into VRAM"}
         if cmd == "ast-mount":
             if not arg:
@@ -2971,6 +2975,8 @@ class KVOSRuntime:
             idx = 0
             while idx < len(toks):
                 if toks[idx] == "--budget" and idx + 1 < len(toks):
+                    if not toks[idx + 1].isdecimal():
+                        return {"ok": False, "error": "Usage: /ast-mount <query> [--budget N]"}
                     budget = int(toks[idx + 1])
                     idx += 2
                 else:
