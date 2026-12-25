@@ -194,7 +194,8 @@ def _in_words(service: str, address: str, key: str, exc: Exception) -> str:
             said = ""
         why = f"{who} answered HTTP {exc.code}{f': {said[:300]}' if said else ''}"
     elif isinstance(exc, OSError):
-        why = f"{who} could not be reached: {re.sub(r'^\[Errno -?[0-9]+\] ', '', str(getattr(exc, 'reason', exc)))}"
+        reason = re.sub(r"^\[Errno -?[0-9]+\] ", "", str(getattr(exc, "reason", exc)))
+        why = f"{who} could not be reached: {reason}"
     else:
         why = f"{who}: {exc}"
     return redact_secrets(why, key).strip().rstrip(".")
