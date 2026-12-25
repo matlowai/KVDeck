@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import random
 import sqlite3
 import threading
@@ -108,6 +109,7 @@ def test_a_folder_is_locked_and_opened_again(k) -> None:
 def test_how_often_is_asked_for_each_file(k, monkeypatch: pytest.MonkeyPatch) -> None:
     for i in range(40):
         (k.workspace_root / f"src/ash{i}.md").write_text(f"The ash {i} grows by the river.\n")
+    time.sleep(0.1)  # what was changed just now is read once more
     names(k)
     asked: list[str] = []
     walked: list[str] = []
@@ -115,8 +117,8 @@ def test_how_often_is_asked_for_each_file(k, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(k.guardrails, "evaluate_path_mode", lambda p: asked.append(p) or real(p))
     monkeypatch.setattr(guardrails.os.path, "realpath", lambda p, **how: walked.append(str(p)) or walk(p, **how))
     assert len(names(k)) == 30
-    # to list it, before its text may enter the index, before it is counted in the answer; the hits once more at the end
-    assert sorted({asked.count(f"src/ash{i}.md") for i in range(40)}) == [3, 4]
+    # before it is counted in the answer; the hits once more at the end. Nothing is asked again to list it or to keep it in the index
+    assert sorted({asked.count(f"src/ash{i}.md") for i in range(40)}) == [1, 2]
     if hasattr(os, "O_PATH") and os.path.isdir("/proc/self/fd"):
         assert not [p for p in walked if "ash" in p]
 

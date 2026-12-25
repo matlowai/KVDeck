@@ -27,8 +27,10 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from kvlink.paths import owner_only, without_dot_slash
 from kvlink.studio import code_names
+from kvlink.studio.file_tags import settled
 
 DEFAULT_RRF_K: int = 60
+WORD_PIECES, WORD_FILES = 500, 30  # so many get points for their words. Points for every file: the right one fell in 11 of 600 plain questions, rose in none (Dec 25)
 FEW_NAMES: int = 4  # up to here SQLite finds the files with a name faster than we do with all texts fetched (2,500 files, Dec 23)
 
 EDGE_WEIGHTS: Dict[str, float] = {
@@ -191,6 +193,10 @@ def _tags(kept: Optional[str]) -> List[str]:
     return json.loads(kept) if kept and kept != "[]" else []  # nearly every piece of a file has none
 
 
+def _text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
 class StudioMemSearchIndex:
     """Thread-safe external SQLite Hybrid GraphRAG index (`Exact + 5-arg FTS5 + 1-hop PPR`)."""
 
@@ -205,6 +211,7 @@ class StudioMemSearchIndex:
         self._lock = threading.RLock()
         self._file_fingerprints: Dict[str, Tuple[int, int, int, int, str, int]] = {}  # rel_path -> (mtime_ns, ctime_ns, size, inode, scope, cut_state)
         self._py_imports_cache: Dict[str, List[str]] = {}  # entity_id -> list[module]
+        self._fresh: Set[str] = set()  # read so soon after a change that the next one may have left the same time: read once more
         self.unread: Set[str] = set()  # files the last sync could not take in; a search cannot find anything in them
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -335,7 +342,7 @@ class StudioMemSearchIndex:
             return 0
         raw_chunks = chunk_source_text(rel_path, text)
         est_tokens = max(1, len(text) // 4)
-        sha = hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:16]
+        sha = _text_sha(text)
         now = time.time()
 
         with self._lock:
@@ -450,11 +457,13 @@ class StudioMemSearchIndex:
         max_file_bytes: Optional[int] = None,
         read: Callable[[str, Path], Optional[str]],
         cut_state: Callable[[str], int] = lambda _rel: 0,
+        unchanged: Mapping[str, Tuple[int, ...]] = {},
     ) -> Dict[str, int]:
         """Incrementally sync workspace files, pinned read-only library scopes, and import/graph edges.
 
         `read` gives the text of a file as a model may read it, None if it is not to be found by a search now. `cut_state`
-        changes when something is cut out of a file, or put back, although the file is the same.
+        changes when something is cut out of a file, or put back, although the file is the same. `unchanged`: how files are now, for
+        those where only a change of the file itself can count. If it is as it was read, no more is asked about it.
         """
         lib_set = pinned_library_files or set()
         res_map = residency_by_file or {}
@@ -464,13 +473,18 @@ class StudioMemSearchIndex:
         py_module_to_eid: Dict[str, str] = {}
 
         with self._lock:
-            held = {r["entity_id"]: (r["residency"], r["scope"]) for r in self._conn.execute("SELECT entity_id, residency, scope FROM bricks")}
+            held = {r["entity_id"]: tuple(r)[1:] for r in self._conn.execute("SELECT entity_id, residency, scope, content_sha FROM bricks")}
 
         for rel in rel_files:
             eid = f"file:{rel}"
             scope = "libraries" if rel in lib_set else "workspace"
+            known = self._file_fingerprints.get(rel)
+            as_read = (
+                known is not None and known[:4] == unchanged.get(rel) and known[4] == scope
+                and rel not in self._fresh and (eid in held or rel in self.unread)
+            )
             tags = list(tags_map.get(rel, ()))
-            if not self._guardrail_allow(rel, tags):
+            if not as_read and not self._guardrail_allow(rel, tags):
                 self.remove_brick(eid)
                 self._file_fingerprints.pop(rel, None)
                 self.unread.discard(rel)
@@ -482,7 +496,13 @@ class StudioMemSearchIndex:
                 py_module_to_eid[mod] = eid
                 if mod.endswith(".__init__"):
                     py_module_to_eid[mod[:-9]] = eid
-                py_module_to_eid[Path(rel).stem] = eid
+                py_module_to_eid[rel[:-3].rpartition("/")[2]] = eid
+
+            res = str(res_map.get(rel) or ("GEN5_READONLY" if scope == "libraries" else "TEXT_ONLY"))
+            if as_read:
+                if held.get(eid, (res, scope))[:2] != (res, scope):
+                    self._now_in(eid, res, scope)
+                continue
 
             def not_searched(note: bool = True) -> None:
                 """What was read earlier may no longer be what the file says: it goes, and the next sync reads the file again."""
@@ -492,6 +512,7 @@ class StudioMemSearchIndex:
                 (self.unread.add if note else self.unread.discard)(rel)
 
             fpath = workspace_root / rel
+            looked = time.time_ns()
             try:
                 st = os.stat(fpath)
             except (OSError, ValueError) as exc:
@@ -506,8 +527,7 @@ class StudioMemSearchIndex:
 
             # some edits keep size and time (unpacking, `touch -r`): the time of the last change of the entry and its number tell
             fp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, scope, cut_state(rel))
-            res = str(res_map.get(rel) or ("GEN5_READONLY" if scope == "libraries" else "TEXT_ONLY"))
-            if self._file_fingerprints.get(rel) != fp:
+            if known != fp or rel in self._fresh or eid not in held and rel not in self.unread:
                 try:
                     txt = read(rel, fpath.resolve(strict=False))
                 except OSError:
@@ -519,6 +539,9 @@ class StudioMemSearchIndex:
                     self.unread.add(rel)
                     continue
                 self.unread.discard(rel)
+                (self._fresh.discard if settled(max(fp[:2]), looked) else self._fresh.add)(rel)
+                if known == fp and held.get(eid, ())[2:] == (_text_sha(txt),):
+                    continue  # read once more, and nothing else was in it
                 self.replace_file_brick(
                     entity_id=eid,
                     rel_path=rel,
@@ -542,20 +565,15 @@ class StudioMemSearchIndex:
                         self._py_imports_cache[eid] = imps
                     else:
                         self._py_imports_cache.pop(eid, None)
-            elif held.get(eid, (res, scope)) != (res, scope):
-                with self._lock:
-                    self._conn.execute(
-                        "UPDATE bricks SET residency = ?, scope = ? WHERE entity_id = ?",
-                        (res, scope, eid),
-                    )
-                    self._conn.commit()
+            elif held.get(eid, (res, scope))[:2] != (res, scope):
+                self._now_in(eid, res, scope)
 
         self.unread.intersection_update(rel_files)
+        self._fresh.intersection_update(rel_files)
+        seen_eids -= {f"file:{rel}" for rel in list(self.unread)}  # what was read of them earlier may no longer be what they say
 
         # Reap deleted files
-        with self._lock:
-            existing_eids = {r["entity_id"] for r in self._conn.execute("SELECT entity_id FROM bricks").fetchall()}
-        for stale in existing_eids - seen_eids:
+        for stale in held.keys() - seen_eids:
             self.remove_brick(stale)
             self._file_fingerprints.pop(stale.removeprefix("file:"), None)
 
@@ -571,6 +589,19 @@ class StudioMemSearchIndex:
         edge_cnt = self.replace_edges(all_edges)
 
         return {"indexed_bricks": len(seen_eids), "reindexed": reindexed, "edges": edge_cnt}
+
+    def _now_in(self, eid: str, residency: str, scope: str) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE bricks SET residency = ?, scope = ? WHERE entity_id = ?", (residency, scope, eid))
+            self._conn.commit()
+
+    def has_changed(self, workspace_root: Path, rel: str) -> Optional[bool]:
+        """Whether this file is another one than when it was read. None: it is gone."""
+        try:
+            st = os.stat(workspace_root / rel)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino) != (self._file_fingerprints.get(rel) or ())[:4]
 
     def _effective_allow(self, view_allow: Optional[GuardrailPredicate]) -> GuardrailPredicate:
         if view_allow is None:
@@ -769,17 +800,22 @@ class StudioMemSearchIndex:
                     at -= len(ch["text"]) + 1
                 give(3.0 if holders else 2.0, ch)
 
-    def _fts_search(
-        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate, most: Optional[int] = 500
-    ) -> Tuple[Dict[str, float], Dict[str, List[Dict[str, Any]]]]:
+    def _fts_search(self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate) -> Tuple[Dict[str, float], Dict[str, List[int]], Set[str]]:
+        """(file -> how well its best piece fits, file -> its three best pieces, those that come last) for every file that fits and may be seen.
+
+        The best WORD_PIECES pieces give points, and more of them until WORD_FILES files have some: one long file must not take the
+        places of the others. The files after them stand behind all that have points.
+        """
         toks = list(dict.fromkeys(tokenize_code_and_prose(query)))
         if not toks or not allowed_ids:
-            return {}, {}
+            return {}, {}, set()
         fts_expr = " OR ".join(f'"{t}"' for t in toks)
-        cur = self._conn.cursor()
-        places: List[Tuple[int, float]] = []  # the best pieces of files that may be seen: hidden ones take nobody's place
+        scores: Dict[str, float] = {}
+        pieces: Dict[str, List[int]] = {}
+        last: Set[str] = set()
+        counted = 0
         try:
-            for r in cur.execute(
+            for r in self._conn.execute(
                 """
                 SELECT c.fts_rowid, c.brick_entity_id, c.path, c.tags_json, bm25(chunks_fts, 0.0, 0.0, 1.0, 3.0, 1.0) AS rank_score
                 FROM chunks_fts
@@ -789,29 +825,30 @@ class StudioMemSearchIndex:
                 """,
                 (fts_expr,),
             ):
-                if r["brick_entity_id"] in allowed_ids and allow_fn(r["path"], _tags(r["tags_json"])):
-                    places.append((r["fts_rowid"], float(r["rank_score"])))
-                    if len(places) == most:
-                        break
+                eid = r["brick_entity_id"]
+                if eid not in allowed_ids or not allow_fn(r["path"], _tags(r["tags_json"])):
+                    continue
+                if eid not in pieces:
+                    if counted >= WORD_PIECES and len(pieces) >= WORD_FILES:
+                        last.add(eid)
+                    pieces[eid], scores[eid] = [], max(0.0, 1e-6 - float(r["rank_score"]))
+                if len(pieces[eid]) < 3:
+                    pieces[eid].append(r["fts_rowid"])
+                counted += 1
         except sqlite3.OperationalError:
-            return {}, {}
+            return {}, {}, set()
+        return scores, pieces, last
 
-        texts: Dict[int, Dict[str, Any]] = {}
-        for at in range(0, len(places), 900):
-            some = [row for row, _ in places[at : at + 900]]
-            for r in cur.execute(
+    def _texts(self, pieces: Sequence[int]) -> Dict[int, Dict[str, Any]]:
+        out: Dict[int, Dict[str, Any]] = {}
+        for at in range(0, len(pieces), 900):
+            some = pieces[at : at + 900]
+            for r in self._conn.execute(
                 "SELECT fts_rowid, chunk_id, brick_entity_id, path, symbol, text, line_start, line_end, tags_json "
                 f"FROM chunks WHERE fts_rowid IN ({','.join('?' * len(some))})", some,
             ):
-                texts[r["fts_rowid"]] = dict(r)
-
-        brick_scores: Dict[str, float] = {}
-        brick_chunks: Dict[str, List[Dict[str, Any]]] = {}
-        for row, rank in places:
-            eid = texts[row]["brick_entity_id"]
-            brick_chunks.setdefault(eid, []).append({**texts[row], "rank_score": rank})
-            brick_scores[eid] = max(brick_scores.get(eid, 0.0), -rank + 1e-6)
-        return brick_scores, brick_chunks
+                out[r["fts_rowid"]] = dict(r)
+        return out
 
     def _ppr_graph_search(
         self,
@@ -937,7 +974,7 @@ class StudioMemSearchIndex:
                 }
 
             exact_scores, exact_chunks = self._exact_match_search(query, allowed_ids, allow_fn)
-            fts_scores, fts_chunks = self._fts_search(query, allowed_ids, allow_fn, None if skip + eff_k > 30 else 500)
+            fts_scores, fts_pieces, last = self._fts_search(query, allowed_ids, allow_fn)
 
             ppr_seeds: Dict[str, float] = {}
             for sid in seed_entities or ():
@@ -963,7 +1000,7 @@ class StudioMemSearchIndex:
                 for rank_idx, (eid, _raw) in enumerate(ranked, start=1):
                     if eid in excl:
                         continue
-                    contrib = cw / float(DEFAULT_RRF_K + rank_idx)
+                    contrib = cw / float(DEFAULT_RRF_K + rank_idx) * (1e-6 if cname == "fts5" and eid in last else 1.0)
                     rrf_totals[eid] = rrf_totals.get(eid, 0.0) + contrib
                     rrf_parts.setdefault(eid, {})[cname] = round(contrib, 5)
 
@@ -973,12 +1010,14 @@ class StudioMemSearchIndex:
                     rrf_parts.setdefault(eid, {})["named"] = round(points, 5)
 
             ranked_eids = sorted(rrf_totals.items(), key=lambda kv: (-kv[1], kv[0]))[skip:skip + eff_k]
+            texts = self._texts([row for eid, _ in ranked_eids for row in fts_pieces.get(eid, ())])
             hits: List[Dict[str, Any]] = []
             for eid, total_score in ranked_eids:
                 b = bricks_map[eid]
                 matched_syms: List[str] = []
-                best_ch = named_chunks.get(eid) or exact_chunks.get(eid) or (fts_chunks.get(eid)[0] if fts_chunks.get(eid) else None)
-                for ch in fts_chunks.get(eid, [])[:3]:
+                fitting = [texts[row] for row in fts_pieces.get(eid, ())]
+                best_ch = named_chunks.get(eid) or exact_chunks.get(eid) or (fitting[0] if fitting else None)
+                for ch in fitting:
                     s = str(ch.get("symbol") or "").strip()
                     if s and s not in matched_syms:
                         matched_syms.append(s)

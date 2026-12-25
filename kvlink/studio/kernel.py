@@ -849,6 +849,8 @@ class StudioKernel:
             self.mem_search_path,
             guardrail_allow=self._mem_search_base_allow,
         )
+        self._indexed_by: Any = None  # the rules and cuts that the last sync of the index went by
+        self._open_folders: tuple[str, dict[str, bool]] = ("", {})  # these rules -> folder: whether they let anybody in
 
         # L1 Hippocampal Pre-Mount Index & Sensor #2 Confidence-Gated Brick Router
         _cfg_vals = self.config_store.values()
@@ -1811,10 +1813,51 @@ class StudioKernel:
             return False
         return True
 
+    def _files_on_disk(self) -> dict[str, tuple[int, ...]]:
+        """The text files of the project as they are at this moment, in the order of `list_files`: name -> what is another one when
+        the file is another one, or nothing for a link, which can lead elsewhere while all of that stays.
+
+        The folders are read anew each time. That is not what took long (10,000 files: 0.07 s), asking the rules about every file
+        was. A list that is kept would have to hear of each change, and a write through another name of the file, or into memory,
+        or a disk that is mounted into the project say nothing.
+        """
+        rules = self.guardrails.rules_now()
+        known, asked = self._open_folders[1] if self._open_folders[0] == rules else {}, {}
+        files: dict[str, tuple[int, ...]] = {}
+        todo = [("", str(self.workspace_root))]
+        while todo:
+            above, folder = todo.pop()
+            try:
+                with os.scandir(folder) as found:
+                    entries = sorted(found, key=lambda e: e.name)
+            except OSError:
+                continue  # it has gone, or nobody may look into it
+            inner = []
+            for e in entries:
+                name = above + e.name
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name not in SKIP_DIRS:
+                            asked[name] = known[name] if name in known else self._mem_search_base_allow(name, ())
+                            if asked[name]:
+                                inner.append((name + "/", e.path))
+                    elif os.path.splitext(e.name)[1].lower() in TEXT_ENDINGS or e.name in TEXT_NAMES:
+                        st = os.stat(e.path)
+                        name.encode()
+                        if stat.S_ISREG(st.st_mode):
+                            files[name] = () if e.is_symlink() else (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+                except (OSError, UnicodeEncodeError):  # the second: its name is no text, so nobody could ask for it
+                    continue
+            todo += reversed(inner)
+        self._open_folders = rules, asked
+        return files
+
     def _sync_mem_search_index(self) -> dict[str, int]:
         """Incrementally sync visible workspace files, pinned RO libraries, and StudioGraph edges."""
-        file_entries = self.list_files(actor="human", limit=None)
-        rel_paths: list[str] = [str(f["path"]) for f in file_entries if f.get("path")]
+        with self.guardrails.one_look():
+            by = self.guardrails.rules_now(), self._cuts.look(), self._cuts.damage
+            files = self._files_on_disk()
+        rel_paths = list(files)
 
         with self._lock:
             pinned_files: set[str] = set()
@@ -1829,7 +1872,7 @@ class StudioKernel:
             staged_paths = set(self.headroom_staged.keys())
 
         for rel in sorted(pinned_files):
-            if rel not in rel_paths:
+            if rel not in files:
                 mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel)
                 if resolved is not None and mode != "deny" and resolved.is_file():
                     rel_paths.append(rel)
@@ -1865,7 +1908,8 @@ class StudioKernel:
             if s_file and d_file and s_file != d_file:
                 extra_edges.append((s_file, d_file, str(edge.get("rel") or "links"), None))
 
-        return self.mem_search.sync_from_workspace(
+        by = (*by, pinned_files)
+        done = self.mem_search.sync_from_workspace(
             self.workspace_root,
             rel_paths,
             pinned_library_files=pinned_files,
@@ -1873,7 +1917,10 @@ class StudioKernel:
             extra_edges=extra_edges,
             read=self._text_for_search,
             cut_state=self._cut_state,
+            unchanged=files if by == self._indexed_by else {},
         )
+        self._indexed_by = by
+        return done
 
     def _cut_state(self, rel: str) -> int:
         if self._cuts.empty():  # looked up on disk each time; then no path has to be worked out
@@ -1902,14 +1949,25 @@ class StudioKernel:
         view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
         """Run Mythos-hardened Hybrid GraphRAG search (`Exact + 5-arg FTS5 + Hub-Normalized 1-hop PPR`) under `CallerView`."""
-        eff_view = self.resolve_view(view, actor="agent")
-        for _ in range(3):
-            since = self.texts_so_far()
+        def now() -> tuple[CallerView, Any]:
+            return self.resolve_view(view, actor="agent"), (*self.texts_so_far(), self.guardrails.rules_now())
+
+        for again in (2, 1, 0):
+            eff_view, since = now()
             res = self._mem_search_once(query, eff_view, scope=scope, hops=hops, top_k=top_k, skip=skip, seed_entities=seed_entities)
             # A file can be hidden or cut while the search runs. Its place and the numbers come from it too, so search again.
-            if self.texts_so_far() == since and all(self.is_path_visible_in_view(str(h["path"]), eff_view) for h in res["hits"]):
-                unread = any(self.is_path_visible_in_view(rel, eff_view) for rel in list(self.mem_search.unread))
-                return {**res, "note": self.SEARCH_INCOMPLETE} if unread else res
+            if now() != (eff_view, since) or not all(self.is_path_visible_in_view(str(h["path"]), eff_view) for h in res["hits"]):
+                continue
+            changed = {str(h["path"]): self.mem_search.has_changed(self.workspace_root, str(h["path"])) for h in res["hits"]}
+            if again and any(changed.values()):
+                continue  # but what is written all the time, as a log is, counts as it was read for this question
+            res["hits"] = [h for h in res["hits"] if changed[str(h["path"])] is not None]
+            # Nobody can read a file that is shut, so nothing is said about it.
+            unread = any(
+                os.access(os.path.join(str(self.workspace_root), rel), os.R_OK) and self.is_path_visible_in_view(rel, eff_view)
+                for rel in list(self.mem_search.unread)
+            )
+            return {**res, "note": self.SEARCH_INCOMPLETE} if unread else res
         return {**res, "hits": [], "total_candidates": 0, "note": self.SEARCH_INCOMPLETE}
 
     def _mem_search_once(
@@ -1927,9 +1985,7 @@ class StudioKernel:
                 return vis_cache[key]
             ok = self.is_path_visible_in_view(rel_path, eff_view)
             if ok and eff_view.principal == "agent" and tags:
-                deny_t = set(self.guardrails.deny_tags) | set(eff_view.extra_deny_tags or ())
-                if any(t in deny_t for t in tags):
-                    ok = False
+                ok = not {plain_tag(t) for t in tags} & self._denied_tags(eff_view.extra_deny_tags)
             vis_cache[key] = ok
             return ok
 
@@ -1954,16 +2010,17 @@ class StudioKernel:
             if rel_s and _view_allow(rel_s, ()):
                 mapped_seeds.append(f"file:{rel_s}")
 
-        res = self.mem_search.search(
-            q,
-            scope=scope,
-            hops=hops,
-            top_k=top_k,
-            skip=skip,
-            seed_entities=mapped_seeds,
-            view_allow=_view_allow,
-            view_asks_all=True,
-        )
+        with self.guardrails.one_look():  # `mem_search_query` asks about the hits once more
+            res = self.mem_search.search(
+                q,
+                scope=scope,
+                hops=hops,
+                top_k=top_k,
+                skip=skip,
+                seed_entities=mapped_seeds,
+                view_allow=_view_allow,
+                view_asks_all=True,
+            )
 
         with self._lock:
             staged_set = set(self.headroom_staged.keys())
@@ -5811,6 +5868,10 @@ class StudioKernel:
 
         return None
 
+    def _denied_tags(self, more: Optional[Sequence[str]]) -> frozenset[str]:
+        also = tuple(map(str, more or ()))
+        return self.guardrails._once(("denied tags", also), lambda: frozenset(map(plain_tag, (*self.guardrails.denied_tags(), *self._lens_deny_tags(), *also))) - {""})
+
     def _is_file_tag_denied_for_agent(
         self,
         rel_posix: str,
@@ -5818,11 +5879,7 @@ class StudioKernel:
         extra_deny_tags: Optional[Sequence[str]] = None,
     ) -> tuple[bool, str]:
         """Check whether a file carries denied tags in graph entities or YAML frontmatter."""
-        extra_deny = set(self._lens_deny_tags())
-        if extra_deny_tags:
-            extra_deny.update(str(t) for t in extra_deny_tags if str(t))
-        with self.guardrails._lock:
-            denied_tags = {plain_tag(t) for t in (*self.guardrails.denied_tags(), *extra_deny)} - {""}
+        denied_tags = self._denied_tags(extra_deny_tags)
         uri = f"file://{rel_posix}"
         with self.graph._lock:
             for ent in self.graph.entities.at(uri):
@@ -5866,11 +5923,11 @@ class StudioKernel:
             self._looked.files = before
 
     def _mode_now(self, rel_path: str, view: CallerView, content: Optional[str], any_chapter: bool) -> Optional[str]:
-        eff_view = self.resolve_view(view)
+        eff_view = self.guardrails._once(("view", view), lambda: self.resolve_view(view))
         looked, key = getattr(self._looked, "files", None), (eff_view, rel_path, any_chapter)
         found = looked.get(key) if looked is not None else None
         if found is None:
-            found = self._look_at_file(rel_path, eff_view, any_chapter)
+            found = self._look_at_file(rel_path, eff_view, any_chapter, is_file=content is not None or looked is not None)
             if looked is not None:
                 looked[key] = found
         mode, rel_posix, is_file, file_passes = found
@@ -5882,16 +5939,16 @@ class StudioKernel:
             return None
         return mode
 
-    def _look_at_file(self, rel_path: str, view: CallerView, any_chapter: bool) -> tuple[Optional[str], str, bool, bool]:
+    def _look_at_file(self, rel_path: str, view: CallerView, any_chapter: bool, is_file: bool = True) -> tuple[Optional[str], str, bool, bool]:
         """What the disk says about a path: what the rules allow (None: hidden whatever its text is), its name, whether it
-        is a file, and whether the file as it is passes."""
+        is a file (`is_file`: only if that is asked), and whether the file as it is passes."""
         mode, _, resolved, rel_posix = self.guardrails.evaluate_path_mode(rel_path)
         if resolved is None or mode == "deny":
             return None, rel_posix, False, False
         if view.principal == "agent":
             if self.guardrails.is_immutable_path(rel_posix) or self.guardrails.is_locked_path(rel_posix):
                 return None, rel_posix, False, False
-        return mode, rel_posix, resolved.is_file(), self._text_passes(rel_posix, view, None, any_chapter)
+        return mode, rel_posix, is_file and resolved.is_file(), self._text_passes(rel_posix, view, None, any_chapter)
 
     def _text_passes(self, rel_posix: str, view: CallerView, text: Optional[str], any_chapter: bool) -> bool:
         """Tags and horizon, of this text or of the file as it is (None)."""
@@ -8274,7 +8331,8 @@ class StudioKernel:
         key = repr((view, self.guardrails.get_policy()))
         seen, files = self._size_of_project.get(tid) or ("", 0)
         if seen != key:  # counted once for a conversation: with thousands of files it takes a second
-            files = len(self.list_files(view=view, include_hashes=False))
+            with self.guardrails.one_look():
+                files = sum(self.is_path_visible_in_view(rel, view) for rel in self._files_on_disk())
             self._size_of_project[tid] = (key, files)
         lines = [by_search.the_project(self.workspace_root.name, files, len(shown), search, read)] if files else []
         first = dict(self._found_for.get(tid) or {})

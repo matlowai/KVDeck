@@ -1,4 +1,4 @@
-"""The search gives as many hits as are asked for. For 30 and fewer it is the search that it was."""
+"""The search gives as many hits as are asked for, and a short list is the beginning of a long one."""
 from kvlink.studio import found_files
 from kvlink.studio.adapters import OpenAIFallbackAdapter
 from kvlink.studio.coding_tools import CodingToolbox

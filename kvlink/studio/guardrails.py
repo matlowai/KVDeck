@@ -978,7 +978,7 @@ class GuardrailsEngine:
         finally:
             self._pass.seen = None
 
-    def _once(self, what: str, make: Callable[[], Any]) -> Any:
+    def _once(self, what: Any, make: Callable[[], Any]) -> Any:
         seen = getattr(self._pass, "seen", None)
         if seen is None:
             return make()
@@ -1621,9 +1621,7 @@ class GuardrailsEngine:
         return resolved, res_rel, lex_rel
 
     def is_immutable_path(self, rel_posix: str) -> bool:
-        with self._lock:
-            patterns = tuple(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)
-        return fits_any(rel_posix, patterns)
+        return fits_any(rel_posix, self._once("immutable", lambda: tuple(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)))
 
     def is_locked_by_name(self, rel_posix: str) -> bool:
         """Whether the person locked this one file, not a folder or a pattern that it was in."""
@@ -1677,6 +1675,15 @@ class GuardrailsEngine:
                 (list(self._floor.get("rules") or []), str(self._floor.get("default_file_mode") or "rw")),
                 (list(self._policy.get("rules") or []), str(self._policy.get("default_file_mode") or "ro")), *self._also,
             ]
+
+    def rules_now(self) -> str:
+        """Everything that decides which names are hidden, as one text: while it is the same, so are the answers for a name."""
+        def words() -> str:
+            with self._lock:
+                self._look_again()
+                p = self._policy
+                return repr((self._rule_sets(), self.denied_tags(), p.get("locked_paths"), p.get("shown_paths"), p.get("horizon_rank"), sorted(self._damaged)))
+        return str(self._once("words", words))
 
     def _hides(self, names: Sequence[str], sets: Sequence[tuple[list[dict[str, Any]], str]]) -> bool:
         """Whether these rules or a lock hide a file from models. `names`: the file's own, and where a link leads."""
@@ -1842,10 +1849,8 @@ class GuardrailsEngine:
         )):
             eff_mode, eff_reason = "confirm_write", WHY
 
-        if any(self.is_immutable_path(rel) for rel in candidates):
-            if eff_mode in ("rw", "confirm_write"):
-                eff_mode = "ro"
-                eff_reason = "Immutable policy/system path"
+        if eff_mode in ("rw", "confirm_write") and any(self.is_immutable_path(rel) for rel in candidates):
+            eff_mode, eff_reason = "ro", "Immutable policy/system path"
         return eff_mode, eff_reason, resolved, res_rel
 
     def check_file_access(

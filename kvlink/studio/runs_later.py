@@ -41,9 +41,14 @@ _THESE = re.compile(rf"(?:.*/)?(?:(?:{'|'.join(_FOLDERS)})(?:/.*)?|(?:{'|'.join(
 WHY = "It runs by itself later"
 
 
+@lru_cache(maxsize=1 << 14)
+def _runs_later(name: str) -> bool:
+    return bool(_THESE.fullmatch(unicodedata.normalize("NFC", name).replace("\\", "/").strip("/").lower()))
+
+
 def runs_later(names: Iterable[str]) -> bool:
     """By the name alone, also in capitals: some systems do not tell .VSCode from .vscode."""
-    return any(_THESE.fullmatch(unicodedata.normalize("NFC", n).replace("\\", "/").strip("/").lower()) for n in names)
+    return any(map(_runs_later, names))
 
 
 def hooks_folder(root: Path) -> Optional[str]:
