@@ -1,6 +1,6 @@
 # Bricks on real codebases
 
-**KVDeck as it is now, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. Details in [the newest run](#the-newest-run-kvdeck-as-it-is-now).
+**KVDeck as it is now, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. At most 24,000 tokens of files were loaded, and our test script asked the server directly: this shows how well stored files are read, not how well the whole program finds them. Details in [the newest run](#the-newest-run-kvdeck-as-it-is-now).
 
 The numbers on this page come from Studio's way of loading files. The terminal program `kvdeck chat` used the old rule until December 23; [now it loads files as Studio does](#the-terminal-chat). In Pi, KVDeck works with text and joins no stored files.
 
@@ -81,7 +81,9 @@ Our earlier tests used made-up files, or real files that we had picked because t
 | pytest | 201,344 | 109 | 109 | 93 |
 | **Of 480** | | **439** | **441** | **351** |
 
-For 34 of the 480 questions the script had not loaded a file that was needed. Nobody could answer those. Of the other 446, the new rule got 439, normal reading 441, the old rule 351. **So choosing the right files now costs more answers than the bricks do.**
+For 34 of the 480 questions the script had not loaded a file that was needed. Nobody could answer those. Of the other 446, the new rule got 439, normal reading 441, the old rule 351.
+
+**Correction, December 24, 2026:** here stood that choosing the right files now costs more answers than the bricks do. That was a limit of our own test. The script chose the files, not KVDeck, and let in at most 24,000 tokens. Counted again from the plans, without asking the model: with the same ranking and 48,000 tokens a needed file is missing for 6 of 840 questions, not for 46. How well KVDeck itself finds files in whole projects is being measured now.
 
 ## Where the old rule broke
 
@@ -145,6 +147,8 @@ One to three people work on four real projects (Flask, pytest, Django, image-to-
 | All together | 80 | 0.18 / 0.21 | 0.30 / 0.29 | 1.53 / 1.65 |
 | All together, to the end of the answer | 80 | 0.78 / 0.85 | 0.76 / 0.74 | 2.05 / 2.18 |
 
+**What is not in these seconds** (added December 24, 2026): the work KVDeck does itself before it sends a question. The script did that part beforehand. With one person it should change little. With eight people at one KVDeck it may use up the lead in ordinary work that is told below. We will measure it through the whole program.
+
 The first number is the server mode that KVDeck starts (`throughput`), the second the server's own default (`balanced`). For "all together" the difference could be chance in both modes.
 
 **What KVDeck needs beforehand:** it had read every project once, 8 to 38 seconds each. That is not in the table.
@@ -153,7 +157,7 @@ The first number is the server mode that KVDeck starts (`throughput`), the secon
 
 **Eight people at once:** in ordinary work 0.43 / 0.39 s with KVDeck and 0.69 / 0.80 s with the cache, which could be chance too (56 questions). In projects full of look-alikes, with half the files changed before every question, KVDeck is clearly slower: 17.5 / 19.5 s against 8.6 / 10.1 s (27 questions). This is the case we do worst.
 
-**Right answers:** in the run these sessions come from, KVDeck had 802 of 862 right and normal reading 801. When we read the misses after an edit, half of them were faults of our own test: right answers refused for their wording, or questions without a sensible answer. Counted again without those it is 808 and 811 of 845.
+**Right answers:** in the run these sessions come from, KVDeck had 802 of 862 right and normal reading 801, over many projects and some stories. On the four projects named above alone it was 256 and 258 of 266. In all of them the needed file was loaded. When we read the misses after an edit, half of them were faults of our own test: right answers refused for their wording, or questions without a sensible answer. Counted again without those it is 808 and 811 of 845.
 
 ## One weakness at a time
 
