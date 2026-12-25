@@ -7,7 +7,15 @@ from typing import Any, Iterator
 
 import pytest
 
+from kvlink import host_memory
 from kvlink.studio import cloud_lists
+
+
+@pytest.fixture(autouse=True)
+def no_limit_of_this_run(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """The pretended model servers run inside the tests. What the tests themselves may use is not their limit."""
+    if not getattr(request.module, "LIMITS_ARE_TESTED", False):
+        monkeypatch.setattr(host_memory, "limit_room", lambda pid: None)
 
 
 @pytest.fixture(autouse=True)

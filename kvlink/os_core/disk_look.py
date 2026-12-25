@@ -249,6 +249,7 @@ class DiskLook:
         waiting = [lid for lid in wait if lid not in rt._mounted]
         if parked := [lid for lid in waiting if lid in rt._handles]:
             room._aside.update(parked)
+            room._in_a_line.update(parked)  # with the line below
             room._moves.append(parked)
 
         news = [

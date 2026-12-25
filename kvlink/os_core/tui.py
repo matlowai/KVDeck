@@ -767,7 +767,7 @@ class KVDeckTUI:
             "  /mcp [list|experts|discover <q>|reload|savings]  Progressive-disclosure MCP Tool Experts",
             "  /tree [id | fork [id] [label] | filter [mode] | label <name>]  Visual ASCII session DAG",
             "  /new                            Begin a new conversation; loaded files stay",
-            "  /back                           Bring back the files that left a full card last, and keep them",
+            "  /back [all|list]                Bring back the files that left a full card last, or all of them, or show them",
             "  /think                          Toggle collapsible <think> reasoning display",
             "  /reload                         Hot-reload .kv_os/extensions/*.py, rules, skills & MCP",
             "  /quit                           Exit interactive session cleanly",

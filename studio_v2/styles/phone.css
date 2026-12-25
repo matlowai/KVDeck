@@ -80,6 +80,8 @@
   .msg-row .msg-hover-bar { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 6px; padding-right: 26px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
   .msg-act-btn, .msg-export-select { flex: none; min-height: 40px !important; padding: 0 12px; font-size: 13.5px !important; }
   .msg-think summary { display: flex; align-items: center; font-size: 13.5px; }
+  .msg-without { font-size: 13.5px; }
+  .msg-without summary { min-height: 40px; padding: 10px 0; }
 
   /* writing row above, tools below: a long question is not a narrow strip */
   .composer-dock, .chat-stage.has-messages .composer-dock { gap: 6px; }

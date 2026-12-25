@@ -3272,6 +3272,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, res)
             return
 
+        if path == "/api/studio/kv/bring_back":
+            files = body.get("files")
+            if view.principal != "human" or not isinstance(files, list) or not files:
+                self.send_json(400, {"ok": False, "error": "'files' is needed, a list of names, from the person"})
+                return
+            self.send_json(200, self.kernel.bring_back([str(f) for f in files]))
+            return
+
         if path == "/api/studio/loop-breaker":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})

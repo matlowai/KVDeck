@@ -1411,6 +1411,13 @@ input[type="radio"] {
 
 .turn-actions { display: flex; gap: 4px; }
 
+.msg-without { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
+.msg-without summary { cursor: pointer; }
+.msg-without p { margin: 6px 0; line-height: 1.5; }
+.msg-without ul { margin: 6px 0; padding-left: 18px; max-height: 180px; overflow: auto; }
+.msg-without li { overflow-wrap: anywhere; }
+.msg-without button { margin-right: 6px; }
+
 .composer-wrap {
   position: relative;
   border-top: 1px solid var(--border);

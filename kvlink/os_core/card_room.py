@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Collection, Optional, TypeVar
 
+from kvlink.shown_name import shown_name
 from kvlink.studio import full_card
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, KV_BYTES_PER_PAGE, ServerBusyError
 
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 TRIES = 4  # a refused request is sent so often at most, each time after more files have left
+MOST_NAMES = 3
 BATCH = 12  # bricks moved with one request, as in the studio
 
 
@@ -28,6 +30,8 @@ class CardRoom:
         self._stay: set[str] = set()  # brought back by the person with /back
         self._moves: list[list[str]] = []  # for /back, the last one at the end
         self._untold: list[str] = []
+        self._said_without: list[str] = []  # the files that the person knows are missing in this answer
+        self._in_a_line: set[str] = set()  # those that another line for this question is about
         self.answer = DEFAULT_THINKING_MAX_TOKENS
 
     # What is aside
@@ -55,12 +59,24 @@ class CardRoom:
         lines, self._untold = self._untold, []
         return lines
 
+    def say_without(self) -> None:
+        """For the person, before the answer: which loaded files it is made without. Once for a question, again if it is others.
+
+        Not if another line has just said it of all of them. If it did of some, the number is that of all and the others come first."""
+        aside = self.aside()
+        if set(aside) - self._in_a_line and aside != self._said_without:
+            names = ", ".join(map(shown_name, sorted(aside, key=self._in_a_line.__contains__)[:MOST_NAMES]))
+            more = len(aside) - MOST_NAMES
+            said = full_card.without(aside, self._rt._mounted)["text"]
+            self.tell(f"{said}: {names}" + (f" and {more} more. /back list shows them, /back all brings them back." if more > 0 else ". /back all brings them back."))
+        self._said_without = aside
+
     # Before a question
 
     def new_question(self, text: str, *, more: bool = False) -> None:
         """`more`: the person adds this to the question that is being answered."""
         if not more:
-            self._needed = set()
+            self._needed, self._said_without, self._in_a_line = set(), [], set()
         rt = self._rt
         lids = [*rt._mounted, *self.aside()]
         named = set(full_card.named_in(text, {lid.partition("::")[0] for lid in lids}))
@@ -91,14 +107,21 @@ class CardRoom:
             if self._rt.tools.may_refresh(lid.partition("::")[0]):  # a hidden name is not told to the model
                 self._rt._pending_notices.append(str(exc))
 
-    def bring_back(self) -> dict[str, Any]:
-        """`/back`: the files of the last line come back and stay. Others leave if there is no room for all."""
-        while self._moves:
+    def bring_back(self, which: str = "") -> dict[str, Any]:
+        """`/back`: the files of the last line come back and stay. Others leave if there is no room for all.
+
+        `/back all`: every file that is put aside. `/back list` only shows them."""
+        if which not in ("", "all", "list"):
+            return {"ok": False, "error": "Usage: /back, /back all or /back list. One file: /reload-brick FILE, or name it in a question."}
+        lids = self.aside() if which else []
+        if which == "list" and lids:
+            return {"ok": True, "output": "\n".join(["Loaded, but not on the card now:", *(f"  {shown_name(lid)}" for lid in lids)])}
+        while self._moves and not lids:
             lids = [lid for lid in self._moves.pop() if lid in self.aside()]
-            if lids:
-                break
-        else:
+        if not lids:
             return {"ok": True, "output": "No file is put aside."}
+        if which:
+            self._moves, self._stay = [], set()  # only these: if all had to stay, the next question would find no room
         self._stay.update(lids)
         back, failed = [], []
         for lid in lids:

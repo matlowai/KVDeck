@@ -20,6 +20,7 @@ import { initTutorials } from "/tutorials.js";
 import { initConfigAndReflectionUI } from "/config_reflection_ui.js";
 import { initChimeraVoiceUI } from "/chimera_voice_ui.js";
 import { initChimeraChatUX } from "/chimera_chat_ux.js";
+import { wireWithout, withoutHtml } from "/v2/modules/without_files.js";
 
 const sdk = createStudioSDK();
 let oscilloscopeCtrl = null;
@@ -2309,6 +2310,7 @@ function renderChatHistory(st) {
             <div class="assistant-md">${renderChatMarkdown(t.assistant)}</div>
             ${t.receipt?.stopped ? `<span class="muted-label">Stopped</span>` : ""}
             ${r.answered_by ? `<span class="muted-label">${esc(`${r.answered_by.name} · ${r.answered_by.model}`)}</span>` : ""}
+            ${withoutHtml(r.without, t.id)}
             <div class="turn-footer">
               <div class="turn-forensics-meta">
                 <span>${r.ttft_ms ? `TTFT ${r.ttft_ms}ms · ` : ""}${r.decode_tps ? `${r.decode_tps} tok/s · ` : ""}${r.completion_tokens || 0}t · max ${r.max_tokens || 65536}${r.cutoff ? " · ⚠ CUTOFF" : ""}</span>
@@ -2535,6 +2537,7 @@ async function sendChatMessage(explicitMsg = null) {
           }
           const r = d.turn?.receipt;
           if (r) {
+            contentEl.insertAdjacentHTML("afterend", withoutHtml(r.without, d.turn.id));
             if (r.kvlink_loop) updateLoopPill(r.kvlink_loop);
             const loopStr = r.p_loop !== null && r.p_loop !== undefined ? ` · p_loop ${Number(r.p_loop).toFixed(2)}` : "";
             metaEl.textContent = `TTFT ${r.ttft_ms}ms · ${r.decode_tps} tok/s · ${r.completion_tokens}t · compose ${r.compose_ms}ms${loopStr}`;
@@ -3298,6 +3301,7 @@ function wireEvents() {
     showBreadcrumb(`🤖 Agent piloted ${name}(${JSON.stringify(args)})`);
   });
 
+  if ($("#chat-messages")) wireWithout($("#chat-messages"), (files) => sdk.events.bringBack(files));
   sdk.onEvent("card_full", (d) => showBreadcrumb(d.text, d.undo_event_id));
 
   sdk.onEvent("ttl_evicted", (d) => {

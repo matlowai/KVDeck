@@ -1134,6 +1134,9 @@ class KVOSRuntime:
         res = park(handles)
         if not res["whole"]:
             self._stripped_handles.update(handles)
+        if res.get("status") == 507:  # no memory for them there: they leave the card all the same, and are compiled when needed
+            for h in handles:
+                self._evict_exact_handle_safe(h)
         return res
 
     def _bring_back(self, handle: str) -> bool:
@@ -2508,6 +2511,7 @@ class KVOSRuntime:
         except ServerBusyError:
             yield from self._card_lines()
             raise
+        self.room.say_without()
         yield from self._card_lines()
         eff_compose = self._last_compose_mode
 
@@ -2987,7 +2991,7 @@ class KVOSRuntime:
                 return {**res, "output": f"Compiled {arg} again, behind the files that are mounted now"}
             return {**res, "output": f"Reloaded {arg} from RAM_WARM -> VRAM"}
         if cmd == "back":
-            return self.room.bring_back()
+            return self.room.bring_back(arg.strip())
         if cmd == "reload":
             res = self.extensions.reload()
             w_res = self.watcher.reload_custom_rules()

@@ -36,6 +36,21 @@ def left_out_text(names: Sequence[str]) -> str:
     return f"{few} {'is' if one else 'are'} not, or not whole, in front of the agent. It knows {'its name' if one else 'their names'} and can read {'it' if one else 'them'}."
 
 
+def without(aside: Iterable[str], loaded: Collection[str], read: Collection[str] = ()) -> dict[str, Any]:
+    """What an answer is made without, for the person: empty if nothing is missing. `read`: files whose text a tool has given."""
+    aside = [f for f in dict.fromkeys(aside) if f not in loaded]
+    files = sorted(f for f in aside if f not in read)
+    of = len(set(loaded)) + len(aside)
+    return {"files": files, "of": of, "text": f"Without {len(files)} of {of} loaded files"} if files else {}
+
+
+def back_text(back: int, asked: int) -> str:
+    """After the person has asked for files that were put aside."""
+    if back == asked:
+        return "Loaded again. The next question has " + ("it." if asked == 1 else "them.")
+    return f"{back} of {asked} files are loaded now. The others were taken out or cannot be loaded."
+
+
 def pages_of(brick: Mapping[str, Any], page: int) -> int:
     return -(-int(brick.get("tokens") or 0) // page)
 
@@ -95,7 +110,7 @@ def moved_text(in_memory: int, off_card: int) -> str:
     if not off_card:
         return f"Card full: {files} moved to the computer's memory."
     if not in_memory:
-        return f"Card full: {files} taken off the card and will be read again when needed (the computer's memory has no room)."
+        return f"Card full: {files} taken off the card and will be read again when needed (there is no memory left for them)."
     return f"Card full: {files} moved, {in_memory} to the computer's memory. The other {off_card} will be read again when needed."
 
 

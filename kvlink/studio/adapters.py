@@ -1173,6 +1173,20 @@ def _inspect_helios_cgroup(port: int = 8010, proc_root: Path = Path("/proc"), cg
     }
 
 
+_THIS_THREAD = threading.local()
+
+
+@contextlib.contextmanager
+def without_process_search() -> Iterator[None]:
+    """For the way of a question, where no one reads it: `vram_map` does not look for the server's process among all
+    programs of the computer. It says "unavailable" instead. The panel asks outside this block and gets it looked up."""
+    before, _THIS_THREAD.no_search = getattr(_THIS_THREAD, "no_search", False), True
+    try:
+        yield
+    finally:
+        _THIS_THREAD.no_search = before
+
+
 def _read_nvme_disk_usage(nvme_root: Path = DEFAULT_NVME_ROOT, fallback_root: Optional[Path] = None) -> dict[str, Any]:
     """Read configured NVMe storage root (or fallback path in tests) disk capacity & free space."""
     target = nvme_root
@@ -1517,6 +1531,7 @@ class HeliosAdapter:
     """Live Flare/Helios GPU 0 KVDeck Adapter (`http://127.0.0.1:8010`)."""
 
     name: str = "helios"
+    _server_pid: tuple[Optional[int], float] = (None, float("-inf"))  # the server's program here, and when it was looked for
     supports_kv_bricks: bool = True
     supports_brick_ids: bool = True
 
@@ -1833,18 +1848,41 @@ class HeliosAdapter:
         rows = said.get("data", said).get("bricks")
         return {str(r["brick_id"]): r for r in rows} if isinstance(rows, list) else None
 
+    def server_room(self) -> Optional[int]:
+        """By how many bytes the server may still grow. None: no limit is known.
+
+        It says so itself, if it is new enough. Else, for a server here, the limit that is set for its program counts. An older
+        server elsewhere decides alone.
+        """
+        said = self.metrics().get("flare_kvlink_ram_room_bytes")
+        here = urllib.parse.urlparse(self.base_url).hostname in ("127.0.0.1", "localhost", "::1")
+        if said is not None or not here:
+            return None if said is None else int(said)
+        pid, seen = self._server_pid
+        # Looking through all programs takes 30 ms and files are moved one by one. A server that was started anew has another number.
+        if not (host_memory.PROC / str(pid)).exists() if pid else time.monotonic() - seen > 60:
+            pid = host_memory.pid_at_port(self._parsed_port())
+            self._server_pid = (pid, time.monotonic())
+        room = None if pid is None else host_memory.limit_room(pid)
+        return None if room is None else max(0, room - host_memory.LIMIT_SPARE)
+
     def park_bricks(self, handles: list[str], immutable: bool = True, strip: bool = True) -> dict[str, Any]:
         """Move bricks to the computer's memory with their recurrent states, so that the same bricks come back.
 
         They leave without the states when memory would fall under its reserve or the server refuses, and are then compiled
-        again before their next use; with `strip=False` they then stay where they are. `there` is the server's list afterwards: short of memory, it deletes bricks silently.
+        again before their next use; with `strip=False`, or if the server may not grow by so much either, they stay where they are. `there` is the server's list afterwards: short of memory, it deletes bricks silently.
         """
         before = self.brick_rows() or {}
         sizes = [int((before.get(h) or {}).get("vram_bytes") or 0) for h in handles]
         here = urllib.parse.urlparse(self.base_url).hostname in ("127.0.0.1", "localhost", "::1")
-        whole = all(sizes) and (not here or host_memory.room_above_floor(sum(sizes)))  # elsewhere only the server can tell
+        whole = all(sizes) and (not here or host_memory.room_above_floor(sum(sizes)))
+        room = self.server_room()
+        whole = whole and (room is None or sum(sizes) <= room)
         if not whole and not strip:
             return {"ok": False, "whole": False, "there": before}
+        text = sum(int((before.get(h) or {}).get("n_pages") or 0) for h in handles) * KV_BYTES_PER_PAGE
+        if not whole and room is not None and text > room:
+            return {"ok": False, "status": 507, "whole": False, "there": before, "error": "There is no memory left for it. Taken out of the deck, it is read again when needed."}
         res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=not whole)
         if strip and whole and not res["ok"] and res["status"] != 404:
             res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=True)
@@ -2154,6 +2192,7 @@ class HeliosAdapter:
             "flare_free_request_slots",
             "flare_pending_requests",
             "flare_host_cache_memory_bytes",
+            "flare_kvlink_ram_room_bytes",
         }
         out: dict[str, Any] = {}
         try:
@@ -2324,7 +2363,10 @@ class HeliosAdapter:
 
         # Bar 2: Host DDR5 RAM + Helios Linux cgroup
         host_ram = _read_host_meminfo()
-        helios_cgroup = _inspect_helios_cgroup(port=self._parsed_port())
+        helios_cgroup = (
+            {"pid": None, "cgroup_path": None, "used_mib": None, "cap_mib": None, "swap_cap_bytes": None, "provenance": "unavailable"}
+            if getattr(_THIS_THREAD, "no_search", False) else _inspect_helios_cgroup(port=self._parsed_port())
+        )
         host_cache_mib: Optional[float] = (
             round(float(gm["flare_host_cache_memory_bytes"]) / (1024.0 * 1024.0), 1)
             if "flare_host_cache_memory_bytes" in gm
@@ -2664,6 +2706,8 @@ class HeliosAdapter:
                 st, res = self._post("/v1/kv/extract", payload, timeout=180)
             if st == 500 and "was not published in cache" in str(res):  # the server lost a race with other requests
                 st, res = self._post("/v1/kv/extract", payload, timeout=180)
+            if st == 500 and "published only" in str(res) and self._read_as_front(payload):
+                st, res = self._post("/v1/kv/extract", payload, timeout=180)
             wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
             if st != 200:
                 raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
@@ -2717,6 +2761,21 @@ class HeliosAdapter:
                 page_count=pages,
             )
             return info
+
+    def _read_as_front(self, payload: dict[str, Any]) -> bool:
+        """Make the server read a text again that it has refused with "published only X of Y tokens".
+
+        It then remembers the state one token behind the text, but not the one at its end. It goes on behind the end, finds
+        no state there, and refuses at every try. As the front of another brick the text is read up to its end and that state
+        is kept. The other brick is given back at once. Emptying the server's cache would help too, but it takes the
+        beginnings of all conversations with it, also those of others who use the server.
+        """
+        helper = f"{payload['brick_id']}_again"
+        front = (payload.get("primer_text") or "") + payload["body_text"]
+        st, _ = self._post("/v1/kv/extract", {**payload, "brick_id": helper, "primer_text": front, "body_text": "again " * 80}, timeout=180)
+        if st == 200:
+            self._post("/v1/kv/evict", {"brick_ids": [helper]}, timeout=30)
+        return st == 200
 
     def patch_brick(
         self,

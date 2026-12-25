@@ -348,6 +348,11 @@ export const api = {
     return requestJson("/api/studio/undo", { method: "POST", body: eventId ? { event_id: eventId } : {} });
   },
 
+  /** Files that had to leave a full card. */
+  bringBack(files) {
+    return requestJson("/api/studio/kv/bring_back", { method: "POST", body: { files } });
+  },
+
   resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false } = {}) {
     return requestJson("/api/studio/approval", {
       method: "POST",

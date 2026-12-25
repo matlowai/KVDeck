@@ -68,6 +68,7 @@ from kvlink.studio.adapters import (
     ServerBusyError,
     _ReaderPlan,
     _sanitize_brick_body_text,
+    without_process_search,
     KVBackendAdapter,
     OpenAIFallbackAdapter,
     enforce_thinking_max_tokens,
@@ -688,6 +689,7 @@ class StudioKernel:
         self._last_kvlink_sample: Optional[dict[str, Any]] = None
         self.t3_tombstones: list[str] = []
         self._chat_ctx = threading.local()
+        self._looked = threading.local()  # see `_looking`
         self.bus_revision: int = 1
         self._file_revisions: dict[str, int] = {}
         self._numbers: dict[str, tuple[int, int]] = {}  # of files that the person opened or KVDeck wrote (device, inode)
@@ -4753,9 +4755,7 @@ class StudioKernel:
                 pass
         elif kind == "kv_room":
             self._stay.update(rev["ids"])
-            self.call_back(rev["ids"], self.resolve_view(None, actor="human"))
-            self.make_room()
-            self._try_sync_kv_nonfatal()
+            self._load_again(rev["ids"])
         elif kind == "graph_reorder":
             self.graph.restore_contains_edges(
                 rev["parent_id"],
@@ -5617,28 +5617,57 @@ class StudioKernel:
         with self.guardrails.one_look():
             return self._mode_now(rel_path, view, content, any_chapter)
 
+    @contextlib.contextmanager
+    def _looking(self, looked: Optional[dict[Any, Any]]) -> Iterator[None]:
+        """In this block a file is looked at on disk once. What was found is kept in `looked` and serves this block and later
+        ones with the same dict; a text that is handed in is judged each time. For putting a question together: a compile
+        empties `looked`, and `hidden_since` right before sending stays outside. Never hold across a `yield`.
+        """
+        before, self._looked.files = getattr(self._looked, "files", None), looked
+        try:
+            yield
+        finally:
+            self._looked.files = before
+
     def _mode_now(self, rel_path: str, view: CallerView, content: Optional[str], any_chapter: bool) -> Optional[str]:
         eff_view = self.resolve_view(view)
+        looked, key = getattr(self._looked, "files", None), (eff_view, rel_path, any_chapter)
+        found = looked.get(key) if looked is not None else None
+        if found is None:
+            found = self._look_at_file(rel_path, eff_view, any_chapter)
+            if looked is not None:
+                looked[key] = found
+        mode, rel_posix, is_file, file_passes = found
+        if content is None:
+            return mode if file_passes else None
+        # Text that is mounted can be older than the file: a file that was locked since then is hidden now.
+        # So both have to pass, the text that was handed in and the file as it is.
+        if not self._text_passes(rel_posix, eff_view, content, any_chapter) or is_file and not file_passes:
+            return None
+        return mode
+
+    def _look_at_file(self, rel_path: str, view: CallerView, any_chapter: bool) -> tuple[Optional[str], str, bool, bool]:
+        """What the disk says about a path: what the rules allow (None: hidden whatever its text is), its name, whether it
+        is a file, and whether the file as it is passes."""
         mode, _, resolved, rel_posix = self.guardrails.evaluate_path_mode(rel_path)
         if resolved is None or mode == "deny":
-            return None
-        if eff_view.principal == "agent":
+            return None, rel_posix, False, False
+        if view.principal == "agent":
             if self.guardrails.is_immutable_path(rel_posix) or self.guardrails.is_locked_path(rel_posix):
-                return None
-        # Text that is mounted can be older than the file: a file that was locked since then is hidden now.
-        # So both have to pass, the text that was handed in and the file as it is (None).
-        for text in (content, None) if content is not None and resolved.is_file() else (content,):
-            if eff_view.principal == "agent":
-                tag_denied, _ = self._is_file_tag_denied_for_agent(
-                    rel_posix, content=text, extra_deny_tags=eff_view.extra_deny_tags
-                )
-                if tag_denied:
-                    return None
-            if eff_view.horizon_rank is not None and not any_chapter:
-                rank = self.resolve_item_rank(rel_posix=rel_posix, content=text)
-                if rank is None or rank > eff_view.horizon_rank:
-                    return None
-        return mode
+                return None, rel_posix, False, False
+        return mode, rel_posix, resolved.is_file(), self._text_passes(rel_posix, view, None, any_chapter)
+
+    def _text_passes(self, rel_posix: str, view: CallerView, text: Optional[str], any_chapter: bool) -> bool:
+        """Tags and horizon, of this text or of the file as it is (None)."""
+        if view.principal == "agent":
+            tag_denied, _ = self._is_file_tag_denied_for_agent(rel_posix, content=text, extra_deny_tags=view.extra_deny_tags)
+            if tag_denied:
+                return False
+        if view.horizon_rank is not None and not any_chapter:
+            rank = self.resolve_item_rank(rel_posix=rel_posix, content=text)
+            if rank is None or rank > view.horizon_rank:
+                return False
+        return True
 
     # ------------------------------------------------------------------
     # What a model may see. Whoever pressed the button: these are the rules of the conversation that the model works for.
@@ -9455,7 +9484,8 @@ class StudioKernel:
         if self._not_forgotten:
             self._finish_forgetting()
         if override_bricks is None and (for_question or self._active_coding_runners):
-            res = self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
+            with without_process_search():
+                res = self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
             self._asked_model = (self.adapter, model_id)
             self.on_save.asked({str(m["helios_brick_id"]) for m in res["brick_meta"]})
             return res
@@ -9605,6 +9635,23 @@ class StudioKernel:
                     with self._lock:
                         if i in self.vault_bricks:
                             self.vault_bricks[i]["residency"] = before
+
+    def _load_again(self, ids: Collection[str]) -> None:
+        self.call_back(ids, self.resolve_view(None, actor="human"))
+        self.make_room()
+        self._try_sync_kv_nonfatal()
+
+    def bring_back(self, files: Collection[str]) -> dict[str, Any]:
+        """The person wants files back that had to leave a full card. They stay, and others leave if there is no room for all."""
+        wanted = {str(f) for f in files}
+        with self._lock:
+            ids = [i for i, b in self.vault_bricks.items() if b.get("aside") and wanted & set(_files_of(b))]
+            if ids:
+                self._stay = set(ids)  # only the last ones: if all had to stay, the next question would find no room
+        if ids:
+            self._load_again(ids)
+        here = wanted & self.loaded_files(self.resolve_view(None, actor="human"))
+        return {"ok": True, "back": sorted(here), "text": full_card.back_text(len(here), len(wanted))}
 
     def make_room(self, said: Optional[Mapping[str, Any]] = None, answer: int = 0, refused: int = 0) -> None:
         """Take files off a full card until the question fits. Tells it in one line with a way back.
@@ -9992,6 +10039,8 @@ class StudioKernel:
                         continue
                     ex_wall_ms = (time.perf_counter() - t_ex) * 1000.0
                     new_hid = info["helios_brick_id"]
+                    if not info.get("cached") and (looked := getattr(self._looked, "files", None)):
+                        looked.clear()  # a compile takes long: every file is looked at again
                     # Only a changed text is an edit; the same text behind another front is a plain compile.
                     text_changed = bool(prev_hid) and prev_key is not None and prev_key[0] != cur_key[0]
                     ex_kind = "patch" if (is_patch_pending or text_changed) else "extract"
@@ -14785,6 +14834,7 @@ class StudioKernel:
         read_files: set[str] = set()  # whose text is in the transcript
         found_files: set[str] = set()  # read or found by any tool
         room_seen = len(self.room_told)
+        without: dict[str, Any] = {}  # loaded files that had to leave a full card and are not in this answer
         here = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_of(b)}
         named = set(full_card.named_in(cleaned_msg, here))
         tool_calls_log: list[dict[str, Any]] = []
@@ -14845,6 +14895,7 @@ class StudioKernel:
                 )
                 for attempt in range(MOST_ATTEMPTS):
                     before = self.texts_so_far()
+                    looked: dict[Any, Any] = {}  # each file is looked at once while this attempt is put together (`_looking`)
                     said = (health.get("gpu_metrics") or {}) if use_native_kv and round_idx == attempt == 0 else None
                     room = self.room_for_question(gen_id, named | found_files, chat_view, said, eff_max_tokens) if answerer is None else contextlib.nullcontext()
                     if not use_native_kv:
@@ -14854,13 +14905,15 @@ class StudioKernel:
                         # Filter active_bricks through CallerView BEFORE both sync_kv AND inline micro-bricks!
                         with room, self._chat_scope(tid, is_ephemeral):
                             files = self.loaded_files(chat_view) | read_files
-                            mount_info = self.sync_kv(
-                                model_id=model_id,
-                                view=chat_view,
-                                skip_mount=adapter_supports_brick_ids,
-                                for_question=True,
-                            )
-                        files |= self.loaded_files(chat_view, but=files)  # some may have come back
+                            with self._looking(looked):
+                                mount_info = self.sync_kv(
+                                    model_id=model_id,
+                                    view=chat_view,
+                                    skip_mount=adapter_supports_brick_ids,
+                                    for_question=True,
+                                )
+                        with self._looking(looked):
+                            files |= self.loaded_files(chat_view, but=files)  # some may have come back
                         pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
                         pinned_ckpt = mount_info["checkpoint_id"]
                         with self._lock:
@@ -14888,6 +14941,8 @@ class StudioKernel:
                     for line in self.room_told[room_seen:]:
                         yield ("card_full", line)
                     room_seen = len(self.room_told)
+                    aside = self.files_aside(chat_view)
+                    without = full_card.without(aside, self.loaded_files(chat_view), read_files) if aside else {}
 
                     yield ("mount", {
                         "round": round_idx,
@@ -14905,7 +14960,7 @@ class StudioKernel:
                     })
 
                     gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
-                    with self._chat_scope(tid, is_ephemeral):
+                    with self._chat_scope(tid, is_ephemeral), self._looking(looked):
                         composed = self.compose_chat_context(
                             cleaned_msg,
                             thread_id=tid,
@@ -15497,6 +15552,7 @@ class StudioKernel:
             **({"last_step": why_last} if why_last else {}),
             **({"unreadable_calls": unreadable} if unreadable else {}),
             **({"stopped": stopping.mark(_files_changed_by(tool_calls_log))} if cancelled else {}),
+            **({"without": without} if without else {}),
         }
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
@@ -15548,13 +15604,15 @@ class StudioKernel:
         if cancelled:
             self.emit("state_sync", {"reason": "answer_stopped", "thread_id": tid}, session_id=session_id)
 
+        with without_process_search():  # after an answer too: eight of them end while the next ones are prepared
+            vram_map = self.adapter.vram_map() if use_native_kv else {}
         yield ("done", {
             "ok": broke is None and not cancelled,
             "ephemeral": is_ephemeral,
             "persisted": not is_ephemeral,
             "turn": turn_record,
             "receipt": receipt,
-            "vram_map": self.adapter.vram_map() if use_native_kv else {},
+            "vram_map": vram_map,
         })
 
     # ------------------------------------------------------------------
@@ -17559,6 +17617,7 @@ class StudioKernel:
                             rcpt["mounted_bricks"] = [bid for bid in rcpt["mounted_bricks"] if bid in vis_ids]
                         if isinstance(rcpt, dict):
                             rcpt.pop("second_look", None)
+                            rcpt.pop("without", None)
                         if isinstance(rcpt, dict) and rcpt.get("answered_by"):
                             rcpt["answered_by"] = {k: v for k, v in rcpt["answered_by"].items() if k not in ("files", "left_out")}
                     threads_pub.append(thr)

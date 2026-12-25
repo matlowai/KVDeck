@@ -55,6 +55,7 @@ import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./m
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
+import { wireWithout, withoutHtml } from "./modules/without_files.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
 import { answeredLine, bindWho, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
 
@@ -427,7 +428,7 @@ function renderChatMessages({ stay = false } = {}) {
                 : `<div class="msg-body">${renderedBody}</div>`}
               ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
-              ${cardLine}${stoppedRow}${whoLine}${metaLine}
+              ${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
               ${actionBar}
             </div>
           </div>
@@ -1741,6 +1742,7 @@ function wireEvents() {
     const version = e.target.closest("[data-look]");
     if (version) pickVersion(Number(version.dataset.idx), version.dataset.look);
   });
+  if ($("chat-messages")) wireWithout($("chat-messages"), (files) => api.bringBack(files).finally(() => refreshLightState().catch(() => {})));
   stopper.wire();
   $("chat-input")?.addEventListener("input", (e) => {
     e.target.style.height = "auto";
