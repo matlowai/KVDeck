@@ -1391,6 +1391,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             raw_fast = (qs.get("fast") or [""])[0].strip().lower()
             include_hashes = not (raw_hashes in ("0", "false", "no") or raw_fast in ("1", "true", "yes"))
             view = self._resolve_caller_view(qs)
+            rest: Optional[list[str]] = [] if (qs.get("rest") or [""])[0] == "1" else None  # for a tree of all that lies in the folder
             self.send_json(200, {
                 "root": str(self.kernel.workspace_root),
                 "files": self.kernel.list_files(
@@ -1400,8 +1401,20 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     view=view,
                     include_hashes=include_hashes,
                     include_ignored=(qs.get("include_ignored") or [""])[0].strip().lower() not in ("0", "false", "no"),
+                    rest=rest,
                 ),
+                **({"rest": rest} if rest is not None else {}),
             })
+            return
+
+        if path == "/api/studio/files/folder":
+            if self._resolve_caller_view(qs).principal != "human":
+                self.send_json(403, {"ok": False, "error": "Only the person looks into this folder", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.send_json(200, {"ok": True, "names": self.kernel.names_in((qs.get("path") or [""])[0])})
+            except (OSError, AccessDeniedByGuardrail) as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/file":

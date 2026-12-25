@@ -383,9 +383,9 @@ def test_wave_c_skin_host_switcher_rollback_and_workspace_files_truthful_badge()
     assert out["tierExplicitT2"] == "T2"
     assert out["tierUnmounted"] == "—"
     assert 'data-kv-tier="Mounted"' in out["listHtml"]
-    assert 'title="Mounted in KV"' in out["listHtml"]
+    assert 'title="The model has this file in its memory. Press to take it out."' in out["listHtml"]
     assert 'data-kv-tier="T2"' in out["listHtml"]
-    assert 'title="Mounted in KV (T2)"' in out["listHtml"]
+    assert 'title="The model has this file in its memory (T2). Press to take it out."' in out["listHtml"]
     assert "(T1)" not in out["listHtml"]
     assert 'data-kv-tier="T1"' not in out["listHtml"]
 

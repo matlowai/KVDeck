@@ -264,6 +264,18 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
       const at = view.state.doc.line(Math.max(1, Math.min(range.startLine, view.state.doc.lines))).from;
       change({ selection: { anchor: at }, effects: [setLines.of([[range.startLine, range.endLine]]), EditorView.scrollIntoView(at, { y: "center" })] });
     },
+    async clip(what) {
+      const { from, to } = view.state.selection.main;
+      if (what === "paste") {
+        const text = await navigator.clipboard.readText();
+        view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste" });
+      } else {
+        if (from === to) return;
+        await navigator.clipboard.writeText(view.state.sliceDoc(from, to));
+        if (what === "cut") view.dispatch({ changes: { from, to }, userEvent: "delete.cut" });
+      }
+      view.focus();
+    },
     destroy() {
       view.destroy();
       box.remove();

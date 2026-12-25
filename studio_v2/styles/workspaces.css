@@ -248,8 +248,8 @@
 
   /* Collapsible Workspace Files Sidebar for Code IDE */
   .workspace-files-drawer {
-    width: 224px;
-    max-width: 28vw;
+    width: 256px;
+    max-width: 32vw;
     flex-shrink: 0;
     border-right: 1px solid var(--border);
     background: var(--rail);
@@ -262,83 +262,58 @@
     display: none;
   }
   .workspace-files-head {
-    padding: 8px 10px;
+    display: flex;
+    gap: 2px;
+    padding: 8px;
     border-bottom: 1px solid var(--border);
   }
   .workspace-files-head input {
-    width: 100%;
+    flex: 1 1 0;
+    min-width: 0;
     font-size: 12px;
     padding: 5px 8px;
   }
+  .workspace-files-head .btn { padding: 0 6px; font-size: 14px; }
   .workspace-files-list {
+    --row: 24px;
     flex: 1 1 auto;
-    overflow-y: auto;
-    padding: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
   }
-  .ws-file-item {
+  .workspace-files-list:focus-visible { outline: none; }
+  .ws-rows { position: relative; overflow: hidden; }
+  .ws-file-item, .ws-file-why {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 6px;
-    width: 100%;
-    padding: 5px 8px;
-    border-radius: 7px;
-    border: none;
-    background: transparent;
-    color: var(--text-2);
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    text-align: left;
-    cursor: pointer;
-    overflow: hidden;
-  }
-  .ws-file-item:hover {
-    background: var(--hover-bg);
+    height: var(--row);
+    padding: 0 6px 0 calc(8px + var(--depth) * 12px);
     color: var(--text-1);
-  }
-  .ws-file-item.is-active {
-    background: var(--surface);
-    color: var(--text-1);
-    font-weight: 600;
-  }
-  .ws-file-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
+    font-size: 13px;
     white-space: nowrap;
+    cursor: pointer;
   }
-  .ws-file-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--emerald);
-    flex-shrink: 0;
-  }
-  .ws-file-item:has(.ws-file-why) { flex-wrap: wrap; }
-  .ws-file-item:has(.ws-file-why) .ws-file-name { flex: 1 1 0; }
-  .ws-file-hidden {
-    flex-shrink: 0;
-    margin-left: auto;
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    color: var(--text-2);
-    font-size: 10.5px;
-  }
-  .ws-file-why {
-    flex: 1 0 100%;
-    color: var(--text-2);
-    font-family: var(--font-sans);
-    font-size: 11.5px;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .ws-file-dot.is-unsaved {
-    margin-left: auto;
-    background: var(--amber);
-  }
+  .ws-file-item:not(.is-folder) { padding-left: calc(24px + var(--depth) * 12px); }
+  .ws-file-item:hover { background: var(--hover-bg); }
+  .ws-file-item.is-active { background: var(--surface-2); }
+  .workspace-files-list:focus-visible .is-focused { outline: 1px solid var(--emerald); outline-offset: -1px; }
+  .ws-file-item.is-quiet { color: var(--text-2); }
+  .ws-file-arrow { flex: none; width: 10px; color: var(--text-2); text-align: center; }
+  [aria-expanded="true"] > .ws-file-arrow { transform: rotate(90deg); }
+  .ws-file-name { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; }
+  .ws-file-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 8px; background: var(--emerald-bg); color: var(--emerald-hi); font-size: 11px; line-height: 16px; text-align: center; }
+  .ws-file-new { flex: none; color: var(--amber); font-size: 11.5px; font-weight: 600; }
+  .ws-file-new.is-A, .ws-file-new.is-U { color: var(--emerald-hi); }
+  .ws-file-new.is-D { color: var(--red); }
+  .ws-file-load { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-1); font-size: 15px; line-height: 1; cursor: pointer; }
+  .ws-file-load:not(.is-loaded) { opacity: 0; }
+  .ws-file-item:hover .ws-file-load, .is-focused .ws-file-load, .ws-file-load:focus-visible { opacity: 1; }
+  .ws-file-load:hover { background: var(--hover-bg); }
+  .ws-file-load.is-loaded:hover .ws-file-dot { background: none; box-shadow: inset 0 0 0 2px var(--emerald); }
+  .ws-file-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); }
+  .ws-file-dot.is-unsaved { background: var(--amber); }
+  .ws-file-hidden { flex: none; padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-2); font-size: 11px; }
+  .ws-file-why { color: var(--text-2); font-size: 11.5px; cursor: default; overflow: hidden; text-overflow: ellipsis; }
   .v2-skin-iframe {
     width: 100%;
     height: 100%;

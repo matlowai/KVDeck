@@ -139,8 +139,11 @@
   .ws-tab.is-active { border-bottom-color: var(--emerald-hi); font-weight: 600; }
   .workspace-body-wrap { position: relative; }
   .workspace-chat-drawer, .workspace-files-drawer { position: absolute; inset: 0; z-index: 30; width: 100%; max-width: none; border: 0; }
-  .ws-file-item { flex: none; min-height: var(--touch); font-size: 13.5px; }
+  .workspace-files-list { --row: 44px; }
+  .ws-file-item { font-size: 15px; }
   .ws-file-hidden, .ws-file-why { font-size: 12.5px; }
+  .ws-file-why { white-space: normal; line-height: 1.3; }
+  .ws-file-load, .ws-file-load:not(.is-loaded) { width: 44px; height: 44px; opacity: 1; }
   .workspace-chat-form .input { min-width: 0; }
   .v2-skin-host .btn, .v2-skin-host button.btn, .v2-skin-host .btn-xs { min-height: var(--touch); padding: 0 12px; font-size: 14px; border-radius: 9px; }
   .v2-skin-host :is(select, input, .btn) { max-width: 100%; }

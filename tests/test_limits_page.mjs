@@ -19,8 +19,7 @@ const check = {
     const drawer = createWorkspaceFilesDrawer({});
     await drawer.sync(true);
     const html = el("workspace-files-list").innerHTML;
-    assert.equal(html.split("data-ws-open-file").length - 1, 250);
-    assert.match(html, /750 more files/);
+    assert.equal(html.split("data-ws-open-file").length - 1, 1000); // all of them; with a screen only the rows in sight are drawn (test_file_tree.py)
   },
   async challenge() {
     const { createChallengeDrawerController } = await import(`${root}/studio_v2/modules/challenge_drawer.js`);

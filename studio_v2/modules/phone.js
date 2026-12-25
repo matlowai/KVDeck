@@ -122,7 +122,7 @@ export function startPhone(doc = globalThis.document) {
       before = name.textContent;
     }).observe(name, { childList: true, characterData: true, subtree: true });
   }
-  $("workspace-files-list")?.addEventListener("click", (ev) => { if (ev.target.closest("[data-ws-open-file]")) hideFiles(); });
+  $("workspace-files-list")?.addEventListener("click", (ev) => { if (ev.target.closest("[data-ws-open-file]") && !ev.target.closest("button")) hideFiles(); });
   $("workspace-stage-tabs")?.addEventListener("click", hideFiles);
 
   // ---- the chosen tab of a row that scrolls sideways stays in sight ----

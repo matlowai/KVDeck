@@ -209,14 +209,20 @@ export const api = {
   },
 
   /** Git-ignored files are left out unless asked for; they can still be mounted by path. */
-  listFiles(prefix = "", { includeHashes = false, includeIgnored = false, limit = null } = {}) {
+  listFiles(prefix = "", { includeHashes = false, includeIgnored = false, limit = null, rest = false } = {}) {
     const qs = new URLSearchParams();
     if (prefix) qs.set("prefix", prefix);
     if (!includeHashes) qs.set("include_hashes", "0");
     if (!includeIgnored) qs.set("include_ignored", "0");
     if (limit != null && Number(limit) > 0) qs.set("limit", String(Number(limit)));
+    if (rest) qs.set("rest", "1"); // also the names of what is no text or not looked into
     const q = qs.toString();
     return requestJson(`/api/studio/files${q ? `?${q}` : ""}`);
+  },
+
+  /** What lies in a folder that the list does not look into (node_modules, what Git ignores): one level. */
+  namesIn(folder) {
+    return requestJson(`/api/studio/files/folder?path=${encodeURIComponent(folder)}`);
   },
 
   mountFile(path, tier = "T1") {

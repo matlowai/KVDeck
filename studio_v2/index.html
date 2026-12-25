@@ -619,9 +619,11 @@
           <div class="workspace-body-wrap">
             <aside id="workspace-files-drawer" class="workspace-files-drawer is-hidden" aria-label="Workspace Files">
               <div class="workspace-files-head">
-                <input id="workspace-files-filter" type="search" class="input input-sm" placeholder="Filter files…" aria-label="Filter workspace files" />
+                <input id="workspace-files-filter" type="search" class="input input-sm" placeholder="Find a file by its name" aria-label="Find a file by its name" />
+                <button type="button" id="btn-files-open-all" class="btn btn-ghost btn-xs" title="Open all folders" aria-label="Open all folders">⊞</button>
+                <button type="button" id="btn-files-close-all" class="btn btn-ghost btn-xs" title="Close all folders" aria-label="Close all folders">⊟</button>
               </div>
-              <div id="workspace-files-list" class="workspace-files-list"></div>
+              <div id="workspace-files-list" class="workspace-files-list" role="tree" tabindex="0" aria-label="Files of this project"></div>
             </aside>
             <div id="workspace-skin-host" class="v2-skin-host"></div>
             <div id="workspace-companion-host" class="v2-skin-host is-hidden"></div>

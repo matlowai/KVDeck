@@ -342,8 +342,8 @@ for (const { skin, page, shown, start, end } of jobs) {
   if (skin === "code_ide") {
     const f = source.match(/\\n  async function exciseSelection\\(\\) \\{\\n[\\s\\S]*?\\n  \\}\\n/)[0];
     const line = { set textContent(t) { said.push(t); } };
-    const run = new Function("sdk", "textarea", "currentFile", "currentFileBrick", "statusLeft", f + "return exciseSelection();");
-    await run(sdk, textarea, { path: "a.md" }, () => ({ id: "x", rev: 1 }), line);
+    const run = new Function("sdk", "textarea", "currentFile", "currentFileBrick", "statusLeft", "box", f + "return exciseSelection();");
+    await run(sdk, textarea, { path: "a.md" }, () => ({ id: "x", rev: 1 }), line, page === "page" ? {} : null); // version 2 has the code box
   } else {
     const f = source.match(/#scriv-btn-excise"\\)\\?\\.addEventListener\\("click", (async \\(\\) => \\{\\n[\\s\\S]*?\\n  \\})\\);/)[1];
     const run = new Function("sdk", "textarea", "currentScene", "findBrickForPath", "setStatus", "return (" + f + ")();");
@@ -373,7 +373,8 @@ def test_the_buttons_of_both_editors(web, skin: str, page: str) -> None:
     want = text
     for w in WORDS:
         want = want.replace(w, marker(len(w)))
-    assert loaded(web) == want and all("Excised" in a for a in got["answers"][:3]) and "Nothing was cut" in got["answers"][3]
+    done = "Models do not get this text" if (skin, page) == ("code_ide", "page") else "Excised"
+    assert loaded(web) == want and all(done in a for a in got["answers"][:3]) and "Nothing was cut" in got["answers"][3]
 
 
 def test_the_button_for_a_page_sends_the_text_it_means() -> None:

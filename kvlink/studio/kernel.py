@@ -6246,8 +6246,13 @@ class StudioKernel:
         max_file_bytes: Optional[int] = None,
         include_hashes: bool = True,
         include_ignored: bool = True,
+        rest: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
+        """The text files. `rest` gets, for the person, the names of what else lies there: pictures and other files that are no text, what Git
+        ignores, and with a "/" behind them the folders that are not looked into."""
         eff_view = self.resolve_view(view, actor=actor)
+        if eff_view.principal != "human":
+            rest = None
         ignored = frozenset() if include_ignored else self._git_ignored_paths()
         pref = prefix.strip().lstrip("/").lower()
         results: list[dict[str, Any]] = []
@@ -6259,11 +6264,15 @@ class StudioKernel:
         for root, dirs, files in os.walk(self.workspace_root):
             kept_dirs: list[str] = []
             for d in sorted(dirs):
-                if d in SKIP_DIRS:
-                    continue
                 dp = Path(root) / d
+                if d in SKIP_DIRS:
+                    if rest is not None and d not in (".git", ".kvstudio") and (rel_d := self.guardrails.name_in_project(str(dp))):
+                        rest.append(f"{rel_d}/")
+                    continue
                 rel_d = self.guardrails.name_in_project(str(dp))
                 if rel_d is None or rel_d in ignored:
+                    if rest is not None and rel_d:
+                        rest.append(f"{rel_d}/")
                     continue
                 mode, _, resolved, _ = self.guardrails.evaluate_path_mode(rel_d)
                 if resolved is None or mode == "deny":
@@ -6274,8 +6283,12 @@ class StudioKernel:
             for fn in sorted(files):
                 p = Path(root) / fn
                 if p.suffix.lower() not in TEXT_ENDINGS and fn not in TEXT_NAMES:
+                    if rest is not None and (rel := self.guardrails.name_in_project(str(p))):
+                        rest.append(rel)
                     continue  # asked first: the rules below take far longer
                 rel = self.guardrails.name_in_project(str(p))
+                if rest is not None and rel in ignored:
+                    rest.append(rel)
                 if rel is None or rel in ignored or (pref and pref not in rel.lower() and pref not in shown_name(rel).lower()):
                     continue
                 mode = self._mode_in_view(rel, eff_view)
@@ -6490,6 +6503,18 @@ class StudioKernel:
             "page_info": page_info,
             **({"hidden_lines": hidden_lines} if hidden_lines else {}),
         }
+
+    def names_in(self, folder: str) -> list[str]:
+        """For the person: what lies in one folder that `list_files` does not look into, such as node_modules. Folders have a "/" at the end."""
+        resolved, rel, _ = self.guardrails.check_file_access(folder, op="read", actor="human")
+        out = []
+        with os.scandir(resolved) as entries:
+            for e in entries:
+                name = f"{rel}/{e.name}"
+                if e.name in (".git", ".kvstudio") or self.guardrails.evaluate_path_mode(name)[0] == "deny":
+                    continue
+                out.append(f"{name}/" if e.is_dir(follow_symlinks=False) else name)
+        return sorted(out)
 
     def _hidden_lines(self, rel_posix: str, text: str) -> list[list[int]]:
         """First and last line of each passage of this file that the person cut out, to show it in an editor. `text` is the whole file."""

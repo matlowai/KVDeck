@@ -17,7 +17,7 @@ import {
   validateIframeToolRegistration,
 } from "./skin_sdk_shim.js";
 import { escapeHtml, showToast } from "./utils.js";
-import { createWorkspaceFilesDrawer } from "./workspace_files.js";
+import { createCodeView } from "./code_view.js";
 
 export {
   IFRAME_RESERVED_WEBMCP_NAMESPACES,
@@ -246,14 +246,11 @@ export function createSkinHostController({
     if (primaryHost) primaryHost.classList.remove("is-hidden");
   }
 
-  const workspaceFilesDrawer = createWorkspaceFilesDrawer({
-    onOpenFile: (path) => emitLocal("open_file", { path }),
-  });
-  sdk.ui.onLocal("unsaved_files", ({ paths }) => workspaceFilesDrawer.setUnsaved(paths));
+  const codeView = createCodeView({ sdk, emitLocal });
 
   function unmountWorkspace() {
     unmountCompanion();
-    workspaceFilesDrawer.sync(false);
+    codeView.sync(false);
     if (activePrimaryHandle) {
       activePrimaryHandle.unmount();
       activePrimaryHandle = null;
@@ -398,7 +395,7 @@ export function createSkinHostController({
             })
           : await mountModuleSkin(manifest, hostEl, activeTabId);
       api.activateSkin(manifest.id).catch(() => {});
-      await workspaceFilesDrawer.sync(manifest.id === "code_ide");
+      await codeView.sync(manifest.id === "code_ide");
       return { ok: true, workspaceId: manifest.id, trustMode };
     } catch (err) {
       activeWorkspaceId = null;
@@ -433,14 +430,14 @@ export function createSkinHostController({
     });
     $("btn-workspace-close")?.addEventListener("click", () => { unmountWorkspace(); onCloseToChat?.(); });
     $("btn-workspace-chat-drawer")?.addEventListener("click", () => onToggleChatDrawer?.());
-    workspaceFilesDrawer.wire();
+    codeView.wire();
   }
 
   return {
     timeline, mountWorkspace, unmountWorkspace, selectWorkspaceTab, broadcastTheme,
     refreshSkinsManifests, notifyState, dispatchSseEvent,
     getActiveWorkspaceId: () => activeWorkspaceId,
-    loadFiles: () => workspaceFilesDrawer.load(),
+    loadFiles: () => codeView.load(),
     openFile: (path) => emitLocal("open_file", { path }),
     getDiscoveredSkins: () => [...discoveredSkins],
     getRegisteredSkinTools: () => sdk.webmcp.listTools(),

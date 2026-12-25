@@ -7,7 +7,9 @@ export const files = {
   list: (prefix = "") => requestJson(`/api/studio/files?prefix=${encodeURIComponent(prefix)}`),
   lastStep: (path) => requestJson(`/api/studio/undo?path=${encodeURIComponent(path)}`).then((r) => r.step),
   takeBack: (eventId) => requestJson("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
-  read: (path) => requestJson(`/api/studio/file?path=${encodeURIComponent(path)}`),
+  /** An editor has one sign for the end of a line, whatever the file has. Saving puts the file's own back. */
+  read: (path) => requestJson(`/api/studio/file?path=${encodeURIComponent(path)}`)
+    .then((r) => (typeof r?.content === "string" ? { ...r, content: r.content.replace(/\r\n?/g, "\n") } : r)),
   write: (path, content, opts = {}) =>
     requestJson("/api/studio/file", {
       method: "PUT",

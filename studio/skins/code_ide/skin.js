@@ -563,7 +563,15 @@ export async function mount(sdk, container, ctx) {
   if (box) {
     gutter.hidden = true;
     container.querySelector(".ide-toolbar").addEventListener("mousedown", (ev) => ev.target.closest("button") && ev.preventDefault()); // the cursor stays in the text
+    const name = (id, text, title) => Object.assign(container.querySelector(id), { textContent: text, title });
+    name("#ide-btn-mount-hot", "Load into memory", "The model reads this file now and keeps it in its memory (Hot T2)");
+    name("#ide-btn-excise", "Hide from the model", "The marked lines stay in the file, but no model gets them (Excise)");
+    name("#ide-btn-wrap", "Wrap lines", "Break long lines at the edge (Alt+Z)");
+    name("#ide-btn-save", "Save", "Save (Ctrl+S). If the model has the file in its memory, it gets the new text at once");
+    name("#ide-filepath", "No file open", "");
+    container.querySelector("#ide-tier-badge").hidden = container.querySelector("#ide-mode-badge").hidden = true;
   }
+  const AGENT_MAY = { ro: ["agent: read only", "A rule of yours: agents may read this file, not change it"], confirm_write: ["agent: asks first", "An agent has to ask before it changes this file"] };
   const saveConflict = mountSaveConflict({
     host: container.querySelector("#ide-save-conflict"), textarea, open: (path) => openFile(path, { fromDisk: true }), save: (how) => saveCurrentFile(how),
     file: () => currentFile, changed: (paths) => sdk.ui.emitLocal("unsaved_files", { paths }),
@@ -672,6 +680,7 @@ export async function mount(sdk, container, ctx) {
     if (btnHot) btnHot.disabled = !hasFile;
     if (btnExcise) btnExcise.disabled = !hasFile;
     if (!currentFile) {
+      if (box) return;
       fpEl.textContent = "No file open — select one on the left";
       tierEl.className = "badge";
       tierEl.textContent = "unmounted";
@@ -683,6 +692,17 @@ export async function mount(sdk, container, ctx) {
     const tier = brick ? brick.tier : "unmounted";
     tierEl.className = `badge ${brick ? `badge-${tier}` : ""}`;
     tierEl.textContent = brick ? `${tier} (${brick.tokens}t)` : "unmounted";
+    if (box) {
+      tierEl.hidden = false;
+      const asText = brick?.residency === "TEXT_ONLY"; // this server stores nothing
+      tierEl.textContent = brick ? `${asText ? "Goes along with each question" : "In the model's memory"}: ${Number(brick.tokens).toLocaleString()} tokens` : "Not loaded";
+      tierEl.title = brick ? `Tier ${tier}` : "The model can still find this file and read it when a question needs it";
+      btnHot.textContent = brick ? "Take out of memory" : "Load into memory";
+      btnHot.title = brick ? "The file stays on the disk. The model can read it again when it needs it (Evict)" : "The model reads this file now and keeps it in its memory (Hot T2)";
+      const [text, title] = AGENT_MAY[currentFile.mode] || ["", ""];
+      Object.assign(modeEl, { hidden: !text, textContent: text, title, className: "badge badge-warn" });
+      return;
+    }
     modeEl.textContent = currentFile.mode || "ro";
     modeEl.className = `badge ${currentFile.mode === "rw" ? "badge-emerald" : "badge-warn"}`;
   }
@@ -714,7 +734,7 @@ export async function mount(sdk, container, ctx) {
         saveConflict.close();
         saveConflict.showKept();
       }
-      statusLeft.textContent = data.gone ? `${data.path} is not there any more` : `Opened ${data.path} (${data.est_tokens}t)`;
+      statusLeft.textContent = data.gone ? `${data.path} is not there any more` : `Opened ${data.path}${box ? "" : ` (${data.est_tokens}t)`}`;
       if (mountHot) {
         await sdk.kv.promoteHot(data.path, true);
         await sdk.refreshState();
@@ -725,6 +745,7 @@ export async function mount(sdk, container, ctx) {
       updateEditorHeader(sdk.getState());
       renderGutter();
       if (activeTab === "preview") refreshPreview();
+      sdk.ui.emitLocal("file_shown", { path: data.path });
       return { ok: true, path: data.path, revision: currentFile.revision };
     } catch (err) {
       statusLeft.textContent = `Open failed: ${err.message}`;
@@ -743,7 +764,7 @@ export async function mount(sdk, container, ctx) {
   }
 
   async function saveFile(file, content, { hash = file.contentHash, to = file.path } = {}) {
-    statusLeft.textContent = "Saving + patching KV brick on GPU…";
+    statusLeft.textContent = box ? "Saving…" : "Saving + patching KV brick on GPU…";
     try {
       const res = await sdk.files.write(to, content, {
         autoMountHot: true,
@@ -759,7 +780,8 @@ export async function mount(sdk, container, ctx) {
       saveConflict.saved(file);
       undoHere.saved(file, from);
       const mbr = res.mid_bus_receipt;
-      if (mbr && mbr.back_count > 0) {
+      if (box) statusLeft.textContent = `Saved ${file.path}${res.brick ? ". The model has the new text" : ""}`;
+      else if (mbr && mbr.back_count > 0) {
         statusLeft.textContent = `✓ MID-BUS PATCHED ${file.path} (slot #${mbr.slot_num}/${mbr.total_bricks} · ${mbr.patch_extract_ms}ms) · ${mbr.front_count} front + ${mbr.back_count} back UNTOUCHED (0ms · RoPE ${mbr.compose_ms}ms)`;
       } else {
         const ms = res.sync?.compose_ms !== undefined ? `${res.sync.compose_ms}ms` : "synced";
@@ -777,22 +799,22 @@ export async function mount(sdk, container, ctx) {
     const st = sdk.getState();
     const brick = currentFileBrick(st);
     if (!brick) {
-      statusLeft.textContent = "Mount this file before excising a selection from KV.";
+      statusLeft.textContent = box ? "Load this file first, then hide lines of it." : "Mount this file before excising a selection from KV.";
       return;
     }
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     if (start === end) {
-      statusLeft.textContent = "Select a span of text in the editor to excise from KV.";
+      statusLeft.textContent = box ? "Mark the lines first that the model shall not see." : "Select a span of text in the editor to excise from KV.";
       return;
     }
     try {
       const res = await sdk.kv.exciseMarked(currentFile.path, textarea);
-      statusLeft.textContent = `✂ Excised ${res.removed_chars} chars from KV (${res.sync?.compose_ms ?? 0}ms). ${res.notice}`;
+      statusLeft.textContent = box ? res.notice : `✂ Excised ${res.removed_chars} chars from KV (${res.sync?.compose_ms ?? 0}ms). ${res.notice}`;
       statusLeft.title = res.more || "";
       await sdk.refreshState();
     } catch (err) {
-      statusLeft.textContent = `Excise failed: ${err.message}`;
+      statusLeft.textContent = `${box ? "Not hidden" : "Excise failed"}: ${err.message}`;
     }
   }
 
@@ -1837,11 +1859,22 @@ export async function mount(sdk, container, ctx) {
     menu.className = "ide-ctx-menu";
     menu.style.left = `${ev.clientX}px`;
     menu.style.top = `${ev.clientY}px`;
-    menu.innerHTML = `
+    menu.innerHTML = box ? `
+      ${["Cut", "Copy", "Paste"].map((what) => `<button class="ide-ctx-btn" data-clip="${what.toLowerCase()}">${what}</button>`).join("")}
+      <hr class="ide-ctx-line" />
+      <button class="ide-ctx-btn" data-act="excise">Hide from the model</button>
+      <button class="ide-ctx-btn" data-act="hot" title="Hot T2">Load this file, nearest to the question</button>
+      <button class="ide-ctx-btn" data-act="save">Save</button>
+    ` : `
       <button class="ide-ctx-btn" data-act="excise">✂ Excise Selection from KV</button>
       <button class="ide-ctx-btn" data-act="hot">🔥 Mount File as Hot T2</button>
       <button class="ide-ctx-btn" data-act="save">💾 Save & Patch GPU (Ctrl+S)</button>
     `;
+    menu.addEventListener("mousedown", (e) => e.preventDefault()); // the marked text stays marked
+    menu.querySelectorAll("[data-clip]").forEach((b) => b.addEventListener("click", () => {
+      closeCtxMenu();
+      box.clip(b.dataset.clip).catch((err) => (statusLeft.textContent = `Not done: ${err.message}. The keys Ctrl+C and Ctrl+V work.`));
+    }));
     document.body.appendChild(menu);
     ctxMenuEl = menu;
     menu.querySelector("[data-act='excise']").addEventListener("click", () => {
@@ -1860,7 +1893,9 @@ export async function mount(sdk, container, ctx) {
   });
 
   const onDocClick = () => closeCtxMenu();
+  const onDocKey = (ev) => ev.key === "Escape" && closeCtxMenu();
   document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onDocKey);
 
   // Editor events & Ctrl+S
   textarea.addEventListener("input", (ev) => {
@@ -1886,7 +1921,9 @@ export async function mount(sdk, container, ctx) {
   container.querySelector("#ide-btn-excise").addEventListener("click", () => exciseSelection());
   container.querySelector("#ide-btn-mount-hot").addEventListener("click", async () => {
     if (!currentFile) return;
-    await sdk.kv.promoteHot(currentFile.path, true);
+    const brick = box && currentFileBrick(sdk.getState());
+    if (brick) await sdk.kv.evict(brick.id);
+    else await sdk.kv.promoteHot(currentFile.path, true);
     await sdk.refreshState();
   });
   wrapButton?.addEventListener("click", () => setWrap(!wrapButton.classList.contains("btn-accent")));
@@ -2838,9 +2875,9 @@ export async function mount(sdk, container, ctx) {
   const unsubTheme = sdk.ui.onLocal("theme_changed", () => {
     if (activeTab === "preview") refreshPreview();
   });
-  const unsubOpen = sdk.ui.onLocal("open_file", ({ path }) => {
+  const unsubOpen = sdk.ui.onLocal("open_file", async ({ path, stay = false }) => {
     sdk.ui.openTab("editor");
-    openFile(path);
+    if ((await openFile(path)).ok && box && !stay) textarea.focus();
   });
   const unsubMemOpen = sdk.ui.onLocal("mem_search_open", ({ query = "", scope = "all" } = {}) => {
     sdk.ui.openTab("kv_inspector");
@@ -2904,6 +2941,7 @@ export async function mount(sdk, container, ctx) {
       closeCtxMenu();
       box?.destroy();
       document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onDocKey);
       unsubTab();
       unsubTheme();
       unsubOpen();
