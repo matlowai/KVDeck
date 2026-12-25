@@ -56,6 +56,7 @@ pilot_work.py:Work._mark
 pilot_work.py:Work._write_now
 kernel.py:StudioKernel.read_changed_files
 kernel.py:StudioKernel._follow_renamed.look
+kernel.py:StudioKernel._know_again
 kernel.py:StudioKernel.check_project
 kernel.py:StudioKernel._agent_hid
 kernel.py:StudioKernel._find_passages

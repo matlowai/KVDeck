@@ -1024,6 +1024,10 @@ class StudioGraph:
                 self.save_graph()
             return ent.to_dict()
 
+    def has_file(self, path: str) -> bool:
+        with self._lock:
+            return any(e.uri == f"file://{path}" for e in self._up_to_date().entries.under([("uri", f"file://{path}")]))
+
     def renamed_to(
         self, there: Mapping[str, os.stat_result], look: Callable[[str], Optional[str]], texts: Mapping[str, str] = {},
         taken: Collection[str] = (),

@@ -7,10 +7,11 @@ see: every text goes in through `mount_file_text` and `patch_file_text`, which a
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import time
-from typing import TYPE_CHECKING, Any, Collection, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Collection, Iterable, Iterator, Optional
 
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names
 from kvlink.shown_name import shown_name
@@ -18,6 +19,7 @@ from kvlink.studio import renames
 from kvlink.studio.cuts import WAITS
 from kvlink.studio.file_tags import settled
 from kvlink.studio.graph import IndexerRegistry
+from kvlink.studio.hidden_marks import born
 from kvlink.studio.kernel import _some, _stamp
 from kvlink.studio.line_ends import plain, text_of
 from kvlink.studio.on_save import OnSave
@@ -38,6 +40,9 @@ class DiskLook:
     def __init__(self, runtime: "KVOSRuntime") -> None:
         self._rt = runtime
         self._looked: dict[str, tuple[Any, Any]] = {}  # loaded file -> (state on disk, hash of the loaded text) that go together
+        self._numbers: Optional[dict[str, tuple[tuple[int, ...], int]]] = None  # what each file was at the first question, and when that was
+        self._asked_after: set[str] = set()  # files behind earlier answers and lines that are gone, looked for once under another name
+        self._followed: set[str] = set()  # names in the rules that fit no file, looked for once under another name
         self._seen: dict[str, dict[str, Any]] = {}  # file -> what tells it under another name (`renames.seen_now`)
         self._last = 0  # when all loaded files were looked at
         self._kept: dict[str, tuple[Any, Optional[str]]] = {}  # text of a bookmark, and the other one that the disk had (None: no file)
@@ -162,6 +167,44 @@ class DiskLook:
                 rests = rests and rested
         return changed, gone, back, rests
 
+    def locks_go_along(self) -> None:
+        """The person hides a file by hand, in the rules file, and renames it, both before KVDeck was asked anything again. The rules know
+        only names, and nobody had noted yet what file they mean (`hidden_marks`). This chat knows what the files were at
+        its first question and when it loaded them: it is the same file if it has the same number and was made before that."""
+        rt, root = self._rt, str(self._rt.workspace_root)
+        if self._numbers is None:
+            at = time.time_ns()
+            self._numbers = {name: ((st.st_dev, st.st_ino), at) for name, st in self._files_now()}
+            return
+        names = [n for n in rt.rules.names_without_file() if n not in self._followed]
+        if not names:
+            return
+        self._followed.update(names)
+        known = {**self._numbers, **{base: (tuple(seen["entry"]), seen["at"]) for base, seen in self._seen.items()}}
+        lost = {entry: (base, at) for base, (entry, at) in known.items()
+                if any(f"{base}/".startswith(f"{n}/") for n in names) and not os.path.lexists(os.path.join(root, base))}
+        found = {}
+        for name, st in self._files_now() if lost else ():
+            base, at = lost.get((st.st_dev, st.st_ino), ("", 0))
+            if base and 0 < born(os.path.join(root, name), st) <= at and rt.tools.may_load(name):
+                found[name] = base
+        rt.rules.follow_all(found, known)
+
+    def follow_what_was_told(self, files: Iterable[str]) -> None:
+        """An answer or a note rests on these. One that was put out since and then got another name can be hidden under that one."""
+        root = str(self._rt.workspace_root)
+        gone = {f for f in files if f in self._seen and f not in self._asked_after and f not in self._rt.renamed and not os.path.lexists(os.path.join(root, f))}
+        if gone:
+            self._asked_after |= gone
+            self._rt.renamed.update(self._new_names(gone))
+
+    def _files_now(self) -> Iterator[tuple[str, os.stat_result]]:
+        root = str(self._rt.workspace_root)
+        for name in walk_names(root, _BASH_SCAN_SKIP_DIRS, PICTURE_LIMIT)[0]:
+            with contextlib.suppress(OSError):
+                if stat.S_ISREG((st := os.lstat(os.path.join(root, name))).st_mode):
+                    yield name, st
+
     def _new_names(self, gone: Collection[str]) -> dict[str, str]:
         """Which of these files have another name now, if that is sure. How that is judged is Studio's (`renames`)."""
         rt, root = self._rt, str(self._rt.workspace_root)
@@ -222,6 +265,7 @@ class DiskLook:
                 room.tell(f"{shown_name(base)} is {shown_name(to)} now and is not loaded any more: {rt.tools.why_not(to)}")
                 left = [i for i in left if i != lid]
                 self._away.pop(lid, None)
+        rt.renamed.update(new_names)
         for old, to in new_names.items():
             if old in rt.tools.known and rt.tools.may_load(to):
                 rt.tools.known[to] = rt.tools.known.pop(old)

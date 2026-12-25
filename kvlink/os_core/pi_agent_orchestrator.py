@@ -587,7 +587,7 @@ class PiKVOSv3Orchestrator:
                 f"outcome={str(loop_res.get('final_text') or '')[:300]}"
             )
             plan = eff_rt.context_lifecycle.build_subagent_harvest_prompt(
-                parent_l3_state=eff_rt.memory_core.history.render_ledger(),
+                parent_l3_state=eff_rt.ledger_to_tell(),
                 subagent_trace_summary=lane_summary,
                 subagent_role=agent_id,
                 max_tokens=max_tokens,

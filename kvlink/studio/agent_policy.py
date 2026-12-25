@@ -1817,7 +1817,7 @@ class KVOSPolicy:
                 join_table_block = ""
 
         # Stable-first tail ordering (Mythos 5.2 fix: static tools -> stable request -> volatile W0/T3 last!)
-        w0_snap = self.kernel.working_memory.snapshot()
+        w0_snap = self.kernel.working_memory.for_model(self.kernel.working_memory.snapshot())
         w0_items = w0_snap.get("pinned_items") or w0_snap.get("items") or []
         w0_on_gpu = "w0_working_memory" in gpu_ids
         w0_block = ""

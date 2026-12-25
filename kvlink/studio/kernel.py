@@ -181,6 +181,7 @@ from kvlink.studio.primers import (
     recommend_canonical_primer_for_files,
 )
 from kvlink.voe_controller import UnifiedVoEController
+from kvlink.studio.hidden_marks import born
 from kvlink.studio.time_machine import StudioTimeMachineDB, diff_w0_snapshots
 from kvlink.studio.tool_registry import StudioToolRegistry
 from kvlink.studio.working_memory import WorkingMemoryBoard
@@ -651,6 +652,10 @@ class StudioKernel:
         self.brick_mount_guard = FailClosedBrickMountGuard()
         self.headroom_staged: dict[str, dict[str, Any]] = {}
         self.working_memory = WorkingMemoryBoard()
+        self.working_memory.files_in_front = self._in_front_of_the_model
+        self.working_memory.may_rest_on = self._notes_may_rest_on
+        self._notes_left_out: frozenset[str] = frozenset()
+        self._rests_on_now: dict[str, set[str]] = {}  # conversation -> the files that its last answer, or the one being made, rests on
         self.autonomous_kv_os: bool = False
         self.auto_page_turns: bool = False
         self.snapshots: list[dict[str, Any]] = []
@@ -675,6 +680,8 @@ class StudioKernel:
         self._cuts_of_a_copy = False  # this folder is a copy for a comparison; its cuts are those of the folder it was copied from
         self._cuts_made = False  # the file of saved sets remembers it, so that a list of cuts that is gone is noticed
         self._cuts = cuts.list_of(self.workspace_root, self.state_dir if auto_persist else None, lambda: self._cuts_made)
+        self._files_were: dict[str, tuple[tuple[int, int], int]] = {}  # file -> its number when all files were listed last, and when that was
+        self._not_found: set[str] = set()  # names in the rules that fit no file, looked for once under another name
         self._cuts_seen: tuple[int, set[str]] = (self._cuts.version, set(self._cuts.ids()))
         self._cuts_held: dict[str, tuple[int, int, int]] = {}  # brick -> version of the list and text (hash, length) that fit
         self.cut_followed: dict[str, tuple[dict[str, Any], ...]] = {}  # files that were edited where something is cut out
@@ -2579,6 +2586,7 @@ class StudioKernel:
         gate: Optional[Callable[[str, Mapping[str, Any]], bool]] = None,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode. `gate`: who decides instead of the person."""
+        self._locks_go_along()
         eff_mode = (
             validate_context_mode(context_mode)
             if context_mode is not None
@@ -2634,6 +2642,7 @@ class StudioKernel:
             second_try=self.config_store.get("second_try") == "on",
         )
         prior_turns, runner.behind, _ = old_answers.without_hidden(self, prior_turns, self.model_view(tid))
+        self._rests_on_now[tid] = runner.behind
         runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
         runner.toolbox.run.gate = gate
         if gate is None and interactive_approvals and self.config_store.get("agent_commands") == "auto":
@@ -2770,6 +2779,7 @@ class StudioKernel:
                     **({"second_try": final_receipt["second_try"]} if final_receipt.get("second_try") else {}),
                 },
             }
+            self._know_again(runner.behind)
             with self._lock:
                 if tid in self.threads:
                     self.threads[tid]["turns"].append(turn_rec)
@@ -5010,6 +5020,7 @@ class StudioKernel:
         rev, kind = target["revert"], target["kind"]
 
         def keep(was: Mapping[str, Optional[bytes]], put: Mapping[str, Optional[bytes]]) -> None:
+            self.agent_runs.stays_hidden(put, rev.get("moved") or {})
             self.shelf.keep(target["id"], f"Undo of “{target['label']}”", was, put, rev.get("moved") or {}, rev.get("rights") or {})
 
         if kind == "file_write":
@@ -5299,6 +5310,15 @@ class StudioKernel:
             self._follow_renamed({rel_posix: os.stat(self.workspace_root / rel_posix)}, {rel_posix: content} if content else {}, alone=True)
         return self._index_file(rel_posix, content)
 
+    def _know_again(self, files: Iterable[str]) -> None:
+        """An answer or the result of a tool rests on these. The graph finds them again when another program gives them other names,
+        so that they count as hidden when the person hides them under those."""
+        new = [rel for rel in files if not self.graph.has_file(rel)]
+        with self.graph.many_files() if new else contextlib.nullcontext():
+            for rel in new:
+                with contextlib.suppress(OSError, AccessDeniedByGuardrail):
+                    self._index_file(rel, self.guardrails.safe_read_text(rel, actor="human", max_bytes=None)[0])
+
     def _index_file(self, rel_posix: str, content: str) -> dict[str, Any]:
         name = self._cut_path(rel_posix)
         if not self._cuts.touches(name):
@@ -5507,6 +5527,7 @@ class StudioKernel:
         A brick of a file with a cut is made anew from the file on disk unless its text is the one that was made last.
         """
         left: list[str] = []
+        self._hold_notes()
         with self._lock:
             version, known = self._cuts.look(), self._cuts_seen
             if version != known[0]:
@@ -6372,6 +6393,8 @@ class StudioKernel:
                 })
                 if limit is not None and limit > 0 and len(results) >= limit:
                     return results
+        if eff_view.principal == "human" and not (pref or max_file_bytes or ignored):
+            self._locks_go_along(there)
         if eff_view.principal == "human":
             self.guardrails.sign_hidden(results, there, all_files=not (pref or max_file_bytes or ignored))
             if ignored and self.guardrails.misses_a_file():  # perhaps Git ignores it under the name that it has now
@@ -6381,6 +6404,30 @@ class StudioKernel:
                 if brick := self._find_brick_by_path(row["path"]):
                     row.update(kv_tier=brick["tier"], brick_id=brick["id"])
         return results
+
+    def _locks_go_along(self, there: Optional[Mapping[str, os.stat_result]] = None) -> None:
+        """The person hides a file by hand, in the rules file, and renames it before KVDeck was asked anything again. The rules know only
+        names. The last list of all files knows what they were: it is the same file if it has the same number and was made before
+        that list. `there`: all files as they are. Without it, before a model gets anything: they are listed if a name fits no file."""
+        names = [n for n in self.guardrails.names_without_file() if n not in self._not_found]
+        if there is None:
+            if names and self._files_were:
+                self.list_files(actor="human", include_hashes=False)
+                self._not_found.update(names)
+            return
+        with self._lock:
+            lost = {
+                number: (path, at) for path, (number, at) in self._files_were.items()
+                if any(f"{path}/".startswith(f"{n}/") for n in names) and not os.path.lexists(self.workspace_root / path)
+            }
+            found = {}
+            for path, st in there.items() if lost else ():
+                old, at = lost.get((st.st_dev, st.st_ino), ("", 0))
+                if old and 0 < born(str(self.workspace_root / path), st) <= at and not self.guardrails.hides_from_models(path):
+                    found[path] = old
+            self.guardrails.follow_all(found, self._files_were)
+            at = time.time_ns()
+            self._files_were = {path: ((st.st_dev, st.st_ino), at) for path, st in there.items()}
 
     def check_project(self) -> dict[str, Any]:
         """What the checks in `.kvstudio/class.json` find now, without what the person has answered. For the person only."""
@@ -8058,6 +8105,9 @@ class StudioKernel:
         now = {str(b["id"]) for b in self.filter_bricks_for_view(self.active_bricks, view, include_auto_t0=True)}
         if not now.issuperset(joined):
             return False
+        first = next((str(b.get("content") or "") for b in list(self.active_bricks) if self._is_auto_anchor(b)), "")
+        if first.startswith("### WORKSPACE NAMES") and not self._map_visible(first, view):
+            return False  # asked by itself: short files go along as text, and then no brick has the map in its front
         with self.guardrails.one_look():
             return all(
                 (text := self._fronts.text(p["sha"])) is not None and self._piece_visible(p, text, view)
@@ -8496,9 +8546,22 @@ class StudioKernel:
         )
         return "\n".join(lines) + "\n\n"
 
+    def _in_front_of_the_model(self) -> set[str]:
+        """The files that a note rests on which a model of the open conversation writes now."""
+        return self._rests_on_now.get(self.active_thread_id, set()) | {f for b in list(self.active_bricks) for f in _files_of(b)}
+
+    def _notes_may_rest_on(self, files: Collection[str]) -> bool:
+        return self.active_thread_id in self.threads and self._may_rest_on(files, self.model_view())
+
+    def _hold_notes(self) -> None:
+        """A note that rests on a file which was hidden since is not for a model any more, or is again."""
+        if self.working_memory.left_out() != self._notes_left_out and any(b.get("id") == "w0_working_memory" for b in self.active_bricks):
+            self._sync_w0_brick()
+
     def _sync_w0_brick(self, drop_empty: bool = False) -> None:
         """The piece with the working memory gets the text that the board has now. `drop_empty`: an empty board has no piece, because
         another conversation is open now and the notes of the last one are not for it."""
+        self._notes_left_out = self.working_memory.left_out()
         snap = self.working_memory.snapshot()
         md, toks = str(snap["markdown"] or ""), int(snap["tokens"] or 0)
         if drop_empty and self.working_memory.is_empty():
@@ -8525,6 +8588,7 @@ class StudioKernel:
                 "content": md,
                 "content_hash": _content_hash(md),
                 "tags": ["working_memory", "w0"],
+                "from_files": self.working_memory.files_behind(without=self._notes_left_out),
             }
             if existing is not None:
                 self.active_bricks = [w0_brick if b.get("id") == "w0_working_memory" else b for b in self.active_bricks]
@@ -8549,7 +8613,9 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Atomically edit the `W0` self-editing working-memory KV brick and invalidate ONLY `w0_working_memory`."""
         t0 = time.perf_counter()
-        diff = self.working_memory.apply_ops(ops)
+        diff = self.working_memory.apply_ops(ops, () if actor == "human" else None)
+        if actor != "human":
+            diff["snapshot"] = self.working_memory.for_model(diff["snapshot"])
         self._sync_w0_brick()
 
         diff["extract_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -8586,6 +8652,8 @@ class StudioKernel:
             authored_by=authored_by,
             source=source,
         )
+        if actor != "human":
+            diff["snapshot"] = self.working_memory.for_model(diff["snapshot"])
         self._sync_w0_brick()
 
         applied_brick_ops: dict[str, Any] = {}
@@ -9351,6 +9419,7 @@ class StudioKernel:
                 "ttl_turns": ent.get("ttl_turns"),
                 "age_turns": ent.get("age_turns", 0),
                 "tool_name": ent.get("tool_name"),
+                **{k: v for k in ("from_files", "thread_id") if (v := (ent.get("meta") or {}).get(k))},  # the result of a tool, back with its conversation
             }
             self.active_bricks = [b for b in self.active_bricks if b["id"] != brick["id"]] + [brick]
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
@@ -12889,6 +12958,8 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Route a Core KV/Catalog or WebMCP tool call through Layer 1 Guardrails (`auto` / `confirm` / `deny`) and `CallerView`."""
         eff_view = self.resolve_view(view, actor=actor)
+        if eff_view.principal != "human":
+            self._locks_go_along()
         if eff_view.principal == "agent":
             arguments = names_meant(arguments, self.workspace_root, PATH_ARGUMENTS)
         tier = self.guardrails.get_webmcp_tier(tool_name)
@@ -14183,7 +14254,7 @@ class StudioKernel:
         if overrides.get("w0_note"):
             self.working_memory.apply_ops([
                 {"op": "add", "section": "verified_facts", "text": f"[Harness Override] {overrides['w0_note']}"}
-            ])
+            ], ())
             child["w0_snapshot"] = self.working_memory.snapshot()
         self._apply_thread_harness_overrides(overrides)
 
@@ -15418,6 +15489,7 @@ class StudioKernel:
         )
         self.deck.wait()
         self.deck.asked()
+        self._locks_go_along()
         scope = self.get_session(session_id, create=True) if session_id is not None else None
         tid = thread_id or (scope.active_thread_id if scope and scope.active_thread_id else self.active_thread_id)
         if context_mode is not None:
@@ -15527,7 +15599,7 @@ class StudioKernel:
         tool_transcript = ""
         read_files: set[str] = set()  # whose text is in the transcript
         found_files: set[str] = set()  # read or found by any tool
-        rests_on = set(behind)  # the files whose text the model had, and those behind the earlier answers that it had
+        rests_on = self._rests_on_now[tid] = set(behind)  # the files whose text the model had, and those behind the earlier answers that it had
         room_seen = len(self.room_told)
         without: dict[str, Any] = {}  # loaded files that had to leave a full card and are not in this answer
         here = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_of(b)}
@@ -16015,6 +16087,8 @@ class StudioKernel:
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         read_now = self.in_the_project(files_read_by(tname, targs, tres.get("result"))) if tres.get("ok") else set()
                         found_files |= read_now
+                        if not is_ephemeral:
+                            self._know_again(read_now)
                         yield ("tool_result", tres)
 
                         ttl = self.guardrails.get_default_tool_ttl()
@@ -16071,7 +16145,7 @@ class StudioKernel:
                             content=f"### TOOL: {tname}\nArgs: {json.dumps(targs)}\nResult: {t_summary}\n",
                             ttl_turns=ttl,
                             arguments={**targs, "__thread__": tid},
-                            meta={"thread_id": tid},
+                            meta={"thread_id": tid, "from_files": sorted(read_now)},
                         )
                         with self._lock:
                             for sup in superseded:
@@ -18345,7 +18419,13 @@ class StudioKernel:
                         th_h = _coerce_int_rank(thr.get("horizon_rank"))
                         if th_h is None or th_h > eff_view.horizon_rank:
                             continue
-                    for turn in thr.get("turns") or []:
+                    if thr.get("w0_snapshot"):
+                        thr["w0_snapshot"] = self.working_memory.for_model(thr["w0_snapshot"])
+                    thr["turns"] = [  # an answer that is left out leaves nothing of its making either
+                        {k: v for k, v in t.items() if k in ("id", "user", "assistant", "ts")} if t.get("assistant") == old_answers.WITHHELD else t
+                        for t in old_answers.without_hidden(self, thr.get("turns") or [], eff_view)[0]
+                    ]
+                    for turn in thr["turns"]:
                         rcpt = turn.get("receipt")
                         if isinstance(rcpt, dict) and isinstance(rcpt.get("mounted_bricks"), list):
                             rcpt["mounted_bricks"] = [bid for bid in rcpt["mounted_bricks"] if bid in vis_ids]
@@ -18426,7 +18506,7 @@ class StudioKernel:
             "activeBricks": bricks_pub,
             "vaultBricks": vault_pub,
             "headroomStaged": self.list_headroom_staged(view=eff_view),
-            "workingMemory": self.working_memory.snapshot(),
+            "workingMemory": self.working_memory.for_model(self.working_memory.snapshot()) if is_agent else self.working_memory.snapshot(),
             "autonomousKvOs": self.autonomous_kv_os,
             "brickPageMap": page_map_pub,
             "virtualAddressZones": zones_pub,

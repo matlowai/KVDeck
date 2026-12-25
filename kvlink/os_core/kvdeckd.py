@@ -68,6 +68,7 @@ from kvlink.os_core.think_loop_guard import (
     evaluate_think_loop_gate,
     plan_think_loop_rescue,
 )
+from kvlink.os_core.told import lines_to_tell, may_be_told
 from kvlink.os_core.tools import CutWaits, FileHidden, FileNotLoaded, WorkspaceSecurityError
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
@@ -652,9 +653,9 @@ class KVDeckDaemon:
             self._talk = begins if first and first.get("timestamp") and not rt.no_session else ""
             if self._talk and begins not in self._began:
                 self._recall_told(begins)
-            pending_notices = [n for n in rt._pending_notices if str(n or "").strip()]
+            pending_notices = rt.notices_to_tell()
             frozen = self._began.get(begins)
-            concept_map = frozen[0] if frozen else rt._l3_concept_map
+            concept_map = may_be_told(rt, frozen[0]) if frozen else rt.concept_map_to_tell()
             mem_lines = [
                 "### LIVE KV-OS MEMORY TABLE",
                 f"VRAM_ACTIVE: {', '.join(map(shown_name, rt._mounted)) if rt._mounted else '(none)'}",
@@ -667,12 +668,12 @@ class KVDeckDaemon:
                 soul_principles=rt.memory_core.soul.principles,
                 frozen_l3_concept_map=concept_map,
                 t0_repo_map=rt._t0_text if rt._t0_text and rt._t0_text not in base_sys else "",
-                l3_events_text=rt.memory_core.history.render_ledger() if rt.memory_core.history.events else "",
+                l3_events_text=rt.ledger_to_tell() if rt.memory_core.history.events else "",
                 scars_text=rt._render_scars_text(),
                 memory_table="\n".join(mem_lines),
-                w0_markdown=rt.compactor.render_w0_markdown(),
+                w0_markdown=rt.notes_to_tell(),
                 ast_notices=pending_notices,
-                dirty_diffs=list(rt._dirty_diffs) if not rt.capability().native_kv_bricks else (),
+                dirty_diffs=rt.diffs_to_tell() if not rt.capability().native_kv_bricks else (),
                 anthropic_cache_control=False,
                 tail_only=False,
             )
@@ -755,9 +756,11 @@ class KVDeckDaemon:
         conversation, or goes to another branch, what stood in messages that are gone is said again if it still holds. A
         conversation with another beginning gets the events of now in its system prompt.
         """
-        events = frozen[1] if frozen else events_now
-        before = {i: self._added[key] for i, m in enumerate(messages) if (key := _message_key(m)) in self._added}
-        added = [{"index": i, "text": text} for i, (text, _) in before.items()]
+        rt = self.runtime  # what is hidden or cut out since is not said again
+        events = may_be_told(rt, frozen[1]) if frozen else events_now
+        before = {i: (may_be_told(rt, text), lines_to_tell(rt, entries)) for i, m in enumerate(messages)
+                  if (key := _message_key(m)) in self._added for text, entries in [self._added[key]]}
+        added = [{"index": i, "text": text} for i, (text, _) in before.items() if text.strip()]
         last = len(messages) - 1
         if last < 0 or messages[last].get("role") not in _APPENDABLE or not isinstance(messages[last].get("content"), (str, list)):
             return events, added, False
@@ -1105,7 +1108,7 @@ class KVDeckDaemon:
             self._compute_flare_state()
 
             wrap_rec = wrap_res["wrap"]
-            ledger_md = rt.memory_core.history.render_ledger(max_events=24)
+            ledger_md = rt.ledger_to_tell(24)
             scars_md = rt._render_scars_text()
             summary_parts = [
                 f"## KVDeck Deliberate Wrap (`.kvcore` SHA-256: `{wrap_res['core_sha256'][:16]}`)",
@@ -1568,7 +1571,7 @@ class KVDeckDaemon:
             telem = rt.bridge.telemetry()
             pb_list = self.pattern_buffer.list_patterns()
             pb_rollbacks = self.pattern_buffer.rollback_history()
-            ledger_md = rt.memory_core.history.render_ledger(max_events=24) if rt.memory_core.history.events else ""
+            ledger_md = rt.ledger_to_tell(24) if rt.memory_core.history.events else ""
             scars_md = rt._render_scars_text()
 
             lines: list[str] = [
@@ -1579,7 +1582,7 @@ class KVDeckDaemon:
                 f"- **Workspace:** `{rt.workspace_root}`",
                 f"- **Tier / Model:** `{status['tier']}` / `{status['model']}` (`max_tokens={status['max_tokens']}`)",
                 f"- **Active Soul:** `{status['soul']}` (`.kvcore` SHA-256: `{status['core_sha256'][:16]}`)",
-                f"- **Mounted Bricks ({status['mounted_bricks_count']}):** {', '.join(map(shown_name, status['mounted_bricks'])) if status['mounted_bricks'] else '(none)'}",
+                f"- **Mounted Bricks ({status['mounted_bricks_count']}):** {', '.join(shown_name(b) for b in status['mounted_bricks'] if rt.tools.may_refresh(b.partition('::')[0])) or '(none)'}",
             ]
             if operator_note:
                 lines.append(f"- **Operator Note:** {operator_note}")

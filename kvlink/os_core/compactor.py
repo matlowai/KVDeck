@@ -269,6 +269,7 @@ class KVCompactor:
                     sec: int(raw_counters.get(sec, len(self.board._sections[sec])) or 0)
                     for sec in SECTIONS
                 }
+                self.board._behind = {str(i): [str(f) for f in files] for i, files in (snapshot.get("behind") or {}).items()}
                 self.board.revision = int(snapshot.get("revision", 0) or 0)
                 self.board.updated_at = float(snapshot.get("updated_at") or round(time.time(), 3))
                 self._turn_counter = int(

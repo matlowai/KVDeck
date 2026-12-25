@@ -12,7 +12,7 @@ import json
 import re
 import threading
 import time
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
@@ -89,6 +89,32 @@ class WorkingMemoryBoard:
         self.revision: int = 0
         self.updated_at: float = round(time.time(), 3)
         self._recent_events: list[dict[str, Any]] = []
+        # A model writes a note with the files that it has in front of it. When one of them is hidden from models later, the note is
+        # not given to a model either; the person sees it as before. Whoever owns the board says which files those are, and which may be seen.
+        self._behind: dict[str, list[str]] = {}  # id of a note -> files
+        self.files_in_front: Callable[[], Collection[str]] = lambda: ()
+        self.may_rest_on: Callable[[Collection[str]], bool] = lambda files: True
+
+    def left_out(self) -> frozenset[str]:
+        """The notes that no model may read now."""
+        with self._lock:
+            behind = dict(self._behind)
+        return frozenset(i for i, files in behind.items() if not self.may_rest_on(files))  # it may take locks of its own
+
+    def files_behind(self, without: Collection[str] = ()) -> list[str]:
+        with self._lock:
+            there = {it["id"] for items in self._sections.values() for it in items}
+            return sorted({f for i, files in self._behind.items() if i in there and i not in without for f in files})
+
+    def for_model(self, snap: Mapping[str, Any]) -> dict[str, Any]:
+        """A snapshot as a model may read it, also one that was kept with another conversation."""
+        out = frozenset(i for i, files in (snap.get("behind") or {}).items() if not self.may_rest_on(files))
+        kept = lambda items: [it for it in items if it.get("id") not in out]  # noqa: E731
+        return {
+            **{k: v for k, v in snap.items() if k != "behind"}, "pinned_items": kept(snap["pinned_items"]), "recent_events": kept(snap["recent_events"]),
+            "sections": (sections := {sec: kept(items) for sec, items in snap["sections"].items()}),
+            "markdown": self._in_words(sections, snap.get("revision", 0)),
+        } if out else {k: v for k, v in snap.items() if k != "behind"}
 
     def _clip_item_text(self, raw: Any) -> str:
         txt = " ".join(str(raw or "").split())
@@ -103,15 +129,18 @@ class WorkingMemoryBoard:
             self.revision = 0
             self.updated_at = round(time.time(), 3)
             self._recent_events = []
-            return self.snapshot()
+            self._behind = {}
+        return self.snapshot()
 
     def is_empty(self) -> bool:
         with self._lock:
             return not any(self._sections.values())
 
     def snapshot(self) -> dict[str, Any]:
+        """All notes for the person; `markdown` is what a model reads."""
+        out = self.left_out()
         with self._lock:
-            text = self.render_markdown()
+            text = self._markdown(out)
             pinned_items: list[dict[str, Any]] = []
             for sec in SECTIONS:
                 for it in self._sections[sec]:
@@ -129,6 +158,7 @@ class WorkingMemoryBoard:
                 "recent_events": copy.deepcopy(self._recent_events[-12:]),
                 "sections": copy.deepcopy(self._sections),
                 "markdown": text,
+                "behind": copy.deepcopy(self._behind),
             }
 
     def _next_id(self, section: str) -> str:
@@ -143,8 +173,11 @@ class WorkingMemoryBoard:
                     return sec, idx
         return None, -1
 
-    def apply_ops(self, ops: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        """Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) and return exact `memory_diff`."""
+    def apply_ops(self, ops: Sequence[Mapping[str, Any]], behind: Optional[Collection[str]] = None) -> dict[str, Any]:
+        """Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) and return exact `memory_diff`.
+
+        `behind`: the files that these notes rest on. None: those that the model has in front of it. The person's own rest on none."""
+        behind = set(self.files_in_front() if behind is None else behind)
         added: list[dict[str, Any]] = []
         updated: list[dict[str, Any]] = []
         resolved: list[dict[str, Any]] = []
@@ -293,7 +326,14 @@ class WorkingMemoryBoard:
                 })
             if len(self._recent_events) > 24:
                 self._recent_events = self._recent_events[-24:]
-            snap = self.snapshot()
+            before = {i: set(files) for i, files in self._behind.items()}
+            for made, of in (
+                *((it, [it, *removed]) for it in added), *((p["after"], [p["before"]]) for p in updated), *((p["to"], [p["from"]]) for p in resolved),
+            ):  # `removed`: a shorter list was made from the old one
+                self._behind[made["id"]] = sorted(behind.union(*(before.get(it["id"], ()) for it in of)))
+            there = {it["id"] for items in self._sections.values() for it in items} | {ev["id"] for ev in self._recent_events}  # those quote it
+            self._behind = {i: files for i, files in self._behind.items() if files and i in there}
+        snap = self.snapshot()
 
         return {
             "ok": True,
@@ -405,29 +445,36 @@ class WorkingMemoryBoard:
                     counters[sec] = len(restored[sec])
             self._sections = restored
             self._counters = counters
+            self._behind = {str(i): [str(f) for f in files] for i, files in (snap.get("behind") or {}).items()}
             self.revision = int(snap.get("revision") or 0)
             self.updated_at = float(snap.get("updated_at") or round(time.time(), 3))
             ev = snap.get("recent_events")
             self._recent_events = copy.deepcopy(list(ev))[-12:] if isinstance(ev, list) else []
-            return self.snapshot()
+        return self.snapshot()
 
     def render_markdown(self) -> str:
         """Render a compact, <= 600-token Markdown brick for live GPU KV extraction."""
+        return self._markdown(self.left_out())
+
+    def _markdown(self, out: Collection[str]) -> str:
         with self._lock:
-            lines = [f"### WORKING MEMORY (W0 · rev {self.revision})"]
-            for sec in SECTIONS:
-                items = self._sections[sec]
-                lines.append(f"## {_HEADER_BY_SECTION[sec]}")
-                if not items:
-                    lines.append("- (none)")
-                    continue
-                for it in items:
-                    src = f" [{shown_name(it['source_file'])}]" if it.get("source_file") else ""
-                    st = f" ({it['status']})" if it.get("status") else ""
-                    lines.append(f"- [{it['id']}]{st} {it['text']}{src}")
-            text = "\n".join(lines) + "\n"
-            if self.max_w0_tokens is not None and self.max_w0_tokens > 0:
-                max_chars = self.max_w0_tokens * 4
-                if len(text) > max_chars:
-                    text = text[: max_chars - 24].rstrip() + "\n... [W0 compacted]\n"
-            return text
+            return self._in_words({sec: [it for it in self._sections[sec] if it.get("id") not in out] for sec in SECTIONS}, self.revision)
+
+    def _in_words(self, sections: Mapping[str, Sequence[Mapping[str, Any]]], revision: int) -> str:
+        lines = [f"### WORKING MEMORY (W0 · rev {revision})"]
+        for sec in SECTIONS:
+            items = sections.get(sec) or ()
+            lines.append(f"## {_HEADER_BY_SECTION[sec]}")
+            if not items:
+                lines.append("- (none)")
+                continue
+            for it in items:
+                src = f" [{shown_name(it['source_file'])}]" if it.get("source_file") else ""
+                st = f" ({it['status']})" if it.get("status") else ""
+                lines.append(f"- [{it['id']}]{st} {it['text']}{src}")
+        text = "\n".join(lines) + "\n"
+        if self.max_w0_tokens is not None and self.max_w0_tokens > 0:
+            max_chars = self.max_w0_tokens * 4
+            if len(text) > max_chars:
+                text = text[: max_chars - 24].rstrip() + "\n... [W0 compacted]\n"
+        return text

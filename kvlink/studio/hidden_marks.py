@@ -86,6 +86,10 @@ def born(path: str, st: os.stat_result) -> int:
     return seconds * 10**9 + ns if struct.unpack_from("Q", out, 0x20)[0] == st.st_ino else 0
 
 
+def _joined(first: list[Any], then: list[Any], most: int) -> list[Any]:
+    return [*first, *(one for one in then if one not in first)][:most]
+
+
 class Found(NamedTuple):
     name: str  # the file as it was asked for, or the folder above it that is a hidden one
     was: str  # the name that a rule hides
@@ -123,7 +127,8 @@ class HiddenMarks:
     @staticmethod
     def _nothing() -> dict[str, Any]:
         # of: name that was found -> the name in the rule. told: what the person has closed. shown: name -> number and birth of the file, and the name in the rule. twins: open since before the rule -> its text
-        return {"version": 1, "rows": {}, "of": {}, "told": {}, "shown": {}, "twins": {}}
+        # had: name that a hidden file had for a while -> its first name, since when it has that one again, and when that one went (0: it is there)
+        return {"version": 1, "rows": {}, "of": {}, "told": {}, "shown": {}, "twins": {}, "had": {}}
 
     # --- on disk ---
 
@@ -153,6 +158,7 @@ class HiddenMarks:
                 seal = data.pop("seal")
                 if now[1] is None or len(key) != 32 or not hmac.compare_digest(str(seal), CutList._seal(data, key)) or data["version"] != 1:
                     raise Damaged
+                data = {**self._nothing(), **data}
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise Damaged from None
         elif len(key) != 32:
@@ -257,9 +263,35 @@ class HiddenMarks:
     def _note_all(self) -> bool:
         began = time.monotonic()
         new = any([self._note(name) for name in self.names if self._is_name(name)])
+        new = any([self._note_had(name) for name in list(self._data["had"])]) or new
         now = time.monotonic()
         self._next = now + min(0.05, 20 * (now - began))
         return new
+
+    def _note_had(self, name: str) -> bool:
+        """A name that a hidden file had for a while. It is free for good once another file has it beside the first one."""
+        was, _, gone = record = self._data["had"][name]
+        if not self.is_there(was):
+            record[2] = gone or time.time_ns()
+            return not gone
+        record[2] = 0
+        if (st := self._stat(path := self._path(name))) and time.time_ns() - (born(path, st) or st.st_ctime_ns) > AT_ONCE:  # git has both for a moment
+            del self._data["had"][name]
+            return True
+        return bool(gone)
+
+    def _has_it_again(self, name: str) -> Optional[Found]:
+        """The first name went, and at that moment something came under the name that the hidden file had before: `git switch`, there and
+        back. It is the hidden file, also if its text was changed there and nobody has seen that."""
+        for up in (name, *(p.as_posix() for p in Path(name).parents)):
+            if up in self._data["had"] and not self.is_there(self._data["had"][up][0]):
+                self._next = 0.0
+                self.look()
+                was, back, gone = self._data["had"].get(up) or ("", 0, 0)
+                st = self._stat(path := self._path(up))
+                if gone and st and back - TICK <= (born(path, st) or st.st_ctime_ns) <= gone + LATER and any(f"{was}/".startswith(f"{n}/") for n in self.names):
+                    return Found(up, was)
+        return None
 
     def _note(self, name: str) -> bool:
         rows, path, now = self._data["rows"], self._path(name), time.time_ns()
@@ -405,6 +437,8 @@ class HiddenMarks:
             self._next = 0.0
             self.look()
             numbers, sizes, texts, gone = self._ready()
+        if self._data["had"] and (found := self._has_it_again(name)):
+            return found
         rows, folders = self._data["rows"], []
         up = name if stat.S_ISDIR(st.st_mode) else os.path.dirname(name)
         while gone and up:
@@ -499,9 +533,44 @@ class HiddenMarks:
                 return False  # the person has shown it in another program meanwhile
             new = self._data["of"].get(name) != was
             self._data["of"][name] = was
+            new = self._data["had"].pop(name, None) is not None or new
+            new = self._note(name) or new  # at once: it may have its first name back before the next look (`went_back`)
             return self._data["shown"].pop(name, None) is not None or new
         self._keep(change)
         self.use(self._ruled)
+
+    def went_back(self, name: str, was: str) -> bool:
+        """Whether the hidden file that was found under `name` has its first name again (`mv` back, git, Undo), so that what stands
+        under `name` from now on is another file. By its number and birth, or by exactly the same text if `name` is gone."""
+        row, there = self._data["rows"].get(name), self._stat(path := self._path(was))
+        if row is None or there is None:
+            return False
+        birth, here = born(path, there), self._stat(other := self._path(name))
+        if birth and [there.st_ino, birth] in (row["who"] if row["folder"] else row["files"][""]["who"]):
+            return here is None or [here.st_ino, born(other, here)] != [there.st_ino, birth]
+        if here is not None or row["folder"] or not stat.S_ISREG(there.st_mode):
+            return False
+        text = self._text(path, there)
+        return text is not None and any(t[0] == text[0] for t in row["files"][""]["texts"])
+
+    def let_go(self, name: str, was: str) -> None:
+        """Forget a name that a hidden file had. How the file was under it is noted with its first name from now on."""
+        def change() -> bool:
+            row, to = self._data["rows"].pop(name, None), self._data["rows"].get(was)
+            if row is not None and not self.is_there(name):
+                self._data["had"][name] = [was, time.time_ns(), 0]
+            if row is not None and (st := self._stat(path := self._path(name))) and not row["folder"]:  # another file has the name now, perhaps noted already
+                f, other, text = row["files"][""], [st.st_ino, born(path, st)], self._text(path, st)
+                f = {**f, "who": [w for w in f["who"] if w != other], "texts": [t for t in f["texts"] if not text or t[0] != text[0]]}
+                row = {**row, "files": {"": f}}
+            if row is not None and to is not None and row["folder"] == to["folder"]:
+                self._data["rows"][was] = to = {**to, "who": _joined(to["who"], row["who"], NUMBERS), "files": dict(to["files"])}
+                for tail, f in row["files"].items():
+                    had = to["files"].get(tail, {"who": [], "texts": []})
+                    to["files"][tail] = {**had, "who": _joined(had["who"], f["who"], TEXTS if row["folder"] else NUMBERS), "texts": _joined(had["texts"], f["texts"], TEXTS)}
+            return any([row is not None, *(self._data[part].pop(name, None) is not None for part in ("of", "told"))])
+        self._keep(change)
+        self.use(n for n in self._ruled if n != name)
 
     def first_name(self, name: str) -> str:
         return str(self._data["of"].get(name, name))
@@ -512,6 +581,7 @@ class HiddenMarks:
             for name, was in names.items():
                 self._data["of"].pop(name, None)
                 self._data["told"].pop(name, None)
+                self._data["had"].pop(name, None)
                 if st := self._stat(path := self._path(name)):
                     self._data["shown"][name] = [st.st_ino, born(path, st), was]
             return True
@@ -523,6 +593,7 @@ class HiddenMarks:
         self.use(names)
         def change() -> bool:
             old = [(part, n) for part in ("rows", "of", "told") for n in self._data[part] if n not in self.names]
+            old += [("had", n) for n, (was, *_) in self._data["had"].items() if not any(f"{was}/".startswith(f"{up}/") for up in self.names)]
             for part, n in old:
                 del self._data[part][n]
             return bool(old)
@@ -543,6 +614,10 @@ class HiddenMarks:
     def missing(self) -> list[str]:
         """Names in the rules that fit no file now."""
         return [n for n in self.names if self._is_name(n) and not self.is_there(n)]
+
+    def knows(self, name: str) -> bool:
+        """Whether it was noted what file this name means."""
+        return name in self._data["rows"]
 
     def is_there(self, name: str) -> bool:
         return os.path.lexists(self._path(name))

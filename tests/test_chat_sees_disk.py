@@ -217,7 +217,7 @@ def test_a_file_that_is_private_now(rt: Any, ws: Path, how: str) -> None:  # noq
     since = len(rt.engine.requests)
     files, said, lines = asked(rt)
     assert list(files) == [B, C] and "bridge at night" not in everything_sent(rt, since) and "alpha.py" not in said
-    assert len(lines) == 1 and lines[0].startswith("alpha.py is not loaded: ")
+    assert len(lines) == 2 and lines[0].startswith("An earlier answer is left out") and lines[1].startswith("alpha.py is not loaded: ")
 
 
 def test_a_new_name_that_a_rule_hides(rt: Any, ws: Path) -> None:  # noqa: F811
@@ -228,7 +228,7 @@ def test_a_new_name_that_a_rule_hides(rt: Any, ws: Path) -> None:  # noqa: F811
     (ws / "private/plan.py").write_text(source(B, 17) + SECRET)
     files, said, lines = asked(rt)
     assert list(files) == [A, C] and "bridge at night" not in everything_sent(rt, since) and "plan.py" not in everything_sent(rt, since)
-    assert len(lines) == 1 and "private/plan.py" in lines[0] and "not loaded any more" in lines[0]
+    assert len(lines) == 2 and "earlier answer" in lines[0] and "private/plan.py" in lines[1] and "not loaded any more" in lines[1]
 
 
 @pytest.mark.parametrize("how", ["changed", "renamed", "damaged"])

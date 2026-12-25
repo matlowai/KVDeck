@@ -31,7 +31,7 @@ import time
 import urllib.error
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Collection, Iterator, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Collection, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink import kept_start
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
@@ -123,8 +123,11 @@ from .extensions import ExtensionManager, GateDecision
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
 from .session_tree import NotThere, SessionNode, SessionTree
+from .told import lines_to_tell, may_be_told
 from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError, text_sha as _sha12
 from .watcher import ConstitutionalWatcher, WatchReport
+
+NEW_NAME = "it has another name now, and is hidden from models under it."
 
 
 def _merge_gates(first: GateDecision, second: GateDecision) -> GateDecision:
@@ -338,6 +341,9 @@ class KVOSRuntime:
         self._stripped_handles: set[str] = set()  # engine handles parked without their recurrent state
         self._following = False
         self._compiled: dict[str, _Compiled] = {}  # engine_handle -> its text and what it was compiled behind
+        self.renamed: dict[str, str] = {}  # file -> the name that another program gave it, as far as this conversation knows
+        self._hidden_in_fronts: set[str] = set()  # files that a brick was compiled behind and that are hidden now (`_look_at_slot0`)
+        self.compactor.board.files_in_front, self.compactor.board.may_rest_on = self._in_front, self._may_rest_on
         self.repairs = QuietRepair(self)
         self.room = CardRoom(self)
         self.disk = DiskLook(self)
@@ -1211,12 +1217,17 @@ class KVOSRuntime:
     def kv_manifest(self) -> dict[str, Any]:
         """Snapshot the complete CoW live KV bus manifest (stored in SessionTree nodes)."""
         tracked_lids = set(self._mounted) | set(self._ram_warm)
-        named = sorted(f for f in self.tools.named & {lid.split("::", 1)[0] for lid in tracked_lids} if not self.tools.may_load(f))
+        behind = self._in_front()
+        named = sorted(f for f in self.tools.named & {*behind, *(lid.split("::", 1)[0] for lid in tracked_lids)} if not self.tools.may_load(f))
+        seen = {f: self.disk._seen[f] for f in behind if f in self.disk._seen}
         return {
+            **({"renamed": dict(self.renamed)} if self.renamed else {}),
+            **({"seen": seen} if seen else {}),
             **({"named_by_person": named} if named else {}),
             **({"put_aside": aside} if (aside := self.room.aside()) else {}),
             "t0_handle": self._t0_handle,
             "mounted_bricks": list(self._mounted),
+            "behind": behind,
             "ram_warm_bricks": sorted(self._ram_warm),
             "handles": {k: self._handles[k] for k in tracked_lids if k in self._handles},
             "content_shas": {k: self._content_shas[k] for k in tracked_lids if k in self._content_shas},
@@ -1258,8 +1269,12 @@ class KVOSRuntime:
             self._old_slot0s.discard(self._t0_text)
 
     def _look_at_slot0(self, names: bool = True) -> None:
-        """Whether a text before the files has lines of a file with a newer cut, or names one that is hidden now (`names`: ask that too)."""
+        """Whether a text before the files has lines of a file with a newer cut, or names one that is hidden now (`names`: ask that too).
+        With `names` also which files that others were compiled behind are hidden now."""
         version = self.tools.cuts.look()
+        if names:
+            files = {lid.partition("::")[0] for made in self._compiled.values() for lid, _ in made.front}
+            self._hidden_in_fronts = {f for f in files if not self.tools.may_refresh(f) or self._hidden_by_now(f)}
         for text, says in self._slot0s.items():
             if text not in self._old_slot0s and (
                 says.cuts != version and any(map(self.tools.has_cut, says.texts))
@@ -1284,9 +1299,13 @@ class KVOSRuntime:
 
     def _before_a_cut(self, handle: str) -> bool:
         """Whether a brick was made before the last cut, and something is cut out of its file or of one it stands behind.
-        Or something that stood before all files is cut out or hidden since."""
+        Or something that stood before all files is cut out or hidden since, or a file it stands behind is hidden: a brick
+        carries traces of what it was compiled behind, the name above all."""
         made = self._compiled.get(handle)
-        if made is not None and made.slot0 in self._old_slot0s:
+        if made is not None and (
+            made.slot0 in self._old_slot0s
+            or self._hidden_in_fronts and any(lid.partition("::")[0] in self._hidden_in_fronts for lid, _ in made.front)
+        ):
             return True
         return made is not None and not self.tools.cuts.empty() and made.cuts != self.tools.cuts.version and any(
             self.tools.has_cut(lid.partition("::")[0]) for lid in (self._handle_to_logical.get(handle, ""), *(lid for lid, _ in made.front))
@@ -1297,18 +1316,22 @@ class KVOSRuntime:
         it, or taken out. Asked before each question, and for `only` one file when it is loaded; `but` is that brick itself."""
         if self._following:
             return
+        if not only:
+            self.disk.locks_go_along()
+            self.tools.named -= {f for f in self.tools.named if self.tools.may_load(f)}  # shown by now: a lock that comes later counts
         self._look_at_slot0(names=not only)
         if renew := self._t0_text in self._old_slot0s:
             only = ""  # all files stand behind it
-        hidden = [] if only else [lid for lid in self._mounted if not self.tools.may_refresh(lid.partition("::")[0])]
-        if not (renew or hidden) and self.tools.cuts.empty():
+        hidden = [] if only else [lid for lid in self._mounted if not self.tools.may_refresh(lid.partition("::")[0]) or lid in self.disk._kept and self._hidden_by_now(lid)]
+        if not (renew or hidden or self._hidden_in_fronts) and self.tools.cuts.empty():
             return
         self._following = True
         out = False
         try:
             for lid in hidden:  # the person hears of it, and the model hears no name
                 self.yoink_brick(lid, keep_in_ram=False)
-                self.room.tell(f"{shown_name(lid.partition('::')[0])} is not loaded: {self.tools.why_not(lid.partition('::')[0])}")
+                base = lid.partition("::")[0]
+                self.room.tell(f"{shown_name(base)} is not loaded: " + (NEW_NAME if self.tools.may_refresh(base) else self.tools.why_not(base)))
             if renew:
                 self._renew_slot0()
             files_first = sorted(self._mounted, key=lambda lid: not self.tools.has_cut(lid.partition("::")[0]))  # then those behind them
@@ -1746,10 +1769,14 @@ class KVOSRuntime:
         target_node = self.session_tree.nodes[resolved_id]
         manifest = target_node.kv_manifest or {}
         self.tools.named.update(manifest.get("named_by_person") or ())
+        lids = [*(manifest.get("mounted_bricks") or ()), *(manifest.get("ram_warm_bricks") or ())]
+        self.disk.follow_what_was_told({lid.partition("::")[0] for lid in lids})
         want_mounted, not_loaded = [], []
         for lid in manifest.get("mounted_bricks") or []:
             try:
                 self._refuse_hidden(lid)
+                if self._hidden_by_now(lid):
+                    raise FileNotLoaded(lid, WorkspaceSecurityError(NEW_NAME), alone=True)
                 want_mounted.append(lid)
             except FileNotLoaded as exc:  # hidden since then
                 not_loaded.append(str(exc))
@@ -1997,6 +2024,7 @@ class KVOSRuntime:
             "capsule_id": f"C{len(self._w0_capsules) + 1}",
             "summary": str(summary).strip(),
             "keep_facts": list(keep_facts or []),
+            "behind": self._in_front(),
             "ts": round(time.time(), 2),
         }
         self._w0_capsules.append(cap)
@@ -2100,7 +2128,45 @@ class KVOSRuntime:
             )
         if self.memory_core.history.lessons_md.strip():
             lines.append(self.memory_core.history.lessons_md.strip())
-        return "\n".join(lines).strip()
+        return may_be_told(self, "\n".join(lines).strip())
+
+    # What KVDeck itself tells a model about earlier edits, see `told`. A file can have been hidden or cut since.
+
+    def ledger_to_tell(self, max_events: Optional[int] = None) -> str:
+        return may_be_told(self, self.memory_core.history.render_ledger(max_events, include_superseded=False))
+
+    def notices_to_tell(self) -> list[str]:
+        return lines_to_tell(self, (n for n in self._pending_notices if str(n or "").strip()))
+
+    def diffs_to_tell(self) -> list[str]:
+        return lines_to_tell(self, self._dirty_diffs)
+
+    def _in_front(self) -> list[str]:
+        """The files that an answer or a note of the model rests on: those that are loaded, and those behind the earlier answers and
+        notes that it reads."""
+        board = self.compactor.board
+        return sorted({*(lid.partition("::")[0] for lid in self._mounted), *self.conversation.behind, *board.files_behind(without=board.left_out())})
+
+    def _hidden_by_now(self, lid: str) -> bool:
+        """A bookmark has the text of a file as it was then. That file has another name now, and is hidden under it."""
+        base = lid.partition("::")[0]
+        return not os.path.lexists(self.workspace_root / base) and not self.may_tell_of(base)
+
+    def may_tell_of(self, name: str) -> bool:
+        """Whether a model may hear of what stood in this file, also if it was hidden under a name that it got later."""
+        names = [name]
+        while (name := self.renamed.get(name, "")) and name not in names:
+            names.append(name)
+        return all(map(self.tools.may_refresh, names))
+
+    def _may_rest_on(self, files: Iterable[str]) -> bool:
+        return all(map(self.may_tell_of, files))
+
+    def notes_to_tell(self) -> str:
+        return may_be_told(self, self.compactor.render_w0_markdown())  # KVDeck's own notes at a compaction name what was edited
+
+    def concept_map_to_tell(self) -> str:
+        return may_be_told(self, self._l3_concept_map)
 
     @staticmethod
     def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -2267,7 +2333,7 @@ class KVOSRuntime:
             for lid in self._mounted
         )
         l3_toks = estimate_tokens(self.memory_core.history.render_ledger(include_superseded=False)) + estimate_tokens(self._l3_concept_map)
-        w0_toks = estimate_tokens(self.compactor.render_w0_markdown())
+        w0_toks = estimate_tokens(self.notes_to_tell())
         extra_toks = estimate_tokens(extra_text) + sum(estimate_tokens(n) for n in self._pending_notices)
         return max(0, int(t0_toks + mounted_toks + l3_toks + w0_toks + extra_toks + self.conversation.tokens))
 
@@ -2284,7 +2350,7 @@ class KVOSRuntime:
         return self.context_lifecycle.check_context_fill(
             cur,
             win,
-            l3_ledger=self.memory_core.history.render_ledger(include_superseded=False),
+            l3_ledger=self.ledger_to_tell(),
             episode_label=self.memory_core.core_id,
             max_tokens=DEFAULT_THINKING_MAX_TOKENS,
             model=self.bridge.resolve_model_id(self.adapter),
@@ -2309,7 +2375,7 @@ class KVOSRuntime:
         eff_delta = (
             str(delta_goodies).strip()
             if delta_goodies and str(delta_goodies).strip()
-            else f"Mounted={list(self._mounted)}; dirty={self._dirty_diffs[-6:]}"
+            else f"Mounted={[lid for lid in self._mounted if self.tools.may_refresh(lid.partition('::')[0])]}; dirty={self.diffs_to_tell()[-6:]}"
         )
         ev = self.memory_core.history.append_event(
             brick_id=None,
@@ -2371,10 +2437,10 @@ class KVOSRuntime:
             question,
             oracle_adapter=self.oracle_adapter,
             oracle_fn=self.oracle_fn,
-            l3_concept_map=self._l3_concept_map or self.memory_core.history.lessons_md,
-            l3_events=self.memory_core.history.render_ledger(max_events=24),
+            l3_concept_map=self.concept_map_to_tell() or may_be_told(self, self.memory_core.history.lessons_md),
+            l3_events=self.ledger_to_tell(24),
             scars=self._render_scars_text(),
-            ast_diffs=list(self._dirty_diffs) + list(self._pending_notices),
+            ast_diffs=[*self.diffs_to_tell(), *self.notices_to_tell()],
             failing_traceback=failing_traceback,
             soul_id=self.memory_core.soul.soul_id,
             soul_principles=self.memory_core.soul.principles,
@@ -2452,14 +2518,14 @@ class KVOSRuntime:
             f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, self.parked(self.room.aside()))) or '(none)'}",
             *self.room.lines_for_model(),
         ]
-        w0_md = self.compactor.render_w0_markdown()
-        if w0_md:
+        w0_md = self.notes_to_tell()
+        if w0_md or self.compactor.board.left_out():
             parts.append(w0_md.rstrip())
         elif self._w0_capsules:
-            w0_lines = [f"- [{c['capsule_id']}] {c['summary']}" for c in self._w0_capsules]
-            parts.append("### W0 MICRO-COMPACT CAPSULES\n" + "\n".join(w0_lines))
-        if self._pending_notices:
-            parts.append("### DECLARATIVE FILE NOTICES\n" + "\n".join(n.rstrip() for n in self._pending_notices))
+            w0_lines = [f"- [{c['capsule_id']}] {c['summary']}" for c in self._w0_capsules if self._may_rest_on(c.get("behind") or ())]
+            parts += ["### W0 MICRO-COMPACT CAPSULES\n" + "\n".join(w0_lines)] * bool(w0_lines)
+        if notices := self.notices_to_tell():
+            parts.append("### DECLARATIVE FILE NOTICES\n" + "\n".join(n.rstrip() for n in notices))
         if self._last_join_table:
             parts.append(self._last_join_table.rstrip())
         parts.append(f"### USER REQUEST\n{user_prompt}")
@@ -2491,25 +2557,38 @@ class KVOSRuntime:
             user_prompt=user_prompt,
             soul_id=self.memory_core.soul.soul_id,
             soul_principles=self.memory_core.soul.principles,
-            frozen_l3_concept_map=self._l3_concept_map,
+            frozen_l3_concept_map=self.concept_map_to_tell(),
             t0_repo_map=self._t0_text,
             context_files_text=eff_ctx,
             skills_index_text=eff_skills,
             l3_events_text=(
-                self.memory_core.history.render_ledger(include_superseded=False)
+                self.ledger_to_tell()
                 if has_active_l3
                 else ""
             ),
             scars_text=self._render_scars_text(),
             memory_table="\n".join(mem_lines),
-            w0_markdown=self.compactor.render_w0_markdown(),
-            ast_notices=list(self._pending_notices),
-            dirty_diffs=list(self._dirty_diffs) if not cap.native_kv_bricks else (),
+            w0_markdown=self.notes_to_tell(),
+            ast_notices=self.notices_to_tell(),
+            dirty_diffs=self.diffs_to_tell() if not cap.native_kv_bricks else (),
             anthropic_cache_control=use_anthropic,
             tail_only=cap.native_kv_bricks,
         )
 
+    def _say_what_stays_hidden(self) -> None:
+        """One line, once, for each hidden file that has another name now. For the person: no model hears these names."""
+        for line in self.rules.followed_notices():
+            names = line["body"]["paths"]
+            if "button" in line:  # the others are about files that nobody finds
+                one = len(names) == 1 and (self.workspace_root / names[0]).is_file()
+                self.room.tell(
+                    f"{line['text']} " + (f"/mount {shown_name(names[0])} loads it in this chat. " if one else "")
+                    + "KVDeck Studio, Guardrails, Show it: models may see it from now on."
+                )
+                self.rules.seen_followed(names)
+
     def _card_lines(self) -> Iterator[dict[str, Any]]:
+        self._say_what_stays_hidden()
         for text in self.room.told():
             yield {"type": "card_full", "text": text}
 

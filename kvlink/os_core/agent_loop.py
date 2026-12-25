@@ -830,6 +830,7 @@ class AgentLoop:
             elif tname == "kv.update_memory":
                 ops = args.get("ops") or []
                 res = self.runtime.compactor.update_memory(ops)
+                res["snapshot"] = self.runtime.compactor.board.for_model(res["snapshot"])
             elif tname == "kv.commit_turn":
                 node = self.runtime.commit_turn_capsule(
                     str(args.get("summary") or args.get("turn_summary") or "Turn capsule"),

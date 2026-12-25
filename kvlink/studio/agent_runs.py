@@ -798,7 +798,7 @@ class AgentRuns:
                     if d is not None and f in back and f not in kept_in[e["id"]] and d != before[f]:
                         between.setdefault(f, {})[undo_marks.mark(d)] = d
             k._put_files({f: d for f, d in before.items() if f not in already}, marks={f: v[1] for f, v in back.items()},
-                         keep=lambda was, put: k.shelf.keep(undo, "Undo of a run of the agent", was, put, moved, {f: v[2] for f, v in back.items()}, {f: d.values() for f, d in between.items()}))
+                         keep=lambda was, put: self.stays_hidden(put, moved) or k.shelf.keep(undo, "Undo of a run of the agent", was, put, moved, {f: v[2] for f, v in back.items()}, {f: d.values() for f, d in between.items()}))
             self._set_rights({f: v[2] for f, v in back.items()})
             changed_steps, stays = [], sorted({*stay, *self._left(run_id)})
             for e in self._steps(run_id):
@@ -815,6 +815,14 @@ class AgentRuns:
             self._offer(undo, text)
         self._show(before, "undo:agent_run")
         return {"ok": True, "text": text, "stays": stays}
+
+    def stays_hidden(self, put: Mapping[str, Optional[bytes]], moved: Mapping[str, str]) -> None:
+        """Before Undo gives a file its earlier name again. `moved`: {earlier name: name}. If the person has hidden it under the name that it
+        has now, it stays hidden: what comes back can be a text that the rules have never seen."""
+        rules = self.kernel.guardrails
+        for old, new in moved.items():
+            if put.get(old) is not None and rules.hidden_by_own_rule(new) and not rules.hidden_by_own_rule(old):
+                rules.follow(old, new)
 
     def _closed(self, name: str) -> bool:
         """Whether a file cannot be set back now: a rule forbids it also to the person, or its folder may not be written."""

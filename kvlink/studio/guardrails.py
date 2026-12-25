@@ -39,7 +39,7 @@ import urllib.parse
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.paths import owner_only
 from kvlink.shown_name import shown_name
@@ -787,6 +787,7 @@ class GuardrailsEngine:
         self._own: Optional[OwnRules] = None
         self._own_from: tuple[Any, ...] = ()
         self._marks = HiddenMarks(self.workspace_root, state_folder(self.audit_path))
+        self._names_checked = 0.0
         self._not_written = ""
         self.old_default = False  # the rules file still holds the read-only setting that KVDeck shipped once
         self._lost: set[str] = set()  # names in the rules that fitted no file while all files were asked about
@@ -1135,6 +1136,61 @@ class GuardrailsEngine:
         denied = [str(r.get("pattern") or "") for rules, _ in self._rule_sets() for r in rules if r.get("mode") == "deny" and not _is_shipped_deny(r)]
         names = [plain_path(p).removesuffix("/**") for p in (*(self._policy.get("locked_paths") or []), *denied)]
         return [n for n in names if n and not re.search(r"[*?]", n) and n.split("/")[0] not in (".git", ".kvstudio", ".kv_os")]
+
+    def names_without_file(self) -> list[str]:
+        """Names in the person's rules that fit no file now, and nobody knows where that is."""
+        with self._lock:
+            self._hidden_now()
+            found = self._policy.get("followed") or {}
+            return [n for n in self._marks.missing() if n not in found and n not in found.values() and not self._marks.knows(n)]
+
+    def follow_all(self, found: Mapping[str, str], known: Collection[str]) -> None:
+        """`follow` for all of these: {name now: name before}. `known`: all files as they were called before. When a folder that a rule names
+        has got a new name as a whole, the folder is followed, not each file: what is put into it later is hidden too."""
+        with self._lock:
+            ruled, folders = self._names_to_follow(), {}
+            taken = {up.as_posix() for name in known for up in Path(name).parents} if found else set()
+            for name, was in found.items():
+                n = next((n for n in ruled if was.startswith(f"{n}/")), "")
+                top = name.removesuffix(was[len(n):]) if n else name
+                if n and top and top != name and top not in taken and not self._marks.is_there(n):
+                    folders[top] = n
+                else:
+                    self.follow(name, was)
+            for top, n in folders.items():
+                self._add_followed(plain_path(top), self._first_name(n))
+
+    def follow(self, name: str, was: str) -> None:
+        """A program knows the file `was` again as `name`, and a rule hides `was`. Nobody had noted what file that is: the rule was
+        written by hand, and the file got its new name before KVDeck was asked about any file again."""
+        with self._lock:
+            if self.hidden_by_own_rule(was):
+                self._add_followed(plain_path(name), self._first_name(plain_path(was)))
+
+    def _let_go_of_empty_names(self) -> None:
+        """A followed file has its first name back. The name that it had meanwhile is free: a new file may get it, and that is
+        another one, which must not vanish with the reason that it was the hidden one."""
+        followed = self._policy.get("followed") or {}
+        if not followed or time.monotonic() < self._names_checked:
+            return
+        self._names_checked = time.monotonic() + 0.05
+        ruled = {n for n in self._names_to_follow() if n not in followed}  # the first name has to be hidden by a rule of its own
+        back = [name for name, was in followed.items() if any(f"{was}/".startswith(f"{n}/") for n in ruled) and self._marks.went_back(name, was)]
+        if not back:
+            return
+
+        def without(raw: dict[str, Any]) -> dict[str, Any]:
+            return {**raw, "locked_paths": [p for p in raw.get("locked_paths") or [] if p not in back],
+                    "followed": {k: v for k, v in (raw.get("followed") or {}).items() if k not in back}}
+        for name in back:
+            self.record_audit("file_followed", "kernel", name, "allow", f"The hidden file is {followed[name]} again")
+        self._policy = without(self._policy)
+        with contextlib.suppress(OSError, ValueError, TypeError), self._marks.locked("rules"):  # else another start does it
+            raw = self._rules_on_disk()
+            if raw is not None and any(name in (raw.get("followed") or {}) for name in back):
+                self._write_rules(without(raw))
+        for name in back:
+            self._marks.let_go(name, followed[name])
 
     def _hidden_names(self, patterns: Iterable[str]) -> HiddenNames:
         self._marks.use(self._names_to_follow())
@@ -1649,6 +1705,7 @@ class GuardrailsEngine:
             self._look_again()
             if self._blind():
                 return None
+            self._let_go_of_empty_names()
             parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also), self._policy.get("shown_paths"))
             if self._hidden is None or any(a is not b for a, b in zip(parts, self._hidden_from)) or not self._hidden.still_right():
                 rules = [*(parts[1] or []), *(parts[2] or []), *(r for also, _ in self._also for r in also)]
@@ -1738,6 +1795,7 @@ class GuardrailsEngine:
         with self._lock:
             self._look_again()
             files = [self._on_disk.get(str(p), _NOTHING) for p in (self.floor_path, self.policy_path)]
+            self._let_go_of_empty_names()  # first, or a new file under such a name is noted as the hidden one
             self._marks.look()
             now = (
                 self._floor, self._policy, *(self._policy.get(k) for k in ("rules", "deny_tags", "locked_paths", "immutable_paths", "shown_paths")),

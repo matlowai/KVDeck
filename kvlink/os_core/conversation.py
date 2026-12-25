@@ -11,6 +11,7 @@ from kvlink.join_table import estimate_tokens
 from kvlink.studio import stopping
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.conversation import as_messages, in_words
+from kvlink.studio.old_answers import WITHHELD
 
 from .agent_loop import without_calls
 
@@ -36,6 +37,8 @@ class Conversation:
         self.answer = 0  # tokens that are kept free for the answer
         self._from = ""  # the node that comes first since others had to leave
         self._told = 0
+        self.behind: set[str] = set()  # the files that the answers which go along rest on
+        self._left_out = 0  # so many answers rest on a file that is hidden now
         self._asked: list[str] | None = None  # the open question, and what the person has added to it
         self.kept_as: dict[str, str] = {}  # a question whose files stand in it as text, and how it is kept
 
@@ -54,7 +57,7 @@ class Conversation:
 
     def new_question(self, text: str, max_tokens: int = DEFAULT_THINKING_MAX_TOKENS) -> None:
         """`text`: all that is sent as the question. Called once for a question, not for each round of tools."""
-        self.turns, self.tokens, self.gone = [], 0, 0
+        self.turns, self.tokens, self.gone, self.behind = [], 0, 0, set()
         nodes = self._nodes()
         if not nodes:
             self._from, self._told = "", 0
@@ -64,7 +67,8 @@ class Conversation:
         self.answer = min(max_tokens, least if half < least <= window * 3 // 4 else half)
         # An eighth stays for what tools find. And an eighth is for the conversation, however much the files take.
         room = max(window - self.answer - window // 8 - self._beside(text), window // 8)
-        turns = [{"user": n.user_text, "assistant": without_calls(n.assistant_text) or NO_ANSWER} for n in nodes]
+        hidden = self._behind_hidden(nodes)
+        turns = [{"user": n.user_text, "assistant": WITHHELD if n.node_id in hidden else without_calls(n.assistant_text) or NO_ANSWER} for n in nodes]
         sizes = [estimate_tokens(t["user"]) + estimate_tokens(t["assistant"]) + 2 * HEAD for t in turns]
         # When some have to leave, a quarter of the room is made free at once. Else one would leave with every question, and
         # the server would read all the others anew each time.
@@ -80,6 +84,27 @@ class Conversation:
         if first > self._told:
             self._rt.room.tell(f"This model has no room for the whole conversation: it does not see the {_how_many(first)} any more.")
         self._told = first
+
+    def _behind_hidden(self, nodes: list["SessionNode"]) -> set[str]:
+        """Answers that were given with a file loaded that is hidden from models now. They are left out, as in the studio
+        (`old_answers`): such an answer may repeat what stands in the file. What the person wrote always stays."""
+        kept = {n.node_id: n.kv_manifest or {} for n in nodes}  # `behind`: also what the answers before it rested on
+        files = {i: {*(lid.partition("::")[0] for lid in m.get("mounted_bricks") or ()), *(m.get("behind") or ())} for i, m in kept.items()}
+        given: dict[str, bool] = {}  # hidden files that the person has loaded all the same, by the last answer that rests on each
+        for i, m in kept.items():
+            self._rt.renamed.update({k: v for k, v in (m.get("renamed") or {}).items() if k not in self._rt.renamed})
+            self._rt.disk._seen.update({k: v for k, v in (m.get("seen") or {}).items() if k not in self._rt.disk._seen})
+            given.update(dict.fromkeys(files[i], False) | dict.fromkeys(m.get("named_by_person") or (), True))
+        self._rt.tools.named.update(f for f, yes in given.items() if yes)
+        self._rt.disk.follow_what_was_told(set().union(*files.values()))
+        hidden = {f for f in set().union(*files.values()) if not self._rt.may_tell_of(f)}
+        out = {i for i, of in files.items() if of & hidden}
+        if len(out) > self._left_out:
+            what = "An earlier answer is left out for the model: it was" if len(out) == 1 else f"{len(out)} earlier answers are left out for the model: they were"
+            self._rt.room.tell(f"{what} given with a file that is hidden from models now.")
+        self._left_out = len(out)
+        self.behind = set().union(*(of for i, of in files.items() if i not in out))
+        return out
 
     def _beside(self, text: str) -> int:
         """Tokens of everything else that is sent."""
