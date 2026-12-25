@@ -603,9 +603,10 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         default=AUTO_COMPOSE_MODE,
         choices=(AUTO_COMPOSE_MODE, *COMPOSE_MODES),
         description=(
-            "auto: chats change from decay_blend to jepa_gdn_ortho_sym_norm at 8 loaded bricks, Studio's coding agent always uses "
+            "auto: chats change from decay_blend to jepa_gdn_ortho_sym_norm at 8 loaded bricks and back at 34, because the server "
+            "needs seconds for the second one from there on. Studio's coding agent always uses "
             "decay_blend. With 9 and 17 bricks decay_blend got 778 and jepa_gdn_ortho_sym_norm 763 of 1,120 answers right "
-            "(one seed set, one model), too close to call."
+            "(one seed set, one model), and with 33 to 92 bricks 581 and 585 of 625: too close to call."
         ),
     ),
     ConfigField(

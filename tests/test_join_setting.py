@@ -126,7 +126,7 @@ def the_daemon_joins(monkeypatch: Any) -> None:
 
 
 @pytest.mark.parametrize("setting", [None, DECAY, ORTHO])
-@pytest.mark.parametrize("bricks", [3, 7, 8, 17])
+@pytest.mark.parametrize("bricks", [3, 7, 8, 17, 33, 34])
 @pytest.mark.parametrize("place", [*CHATS, *AGENTS])
 def test_every_place(tmp_path: Path, serve: Any, place: Any, bricks: int, setting: str | None) -> None:
     ws = folder(tmp_path, bricks)
@@ -134,7 +134,7 @@ def test_every_place(tmp_path: Path, serve: Any, place: Any, bricks: int, settin
     engine, url = serve()
     sent, count, said = place(ws, url, engine)
     assert count == bricks if place in CHATS else count >= 3  # the agent packs small files together
-    before = ORTHO if place in CHATS and bricks >= 8 else DECAY
+    before = ORTHO if place in CHATS and 8 <= bricks <= 33 else DECAY  # above it the server would work on the processor for seconds
     assert sent == said == (setting or before)
 
 
@@ -241,6 +241,12 @@ def test_a_third_mode_is_one_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setitem(COMPOSE_MODES, "third", "a new way")
     choose(tmp_path, "third")
     assert select_compose_mode_for_k(9, setting=RuntimeConfigStore(workspace_config_path(tmp_path)).compose_setting()) == "third"
+
+
+def test_only_the_rule_has_an_upper_end() -> None:
+    assert [select_compose_mode_for_k(k) for k in (8, 33, 34, 95)] == [ORTHO, ORTHO, DECAY, DECAY]
+    assert select_compose_mode_for_k(95, setting=ORTHO) == select_compose_mode_for_k(95, requested=ORTHO) == ORTHO  # who chose it gets it
+    assert select_compose_mode_for_k(34, k_threshold=2) == select_compose_mode_for_k(34, k_threshold=None) == DECAY
 
 
 def test_no_setting_writes_no_file(tmp_path: Path, state: Path) -> None:

@@ -133,6 +133,11 @@ COMPOSE_MODES: dict[str, str] = {
 }
 AUTO_COMPOSE_MODE = "auto"  # nothing chosen: every place keeps its own rule
 
+# So many files Flare can make independent of each other on the card (KVB2_GDN_ORTHO_MAX_K in its kvlink.rs; slot 0 stands
+# apart and does not count). With more it works on the processor, and the first answer over them waited 2 s with 37 files and
+# 12 s with 94. decay_blend has no such limit. The server does not tell the number.
+ORTHO_FILES_ON_THE_CARD = 32
+
 
 def came_without_state(brick: Mapping[str, Any]) -> bool:
     """Whether a brick on the card lacks its recurrent state, or came back from a server that does not say."""
@@ -159,6 +164,7 @@ def select_compose_mode_for_k(
        - `K <= 2` (primer-conditioned `[T0]`/`[T0, f1]` or single-brick agent log): `"naive_last"`
        - `3 <= K < k_threshold` (default `3..7`): `"decay_blend"`
        - `K >= k_threshold` (default `>= 8`): `"jepa_gdn_ortho_sym_norm"`; `k_threshold=None`: never
+       - more than `ORTHO_FILES_ON_THE_CARD` behind slot 0: `"decay_blend"` again
 
     `setting` is what the workspace has chosen (`RuntimeConfigStore.compose_setting`). It counts wherever states are mixed:
     from 3 bricks on, or when a brick was parked without its state (`stripped`). Up to 2 bricks the last one has read the
@@ -178,7 +184,7 @@ def select_compose_mode_for_k(
         return str(setting)
     if fixed:
         return fixed
-    if k_threshold is not None and eff_k >= max(2, int(k_threshold)):
+    if k_threshold is not None and max(2, int(k_threshold)) <= eff_k <= ORTHO_FILES_ON_THE_CARD + 1:
         return "jepa_gdn_ortho_sym_norm"
     if eff_k <= 2 and not stripped:
         return "naive_last"
