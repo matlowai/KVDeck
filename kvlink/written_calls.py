@@ -630,15 +630,23 @@ def only_said(text: str) -> bool:
 
 
 _NAMED = re.compile(r"^[ \t]*(?:<[\w-]+>[ \t]*)?<(?:tool_name>[ \t]*)?([\w.\-]+)[ \t]*(?:</tool_name)?>", re.M)
+_MARK_AND_OBJECT = re.compile(r"^[ \t]*<[\w-]*(?:tool|call)[\w-]*((?:\s+[^<>\n]{1,80})?)>\s*(?=\{)", re.M)
 
 
 def ends_in_a_call(text: str, known: Callable[[str], bool]) -> bool:
     """Whether an answer ends in a call that nobody could read: the name of a tool as a mark at the beginning of a line, and marks up to the end.
-    `<read_workspace_file><path>a.ts</path></read_workspace_file>`, `<multitool_call><tool_name>mem.search</tool_name>...` (Qwen4 35B, Dec 25, 2026)."""
+    `<read_workspace_file><path>a.ts</path></read_workspace_file>`, `<multitool_call><tool_name>mem.search</tool_name>...`,
+    `<tool_use>{"name": "read_workspace_file", ...}</tool_use>`, `<tool_call mem.search>{...}` (Qwen4 35B, Dec 25, 2026)."""
     text = text.rstrip()
-    if not text.endswith(">") or text.count("```") % 2:
+    if not text.endswith((">", "}")) or text.count("```") % 2:
         return False
-    return any(known(m.group(1)) and "```" not in text[m.start() :] for m in _NAMED.finditer(text))
+    if text.endswith(">") and any(known(m.group(1)) and "```" not in text[m.start() :] for m in _NAMED.finditer(text)):
+        return True
+    for m in _MARK_AND_OBJECT.finditer(text):
+        names = [*m.group(1).split(), *_BARE_NAME.findall(text, m.end(), m.end() + 200)[:1]]
+        if "```" not in text[m.start() :] and any(known(n.strip("\"'=")) for n in names):
+            return True
+    return False
 
 
 def for_the_model(errors: Sequence[str], ran: int = 0) -> str:

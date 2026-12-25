@@ -46,6 +46,8 @@ def test_a_call_whose_mark_has_another_word_in_it_runs() -> None:
 OWN_FORMS = [
     "I'll ground this in the collab idle reporting code.\n\n<read_workspace_file>\n<path>excalidraw-app/collab/Collab.tsx</path>\n</read_workspace_file>",
     '<multitool_use parallel_calls>\n<multitool_call><tool_name>mem.search</tool_name><parameter name="query">size</parameter></multitool_call>\n</multitool_use>',
+    '<tool_use>\n{"name":"read_workspace_file","arguments":{"path":"packages/element/src/resizeElements.ts","start_line":180,"end_line":320}}\n</tool_use>',
+    'I\'ll look up where the colour-picker top picks are actually defined — that\'s not in the mounted set.\n\n<tool_call mem.search>{"query":"COLOR_PALETTE top picks customizable elementBackground elementStroke colors.ts","scope":"workspace","top_k":25,"hops":1}\n\n<tool_call catalog.query>{"plan":{"bricks":{"where":{"name_contains":"color"},"limit":30}}}',
 ]
 
 
@@ -59,6 +61,8 @@ def test_a_call_in_a_form_of_its_own_is_asked_for_again(k, text: str) -> None:
 
 @pytest.mark.parametrize("text", [
     "```xml\n<read_workspace_file>\n<path>a</path>\n</read_workspace_file>\n```", "It uses `<mem.search>`.", "<read_workspace_file> is how one would write it.", "<div>\n<b>4 MiB</b>\n</div>",
+    'A call looks like this:\n```\n<tool_use>\n{"name":"mem.search","arguments":{}}\n</tool_use>\n```', '<tool_use>\n{"name":"no_such_tool","arguments":{}}\n</tool_use>',
+    'The server wants\n\n<config>\n{"name":"mem.search"}\n</config>', '<tool_use> {"name":"mem.search"} is what the other program writes.',
 ])
 def test_other_marks_are_an_answer(text: str) -> None:
     assert not written_calls.ends_in_a_call(text, {"mem.search", "read_workspace_file"}.__contains__)
