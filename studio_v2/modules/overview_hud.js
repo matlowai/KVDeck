@@ -38,7 +38,7 @@ export function buildOverviewCardsModel(overview = null) {
     files: {
       title: "Files",
       count: Number(ws.file_count || 0),
-      sub: `${Number(ws.active_bricks || 0)} mounted bricks`,
+      sub: `${Number(ws.active_bricks || 0)} mounted bricks${ws.idle_work ? ` · ${ws.idle_work}` : ""}`,
     },
     terminal: {
       title: "Terminal",

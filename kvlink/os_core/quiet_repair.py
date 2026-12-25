@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional
 
 from kvlink.studio import brick_fronts as bf
+from kvlink.studio.adapters import ServerBusyError
 
 if TYPE_CHECKING:
     from .runtime import KVOSRuntime
@@ -110,10 +111,15 @@ class QuietRepair:
             if lid not in old:
                 self._repairs[lid].append(time.monotonic())
             try:
+                rt.room.for_a_better_place = lid not in other  # then no other file leaves a full card for it
                 rt.compile_again(lid, front, cuts=cuts)
+            except ServerBusyError:
+                return None  # until the next line of the person: the old brick is good, and room comes only from what is done then
             except (RuntimeError, OSError):  # the old brick stays in use
                 self._failed[handle, rec["front"]] = self._failed.get((handle, rec["front"]), 0) + 1
                 return bf.IDLE_SECONDS
+            finally:
+                rt.room.for_a_better_place = False
             return bf.REPAIR_SECONDS
         return min(later, default=None)
 

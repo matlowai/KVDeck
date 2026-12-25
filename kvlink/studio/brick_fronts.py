@@ -865,7 +865,9 @@ class FrontStore:
                     keep(b, choose=True)
             if repair and REPAIR_STRANGERS:
                 broken += strangers()
-            if again in plan and again not in broken and self.has_old_lines(plan[str(again)][1], self.present(joined), texts):
+            if again in plan and again not in broken and (
+                self.has_old_lines(plan[str(again)][1], self.present(joined), texts) or again in self.stale(joined)
+            ):
                 broken.append(str(again))  # its turn, see repair_old_lines; until then the front it has is good enough
             settle()
             if REPAIR_SAME_FRONT:

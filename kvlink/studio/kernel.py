@@ -108,7 +108,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import agent_runs, full_card, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import agent_runs, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
@@ -696,6 +696,7 @@ class StudioKernel:
         self._old_lines_failed = (-1, 0)  # state of the deck, and how often in a row a compile failed there
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
+        self.idle_work = idle_work.IdleWork()  # what was stored again while nobody asked, and whether there was room for it
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
         self._asked_in_a_row = 0  # questions since the last repair, while files wait for one
         self._closed = False
@@ -8079,8 +8080,8 @@ class StudioKernel:
                     delay = max(bf.REPAIR_SECONDS, min(rests))
                 elif self._behind_old_lines():
                     delay = bf.REPAIR_SECONDS if self._repairing_old_lines else bf.OLD_LINES_SECONDS
-                elif self._fronts.stale(self._joined_bodies):
-                    delay = bf.IDLE_SECONDS
+                elif self._stale_fronts():
+                    delay = bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS
                 else:
                     return
             self._front_timer = threading.Timer(delay, self._refresh_when_idle)
@@ -8093,9 +8094,32 @@ class StudioKernel:
             busy = bool(self._asking or self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
         if busy:
             self._arm_front_refresh(bf.IDLE_SECONDS)
-        elif not self.repair_next_front() and not self.repair_old_lines():
-            self.refresh_stale_fronts()
-            self._try_old_lines_later()
+        elif self._room_when_idle():  # else the next change or answer looks whether there is room by then
+            self._doing.idle = True
+            try:
+                done = self.repair_next_front() or self.repair_old_lines() or self.refresh_stale_fronts()
+            finally:
+                self._doing.idle = False
+            if not done and not self.idle_work.full:
+                self._try_old_lines_later()
+
+    def _room_when_idle(self) -> bool:
+        """Whether the card has room for the largest file that may be its turn, and for loaded files that are not stored yet: a sync
+        stores those too. A file that is stored and then refused with the rest is lost, and the next idle time would do it all again."""
+        with self._lock:
+            turn = {*self._front_waiting, *self._behind_old_lines(), *self._stale_fronts()}
+            files = [b for b in self.active_bricks if _files_of(b)]
+            unstored = [b for b in files if not self._active_helios_ids.get(b["id"])]
+            next_one = max((b for b in files if b["id"] in turn), key=lambda b: int(b.get("tokens") or 0), default=None)
+        if next_one is None:
+            self.idle_work.full = False
+            return True  # nothing is stored
+        try:
+            said = self.adapter.metrics() if isinstance(self.adapter, HeliosAdapter) else {}
+        except Exception:
+            said = {}
+        anew = [{**b, "residency": "TEXT_ONLY"} for b in (next_one, *unstored)]
+        return self.idle_work.may_begin(full_card.Room(said), anew, self.bus_revision)
 
     def _try_old_lines_later(self) -> None:
         """Nothing was compiled, but a brick still stands behind a deleted line: it rests, or the compile failed. Then once
@@ -8116,7 +8140,12 @@ class StudioKernel:
         """Compile the first brick again that stands behind a line that has been deleted since. One at a time, so that a
         question that comes now waits for one file at most. The sync arms the timer for the next one. Returns the id."""
         with self._lock:
-            tid, behind = self.active_thread_id, self._behind_old_lines()
+            behind = self._behind_old_lines()
+        return self._repair_when_idle(behind, lambda: self._fronts.behind_old_lines(self._joined_bodies))
+
+    def _repair_when_idle(self, behind: Sequence[str], still: Callable[[], list[str]]) -> Optional[str]:
+        with self._lock:
+            tid = self.active_thread_id
         self._repairing_old_lines = True
         try:
             if not behind:
@@ -8128,7 +8157,7 @@ class StudioKernel:
                 self._fronts.tidy()
                 self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": [done], "bus_revision": self.bus_revision})
                 with self._lock:
-                    if done in self._fronts.behind_old_lines(self._joined_bodies):  # it was no use: not again until something changes
+                    if done in still():  # it was no use: not again until something changes
                         self._no_use = (self.bus_revision, {done, *(self._no_use[1] if self._no_use[0] == self.bus_revision else ())})
                         self._arm_front_refresh()
             return done
@@ -8143,14 +8172,19 @@ class StudioKernel:
         return [i for i in self._fronts.behind_old_lines(self._joined_bodies) if i not in no_use]
 
     def refresh_stale_fronts(self) -> list[str]:
-        """Compile the bricks whose front changed too often again, behind what is mounted now. Returns their ids."""
+        """Compile the first brick again whose front changed too often, behind what is mounted now. The old one stays in use until
+        the new one is there. One at a time, as above. Returns its id."""
         with self._lock:
-            stale = [] if self._closed else self._fronts.stale(self._joined_bodies)
-            self._fronts.drop(stale)
-        if stale:
-            self._try_sync_kv_nonfatal()
-            self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": stale, "bus_revision": self.bus_revision})
-        return stale
+            stale = self._stale_fronts()
+        done = self._repair_when_idle(stale, lambda: self._fronts.stale(self._joined_bodies))
+        return [done] if done else []
+
+    def _stale_fronts(self) -> list[str]:
+        """Joined bricks whose front changed too often, without those for which a new compile was no use."""
+        if self._closed:
+            return []
+        no_use = self._no_use[1] if self._no_use[0] == self.bus_revision else ()
+        return [i for i in self._fronts.stale(self._joined_bodies) if i not in no_use]
 
     def _rest_left(self, brick_id: str) -> float:
         """Seconds until this brick may be compiled again."""
@@ -8182,7 +8216,14 @@ class StudioKernel:
                 self._asked_in_a_row = 0
                 self._compile_again = bid
             self._doing.repair = True
-            return bid, self._sync_kv_once(**sync_args)
+            res = self._sync_kv_once(**sync_args)
+            if getattr(self._doing, "idle", False):
+                self.idle_work.stored(time.strftime("%H:%M"))
+            return bid, res
+        except ServerBusyError:
+            if getattr(self._doing, "idle", False):
+                self.idle_work.no_room(self.bus_revision)
+            return None, None  # nothing leaves the card for a better place
         except Exception:
             return None, None  # the next change or question tries again
         finally:

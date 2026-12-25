@@ -813,6 +813,26 @@ def test_a_repair_that_is_refused_leaves_the_brick_in_use(alike: Any) -> None:
     assert repair_all(alike) == 1
 
 
+def test_no_file_leaves_a_full_card_for_a_repair(alike: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When nobody asks. The server is asked once, then the next line of the person starts it again."""
+    from kvlink.studio.adapters import ServerBusyError
+
+    for n in (A, B, C):
+        alike.tools.read(n)
+    alike.tools.write(A, much_alike(A, 1))
+    was, mounted, asked = dict(alike._handles), list(alike._mounted), []
+
+    def full(*a: Any, **kw: Any) -> Any:
+        asked.append(1)
+        raise ServerBusyError()
+
+    with monkeypatch.context() as m:
+        m.setattr(alike.adapter, "extract_brick", full)
+        assert alike.repairs.step() is None
+    assert len(asked) == 1 and alike._handles == was and alike._mounted == mounted and not alike.room.aside()
+    assert repair_all(alike) == 2
+
+
 def test_files_that_come_and_go_rest(alike: Any) -> None:
     alike.tools.read(A)
     alike.tools.read(B)

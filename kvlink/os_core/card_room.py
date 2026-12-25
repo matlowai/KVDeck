@@ -25,6 +25,7 @@ BATCH = 12  # bricks moved with one request, as in the studio
 class CardRoom:
     def __init__(self, runtime: "KVOSRuntime") -> None:
         self._rt = runtime
+        self.for_a_better_place = False  # while a stored file is stored again only for that: no other leaves a full card for it
         self._aside: set[str] = set()  # moved away because the card was full; not those the person or a budget moved
         self._needed: set[str] = set()  # named in the question that is being answered, or edited for it
         self._stay: set[str] = set()  # brought back by the person with /back
@@ -141,6 +142,8 @@ class CardRoom:
             try:
                 return do()
             except ServerBusyError:
+                if self.for_a_better_place:
+                    raise
                 self.make_room(refused=refused, lid=lid, tokens=tokens)
         return do()
 

@@ -225,6 +225,8 @@ def test_a_front_that_changed_too_often_is_made_again_when_idle(k: StudioKernel)
     k._refresh_when_idle()  # an answer is being written: wait
     assert marks(front(k, "cedar")) == ["ash-r0", "birch-r0"]
     k._pinned_generations.clear()
+    k._refresh_when_idle()  # one at a time
+    assert marks(front(k, "birch")) == ["ash-r0", "ash-r1", "ash-r2", "ash-r3"] and marks(front(k, "cedar")) == ["ash-r0", "birch-r0"]
     k._refresh_when_idle()
     assert marks(front(k, "cedar")) == ["ash-r0", "ash-r1", "ash-r2", "ash-r3", "birch-r0"]
     k.sync_kv()
