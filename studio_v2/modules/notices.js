@@ -13,6 +13,13 @@ export function createNotices(doc = globalThis.document) {
   let shown = []; // { text, standing, about }
   const closed = new Set();
 
+  /** The conversation begins below them, if any is in sight. */
+  function room() {
+    const high = doc.getElementById("studio-notices")?.offsetHeight || 0;
+    if (high) doc.documentElement?.style?.setProperty?.("--notices", `${high}px`);
+    else doc.documentElement?.style?.removeProperty?.("--notices");
+  }
+
   function render() {
     let box = doc.getElementById("studio-notices");
     if (!shown.length) {
@@ -30,16 +37,21 @@ export function createNotices(doc = globalThis.document) {
         "position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:90000;display:grid;gap:8px;" +
         "width:min(680px,calc(100vw - 32px));max-height:50vh;overflow:auto;";
       doc.body.prepend(box); // the first stop of the Tab key
+      if (globalThis.ResizeObserver) new ResizeObserver(room).observe(box);
     }
     const at = [...box.children].findIndex((row) => row.contains(doc.activeElement));
     const words = at < 0 ? "" : box.children[at].firstChild.textContent;
     box.replaceChildren(...shown.map((notice) => {
       const row = doc.createElement("div");
+      const quiet = notice.button?.quiet; // one line; the code view says it in a place of its own
+      if (quiet) row.className = "notice-quiet";
       row.style.cssText =
         "display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:10px 14px;border-radius:8px;background:#222;color:#fff;" +
         "border:1px solid #e0a030;font-size:13px;line-height:1.45;overflow-wrap:anywhere;";
+      if (quiet) row.style.cssText = "";
       const text = doc.createElement("span");
       text.style.cssText = `flex:1 1 ${notice.button?.button ? 250 : 190}px;min-width:0;`; // on a phone two buttons go below the text
+      if (quiet) [text.style.cssText, text.title] = ["", notice.text];
       text.textContent = notice.text;
       const button = doc.createElement("button");
       button.type = "button";
@@ -70,7 +82,7 @@ export function createNotices(doc = globalThis.document) {
       }
       return row;
     }));
-    doc.documentElement?.style?.setProperty?.("--notices", `${box.offsetHeight || 0}px`); // the conversation begins below them
+    room();
     if (at < 0) return;
     // The keyboard was on a button here. It stays with the same notice, or goes on to the next one.
     const same = shown.findIndex((n) => n.text === words);

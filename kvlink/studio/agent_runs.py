@@ -163,7 +163,11 @@ class AgentRuns:
                 self._ended[run.id] = run
             self._now.pop(run.id, None)
         self._name_them(run)
+        self.kernel.terminals.end_idle(run=run.id)
         self.kernel.emit("state_sync", {"reason": "agent_run_ended", "run_id": run.id})
+
+    def works(self) -> bool:
+        return bool(self._now)
 
     def current(self) -> Optional[Run]:
         """The run that this thread works for."""
@@ -611,7 +615,7 @@ class AgentRuns:
             waiting = self._waiting()
             for runs in dict.fromkeys(waiting.values()):
                 (files, broken), steps = self._changes(runs), self._steps(runs)
-                moved = {new: old for e in steps for old, new in (e["revert"].get("moved") or {}).items()}
+                moved = {new: old for e in steps for old, new in (e["revert"].get("moved") or {}).items() if old in files}  # not one that was kept
                 for f in (f for f in files if waiting.get(f) == runs):
                     was, mark, _ = files[f]
                     there = undo_marks.mark_now(k, f)
@@ -629,8 +633,9 @@ class AgentRuns:
         """A waiting file as it was before the agent, and as it is on the disk. None: there is no such file, or it is no text."""
         with self.kernel._lock:
             runs = self._waiting().get(name, "")
-            moved = next((old for e in self._steps(runs) for old, new in (e["revert"].get("moved") or {}).items() if new == name), name)
-            return _as_text(self._changes(runs)[0].get(moved, (None,))[0]), self._on_disk(name)
+            files = self._changes(runs)[0]
+            moved = next((old for e in self._steps(runs) for old, new in (e["revert"].get("moved") or {}).items() if new == name and old in files), name)
+            return _as_text(files.get(moved, (None,))[0]), self._on_disk(name)
 
     def _on_disk(self, name: str) -> Optional[str]:
         try:
@@ -700,7 +705,7 @@ class AgentRuns:
             back = self.kernel.shelf.lines()
             for undo, text in back:
                 out.append({"text": text, "button": "Bring it back", "call": f"/api/studio/agent/changes/again?run={urllib.parse.quote(undo)}",
-                            "close": f"/api/studio/agent/changes/seen?run={urllib.parse.quote(undo)}", "list": True})
+                            "close": f"/api/studio/agent/changes/seen?run={urllib.parse.quote(undo)}", "list": True, "quiet": True})
             done = {undo for undo, _ in back} | ({self._back["run"]} if self._back else set())
             if self._now:
                 return out
@@ -711,7 +716,7 @@ class AgentRuns:
                 if text := self.what_changed(run_id):
                     what = "undo" if self._changes(run_id)[0] else "seen"
                     address = "/api/studio/agent/changes/{}?run=" + run_id
-                    out.append({"text": text, "button": "Undo all of it" if what == "undo" else "OK", "call": address.format(what), "close": address.format("seen")})
+                    out.append({"text": text, "button": "Undo all of it" if what == "undo" else "OK", "call": address.format(what), "close": address.format("seen"), "quiet": True})
         return out
 
     def seen(self, run_id: str) -> dict[str, Any]:

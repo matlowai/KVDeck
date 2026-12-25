@@ -124,8 +124,11 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    flex-wrap: wrap;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
+  .ws-tab { flex: none; }
   .ws-tab {
     padding: 5px 11px;
     border-radius: 8px;
@@ -281,11 +284,34 @@
   .workspace-files-drawer.is-hidden {
     display: none;
   }
+  .memory-list { display: flex; flex: none; flex-direction: column; max-height: 40%; border-top: 1px solid var(--border); font-size: 12.5px; }
+  .memory-list summary { padding: 7px 10px; cursor: pointer; }
+  .memory-list summary:focus-visible { outline: 1px solid var(--emerald); outline-offset: -1px; }
+  .memory-room { float: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .memory-bar { display: block; height: 3px; margin-top: 5px; border-radius: 2px; background: var(--surface-2); }
+  .memory-bar span { display: block; height: 100%; min-width: 3px; border-radius: 2px; background: var(--emerald); }
+  .memory-rows { max-height: 24vh; margin: 0; padding: 0 0 6px; overflow-y: auto; list-style: none; }
+  .memory-row { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 10px; }
+  .memory-row:hover { background: var(--hover-bg); }
+  .memory-name { flex: 1 1 0; min-width: 0; padding: 3px 0; overflow: hidden; border: 0; background: none; color: var(--text-1); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+  button.memory-name { cursor: pointer; }
+  .memory-size { color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .is-fixed .memory-size { margin-right: 52px; }
+  .memory-act { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-2); font-size: 13px; cursor: pointer; }
+  .memory-act:hover { background: var(--surface-2); color: var(--text-1); }
+  .memory-act[aria-pressed="true"] { color: var(--emerald-hi); }
+  .notice-quiet { display: flex; gap: 6px; align-items: center; padding: 3px 4px 3px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-2); color: var(--text-1); font-size: 12.5px; }
+  .notice-quiet span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .notice-quiet button { flex: none; padding: 3px 8px; border: 0; border-radius: 6px; background: none; color: var(--text-1); font-size: 12.5px; cursor: pointer; }
+  .notice-quiet button:hover { background: var(--hover-bg); }
+  /* In the code view "Changes" and the tab of the terminal say it. */
+  body:has(#door-workspace.is-active #workspace-more-views:not(.is-hidden)) .notice-quiet { display: none; }
   .workspace-middle { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; }
   .workspace-bottom { position: relative; display: flex; flex: none; flex-direction: column; height: 260px; min-height: 90px; border-top: 1px solid var(--border); background: var(--surface); }
   .workspace-bottom.is-hidden, .terminal-output.is-hidden, .terminal-one.is-hidden, .terminal-said[hidden] { display: none; }
   .terminal-resizer { position: absolute; inset: -4px 0 auto; z-index: 5; height: 8px; cursor: ns-resize; touch-action: none; }
   .terminal-resizer:is(:hover, :focus-visible) { background: var(--emerald); opacity: .5; outline: none; }
+  #btn-workspace-terminal.has-news::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--emerald); }
   .terminal-head { display: flex; align-items: center; gap: 2px; padding: 4px 8px; }
   .terminal-tabs { display: flex; flex: 0 1 auto; gap: 2px; min-width: 0; overflow-x: auto; }
   .terminal-tabs .code-tab { flex: none; height: 24px; }
@@ -421,43 +447,26 @@
     background: var(--canvas);
   }
 
-  /* Slide-Over Chat Drawer beside Active Workspace */
-  .workspace-chat-drawer {
-    width: 360px;
-    max-width: 42vw;
-    border-left: 1px solid var(--border);
-    background: var(--rail);
-    display: flex;
-    flex-direction: column;
-    flex-shrink: 0;
-    overflow: hidden;
-  }
-  .workspace-chat-drawer.is-hidden {
-    display: none;
-  }
-  .workspace-chat-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border);
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .workspace-chat-feed {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .workspace-chat-form {
-    display: flex;
-    gap: 6px;
-    padding: 10px 12px;
-    border-top: 1px solid var(--border);
-  }
+  /* The one conversation, beside the code (modules/chat_beside.js) */
+  .workspace-chat-drawer { position: relative; display: flex; flex: none; flex-direction: column; width: 400px; max-width: 60vw; overflow: hidden; border-left: 1px solid var(--border); background: var(--rail); }
+  .workspace-chat-drawer.is-hidden { display: none; }
+  .chat-side-resizer { position: absolute; inset: 0 auto 0 0; z-index: 14; width: 6px; cursor: ew-resize; touch-action: none; }
+  .chat-side-resizer:is(:hover, :focus-visible) { background: var(--emerald); opacity: .5; outline: none; }
+  .workspace-chat-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: 40px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; }
+  .workspace-chat-drawer .chat-stage { flex: 1 1 0; height: auto; min-height: 0; padding: 0 10px 10px; }
+  .workspace-chat-drawer .chat-messages { margin-top: 0; padding: 14px 4px; }
+  .workspace-chat-drawer :is(.msg-body, .msg-user-bubble) { font-size: 13.5px; }
+  .workspace-chat-drawer .msg-assistant-mark { display: none; }
+  .workspace-chat-drawer .chat-stage.is-empty { justify-content: flex-end; }
+  .workspace-chat-drawer .chat-hero { margin: auto 0; }
+  .workspace-chat-drawer .pill-composer { flex-wrap: wrap; padding: 6px 8px; border-radius: 16px; }
+  .workspace-chat-drawer .pill-textarea { order: -1; flex: 1 0 100%; padding: 6px; }
+  .workspace-chat-drawer .pill-right { flex: 1 1 0; justify-content: flex-end; min-width: 0; }
+  .workspace-chat-drawer .model-chip { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  .workspace-chat-drawer .hero-title { font-size: 20px; }
+  .workspace-chat-drawer :is(.hero-emblem, .ambient-glow, .mode-toggle, #btn-chat-overview, #btn-chat-toggle-split) { display: none; }
+  .workspace-chat-drawer .chat-stage { position: static; }
+  .workspace-chat-drawer .chat-top-toolbar { top: 5px; right: 44px; }
 
   /* Tools & WebMCP Door Cards */
   .kb-hit-card {

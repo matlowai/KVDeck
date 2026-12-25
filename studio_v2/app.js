@@ -39,6 +39,7 @@ import { clientId as cockpitClient } from "./modules/cockpit_tools.js";
 import { createWebMCPController } from "./modules/webmcp.js";
 import { createAgentFiles } from "./modules/agent_files.js";
 import { changes } from "./modules/changes.js";
+import { createChatBeside } from "./modules/chat_beside.js";
 import { createAgentsLine } from "./modules/agents_line.js";
 import {
   TIER0_CHECK_SUBTITLE,
@@ -189,16 +190,18 @@ let threadMenu = null;
 let cloudProvidersUi = null;
 let appearancePrefs = null;
 
+const chatBeside = createChatBeside({ inWorkspace: () => state.activeDoor === "workspace", moved: () => renderApprovalsChrome() });
+
 let hinted = "";
 /** Questions stand above the chat. Elsewhere one line says that somebody waits; closed, it comes again only for another question. */
 function hintAtQuestions(pending) {
-  const asks = state.activeDoor === "chat" ? [] : pending.filter((a) => a.asks);
+  const asks = state.activeDoor === "chat" || chatBeside.inSight() ? [] : pending.filter((a) => a.asks);
   const now = asks.map((a) => a.id).join(" ");
   if (now === hinted) return;
   hinted = now;
   if (!now) return void notices.drop("agent_asks");
   const more = asks.length > 1 ? ` ${asks.length - 1} more ${asks.length > 2 ? "questions wait" : "question waits"}.` : "";
-  notices.add(`${asks[0].asks.title}.${more}`, "agent_asks", { button: "Show", run: async () => switchDoor("chat") });
+  notices.add(`${asks[0].asks.title}.${more}`, "agent_asks", { button: "Show", run: async () => (state.activeDoor === "workspace" ? chatBeside.toggle(true) : switchDoor("chat")) });
 }
 
 function renderApprovalsChrome() {
@@ -354,7 +357,6 @@ const renderLiveAnswer = createLiveAnswer((turn) => {
   const follow = atEnd(host); // who has scrolled up to read stays there
   if (!fillRow(host.children[idx], turn, answerBody, questionsOpen())) return renderChatMessages({ stay: !follow });
   if (follow) host.scrollTop = host.scrollHeight;
-  if (state.activeDoor === "workspace") renderWorkspaceChatFeed();
 });
 
 /** `stay`: something changed within an answer, so the page does not jump to the end. */
@@ -367,7 +369,6 @@ function renderChatMessages({ stay = false } = {}) {
   stage.classList.toggle("has-messages", hasMsgs);
   if (!hasMsgs) {
     host.innerHTML = "";
-    renderWorkspaceChatFeed();
     return;
   }
   const mixed = isMixed(state);
@@ -432,22 +433,6 @@ function renderChatMessages({ stay = false } = {}) {
     .join("");
   host.scrollTop = stay ? at : host.scrollHeight;
   for (const box of host.querySelectorAll(".msg-row:last-child .msg-think[open] pre")) box.scrollTop = box.scrollHeight;
-  renderWorkspaceChatFeed();
-}
-
-function renderWorkspaceChatFeed() {
-  const feed = $("workspace-chat-feed");
-  if (!feed) return;
-  feed.innerHTML = state.chatTurns.length
-    ? state.chatTurns
-        .slice(-24)
-        .map(
-          (t) =>
-            `<div class="kv-mini"><div class="kv-mini-label">${escapeHtml(t.role === "user" ? "You" : t.receipt?.answered_by?.name || t.answerWith || "KVDeck")}</div>${t.role === "user" ? `<div class="kv-mini-val" style="white-space:pre-wrap;">${escapeHtml(t.content)}</div>` : `<div class="kv-mini-val msg-body">${answerBody(t)}</div>`}</div>`,
-        )
-        .join("")
-    : `<div class="muted-xs">Chat turns appear here while working inside Chronicler, Code IDE, Graph, or 3D Bus.</div>`;
-  feed.scrollTop = feed.scrollHeight;
 }
 
 const voiceRecordings = createVoiceRecordings({
@@ -1002,6 +987,7 @@ function switchDoor(door) {
     skinHost.unmountWorkspace();
   }
   state.activeDoor = door;
+  chatBeside.place();
   renderApprovalsChrome();
   $("plus-popover")?.classList.add("is-hidden");
   $("backbone-popover")?.classList.add("is-hidden");
@@ -1039,7 +1025,6 @@ async function openWorkspace(workspaceId, opts = {}) {
   const isCodeActive = workspaceId === "code_ide";
   $("btn-mode-chat")?.classList.toggle("is-active", !isCodeActive);
   $("btn-mode-code")?.classList.toggle("is-active", isCodeActive);
-  renderWorkspaceChatFeed();
   return res;
 }
 
@@ -1573,28 +1558,13 @@ function wireEvents() {
     onTerminal: () => showTerminal(),
     timeline: () => skinHost?.timeline,
     state,
-    onMountFile: async (path) => {
-      if (!path) return;
-      try {
-        await api.mountFile(path, "T1");
-        showToast(`Mounted ${path} into T1`);
-        await refreshLightState();
-      } catch (err) {
-        showToast(`Mount failed: ${err.message}`, true);
-      }
-    },
   });
 
   overviewHud = createOverviewHudController({
     state,
     onOpenReview: () => rightSplit?.openReviewTab(),
-    onOpenFiles: () => {
-      const first = state.files?.[0];
-      const p = typeof first === "string" ? first : first?.path;
-      if (p) rightSplit?.openFileTab(p);
-      else openWorkspace("code_ide");
-    },
-    onOpenTerminal: () => rightSplit?.openTerminalTab(),
+    onOpenFiles: () => showCode(),
+    onOpenTasks: () => rightSplit?.openTerminalTab(),
     onOpenPlugins: () => switchDoor("tools"),
     onOverviewUpdated: () => layoutModes?.renderProjectRail(),
   });
@@ -1729,13 +1699,7 @@ function wireEvents() {
       $("chat-input").focus();
     },
     onWebMCPToolsChanged: (tools) => webmcp?.setSkinTools(tools),
-    onToggleChatDrawer() {
-      const drawer = $("workspace-chat-drawer");
-      if (!drawer) return;
-      const hidden = drawer.classList.toggle("is-hidden");
-      $("btn-workspace-chat-drawer")?.setAttribute("aria-expanded", String(!hidden));
-      if (!hidden) renderWorkspaceChatFeed();
-    },
+    onToggleChatDrawer: () => chatBeside.toggle(),
   });
 
   webmcp = createWebMCPController({
@@ -1837,20 +1801,8 @@ function wireEvents() {
       switchDoor(doorBtn.dataset.openDoor);
     }
   });
-  $("btn-workspace-chat-close")?.addEventListener("click", () => {
-    $("workspace-chat-drawer")?.classList.add("is-hidden");
-    $("btn-workspace-chat-drawer")?.setAttribute("aria-expanded", "false");
-  });
-  $("workspace-chat-form")?.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const inp = $("workspace-chat-input");
-    const txt = String(inp?.value || "").trimEnd();
-    if (!txt || state.chatStreaming) return;
-    inp.value = "";
-    const mainInp = $("chat-input");
-    if (mainInp) mainInp.value = txt;
-    await handleSendChat(new Event("submit"));
-  });
+  $("btn-workspace-chat-close")?.addEventListener("click", () => chatBeside.toggle(false));
+  chatBeside.wire();
   $("tier-pill")?.addEventListener("click", () => settingsModal.open("pipeline"));
   $("btn-sidebar-settings")?.addEventListener("click", () => settingsModal.open("general"));
   $("sidebar-souls")?.addEventListener("click", (evt) => {

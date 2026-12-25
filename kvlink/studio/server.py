@@ -945,7 +945,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "id": ts.open(cols=int(body.get("cols") or 80), rows=int(body.get("rows") or 24)).id})
                 return
             if what == "type":
-                ts.get(number).write(str(body.get("text") or "").encode("utf-8", "surrogatepass"))
+                ts.typed(number, str(body.get("text") or ""))
             elif what == "size":
                 ts.get(number).size(int(body.get("cols") or 80), int(body.get("rows") or 24))
             elif what == "close":
@@ -2802,6 +2802,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             except (OSError, AccessDeniedByGuardrail) as e:
                 res = {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"}
             self.send_json(200 if res["ok"] else 409, res)
+            return
+
+        if path == "/api/studio/terminals/close":  # the button of a notice
+            if self._require_human_json_request():
+                self._handle_terminals("close", body)
             return
 
         if path in ("/api/studio/undo/kept/back", "/api/studio/undo/kept/delete", "/api/studio/undo/kept/empty"):

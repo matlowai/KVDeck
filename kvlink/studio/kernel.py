@@ -18350,7 +18350,7 @@ class StudioKernel:
         text = self.guardrails.looser_on_disk()
         rules = [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
         broken_off = second_try.notice(self)
-        return [*rules, *([broken_off] if broken_off else self.agent_runs.notices()), *self.guardrails.followed_notices()]
+        return [*rules, *([broken_off] if broken_off else self.agent_runs.notices()), *self.terminals.notices(), *self.guardrails.followed_notices()]
 
     def standing_notices(self) -> list[str]:
         """What the person has to know as long as it holds. Not for models: it can name hidden files."""

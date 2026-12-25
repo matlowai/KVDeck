@@ -259,6 +259,9 @@ class Pilots(Work):
                     self._held_back = {k: v for k, v in self._held_back.items() if k[0] != who}
             for q in left:  # nobody waits for these any more
                 q.stop()
+            if gone and not self._closing:
+                self.k.terminals.no_more(who)
+                self.k.terminals.end_idle(owner=who)
             self._show()
 
     def answer(self, agent: Party, body: Mapping[str, Any], tell: Optional[Callable[[Mapping[str, Any]], None]] = None, call: str = "") -> dict[str, Any]:
@@ -545,6 +548,8 @@ class Pilots(Work):
             return self._write(agent, action, a, path, job.fixed["mark"] if isinstance(job, Wish) else None)
         if action == "run_command":
             return self._command(agent, a, job)
+        if action == "terminal":
+            return self._terminal(agent, a, job)
         if action == "steps":
             steps = self._steps(agent)
             return "\n".join(f"- {s['id']}: {s['label']}" for s in steps) or "There is nothing to take back.", {"steps": steps}

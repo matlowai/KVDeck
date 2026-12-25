@@ -251,6 +251,7 @@ export function createTerminalPanel({ store = globalThis.localStorage } = {}) {
     panel()?.classList.toggle("is-hidden", !on);
     $("btn-workspace-terminal")?.setAttribute("aria-pressed", String(on));
     if (!on) return rest();
+    news();
     wanted = active !== "output";
     if (active && active !== "output") show(active, true);
     else if (!active) tabs();
@@ -281,6 +282,18 @@ export function createTerminalPanel({ store = globalThis.localStorage } = {}) {
     if (globalThis.ResizeObserver && $("terminal-body")) new ResizeObserver(measure).observe($("terminal-body"));
   }
 
+  function recolour() {
+    const css = getComputedStyle(document.documentElement);
+    for (const m of mine.values()) m.term.options.theme = terminalColours((n) => css.getPropertyValue(n).trim());
+  }
+  /** An agent has opened a terminal. The page does not move under the person's hands: the button says so. */
+  function news({ name, by } = {}) {
+    const button = $("btn-workspace-terminal");
+    if (!button || by && open) return;
+    button.classList.toggle("has-news", Boolean(by));
+    button.title = by ? `${by} works in ${name} (Ctrl+\`)` : "Terminals, and the output of agents' commands (Ctrl+`)";
+  }
+
   function wire() {
     if (!panel()) return;
     resizer();
@@ -308,17 +321,14 @@ export function createTerminalPanel({ store = globalThis.localStorage } = {}) {
       const i = ev.target.closest("[data-key]")?.dataset.key;
       if (i) mine.get(active)?.type?.(KEYS[i][1]);
     });
+    new MutationObserver(recolour).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     document.addEventListener("visibilitychange", () => (inSight() ? listen() : rest()));
   }
 
   return {
-    wire, toggle,
+    wire, toggle, news,
     isOpen: () => open,
     /** The code view came into sight, or went. */
     sync: () => (inSight() ? listen() : rest()),
-    recolour() {
-      const css = getComputedStyle(document.documentElement);
-      for (const m of mine.values()) m.term.options.theme = terminalColours((n) => css.getPropertyValue(n).trim());
-    },
   };
 }

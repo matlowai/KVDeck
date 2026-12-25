@@ -420,17 +420,13 @@
   .review-file-path { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .review-diff-host { flex: 1 1 auto; overflow: auto; }
   .diff-viewer,
-  .code-viewer,
   .terminal-log-box { font-size: 12px; line-height: 1.5; padding: 8px 0; }
   .diff-ln,
-  .code-ln,
   .term-row { padding: 1px 12px; white-space: pre; }
   .diff-hdr { color: var(--text-3); font-weight: 600; }
   .diff-hunk { color: var(--sky); background: rgba(56, 189, 248, 0.08); }
   .diff-line-add { color: var(--emerald-hi); background: rgba(52, 211, 153, 0.1); }
   .diff-line-del { color: var(--red); background: rgba(248, 113, 113, 0.1); }
-  .code-ln { display: flex; gap: 10px; }
-  .code-ln-num { width: 34px; text-align: right; color: var(--text-3); user-select: none; flex-shrink: 0; }
 
   .split-preview-bar { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   .preview-quick-row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }

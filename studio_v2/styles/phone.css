@@ -143,6 +143,10 @@
   .code-tab-x { opacity: 1; }
   .workspace-more-views { grid-area: 2 / 2; }
   .workspace-bottom { height: 50%; }
+  .memory-act { width: 44px; height: 44px; }
+  .memory-name { min-height: 44px; line-height: 38px; }
+  .is-fixed .memory-size { margin-right: 96px; }
+  .memory-list summary { padding: 12px 10px; }
   .terminal-keys { display: flex; }
   .terminal-keys .btn, #btn-terminal-new, #btn-terminal-close { min-width: var(--touch); min-height: 40px; }
   .terminal-tabs .code-tab { height: 40px; }
@@ -159,7 +163,11 @@
   .ws-file-hidden, .ws-file-why { font-size: 12.5px; }
   .ws-file-why { white-space: normal; line-height: 1.3; }
   .ws-file-load, .ws-file-load:not(.is-loaded) { width: 44px; height: 44px; opacity: 1; }
-  .workspace-chat-form .input { min-width: 0; }
+  .chat-side-resizer { display: none; }
+  .workspace-chat-head { height: 48px; }
+  #btn-workspace-chat-close { min-width: 44px; min-height: 44px; font-size: 18px; }
+  .workspace-chat-drawer .chat-stage { padding: 0 10px 8px; }
+  .workspace-chat-drawer .chat-top-toolbar { top: 4px; right: 54px; }
   .v2-skin-host .btn, .v2-skin-host button.btn, .v2-skin-host .btn-xs { min-height: var(--touch); padding: 0 12px; font-size: 14px; border-radius: 9px; }
   .v2-skin-host :is(select, input, .btn) { max-width: 100%; }
   .v2-skin-host .badge { font-size: 12.5px; }

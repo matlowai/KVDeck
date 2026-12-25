@@ -95,6 +95,21 @@ def test_a_command_after_a_keep_waits_anew(kernel):  # noqa: F811
     assert kernel.agent_runs.undo_files(["src/a.py"])["ok"] and text(kernel, "a") == "A = 2\n"
 
 
+def test_a_move_that_was_kept_is_no_move_any_more(kernel):  # noqa: F811
+    says, steps = kernel.adapter.stream_completion, []
+
+    def keeps_after_the_move(*a, **k):
+        steps.append(1)
+        if len(steps) == 2:
+            kernel.agent_runs.keep_files(["src/d.py"])
+        yield from says(*a, **k)
+
+    kernel.adapter.stream_completion = keeps_after_the_move
+    run(kernel, call("run_command", command="mv src/a.py src/d.py"), call("run_command", command="echo D = 2 >> src/d.py"))
+    line = files(kernel)["src/d.py"]
+    assert (line["was"], line["new"], line["added"]) == ("", False, 1) and kernel.agent_runs.before_and_now("src/d.py") == ("A = 1\n", "A = 1\nD = 2\n")
+
+
 def test_all_kept_and_the_line_goes(kernel):  # noqa: F811
     run(kernel, *edit("a", "A = 1", "A = 2"))
     assert kernel.agent_runs.notices()

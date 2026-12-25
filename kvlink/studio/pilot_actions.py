@@ -215,6 +215,19 @@ ACTIONS: tuple[dict[str, Any], ...] = (
         "needs": ["command"], "kind": "lasting", "who": "asks",
     },
     {
+        "name": "terminal",
+        "description": "Use a terminal that the person sees in KVDeck and that goes on after this call: for servers, watchers and programs that ask something. It starts in the project's folder. "
+                       "For all that ends by itself take `run_command`: only there Undo knows everything that was changed. Without `type` and `key` it reads what came since the last time.",
+        "arguments": {
+            "type": {"type": "string", "description": "A line to type. Enter is added."},
+            "key": {"type": "string", "description": "Instead: one key for the program that runs there, such as ctrl+c, enter, up, or a letter."},
+            "terminal": {"type": "string", "description": "Its name. Give it to answer a program that runs there. Left out: a free one of your own, for a new line."},
+            "seconds": {"type": "integer", "description": "How long to wait until it is done. 10 if left out. The program goes on after that."},
+            "close": {"type": "boolean", "description": "End this terminal of yours."}, "wait": _WAIT,
+        },
+        "needs": [], "kind": "lasting", "who": "asks", "own": "agent",
+    },
+    {
         "name": "steps",
         "description": "What Undo in KVDeck can take back now, the latest first, with ids.",
         "arguments": {}, "needs": [], "kind": "reads", "who": "agent",

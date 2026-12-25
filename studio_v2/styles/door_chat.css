@@ -67,6 +67,7 @@
   .chat-stage.has-messages .chat-messages { display: flex; }
   body:has(#sidebar.is-collapsed) .workspace-topbar { padding-left: 62px; } /* the button that brings the bar back stands there */
   #door-workspace { padding-top: max(0px, calc(var(--notices, -16px) + 16px)); }
+  .canvas:has(#door-workspace.is-active) .floating-rail-btn { margin-top: max(0px, calc(var(--notices, -16px) + 16px)); }
   .msg-row { display: flex; flex-direction: column; gap: 6px; }
   .msg-row.is-user { align-items: flex-end; }
 

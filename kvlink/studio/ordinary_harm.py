@@ -15,9 +15,11 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, NamedTuple, Optional
 
-_BODY = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(.*?)(?:\n[ \t]*\2[ \t]*(?=\n|\)|$)|$)", re.S)
+_ODD = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # a \ that joins two lines, not the second one of `\\`
+_OPENS = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|<>()'\"\\])+)")  # `<<EOF`, `<<-'EOF'`
+_QUOTED = re.compile(r"\$'(?:[^'\\]|\\.)*'|'[^']*'", re.S)
 _PIECE = re.compile(r"""((?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\((?:[^()]|\([^()]*\))*\)|[<>]&|&>|>\||[^;&|\n'"\\]|['"\\])+)(&&|\|\||[;&|\n])?""", re.S)
 _TOKEN = re.compile(r"""\d*>>?\|?|<|(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|[^\s<>'"\\])+""", re.S)
 _SET = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
@@ -35,27 +37,116 @@ _GIT_LOSES = re.compile(r"git\s+(?:-[cC]\s+\S+\s+)*(?:stash\s+(?:drop|clear)|ref
 _STOPS = re.compile(r"(?:(?:shutdown|reboot|poweroff|halt|mkfs(?:\.\w+)?)\b|crontab\s+(?!-l)|systemctl\s+(?:--\S+\s+)*(?!(?:status|list-\S+|show|cat|is-\S+)\b)\w)")
 
 
+class _Text(NamedTuple):
+    """A text that a program gets (`<<EOF`), by place: the sign, the end of its word, the first and the last letter, the end of the line that closes it."""
+    at: int
+    opened: int
+    begins: int
+    ends: int
+    over: int
+    quoted: bool
+
+
+def as_a_shell(s: str) -> tuple[list[tuple[int, int, str]], list[_Text], bool]:
+    """What a shell does not read as a command: comments and joined line ends, as cuts, and the texts for programs. And whether it waits for the rest."""
+    cuts: list[tuple[int, int, str]] = []
+    texts: list[_Text] = []
+    waiting: list[tuple[re.Match[str], str]] = []
+    inside: list[str] = []  # what is open: " for a text, ( for commands, + for a sum (`$((1 << 3))`: two of them), [ for `$[1 << 3]`
+    i, end = 0, len(s)
+    while i < end:
+        now, c = inside[-1] if inside else "", s[i]
+        if c == "\\":
+            if s[i + 1:i + 2] == "\n":
+                cuts.append((i, i + 2, ""))
+            i += 2
+        elif c == "$" and s.startswith(("$((", "$[", "$("), i) and now not in ("+", "["):
+            opens = "++" if s.startswith("$((", i) else s[i + 1]
+            inside.extend(opens)
+            i += 1 + len(opens)
+        elif now == '"' or now == "[":
+            if c == ('"' if now == '"' else "]"):
+                inside.pop()
+            i += 1
+        elif now == "+":
+            if c in "()":
+                inside.append("+") if c == "(" else inside.pop()
+            i += 1
+        elif m := _QUOTED.match(s, i):
+            i = m.end()
+        elif c == "'":
+            return cuts, texts, True
+        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()"):
+            to = s.find("\n", i)
+            cuts.append((i, i := end if to < 0 else to, ""))
+        elif s.startswith("<<<", i):
+            i += 3
+        elif m := _OPENS.match(s, i):
+            waiting.append((m, re.sub(r"\\(.)|['\"]", r"\1", m[2])))
+            i = m.end()
+        elif c == "\n" and waiting:
+            for m, word in waiting:
+                begins = at = i + 1
+                while at <= end:
+                    to = s.find("\n", at)
+                    to = end if to < 0 else to
+                    line = s[at:to].lstrip("\t") if m[1] else s[at:to]
+                    if line == word or now == "(" and line.startswith(f"{word})"):
+                        i = to - len(line) + len(word)
+                        break
+                    at = to + 1
+                else:
+                    return cuts, [*texts, _Text(m.start(), m.end(), begins, end, end, word != m[2])], True
+                texts.append(_Text(m.start(), m.end(), begins, max(begins, at - 1), i, word != m[2]))
+            waiting = []
+        else:
+            if s.startswith("((", i):
+                inside.extend("++")
+                i += 1
+            elif c in '"(':
+                inside.append(c)
+            elif c == ")" and now == "(":
+                inside.pop()
+            i += 1
+    return cuts, texts, bool(inside or waiting) or i > end
+
+
+def _cut(s: str, cuts: list[tuple[int, int, str]]) -> str:
+    out, at = [], 0
+    for a, b, new in sorted(cuts):
+        if a >= at:
+            out += [s[at:a], new]
+            at = b
+    return "".join([*out, s[at:]])
+
+
+def waits(text: str, loops: bool = True) -> bool:
+    """Does a shell wait for more of this line? `loops`: also behind `for f in *; do`. Other shells than bash and sh have short forms without `done`."""
+    cuts, texts, more = as_a_shell(text)
+    bare = re.sub(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", "''", _cut(text, [*cuts, *((t.begins, t.over, "") for t in texts)]), flags=re.S)
+    begun, done = (len(re.findall(rf"(?:^|[;&|\n({{]|\b(?:do|then|else)\s)\s*(?:{words})\b", bare)) for words in ("for|while|until|if|case|select", "done|fi|esac"))
+    return more or loops and begun > done or bool(re.search(r"(?:&&|\|\|?)\s*$", bare))
+
+
 def without_texts(command: str) -> str:
     """Without the texts that are only written into a file (`cat > page.html <<'EOF'`). What a shell or a program gets that way stays."""
-    def out(m: re.Match[str]) -> str:
-        line = command[command.rfind("\n", 0, m.start()) + 1:m.start()]
-        first = re.split(r"&&|\|\||[;|(]", line)[-1].split()
-        only_text = first and os.path.basename(first[0]) in ("cat", "tee") and not re.search(r"\|\s*\S", m[3]) and (m[1] or not re.search(r"\$\(|`", m[4]))
-        return f" {m[3]}" if only_text else m[0]
-
-    return _BODY.sub(out, command)
+    cuts = []
+    for t in as_a_shell(command)[1]:
+        first = re.split(r"&&|\|\||[;|(]", command[command.rfind("\n", 0, t.at) + 1:t.at])[-1].split()
+        if first and os.path.basename(first[0]) in ("cat", "tee") and not re.search(r"\|\s*\S", command[t.opened:t.begins]) and (t.quoted or not re.search(r"\$\(|`", command[t.begins:t.ends])):
+            cuts += [(t.at, t.opened, " "), (t.begins - 1, t.over, "")]
+    return _cut(command, cuts)
 
 
 def harm(command: str, root: Path) -> str:
     """Why this one is asked about all the same, in words for the person. Empty: nothing of the kind is to be seen."""
-    def body(m: re.Match[str]) -> str:
-        line = command[command.rfind("\n", 0, m.start()) + 1:m.start()]
-        to_a_shell = re.search(r"(?:^|[\s;&|/])(?:ba|z|da|k)?sh(?:\s+-\S+)*\s*$", line) or re.search(r"\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b", m[3])
-        return f"\n{m[4]}\n" if to_a_shell else f" {m[3]}\n"
-
-    command = command.replace("\\\n", "")  # a shell reads a line that ends with \ and the next one as one
+    cuts, texts, _ = as_a_shell(command)
+    for t in texts:
+        line, rest = command[command.rfind("\n", 0, t.at) + 1:t.at], command[t.opened:t.begins]
+        to_a_shell = re.search(r"(?:^|[\s;&|/])(?:ba|z|da|k)?sh(?:\s+-\S+)*\s*$", line) or re.search(r"\|\s*(?:\S*/)?(?:ba|z|da|k)?sh\b", rest)
+        cuts += [(t.at, t.opened, " "), (t.begins - 1, t.over, "\n" + _ODD.sub(r"\1", command[t.begins:t.ends]) if to_a_shell else "")]
     here = Path(os.path.realpath(root))
-    return next(_look(_BODY.sub(body, command), here, here, {}, 0), "")
+    return next(_look(_cut(command, cuts), here, here, {}, 0), "")
 
 
 def _look(text: str, root: Path, folder: Optional[Path], known: dict[str, Optional[str]], depth: int) -> Iterator[str]:

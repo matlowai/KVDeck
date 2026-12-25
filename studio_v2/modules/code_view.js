@@ -5,6 +5,7 @@
 import { ask } from "./ask.js";
 import { changes, changesHtml, createDiffPane, wireChanges } from "./changes.js";
 import { createEditorTabs } from "./editor_tabs.js";
+import { createMemoryList } from "./memory_list.js";
 import { isPhone } from "./phone.js";
 import { createSearchPane } from "./search_pane.js";
 import { createTerminalPanel } from "./terminal_panel.js";
@@ -32,21 +33,30 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   let unsaved = [];
   let diff = null; // the pane with one file, before and after
   let compared = ["", "agent"]; // the file in it, and since when
+  let box = null; // the editor (code_box.js)
+  let marked = { path: "" }; // the file in it, and the text before that its marks compare with
 
   const terminal = createTerminalPanel();
+  const openFile = (path, { stay } = {}) => emitLocal("open_file", { path, stay: stay || isPhone() }); // on a phone the keyboard waits for a tap in the text
+  /** `what()` changes what the model has loaded. */
+  async function reload(what, failed) {
+    try {
+      await what();
+    } catch (err) {
+      showToast(`${failed}: ${err.message}`, true);
+    }
+    await sdk.refreshState();
+    files.render();
+  }
   const files = createWorkspaceFilesDrawer({
-    onOpenFile: (path, { stay } = {}) => emitLocal("open_file", { path, stay: stay || isPhone() }), // on a phone the keyboard waits for a tap in the text
+    onOpenFile: openFile,
     onKeep: (path) => tabs.keep(path),
-    async onLoad(path, on) {
-      try {
-        if (on) await sdk.kv.mountFile(path, "T1");
-        else await sdk.kv.evict(sdk.getState()?.activeBricks?.find((b) => b.file === path)?.id);
-      } catch (err) {
-        showToast(`${on ? "Not loaded" : "Not taken out"}: ${err.message}`, true);
-      }
-      await sdk.refreshState();
-      files.render();
-    },
+    onLoad: (path, on) => (on ? reload(() => sdk.kv.mountFile(path, "T1"), "Not loaded") : reload(() => sdk.kv.evict(sdk.getState()?.activeBricks?.find((b) => b.file === path)?.id), "Not taken out")),
+  });
+  const memory = createMemoryList({
+    onOpenFile: openFile,
+    onTakeOut: (id) => reload(() => sdk.kv.evict(id), "Not taken out"),
+    onKeep: (id, on) => reload(() => sdk.kv.pin(id, on), "Not changed"),
   });
 
   const tabs = createEditorTabs({
@@ -98,12 +108,27 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     diff.show(path, from);
     drawChanges();
   }
+  /** Marks beside the lines that are new since the last commit, or where there is none since the agent began. */
+  async function markNews() {
+    const { path } = marked;
+    if (!path || !box) return;
+    let [from, words] = ["git", "the last commit"];
+    let { before } = await changes.texts(path, from).catch(() => ({ before: null }));
+    if (before === null && changes.row(path)) {
+      [from, words] = ["agent", "the agent began"];
+      ({ before } = await changes.texts(path, from).catch(() => ({ before: null })));
+    }
+    if (path !== marked.path || marked.before === before && marked.from === from) return;
+    marked = { path, before, from };
+    box.setBefore(path, before, words);
+  }
   function drawChanges() {
     const n = changes.files().length;
     if ($("btn-side-changes")) $("btn-side-changes").textContent = n ? `Changes (${n})` : "Changes";
     if ($("changes-list")) $("changes-list").innerHTML = changesHtml(changes, tabs.active()?.view === "changes" ? `${compared[1]} ${compared[0]}` : "", { git: true });
   }
   changes.on(() => {
+    markNews();
     files.setChanged(new Map([...gitSigns({ files: changes.git() }), ...changes.files().map((f) => [f.path, { sign: "✦", words: "Changed by the agent, and you have not looked at it yet" }])]));
     const branch = $("ide-status-branch");
     if (branch) [branch.hidden, branch.textContent] = [!changes.branch(), changes.branch()];
@@ -131,10 +156,16 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   sdk.ui.onLocal("file_shown", ({ path, was }) => {
     files.show(path);
     tabs.file(path, was);
+    marked = { path };
+    markNews();
   });
-  sdk.subscribe((st) => files.setLoaded(st?.activeBricks));
+  sdk.subscribe((st) => {
+    files.setLoaded(st?.activeBricks);
+    memory.set(st?.activeBricks, st?.adapter?.max_model_len);
+  });
   for (const event of ["state_sync", "file_saved"]) {
     sdk.onEvent(event, (ev) => {
+      if (ev?.reason === "agent_terminal") terminal.news(ev);
       if (event === "state_sync" && !FILES_CHANGED.test(String(ev?.reason))) return;
       clearTimeout(soon);
       soon = setTimeout(() => (shown ? load() : changes.load()), 400); // an agent writes several files in a row: once after them, not once for each
@@ -185,7 +216,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     tabs.wire();
     search.wire();
     terminal.wire();
-    sdk.ui.onLocal("theme_changed", () => terminal.recolour());
+    memory.wire();
     diff = createDiffPane($("workspace-review"), changes);
     const edit = (path, place = {}) => emitLocal("open_file", { path, ...place });
     const hands = { choose: compare, look: (path) => edit(path, { stay: true }), edit: (path) => edit(path, { line: diff.line() }) };
@@ -214,6 +245,11 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   }
 
   return {
+    /** The editor is made here, so that its marks can be drawn and pressed. */
+    async box(create, field, told) {
+      box = await create(field, { ...told, look: (path) => compare(path, marked.from) });
+      return box;
+    },
     load, wire, startSearch, sheet, terminal,
     /** For Ctrl+P: {paths, lately}. */
     async files() {

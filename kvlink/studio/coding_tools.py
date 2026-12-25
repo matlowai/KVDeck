@@ -29,10 +29,13 @@ import threading
 import time
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
+from kvlink.studio import agent_shell
+from kvlink.studio.terminals import possible as terminals_possible
 from kvlink.studio.agent_runs import NOT_LOOKED_AT, OUTPUT, Run, Texts, whole
 from kvlink.studio.cut_note import cut_middle
 from kvlink.studio.cuts import CutUnclear
@@ -409,6 +412,7 @@ class CodingToolbox:
                     "required": ["command"],
                 },
             },
+            *([agent_shell.SPEC] if terminals_possible() else []),
         ]
         if include_kv_tools:
             specs.extend([
@@ -738,6 +742,8 @@ class CodingToolbox:
                     path=str(a.get("path") or ""),
                     content=str(a.get("content") or ""),
                 )
+            if tname == "terminal":
+                return agent_shell.use(self, **{k: a[k] for k in ("type", "key", "terminal", "wait", "close") if a.get(k) is not None})
             if tname == "run_command":
                 return self.run_command(
                     command=str(a.get("command") or ""),
@@ -1198,6 +1204,27 @@ class CodingToolbox:
             "updated_content": content,
         }
 
+    def look_before(self, command: str) -> SimpleNamespace:
+        """How the project stands before a command, so that Undo knows what it changed."""
+        snap = self._snapshot_stat()
+        if self.keys is not None:
+            self.keys.look()
+        known = {f for f in self._knows if not self._changed_by_others(f, self._text_now(f))}
+        steps = self.kernel.steps_that_stand()
+        self._texts.note(snap)
+        return SimpleNamespace(snap=snap, known=known, steps=steps, saved=self.kernel.undo_stack[-1:],
+                               git=git_may_change(command, self.workspace_root) and git_state(self.workspace_root), began=time.time_ns())
+
+    def look_after(self, command: str, before: SimpleNamespace) -> tuple[Any, dict[str, Any]]:
+        after = self._snapshot_stat(since=before.snap)
+        rescan = self._sync_external_mutations(before.snap, after)
+        self._knows.update({f: _sha256_text(text) if (text := self._text_now(f)) is not None else "" for f in before.known})  # its own doing
+        newer = self.kernel.saved_since(before.saved)
+        steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
+        self.kernel.agent_runs.note_command(
+            command, self._texts, before.snap, after, before.began, steps, newer, self.run, before.git is not False and before.git != git_state(self.workspace_root))
+        return after, rescan
+
     def run_command(self, *, command: str, timeout: int = 60) -> dict[str, Any]:
         cmd_str = str(command or "").strip()
         if not cmd_str:
@@ -1244,11 +1271,8 @@ class CodingToolbox:
 
         if self._end_now:
             return {"ok": False, "tool": "run_command", "denied": True, "error": f"It was not run. {TAKEN_BACK}", "mutated_paths": []}
-        before_snap = self._snapshot_stat()
-        if self.keys is not None:
-            self.keys.look()
-        known = {f for f in self._knows if not self._changed_by_others(f, self._text_now(f))}
-        steps = self.kernel.steps_that_stand()
+        before = self.look_before(cmd_str)
+        before_snap = before.snap
         env = _scrubbed_shell_env()
         t0 = time.perf_counter()
         wait_s = max(1, int(timeout))
@@ -1256,10 +1280,6 @@ class CodingToolbox:
             wait_s = min(wait_s, self.turn_deadline - t0)
             if wait_s <= 0:
                 return {"ok": False, "tool": "run_command", "error": "Turn timed out", "mutated_paths": []}
-        self._texts.note(before_snap)
-        saved = self.kernel.undo_stack[-1:]
-        git = git_may_change(cmd_str, self.workspace_root) and git_state(self.workspace_root)
-        began = time.time_ns()
         timed_out = False
         exit_code = -1
         stdout_txt = ""
@@ -1344,13 +1364,7 @@ class CodingToolbox:
                             pipe.close()
                     except Exception:
                         pass
-            after_snap = self._snapshot_stat(since=before_snap)
-            rescan = self._sync_external_mutations(before_snap, after_snap)
-            self._knows.update({f: _sha256_text(text) if (text := self._text_now(f)) is not None else "" for f in known})  # its own doing
-            newer = self.kernel.saved_since(saved)
-            steps = {f: e for f, e in steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
-            self.kernel.agent_runs.note_command(
-                cmd_str, self._texts, before_snap, after_snap, began, steps, newer, self.run, git is not False and git != git_state(self.workspace_root))
+            after_snap, rescan = self.look_after(cmd_str, before)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         keys = {*keys, *stored_keys()}

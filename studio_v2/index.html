@@ -618,7 +618,7 @@
             </div>
             <div class="workspace-topbar-right">
               <button type="button" id="btn-workspace-files-toggle" class="btn btn-ghost btn-sm is-hidden" title="Toggle workspace files drawer">Files</button>
-              <button type="button" id="btn-workspace-chat-drawer" class="btn btn-secondary btn-sm" aria-expanded="false">Chat Drawer</button>
+              <button type="button" id="btn-workspace-chat-drawer" class="btn btn-secondary btn-sm" aria-expanded="false" title="The open talk, beside the code">Chat</button>
               <button type="button" id="btn-workspace-close" class="btn btn-ghost btn-sm">Close</button>
             </div>
           </header>
@@ -646,6 +646,7 @@
                 <button type="button" id="btn-files-close-all" class="btn btn-ghost btn-xs" title="Close all folders" aria-label="Close all folders">⊟</button>
               </div>
               <div id="workspace-files-list" class="workspace-files-list" role="tree" tabindex="0" aria-label="Files of this project"></div>
+              <details id="memory-list" class="memory-list" open></details>
               </div>
             </aside>
             <div class="workspace-middle">
@@ -664,17 +665,12 @@
                 <div id="terminal-keys" class="terminal-keys" role="toolbar" aria-label="Keys that a phone does not have"></div>
               </section>
             </div>
-            <aside id="workspace-chat-drawer" class="workspace-chat-drawer is-hidden" aria-label="Workspace Chat Drawer">
+            <aside id="workspace-chat-drawer" class="workspace-chat-drawer is-hidden" aria-label="Chat beside the code">
+              <div id="chat-side-resizer" class="chat-side-resizer" role="separator" aria-orientation="vertical" aria-label="Width of the chat" tabindex="0"></div>
               <div class="workspace-chat-head">
-                <span>Chat alongside workspace</span>
-                <button type="button" id="btn-workspace-chat-close" class="btn btn-ghost btn-xs">Hide</button>
+                <span>Chat</span>
+                <button type="button" id="btn-workspace-chat-close" class="btn btn-ghost btn-xs" title="Hide the chat" aria-label="Hide the chat">×</button>
               </div>
-              <div id="workspace-chat-feed" class="workspace-chat-feed"></div>
-              <form id="workspace-chat-form" class="workspace-chat-form">
-                <input id="workspace-chat-input" class="input" placeholder="Ask KVDeck about this workspace…" />
-                <button type="button" class="pill-send-btn is-hidden" data-stop-answer title="Stop answer (Esc)" aria-label="Stop answer"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg></button>
-                <button type="submit" class="btn btn-primary btn-sm">Send</button>
-              </form>
             </aside>
           </div>
         </div>

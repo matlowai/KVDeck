@@ -52,12 +52,47 @@ export function indentOf(text) {
   return [...steps].sort((a, b) => b[1] - a[1])[0]?.[0] || "  ";
 }
 
+/** Which lines of `a` and `b` are the same, in order: [[i, j], ...] (longest common sequence). */
+function sameLines(a, b) {
+  if (a.length * b.length > 1e6) return []; // a file written anew: a table of a million cells takes 10 ms at each key, and all of it is new anyway
+  const long = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) long[i][j] = a[i] === b[j] ? long[i + 1][j + 1] + 1 : Math.max(long[i + 1][j], long[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (a[i] === b[j]) out.push([i++, j++]);
+    else if (long[i + 1][j] >= long[i][j + 1]) i++;
+    else j++;
+  }
+  return out;
+}
+
+/**
+ * What is new in a text: start of a line -> "added", "changed", or "gone" where lines were deleted. `chunks`: the places that differ, as CodeMirror
+ * says it. It compares letters, so between them can be lines that are the same in both.
+ */
+export function newLines(chunks, before, doc) {
+  const found = new Map();
+  const lines = (text, from, to) => (from >= to ? [] : text.sliceString(from, Math.min(to, text.length)).split("\n").slice(0, to > text.length ? undefined : -1));
+  for (const { fromA, toA, fromB, toB } of chunks) {
+    const [a, b] = [lines(before, fromA, toA), lines(doc, fromB, toB)];
+    const first = doc.lineAt(Math.min(fromB, doc.length)).number;
+    let [i, j] = [0, 0];
+    for (const [x, y] of [...sameLines(a, b), [a.length, b.length]]) {
+      for (let n = j; n < y; n++) found.set(doc.line(first + n).from, x > i ? "changed" : "added");
+      if (y === j && x > i) found.set(doc.line(Math.min(first + y, doc.lines)).from, "gone");
+      [i, j] = [x + 1, y + 1];
+    }
+  }
+  return found;
+}
+
 /**
  * @param field  the <textarea>
  * @param place    ({line, column, cursors, selected, language, indent}): for the status line, when the cursor or the file is another one
  * @param wrapping (on): long lines are broken now, or not any more
+ * @param look     (path): a mark beside a changed line was pressed
  */
-export async function createCodeBox(field, { place = () => {}, wrapping = () => {} } = {}) {
+export async function createCodeBox(field, { place = () => {}, wrapping = () => {}, look: lookAt = () => {} } = {}) {
   const cm = await import(CODEMIRROR);
   const { EditorView, EditorState, Compartment, Decoration, GutterMarker, StateEffect, StateField, keymap } = cm;
   const parts = Object.fromEntries(["language", "rights", "wrap", "indent", "name"].map((n) => [n, new Compartment()]));
@@ -125,6 +160,40 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
     initialSpacer: () => new Bar(""),
   });
 
+  // ---- lines that are new or changed since the text `before` ----
+  class Mark extends GutterMarker {
+    constructor(kind, since) { super(); [this.kind, this.since] = [kind, since]; }
+    eq(other) { return other.kind === this.kind && other.since === this.since; }
+    toDOM() {
+      const bar = document.createElement("span");
+      bar.className = `code-new ${this.kind}`;
+      bar.title = `${{ added: "New", changed: "Changed", gone: "Lines were deleted here" }[this.kind]} since ${this.since}. Press for before and after`;
+      return bar;
+    }
+  }
+  let since = "";
+  const setBefore = StateEffect.define();
+  /** CodeMirror's comparison, kept in a state of its own that nobody sees, and led along with each change. */
+  const compared = StateField.define({
+    create: () => ({ side: null, before: null, marks: cm.RangeSet.empty }),
+    update(now, tr) {
+      let { side, before } = now;
+      const set = tr.effects.find((e) => e.is(setBefore));
+      if (set) before = cm.Text.of((set.value ?? "").split("\n"));
+      if (set) side = set.value === null ? null : EditorState.create({ doc: tr.state.doc, extensions: cm.unifiedMergeView({ original: set.value, mergeControls: false }) });
+      else if (!tr.docChanged || !side) return now;
+      else side = side.update({ changes: tr.changes }).state;
+      const marks = side ? [...newLines(cm.getChunks(side)?.chunks || [], before, side.doc)].map(([at, kind]) => new Mark(kind, since).range(at)) : [];
+      return { side, before, marks: cm.RangeSet.of(marks, true) };
+    },
+  });
+  const news = cm.gutter({
+    class: "code-news",
+    markers: (view) => view.state.field(compared).marks,
+    initialSpacer: () => new Mark("spacer", ""),
+    domEventHandlers: { mousedown: (_, __, ev) => Boolean(ev.target.closest(".code-new")) && (lookAt(path), true) },
+  });
+
   // ---- the field ----
   function toField(ev, more = {}) {
     const copy = new ev.constructor(ev.type, {
@@ -161,7 +230,7 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
         ...look(cm),
         keysOf(cm, keymap, () => setWrap(!wrapped)),
         tier, shownLines, hiddenLines, memory,
-        cm.lineNumbers(), cm.highlightActiveLineGutter(), cm.foldGutter({ openText: "⌄", closedText: "›" }), cm.codeFolding(),
+        cm.lineNumbers(), compared, news, cm.highlightActiveLineGutter(), cm.foldGutter({ openText: "⌄", closedText: "›" }), cm.codeFolding(),
         cm.highlightSpecialChars(), cm.drawSelection(), cm.dropCursor(), cm.highlightActiveLine(), cm.rectangularSelection(), cm.crosshairCursor(),
         cm.indentOnInput(), cm.bracketMatching(), cm.closeBrackets(), cm.autocompletion(), cm.highlightSelectionMatches(), cm.search({ top: true }), howMany(cm), EditorState.phrases.of(WORDS),
         EditorState.allowMultipleSelections.of(true),
@@ -247,6 +316,7 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
           parts.indent.reconfigure([cm.indentUnit.of(unit), EditorState.tabSize.of(unit === "\t" ? 4 : unit.length)]),
           parts.name.reconfigure(EditorView.contentAttributes.of({ "aria-label": now ? `Text of ${now}` : "No file open" })),
           setLines.of([]),
+          setBefore.of(null),
         ],
       });
       rights();
@@ -256,6 +326,12 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
     /** What of the file the model has: the tier of its brick, or "". */
     setTier(name) {
       if ((view.state.field(tier)?.tier || "") !== (name || "")) change({ effects: setTier.of(name || null) });
+    },
+    /** The text that this file had before, to mark what is new since then. null: there is none. `words`: "the last commit". */
+    setBefore(of, text, words) {
+      if (of !== path) return;
+      since = words;
+      change({ effects: setBefore.of(text === null ? null : text.replace(/\r\n?/g, "\n")) });
     },
     /** Lines that the person hid from the model: [[first, last], ...]. */
     setHidden: (lines) => change({ effects: setHidden.of(lines || []) }),

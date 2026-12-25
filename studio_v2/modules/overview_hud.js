@@ -86,7 +86,7 @@ export function createOverviewHudController({
   state,
   onOpenReview = () => {},
   onOpenFiles = () => {},
-  onOpenTerminal = () => {},
+  onOpenTasks = () => {},
   onOpenPlugins = () => {},
   onOverviewUpdated = () => {},
 } = {}) {
@@ -108,7 +108,7 @@ export function createOverviewHudController({
         <button type="button" class="btn btn-ghost btn-xs" data-pre-act="review">Review</button>
       </div>
       <div class="pre-bar-right">
-        <button type="button" class="pre-bar-tasks-btn" data-pre-act="terminal" title="Open Terminal &amp; Task Log">
+        <button type="button" class="pre-bar-tasks-btn" data-pre-act="tasks" title="Tasks and events of KVDeck">
           <span class="status-dot ${model.runningTasks > 0 ? "dot-live" : "dot-idle"}"></span>
           <span>${escapeHtml(model.tasksText)}</span>
         </button>
@@ -169,8 +169,8 @@ export function createOverviewHudController({
           <div class="ov-tile-val mono">${m.files.count}</div>
           <div class="muted-xs">${escapeHtml(m.files.sub)}</div>
         </button>
-        <button type="button" class="ov-tile" data-ov-act="terminal">
-          <div class="ov-tile-label">Terminal</div>
+        <button type="button" class="ov-tile" data-ov-act="tasks">
+          <div class="ov-tile-label">Tasks</div>
           <div class="ov-tile-val mono">${m.terminal.count}</div>
           <div class="muted-xs">${escapeHtml(m.terminal.sub)}</div>
         </button>
@@ -228,7 +228,7 @@ export function createOverviewHudController({
       if (!btn) return;
       const act = btn.dataset.preAct;
       if (act === "review") onOpenReview();
-      else if (act === "terminal") onOpenTerminal();
+      else if (act === "tasks") onOpenTasks();
       else if (act === "overview") toggle(true);
     });
 
@@ -244,9 +244,9 @@ export function createOverviewHudController({
       } else if (act === "files") {
         toggle(false);
         onOpenFiles();
-      } else if (act === "terminal") {
+      } else if (act === "tasks") {
         toggle(false);
-        onOpenTerminal();
+        onOpenTasks();
       } else if (act === "plugins") {
         toggle(false);
         onOpenPlugins();

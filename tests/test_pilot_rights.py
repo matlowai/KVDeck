@@ -140,6 +140,7 @@ CASES = [  # action, arguments, and what shows that it was done
     ("steps", {}, lambda k, s: "new.md" in s),
     ("undo", {}, lambda k, s: (k.workspace_root / "new.md").read_text() == "Moss.\n"),
     ("run_command", {"command": "echo rain > rain.txt; echo done"}, lambda k, s: "done" in s and (k.workspace_root / "rain.txt").exists()),
+    ("terminal", {"type": "echo typed > typed.txt; echo $((40+2))"}, lambda k, s: "\n42\n" in s and (k.workspace_root / "typed.txt").exists()),
     ("conversations", {}, lambda k, s: "in use" in s),
     ("read_conversation", {"conversation": "Plans"}, lambda k, s: "A pond." in s),
     ("rename_conversation", {"conversation": "Plans", "title": "Pond"}, lambda k, s: "Pond" in {t["title"] for t in k.threads.values()}),

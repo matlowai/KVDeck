@@ -46,6 +46,7 @@ source_views.py:resolve_python_view
 """
 # The person at the page sees it, or it is written, counted, hashed, compared or only looked at for tags and names.
 # `Pilots._read` and `Work._write` read so only for an agent that the person lets act as themselves.
+# `_read` of `agent_shell` looks up what has to be left out of a terminal's text.
 # `_no_link_in` opens a file without the right to read it (O_PATH) and asks only for its name.
 PERSON_OR_WRITING = """
 text_search.py:look
@@ -91,6 +92,7 @@ time_machine.py:StudioTimeMachineDB.inspect_turn_frame_with_drift
 hidden_marks.py:HiddenMarks._text
 agent_runs.py:AgentRuns._on_disk
 coding_workspace_api.py:get_git_before
+agent_shell.py:_read
 """
 # No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
 OWN = """
@@ -100,10 +102,12 @@ adapters.py:_read_host_meminfo
 agent_runs.py:AgentRuns.shows_hidden
 server.py:StudioRequestHandler._handle_terminals
 terminals.py:Terminal._name_of
+agent_shell.py:_use
 agent_runs.py:Texts.note
 ordinary_harm.py:_ours
 agent_gateway.py:AgentTelemetryLog._load_existing
 terminals.py:somebody_else
+terminals.py:Terminal.behind
 agent_gateway.py:AgentTelemetryLog.record
 arena.py:ArenaEngine.list_traces
 arena.py:ArenaEngine.load_trace

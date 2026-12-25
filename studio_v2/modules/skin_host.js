@@ -214,7 +214,7 @@ export function createSkinHostController({
       throw new Error(`Skin '${manifest.id}' does not export mount(sdk, container, ctx)`);
     }
     const session = manifest.id === "code_ide" ? createTimelineSession(sdk, onReplay) : null;
-    const handle = await mod.mount(session?.sdk || sdk, hostEl, { manifest, activeTabId: initTabId, codeBox });
+    const handle = await mod.mount(session?.sdk || sdk, hostEl, { manifest, activeTabId: initTabId, codeBox: (field, told) => codeView.box(codeBox, field, told) });
     const dawHost = hostEl.querySelector("#ide-timeline-daw-host");
     if (session && dawHost) session.attach(dawHost);
     await sdk.webmcp.flushTools(manifest.id);

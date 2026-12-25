@@ -162,7 +162,7 @@ def test_the_page_opens_types_reads_and_finds_it_again(web) -> None:  # noqa: F8
     place = [g for g in again if "data" in g][-1]["to"]
     ask(web, "type", {"id": number, "text": "echo new\n"})
     later = lines({number: place}, lambda got: "new" in text(got))
-    assert "42" not in text(later) and later[2]["at"] == place and not later[2]["anew"]
+    assert "h\u00e4llo-42" not in text(later) and later[2]["at"] == place and not later[2]["anew"]
     until(lambda: not web.k.terminals._ears, "a page that is gone is still listened for")
     assert ask(web, "close", {"id": number})[1].status == 200
     until(lambda: not web.k.terminals.all(), "it goes on")

@@ -24,7 +24,7 @@ export function escIsTaken(doc) {
   const open = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]';
   if (doc.body.classList.contains("timeline-focus-mode") || [...doc.querySelectorAll(open)].some(shown)) return true;
   const el = doc.activeElement;
-  if (!el || el.id === "chat-input" || el.id === "workspace-chat-input") return false;
+  if (!el || el.id === "chat-input") return false;
   return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT", "IFRAME"].includes(el.tagName);
 }
 

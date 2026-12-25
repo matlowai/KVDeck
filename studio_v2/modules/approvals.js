@@ -11,6 +11,8 @@ export function questionText(a) {
   if (a.asks) return { title: a.asks.title, body: a.asks.body }; // of an agent that uses this Studio, or a helper of one
   const args = a.arguments || {};
   const tool = a.tool_name || a.name || "tool";
+  if (tool === "term.use_terminal") return { title: `${args.agent} wants to use your ${args.terminal}, with your logins. Yes holds for this conversation`, body: String(args.command || "") };
+  if (tool === "term.run_command" && args.terminal) return { title: `The agent wants to type in ${args.terminal}`, body: String(args.command || "") };
   if (tool === "term.run_command") return { title: "The agent wants to run a command", body: String(args.command || "") };
   if (tool === "term.read_output") return { title: `The output holds text of ${(args["holds text of"] || []).join(", ")}. May the model read it?`, body: String(args.command || "") };
   if (tool === "write_file" && args.path) return { title: "The agent wants to write a file", body: args.text ? `${args.path}\n\n${args.text}` : String(args.path) };

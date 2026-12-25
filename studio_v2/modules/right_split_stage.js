@@ -2,13 +2,11 @@
  * KVDeck Studio v2 — Wave E.1 Drag-Resizable Multi-Tab Right Split Pane
  *
  * Tabs supported alongside Chat:
- *   - `review`: Git Diff Review (per-file +A -D list + syntax-colored unified diff viewer)
- *   - `file`: Open Workspace File / Code viewer (line numbers, Copy, Mount to T1)
+ *   - views of other modules (`openView`), such as Changes. Files open in the one editor (code_view.js)
  *   - `preview`: Safe Embedded Loopback URL Preview (127.0.0.1 / localhost) & Media Viewer
- *   - `terminal`: Live Studio Event, Background Task & Audit Log stream
+ *   - `terminal`: tasks and events of KVDeck. The real terminal is below the editor (terminal_panel.js)
  * Includes `Maximize Pane (Ctrl+Shift+M)` and `Toggle Side Panel` controls.
  */
-import { api } from "./api_client.js";
 import { escapeHtml, showToast } from "./utils.js";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -79,10 +77,9 @@ export function createSplitTabStore() {
   return { openTab, closeTab, selectTab, toggleOpen, toggleMaximized, setWidth, getState };
 }
 
-export function createRightSplitStageController({ state, onMountFile = async () => {}, onReview = () => {}, onTerminal = () => {}, timeline } = {}) {
+export function createRightSplitStageController({ state, onReview = () => {}, onTerminal = () => {}, timeline } = {}) {
   const $ = (id) => document.getElementById(id);
   const store = createSplitTabStore();
-  const fileCache = new Map();
   let previewUrl = typeof window !== "undefined" ? `${window.location.origin}/v2/` : "http://127.0.0.1:8770/v2/";
   let previewError = "";
 
@@ -133,31 +130,11 @@ export function createRightSplitStageController({ state, onMountFile = async () 
     timeline?.()?.close(body);
     if (active?.kind === "timeline") return;
     if (!active) {
-      body.innerHTML = `<div class="muted-xs" style="padding:16px;">Open a File, Git Review, Local Preview, or Terminal tab.</div>`;
+      body.innerHTML = `<div class="muted-xs" style="padding:16px;">Open Changes, a preview or the timeline with the buttons above.</div>`;
       return;
     }
 
     if (active.kind === "view") return active.meta.show(body); // it draws and listens itself
-    if (active.kind === "file") {
-      const fpath = active.meta?.path || "";
-      const cached = fileCache.get(fpath);
-      const content = cached?.content ?? "Loading file…";
-      const lines = String(content).split(/\r?\n/);
-      const codeHtml = lines
-        .map((ln, idx) => `<div class="code-ln"><span class="code-ln-num">${idx + 1}</span><span>${escapeHtml(ln || " ")}</span></div>`)
-        .join("");
-      body.innerHTML = `
-        <div class="split-pane-toolbar">
-          <span class="mono muted-xs">${escapeHtml(fpath)}</span>
-          <div class="popover-row">
-            <button type="button" class="btn btn-ghost btn-xs" data-split-act="copy_file" data-file-path="${escapeHtml(fpath)}">Copy</button>
-            <button type="button" class="btn btn-secondary btn-xs" data-split-act="mount_file" data-file-path="${escapeHtml(fpath)}">Mount T1</button>
-          </div>
-        </div>
-        <div class="code-viewer mono">${codeHtml}</div>`;
-      return;
-    }
-
     if (active.kind === "preview") {
       const check = validateLocalPreviewUrl(previewUrl);
       let stageHtml = "";
@@ -189,7 +166,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
       const tasks = state.overview?.background_tasks?.items || [];
       body.innerHTML = `
         <div class="split-pane-toolbar">
-          <span class="mono muted-xs">Terminal &amp; Background Tasks (${tasks.length} jobs)</span>
+          <span class="mono muted-xs">Tasks and events of KVDeck (${tasks.length} tasks)</span>
         </div>
         <div class="terminal-log-box mono">
           ${tasks.map((t) => `<div class="term-row">[task:${escapeHtml(t.status)}] ${escapeHtml(t.label)}</div>`).join("")}
@@ -215,21 +192,6 @@ export function createRightSplitStageController({ state, onMountFile = async () 
     if (store.getState().activeId === "timeline") render();
   }
 
-  async function openFileTab(relPath) {
-    if (!relPath) return;
-    const shortName = String(relPath).split("/").pop() || relPath;
-    store.openTab({ id: `file:${relPath}`, kind: "file", title: shortName, meta: { path: relPath } });
-    render();
-    try {
-      const data = await api.readFile(relPath);
-      fileCache.set(relPath, data);
-      render();
-    } catch (err) {
-      fileCache.set(relPath, { content: `[Unable to read ${relPath}: ${err.message}]` });
-      render();
-    }
-  }
-
   /** A tab of another module: `tab.meta.show(host)` fills it. */
   const openView = (tab) => { store.openTab(tab); render(); };
   const closeView = (id) => { store.closeTab(id); render(); };
@@ -242,7 +204,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
   }
 
   function openTerminalTab() {
-    store.openTab({ id: "terminal", kind: "terminal", title: "Events" });
+    store.openTab({ id: "terminal", kind: "terminal", title: "Tasks" });
     render();
   }
 
@@ -313,22 +275,12 @@ export function createRightSplitStageController({ state, onMountFile = async () 
       }
     });
 
-    $("right-split-body")?.addEventListener("click", async (ev) => {
+    $("right-split-body")?.addEventListener("click", (ev) => {
       const presetBtn = ev.target.closest("[data-preview-preset]");
       if (presetBtn) {
         previewUrl = presetBtn.dataset.previewPreset;
         previewError = "";
         render();
-        return;
-      }
-      const actBtn = ev.target.closest("[data-split-act]");
-      if (!actBtn) return;
-      const act = actBtn.dataset.splitAct;
-      if (act === "copy_file") {
-        const txt = fileCache.get(actBtn.dataset.filePath)?.content || "";
-        navigator.clipboard?.writeText(txt).then(() => showToast("Copied file contents")).catch(() => {});
-      } else if (act === "mount_file") {
-        await onMountFile(actBtn.dataset.filePath);
       }
     });
 
@@ -357,7 +309,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
 
   return {
     wire, render, openTimeline, resumeTimeline,
-    openReviewTab: () => onReview(), openView, closeView, openFileTab, openPreviewTab, openTerminalTab,
+    openReviewTab: () => onReview(), openView, closeView, openPreviewTab, openTerminalTab,
     togglePane, toggleMaximize,
     getState: () => store.getState(),
   };
