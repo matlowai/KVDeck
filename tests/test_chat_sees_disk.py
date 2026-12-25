@@ -26,6 +26,12 @@ from test_os_brick_fronts import A, B, C, ask, serve, source, ws  # noqa: F401
 SEEDS = range(int(os.environ.get("KVDECK_ROWS", "12")))
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path: Path, monkeypatch: Any) -> None:
+    """The lists of cuts are kept there by the name of the project's folder. One that a test here damages would wait for the next folder of that name."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
 @pytest.fixture
 def start(ws: Path, serve: Any) -> Iterator[Callable[..., Any]]:  # noqa: F811
     made = []

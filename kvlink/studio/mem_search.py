@@ -23,7 +23,7 @@ import sqlite3
 import stat
 import threading
 import time
-from typing import Any, Callable, Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from kvlink.paths import owner_only, without_dot_slash
 from kvlink.studio import code_names, links, pieces
@@ -76,9 +76,23 @@ def _word(name: str) -> "re.Pattern[str]":
     return re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
 
 
-@lru_cache(maxsize=512)
-def _declares(name: str) -> "re.Pattern[str]":
-    return re.compile(rf"\b(?:const|let|var|static|mut|type|class|interface|enum|struct|union|trait|fn|function|define|namespace|constexpr)[ \t*]+{re.escape(name)}(?!\w)")
+_DECLARING = "const let var static mut type class interface enum struct union trait fn function define namespace constexpr".split()
+
+
+def _declares(text: str, name: str) -> bool:
+    """Whether a word such as `const` stands before this name somewhere. It looks back from the name: a pattern would try every place of the text."""
+    at = -1
+    while (at := text.find(name, at + 1)) >= 0:
+        end = at
+        while end and text[end - 1] in " \t*":
+            end -= 1
+        after = at + len(name)
+        if end < at and (after == len(text) or not (text[after].isalnum() or text[after] == "_")):
+            for word in _DECLARING:
+                before = end - len(word)
+                if text.startswith(word, max(0, before)) and (before == 0 or before > 0 and not (text[before - 1].isalnum() or text[before - 1] == "_")):
+                    return True
+    return False
 
 
 def _lone_name(query: str) -> str:
@@ -95,6 +109,8 @@ def _line_with(chunk: Mapping[str, Any], names: Sequence[str]) -> Optional[Tuple
     """(line number in the file, the text from that line on) where a piece sets one of these names, or else first has it."""
     text = str(chunk["text"])
     for w in names:
+        if w not in text:  # the names of a long report are many, and a pattern for each costs more than this look
+            continue
         esc = re.escape(w)
         m = re.search(rf"(?m)^[ \t]*[\"']?(?<!\w){esc}(?!\w)[\"']?[ \t]*[:=]", text) or _word(w).search(text)
         if m:
@@ -167,14 +183,12 @@ class _Found:
     points: Dict[str, float]  # file -> its points
     best: Dict[str, List[int]]  # file -> the rows of its three best pieces
     pieces: Dict[int, float]  # row of a piece -> its points
-    in_text: Dict[str, Dict[int, float]]  # word -> row of a piece -> points
-    in_path: Dict[str, Set[str]]  # word -> files
+    held: Dict[str, List[Tuple[float, str]]]  # file -> (points, word) in its best piece
+    in_path: Dict[str, List[str]]  # file -> words in its path
 
     def reason(self, eid: str, link: Optional[Tuple[float, str]], named: bool) -> str:
         """Why this file is in the list, in one line for a person."""
-        row = self.best[eid][0] if eid in self.best else -1
-        held = sorted(((points[row], word) for word, points in self.in_text.items() if row in points), reverse=True)[:4]
-        path = [word for word, files in self.in_path.items() if eid in files][:4]
+        held, path = sorted(self.held.get(eid, ()), reverse=True)[:4], self.in_path.get(eid, [])[:4]
         said = ["the question names it or something in it"] * named
         said += ["in one place: " + ", ".join(word for _, word in held)] * bool(held) + ["in its path: " + ", ".join(path)] * bool(path)
         if link and link[0] >= self.points.get(eid, 0.0):
@@ -568,13 +582,14 @@ class StudioMemSearchIndex:
         return {r["entity_id"]: dict(r) for r in self._conn.execute(f"SELECT * FROM bricks{where}", values) if allow_fn(r["path"], _tags(r["tags_json"]))}
 
     def _named_search(
-        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate
+        self, query: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate, first: Optional[Mapping[str, float]] = None
     ) -> Tuple[Dict[str, float], Dict[str, Dict[str, Any]]]:
         """Files that the question means by name: a named path, then `Class.part`, then who defines the name, then who uses it.
 
         In a sentence only names that look like code or stand in backticks count, so a question in plain words is ranked
         as before. How many files hold a name is counted over the files this caller may see. A query that is one name and
         nothing else is meant literally: every file that holds it comes before the files that do not.
+        `first`: the points by words, for a report of several lines. Of that only the best NAMED_IN_REPORT files are wanted, and no more is looked up.
         """
         paths = [without_dot_slash(p.lower()) for p in _PATH_TOKEN_RE.findall(query) if p.rsplit(".", 1)[-1].lower() in _NOISE_EXTS | _MORE_EXTS]
         rest = _PATH_TOKEN_RE.sub(lambda m: " " if without_dot_slash(m.group(0).lower()) in paths else m.group(0), query)
@@ -587,16 +602,8 @@ class StudioMemSearchIndex:
         names |= set(_TICKED_NAME_RE.findall(query)) | ({lone} if lone else set())
         if not paths and not names:
             return {}, {}
-        rows: Dict[str, List[Any]] = {}
-        pieces = "SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks"
-        holders = self._files_with(names, paths, lone)
-        some = set().union(*holders.values()) & allowed_ids  # files without any of the names or paths can get no point below
+        order = sorted(names, key=lambda w: (-len(w), w))  # the longest says most; and the same question gets the same answer each time
         many = max(4, len(allowed_ids) // 20)  # a name that more files hold leads nowhere, but to its definition
-        often = {w for w in names if len(holders.get(w, some) & allowed_ids) > many}
-        found = (r for eid in some for r in self._conn.execute(f"{pieces} WHERE brick_entity_id = ? ORDER BY rowid", (eid,)).fetchall())
-        for r in found:  # the pieces of a file are written in one go, from top to bottom
-            if r["brick_entity_id"] in allowed_ids and allow_fn(r["path"], _tags(r["tags_json"])):
-                rows.setdefault(r["brick_entity_id"], []).append(r)
         points: Dict[str, float] = {}
         best: Dict[str, Dict[str, Any]] = {}
 
@@ -604,46 +611,55 @@ class StudioMemSearchIndex:
             if value > points.get(eid, 0.0):
                 points[eid], best[eid] = value, dict(chunk)
 
-        uses = {w: [] for w in names}  # type: Dict[str, List[Tuple[str, Dict[str, Any]]]]
-        word = {w: _word(w) for w in names}
-        held_by: Dict[str, Set[str]] = {w: set() for w in names}
-        for eid, chunks in rows.items():
-            low = chunks[0]["path"].lower()
-            if any(low == q or low.endswith("/" + q) for q in paths):
-                give(eid, 4.0, chunks[0])
-            patterns = code_names.knows(low)
-            if patterns:
-                self._defined_here(chunks, names, often, parts, lambda value, ch, eid=eid: give(eid, value, ch))
-            over: List[Tuple[int, str]] = []  # the classes around a chunk, by indentation
-            for ch in chunks:
-                text, sym = ch["text"], str(ch["symbol"] or "") if ch["kind"] == "symbol" else ""
-                if sym and not patterns and parts:
-                    first = text[:200]
-                    depth = len(first) - len(first.lstrip())
-                    while over and over[-1][0] >= depth:
-                        over.pop()
-                    if any(b == sym and any(a == n for _, n in over) for a, b in parts):
-                        give(eid, 3.0, ch)
-                    over.append((depth, sym))
-                if sym in names and not patterns and not any(b == sym for _, b in parts):
-                    give(eid, 2.0, ch)
-                for w in names:
-                    if len(held_by[w]) <= many and w in text and (m := word[w].search(text)) and (w != sym or word[w].search(text, m.end())):
-                        uses[w].append((eid, ch))
-                        held_by[w].add(eid)
-        for w, found in uses.items():
-            held = held_by[w]
-            if len(held) <= many:
-                for eid, ch in found:
-                    give(eid, 1.0 + 0.5 / len(held), ch)
+        def seen(rows: Iterable[Any]) -> Iterator[Any]:
+            return (r for r in rows if r["brick_entity_id"] in allowed_ids and allow_fn(r["path"], _tags(r["tags_json"])))
+
+        def enough(value: float) -> bool:
+            return first is not None and sum(v >= value for v in points.values()) >= NAMED_IN_REPORT
+
+        for r in self._conn.execute("SELECT entity_id, path FROM bricks").fetchall() if paths else ():
+            low = r["path"].lower()
+            if any(low == q or low.endswith("/" + q) for q in paths) and (ch := next(seen(self._pieces("brick_entity_id = ?", r["entity_id"])), None)):
+                give(r["entity_id"], 4.0, ch)
+        # The index says which files can define which of the names, so no other file is read.
+        often = {w for w in names if self._more_files_than(many, w, allowed_ids)}
+        ends = {b for _, b in parts}
+        asked: Dict[str, List[str]] = {}
+        for w in order:
+            for r in seen(self._pieces_with(w, declared=w in often)):
+                if w not in (here := asked.setdefault(r["brick_entity_id"], [])):
+                    here.append(w)
+        for value in (3.0, 2.0):  # first `Class.part`, which counts more, then the plain names; each time the likeliest file first
+            sought = {w for w in order if (w in ends) == (value == 3.0)}
+            for eid in sorted((e for e in asked if not sought.isdisjoint(asked[e])), key=lambda e: (-(first or {}).get(e, 0.0), e)):
+                if enough(value):
+                    break  # no other file can come before these
+                chunks, here = list(seen(self._pieces("brick_entity_id = ?", eid))), [w for w in asked[eid] if w in sought]
+                if value == 3.0:  # a part is only looked for where its class is spoken of
+                    here = [w for w in here if any(b == w and any(a in ch["text"] for ch in chunks) for a, b in parts)]
+                if here:
+                    self._defines(chunks, here, often, parts, lambda points, ch, eid=eid: give(eid, points, ch), tuple(order))
+        for w in () if enough(2.0) else order:
+            word, uses, held = _word(w), [], set()
+            for r in seen(self._pieces_with(w)):
+                if (m := word.search(r["text"])) and (r["kind"] != "symbol" or w != r["symbol"] or word.search(r["text"], m.end())):
+                    uses.append(r)
+                    held.add(r["brick_entity_id"])
+                    if len(held) > many:
+                        break
+            for r in uses if len(held) <= many else ():
+                give(r["brick_entity_id"], 1.0 + 0.5 / len(held), r)
         if lone:
-            any_case = _any_case(lone)
+            word, any_case = _word(lone), _any_case(lone)
+            rows: Dict[str, List[Any]] = {}
+            for r in seen(self._pieces_with(lone, any_case=True)):
+                rows.setdefault(r["brick_entity_id"], []).append(r)
             for eid, chunks in rows.items():
                 had = points.get(eid, 0.0)
-                holds = [ch for ch in chunks if word[lone].search(ch["text"])]
+                holds = [ch for ch in chunks if word.search(ch["text"])]
                 if holds and had < 3.0:  # a named path and `Class.part` stay in front; a definition stays before a use
                     points[eid] = 2.1 + had / 10
-                    if eid not in best or not word[lone].search(best[eid]["text"]):
+                    if eid not in best or not word.search(best[eid]["text"]):
                         best[eid] = dict(holds[0])
                 elif not holds and had < 2.0:  # the name with other capitals: behind every file that has it as it was asked for
                     for ch in chunks:
@@ -652,10 +668,57 @@ class StudioMemSearchIndex:
                             give(eid, 2.0 if defines else 1.9, ch)
                             if points[eid] == (2.0 if defines else 1.9) and "asked" not in best[eid]:
                                 best[eid]["asked"] = [other[0]]
-        shown = [lone] if lone else sorted(names, key=lambda w: (-len(w), w))
+        shown = [lone] if lone else order
         for ch in best.values():
             ch.setdefault("asked", shown)
         return points, best
+
+    def _pieces(self, where: str, *values: Any) -> Iterator[Any]:
+        """Pieces from top to bottom."""
+        return self._conn.execute(f"SELECT brick_entity_id, path, symbol, kind, text, line_start, line_end, tags_json FROM chunks WHERE {where} ORDER BY fts_rowid", values)
+
+    def _pieces_with(self, name: str, declared: bool = False, any_case: bool = False) -> Iterator[Any]:
+        """The pieces that hold this name with these capitals (or any: `any_case`); `declared`: only those that begin with it or have a word such as `const` before it."""
+        if not name.isascii():  # SQLite and Python do not agree about every letter
+            return self._pieces("instr(lower(text), ?)" if any_case else "instr(text, ?)", name.lower() if any_case else name)
+        quoted = name.replace('"', '""')
+        ask = " OR ".join([f'symbol : "{quoted}"', *(f'"{word} {quoted}"' for word in _DECLARING)]) if declared else f'"{quoted}"'
+        return self._conn.execute(
+            "SELECT brick_entity_id, path, c.symbol, kind, c.text, line_start, line_end, tags_json FROM chunks_fts CROSS JOIN chunks AS c ON c.fts_rowid = chunks_fts.rowid "
+            f"WHERE chunks_fts MATCH ? {'' if any_case else 'AND instr(c.text, ?)'} ORDER BY chunks_fts.rowid", (ask,) if any_case else (ask, name))
+
+    def _more_files_than(self, many: int, name: str, allowed_ids: Set[str]) -> bool:
+        """Whether more files hold this name, with any capitals or endings. SQLite looks, so no text is fetched."""
+        file_of, held = self._file_of(), set()
+        for row in self._conn.execute(*(
+            ("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?", ('"' + name.replace('"', '""') + '"',)) if name.isascii() else
+            ("SELECT fts_rowid FROM chunks WHERE instr(lower(text), ?)", (name.lower(),))
+        )):
+            if (eid := file_of[row[0]]) in allowed_ids:
+                held.add(eid)
+                if len(held) > many:
+                    return True
+        return False
+
+    def _defines(self, chunks: Sequence[Any], names: Sequence[str], often: Set[str], parts: Sequence[Tuple[str, str]], give: Callable[[float, Any], None], among: Tuple[str, ...]) -> None:
+        """Which of these names one file defines: `Class.part` 3 points, a name 2."""
+        if chunks and code_names.knows(chunks[0]["path"]):
+            return self._defined_here(chunks, names, often, parts, give, among)
+        ends = {b for _, b in parts}
+        over: List[Tuple[int, str]] = []  # the classes around a chunk, by indentation
+        for ch in chunks:
+            if ch["kind"] != "symbol" or not (sym := str(ch["symbol"] or "")):
+                continue
+            if parts:
+                top = ch["text"][:200]
+                depth = len(top) - len(top.lstrip())
+                while over and over[-1][0] >= depth:
+                    over.pop()
+                if any(b == sym and any(a == n for _, n in over) for a, b in parts):
+                    give(3.0, ch)
+                over.append((depth, sym))
+            if sym in names and sym not in ends:
+                give(2.0, ch)
 
     def _holders(self, name: str, allowed_ids: Set[str], allow_fn: GuardrailPredicate) -> Tuple[Dict[str, float], Dict[str, Dict[str, Any]]]:
         """Like `_named_search` for one name that may stand in most files: one pass, and only over the pieces with it."""
@@ -679,36 +742,18 @@ class StudioMemSearchIndex:
                 points[eid], best[eid] = value, {**dict(r), "asked": [written]}
         return points, best
 
-    def _files_with(self, names: Set[str], paths: Sequence[str], any_case: str = "") -> Dict[str, Set[str]]:
-        """name -> the files that hold it, and "" -> those that have one of these paths or hold `any_case` with any capitals. SQLite looks, so no
-        text has to be fetched. The index of words finds other capitals and endings too, so there may be some files more."""
-        out: Dict[str, Set[str]] = {"": set()}
-        if paths:
-            for r in self._conn.execute("SELECT entity_id, path FROM bricks"):
-                low = r["path"].lower()
-                if any(low == q or low.endswith("/" + q) for q in paths):
-                    out[""].add(r["entity_id"])
-        file_of = self._file_of()
-        for w in names | {any_case} - {""}:
-            if re.fullmatch(r"\w+", w):
-                rows = self._conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?", (f'"{w}"',))
-            else:
-                rows = self._conn.execute("SELECT fts_rowid FROM chunks WHERE instr(lower(text), ?)", (w.lower(),))
-            out[w] = {file_of[r[0]] for r in rows}
-        return out
-
     @staticmethod
-    def _defined_here(chunks: Sequence[Any], names: Set[str], often: Set[str], parts: Sequence[Tuple[str, str]], give: Callable[[float, Any], None]) -> None:
+    def _defined_here(chunks: Sequence[Any], names: Sequence[str], often: Set[str], parts: Sequence[Tuple[str, str]], give: Callable[[float, Any], None], among: Tuple[str, ...] = ()) -> None:
         """Definitions in a language that `code_names` has a pattern for: the whole file is asked, for these names only. `often`: names that many
         files hold, such as `import`; for them a quick look comes first."""
         if not any(w in ch["text"] for ch in chunks for w in names):
             return
         text = "".join(ch["text"] for ch in chunks)
         for w in names:
-            if w in often and all(ch["symbol"] != w for ch in chunks) and not _declares(w).search(text):
+            if w in often and all(ch["symbol"] != w for ch in chunks) and not _declares(text, w):
                 continue
             holders = {a for a, b in parts if b == w}
-            for at, held in code_names.definitions(chunks[0]["path"], text, w):
+            for at, held in code_names.definitions(chunks[0]["path"], text, w, among):
                 if holders and not holders & held:
                     continue
                 for ch in chunks:  # the piece that the place lies in
@@ -747,19 +792,20 @@ class StudioMemSearchIndex:
         in_text: Dict[str, Dict[int, float]] = {}
         in_path: Dict[str, Set[str]] = {}
         worth: Dict[str, float] = {}
-        held: Dict[str, List[Tuple[int, float]]] = {}
+        held: Dict[str, List[int]] = {}
         of = max(1, len(allowed_ids))
         for word, weight in words.items():
-            held[word] = self._conn.execute(f"SELECT rowid, bm25(chunks_fts, {SYMBOL}, 1.0) FROM chunks_fts WHERE chunks_fts MATCH ?", (f'"{word}"',)).fetchall()
+            held[word] = [r[0] for r in self._conn.execute("SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?", (f'"{word}"',))]
             in_path[word] = {file_of[r[0]] for r in self._conn.execute("SELECT rowid FROM paths_fts WHERE paths_fts MATCH ?", (f'"{word}"',))} & allowed_ids
-            files = len({file_of[r[0]] for r in held[word]} & allowed_ids | in_path[word])
+            files = len({file_of[row] for row in held[word]} & allowed_ids | in_path[word])
             worth[word] = weight * math.log(1 + (of - files + 0.5) / (files + 0.5)) if files else 0.0
         some = [w for w in held if worth[w]]
         for word in [w for w in some if worth[w] > words[w] * math.log(2)] or some:  # one that more than half of the files hold leads nowhere
             # SQLite weighs a word by the pieces that hold it. Here files count: a long file has many pieces.
-            rows = held[word]
-            by_pieces = max(1e-6, math.log((len(file_of) - len(rows) + 0.5) / (len(rows) + 0.5)))
-            in_text[word] = {row: -points / by_pieces * worth[word] for row, points in rows}
+            of_all = len(held[word])
+            by_pieces = max(1e-6, math.log((len(file_of) - of_all + 0.5) / (of_all + 0.5)))
+            in_text[word] = {row: -points / by_pieces * worth[word] for row, points in self._conn.execute(
+                f"SELECT rowid, bm25(chunks_fts, {SYMBOL}, 1.0) FROM chunks_fts WHERE chunks_fts MATCH ?", (f'"{word}"',))}
         total: Dict[int, float] = {}
         for rows_of in in_text.values():
             for row, points in rows_of.items():
@@ -772,9 +818,14 @@ class StudioMemSearchIndex:
                     top.append((points, row))
                     top.sort(key=lambda x: (-x[0], x[1]))
                     del top[3:]
-        found = _Found({eid: top[0][0] for eid, top in best.items()}, {eid: [row for _, row in top] for eid, top in best.items()}, total, in_text, in_path)
+        found = _Found({eid: top[0][0] for eid, top in best.items()}, {eid: [row for _, row in top] for eid, top in best.items()}, total, {}, {})
+        first = {rows[0]: eid for eid, rows in found.best.items()}
+        for word, rows_of in in_text.items():
+            for row in rows_of.keys() & first.keys():
+                found.held.setdefault(first[row], []).append((rows_of[row], word))
         for word, eids in in_path.items():
             for eid in eids:
+                found.in_path.setdefault(eid, []).append(word)
                 found.points[eid] = found.points.get(eid, 0.0) + PATH * worth[word]
         return found
 
@@ -876,9 +927,11 @@ class StudioMemSearchIndex:
 
             found = self._word_search(query, allowed_ids)
             linked = self._by_links(found.points, [s for s in seed_entities or () if s in allowed_ids], allowed_ids, eff_hops)
-            named, named_chunks = self._named_search(query, allowed_ids, allow_fn)
-            if "\n" in query.strip():  # a longer report names many things on the way; the others count by their words
+            long = "\n" in query.strip()
+            named, named_chunks = self._named_search(query, allowed_ids, allow_fn, found.points if long else None)
+            if long:  # it names many things on the way; the others count by their words
                 named = {eid: named[eid] for eid in sorted(named, key=lambda e: (-named[e], -found.points.get(e, 0.0), e))[:NAMED_IN_REPORT]}
+                named_chunks = {eid: named_chunks[eid] for eid in named}
             best = max([*found.points.values(), *(points for points, _ in linked.values())], default=0.0) or 1.0
             totals: Dict[str, float] = {}
             parts: Dict[str, Dict[str, float]] = {}
@@ -936,7 +989,7 @@ class StudioMemSearchIndex:
                 if line:  # the line with the name, also when it is far down in a long piece
                     at = "L{}: {}".format(*line)
                     hits[-1]["at"] = at
-                    if not any(_word(w).search(snippet) for w in best_ch["asked"]):
+                    if not any(w in snippet and _word(w).search(snippet) for w in best_ch["asked"]):
                         hits[-1]["snippet"] = at
 
             return {

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from kvlink.studio import guardrails, mem_search
+from kvlink.studio import code_names, guardrails, mem_search
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, GuardrailsEngine
 
 from test_hidden_from_models import k, rule  # noqa: F401  (k is the fixture)
@@ -233,11 +233,45 @@ def test_the_index_of_words_finds_every_file_that_holds_a_name(k, monkeypatch: p
         return [k.mem_search_query(q, view=k.model_view())["hits"] for q in asks]
 
     quick = answers()
-    monkeypatch.setattr(k.mem_search, "_files_with", lambda *_: {"": {f"file:{p.relative_to(k.workspace_root).as_posix()}" for p in k.workspace_root.rglob("*")}})  # all are looked through
+    monkeypatch.setattr(k.mem_search, "_pieces_with", lambda *_, **__: k.mem_search._pieces("1"))  # all are looked through
     assert answers() == quick and all("named" in hits[0]["rrf_breakdown"] for hits in quick)
     monkeypatch.undo()
     many = " ".join(f"some_name_{i}" for i in range(1500))
     assert names(k, f"{many} lost_connection")[0] in ("deep.py", "door.ts")
+
+
+DEFINED = {
+    "a.ts": "import { cost } from './b';\nexport const cost = (n) => n;\nclass Shop {\n  cost(a, (b)) {\n  }\n  async cost(\n    a: string,\n  ): Promise<void> {\n  }\n  cost = () => 1;\n}\ncost();\nfunction cost() {}\n",
+    "a.cpp": "int cost(int a,\n         int cost) {\n  return cost(a);\n}\n#define cost 1\nstruct cost {\n};\nvoid Shop::cost() const {\n}\nif (cost(1)) {\n}\nstatic const int cost = 3;\n",
+    "a.rs": "pub fn cost() {}\nimpl Shop {\n    pub(crate) const cost: u8 = 1;\n    fn costs() {}\n}\nlet x = cost();\n",
+}
+
+
+@pytest.mark.parametrize("path", DEFINED)
+@pytest.mark.parametrize("among", [(), ("cost", "Shop", "other")])
+def test_only_lines_with_the_name_are_tried_and_no_definition_is_missed(path: str, among: tuple[str, ...]) -> None:
+    text = DEFINED[path] * 3
+    want = [m.start() for m in code_names._pattern(path.rpartition(".")[2], "cost").finditer(text)]
+    assert len(want) >= 6 and [at for at, _ in code_names.definitions(path, text, "cost", among)] == want
+
+
+@pytest.mark.parametrize("text, yes", [("const cost = 1", True), ("static  *cost", True), ("x = const\ncost", False), ("myconst cost", False), ("const costs", False), ("cost const cost", True), ("const", False)])
+def test_a_word_that_declares_a_name(text: str, yes: bool) -> None:
+    assert mem_search._declares(text, "cost") is yes
+
+
+def test_a_long_report_reads_few_files_and_finds_the_same(k, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of a report of several lines the three best files by name count: the others are not read for it."""
+    for i in range(60):
+        (k.workspace_root / f"part{i:02}.py").write_text(f"def shared_name():\n    return {i}\n\n\ndef only_{i}():\n    return shared_name()\n" + "press = 1\n" * (60 - i))
+    report = "shared_name breaks\n" + "\n".join(f"File part, in only_{i}: press leaks" for i in range(60))
+    hits = k.mem_search_query(report, view=k.model_view(), top_k=99)["hits"]
+    read, real = [], k.mem_search._defines
+    monkeypatch.setattr(k.mem_search, "_defines", lambda chunks, *a: (read.append(chunks[0]["path"]), real(chunks, *a))[1])
+    assert k.mem_search_query(report, view=k.model_view(), top_k=99)["hits"] == hits and len(read) == 3
+    monkeypatch.setattr(mem_search, "NAMED_IN_REPORT", 10**6)
+    every = {h["path"]: h["rrf_breakdown"]["named"] for h in k.mem_search_query(report, view=k.model_view(), top_k=99)["hits"] if "named" in h["rrf_breakdown"]}
+    assert len(every) == 60 and all(every[h["path"]] == h["rrf_breakdown"]["named"] == 2.0 for h in hits[:3])
 
 
 def test_the_index_is_free_for_others_after_an_error(tmp_path: Path) -> None:

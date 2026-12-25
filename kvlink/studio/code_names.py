@@ -40,13 +40,25 @@ def _pattern(language: str, name: str) -> Pattern[str]:
     return re.compile(_PATTERNS[language].replace("NAME", re.escape(name)), re.M)
 
 
-def definitions(path: str, text: str, name: str) -> Iterator[Tuple[int, frozenset]]:
-    """(place in the text, names of what holds it) for each definition of `name`. Nothing for a language without a pattern."""
+@lru_cache(maxsize=16)
+def _any_of(language: str, names: Tuple[str, ...]) -> Pattern[str]:
+    return re.compile(_PATTERNS[language].replace("NAME", f"(?:{'|'.join(map(re.escape, names))})"), re.M)
+
+
+def definitions(path: str, text: str, name: str, among: Tuple[str, ...] = ()) -> Iterator[Tuple[int, frozenset]]:
+    """(place in the text, names of what holds it) for each definition of `name`. Nothing for a language without a pattern.
+    `among`: all names that are looked for. A pattern for each of them takes two milliseconds, so one for all says first whether a line can define any."""
     language = _LANGUAGE.get(path.rpartition(".")[2].lower())
     if language is None or name not in text:
         return
-    for m in _pattern(language, name).finditer(text):
-        yield m.start(), _held_by(language, text, m, name)
+    gate, at, end = _any_of(language, among) if len(among) > 1 else None, 0, 0
+    while (at := text.find(name, at)) >= 0:  # each pattern has the name in its first line: so only lines with it are tried, not every line of the file
+        start = text.rfind("\n", 0, at) + 1
+        if start >= end and (gate is None or gate.match(text, start)) and (m := _pattern(language, name).match(text, start)):
+            yield start, _held_by(language, text, m, name)
+            at = end = m.end()
+        if (at := text.find("\n", at)) < 0:
+            return
 
 
 def _held_by(language: str, text: str, m: "re.Match[str]", name: str) -> frozenset:

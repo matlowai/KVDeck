@@ -10,7 +10,7 @@ import bisect
 import re
 from typing import List, NamedTuple, Pattern, Sequence, Tuple
 
-MOST = 6_000  # characters: a longer function says too many things for one place in a list; measured on 280 repairs of 65 projects (Dec 25)
+MOST = 6_000  # characters: a longer function says too many things for one place in a list. On 307 repairs of 67 projects 2,500 found all files for 1.6 of 100 fewer, 12,000 for 0.7 fewer (Dec 25)
 
 SECTION = 24_000  # characters, about 6,000 tokens: a loaded text takes a state on the card as large as that, so smaller ones would cost more than they say
 
