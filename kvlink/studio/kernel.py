@@ -104,6 +104,8 @@ from kvlink.studio.brick_mount_guard import (
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
+from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
+from kvlink.studio.adapters import takes_own_sampling
 from kvlink.studio import agent_runs, full_card, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
@@ -117,6 +119,7 @@ from kvlink.studio.guardrails import (
     canonical_args_sha256,
 )
 from kvlink.studio.deck_again import DeckAgain
+from kvlink.studio.record import Record
 from kvlink.studio.forget_words import about, clean_audit, strings, without
 from kvlink.studio.undo_kept import UndoKept, not_kept
 from kvlink.studio.undo_shelf import NotKept, NotRestored, Shelf
@@ -578,6 +581,7 @@ class StudioKernel:
         )
         self.runtime_params_path = self.state_dir / f"runtime_{ws_sha}.json"
         self.config_store = RuntimeConfigStore(workspace_config_path(self.workspace_root, self.state_dir))
+        self.own_sampling = self.config_store.own_sampling  # the person's temperature, top_p and top_k, per model
         self.snapshots_path = self.state_dir / f"snapshots_{ws_sha}.json"
         self.pinned_libraries_path = self.state_dir / f"pinned_libraries_{ws_sha}.json"
         self.comments_dir = self.state_dir / "comments"
@@ -921,6 +925,7 @@ class StudioKernel:
         self.undo_kept.keep(look=True)  # a rule may have come meanwhile
         self.on_card = OnCard(self)
         self._fronts.tidy(keep={*self.vault_bricks, *self.deck.ids(), bf.MAP_ID, "t0_repo_anchor"})
+        self.record = Record(self)
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -2547,6 +2552,8 @@ class StudioKernel:
             self._active_coding_runners[tid] = runner
 
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
+        noted = self.record.begins("agent", str(tid), message)
+        noted.sent(self.active_bricks if eff_mode == "kv_os" else ())
         final_receipt: dict[str, Any] = {}
         deferred_done_payload: Optional[dict[str, Any]] = None
         try:
@@ -2677,6 +2684,7 @@ class StudioKernel:
                 round_timings=round_receipts,
             )
             turn_rec["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
+            self.record.ends(noted, turn_rec, room=int(final_receipt.get("n_ctx") or 0), run=final_receipt)
             # Advance Ephemeral T3 TTL at coding turn end and evict expired hydrated tool/skill bricks cleanly
             if eff_mode == "kv_os":
                 try:
@@ -2973,8 +2981,43 @@ class StudioKernel:
         """The mode for bricks of a scout, helper or swarm lane, which have always gone out as `naive_last`."""
         return select_compose_mode_for_k(len(handles), setting=self.compose_setting(), fixed="naive_last")
 
-    def get_studio_config(self) -> dict[str, Any]:
-        """Return centralized UI-renderable runtime config schema, values, and presets."""
+    def sampling_view(self, answerer: Any = None) -> dict[str, Any]:
+        """For the settings page: what a request to the model carries now, and whose number each value is."""
+        adapter = answerer or self.adapter
+        if answerer is not None:
+            model = str(answerer.answers_as["model"])
+        else:
+            said = adapter.health() or {}
+            model = str(said.get("model_id") or "")
+            if model in ("", "unknown"):
+                model = str(getattr(adapter, "default_model", "") or "")
+        maker = sampling_for(model) if model else {}
+        own = self.config_store.own_sampling(model)
+        in_use = {**maker, **own}
+        why = adapter.sampling_taken(model, {k: in_use[k] for k in OWN_KEYS if k in in_use})[1] if hasattr(adapter, "sampling_taken") else {}
+        rows = [
+            {
+                "key": key, "value": in_use.get(key), "maker": maker.get(key),
+                "source": "yours" if key in own else "maker" if key in maker else "server",
+                "left_out": why.get(key, ""),
+            }
+            for key in OWN_KEYS
+        ]
+        notes = []
+        for_tools = sampling_for(model, CODING) if model else {}
+        if "temperature" not in own and for_tools.get("temperature") != maker.get("temperature"):
+            notes.append(f"For work with tools the maker says temperature {for_tools['temperature']}, and that is what is sent then.")
+        if own.get("temperature") == 0 and model in getattr(adapter, "raised_zero", ()):
+            notes.append("0 was sent, but the server said that it answered with a higher temperature.")
+        return {
+            "model": model, "rows": rows, "notes": notes, "never_sent": self.config_store.sampling_never_sent(),
+            "other_models": {m: self.config_store.own_sampling(m) for m in self.config_store.own_sampling_models() if m != model},
+        }
+
+    def get_studio_config(self, answerer: Any = None) -> dict[str, Any]:
+        """Return centralized UI-renderable runtime config schema, values, and presets.
+
+        `answerer`: show temperature, top_p and top_k for this connected model instead of the one behind Studio."""
         snap = self.config_store.snapshot()
         vals = snap["values"]
         vals["default_max_tokens"] = int(getattr(self, "default_max_tokens", vals["default_max_tokens"]))
@@ -2983,6 +3026,7 @@ class StudioKernel:
             if k in rp:
                 vals[k] = rp[k]
         snap["kvcore"] = self.get_memory_core_status()
+        snap["sampling"] = self.sampling_view(answerer)
         return {"ok": True, **snap, "bus_revision": self.bus_revision}
 
     def get_capabilities(
@@ -3078,8 +3122,17 @@ class StudioKernel:
         return result
 
     def update_studio_config(self, patch: Mapping[str, Any]) -> dict[str, Any]:
-        """Validate, persist, and live-apply centralized runtime configuration."""
+        """Validate, persist, and live-apply centralized runtime configuration.
+
+        `temperature`, `top_p` and `top_k` belong to one model: `sampling_model`, else the one that answers now. None
+        takes a value back."""
+        patch = dict(patch)
+        sampling = {k: patch.pop(k) for k in OWN_KEYS if k in patch}
+        model = str(patch.pop("sampling_model", "") or "")
+        if sampling:
+            self.config_store.set_own_sampling(model or self.sampling_view()["model"], sampling)
         res = self.config_store.update(patch)
+        res["updated"] = sorted([*res["updated"], *sampling])
         vals = res["values"]
         updated_keys = set(res["updated"])
         if "default_max_tokens" in updated_keys:
@@ -3103,6 +3156,7 @@ class StudioKernel:
         self._sync_reflection_monitors(vals)
         self._sync_gateway_config(vals)
         self._follow_saves()
+        self.record.follow()
         self.emit("state_sync", {"reason": "studio_config_updated", "updated": res["updated"]})
         return {"ok": True, **self.get_studio_config(), "updated": res["updated"], "applied_live": res["applied_live"], "requires_restart": res["requires_restart"]}
 
@@ -4068,6 +4122,7 @@ class StudioKernel:
         """Update Layer 1 Guardrails and immediately purge newly denied rows from SQLite catalog & Vault."""
         updated = self.guardrails.update_policy(new_policy, headers=headers, actor=actor)
         self.undo_kept.keep(look=True)
+        self.record.look()
         notice = ""
         if copy_path := self.guardrails.kept_copy:
             notice = f"The rules file was damaged. It is kept as {copy_path}. Look there for locks and rules that are missing now."
@@ -4806,6 +4861,7 @@ class StudioKernel:
                     "files": [{"path": rel, "previous_bytes": now} for rel, now in unknown.items()],
                     "wrote": {rel: second_try._mark(before[rel]) for rel in unknown},
                 })
+        self.record.undone(target, before)
         self.emit("state_sync", {"reason": f"undo:{kind}", "event_id": target["id"]})
         more = ". The next Undo brings back what stood there" if unknown else f". Not loaded: {', '.join(map(shown_name, missed))}" if missed else ""
         if target.get("left"):
@@ -5417,6 +5473,8 @@ class StudioKernel:
             self._last_sync_fast_key = None
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
+        for name in names:
+            self.record.cut(name)
         there = {i for i in ids | hit if self._drop_on_server(i)}
         if isinstance(self.adapter, HeliosAdapter):  # those in use now leave with the next sync; `_left_after_cut` looks again
             with self.adapter._cache_lock:
@@ -5876,6 +5934,8 @@ class StudioKernel:
             raise RuntimeError("Nothing was sent: files were forgotten or cut while this request was put together. Ask again.")
         if hidden := self.hidden_since(view, files, joined, moved):
             raise RuntimeError(f"Nothing was sent: of the files whose text is in this request, {len(hidden)} were hidden from models meanwhile. Ask again.")
+        if takes_own_sampling(adapter):
+            kwargs.setdefault("own_sampling", self.own_sampling)
         yield from adapter.stream_completion(**kwargs)
 
     def _opened(self, stream: Iterator[dict[str, Any]], *, last: bool, tries: int) -> Optional[Iterator[dict[str, Any]]]:
@@ -6209,6 +6269,7 @@ class StudioKernel:
                 if not had_cuts or self._cuts.touches(self._cut_path(new)):  # else what was cut out would be loaded again
                     self._move_bricks(old, new, taken_out)
         if moved:
+            self.record.renamed(moved)
             self.agent_runs._keep(look=True)  # a rule can hide the file under its new name
             self.emit("state_sync", {"reason": "files_renamed", "paths": [m["to"] for m in moved], "renamed": moved, "bus_revision": self.bus_revision})
         return {m["from"]: m["to"] for m in moved}
@@ -8025,6 +8086,8 @@ class StudioKernel:
         refused = {i for i, why in answers.items() if why}
         if not self._save_persisted_vault():
             left.append(f"the list of taken-out files ({self.vault_path})")
+        if not self.record.forget_files(_files_of(brick)):
+            left.append(f"the record of needed files ({self.record.key_path})")
         sync_res = self._try_sync_kv_nonfatal()
         with self._lock:
             here = {b["id"] for b in self.active_bricks} | set(self.vault_bricks)
@@ -13429,6 +13492,7 @@ class StudioKernel:
             else:
                 next_tid = self.active_thread_id
         self.time_machine.delete_thread(tid)
+        self.record.forget_conversation(tid)
         self.time_machine.set_meta(f"answer_with:{tid}", None)
         self.time_machine.set_meta("active_thread_id", next_tid)
         self.emit("state_sync", {"reason": "thread_deleted", "deleted_id": tid, "active_thread_id": next_tid})
@@ -14982,6 +15046,7 @@ class StudioKernel:
         shown_rounds: list[str] = []
         chat_round_timings: list[dict[str, Any]] = []
         t_chat_wall0 = time.perf_counter()
+        noted = self.record.begins("chat", tid, cleaned_msg, chat_view)
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         most_rounds = max(1, int(max_rounds)) if enable_tools and max_rounds is not None else None if enable_tools else 1
         repeats, why_last = last_step.Repeats(), ""
@@ -15118,6 +15183,7 @@ class StudioKernel:
                             self, cleaned_msg, answerer, thread_id=tid, view=chat_view, named=named, enable_tools=enable_tools,
                             tool_transcript=tool_transcript, soul_preset=soul_preset, system_prompt_override=system_prompt_override, **so_far,
                         )
+                    noted.sent(composed["bricks"] if answerer is None else self.active_bricks, mount_info["brick_meta"], composed.get("files"))
                     if answerer is not None:
                         files = {*composed["files"], *composed["behind"], *read_files}
 
@@ -15741,6 +15807,7 @@ class StudioKernel:
                 round_timings=chat_round_timings,
             )
             turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
+            self.record.ends(noted, turn_record, tools=tool_calls_log, room=int(health.get("max_model_len") or 0))
         self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
         if cancelled:
             self.emit("state_sync", {"reason": "answer_stopped", "thread_id": tid}, session_id=session_id)
@@ -18448,6 +18515,7 @@ class StudioKernel:
         except Exception:
             pass
         self.on_card.note()
+        self.record.close()
         for attr in ("time_machine", "mem_search", "catalog"):
             obj = getattr(self, attr, None)
             closer = getattr(obj, "close", None)

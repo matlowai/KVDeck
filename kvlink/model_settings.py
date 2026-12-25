@@ -6,8 +6,9 @@ A model that is not listed gets nothing from KVDeck; its server then uses the mo
 """
 from __future__ import annotations
 
+import math
 import re
-from typing import Any
+from typing import Any, Callable, Mapping, Optional
 
 THINKING, CODING, DIRECT = "thinking", "coding", "direct"  # `direct`: thinking is switched off
 
@@ -32,9 +33,54 @@ _FAMILIES: tuple[tuple[str, dict[str, dict[str, Any]]], ...] = (
 )
 
 
-def sampling_for(model: str, task: str = THINKING) -> dict[str, Any]:
-    """The settings to send for this model and task; empty when its maker's numbers are not known here."""
+OWN_KEYS = ("temperature", "top_p", "top_k")  # what a person can set for a model
+
+
+def sampling_for(model: str, task: str = THINKING, own: Optional[Callable[[str], Mapping[str, Any]]] = None) -> dict[str, Any]:
+    """The settings to send for this model and task: what the person has set for this model, else the maker's numbers.
+
+    Empty when neither is there: the server then uses its own.
+    """
+    maker: dict[str, Any] = {}
     for words, by_task in _FAMILIES:
         if re.search(words, str(model or ""), re.IGNORECASE):
-            return dict(by_task.get(task) or by_task[THINKING])
-    return {}
+            maker = dict(by_task.get(task) or by_task[THINKING])
+            break
+    return {**maker, **(own(str(model or "")) if own else {})}
+
+
+def own_value(key: str, value: Any) -> Any:
+    """A value of the person's, as it will be sent. Refused only where it cannot mean anything; how much a model takes its
+    server says itself."""
+    if key not in OWN_KEYS:
+        raise ValueError(f"{key!r} is not a setting of a model that can be set here")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{key} must be a number, 0 or more")
+    if key == "top_k":
+        if value != int(value):
+            raise ValueError("top_k must be a whole number")
+        return int(value)
+    if key == "top_p" and value > 1:
+        raise ValueError("top_p is a share and cannot be above 1")
+    return float(value)
+
+
+def claude_takes(
+    version: Optional[tuple[int, int]], values: Mapping[str, Any], *, thinking: bool = False, api_version: str = "2023-06-01",
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """What of `values` goes to a Claude model, and for each that does not one sentence why.
+
+    From Claude 4.7 on, and on API version 2026-10-21 for every model, a request with any of them is refused. A name
+    without a version number is treated like a new model. With thinking switched on, older models take only a high top_p.
+    """
+    why: dict[str, str] = {}
+    for key, value in values.items():
+        if key not in OWN_KEYS:
+            why[key] = f"Claude takes no {key}, so it is left out."
+        elif version is None or version > (4, 6) or api_version >= "2026-10-21":
+            why[key] = f"This Claude model takes no {key}, so it is left out."
+        elif thinking and not (key == "top_p" and value >= 0.95):
+            why[key] = f"Claude takes no such {key} while it thinks, so it is left out."
+    if version and version >= (4, 5) and "temperature" in values and "top_p" in values and not {"temperature", "top_p"} & set(why):
+        why["top_p"] = "This Claude model takes temperature or top_p, not both, so top_p is left out."
+    return {k: v for k, v in values.items() if k not in why}, why

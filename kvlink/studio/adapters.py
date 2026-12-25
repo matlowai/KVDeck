@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import inspect
 import functools
 import http.client
 import io
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory
-from kvlink.model_settings import CODING, THINKING, sampling_for
+from kvlink.model_settings import CODING, OWN_KEYS, THINKING, claude_takes, sampling_for
 from kvlink.refused_call import refused_call
 from kvlink.studio import mailbox, stopping
 from kvlink.studio.brick_fronts import LateText
@@ -314,6 +315,20 @@ def infer_backend_capability(
     )
 
 QWEN4_THINKING_SAMPLING: dict[str, Any] = sampling_for("qwen4")
+
+
+def takes_own_sampling(adapter: Any) -> bool:
+    """Whether this adapter can be handed the person's own temperature, top_p and top_k."""
+    try:
+        return "own_sampling" in inspect.signature(adapter.stream_completion).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def note_raised_zero(adapter: Any, resp: Any, payload: Mapping[str, Any]) -> None:
+    """Some servers answer a temperature of 0 with a higher one and say so in a header (`x-flare-sampling-clamped`)."""
+    if payload.get("temperature") == 0 and getattr(resp, "headers", None) is not None and resp.headers.get("x-flare-sampling-clamped"):
+        adapter.raised_zero.add(str(payload.get("model")))
 
 # Exact Qwen4-35B-A3B Flare FP8 KV bytes per 64-token page:
 # 10 QSA layers * (64 tok * 2 KV heads * 256 dim * 2 [K+V FP8] + 16 compressed * 128 * 2 BF16) = 696,320 B
@@ -1558,6 +1573,7 @@ class HeliosAdapter:
         self.nvme_root = Path(nvme_root) if nvme_root else DEFAULT_NVME_ROOT
         self.brick_ns = brick_ns
         self._found: dict[str, dict[str, Any]] = {}  # bricks of an earlier Studio that are still on the server (`look_for_old_bricks`)
+        self.raised_zero: set[str] = set()  # see `note_raised_zero`
         self.resident_weight_bytes, self.engram_ram_bytes, self._weights_provenance = _measure_weight_bytes(self.weights_dir)
         self._gpu = GpuReading()
         self._cache_lock = threading.Lock()
@@ -3004,6 +3020,7 @@ class HeliosAdapter:
         compose_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         monitor_entropy: Optional[bool] = None,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         eff_dpo = validate_dpo_scale(dpo_scale) if dpo_scale is not None else self.dpo_scale
@@ -3025,7 +3042,7 @@ class HeliosAdapter:
             "loop_detector_profile": eff_profile,
             "monitor_entropy": eff_entropy,
             "max_tokens": eff_max,
-            **sampling_for(model_id, CODING if tools else THINKING),
+            **sampling_for(model_id, CODING if tools else THINKING, own_sampling),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -3069,6 +3086,7 @@ class HeliosAdapter:
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
         line: Any = None,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         """`line` opens the connection instead (`second_reader.SecondReader`): asked once, and it can be ended from outside."""
         payload = self.build_completion_payload(
@@ -3083,6 +3101,7 @@ class HeliosAdapter:
             brick_ids=brick_ids,
             compose_mode=compose_mode,
             tools=tools,
+            own_sampling=own_sampling,
         )
         name = payload["kvlink_agent_id"] = f"kvdeck-{uuid.uuid4().hex[:12]}"  # others may be answered there too
         req = urllib.request.Request(
@@ -3104,6 +3123,7 @@ class HeliosAdapter:
         refused: Optional[str] = None  # what was wrong with a tool call of the model
 
         with self._running(name), (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
+            note_raised_zero(self, resp, payload)
             told = ChatStream(resp, None if line else lambda: self._open_stream(req, float(timeout_s)))
             for ev in told:
                 refused = refused or refused_call(ev)
@@ -3276,6 +3296,8 @@ class OpenAIFallbackAdapter:
         self._max_model_len_probed: bool = self._max_model_len is not None
         self._sizes: Optional[dict[str, Optional[int]]] = None  # of each model that the server lists, None where it says nothing
         self.dpo_scale = validate_dpo_scale(dpo_scale)
+        self._refused_sampling: dict[str, tuple[str, ...]] = {}
+        self.raised_zero: set[str] = set()  # models for which the server said it did not take a temperature of 0 as it is
         self.loop_detector_profile: str = "python"
         self.loop_breaker_mode: str = validate_loop_breaker_mode(loop_breaker_mode)
         self._lock = threading.Lock()
@@ -3630,6 +3652,7 @@ class OpenAIFallbackAdapter:
         loop_detector_profile: Optional[str] = None,
         loop_breaker_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         assembled_msgs = list(messages)
@@ -3662,7 +3685,7 @@ class OpenAIFallbackAdapter:
             "model": eff_model,
             "messages": assembled_msgs,
             "max_tokens": eff_max,
-            **sampling_for(eff_model, CODING if tools else THINKING),
+            **sampling_for(eff_model, CODING if tools else THINKING, own_sampling),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -3673,6 +3696,14 @@ class OpenAIFallbackAdapter:
             payload["dpo_scale"] = validate_dpo_scale(dpo_scale)
         # `loop_breaker_mode` is not sent: its words are Studio's own, and no server behind this adapter is known to take them.
         return payload
+
+    def sampling_taken(self, model: str, values: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+        """What of `values` reaches the model, and for each that does not one sentence why."""
+        why = {k: f"The server refused a request until {k} was left out." for k in self._refused_sampling.get(model, ()) if k in values}
+        if is_official(OPENAI, self.base_url):
+            taken = body_for_openai({"model": model, **values}, self._openai_limits)
+            why.update((k, f"{model} at OpenAI takes no {k}, so it is left out.") for k in values if k not in taken)
+        return {k: v for k, v in values.items() if k not in why}, why
 
     def _context_said(self, item: Mapping[str, Any], props: Callable[[], Optional[int]]) -> Optional[int]:
         """The context that a server names for a model in `/v1/models`. llama-server names there only what the model was trained for; what it was started with stands in `/props`."""
@@ -3769,6 +3800,7 @@ class OpenAIFallbackAdapter:
         loop_breaker_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -3780,6 +3812,7 @@ class OpenAIFallbackAdapter:
             loop_detector_profile=loop_detector_profile,
             loop_breaker_mode=loop_breaker_mode,
             tools=tools,
+            own_sampling=own_sampling,
         )
         # Context-fit max_tokens dynamically against server max_model_len (zero artificial sandbagging;
         # P0.12 standing order: preserves >= 65536 floor across context-fit and HTTP-retry adjustments).
@@ -3884,6 +3917,7 @@ class OpenAIFallbackAdapter:
                 extras = [k for k in ("stream_options", "top_k", "min_p", "repetition_penalty", "dpo_scale") if k in payload]
                 if exc.code in (400, 422) and extras and not retried_plain:
                     # Not every server takes these: ask once more without them.
+                    self._refused_sampling[payload["model"]] = tuple(k for k in extras if k in OWN_KEYS)
                     for k in extras:
                         del payload[k]
                     retried_plain = True
@@ -3896,6 +3930,7 @@ class OpenAIFallbackAdapter:
         if named:
             self._openai_limits.keep(payload["model"], named)
         with resp_ctx as resp:
+            note_raised_zero(self, resp, payload)
             told = ChatStream(resp)
             for ev in told:
                 refused = refused or refused_call(ev)
@@ -4019,6 +4054,10 @@ class OpenRouterAdapter(OpenAIFallbackAdapter):
 
     def _resolve_max_model_len(self, model: str = "") -> Optional[int]:
         return openrouters_limits(self.listed)[0] or None
+
+    def sampling_taken(self, model: str, values: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+        why = {k: f"OpenRouter's list does not name {k} for this model, so it is left out." for k in values if not takes(self.listed, k)}
+        return {k: v for k, v in values.items() if k not in why}, why
 
     def _as_listed(self, body: Mapping[str, Any]) -> dict[str, Any]:
         body = {k: v for k, v in body.items() if k not in SAMPLING_NAMES or takes(self.listed, k)}
@@ -4366,6 +4405,13 @@ class AnthropicAdapter(CloudAdapter):
         self._memory = _ReplyMemory()
         self._limits = OutputLimits(CLAUDE)
 
+    def sampling_taken(self, model: str, values: Mapping[str, Any], *, thinking: Optional[bool] = None) -> tuple[dict[str, Any], dict[str, str]]:
+        if "claude" not in model.lower():  # another maker's model behind an address of this kind: its server says itself
+            return dict(values), {}
+        if thinking is None:
+            thinking = self.thinking_budget_tokens is not None and self.is_thinking_model
+        return claude_takes(_claude_version(model), values, thinking=thinking, api_version=self.api_version)
+
     def build_headers(self) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
@@ -4413,6 +4459,7 @@ class AnthropicAdapter(CloudAdapter):
         tools: Optional[Sequence[Mapping[str, Any]]] = None,
         stream: bool = True,
         with_memory: bool = True,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         """Build a genuine Anthropic `/v1/messages` payload with `cache_control: ephemeral` on the `t0` system block.
 
@@ -4525,6 +4572,8 @@ class AnthropicAdapter(CloudAdapter):
                 {"type": "adaptive"} if (_claude_version(model) or (0, 0)) > (4, 6)
                 else {"type": "enabled", "budget_tokens": self.thinking_budget_tokens}
             )
+        if own_sampling:
+            payload.update(self.sampling_taken(model, sampling_for(model, own=own_sampling), thinking="thinking" in payload)[0])
         self._put_thinking_back(payload, remembered)
         return payload
 
@@ -4756,6 +4805,7 @@ class AnthropicAdapter(CloudAdapter):
         loop_breaker_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         self._need_key()
         model = model_id or self.default_model
@@ -4769,6 +4819,7 @@ class AnthropicAdapter(CloudAdapter):
                 tools=tools,
                 stream=True,
                 with_memory=with_memory,
+                own_sampling=own_sampling,
             )
 
         def request(body: dict[str, Any]) -> urllib.request.Request:
@@ -4903,6 +4954,7 @@ class GeminiAdapter(CloudAdapter):
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
         tools: Optional[Sequence[Mapping[str, Any]]] = None,
         with_memory: bool = True,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         """Build a genuine Gemini `generateContent` / `streamGenerateContent` payload.
 
@@ -4997,6 +5049,9 @@ class GeminiAdapter(CloudAdapter):
         }
         if sys_parts:
             payload["systemInstruction"] = {"parts": sys_parts}
+        if own_sampling:
+            names = {"temperature": "temperature", "top_p": "topP", "top_k": "topK"}
+            payload["generationConfig"].update((names[k], v) for k, v in sampling_for(model, own=own_sampling).items() if k in names)
         if gem_tools:
             payload["tools"] = gem_tools
         return payload
@@ -5151,6 +5206,7 @@ class GeminiAdapter(CloudAdapter):
         loop_breaker_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         self._need_key()
         eff_model = str(model_id or self.default_model).strip()
@@ -5165,6 +5221,7 @@ class GeminiAdapter(CloudAdapter):
                 max_tokens=max_tokens,
                 tools=tools,
                 with_memory=with_memory,
+                own_sampling=own_sampling,
             )
 
         def request(body: dict[str, Any]) -> urllib.request.Request:

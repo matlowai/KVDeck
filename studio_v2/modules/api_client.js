@@ -572,7 +572,7 @@ export const api = {
       threadId = null,
       sessionId = null,
       contextMode = "kv_os",
-      maxTokens = DEFAULT_MAX_TOKENS,
+      maxTokens = null, // unset: the server uses the limit it was started with
       enableTools = false,
       allowNativeBricks = false,
       model = null,
@@ -589,13 +589,11 @@ export const api = {
     },
     handlers = {},
   ) {
-    const effectiveMax = Math.max(MIN_THINKING_MAX_TOKENS, Number(maxTokens) || DEFAULT_MAX_TOKENS);
     const isIncognito = Boolean(ephemeral || incognito);
     const body = {
       message,
       thread_id: threadId,
       context_mode: contextMode,
-      max_tokens: effectiveMax,
       enable_tools: Boolean(enableTools),
       allow_native_bricks: Boolean(allowNativeBricks),
     };
@@ -603,6 +601,7 @@ export const api = {
       body.ephemeral = true;
       body.incognito = true;
     }
+    if (maxTokens) body.max_tokens = Math.max(MIN_THINKING_MAX_TOKENS, Number(maxTokens));
     if (codingAgent) body.coding_agent = true;
     if (cloudProvider) body.cloud_provider = cloudProvider;
     if (answerWith) body.answer_with = answerWith;

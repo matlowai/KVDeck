@@ -9,6 +9,7 @@ asked for one form often writes the one it was trained on, so all of these are r
     <tool_call><function=NAME><parameter=KEY>VALUE</parameter>...      Qwen, with or without the outer tag
     <function=NAME>{...}</function>, {"name": ..., "parameters": ...}  Llama, the second only as the whole answer
     <invoke name="NAME"><parameter name="KEY">VALUE</parameter>...     MiniMax, Muse
+    <tool_call name="NAME">{...}</tool_call>                          Qwen, now and then
     <tool_call>NAME<arg_key>KEY</arg_key><arg_value>VALUE</arg_value>  GLM
     [TOOL_CALLS][{...}], [TOOL_CALLS]NAME[ARGS]{...}                   Mistral
     <|start|>assistant to=NAME<|message|>{...}                         turns addressed to a tool
@@ -33,7 +34,7 @@ NOT_SHOWN = "(A tool call came through malformed and was not run.)"
 _NS = r"(?:[\w-]{1,24}:)?"  # some makers put a name before their tags
 _OPEN = re.compile(rf"<tool_call>|\[tool_call\]|\[TOOL_CALLS\]|<\|python_tag\|>|<{_NS}(?:function_calls|tool_call)>")
 _AGAIN = re.compile(rf"\s*(?:<?tool_call>|<{_NS}(?:function_calls|tool_call)>|<\|message\|>)")
-_FUNCTION = re.compile(rf"<{_NS}(?:function\s*=\s*\"?([\w.\-]+)\"?|invoke\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
+_FUNCTION = re.compile(rf"<{_NS}(?:function\s*=\s*\"?([\w.\-]+)\"?|(?:invoke|tool_call)\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
 _FUNCTION_END = re.compile(rf"</{_NS}(?:function|invoke)>")
 _PARAMETER = re.compile(rf"<{_NS}parameter(?:\s*=\s*\"?([\w.\-]+)\"?|\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
 _PARAMETER_END = re.compile(rf"</{_NS}parameter>")
@@ -52,7 +53,7 @@ _PART_OF_A_QUOTE = re.compile(r"`{1,3}[\w-]{0,20}[ \t]*\r?")
 _LINE_WITH_A_QUOTE = re.compile(r"^[ \t]*(?=`)", re.M)
 _BARE = re.compile(r'\{\s*"(?:type|name|function|tool)"\s*:')
 _BARE_NAME = re.compile(r'"(?:name|tool)"\s*:\s*"([^"]*)"')
-_BEGINNINGS = ("<tool_call>", "</tool_call>", "[tool_call]", "[/tool_call]", "[TOOL_CALLS]", "<function=", "<invoke name=", "<function_calls>", "<arg_key>")
+_BEGINNINGS = ("<tool_call>", "</tool_call>", "[tool_call]", "[/tool_call]", "[TOOL_CALLS]", "<function=", "<invoke name=", "<tool_call name=", "<function_calls>", "<arg_key>")
 _PART_OF_A_TAG = re.compile(rf"</?{_NS}[\w-]*(?:\s*=[^<>\n]*|\s[^<>\n]*)?")
 _MAY_BEGIN = re.compile(r"<(?:[|/\w\uff5c]|\Z)|\[(?:/?[tT]|/?\Z)|assistant to=")  # quick, for texts full of brackets
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
@@ -312,7 +313,7 @@ class WrittenCalls:
             return m.end(), None, False
         if m := _TOKEN.match(buf):
             return m.end(), None, False
-        if any(b.startswith(buf) for b in _BEGINNINGS) or re.fullmatch(rf"<\|[A-Za-z_]{{0,32}}\|?|<\uff5c[^\s<>]{{0,24}}|</?{_NS}\w{{0,24}}|<{_NS}function\s*=[\w.\-\"\s]{{0,80}}|<{_NS}invoke\s[^<>\n]{{0,80}}", buf):
+        if any(b.startswith(buf) for b in _BEGINNINGS) or re.fullmatch(rf"<\|[A-Za-z_]{{0,32}}\|?|<\uff5c[^\s<>]{{0,24}}|</?{_NS}\w{{0,24}}|<{_NS}function\s*=[\w.\-\"\s]{{0,80}}|<{_NS}(?:invoke|tool_call)\s[^<>\n]{{0,80}}", buf):
             raise _More
         return None
 
@@ -329,7 +330,7 @@ class WrittenCalls:
             return self._json(at, to, final)
         if _FUNCTION.match(buf, at):
             return self._tags(at, final, sure)
-        if re.fullmatch(rf"<{_NS}(?:function|invoke)[^<>]*|<[\w-]*:?\w*", rest):
+        if re.fullmatch(rf"<{_NS}(?:function|invoke|tool_call\s)[^<>]*|<[\w-]*:?\w*", rest):
             raise _More
         if buf.startswith("[TOOL_CALLS]") and (m := _MISTRAL.match(buf, at)):
             return self._json(m.end(), m.group(1), final)
@@ -399,7 +400,7 @@ class WrittenCalls:
         buf = self._buf
         m = _FUNCTION.match(buf, at)
         name, args = (m.group(1) or m.group(2)).strip(), {}
-        at = m.end()
+        at, whole_tag = m.end(), "tool_call" in m.group(0)[:36]
         first = True
         while True:
             at += len(buf[at:]) - len(buf[at:].lstrip())
@@ -407,7 +408,7 @@ class WrittenCalls:
                 raise _More
             if m := _FUNCTION_END.match(buf, at):
                 return m.end(), [{"name": name, "arguments": args}]
-            if not first and _CALL_END.match(buf, at):  # all its values are whole, only the inner end is missing
+            if (not first or whole_tag) and _CALL_END.match(buf, at):  # all its values are whole, only the inner end is missing
                 return at, [{"name": name, "arguments": args}]
             if m := _PARAMETER.match(buf, at):
                 key, begin = (m.group(1) or m.group(2)).strip(), m.end()

@@ -118,6 +118,8 @@ export function createMissionControlController({ state, onRefreshLight, onOpen, 
       el.textContent=age.label;
       el.classList.toggle("cp-warning",age.stale);
     }
+    for(const el of root.querySelectorAll("[data-cp-seen]"))
+      el.classList.toggle("is-old",freshness(el.dataset.cpSeen).stale);
   }
   async function refresh(providerId=pid(),background=false) {
     const ticket=++version;

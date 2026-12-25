@@ -9,8 +9,10 @@
  */
 import { formatAecStatusBadge } from "./adaptive_aec.js";
 import { api, requestJson } from "./api_client.js";
+import { renderModelSampling } from "./model_sampling.js";
 import { getDisplayFilters, saveDisplayFilters } from "./message_actions.js";
 import { renderPipelineManager } from "./pipeline_topology.js";
+import { showRecord } from "./record.js";
 import {
   DEFAULT_VOICE_GREETING_MODE,
   DEFAULT_VOICE_GREETING_TEXT,
@@ -84,7 +86,7 @@ export function createSettingsModalController({
     const clearPrompt = getClearPromptOnSubmit();
     const caps = state.capabilities || {};
     const activeBrain = state.topology?.brain?.active || {};
-    const ctxText = fmtCtx(activeBrain.context_window || caps?.limits?.context_tokens || 262144);
+    const ctxText = fmtCtx(activeBrain.context_window || caps?.limits?.context_tokens) || "window not reported";
     const maxTok = fmtNum(activeBrain.max_tokens || caps?.limits?.default_max_tokens || 262144);
 
     host.innerHTML = `
@@ -114,6 +116,8 @@ export function createSettingsModalController({
         </div>
       </div>
 
+      <div id="set-sampling" class="subcard" hidden></div>
+
       <div class="setting-row">
         <div>
           <div class="setting-row-title">Developer Mode</div>
@@ -142,7 +146,7 @@ export function createSettingsModalController({
         <div class="subcard-title"><span>Hardware, Context &amp; Shortcuts</span></div>
         <div class="slot-grid">
           <div class="kv-mini"><div class="kv-mini-label">Active Backbone</div><div class="kv-mini-val">${escapeHtml(activeBrain.model_id || caps?.deployment?.model_id || "—")}</div></div>
-          <div class="kv-mini"><div class="kv-mini-label">Context / Output Allowance</div><div class="kv-mini-val">${escapeHtml(ctxText)} · ${escapeHtml(maxTok)} max</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">Context window / Longest answer</div><div class="kv-mini-val">${escapeHtml(ctxText)} · up to ${escapeHtml(maxTok)}</div></div>
           <div class="kv-mini"><div class="kv-mini-label">Operational Tier</div><div class="kv-mini-val">${escapeHtml(caps?.operational_tier || "tier_0_http")}</div></div>
           <div class="kv-mini"><div class="kv-mini-label">Keyboard Shortcuts</div><div class="kv-mini-val">Ctrl+K Palette · Ctrl+/ Settings · Ctrl+Shift+I Incognito · Alt+Shift+S SR · Alt+D Describe</div></div>
         </div>
@@ -190,6 +194,7 @@ export function createSettingsModalController({
       ${getTutorialsHubHtml()}
     `;
     onBindGeneralAdditions(host);
+    renderModelSampling(host.querySelector("#set-sampling"), showToast);
 
     host.querySelectorAll("[data-pick-layout]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -339,10 +344,14 @@ export function createSettingsModalController({
       <div id="set-compose-mode-row" class="setting-row" hidden></div>
       <div id="set-second-reader-row" class="setting-row" hidden></div>
       <div id="set-second-try-row" class="setting-row" hidden></div>
+      <div id="set-needed-files-row" class="setting-row" hidden></div>
+      <div id="set-needed-files-line" class="setting-row" hidden></div>
     `;
     renderChoiceRow(host.querySelector("#set-compose-mode-row"), "compose_mode");
     renderChoiceRow(host.querySelector("#set-second-reader-row"), "second_reader");
     renderChoiceRow(host.querySelector("#set-second-try-row"), "second_try");
+    renderChoiceRow(host.querySelector("#set-needed-files-row"), "needed_files");
+    showRecord(host.querySelector("#set-needed-files-line"));
 
     host.querySelector("#set-shy-sleep")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;

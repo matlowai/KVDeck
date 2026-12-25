@@ -34,9 +34,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from kvlink.studio.cloud_lists import Lists, is_free, openrouters_limits, preset, successor, takes, undated
+from kvlink.model_settings import claude_takes, sampling_for
+from kvlink.studio.adapters import _claude_version
 from kvlink.studio.cloud_models import (
     CLAUDE,
     DEFAULT_MODELS,
@@ -1106,6 +1108,7 @@ class CloudProviderManager:
         messages: list[dict[str, Any]],
         max_tokens: int = DEFAULT_OUTPUT_ALLOWANCE,
         provider_max_tokens: Optional[int] = None,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         """Dispatch a single opt-in cloud completion request (fail-closed if disabled or capped)."""
         if not self.enable_cloud_models:
@@ -1164,6 +1167,10 @@ class CloudProviderManager:
                     limits=limits,
                     own_address=not is_official(CLAUDE, url, CLAUDE_PATH),
                 )
+                if own_sampling:
+                    version = _claude_version(chosen_model) if "claude" in chosen_model.lower() else (0, 0)
+                    mine = sampling_for(chosen_model, own=own_sampling)
+                    payload.update(claude_takes(version, mine)[0] if version != (0, 0) else mine)
                 if named:  # once more, with the maximum that the server has named
                     payload["max_tokens"] = named
                     ceiling_receipt.update(effective_max_tokens=named, provider_ceiling=named, provider_clamped=True)
@@ -1202,6 +1209,12 @@ class CloudProviderManager:
                 max_tokens=max_tokens,
                 provider_max_tokens=provider_max_tokens,
             )
+            mine = sampling_for(chosen_model, own=own_sampling)
+            if pid == "openrouter":  # only what its list names for the model
+                kept = self.lists.kept(OPENROUTER, self._lists_at("openrouter", None), "")["models"]
+                listed = next((m for m in kept if m["id"] == chosen_model), {})
+                mine = {k: v for k, v in mine.items() if takes(listed, k)}
+            payload.update(mine)
             headers = {
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {secret}",

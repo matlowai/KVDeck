@@ -53,12 +53,14 @@ export function fleet(s,compact=false) {
     const tasks=s.queue_lanes?.find(l=>l.lane===id)?.running_ids||[];
     const when=g?.observed_utc || f.observed_utc;
     const state=!g?"Unreported":freshness(when).stale||f.stale?"Stale":g.axes?.execution||"Unknown";
+    const old=state==="Stale"?" is-old":"";
     if(compact) return tag(id+" · "+(state==="Stale"?state:n(g?.util_pct,"%")),state==="Stale"?"warn":"");
-    return `<article class="cp-gpu">
+    return `<article class="cp-gpu cp-aging${old}" data-cp-seen="${esc(when)}">
       <div class="cp-between"><strong>${laneName(id)}</strong>${tag(state,state==="Stale"?"warn":state==="active"?"good":"")}</div>
-      <div class="cp-metrics"><b>${n(g?.util_pct,"%")}</b><span>${n(g?.power_w," W")} · ${n(g?.temp_c," °C")}</span></div>
+      <p class="cp-old">No current reading. The numbers of the last one are no longer shown.</p>
+      <div class="cp-now"><div class="cp-metrics"><b>${n(g?.util_pct,"%")}</b><span>${n(g?.power_w," W")} · ${n(g?.temp_c," °C")}</span></div>
       <div class="cp-meter"><span>VRAM</span><span>${n(g?.vram_used_mib)} / ${n(g?.vram_total_mib)} MiB</span></div>
-      ${Number.isFinite(g?.vram_used_mib)&&g?.vram_total_mib>0?`<progress aria-label="${laneName(id)} VRAM used" value="${g.vram_used_mib}" max="${g.vram_total_mib}"></progress>`:""}
+      ${Number.isFinite(g?.vram_used_mib)&&g?.vram_total_mib>0?`<progress aria-label="${laneName(id)} VRAM used" value="${g.vram_used_mib}" max="${g.vram_total_mib}"></progress>`:""}</div>
       <details><summary>${tasks.length?tasks.length+" assigned":"Device details"} · ${timeLabel(when)}</summary>
         <p>${text(g?.name||"Waiting for GPU observation")}</p>
         ${["execution","verification","integration","connectivity"].map(k=>`<div class="cp-between">${k} <strong>${text(g?.axes?.[k]||"unknown")}</strong></div>`).join("")}
@@ -68,7 +70,7 @@ export function fleet(s,compact=false) {
   }).join("") || "<p>No graphics card reported.</p>";
   return `<section aria-label="Fleet health" class="cp-fleet">
      <div class="${compact?"cp-row":"cp-gpus"}">${rows}</div>
-     <div class="cp-health"><span>Host RAM <b>${n(ram.available_gib," GiB")}</b> available · floor ${n(ram.floor_gib," GiB")}</span>
+     <div class="cp-health"><span class="cp-aging${freshness(f.observed_utc).stale?" is-old":""}" data-cp-seen="${esc(f.observed_utc)}">Host RAM <span class="cp-now"><b>${n(ram.available_gib," GiB")}</b> available</span><span class="cp-old">no current reading</span> · floor ${n(ram.floor_gib," GiB")}</span>
      ${[["ctx","Context"],["eager_llm","Eager LLM"],["hitl_bus","HITL bus"]].map(([k,label])=>{
        const d=dogs[k];const known=d?.observed_utc && !freshness(d.observed_utc).stale;
        return tag(label+" · "+(known?d.status||"unknown":d?.observed_utc?"stale":"unreported"),known&&d?.status==="alert"?"warn":"");

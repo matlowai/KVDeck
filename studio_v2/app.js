@@ -560,6 +560,8 @@ async function streamAssistantReply(msg, assistantTurn) {
   const choice = choiceOf(state);
   assistantTurn.answerWith = choice && (chosenModel(state).name || modelLabel(state));
   state.chatStreaming = true;
+  $("plus-popover")?.classList.add("is-hidden"); // the menu of the question that has gone
+  $("btn-composer-plus")?.setAttribute("aria-expanded", "false");
   const run = stopper.begin();
   if (!choice) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
   renderChatMessages();
@@ -569,7 +571,6 @@ async function streamAssistantReply(msg, assistantTurn) {
       {
         message: msg,
         contextMode: reqIncognito ? "legacy" : state.policyMode,
-        maxTokens: DEFAULT_MAX_TOKENS,
         enableTools: Boolean(state.enableToolsMode),
         allowNativeBricks: allowNative,
         ephemeral: reqIncognito,
@@ -1097,7 +1098,7 @@ async function refreshLightState() {
   const [caps, st, eff, topo] = await Promise.all([
     api.getCapabilities(),
     api.getState(),
-    api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
+    api.getEffectiveConfig().catch(() => null),
     api.getPipelineTopology().catch(() => null),
   ]);
   if (request < appliedRead) return;
@@ -1229,7 +1230,7 @@ async function bootstrap() {
     const [caps, st, eff, core, presetsRes, replay, chimera, topo] = await Promise.all([
       api.getCapabilities(),
       api.getState(),
-      api.getEffectiveConfig({ maxTokens: DEFAULT_MAX_TOKENS }).catch(() => null),
+      api.getEffectiveConfig().catch(() => null),
       api.getCanonicalCoreLayers().catch(() => null),
       api.listCorePresets().catch(() => ({ presets: [] })),
       api.replayEvents({ afterCursor: 0, limit: 128 }).catch(() => ({ events: [], latest_cursor: 0 })),

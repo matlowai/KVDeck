@@ -1029,12 +1029,13 @@ def build_pipeline_topology(
         or (getattr(getattr(chimera, "endpoints", None), "brain_model", None) if chimera else None)
         or "Qwen4-35B-A3B"
     )
-    context_window = int(
+    context_window = int(  # None: the server does not say, and no number is made up
         health.get("n_ctx")
+        or health.get("max_model_len")
         or getattr(adapter, "n_ctx", 0)
         or getattr(kernel, "n_ctx", 0)
-        or 262_144
-    )
+        or 0
+    ) or None
     caps_dict = health.get("capabilities") if isinstance(health.get("capabilities"), Mapping) else {}
     kv_native_live = bool(
         brain_live
@@ -1050,6 +1051,8 @@ def build_pipeline_topology(
         MIN_THINKING_MAX_TOKENS,
         int(getattr(kernel, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS) or DEFAULT_THINKING_MAX_TOKENS),
     )
+    if context_window:
+        eff_max_tokens = min(eff_max_tokens, context_window)  # no answer is longer than the whole window
 
     # Chimera organ state
     mode_info = (

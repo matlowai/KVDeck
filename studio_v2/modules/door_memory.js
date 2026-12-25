@@ -136,7 +136,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
             <h3 class="subcard-title">Cartridge Identity &amp; Growth Policy</h3>
             <div class="kv-mini"><div class="kv-mini-label">core_id</div><div class="kv-mini-val">${escapeHtml(l0.core_id || "—")}</div></div>
             <div class="kv-mini"><div class="kv-mini-label">core_sha256</div><div class="kv-mini-val">${escapeHtml(l0.core_sha256 || "—")}</div></div>
-            <div class="kv-mini"><div class="kv-mini-label">default_max_tokens (floor ${fmtNum(gp.hard_floor_max_tokens || 65536)})</div><div class="kv-mini-val">${escapeHtml(fmtNum(gp.default_max_tokens || DEFAULT_MAX_TOKENS))}</div></div>
+            <div class="kv-mini"><div class="kv-mini-label">Answer limit written in this cartridge</div><div class="kv-mini-val">${escapeHtml(fmtNum(gp.default_max_tokens || DEFAULT_MAX_TOKENS))}</div></div>
           </div>
           <div class="subcard">
             <h3 class="subcard-title">Per-Layer Integrity Hashes</h3>

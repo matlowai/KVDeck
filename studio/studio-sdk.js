@@ -680,7 +680,7 @@ export function createStudioSDK() {
     },
 
     config: {
-      get: () => apiFetch("/api/studio/config"),
+      get: (answerWith = "") => apiFetch(answerWith ? `/api/studio/config?answer_with=${encodeURIComponent(answerWith)}` : "/api/studio/config"),
       update: (values = {}) =>
         apiFetch("/api/studio/config", {
           method: "POST",

@@ -185,14 +185,12 @@ export function createArenaCompareController({ state, onRefreshCore }) {
           <span class="pill pill-mono">manifest ${escapeHtml(shortHash(sha))}</span>
           <span class="pill ${iso.manifests_matched ? "pill-emerald" : "pill-amber"}">manifests_matched=${String(Boolean(iso.manifests_matched))}</span>
           <span class="pill ${iso.verified_non_overlapping ? "pill-emerald" : "pill-amber"}">verified_non_overlapping=${String(Boolean(iso.verified_non_overlapping))}</span>
-          <span class="pill pill-mono">256k ceiling</span>
         `;
       } else {
         proofHost.innerHTML = `
           <span class="pill ${arena.dispatchMode === "parallel_c2" ? "pill-sky" : "pill-emerald"}">${
             arena.dispatchMode === "parallel_c2" ? "parallel_c2_streaming (concurrent)" : "sequential_no_contention (Strict Single-GPU)"
           }</span>
-          <span class="pill pill-mono">256k allowance · 64k floor</span>
           <span class="pill pill-mono">isolated threads &amp; sessions</span>
         `;
       }
@@ -308,7 +306,6 @@ export function createArenaCompareController({ state, onRefreshCore }) {
           threadId: lane.threadId,
           sessionId: lane.sessionId,
           contextMode: cfg.policy,
-          maxTokens: DEFAULT_MAX_TOKENS,
           enableTools: false,
           allowNativeBricks: allowNative,
           soulPreset: cfg.soulPreset || null,

@@ -61,7 +61,7 @@
   .pill { height: auto; min-height: 26px; padding-block: 3px; white-space: normal; }
   .memory-viz-tabs, .layer-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .memory-viz-tabs > *, .layer-tabs > * { flex: none; }
-  .addr-ruler-seg { min-height: 0; }
+  .addr-ruler-track .addr-ruler-seg { min-height: 0; } /* two classes, or the 44px above wins and cuts the labels off */
   .slot-ribbon-bar { height: auto; min-height: 44px; }
   .item-list > * { flex-wrap: wrap; }
 

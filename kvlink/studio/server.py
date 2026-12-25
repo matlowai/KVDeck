@@ -13,6 +13,7 @@ Hardened Localhost Security Boundary:
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import math
@@ -399,6 +400,29 @@ class StudioHTTPServer(ThreadingHTTPServer):
         super().server_close()
 
 
+
+_FULL = re.compile(r"\[Errno 28\][^:'\n]*(?::\s*'(?P<path>[^']*)')?|database or disk is full")
+
+
+def say_full_disk(error: Any, root: Any) -> Any:
+    """`No space left on device` as one plain sentence: what could not be written, why, and what still works."""
+    found = _FULL.search(error) if isinstance(error, str) else None
+    if not found:
+        return error
+    path = found.groupdict().get("path") or ""
+    name = re.sub(r"(\.kvstudio\.[\w.]+|\.tmp[\w.-]*)$", "", Path(path).name)
+    if not name or name.startswith((".tmp", "tmp")):
+        name = "a file"
+    why = "the disk is full"
+    place = Path(path).parent if path else Path(str(root))
+    try:
+        disk = os.statvfs(place if place.is_dir() else str(root))
+        if disk.f_bavail > 0 and disk.f_files and disk.f_favail == 0:  # the same error number for both
+            why = "the disk has room but no free file slots left (it holds too many files)"
+    except (OSError, AttributeError):
+        pass
+    return f"Could not write {name} because {why}; reading your files still works, but saving will not until you make room."
+
 class StudioRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: StudioHTTPServer  # type: ignore[assignment]
@@ -414,7 +438,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def kernel(self) -> StudioKernel:
         return self.server.kernel
 
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except OSError as e:
+            if e.errno != errno.ENOSPC:
+                raise
+            self.close_connection = True
+            self.send_json(507, {"ok": False, "error": str(e)})
+
     def send_json(self, code: int, obj: Any) -> None:
+        if isinstance(obj, dict) and obj.get("error"):
+            obj = {**obj, "error": say_full_disk(obj["error"], getattr(self.server.kernel, "workspace_root", "."))}
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1050,6 +1085,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _send_sse(self, event_name: str, data: dict[str, Any], *, event_id: Optional[int | str] = None) -> None:
+        if data.get("error"):
+            data = {**data, "error": say_full_disk(data["error"], getattr(self.server.kernel, "workspace_root", "."))}
         eid = event_id if event_id is not None else data.get("cursor")
         prefix = f"id: {eid}\n" if eid is not None else ""
         msg = f"{prefix}event: {event_name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -1262,6 +1299,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/studio/state":
             self.kernel.deck.wait(0.5)  # most decks are read by then; for a large one the page is not kept waiting and hears of it later
+            try:
+                self.kernel.read_changed_files()  # a loaded file may have been changed by another program: no old sizes
+            except OSError:
+                pass  # the state is still shown; the next question looks again
             view = self._resolve_caller_view(qs)
             self.send_json(200, self.kernel.get_state(actor=view.principal, view=view))
             return
@@ -1555,7 +1596,27 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if path == "/api/studio/config":
             if self._require_scoped_auth(qs, scope="config.private") is None:
                 return
-            self.send_json(200, self.kernel.get_studio_config())
+            choice = (qs.get("answer_with", [""])[0] or "").strip()
+            answerer = None
+            if choice:  # the settings of a connected model are shown without asking anything of its service for an answer
+                try:
+                    answerer = self.server.cloud_manager.answerer(choice, asks=False)
+                except (ValueError, PermissionError) as e:
+                    self.send_json(400, {"ok": False, "error": str(e)})
+                    return
+            snap = self.kernel.get_studio_config(answerer)
+            state = self.server.cloud_manager.get_public_state()
+            snap["sampling"]["choice"] = choice
+            snap["sampling"]["connected"] = [
+                {"choice": s["choice"], "name": f"{s['model']} ({s['name']})"} for s in state.get("answerers", ()) if s.get("model")
+            ]
+            self.send_json(200, snap)
+            return
+
+        if path == "/api/studio/record":
+            if self._require_scoped_auth(qs, scope="config.private") is None:
+                return
+            self.send_json(200, self.kernel.record.status())
             return
 
         if path == "/api/studio/router/preview":
@@ -2628,6 +2689,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 res = {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"}
             self.kernel.emit("state_sync", {"reason": "kept_by_undo"})
             self.send_json(200 if res["ok"] else 409, res)
+            return
+
+        if path == "/api/studio/record/empty":
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            done = self.kernel.record.empty()
+            self.send_json(200 if done else 500, {"ok": done, **self.kernel.record.status()})
             return
 
         if path in ("/api/studio/second_try/back", "/api/studio/second_try/forget"):
@@ -5340,7 +5410,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 context_mode=body.get("context_mode"),
                 max_rounds=body.get("max_rounds"),
                 timeout_s=body.get("timeout_s", DEFAULT_TURN_TIMEOUT_S),
-                max_tokens=int(body.get("max_tokens") or DEFAULT_CODING_MAX_TOKENS),
+                max_tokens=int(body.get("max_tokens") or getattr(self.kernel, "default_max_tokens", DEFAULT_CODING_MAX_TOKENS)),
                 n_ctx=int(body.get("n_ctx") or KVOS_CONTEXT_WINDOW),
                 compact_high_water=body.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER),
                 compact_scope=body.get("compact_scope", "prompt"),
@@ -5475,6 +5545,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 )
                 try:
                     res = self.server.cloud_manager.execute_cloud_chat(
+                        own_sampling=self.kernel.own_sampling,
                         provider=raw_cloud_provider,
                         model=raw_model_arg or None,
                         messages=msgs,
@@ -5564,7 +5635,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 message=str(body.get("message") or ""),
                 thread_id=body.get("thread_id"),
                 enable_tools=bool(body.get("enable_tools", True)),
-                max_tokens=int(body.get("max_tokens") or 262144),
+                max_tokens=int(body["max_tokens"]) if body.get("max_tokens") else None,  # None: as Studio was started
                 view=view,
                 model=body.get("model_override") or body.get("model"),
                 context_mode=body.get("context_mode"),

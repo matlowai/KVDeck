@@ -10484,3 +10484,12 @@ body.chat-first-mode:not(.arena-cinema-mode):not(.timeline-focus-mode) .pane-rig
   background: var(--bg);
 }
 /* === END CHIMERA CHAT SPRINT 2 === */
+
+/* temperature, top_p and top_k of one model */
+.sampling-panel { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; min-width: 0; overflow-wrap: anywhere; }
+.sampling-panel > select { max-width: 100%; }
+.sampling-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sampling-row > label { width: 92px; font-family: var(--mono, monospace); font-size: 12px; }
+.sampling-row > input { width: 96px; }
+.sampling-why { flex-basis: 100%; }
+.sampling-panel ul { margin: 4px 0 0; padding-left: 18px; }

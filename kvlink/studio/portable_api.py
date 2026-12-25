@@ -43,6 +43,7 @@ from kvlink.studio.adapters import (
     infer_backend_capability,
     select_compose_mode_for_k,
 )
+from kvlink.model_settings import OWN_KEYS, sampling_for
 from kvlink.studio.config_registry import FIELD_BY_KEY as CONFIG_FIELDS_BY_KEY
 from kvlink.studio.forget_words import about, strings, without
 from kvlink.studio.memory_core import (
@@ -355,7 +356,7 @@ def compute_studio_capabilities(
 
     adapter_live = bool(health.get("live", False))
     model_id = str(health.get("model_id") or getattr(adapter, "default_model", "") or "unknown")
-    n_ctx = health.get("n_ctx") or raw_caps.get("n_ctx") or getattr(adapter, "n_ctx", None)
+    n_ctx = health.get("n_ctx") or health.get("max_model_len") or raw_caps.get("n_ctx") or getattr(adapter, "n_ctx", None)
 
     # 1. Tier 0 capabilities (always present locally on CPU, zero GPU / zero native KV needed)
     chat_live = adapter_live
@@ -912,7 +913,7 @@ def compute_effective_config(
                 health = dict(h)
         except Exception:
             health = {}
-    raw_n_ctx = health.get("n_ctx") or getattr(adapter, "n_ctx", None)
+    raw_n_ctx = health.get("n_ctx") or health.get("max_model_len") or getattr(adapter, "n_ctx", None)
     server_n_ctx = int(raw_n_ctx) if raw_n_ctx is not None and int(raw_n_ctx) > 0 else None
 
     fields_out: dict[str, dict[str, Any]] = {}
@@ -1012,28 +1013,24 @@ def compute_effective_config(
         override_reason="alias_normalized" if raw_cm != eff_cm else None,
     )
 
-    # 3. Sampling profile (temperature, top_p, top_k)
-    qwen4_profile = getattr(adapter, "QWEN4_THINKING_SAMPLING", None) or {}
-    for skey, default_val in (("temperature", 1.0), ("top_p", 0.95), ("top_k", 20)):
+    # 3. Sampling (temperature, top_p, top_k): a value of the request, else the person's for this model, else its maker's
+    health = adapter.health() if hasattr(adapter, "health") else {}
+    model = str((health or {}).get("model_id") or "")
+    own = kernel.own_sampling(model) if hasattr(kernel, "own_sampling") else {}
+    in_use = sampling_for(model, own=lambda _: own)
+    for skey in OWN_KEYS:
         has_req = skey in req and req[skey] is not None
-        req_val = req[skey] if has_req else stored_vals.get(skey, qwen4_profile.get(skey, default_val))
-        if bcap.is_thinking_model and skey in qwen4_profile and not has_req:
-            eff_val = qwen4_profile[skey]
-            src = "adapter_sampling_profile"
-            ovr = "qwen4_thinking_profile_default" if req_val != eff_val else None
-        else:
-            eff_val = req_val
-            src = "request_override" if has_req else "studio_config_store"
-            ovr = None
+        value = req[skey] if has_req else in_use.get(skey)
+        src = "request_override" if has_req else "set_by_person" if skey in own else "model_maker" if skey in in_use else "server_default"
         _rec(
             skey,
-            requested=req_val,
-            effective=eff_val,
+            requested=value,
+            effective=value,
             supported=True,
             acknowledged=True,
             source=src,
-            field_scope="request" if has_req else "global",
-            override_reason=ovr,
+            field_scope="request" if has_req else "model",
+            override_reason=None,
         )
 
     # 4. dpo_scale (only supported on native KV/Helios backends)

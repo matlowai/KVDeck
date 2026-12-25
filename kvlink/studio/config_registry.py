@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from kvlink.model_settings import OWN_KEYS, own_value
+
 from kvlink.studio.adapters import (
     AUTO_COMPOSE_MODE,
     COMPOSE_MODES,
@@ -26,7 +28,6 @@ from kvlink.studio.adapters import (
     DPO_SCALE_MAX,
     DPO_SCALE_MIN,
     MIN_THINKING_MAX_TOKENS,
-    QWEN4_THINKING_SAMPLING,
     VALID_LOOP_BREAKER_MODES,
     VALID_LOOP_DETECTOR_PROFILES,
 )
@@ -164,36 +165,6 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         min_value=DPO_SCALE_MIN,
         max_value=DPO_SCALE_MAX,
         description="Gate-1 bit-exact query adapter scale (0.0 disables, 0.35 is the default).",
-    ),
-    ConfigField(
-        key="temperature",
-        group="generation",
-        label="Temperature",
-        kind="float",
-        default=float(QWEN4_THINKING_SAMPLING["temperature"]),
-        min_value=0.0,
-        max_value=2.0,
-        description="Sampling temperature (Qwen4 thinking default: 1.0).",
-    ),
-    ConfigField(
-        key="top_p",
-        group="generation",
-        label="Top-P",
-        kind="float",
-        default=float(QWEN4_THINKING_SAMPLING["top_p"]),
-        min_value=0.01,
-        max_value=1.0,
-        description="Nucleus sampling probability mass (Qwen4 thinking default: 0.95).",
-    ),
-    ConfigField(
-        key="top_k",
-        group="generation",
-        label="Top-K",
-        kind="int",
-        default=int(QWEN4_THINKING_SAMPLING["top_k"]),
-        min_value=0,
-        max_value=500,
-        description="Top-K sampling cutoff (Qwen4 thinking default: 20).",
     ),
     ConfigField(
         key="monitor_entropy",
@@ -675,6 +646,19 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "more run to compare. No second try if an edit needed your yes. Takes about as long as one more answer."
         ),
     ),
+    ConfigField(
+        key="needed_files",
+        group="keystone",
+        label="Remember which files were needed",
+        kind="select",
+        default="off",
+        choices=("off", "on"),
+        description=(
+            "on: after each answer KVDeck writes down which files were offered, which were loaded and which were needed, so that it can "
+            "later choose better by itself. This stays on this computer, holds no text and no readable names, and leaves with a file "
+            "that you hide or forget and with a conversation that you delete."
+        ),
+    ),
     # --- Lightning-5M (5M-Token Tier) Opt-In ---
     ConfigField(
         key="lightning_5m_enabled",
@@ -972,11 +956,21 @@ class RuntimeConfigStore:
     # every other setting, though nothing followed it, so that value says nothing about what the user wants.
     _COMPOSE_KEY = "workspace_compose_mode"
 
+    # What the person has set for one model: {model: {"temperature": 0.0}}. A model that is not named here runs with its
+    # maker's numbers (`kvlink.model_settings`).
+    _OWN_KEY = "sampling_by_model"
+    # Studio used to keep a temperature, top_p and top_k that no request carried. What the person had changed there is kept
+    # here and offered on the page, but not sent: answers would change without anybody having asked for it now.
+    _NEVER_KEY = "sampling_never_sent"
+    _FORMER_DEFAULTS = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}
+
     def __init__(self, path: Optional[Path] = None) -> None:
         self._path = Path(path) if path is not None else None
         self._values: dict[str, Any] = default_config_values()
         self._compose_stamp: Any = None
         self.compose_notice = ""
+        self._own: dict[str, dict[str, Any]] = {}
+        self._never: dict[str, Any] = {}
         if self._path is not None and self._path.is_file():
             self._load()
         self._read_compose_mode()
@@ -1012,10 +1006,62 @@ class RuntimeConfigStore:
             return
         self._compose_stamp = stamp
         if isinstance(raw, Mapping):
+            self._read_sampling(raw)
             old = raw.get("compose_mode")  # written by an older Studio; only a choice of the user can have put this value there
             self._values["compose_mode"] = self._known_compose_mode(
                 raw.get(self._COMPOSE_KEY, old if old == "decay_blend" else AUTO_COMPOSE_MODE)
             )
+
+    def _read_sampling(self, raw: Mapping[str, Any]) -> None:
+        def usable(values: Any) -> dict[str, Any]:
+            out = {}
+            for key, value in values.items() if isinstance(values, Mapping) else ():
+                try:
+                    out[key] = own_value(str(key), value)
+                except ValueError:
+                    pass
+            return out
+
+        if self._OWN_KEY in raw or self._NEVER_KEY in raw:
+            by_model = raw.get(self._OWN_KEY)
+            self._own = {str(m): v for m, values in (by_model.items() if isinstance(by_model, Mapping) else ()) if (v := usable(values))}
+            self._never = usable(raw.get(self._NEVER_KEY))
+        else:
+            self._own = {}
+            self._never = {k: v for k, v in usable({k: raw[k] for k in OWN_KEYS if k in raw}).items() if v != self._FORMER_DEFAULTS[k]}
+
+    def own_sampling(self, model: str) -> dict[str, Any]:
+        """What the person has set for this model, as it stands now; Studio and `kvdeck chat` can both be open."""
+        self._read_compose_mode()  # reads the whole file anew if it has changed
+        return dict(self._own.get(str(model), {}))
+
+    def own_sampling_models(self) -> list[str]:
+        self._read_compose_mode()
+        return sorted(self._own)
+
+    def sampling_never_sent(self) -> dict[str, Any]:
+        self._read_compose_mode()
+        return dict(self._never)
+
+    def set_own_sampling(self, model: str, changes: Mapping[str, Any]) -> None:
+        """Set values of the person's for one model. None takes one back: the maker's applies again."""
+        if not str(model or "").strip():
+            raise ValueError("No model is named, so nothing was saved.")
+        clean = {key: None if value is None else own_value(key, value) for key, value in changes.items() if key in OWN_KEYS}
+        if unknown := sorted(set(changes) - set(OWN_KEYS)):
+            raise ValueError(f"Unknown setting of a model: {', '.join(unknown)}")
+        self._read_compose_mode()
+        mine = dict(self._own.get(str(model), {}))
+        for key, value in clean.items():
+            self._never.pop(key, None)  # decided now
+            if value is None:
+                mine.pop(key, None)
+            else:
+                mine[key] = value
+        self._own.pop(str(model), None)
+        if mine:
+            self._own[str(model)] = mine
+        self._save()
 
     def compose_setting(self) -> str:
         """How this workspace wants loaded files joined, as it stands now: `auto` or one of `COMPOSE_MODES`."""
@@ -1047,6 +1093,7 @@ class RuntimeConfigStore:
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
         kept = {k: v for k, v in self._values.items() if k != "compose_mode"}
         kept[self._COMPOSE_KEY] = self._values["compose_mode"]
+        kept[self._OWN_KEY], kept[self._NEVER_KEY] = self._own, self._never
         tmp.write_text(json.dumps(kept, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(self._path)
         self._compose_stamp = self._file_stamp()

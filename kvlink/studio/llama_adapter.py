@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from kvlink.model_settings import sampling_for
 from kvlink.studio import stopping
@@ -556,6 +556,7 @@ class LlamaCppAdapter:
         loop_breaker_mode: Optional[str] = None,
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> dict[str, Any]:
         eff_max = max(int(max_tokens), MIN_THINKING_MAX_TOKENS)
         eff_scale = validate_dpo_scale(self.dpo_scale if dpo_scale is None else dpo_scale)
@@ -571,7 +572,7 @@ class LlamaCppAdapter:
             "messages": messages,
             "max_tokens": eff_max,
             "stream": True,
-            **sampling_for(model_id or self.default_model),
+            **sampling_for(model_id or self.default_model, own=own_sampling),
             "lora_path": self.lora_path,
             "lora_scale": eff_scale,
             "dpo_scale": eff_scale,
@@ -608,6 +609,7 @@ class LlamaCppAdapter:
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
         timeout_s: float = 600.0,
+        own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -620,6 +622,7 @@ class LlamaCppAdapter:
             loop_breaker_mode=loop_breaker_mode,
             brick_ids=brick_ids,
             compose_mode=compose_mode,
+            own_sampling=own_sampling,
         )
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",

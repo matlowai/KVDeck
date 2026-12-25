@@ -181,3 +181,6 @@
   .cp-footprint { grid-column:1/-1; text-align:start; }
   .cp-focus,.cp-services { padding:12px; }
 }
+/* A reading that has grown old shows no numbers. */
+.cp-aging .cp-old, .cp-aging.is-old .cp-now { display:none; }
+.cp-aging.is-old .cp-old { display:inline; }

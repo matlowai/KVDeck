@@ -62,10 +62,26 @@ def test_real_answers(name: str) -> None:
     '<tool_call>{"name": "read_file", "arguments": "{\\"path\\": \\"a.py\\"}"}</tool_call>',
     '<tool_call>[{"name": "read_file", "arguments": {"path": "a.py"}}]</tool_call>',
     '[tool_call]\n{"name": "read_file", "arguments": {"path": "a.py"}}\n</tool_call>',
+    '<tool_call name="read_file">\n{"path": "a.py"}\n</tool_call>',
+    '<tool_call name="read_file"><parameter name="path">a.py</parameter></tool_call>',
 ])
 def test_the_forms_of_other_models(text: str) -> None:
     for size in (0, 1, 3, 11):
         assert read(text, size) == ([READ], 0, ""), size
+
+
+def test_a_name_in_the_tag_itself() -> None:
+    """The real model wrote this form in `kvdeck chat` once in some hundred calls, and it stood there as text."""
+    two = '<tool_call name="read_file">\n{"path": "a.py"}\n</tool_call>\n' * 2
+    for size in (0, 1, 2, 5, 40):
+        assert read("One look first.\n" + two, size)[:2] == ([READ, READ], 0), size
+        assert read('<tool_call name="now"></tool_call>', size) == ([("now", {})], 0, "")
+        text = 'A call begins with `<tool_call name="read_file">` and ends with its closing tag.'
+        assert read(text, size) == ([], 0, text), size
+        text = 'Write <tool_call name="read_file"> and then the values.'
+        assert read(text, size) == ([], 0, text), size
+        calls, errors, _ = read('<tool_call name="read_file">\n{"path": "a.', size)
+        assert (calls, errors) == ([], 1), size
 
 
 def test_values_keep_line_breaks_and_brackets_and_get_their_type() -> None:

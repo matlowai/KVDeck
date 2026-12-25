@@ -33,7 +33,7 @@ from kvlink.os_core.coherency_kernel import (
     format_declarative_tool_notice,
     route_hotswap_regime,
 )
-from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS
+from kvlink.studio.adapters import MIN_THINKING_MAX_TOKENS, takes_own_sampling
 
 
 # ---------------------------------------------------------------------------
@@ -1067,7 +1067,9 @@ def run_tutorial_helper(
         )
         try:
             content_parts: list[str] = []
+            own = {"own_sampling": kernel.own_sampling} if takes_own_sampling(kernel.adapter) else {}
             for ev in kernel.adapter.stream_completion(
+                **own,
                 model_id=model_id,
                 messages=[
                     {"role": "system", "content": sys_prompt},

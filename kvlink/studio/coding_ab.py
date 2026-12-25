@@ -375,12 +375,15 @@ class CodingABCoordinator:
                 adapter=self.primary_kernel.adapter,
                 state_dir=Path(self.primary_kernel.state_dir) / "ab_aux_states" / uuid.uuid4().hex[:8],
             )
+            aux.record.stay_out()
             # Its settings are not kept in its own state folder: a copy follows this folder, another folder its own workspace.
             if resolved in self._copies_of_this_folder:
                 aux.take_over_cuts(self.primary_kernel)
                 aux.compose_setting = self.primary_kernel.compose_setting
+                aux.own_sampling = self.primary_kernel.own_sampling
             else:
-                aux.compose_setting = RuntimeConfigStore(workspace_config_path(resolved, self.primary_kernel.state_dir)).compose_setting
+                its = RuntimeConfigStore(workspace_config_path(resolved, self.primary_kernel.state_dir))
+                aux.compose_setting, aux.own_sampling = its.compose_setting, its.own_sampling
             self._aux_kernels[resolved] = aux
             return aux
 

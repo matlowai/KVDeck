@@ -1094,6 +1094,74 @@ export function initConfigAndReflectionUI({
       </div>`;
   }
 
+  // Temperature, top_p and top_k belong to one model. Each says whose number it is, and a change is saved at once.
+  let samplingChoice = ""; // "" is the model behind Studio, else a connected one
+  const SAMPLING_SOURCE = { yours: "yours", maker: "the maker's", server: "the server's own" };
+
+  function renderSamplingHtml(s) {
+    if (!s) return "";
+    const off = s.model ? "" : "disabled";
+    const rows = (s.rows || [])
+      .map((r) => {
+        const back = r.maker === null ? "Back to the server's own" : `Back to the maker's (${r.maker})`;
+        return `
+          <div class="sampling-row" data-sampling-row="${esc(r.key)}">
+            <label for="sampling-${esc(r.key)}">${esc(r.key)}</label>
+            <input type="number" step="any" min="0" id="sampling-${esc(r.key)}" class="input-compact" data-sampling-key="${esc(r.key)}" value="${esc(r.value === null ? "" : r.value)}" placeholder="not sent" ${off} />
+            <span class="badge ${r.source === "yours" ? "badge-warn" : "badge-emerald"}">${esc(SAMPLING_SOURCE[r.source] || r.source)}</span>
+            ${r.source === "yours" ? `<button type="button" class="btn btn-xs" data-sampling-back="${esc(r.key)}">${esc(back)}</button>` : ""}
+            ${r.left_out ? `<div class="a11y-hint sampling-why">${esc(r.left_out)}</div>` : ""}
+          </div>`;
+      })
+      .join("");
+    const connected = (s.connected || []).length
+      ? `<select class="select-compact" data-sampling-model aria-label="Model these settings are for">
+           <option value="">The model behind Studio</option>
+           ${s.connected.map((c) => `<option value="${esc(c.choice)}" ${c.choice === s.choice ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+         </select>`
+      : "";
+    const never = Object.entries(s.never_sent || {})
+      .map(
+        ([k, v]) => `
+          <div class="sampling-row">
+            <span class="sampling-why">You had ${esc(k)} ${esc(v)} stored. It was never sent to a model, and it still is not.</span>
+            <button type="button" class="btn btn-xs" data-sampling-use="${esc(k)}" ${off}>Use it for this model</button>
+            <button type="button" class="btn btn-xs" data-sampling-back="${esc(k)}" ${off}>Forget it</button>
+          </div>`
+      )
+      .join("");
+    const others = Object.entries(s.other_models || {})
+      .map(([m, v]) => `<li>${esc(m)}: ${esc(Object.entries(v).map(([k, x]) => `${k} ${x}`).join(", "))}</li>`)
+      .join("");
+    return `
+      <div class="sampling-panel">
+        ${connected}
+        <div class="a11y-hint">${s.model ? `For <strong>${esc(s.model)}</strong>. The maker's numbers, unless you set your own.` : "No model answers right now, so there is nothing to set."}</div>
+        ${rows}
+        ${(s.notes || []).map((n) => `<div class="a11y-hint">${esc(n)}</div>`).join("")}
+        ${never}
+        <div class="a11y-hint">Voice answers and Pi, the outside coding agent, do not use your values.</div>
+        ${others ? `<div class="a11y-hint">Yours for other models:<ul>${others}</ul></div>` : ""}
+      </div>`;
+  }
+
+  async function loadSampling() {
+    const snap = await sdk.config.get(samplingChoice);
+    configSnapshot.sampling = snap.sampling;
+  }
+
+  async function saveSampling(key, value) {
+    if (!configSnapshot?.sampling) return;
+    try {
+      await sdk.config.update({ [key]: value, sampling_model: configSnapshot.sampling.model });
+      await loadSampling();
+      setConfigStatus(value === null ? `${key}: no value of yours is kept for this model.` : `${key} saved for this model.`, "ok");
+    } catch (err) {
+      setConfigStatus(`Save failed: ${err?.message || err}`, "error");
+    }
+    renderConfigGroups();
+  }
+
   function renderConfigGroups() {
     const host = $("#config-groups-host");
     if (!host) return;
@@ -1139,7 +1207,8 @@ export function initConfigAndReflectionUI({
             </section>`;
         }
         const fields = schema.filter((f) => f.group === grp.id);
-        if (!fields.length) return "";
+        const sampling = grp.id === "generation" ? renderSamplingHtml(configSnapshot.sampling) : "";
+        if (!fields.length && !sampling) return "";
         const rowsHtml = fields
           .map((f) => {
             const val = f.key in draftValues ? draftValues[f.key] : f.default;
@@ -1162,6 +1231,7 @@ export function initConfigAndReflectionUI({
         return `
           <section class="config-group-section" data-group-id="${esc(grp.id)}">
             <h3 class="config-group-title">${esc(grp.label)}</h3>
+            ${sampling}
             <div class="config-field-list">${rowsHtml}</div>
           </section>`;
       })
@@ -1179,6 +1249,7 @@ export function initConfigAndReflectionUI({
         sdk.core?.getLayers ? sdk.core.getLayers().catch(() => null) : Promise.resolve(null),
       ]);
       configSnapshot = snap;
+      if (samplingChoice) await loadSampling().catch(() => { samplingChoice = ""; });
       if (coreRes) corePresetsSnapshot = coreRes;
       if (layersRes) {
         coreLayersSnapshot = layersRes;
@@ -1288,7 +1359,9 @@ export function initConfigAndReflectionUI({
         groups: res.groups || configSnapshot.groups,
         schema: res.schema || configSnapshot.schema,
         presets: res.presets || configSnapshot.presets,
+        sampling: res.sampling || configSnapshot.sampling,
       };
+      if (samplingChoice) await loadSampling().catch(() => {});
       if ("kvcore_active_preset" in patch && sdk.core?.listPresets) {
         const coreRes = await sdk.core.listPresets().catch(() => null);
         if (coreRes) corePresetsSnapshot = coreRes;
@@ -1328,7 +1401,9 @@ export function initConfigAndReflectionUI({
         groups: res.groups || configSnapshot?.groups || [],
         schema: res.schema || configSnapshot?.schema || [],
         presets: res.presets || configSnapshot?.presets || {},
+        sampling: res.sampling || configSnapshot?.sampling,
       };
+      if (samplingChoice) await loadSampling().catch(() => {});
       draftValues = { ...(configSnapshot.values || {}) };
       renderPresetBar();
       renderConfigGroups();
@@ -1997,7 +2072,22 @@ export function initConfigAndReflectionUI({
       renderV051StatusBar();
       updateConfigSaveButtonState();
     });
+    $("#config-groups-host")?.addEventListener("click", (ev) => {
+      const back = ev.target.closest("[data-sampling-back]");
+      if (back) return void saveSampling(back.dataset.samplingBack, null);
+      const use = ev.target.closest("[data-sampling-use]");
+      if (use) saveSampling(use.dataset.samplingUse, configSnapshot.sampling.never_sent[use.dataset.samplingUse]);
+    });
     $("#config-groups-host")?.addEventListener("change", (ev) => {
+      if (ev.target.matches("[data-sampling-model]")) {
+        samplingChoice = ev.target.value;
+        loadSampling()
+          .catch((err) => setConfigStatus(String(err?.message || err), "error"))
+          .then(renderConfigGroups);
+        return;
+      }
+      const own = ev.target.closest("[data-sampling-key]");
+      if (own) return void saveSampling(own.dataset.samplingKey, own.value === "" ? null : Number(own.value));
       const procToggle = ev.target.closest("[data-proc-toggle-id]");
       if (procToggle && sdk.core?.updateLayer) {
         const id = String(procToggle.dataset.procToggleId || "").trim();

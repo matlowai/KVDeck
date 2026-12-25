@@ -188,11 +188,15 @@ graph.py:_key_in
 guardrails.py:GuardrailsEngine._rules_on_disk
 hidden_marks.py:HiddenMarks._load
 hidden_marks.py:HiddenMarks.locked
+record.py:Record._destroy_key
+record.py:Record._key
+record.py:commit_of
 runs_later.py:hooks_folder
 runs_later.py:_named_in
 """
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {
+    "record.py:Record._destroy_key": 2, "record.py:Record._key": 2, "record.py:commit_of": 3,
     "adapters.py:_inspect_helios_cgroup": 2, "brick_fronts.py:FrontStore._write": 2, "cockpit_telemetry.py:load_sidecar_telemetry": 5,
     "coding_ab.py:CodingABCoordinator._load_latest_session": 2, "coding_workspace_api.py:scan_project_customizations": 2,
     "cuts.py:CutList._read": 2, "cuts.py:CutList._write": 2,
