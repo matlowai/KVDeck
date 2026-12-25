@@ -8419,17 +8419,18 @@ class StudioKernel:
         )
         return "\n".join(lines) + "\n\n"
 
-    def update_working_memory(
-        self,
-        ops: Sequence[Mapping[str, Any]],
-        *,
-        actor: str = "agent",
-    ) -> dict[str, Any]:
-        """Atomically edit the `W0` self-editing working-memory KV brick and invalidate ONLY `w0_working_memory`."""
-        t0 = time.perf_counter()
-        diff = self.working_memory.apply_ops(ops)
-        md = str(diff["snapshot"]["markdown"] or "")
-        toks = int(diff["tokens"] or 0)
+    def _sync_w0_brick(self, drop_empty: bool = False) -> None:
+        """The piece with the working memory gets the text that the board has now. `drop_empty`: an empty board has no piece, because
+        another conversation is open now and the notes of the last one are not for it."""
+        snap = self.working_memory.snapshot()
+        md, toks = str(snap["markdown"] or ""), int(snap["tokens"] or 0)
+        if drop_empty and self.working_memory.is_empty():
+            with self._lock:
+                if any(b.get("id") == "w0_working_memory" for b in self.active_bricks):
+                    self.active_bricks = [b for b in self.active_bricks if b.get("id") != "w0_working_memory"]
+                    self._pending_patch_ids.discard("w0_working_memory")
+                    self.bus_revision += 1
+            return
         with self._lock:
             prev_hid = self._active_helios_ids.get("w0_working_memory")
             existing = next((b for b in self.active_bricks if b.get("id") == "w0_working_memory"), None)
@@ -8440,7 +8441,7 @@ class StudioKernel:
                 "file": None,
                 "tier": "W0",
                 "kind": "working_memory",
-                "rev": diff["revision"],
+                "rev": snap["revision"],
                 "pinned": True,
                 "residency": "VRAM_ACTIVE" if prev_hid and self._adapter_holds_kv() else "TEXT_ONLY",
                 "tokens": max(64, toks),
@@ -8462,6 +8463,17 @@ class StudioKernel:
                 self.adapter.invalidate_cache_ids([prev_hid])  # type: ignore[attr-defined]
             except Exception:
                 pass
+
+    def update_working_memory(
+        self,
+        ops: Sequence[Mapping[str, Any]],
+        *,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Atomically edit the `W0` self-editing working-memory KV brick and invalidate ONLY `w0_working_memory`."""
+        t0 = time.perf_counter()
+        diff = self.working_memory.apply_ops(ops)
+        self._sync_w0_brick()
 
         diff["extract_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
         diff["brick_id"] = "w0_working_memory"
@@ -8497,40 +8509,7 @@ class StudioKernel:
             authored_by=authored_by,
             source=source,
         )
-        md = str(diff["snapshot"]["markdown"] or "")
-        toks = int(diff["tokens"] or 0)
-        with self._lock:
-            prev_hid = self._active_helios_ids.get("w0_working_memory")
-            existing = next((b for b in self.active_bricks if b.get("id") == "w0_working_memory"), None)
-            w0_brick = {
-                "id": "w0_working_memory",
-                "entity_id": "w0_working_memory",
-                "title": "Working Memory (W0)",
-                "file": None,
-                "tier": "W0",
-                "kind": "working_memory",
-                "rev": diff["revision"],
-                "pinned": True,
-                "residency": "VRAM_ACTIVE" if prev_hid and self._adapter_holds_kv() else "TEXT_ONLY",
-                "tokens": max(64, toks),
-                "content": md,
-                "content_hash": _content_hash(md),
-                "tags": ["working_memory", "w0"],
-            }
-            if existing is not None:
-                self.active_bricks = [w0_brick if b.get("id") == "w0_working_memory" else b for b in self.active_bricks]
-            else:
-                self.active_bricks.append(w0_brick)
-            self._ensure_t0_anchor_if_needed()
-            self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
-            self._pending_patch_ids.add("w0_working_memory")
-            self.bus_revision += 1
-
-        if prev_hid and hasattr(self.adapter, "invalidate_cache_ids"):
-            try:
-                self.adapter.invalidate_cache_ids([prev_hid])  # type: ignore[attr-defined]
-            except Exception:
-                pass
+        self._sync_w0_brick()
 
         applied_brick_ops: dict[str, Any] = {}
         if isinstance(brick_ops, Mapping) and (self.autonomous_kv_os or actor == "human"):
@@ -13514,16 +13493,9 @@ class StudioKernel:
 
         if isinstance(w0_snapshot, Mapping) and w0_snapshot:
             self.working_memory.restore_snapshot(w0_snapshot)
-            try:
-                self._sync_w0_brick()
-            except Exception:
-                pass
         else:
             self.working_memory.reset()
-            try:
-                self._sync_w0_brick()
-            except Exception:
-                pass
+        self._sync_w0_brick(drop_empty=True)
 
         sync_res = self._try_sync_kv_nonfatal()
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -13693,6 +13665,7 @@ class StudioKernel:
             if select:
                 self.active_thread_id = new_id
                 self.working_memory.reset()
+                self._sync_w0_brick(drop_empty=True)
         self.time_machine.save_thread(thr)
         if select:
             self.time_machine.set_meta("active_thread_id", new_id)
