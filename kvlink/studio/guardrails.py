@@ -48,6 +48,7 @@ from kvlink.studio.file_tags import HeadReader, plain_tag, settled
 from kvlink.studio.hidden_marks import HiddenMarks, beside
 from kvlink.studio.old_defaults import RULES_VERSION, agent_writes, without_old_default
 from kvlink.studio.runs_later import WHY, hooks_folder, runs_later
+from kvlink.switches import Switches
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,9 @@ AGENT_HIDDEN: tuple[str, ...] = tuple(f"**/{name}" for name in (
 ))
 HIDDEN_BUT_ENV: tuple[str, ...] = tuple(p for p in AGENT_HIDDEN if p != "**/.env*")
 
+# Of all these, what is no file with passwords but the inside of Git and of KVDeck. It stays when the person switches `hide_secret_files` off.
+INNER_FOLDERS: tuple[str, ...] = tuple(p for p in AGENT_HIDDEN if re.match(r"\*\*/\.(?:git|kvstudio|kv_os)(?:/|$)", p))
+
 # In `kvdeck chat` a person loads a file by naming it. Of our own patterns only these hold then too, for files and folders.
 NOT_EVEN_BY_NAME: tuple[str, ...] = (".env", ".env.*", "*.pem", "*.key", ".npmrc", ".kvstudio", ".kv_os")
 # What the chat hides from models when the person has set nothing. This is less than the studio hides (AGENT_HIDDEN), on
@@ -160,6 +164,7 @@ CHAT_HIDDEN: tuple[str, ...] = (*NOT_EVEN_BY_NAME,
     "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.ppk", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx",
     ".netrc", "_netrc", ".pgpass", ".git-credentials", ".aws/credentials",
 )
+CHAT_INNER: tuple[str, ...] = (".kvstudio", ".kv_os")  # as INNER_FOLDERS
 
 # User-level built-in security floor (workspace policy may ONLY tighten beyond this)
 USUAL_SECRETS = frozenset({".env*", "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key", ".npmrc", "**/.npmrc"})
@@ -405,6 +410,19 @@ def in_our_list(rel_posix: str) -> bool:
     return fits_any(rel_posix.lower(), HIDDEN_BUT_ENV if ENV_TEMPLATE.fullmatch(rel_posix) else AGENT_HIDDEN)
 
 
+def is_secret_file(rel_posix: str) -> bool:
+    """Whether this name is one that usually holds passwords or keys. The one place that knows; whether they are hidden says `hide_secret_files`."""
+    name = plain_path(rel_posix)
+    return in_our_list(name) and not fits_any(name.lower(), INNER_FOLDERS)
+
+
+def goes_by_name(names: Sequence[str]) -> str:
+    """What the button that shows a hidden file does, for the person: on another Git branch, another file can have this name."""
+    if len(names) == 1:
+        return f"Show it goes by the name: models may then see whatever is called {shown_name(names[0])}."
+    return "Show them goes by the names: models may then see whatever is called so."
+
+
 def _is_shipped_deny(rule: Mapping[str, Any]) -> bool:
     return rule.get("mode") == "deny" and (rule in DEFAULT_USER_SECURITY_FLOOR["rules"] or rule in DEFAULT_WORKSPACE_POLICY["rules"])
 
@@ -587,7 +605,7 @@ def plain_path(path: str) -> str:
 
 KNOWN_KEYS = frozenset((
     "version", "default_file_mode", "rules", "deny_tags", "horizon_rank", "locked_paths", "rank_overrides", "entity_ranks", "rank_keys",
-    "lens_policy", "webmcp_policy", "mcp_policy", "immutable_paths", "deny_paths", "followed", "shown_paths",
+    "lens_policy", "webmcp_policy", "mcp_policy", "immutable_paths", "deny_paths", "followed", "shown_paths", "switches",
 ))
 # Written by KVDeck and not by hand. `followed`: a hidden file that another program renamed -> the name in the rule. The new name
 # is in `locked_paths` too. `shown_paths`: files that the person has opened with "Show it". They are not followed.
@@ -622,7 +640,7 @@ def _checked(raw: Any) -> dict[str, Any]:
             if meant not in raw:
                 raise ValueError(f"{key!r} is not known, it has to be {meant!r}")
     out = {k: v for k, v in raw.items() if v is not None}
-    for key in ("lens_policy", "webmcp_policy", "mcp_policy", "rank_overrides", "entity_ranks", "followed"):
+    for key in ("lens_policy", "webmcp_policy", "mcp_policy", "rank_overrides", "entity_ranks", "followed", "switches"):
         if not isinstance(out.get(key, {}), Mapping):
             raise ValueError(f"{key} has to be an object in braces")
     if "webmcp_policy" in out:
@@ -771,6 +789,8 @@ class GuardrailsEngine:
         )
         if self.audit_path.exists():
             owner_only(self.audit_path)  # it holds commands, and older ones made it readable for everybody
+        # What the person has switched on and off. The folder's own wishes count only where they are stricter.
+        self.switches = Switches(self.workspace_root, state_folder(self.audit_path), lambda: (self._on_disk.get(str(self.policy_path)) or {}).get("switches"))
         self.human_token = secrets.token_urlsafe(32) if human_token is None else str(human_token).strip()
         self._lock = threading.RLock()
         self._pass = threading.local()  # see `one_look`
@@ -1055,6 +1075,9 @@ class GuardrailsEngine:
                 else:
                     merged[key] = copy.deepcopy(raw[key])
 
+        if raw.get("switches"):
+            merged["switches"] = dict(raw["switches"])
+
         # Sanitize human-only horizon_rank (Optional[int])
         raw_h = merged.get("horizon_rank")
         if raw_h is None or raw_h == "":
@@ -1305,7 +1328,7 @@ class GuardrailsEngine:
             self._hidden_now()
             found = self._policy.get("followed") or {}
             followed = [
-                {"path": k, "was": v, "text": f"{shown_name(k)} stays hidden from models. It was {shown_name(v)}."}
+                {"path": k, "was": v, "text": f"{shown_name(k)} stays hidden from models. It was {shown_name(v)}. {goes_by_name([k])}"}
                 for k, v in found.items() if self._marks.is_there(k)
             ]
             now = [(f["was"] + "/", shown_name(f["path"])) for f in followed]
@@ -1329,7 +1352,7 @@ class GuardrailsEngine:
 
         out = []
         if len(paths := [f["path"] for f in new]) > 2:
-            out.append(line(f"{len(paths)} files stay hidden from models under other names: {some(paths)}. Guardrails lists them.", paths, "Show them"))
+            out.append(line(f"{len(paths)} files stay hidden from models under other names: {some(paths)}. Guardrails lists them. {goes_by_name(paths)}", paths, "Show them"))
         else:
             out += [line(f["text"], [f["path"]], "Show it") for f in new]
         if len(lost) > 2:
@@ -1677,6 +1700,22 @@ class GuardrailsEngine:
         resolved = Path(real)
         return resolved, res_rel, lex_rel
 
+    def hides_secrets(self) -> bool:
+        return bool(self._once("hide_secret_files", lambda: self.switches.on("hide_secret_files")))
+
+    def _in_our_list(self, rel_posix: str) -> bool:
+        return in_our_list(rel_posix) if self.hides_secrets() else fits_any(rel_posix.lower(), INNER_FOLDERS)
+
+    def _as_switched(self, rules: Iterable[dict[str, Any]], own: bool = False) -> list[dict[str, Any]]:
+        """These rules, without the ones that we ship for files with passwords if the person has switched that off, or opens the file themselves
+        (`own`). What they wrote themselves stays."""
+        if self.hides_secrets() and not own:
+            return list(rules)
+        return [r for r in rules if not (r.get("pattern") in USUAL_SECRETS and _is_shipped_deny(r))]
+
+    def _chat_list(self, names: tuple[str, ...]) -> tuple[str, ...]:
+        return names if self.hides_secrets() else CHAT_INNER
+
     def is_immutable_path(self, rel_posix: str) -> bool:
         return fits_any(rel_posix, self._once("immutable", lambda: tuple(self._policy.get("immutable_paths") or MANDATORY_IMMUTABLE_PATHS)))
 
@@ -1689,12 +1728,12 @@ class GuardrailsEngine:
     def hidden_by_name(self) -> Callable[[str], bool]:
         """The question whether a name is hidden, for many files at once: by the names in the rules as they are now, without a look at the files."""
         hidden = self._hidden_now()
-        return lambda name: hidden is None or hidden._by_name(name) or in_our_list(name)
+        return lambda name: hidden is None or hidden._by_name(name) or self._in_our_list(name)
 
     def is_locked_path(self, rel_posix: str, st: Optional[os.stat_result] = None) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")
-        if in_our_list(norm):
+        if self._in_our_list(norm):
             return True
         hidden = self._once("hidden", self._hidden_now)
         return hidden is None or hidden.hides(norm, st)
@@ -1706,9 +1745,9 @@ class GuardrailsEngine:
             if self._blind():
                 return None
             self._let_go_of_empty_names()
-            parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also), self._policy.get("shown_paths"))
+            parts = (self._policy.get("locked_paths"), self._policy.get("rules"), self._floor.get("rules"), len(self._also), self._policy.get("shown_paths"), self.hides_secrets())
             if self._hidden is None or any(a is not b for a, b in zip(parts, self._hidden_from)) or not self._hidden.still_right():
-                rules = [*(parts[1] or []), *(parts[2] or []), *(r for also, _ in self._also for r in also)]
+                rules = self._as_switched([*(parts[1] or []), *(parts[2] or []), *(r for also, _ in self._also for r in also)])
                 denied = [str(r.get("pattern") or "") for r in rules if r.get("mode") == "deny"]
                 self._hidden_from = parts
                 self._hidden = self._hidden_names([*(parts[0] or []), *(p for p in denied if p not in FILES_ONLY)])
@@ -1726,13 +1765,13 @@ class GuardrailsEngine:
         own = [([r for r in rules if r not in ours], default) for rules, default in self._rule_sets()]
         return self._hides([rel_posix], own)
 
-    def _rule_sets(self) -> list[tuple[list[dict[str, Any]], str]]:
+    def _rule_sets(self, own: bool = False) -> list[tuple[list[dict[str, Any]], str]]:
         """Every set of rules that holds, each with its default mode."""
         with self._lock:
-            return [
-                (list(self._floor.get("rules") or []), str(self._floor.get("default_file_mode") or "rw")),
-                (list(self._policy.get("rules") or []), str(self._policy.get("default_file_mode") or "ro")), *self._also,
-            ]
+            return [(self._as_switched(rules, own), default) for rules, default in (
+                (self._floor.get("rules") or [], str(self._floor.get("default_file_mode") or "rw")),
+                (self._policy.get("rules") or [], str(self._policy.get("default_file_mode") or "ro")), *self._also,
+            )]
 
     def rules_now(self) -> str:
         """Everything that decides which names are hidden, as one text: while it is the same, so are the answers for a name."""
@@ -1740,7 +1779,7 @@ class GuardrailsEngine:
             with self._lock:
                 self._look_again()
                 p = self._policy
-                return repr((self._rule_sets(), self.denied_tags(), p.get("locked_paths"), p.get("shown_paths"), p.get("horizon_rank"), sorted(self._damaged)))
+                return repr((self._rule_sets(), self.denied_tags(), p.get("locked_paths"), p.get("shown_paths"), p.get("horizon_rank"), sorted(self._damaged), self.hides_secrets()))
         return str(self._once("words", words))
 
     def _hides(self, names: Sequence[str], sets: Sequence[tuple[list[dict[str, Any]], str]]) -> bool:
@@ -1782,14 +1821,18 @@ class GuardrailsEngine:
             return True
         behind = "/".join(Path(real).parts[-2:])  # a link may lead out of the project
         return (
-            any(_named_like(name.lower(), CHAT_HIDDEN) for name in (*names, behind))
+            any(_named_like(name.lower(), self._chat_list(CHAT_HIDDEN)) for name in (*names, behind))
             or any(fits_any(name, own.immutable) for name in names) or self._person_hides(names, real, own)
         )
 
     def hides_folder(self, rel_posix: str) -> bool:
         """Whether everything in this folder is hidden from models, so that nobody needs to look into it."""
         own = self._own_rules()
-        return own.blind or bool(_named_like(rel_posix.lower(), CHAT_HIDDEN)) or rel_posix in own.hidden
+        return own.blind or bool(_named_like(rel_posix.lower(), self._chat_list(CHAT_HIDDEN))) or rel_posix in own.hidden
+
+    def what_hides(self) -> object:
+        """Another object as soon as other files can be hidden than before."""
+        return self._own_rules()
 
     def _own_rules(self) -> OwnRules:
         with self._lock:
@@ -1799,7 +1842,7 @@ class GuardrailsEngine:
             self._marks.look()
             now = (
                 self._floor, self._policy, *(self._policy.get(k) for k in ("rules", "deny_tags", "locked_paths", "immutable_paths", "shown_paths")),
-                self._marks.state, *files, len(self._also), self._blind(),
+                self._marks.state, *files, len(self._also), self._blind(), self.hides_secrets(),
             )
             if self._own is None or len(now) != len(self._own_from) or any(a is not b for a, b in zip(now, self._own_from)) or not self._own.hidden.still_right():
                 # rules that allow something say something only where everything else is denied
@@ -1845,8 +1888,8 @@ class GuardrailsEngine:
     def refuses_by_name(self, raw_path: Path | str) -> str:
         """Why a file stays out even if the person names it, in words, or nothing."""
         for name in self._names_of(raw_path)[-1:]:  # where links lead
-            if rule := _named_like(name, NOT_EVEN_BY_NAME):
-                return f"KVDeck's own rule {rule!r} forbids it (passwords, keys, KVDeck's settings)."
+            if rule := _named_like(name, self._chat_list(NOT_EVEN_BY_NAME)):
+                return f"KVDeck's own rule {rule!r} forbids it" + (" (KVDeck's settings)." if rule in CHAT_INNER else f" (passwords, keys). `/settings hide_secret_files off` opens it.")
         return self.person_forbids(raw_path)
 
     def _names_of(self, raw_path: Path | str) -> list[str]:
@@ -1866,16 +1909,18 @@ class GuardrailsEngine:
         both = dict.fromkeys(p for p in (plain, real) if p.startswith(root + os.sep))
         return [p[len(root) + 1:].replace(os.sep, "/") for p in both], real
 
-    def _modes_now(self, template: bool) -> list[Callable[[tuple[str, ...]], tuple[str, str]]]:
+    def _modes_now(self, template: bool, own: bool = False) -> list[Callable[[tuple[str, ...]], tuple[str, str]]]:
         """Every set of rules that holds now, made ready: the floor, the project's, and those written by hand meanwhile.
         `template`: for `.env.example` and the like."""
         with self._lock:
             self._look_again()
-            sets = self._rule_sets()
+            sets = self._rule_sets(own)
         return [_ready_rules(_rows(_without_env(rules) if template else rules), default) for rules, default in sets]
 
-    def evaluate_path_mode(self, raw_path: str) -> tuple[str, str, Optional[Path], str]:
-        """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor."""
+    def evaluate_path_mode(self, raw_path: str, own: bool = False) -> tuple[str, str, Optional[Path], str]:
+        """Evaluate effective mode (`deny` | `ro` | `rw` | `confirm_write`) with tighten-only floor.
+
+        `own`: the person opens or saves this file themselves, for nobody else. Our list of files with passwords is there for models and not for them."""
         try:
             resolved, res_rel, lex_rel = self.canonicalize_path(raw_path)
         except AccessDeniedByGuardrail as e:
@@ -1884,7 +1929,7 @@ class GuardrailsEngine:
         candidates = [res_rel] if res_rel == lex_rel else [res_rel, lex_rel]
 
         template = all(map(ENV_TEMPLATE.fullmatch, candidates))
-        floor, repo, *also = self._once(f"modes {template}", lambda: self._modes_now(template))
+        floor, repo, *also = self._once(f"modes {template} {own}", lambda: self._modes_now(template, own))
         names = tuple(candidates)
 
         # Evaluate user security floor first (deny-wins)
@@ -1919,9 +1964,10 @@ class GuardrailsEngine:
         actor: str = "agent",
         approval_granted: bool = False,
         audit: bool = True,
+        own: bool = False,
     ) -> tuple[Path, str, str]:
-        """Enforce path guardrails for `read`, `write`, `mount`, or `delete`."""
-        mode, reason, resolved, rel_posix = self.evaluate_path_mode(raw_path)
+        """Enforce path guardrails for `read`, `write`, `mount`, or `delete`. `own`: see `evaluate_path_mode`."""
+        mode, reason, resolved, rel_posix = self.evaluate_path_mode(raw_path, own and actor != "agent")
 
         if resolved is None:
             if audit:
@@ -1967,12 +2013,12 @@ class GuardrailsEngine:
 
         return resolved, rel_posix, mode
 
-    def safe_read_text(self, raw_path: str, actor: str = "agent", max_bytes: Optional[int] = None) -> tuple[str, str, str, bool]:
+    def safe_read_text(self, raw_path: str, actor: str = "agent", max_bytes: Optional[int] = None, own: bool = False) -> tuple[str, str, str, bool]:
         """Open and read a regular workspace file safely using `O_NOFOLLOW` to prevent TOCTOU symlink swaps.
 
         Wave U5: `max_bytes` defaults to `None` (no silent truncation; skips binary files via null-byte check).
         """
-        resolved, rel_posix, mode = self.check_file_access(raw_path, op="read", actor=actor)
+        resolved, rel_posix, mode = self.check_file_access(raw_path, op="read", actor=actor, own=own)
         # Verify the path is not a symlink pointing outside and open with O_NOFOLLOW
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         try:

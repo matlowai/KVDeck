@@ -458,7 +458,7 @@ def _render_text_event(
     elif et == "steer_applied":
         out.write(f"\n[steer] {ev.get('message', '')}\n")
         out.flush()
-    elif et in ("card_full", "last_step"):
+    elif et in ("card_full", "last_step", "left_running"):
         out.write(f"\n{ev.get('text', '')}\n")
         out.flush()
     elif et == "follow_up_started":
@@ -503,6 +503,12 @@ def run_one_shot(
                 if ev.get("type") == "content":
                     saw_content = True
                 _render_text_event(ev, out, last_tool_args=last_tool_args)
+    except KeyboardInterrupt:
+        if line := os_rt.tools.left_running():
+            told = {"type": "left_running", "text": line}
+            out.write(json.dumps(told, ensure_ascii=False) + "\n") if mode == "json" else _render_text_event(told, out, last_tool_args=last_tool_args)
+            out.flush()
+        raise
     except (OSError, RuntimeError) as exc:
         message = backend_error_message(str(getattr(os_rt.adapter, "base_url", "") or ""), exc)
         if message is None:
@@ -705,6 +711,10 @@ def run_rpc_loop(
             slash_cmd = str(cmd_obj.get("command") or "").strip()
             if not slash_cmd.startswith("/"):
                 slash_cmd = f"/{slash_cmd}" if slash_cmd else ""
+            words = slash_cmd.lower().lstrip("/ \t").split()
+            if words[:1] == ["settings"] and (len(words) > 2 or words[1:] == ["anew"]):  # a program speaks here
+                respond("slash", req_id=req_id, success=False, error="Only the person turns these settings, on the Settings page or in `kvdeck chat`.")
+                continue
             res = os_rt.handle_slash_command(slash_cmd)
             respond("slash", req_id=req_id, success=bool(res.get("ok")), data=res, error=res.get("error"))
 

@@ -207,8 +207,10 @@ def test_stop_ends_it(k) -> None:  # noqa: F811
 def test_a_look_does_not_show_hidden_text(k) -> None:  # noqa: F811
     k.update_studio_config({"agent_commands": "ask"})
     (k.workspace_root / ".env").write_text("API_KEY=abcdefgh1234\n")
-    who, sent, _ = played(k, sh("grep -r abcdefgh ."), say=lambda a: {"approved": False})
+    who, sent, _ = played(k, sh("grep -rh abcdefgh ."), say=lambda a: {"approved": False})
     assert who.asked[0]["tool_name"] == "term.read_output" and "abcdefgh1234" not in sent
+    who, sent, _ = played(k, sh("grep -r abcdefgh ."), say=lambda a: {"approved": False})  # here each line says which file it is from
+    assert who.asked == [] and "abcdefgh1234" not in sent and "1 line of files that are hidden from models is left out here." in sent
 
 
 def test_undo_covers_what_auto_does_not_ask_about(k) -> None:  # noqa: F811

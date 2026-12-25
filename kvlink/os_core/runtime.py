@@ -76,7 +76,7 @@ from kvlink.studio.cloud_models import (
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
 from kvlink.studio.cuts import WAITS
 from kvlink.studio.cut_note import cut_at_line
-from kvlink.studio.guardrails import GuardrailsEngine
+from kvlink.studio.guardrails import GuardrailsEngine, goes_by_name
 from kvlink.studio.hippocampal_index import HippocampalIndex
 from kvlink.studio.memory_core import (
     CoreIntegrityError,
@@ -90,7 +90,9 @@ from kvlink.studio.memory_core import (
     resolve_soul_preset,
     save_checkpoint,
 )
+from kvlink.studio.hidden_output import HiddenMeanwhile
 from kvlink.studio.time_machine import StudioTimeMachineDB
+from kvlink.switches import by_command
 from kvlink.talk_place import TalkPlace
 
 from .agent_loop import AgentLoop
@@ -301,6 +303,7 @@ class KVOSRuntime:
 
         # AST symbol index + Quick-Linker
         self.ast_index = ASTSymbolIndex(self.workspace_root, db_path=":memory:", visible=lambda rel: self.tools.may_refresh(rel), may_enter=lambda folder: self.tools.may_enter(folder),
+                                       left_out=lambda: self.tools.git_ignored(),
                                        cut_text=lambda path: self.tools.cut_text(path), cut_state=lambda rel: self.tools.cut_state(rel))
         self.ast_linker = ASTQuickLinker(self.workspace_root, self.ast_index, runtime=self)
 
@@ -411,6 +414,7 @@ class KVOSRuntime:
             on_before_mcp_call=lambda payload: self.extensions.emit_gate("on_before_tool", payload),
             rules=self.rules,
         )
+        self.tools.asks_first = lambda: self._workspace_config.on_disk("agent_commands") == "ask"
         self.reload_discovery()
         self.agent_loop = AgentLoop(
             self,
@@ -783,6 +787,7 @@ class KVOSRuntime:
             eff_path = sessions_dir / f"session_{ts}.jsonl"
         self.session_tree = SessionTree(eff_path, place=self.talk_place)
         self.conversation = Conversation(self)
+        self.tools.other_talk()
         self.reset_abort()
         return {
             "ok": True,
@@ -970,18 +975,20 @@ class KVOSRuntime:
             says = _Slot0(tuple(files), frozenset(files), notes, version)
         elif not self._t0_text:
             _skip_dirs = {".git", ".kv_os", ".kvstudio", ".kvcore", ".kvdeck", "node_modules", "__pycache__", ".venv", "venv"}
-            files, more = [], ""
+            files, more, ignored = [], "", self.tools.git_ignored()
             if instead is not None:  # what it named, without what is hidden now. A new name could be the new one of the file that was hidden
                 files, more = [f for f in instead.names if self.tools.may_refresh(f)], instead.more
                 if instead.texts:
                     more = "\n(These are only some of the files. Look for others with `bash`, for instance `ls` or `grep -rl`.)"
-            for rel in () if instead is not None else files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _skip_dirs and self.tools.may_enter(folder)):
-                if rel.rsplit("/", 1)[-1] in _skip_dirs or not self.tools.may_load(rel):
+            for rel in () if instead is not None else files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _skip_dirs and folder not in ignored and self.tools.may_enter(folder)):
+                if rel.rsplit("/", 1)[-1] in _skip_dirs or rel in ignored or not self.tools.may_load(rel):
                     continue
                 if len(files) >= 200:  # not how many: the anchor would change with every new file, and all bricks stand behind it
                     more = "\n(Only the first 200 files are listed here, there are more. Look for others with `bash`, for instance `ls` or `grep -rl`.)"
                     break
                 files.append(rel)
+            if instead is None and any(not _skip_dirs.intersection(i.split("/")) and self.tools.may_load(i) for i in ignored):  # not how many, for the same reason
+                more += "\n(Files that Git ignores are not listed. They can be read by name.)"
             listing = "\n".join(f"- {shown_name(f)}" for f in files) or "- (empty workspace)"
             t0_sections = [
                 "# IMMUTABLE WORKSPACE T0 ANCHOR (SLOT 0)\n"
@@ -1224,6 +1231,8 @@ class KVOSRuntime:
             **({"renamed": dict(self.renamed)} if self.renamed else {}),
             **({"seen": seen} if seen else {}),
             **({"named_by_person": named} if named else {}),
+            **({"given": sorted(self.tools.given)} if self.tools.given else {}),
+            **({"by_yes": by_yes} if (by_yes := sorted(self.tools.by_yes.intersection(named))) else {}),
             **({"put_aside": aside} if (aside := self.room.aside()) else {}),
             "t0_handle": self._t0_handle,
             "mounted_bricks": list(self._mounted),
@@ -1319,6 +1328,7 @@ class KVOSRuntime:
         if not only:
             self.disk.locks_go_along()
             self.tools.named -= {f for f in self.tools.named if self.tools.may_load(f)}  # shown by now: a lock that comes later counts
+            self.tools.given -= {f for f in self.tools.given if self.tools.may_load(f)}
         self._look_at_slot0(names=not only)
         if renew := self._t0_text in self._old_slot0s:
             only = ""  # all files stand behind it
@@ -1870,7 +1880,7 @@ class KVOSRuntime:
 
         # Commit head pointer now that offload & reload succeeded
         target = self.session_tree.switch_to(resolved_id)
-        self.conversation.anew = False
+        self.conversation.goes_on()
 
         # Re-extract missing bricks with BUG-02 real ASTSymbolIndex slice extraction (no swallowed AttributeError!)
         re_extracted_set: set[str] = set()
@@ -2145,7 +2155,7 @@ class KVOSRuntime:
         """The files that an answer or a note of the model rests on: those that are loaded, and those behind the earlier answers and
         notes that it reads."""
         board = self.compactor.board
-        return sorted({*(lid.partition("::")[0] for lid in self._mounted), *self.conversation.behind, *board.files_behind(without=board.left_out())})
+        return sorted({*(lid.partition("::")[0] for lid in self._mounted), *self.conversation.behind, *self.conversation.found, *board.files_behind(without=board.left_out())})
 
     def _hidden_by_now(self, lid: str) -> bool:
         """A bookmark has the text of a file as it was then. That file has another name now, and is hidden under it."""
@@ -2582,8 +2592,8 @@ class KVOSRuntime:
             if "button" in line:  # the others are about files that nobody finds
                 one = len(names) == 1 and (self.workspace_root / names[0]).is_file()
                 self.room.tell(
-                    f"{line['text']} " + (f"/mount {shown_name(names[0])} loads it in this chat. " if one else "")
-                    + "KVDeck Studio, Guardrails, Show it: models may see it from now on."
+                    f"{line['text'].removesuffix(goes_by_name(names))}" + (f"/mount {shown_name(names[0])} loads it in this chat. " if one else "")
+                    + f"KVDeck Studio, Guardrails: {goes_by_name(names)}"
                 )
                 self.rules.seen_followed(names)
 
@@ -2616,6 +2626,8 @@ class KVOSRuntime:
             eff_tail_only = False
         self._last_compose_mode = eff_compose
 
+        if hidden := self.conversation.hidden_by_now():
+            raise HiddenMeanwhile(hidden)
         stream = self.bridge.stream_completion(
             messages=msgs,
             brick_ids=brick_ids,
@@ -2680,6 +2692,11 @@ class KVOSRuntime:
         except ServerBusyError:
             yield from self._card_lines()
             raise
+        except HiddenMeanwhile as exc:
+            if not record_session_node:  # the agent loop ends the answer
+                raise
+            yield {"type": "content", "delta": str(exc)}
+            return
         self.room.say_without()
         yield from self._card_lines()
         eff_compose = self._last_compose_mode
@@ -2885,6 +2902,11 @@ class KVOSRuntime:
             if not res.get("ok"):  # what was written before it broke off stays
                 return {**res, "error": "\n\n".join(filter(None, (res.get("answer"), res.get("error"))))}
             return {**res, "output": str(res.get("answer") or "")}
+        if cmd == "settings":
+            try:
+                return {"ok": True, "output": by_command(self.rules.switches, arg)}
+            except (ValueError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
         if cmd == "status":
             s = self.status_summary()
             return {"ok": True, "status": s, "output": self.format_status_line()}
@@ -2892,7 +2914,7 @@ class KVOSRuntime:
             help_txt = (
                 "Core commands: /model [[SERVICE/]NAME] [--base-url ADDRESS] | /soul [name] | /core | /wrap [summary] | /check [path] | "
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
-                "/ask <question> | /status | /think | /reload | /help | /quit\n"
+                "/ask <question> | /status | /settings [NAME on|off] | /think | /reload | /help | /quit\n"
                 "KV / Session commands: /mount /ast-mount /yoink /reload-brick /back /bus [join <mode>] "
                 "/new /talks [move] /fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
                 f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}"
@@ -3078,7 +3100,7 @@ class KVOSRuntime:
             m = self.kv_manifest()
             return {"ok": True, "manifest": m, "output": json.dumps(m, indent=2)}
         if cmd == "new":
-            self.conversation.anew = True
+            self.conversation.begin_anew()
             return {"ok": True, "output": "New conversation. The files stay loaded. /tree shows the earlier one."}
         if cmd == "talks":
             return {"ok": True, "output": (self.talk_place.move if arg == "move" else self.talk_place.listed)(self.session_tree.path)}

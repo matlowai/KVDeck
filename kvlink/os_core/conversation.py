@@ -38,6 +38,9 @@ class Conversation:
         self._from = ""  # the node that comes first since others had to leave
         self._told = 0
         self.behind: set[str] = set()  # the files that the answers which go along rest on
+        self.found: set[str] = set()  # files whose text the tools have given to the answer that is being made
+        self._own_doing: set[str] = set()  # of these, hidden by a text that the model itself has written
+        self._begins: str | None = None  # the first question of the talk whose yeses are known, "" for one that begins
         self._left_out = 0  # so many answers rest on a file that is hidden now
         self._asked: list[str] | None = None  # the open question, and what the person has added to it
         self.kept_as: dict[str, str] = {}  # a question whose files stand in it as text, and how it is kept
@@ -55,10 +58,25 @@ class Conversation:
 
     # What goes along
 
+    def begin_anew(self) -> None:
+        self.anew, self._begins = True, None
+        self._rt.tools.other_talk()
+
+    def goes_on(self) -> None:
+        """/switch: with the yeses of the talk that it goes to."""
+        self.anew, self._begins = False, None
+
     def new_question(self, text: str, max_tokens: int = DEFAULT_THINKING_MAX_TOKENS) -> None:
         """`text`: all that is sent as the question. Called once for a question, not for each round of tools."""
         self.turns, self.tokens, self.gone, self.behind = [], 0, 0, set()
+        self.found, self._own_doing = set(), set()
+        self._rt.tools.new_answer()
         nodes = self._nodes()
+        begins = nodes[0].node_id if nodes else ""
+        if nodes and begins != self._begins and self._begins != "":  # `kvdeck chat -c` or /switch: what this talk had been given is known again
+            kept = nodes[-1].kv_manifest or {}
+            self._rt.tools.other_talk(kept.get("given") or (), kept.get("by_yes") or ())
+        self._begins = begins
         if not nodes:
             self._from, self._told = "", 0
             return
@@ -105,6 +123,23 @@ class Conversation:
         self._left_out = len(out)
         self.behind = set().union(*(of for i, of in files.items() if i not in out))
         return out
+
+    def rests_on(self, tool: str, result: Mapping[str, Any]) -> None:
+        """A tool has given this to the answer that is being made."""
+        self.found |= self._rt.tools.just_named | self._rt.tools.just_shown
+        self._own_doing |= self.found.intersection(result.get("deleted_files") or ())  # by its command, or moved, into a hidden folder perhaps
+        if result.get("ok") is False:
+            return
+        rows = [result] if tool in ("read", "write", "edit") else result.get("hits") or () if tool == "mem.search" else ()
+        files = {str(r["path"]).partition("::")[0] for r in rows if isinstance(r, Mapping) and r.get("path")}
+        self.found |= files
+        if tool in ("write", "edit"):  # a tag in what it writes can hide the file. Nobody has taken anything away from the model then
+            self._own_doing |= {f for f in files if not self._rt.tools.may_refresh(f)}
+
+    def hidden_by_now(self) -> set[str]:
+        """Right before a request: files that are hidden from models by now, and whose text is behind the earlier answers or in what the
+        tools have given to this one."""
+        return {f for f in (self.behind | self.found) - self._own_doing if not self._rt.may_tell_of(f)} | self._rt.tools.printed_and_hidden_now()
 
     def _beside(self, text: str) -> int:
         """Tokens of everything else that is sent."""

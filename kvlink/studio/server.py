@@ -1455,7 +1455,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     limit=limit,
                     view=view,
                     include_hashes=include_hashes,
-                    include_ignored=(qs.get("include_ignored") or [""])[0].strip().lower() not in ("0", "false", "no"),
+                    include_ignored=False if (qs.get("include_ignored") or [""])[0].strip().lower() in ("0", "false", "no") else None,
                     rest=rest,
                 ),
                 **({"rest": rest} if rest is not None else {}),
@@ -1499,11 +1499,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(404, {"ok": False, "error": str(e)})
             return
 
+        if path == "/api/studio/switches":  # agents may read how they stand; only the person turns them (POST)
+            self.send_json(200, {"ok": True, "switches": self.kernel.guardrails.switches.all(), "damage": self.kernel.guardrails.switches.damage})
+            return
+
         if path == "/api/studio/file":
             rel = (qs.get("path") or [""])[0]
             view = self._resolve_caller_view(qs)
             try:
-                self.send_json(200, self.kernel.read_file(rel, actor=view.principal, view=view))
+                self.send_json(200, self.kernel.read_file(rel, actor=view.principal, view=view, own=(qs.get("own") or [""])[0] == "1"))
             except CutUnclear as e:
                 self._send_cut_question(e, view)
             except FileNotFoundError:
@@ -2722,6 +2726,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     expected_revision=int(exp_rev) if exp_rev is not None else None,
                     expected_hash=str(exp_hash) if exp_hash is not None else None,
                     preserve_slot=preserve_slot,
+                    own=body.get("own") is True,
                 )
                 self.send_json(200, res)
             except RevisionConflictError as e:
@@ -3596,6 +3601,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(200 if res.get("ok", True) else int(res.get("status") or 409), res)
             except (ValueError, TypeError) as e:
                 self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_STUDIO_CONFIG"})
+            return
+
+        if path == "/api/studio/switches":
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Only the person turns these settings", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.send_json(200, self.kernel.turn_switch(str(body.get("key") or ""), body.get("on"), str(body.get("where") or "project"), anew=body.get("anew") is True))
+            except (ValueError, OSError) as e:
+                self.send_json(400, {"ok": False, "error": str(e), "code": "INVALID_SWITCH"})
             return
 
         if path == "/api/studio/config/preset":

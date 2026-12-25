@@ -644,7 +644,8 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "auto: KVDeck's own agent runs its commands without asking, and Undo takes back what they did to the files of the project. You are still "
             "asked before a command whose words show that it sends something away, touches hidden files, deletes or writes outside of the project, "
             "takes the rights of the administrator, installs for the whole computer or ends other programs. KVDeck does not look into scripts. "
-            "ask: before each command, except those that only look, such as ls or git status."
+            "ask: before each command, except those that only look, such as ls or git status. "
+            "In kvdeck chat too: with auto it runs all commands, and asks before the model reads an output that holds text of a hidden file."
         ),
     ),
     ConfigField(
@@ -1174,6 +1175,13 @@ class RuntimeConfigStore:
         if key == "compose_mode":
             return self.compose_setting()
         return self._values[key]
+
+    def on_disk(self, key: str) -> Any:
+        """A setting as the file has it now. For `kvdeck chat`: Studio can change it meanwhile."""
+        now = RuntimeConfigStore()
+        now._path = self._path
+        now._load()
+        return now._values[key]
 
     def update(self, patch: Mapping[str, Any]) -> dict[str, Any]:
         self._read_compose_mode()  # or saving another setting would put back an older mode

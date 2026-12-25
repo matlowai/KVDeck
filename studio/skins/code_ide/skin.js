@@ -716,8 +716,8 @@ export async function mount(sdk, container, ctx) {
       tierEl.hidden = false;
       tierEl.className = `ide-status-memory${brick ? " is-loaded" : ""}`;
       const asText = brick?.residency === "TEXT_ONLY"; // this server stores nothing
-      tierEl.textContent = brick ? `${asText ? "Goes along with each question" : "In the model's memory"}: ${Number(brick.tokens).toLocaleString()} tokens` : "Not loaded";
-      tierEl.title = brick ? `Tier ${tier}` : "The model can still find this file and read it when a question needs it";
+      tierEl.textContent = brick ? `${asText ? "Goes along with each question" : "In the model's memory"}: ${Number(brick.tokens).toLocaleString()} tokens` : currentFile.hidden ? "Hidden from models" : "Not loaded";
+      tierEl.title = brick ? `Tier ${tier}` : currentFile.hidden || "The model can still find this file and read it when a question needs it";
       btnHot.textContent = brick ? "Take out of memory" : "Load into memory";
       btnHot.title = brick ? "The file stays on the disk. The model can read it again when it needs it (Evict)" : "The model reads this file now and keeps it in its memory (Hot T2)";
       const [text, title] = AGENT_MAY[currentFile.mode] || ["", ""];
@@ -745,6 +745,7 @@ export async function mount(sdk, container, ctx) {
         mode: data.mode,
         brick_id: data.brick_id,
         kv_tier: data.kv_tier,
+        hidden: data.hidden || "",
       };
       highlightRange = null;
       const text = left ? left.text : data.content;

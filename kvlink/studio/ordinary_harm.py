@@ -299,11 +299,19 @@ def started(pid: int) -> None:
         _started[pid] = stat[3]
 
 
-def _stat(pid: int) -> Optional[tuple[int, int, int, int]]:
-    """Of a program: its parent, its group, its session, and when it began."""
+class Program(NamedTuple):
+    above: int  # its parent
+    group: int
+    session: int
+    start: int  # when it began, in ticks since the computer started
+    over: bool  # it has ended, and only its parent has not looked yet
+
+
+def _stat(pid: int) -> Optional[Program]:
     with contextlib.suppress(OSError, ValueError, IndexError):
-        said = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()
-        return int(said[1]), int(said[2]), int(said[3]), int(said[19])
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            said = f.read().rpartition(b")")[2].split()
+        return Program(int(said[1]), int(said[2]), int(said[3]), int(said[19]), said[0] == b"Z")
     return None
 
 

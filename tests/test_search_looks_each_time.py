@@ -63,7 +63,7 @@ def test_rules_are_asked_only_about_what_changed(make, monkeypatch: pytest.Monke
     names(k, "ash_tree")
     asked: list[str] = []
     real = k.guardrails.evaluate_path_mode
-    monkeypatch.setattr(k.guardrails, "evaluate_path_mode", lambda p: asked.append(p) or real(p))
+    monkeypatch.setattr(k.guardrails, "evaluate_path_mode", lambda p, *own: asked.append(p) or real(p, *own))
     os.utime(k.workspace_root / "app.py", (1, 1))
     k._sync_mem_search_index()
     assert set(asked) == {"app.py"}

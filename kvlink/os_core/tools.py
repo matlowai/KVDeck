@@ -23,9 +23,10 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.edits_made import ALREADY, EditsMade, not_to_make
+from kvlink.git_safe import ignored_paths
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names, walk_place
 from kvlink.shown_name import name_meant, shown_name
 
@@ -35,6 +36,7 @@ from .footprint_memoizer import PytestSubprocessMemoizer, parse_memoizable_pytes
 if TYPE_CHECKING:
     from kvlink.studio.cuts import CutList
     from kvlink.studio.guardrails import GuardrailsEngine
+    from kvlink.studio.hidden_output import HiddenOutput
 
 _BASH_SCAN_SKIP_DIRS = frozenset({
     ".git",
@@ -342,6 +344,18 @@ class WorkspaceKVTools:
         self._rules = rules
         self._cuts: Optional["CutList"] = None
         self.named: set[str] = set()  # hidden files that the person has loaded by naming them, in this chat
+        self.asks_first: Callable[[], bool] = lambda: False  # the setting "Commands of the coding agent"
+        self.just_named: set[str] = set()  # of these, by a yes to a question while this answer is made
+        self.given: set[str] = set()  # hidden files that nobody can load, and whose text in an output the person lets the model read
+        self.by_yes: set[str] = set()  # of `named`: by a yes to a question and not by /mount. It ends with the talk
+        self.just_shown: set[str] = set()  # files whose text a command has shown the model while this answer is made
+        self._no: set[str] = set()  # files that the person has said no to while this answer is made
+        self._yes_to_all = False  # commands of this answer
+        self._made_by_commands: set[str] = set()  # what stands there can be a copy of a hidden file
+        self._output: Optional["HiddenOutput"] = None
+        self._sizes: dict[str, int] = {}  # of the files at the last command
+        self._printed: list[tuple[str, frozenset[str]]] = []  # outputs that this answer has got, and what was hidden then
+        self._hiding: Any = None  # `what_hides` when they were looked at last
         self._on_mount_file = on_mount_file
         self._on_patch_file = on_patch_file
         self._on_before_write = on_before_write
@@ -354,6 +368,9 @@ class WorkspaceKVTools:
         self._touched_files: set[str] = set()
         self.known: dict[str, str] = {}  # file -> `text_sha` of the text that the model had of it last: read, loaded or written by itself
         self._edits_made = EditsMade()
+        self._over: list[Any] = []  # commands (`CommandOver`) of which nobody has said yet what they left running
+        self._no_bash_now = threading.Event()
+        self._no_bash_now.set()
         self.enable_pytest_memo: bool = bool(enable_pytest_memo)
         self.pytest_memoizer: Optional[PytestSubprocessMemoizer] = (
             PytestSubprocessMemoizer(self.workspace_root) if self.enable_pytest_memo else None
@@ -375,6 +392,12 @@ class WorkspaceKVTools:
     def may_refresh(self, rel_path: str) -> bool:
         """As `may_load` for a model, and also a file that the person has named: it belongs to the talk."""
         return self.may_load(rel_path) or rel_path in self.named and self.may_load(rel_path, person=True)
+
+    def git_ignored(self) -> frozenset[str]:
+        """What is left out of lists and search because Git ignores it, with the switch `hide_git_ignored` on. Files that the person has named stay."""
+        if not self.rules.switches.on("hide_git_ignored"):
+            return frozenset()
+        return frozenset(i for i in ignored_paths(self.workspace_root) if not any(n == i or n.startswith(i + "/") for n in self.named))
 
     def may_enter(self, folder: str) -> bool:
         """Whether there can be a file in this folder that a model may see."""
@@ -504,6 +527,7 @@ class WorkspaceKVTools:
         kv_info: Optional[dict[str, Any]] = None
         if person and not self.may_load(rel_str):  # one that is hidden only later is not meant by this
             self.named.add(rel_str)
+            self.by_yes.discard(rel_str)
         if mount_to_kv:
             kv_info = self._on_mount_file(rel_str, text)
 
@@ -907,6 +931,8 @@ class WorkspaceKVTools:
         abort_event: Optional[threading.Event] = None,
     ) -> tuple[int, str, str, bool]:
         """Run `bash -lc` in a new session, streaming stdout/stderr chunks and honoring `abort_event` via `os.killpg`."""
+        from kvlink.studio.terminals import CommandOver  # here, to keep the import of this module light
+
         proc = subprocess.Popen(
             ["bash", "-lc", command],
             cwd=str(self.workspace_root),
@@ -916,6 +942,15 @@ class WorkspaceKVTools:
             start_new_session=True,
             bufsize=0,
         )
+        self._no_bash_now.clear()
+        shell = CommandOver(proc.pid)
+
+        def ended() -> bool:
+            if proc.poll() is None:
+                return False
+            shell.shell_ended()
+            return True
+
         stdout_parts: list[str] = []
         stderr_parts: list[str] = []
         out_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -956,7 +991,7 @@ class WorkspaceKVTools:
 
                 keys = sel.get_map()
                 if not keys:
-                    if proc.poll() is not None:
+                    if ended():
                         break
                     time.sleep(min(0.02, remaining))
                     continue
@@ -964,7 +999,7 @@ class WorkspaceKVTools:
                 wait_s = min(0.05, remaining)
                 events = sel.select(timeout=wait_s)
                 if not events:
-                    if proc.poll() is not None and not sel.get_map():
+                    if ended() and not sel.get_map():
                         break
                     continue
 
@@ -1001,6 +1036,10 @@ class WorkspaceKVTools:
                             except Exception:
                                 pass
         finally:
+            proc.poll()
+            shell.shell_ended()
+            self._over = [*(CommandOver.that_go_on(self._over) if len(self._over) > 50 else self._over), shell]  # each holds a handle
+            self._no_bash_now.set()
             for key in list(sel.get_map().values()):
                 try:
                     sel.unregister(key.fileobj)
@@ -1047,6 +1086,16 @@ class WorkspaceKVTools:
         exit_code = int(proc.returncode) if proc.returncode is not None else (-15 if aborted else 0)
         return exit_code, "".join(stdout_parts), "".join(stderr_parts), aborted
 
+    def left_running(self) -> str:
+        """One line about what the commands since the last call have started and what still runs, with the way to end it. Empty: nothing."""
+        self._no_bash_now.wait(2.0)  # after Ctrl-C the command is just being ended
+        over, self._over = self._over, []
+        if not over:
+            return ""
+        from kvlink.studio.terminals import CommandOver
+
+        return CommandOver.one_line(over)
+
     def bash(
         self,
         command: str,
@@ -1054,8 +1103,11 @@ class WorkspaceKVTools:
         timeout: int = 120,
         on_output: Optional[Callable[[str], Any]] = None,
         abort_event: Optional[threading.Event] = None,
+        on_question: Optional[Callable[[dict[str, Any]], str]] = None,
     ) -> dict[str, Any]:
-        """Run a workspace shell command with live chunk streaming, cooperative abort (`os.killpg`), and KV auto-refresh."""
+        """Run a workspace shell command with live chunk streaming, cooperative abort (`os.killpg`), and KV auto-refresh.
+
+        `on_question` asks the person and gives back "yes", "all", "no", or "" when nobody has answered. None: nobody is there."""
         if abort_event is not None and abort_event.is_set():
             return {
                 "ok": False,
@@ -1075,6 +1127,9 @@ class WorkspaceKVTools:
             if veto is not None:
                 return veto
 
+        if no := self._not_allowed(command, on_question):
+            return {"ok": False, "tool": "bash", "command": command, "error": no}
+
         # Phase 2.4: Opt-in FootprintMemoizedTestRunner fast-path for standard `pytest` commands
         parsed_pytest: Optional[dict[str, Any]] = None
         if self.enable_pytest_memo and self.pytest_memoizer is not None:
@@ -1082,6 +1137,8 @@ class WorkspaceKVTools:
             if parsed_pytest is not None:
                 hit = self.pytest_memoizer.try_lookup(parsed_pytest)
                 if hit is not None:
+                    stats = self._snapshot_workspace_stats()
+                    said, said_too = self._for_the_model(command, str(hit["stdout"]), str(hit["stderr"]), stats, self._hidden_of(stats), on_question)
                     if on_output is not None:
                         if hit.get("stdout"):
                             try:
@@ -1098,8 +1155,8 @@ class WorkspaceKVTools:
                         "tool": "bash",
                         "command": command,
                         "exit_code": hit["exit_code"],
-                        "stdout": hit["stdout"],
-                        "stderr": hit["stderr"],
+                        "stdout": said,
+                        "stderr": said_too,
                         "memoized_pytest_hit": True,
                         "footprint_files": [f for f in hit["footprint_files"] if self.may_refresh(f)],
                         "cache_key": hit["cache_key"],
@@ -1110,7 +1167,10 @@ class WorkspaceKVTools:
 
         before_stats = self._snapshot_workspace_stats()
         # asked now: a file that is gone afterwards can no longer say by its tags that it was hidden
-        hidden_before = {rel for rel in before_stats if not self.may_refresh(rel)}
+        rules_before = self.rules.what_hides()
+        self._hiding = self._hiding or rules_before
+        hidden_before = self._hidden_of(before_stats)
+        self._output_check.note(hidden_before)
         tracked_before_hashes = {
             rel: _hash_file_bytes(self.workspace_root / rel)
             for rel in self._collect_tracked_rel_paths()
@@ -1205,6 +1265,13 @@ class WorkspaceKVTools:
                 not_loaded.append(str(exc))
             (created_files if old_st is None else refreshed_files).append(rel)
 
+        put_there = {rel for rel, st in after_stats.items() if st is not None and before_stats.get(rel) != st and not self.may_refresh(rel)}  # moved into a hidden folder, say
+        self._made_by_commands.update(created_files, refreshed_files, put_there)
+        hidden = hidden_before | put_there
+        if self.rules.what_hides() is not rules_before:  # the person has hidden something while the command ran
+            hidden |= self._hidden_of(after_stats)
+        stdout_txt, stderr_txt = self._for_the_model(command, stdout_txt, stderr_txt, after_stats, hidden, None if aborted else on_question)
+
         # Fail-closed soundness: if a memoized pytest command mutated workspace files on disk, evict its cache entry!
         if memo_run is not None and (refreshed_files or created_files or deleted_files):
             if self.pytest_memoizer is not None and parsed_pytest is not None:
@@ -1236,6 +1303,108 @@ class WorkspaceKVTools:
             res_out["footprint_files"] = [f for f in memo_run.get("footprint_files") or [] if self.may_refresh(f)]
             res_out["cache_key"] = str(memo_run.get("cache_key") or "")
         return res_out
+
+    # Text of hidden files in what a command printed. What was really printed decides (`hidden_output`), as in the Studio.
+
+    @property
+    def _output_check(self) -> "HiddenOutput":
+        if self._output is None:
+            from kvlink.studio.hidden_output import HiddenOutput  # here, to keep the import of this module light
+
+            self._output = HiddenOutput(self.workspace_root)
+        return self._output
+
+    def _hidden_of(self, stats: Mapping[str, Any]) -> set[str]:
+        with self.rules.one_look():
+            return {rel for rel in stats if not self.may_refresh(rel)}
+
+    def _not_allowed(self, command: str, on_question: Optional[Callable[[dict[str, Any]], str]]) -> str:
+        """With the setting on "ask": why this command does not run, for the model, or nothing."""
+        from kvlink.studio.ordinary_harm import only_looks
+
+        if self._yes_to_all or not self.asks_first() or only_looks(command):
+            return ""
+        said = on_question({"about": "command", "command": command, "files": [], "text": f"The model wants to run this command:\n{command}"}) if on_question else ""
+        self._yes_to_all = said == "all"
+        if said in ("yes", "all"):
+            return ""
+        return "The person did not allow this command. It was not run." if said else (
+            "Nobody answered the question whether this command may run. It was not run. That is not a no.")
+
+    def _for_the_model(
+        self, command: str, stdout: str, stderr: str, stats: Mapping[str, Any], hidden: set[str], on_question: Optional[Callable[[dict[str, Any]], str]],
+    ) -> tuple[str, str]:
+        """What a model may read of an output: a search without the lines of hidden files; all else as it is, unless it holds text of one. Then
+        the person is asked. A yes holds for these files and this talk."""
+        from kvlink.studio.hidden_output import LEFT_OUT, CommandFiles, ends, ends_without, files_shown
+
+        self._sizes = {rel: st[1] for rel, st in stats.items() if st is not None}
+        hidden = hidden - self.given
+        files = CommandFiles(self.workspace_root, self.rules, lambda rel: rel in self.given or self.may_refresh(rel), _BASH_SCAN_SKIP_DIRS, sorted(hidden))
+        hidden.update(files.hidden_named(command))  # also where the picture of the folder does not reach
+        stdout, _ = self._output_check.without_lines(command, stdout, hidden, (f for _, _, places in files.pieces(command) for f in places))
+
+        look = self._open_files(hidden)
+
+        def holds(text: str) -> list[str]:
+            return self._output_check.shown(text, sorted(hidden), look, command, files)
+
+        shown = holds(f"{stdout}\n{stderr}")
+        look.again()
+        if shown and (less := ends_without(stdout, stderr, holds)) is not None:
+            (stdout, stderr), shown = less, []
+        if shown:
+            if self._no.issuperset(shown):
+                return LEFT_OUT, ""
+            some = ", ".join(map(shown_name, shown[:3])) + (f" and {len(shown) - 3} more" if len(shown) > 3 else "")
+            text = f"What this command printed holds text of {some}, hidden from models. May the model read it? A yes holds for this talk."
+            said = on_question({"about": "output", "command": command, "files": shown, "text": text}) if on_question is not None else ""
+            if said not in ("yes", "all"):
+                self._no.update(shown if said == "no" else ())
+                return LEFT_OUT, ""
+            may = {rel for rel in shown if self.may_load(rel, person=True)}
+            self.by_yes |= may - self.named
+            self.named |= may
+            self.just_named |= may
+            self.given |= set(shown) - may
+            hidden -= {*shown}
+        self._hiding = self._hiding or self.rules.what_hides()
+        for text in filter(None, (stdout, stderr)):  # the model gets less than this of each
+            self._printed.append((ends(text), frozenset(hidden)))
+        self.just_shown |= files_shown(command, f"{ends(stdout)}\n{ends(stderr)}", files, self._sizes.keys() - hidden - self.given)
+        return stdout, stderr
+
+    def _open_files(self, hidden: Collection[str]) -> Any:
+        from kvlink.studio.hidden_output import OpenFiles
+
+        sizes = {rel: size for rel, size in self._sizes.items() if rel not in hidden and rel not in self._made_by_commands}
+        written = [rel for rel in self._made_by_commands if rel in self._sizes and rel not in hidden and not self.has_cut(rel)]
+        return OpenFiles(self.workspace_root, sizes, lambda rel: self._open_part(rel) if self.has_cut(rel) else None, written)
+
+    def _open_part(self, rel: str) -> str:
+        try:
+            return self.text_of(rel, self.workspace_root / rel)
+        except CutWaits:
+            return ""
+
+    def new_answer(self) -> None:
+        self._printed, self._hiding, self._yes_to_all, self.just_named, self.just_shown, self._no = [], None, False, set(), set(), set()
+
+    def other_talk(self, given: Iterable[str] = (), by_yes: Iterable[str] = ()) -> None:
+        """What the person has let the model read of hidden files holds for one talk. These are the yeses of the one that begins or goes on now."""
+        self.named -= self.by_yes
+        self.given, self.by_yes = set(given), set(by_yes)
+
+    def printed_and_hidden_now(self) -> set[str]:
+        """Files that are hidden since a command of this answer has printed their text."""
+        if not self._printed or (now := self.rules.what_hides()) is self._hiding:
+            return set()
+        hidden = self._hidden_of(self._sizes) - self.given
+        look = self._open_files(hidden)
+        moved = self._made_by_commands  # by the model itself, into a hidden folder perhaps: nobody has taken anything away from it
+        out = {f for text, before in self._printed for f in self._output_check.shown(text, sorted(hidden - before - moved), look)}
+        self._hiding = self._hiding if out else now
+        return out
 
     def mcp_discover(
         self,

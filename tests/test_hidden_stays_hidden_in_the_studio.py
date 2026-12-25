@@ -9,7 +9,7 @@ from typing import Any, Iterator
 import pytest
 
 from kvlink.studio.adapters import OpenAIFallbackAdapter
-from kvlink.studio.guardrails import GuardrailsEngine
+from kvlink.studio.guardrails import GuardrailsEngine, goes_by_name
 from kvlink.studio.hidden_marks import born
 from kvlink.studio.kernel import CallerView, StudioKernel
 from test_cuts import no_graphics_card  # noqa: F401
@@ -76,7 +76,7 @@ def test_locked_by_hand_and_renamed_before_the_next_question(s: Studio, who: str
         now = json.dumps(s.k.dispatch_tool_call("read_workspace_file", {"path": name}, actor="agent", view=CallerView(principal="agent", view_id="agent")), default=str)
     assert WORD not in now
     s.k.list_files(actor="human", include_hashes=False)
-    assert [n["text"] for n in s.k.guardrails.followed_notices()] == [f"{new} stays hidden from models. It was {old}."]
+    assert [n["text"] for n in s.k.guardrails.followed_notices()] == [f"{new} stays hidden from models. It was {old}. {goes_by_name([new])}"]
 
 
 def test_a_name_that_fits_no_file_is_looked_for_once(s: Studio, monkeypatch: pytest.MonkeyPatch) -> None:

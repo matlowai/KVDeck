@@ -8,7 +8,7 @@ export const files = {
   lastStep: (path) => requestJson(`/api/studio/undo?path=${encodeURIComponent(path)}`).then((r) => r.step),
   takeBack: (eventId) => requestJson("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
   /** An editor has one sign for the end of a line, whatever the file has. Saving puts the file's own back. */
-  read: (path) => requestJson(`/api/studio/file?path=${encodeURIComponent(path)}`)
+  read: (path) => requestJson(`/api/studio/file?path=${encodeURIComponent(path)}&own=1`)
     .then((r) => (typeof r?.content === "string" ? { ...r, content: r.content.replace(/\r\n?/g, "\n") } : r)),
   write: (path, content, opts = {}) =>
     requestJson("/api/studio/file", {
@@ -16,6 +16,7 @@ export const files = {
       body: {
         path,
         content,
+        own: true, // the person opens and saves files with passwords too; models still do not get them
         auto_mount_hot: opts.autoMountHot !== false,
         expected_revision: opts.expectedRevision ?? null,
         expected_hash: opts.expectedHash ?? null,

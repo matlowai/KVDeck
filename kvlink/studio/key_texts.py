@@ -7,7 +7,7 @@ the name of the setting and the key, or the lines of a certificate. So a note of
 agent that acts as the person. By text: a program that disguises a key before it prints it is not noticed. Nor is a key that is only letters
 or only digits: such values (`POSTGRES_PASSWORD=postgres`, `MAX_TOKENS=262144`) stand in ordinary output too.
 
-All of it is one setting of the person, `hides_keys`. In many projects the keys open nothing real, and an agent may well have them.
+All of it is one switch of the person, `hide_keys` (`kvlink.switches`). In many projects the keys open nothing real, and an agent may well have them.
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ from kvlink.studio.mcp_connector import stored_keys, without_keys
 
 NOT_SHOWN = "[a key, not shown]"
 LINE_NOT_SHOWN = "[a line of a hidden file, not shown]"
-SETTING = "hide_keys"  # "off", or nothing
 _PATTERNS = tuple(sorted(USUAL_SECRETS))
 _ENDINGS = (".example", ".sample", ".template", ".dist")  # beside `.env`: what stands there too is no secret
 _LARGEST = 1 << 20
@@ -38,9 +37,8 @@ _ORDINARY = re.compile(r"[A-Za-z ]*|(?:~|\.{0,2})/[\w./ -]*")  # words, or a pla
 
 
 def hides_keys(kernel: Any) -> bool:
-    """The one place that says whether keys are kept from outside agents. On, unless the person has switched it off for this project. It is kept in
-    the state folder and not among the project's rules, which can come from somebody else."""
-    return kernel.time_machine.get_meta(SETTING) != "off"
+    """Whether keys are kept from outside agents: on, unless the person has switched it off."""
+    return kernel.guardrails.switches.on("hide_keys")
 
 
 def holds_keys(rel_posix: str) -> bool:
@@ -60,6 +58,12 @@ def value_of(said: str) -> str:
     said = said.strip()
     in_quotes = re.match(r"""(['"])(.*?)\1\s*(?:#.*)?$""", said)
     return in_quotes[2] if in_quotes else re.split(r"\s#", said)[0].strip().strip("'\"")
+
+
+def tells_something(name: str, value: str) -> bool:
+    """Whether the value of a setting, without its name, is something that only this file says: it is called a key or the like, looks like one, holds a
+    password, or is a sentence. `us-east-1`, `gpt-4o-mini` and `Europe/Berlin` stand in many texts."""
+    return bool(_CALLED_SECRET.search(name) or _LIKE_A_KEY.search(value) or _IN_ADDRESS.search(value) or value.count(" ") >= 2)
 
 
 def _is_prose(line: str) -> bool:

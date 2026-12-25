@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Collection, Mapping, Optional
 
 COMMANDS = frozenset({
     "add", "cat-file", "commit", "diff", "hash-object", "ls-files", "ls-tree", "read-tree", "rev-parse", "show", "status", "update-index", "write-tree",
@@ -154,3 +154,29 @@ def new(folder: Path | str, message: str, env: Mapping[str, str]) -> None:
     subprocess.run([_program(), "init", "-q"], cwd=folder, env=_env(), capture_output=True, timeout=15)
     run(folder, "add", "-A", timeout=30)
     run(folder, "commit", "-q", "-m", message, env=env, timeout=30)
+
+
+def ignored_paths(folder: Path | str) -> frozenset[str]:
+    """Files and whole folders that Git ignores here. Empty when this is no usable Git checkout."""
+    try:
+        got = run(folder, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", timeout=5)
+        got.check_returncode()
+        out = got.stdout.decode("utf-8", errors="surrogateescape")
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    paths = frozenset(p.rstrip("/") for p in out.split("\0") if p)
+    return frozenset() if paths & {"", "."} else paths  # the workspace itself is ignored: hide nothing
+
+
+def is_ignored(name: str, ignored: Collection[str]) -> bool:
+    """Whether this name, or a folder that it is in, is one of `ignored`."""
+    while name and ignored:
+        if name in ignored:
+            return True
+        name = name.rpartition("/")[0]
+    return False
+
+
+def ignored_for(named: str, ignored: frozenset[str]) -> frozenset[str]:
+    """What a search in the folder `named` leaves out. Whoever names a folder that Git ignores wants to look into it, so then nothing."""
+    return frozenset() if is_ignored(named.strip("/ "), ignored) else ignored

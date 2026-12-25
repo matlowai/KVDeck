@@ -291,13 +291,14 @@ export function createStudioSDK() {
       list: (prefix = "") => apiFetch(`/api/studio/files?prefix=${encodeURIComponent(prefix)}`),
       lastStep: (path) => apiFetch(`/api/studio/undo?path=${encodeURIComponent(path)}`).then((r) => r.step),
       takeBack: (eventId) => apiFetch("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
-      read: (path) => apiFetch(`/api/studio/file?path=${encodeURIComponent(path)}`),
+      read: (path) => apiFetch(`/api/studio/file?path=${encodeURIComponent(path)}&own=1`),
       write: (path, content, opts = {}) =>
         apiFetch("/api/studio/file", {
           method: "PUT",
           body: {
             path,
             content,
+            own: true,
             auto_mount_hot: opts.autoMountHot !== false,
             expected_revision: opts.expectedRevision ?? null,
             expected_hash: opts.expectedHash ?? null,
@@ -678,6 +679,9 @@ export function createStudioSDK() {
           body: { mode },
         }),
     },
+
+    /** What models get to see (`kvlink/switches.py`). */
+    switches: (_path, opts) => apiFetch("/api/studio/switches", opts),
 
     config: {
       get: (answerWith = "") => apiFetch(answerWith ? `/api/studio/config?answer_with=${encodeURIComponent(answerWith)}` : "/api/studio/config"),

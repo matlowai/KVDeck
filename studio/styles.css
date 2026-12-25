@@ -10493,3 +10493,10 @@ body.chat-first-mode:not(.arena-cinema-mode):not(.timeline-focus-mode) .pane-rig
 .sampling-row > input { width: 96px; }
 .sampling-why { flex-basis: 100%; }
 .sampling-panel ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* What models get to see: the card of version 2 (switches_card.js) in the Guard panel */
+#guard-switches { font-size: 11.5px; margin-bottom: 8px; }
+#guard-switches .subcard-title { font-weight: 600; margin-bottom: 4px; }
+#guard-switches .setting-row { display: flex; gap: 8px; justify-content: space-between; align-items: flex-start; padding: 6px 0; border-top: 1px solid var(--border); }
+#guard-switches .setting-row-title { font-weight: 600; }
+#guard-switches .setting-row-desc { color: var(--text-muted); }

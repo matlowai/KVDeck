@@ -35,6 +35,7 @@ from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
 from kvlink.studio import agent_shell
+from kvlink.studio.terminals import CommandOver
 from kvlink.studio.terminals import possible as terminals_possible
 from kvlink.studio.agent_runs import NOT_LOOKED_AT, OUTPUT, Run, Texts, whole
 from kvlink.studio.cut_note import cut_middle
@@ -42,6 +43,7 @@ from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.edit_miss import edit_miss
 from kvlink.studio.git_reading import git_may_change, git_state
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
+from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
@@ -57,6 +59,7 @@ from kvlink.os_core.coherency_kernel import (
     extract_changed_ast_signature,
     format_declarative_tool_notice,
 )
+from kvlink import git_safe
 from kvlink.edits_made import ALREADY, EditsMade, not_to_make
 from kvlink.folder_walk import LIST_LIMIT, PICTURE_LIMIT, SEARCH_LIMIT, walk_names, walk_place
 
@@ -318,6 +321,7 @@ class CodingToolbox:
         self.command_run_count: int = 0
         self.mutated_paths_since_last_test: set[str] = set()
         self.read_files: set[str] = set()  # whose text the model got from a tool; it is sent again with every request
+        self._shown_by_command: set[str] = set()  # files whose text the last command has printed for the model
         self.moved_files: set[str] = set()  # those of them that the agent itself then deleted, moved or gave another chapter
 
     def tool_specs(self, *, include_kv_tools: bool = False) -> list[dict[str, Any]]:
@@ -693,7 +697,8 @@ class CodingToolbox:
         before = {f: self._state_of(f) for f in self.read_files}
         result = self._execute(name, args)
         tname = str(name or "").strip()
-        read_now = self.kernel.in_the_project(files_read_by(tname, dict(args or {}), result))
+        read_now = self.kernel.in_the_project(files_read_by(tname, dict(args or {}), result)) | self._shown_by_command
+        self._shown_by_command = set()
         self.read_files |= read_now
         if self.run is not None:
             self.run.read |= read_now
@@ -782,9 +787,10 @@ class CodingToolbox:
         root = str(self.workspace_root)
         view = self._view()
         names, too_large = walk_names(root, _SCAN_SKIP_DIRS, LIST_LIMIT, source=git_source.source_in_built(root))
+        ignored = self.kernel.left_out_for_models(sub)
         matched: list[str] = []
         for rel in sorted(names):
-            if sub and not (rel == sub or rel.startswith(sub + "/")):
+            if sub and not (rel == sub or rel.startswith(sub + "/")) or git_safe.is_ignored(rel, ignored):
                 continue
             if patterns and not any(
                 fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(name.rpartition("/")[2], pat)
@@ -801,11 +807,13 @@ class CodingToolbox:
                 f"{len(matched):,} files match, too many for one list. A folder with a number stands for all files in it; "
                 f"list_files with this folder as subdir shows them, and a pattern finds names.\n{text}"
             )
+        note = self.kernel.said_of_left_out(ignored, sub, view)
         return {
             "ok": True,
             "tool": "list_files",
             "files": shown,
-            "raw_text": text + ("\n[Cut here: this folder is too large to look through all of it, so there may be more files that match.]" if too_large else ""),
+            "raw_text": text + ("\n[Cut here: this folder is too large to look through all of it, so there may be more files that match.]" if too_large else "")
+            + (f"\n{note}" if note else ""),
             "summary": f"Found {len(matched)} file(s)" + (f" in {shown_name(sub)}" if sub else ""),
             "mutated_paths": [],
         }
@@ -827,8 +835,9 @@ class CodingToolbox:
         view = self._view()
         root = str(self.workspace_root)
         names, too_large = walk_names(root, _SCAN_SKIP_DIRS, SEARCH_LIMIT, source=git_source.source_in_built(root))
+        ignored = self.kernel.left_out_for_models(sub)
         for rel in sorted(names):
-            if sub and not (rel == sub or rel.startswith(sub + "/")):
+            if sub and not (rel == sub or rel.startswith(sub + "/")) or git_safe.is_ignored(rel, ignored):
                 continue
             full = os.path.join(root, rel)
             if not os.path.isfile(full) or not self._may_see(rel, view):  # a pipe would never end
@@ -864,6 +873,8 @@ class CodingToolbox:
             )
         if too_large:
             raw_out += "\n[Cut here: this folder is too large to search all of it. Name a subdir to search in.]"
+        if note := self.kernel.said_of_left_out(ignored, sub, view):
+            raw_out += f"\n{note}"
         if waiting:
             raw_out += f"\n(not searched, because the person has to decide about a cut in them: {', '.join(map(shown_name, waiting[:20]))})"
         return {
@@ -1239,6 +1250,7 @@ class CodingToolbox:
 
         self._end_now = False
         covered = False  # by a yes for the whole run
+        allowed: Optional[set[str]] = None  # with a yes to just this command: the hidden files that the question named
         # Respect Studio Layer-1 Guardrails webmcp policy for `term.run_command`
         if not self.auto_approve_commands:
             pol = self.kernel.guardrails.get_webmcp_tier("term.run_command")
@@ -1247,6 +1259,7 @@ class CodingToolbox:
             covered = pol == "confirm" and not own and self.interactive_approvals and not self._stopped and self.kernel.agent_runs.covers(self.run, cmd_str)
             if pol == "confirm" and not own and not covered:
                 if self.interactive_approvals and hasattr(self.kernel, "request_tool_approval_blocking"):
+                    allowed = self.kernel.agent_runs.hidden_by_name(cmd_str)
                     asked = {"command": cmd_str, "timeout": int(timeout)}
                     approved = self._request_approval("term.run_command", asked)
                     if not approved:
@@ -1286,6 +1299,7 @@ class CodingToolbox:
         stderr_txt = ""
         proc: Optional[subprocess.Popen[str]] = None
         guard: Optional[subprocess.Popen[bytes]] = None
+        shell: Optional[CommandOver] = None
         keys = stored_keys()
         try:
             proc = subprocess.Popen(
@@ -1298,6 +1312,7 @@ class CodingToolbox:
                 start_new_session=True,
             )
             self._running = proc
+            shell = CommandOver(proc.pid, getattr(self.kernel._doing, "by", ""), self.run)
             ordinary_harm.started(proc.pid)
             guard = _ends_with_us(proc.pid)
             if self._stopped:
@@ -1325,6 +1340,7 @@ class CodingToolbox:
                     t_out.start()
                     t_err.start()
                     proc.wait(timeout=wait_s)
+                    shell.shell_ended()
                     t_out.join(timeout=2.0)
                     t_err.join(timeout=2.0)
                     stdout_txt = "".join(out_lines)
@@ -1354,6 +1370,8 @@ class CodingToolbox:
                 exit_code = 124
         finally:
             self._running = None
+            if shell is not None:
+                self.kernel.terminals.command_over(shell)
             if guard is not None:
                 with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
                     guard.communicate(b"\n", timeout=5)
@@ -1369,18 +1387,30 @@ class CodingToolbox:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         keys = {*keys, *stored_keys()}
         stdout_txt, stderr_txt = without_keys(stdout_txt, keys), without_keys(stderr_txt, keys)
-        hidden, printed = {*before_snap.hidden, *after_snap.hidden}, f"{stdout_txt}\n{stderr_txt}"
+        checked = covered or allowed is not None or self.may_show is not None
+        hides_keys = self.keys is not None and self.keys.on()
+        hidden = not_keys({*before_snap.hidden, *after_snap.hidden}, hides_keys).difference(allowed or ())
+        if checked:
+            stdout_txt = self.kernel.agent_runs.without_hidden_lines(cmd_str, stdout_txt, hidden.difference(self.may_show or ()))
+        printed = f"{stdout_txt}\n{stderr_txt}"
+        clean = lambda text: text  # noqa: E731
         if self.keys is not None:
             self.keys.look()
             own = set(rescan["created"]) | {c["path"] for c in rescan["changed"]}
             may_have = None if not covered and self.may_show is None else self.may_show or ()  # a yes to `cat .env` is one to its remarks
-            stdout_txt, stderr_txt = (self.keys.hide_from_output(t, lambda v: self._texts.shown(v, own), may_have) for t in (stdout_txt, stderr_txt))
-            hidden = not_keys(hidden, self.keys.on())
-        if (covered or self.may_show is not None) and (shown := self.kernel.agent_runs.shows_hidden(printed, hidden, self._texts, self.run)):
+            clean = lambda text: self.keys.hide_from_output(text, lambda v: self._texts.shown(v, own), may_have)  # noqa: E731
+        whole = stdout_txt, stderr_txt
+        stdout_txt, stderr_txt = map(clean, whole)
+        holds = lambda text: [n for n in self.kernel.agent_runs.shows_hidden(text, hidden, self._texts, self.run, cmd_str, hides_keys) if n not in (allowed or ())]  # noqa: E731
+        shown = holds(printed) if checked else []
+        if shown and self.command_chars == COMMAND_MAX_CHARS and (less := ends_without(*whole, holds)) is not None:
+            (stdout_txt, stderr_txt), shown = map(clean, less), []
+        if shown:
             if not (set(shown) <= set(self.may_show) if self.may_show is not None else self._request_approval(OUTPUT, {"command": cmd_str, "holds text of": shown})):
                 if self.may_show is not None:
                     self.held_back[cmd_str] = shown
-                stdout_txt, stderr_txt = "[KVDeck left the output out: it holds text of a file that is hidden from models. The command ran.]", ""
+                stdout_txt, stderr_txt = LEFT_OUT, ""
+        self._shown_by_command = self.kernel.agent_runs.files_shown(cmd_str, f"{ends(stdout_txt)}\n{ends(stderr_txt)}", set(after_snap))
         if callable(self.on_command_chunk):  # only now: what is left out for the model is no preview either
             for stream_name, text in (("stdout", stdout_txt), ("stderr", stderr_txt)):
                 for ln in text.splitlines(keepends=True):
@@ -1440,6 +1470,8 @@ class CodingToolbox:
         if self.log is not None and self.log.second:
             self.log.stopped = True
         self._stopped = True
+        if self.run is not None:
+            self.run.stopped = True
         self._end_it()
 
     def end_command(self) -> None:

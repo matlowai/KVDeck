@@ -19,7 +19,7 @@ import pytest
 
 from kvlink.os_core.tools import FileHidden, WorkspaceKVTools
 from kvlink.studio import guardrails, hidden_marks
-from kvlink.studio.guardrails import GuardrailsEngine
+from kvlink.studio.guardrails import GuardrailsEngine, goes_by_name
 from kvlink.studio.kernel import StudioKernel
 from kvlink.studio.server import StudioHTTPServer
 from test_hidden_from_models import TextOnly
@@ -272,7 +272,7 @@ def test_shown_and_renamed_again(make: Any) -> None:
     assert p.hidden(BOAT)
     p.g.show_it([BOAT])
     p.move(BOAT, "third.md")  # what is open is a name, so this one is asked about anew
-    assert p.lines() == ["third.md stays hidden from models. It was vault/plan.md."]
+    assert p.lines() == ["third.md stays hidden from models. It was vault/plan.md. Show it goes by the name: models may then see whatever is called third.md."]
     p.g.show_it(["third.md"])
     assert not p.hidden("third.md") and p.lines() == [] and p.start() and not p.hidden("third.md") and p.lines() == []
 
@@ -282,7 +282,7 @@ def test_the_line_comes_once(make: Any) -> None:
     p.move(PLAN, BOAT)
     assert p.g.followed_notices() == [] and p.hidden(BOAT)
     (line,) = p.g.followed_notices()
-    assert line["text"] == "notes/boat.md stays hidden from models. It was vault/plan.md." and line["button"] == "Show it"
+    assert line["text"] == f"notes/boat.md stays hidden from models. It was vault/plan.md. {goes_by_name([BOAT])}" and line["button"] == "Show it"
     p.g.seen_followed(line["body"]["paths"])
     assert p.lines() == [] and p.start() and p.lines() == []
     shutil.copyfile(p.root / BOAT, p.root / "notes/copy.md")
@@ -304,7 +304,7 @@ def test_many_at_once_are_shown_with_one_click(make: Any) -> None:
     (p.root / "old").rmdir()
     assert len(p.listed()) == 20
     (line,) = p.g.followed_notices()
-    assert line["text"].startswith("20 files stay hidden") and (line["button"], line["close_button"]) == ("Show them", "All right")
+    assert line["text"].startswith("20 files stay hidden") and "goes by the names" in line["text"] and (line["button"], line["close_button"]) == ("Show them", "All right")
     p.write("notes/later.md", "One that comes after the line was made\n")
     p.g.show_it(line["body"]["paths"])
     assert p.listed() == {} and p.lines() == [] and p.start() and p.listed() == {}
@@ -434,7 +434,7 @@ def test_names_that_are_written_oddly(make: Any) -> None:
         p = make({PLAN: BODY, "notes/axb.md": OTHER})
         p.move(PLAN, name)
         assert name in p.listed() and "notes/axb.md" not in p.listed()
-        assert p.lines() == ([] if "*" in name else [f"{unicodedata.normalize('NFC', name)} stays hidden from models. It was {PLAN}."])
+        assert p.lines() == ([] if "*" in name else [f"{(now := unicodedata.normalize('NFC', name))} stays hidden from models. It was {PLAN}. {goes_by_name([now])}"])
         p.saved_anew(name, OTHER * 2)
         assert p.hidden(name) and p.start() and p.hidden(name)
         p.g.show_it([name])
@@ -508,7 +508,7 @@ def test_studio_tells_the_person_and_no_model(make: Any) -> None:
     assert rows == {BOAT: "Hidden from models. It was vault/plan.md."}
     assert k.list_files(actor="agent") == []
     told = [n["text"] for n in k.get_state(actor="human")["notice_buttons"]]
-    assert told == ["notes/boat.md stays hidden from models. It was vault/plan.md."]
+    assert told == [f"notes/boat.md stays hidden from models. It was vault/plan.md. {goes_by_name([BOAT])}"]
     assert "boat" not in json.dumps(k.get_state(actor="agent"), default=str)
     while not events.empty():
         kind, data = events.get()
@@ -561,7 +561,7 @@ def test_a_lost_file_is_looked_for_among_those_that_git_ignores(make: Any) -> No
     p.saved_anew("two.md", BODY[::-1])
     p.move("two.md", "own/three.md")
     assert [r["path"] for r in k.list_files(actor="human", include_ignored=False)] == []
-    assert [n["text"].split(",")[0] for n in k.notice_buttons()] == ["own/plan_2.md stays hidden from models. It was vault/plan.md.", "two.md is gone"]
+    assert [n["text"].split(" Show it")[0].split(",")[0] for n in k.notice_buttons()] == ["own/plan_2.md stays hidden from models. It was vault/plan.md.", "two.md is gone"]
     k.close()
 
 

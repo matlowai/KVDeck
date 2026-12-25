@@ -86,7 +86,8 @@ def test_it_stays_hidden_and_the_person_reads_it_once(ws: Path, start: Any, by: 
     pi = KVDeckDaemon(rt, port=0, backend_url="http://127.0.0.1:9")
     pi.handle_prepare_turn({"messages": [{"role": "user", "content": "Well?"}]})  # Pi has no place for the line, so it waits
     [line] = told(rt)
-    assert line.startswith("delta.py stays hidden from models. It was beta.py. /mount delta.py loads it in this chat.") and "Show it" in line
+    assert line.startswith("delta.py stays hidden from models. It was beta.py. /mount delta.py loads it in this chat.") and line.endswith(
+        "KVDeck Studio, Guardrails: Show it goes by the name: models may then see whatever is called delta.py.")
     assert told(rt) == [] and "delta" not in json.dumps(rt.engine.requests) and "zebra" not in json.dumps(rt.engine.requests)
     assert rt.handle_slash_command("/mount delta.py")["ok"] and "zebra" in json.dumps(rt.engine.requests)
 

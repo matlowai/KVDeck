@@ -22,7 +22,7 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.join_table import (
     MIN_BRICK_TOKENS,
@@ -316,6 +316,7 @@ class ASTSymbolIndex:
         cut_state: Callable[[str], int] = lambda _rel: 0,
         visible: Optional[Callable[[str], bool]] = None,
         may_enter: Callable[[str], bool] = lambda _folder: True,
+        left_out: Callable[[], Collection[str]] = frozenset,
         cut_text: Optional[Callable[[Path], Optional[str]]] = None,
     ) -> None:
         """`visible`: which files may be found at all, asked once for each file and `sync`. `may_enter`: whether there can be
@@ -327,6 +328,7 @@ class ASTSymbolIndex:
         self.workspace_root = Path(workspace_root).resolve()
         self._read, self._cut_state = read, cut_state
         self._may_enter = may_enter
+        self._left_out = left_out  # files and folders that Git ignores, asked once for each `sync`
         self._cut_text = cut_text
         self._asked: dict[str, bool] = {}
 
@@ -354,8 +356,9 @@ class ASTSymbolIndex:
         rel_files: list[str] = []
         if not self.workspace_root.exists():
             return rel_files
-        for rel in files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _IGNORED_DIRS and self._may_enter(folder)):
-            if not self._allow(rel, ()):
+        out = self._left_out()
+        for rel in files_in_order(self.workspace_root, lambda folder: folder.rsplit("/", 1)[-1] not in _IGNORED_DIRS and folder not in out and self._may_enter(folder)):
+            if rel in out or not self._allow(rel, ()):
                 continue
             rel_files.append(rel)
         return rel_files

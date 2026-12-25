@@ -15,7 +15,6 @@ import pytest
 
 from kvlink.studio.agent_runs import Texts
 from kvlink.studio.coding_tools import CodingToolbox
-from kvlink.studio.key_texts import SETTING
 from kvlink.studio.pilot_rights import Rights
 from kvlink.studio.runs_later import runs_later
 
@@ -209,7 +208,7 @@ def test_settings_say_when_keys_are_not_hidden(world) -> None:
       console.log(JSON.stringify(agentsSettingsHtml({{ pilots: {{ here: [], hides_keys: {json.dumps(shown(srv)["pilots"]["hides_keys"])} }} }})));
     """)  # noqa: E731
     assert "are left out of all that KVDeck gives" in say() and "switched off" not in say()
-    srv.kernel.time_machine.set_meta(SETTING, "off")
+    srv.kernel.guardrails.switches.set("hide_keys", False)
     assert "The hiding of keys is switched off for this project." in say() and "are left out of all that KVDeck gives" not in say()
 
 

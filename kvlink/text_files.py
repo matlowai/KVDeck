@@ -1,4 +1,5 @@
-"""Which files of a project Studio lists, searches and loads: source code, documents and build files, by ending or name.
+"""Which files of a project Studio lists, searches and loads: source code, documents and build files, by ending or name. With the switch
+`list_all_text` on, every text file (`is_listed`).
 
 A list and not "whatever looks like text", for two reasons. Folders that a compiler fills hold thousands of small text files that
 nobody wants to see. And a kind of file that nobody thought of stays out, so state files, key stores and password files (.tfvars,
@@ -6,7 +7,10 @@ nobody wants to see. And a kind of file that nobody thought of stays out, so sta
 """
 from __future__ import annotations
 
+import os
 import re
+import stat
+from functools import lru_cache
 
 TEXT_ENDINGS: frozenset[str] = frozenset(
     # documents and data that people write
@@ -44,3 +48,37 @@ _BESIDE = re.compile(
 def is_program(path: str) -> bool:
     """The project's own program text by its name: no test, no text, no data, nothing taken over from others."""
     return path.rpartition(".")[2].lower() in _PROGRAM and not _BESIDE.search(path)
+
+
+# Data and logs can be of any size. Above this a file of an unknown kind is listed, but its text is not looked at for the list and the index: it is
+# more than the largest window of a model holds (a million tokens of about 4 characters). `grep` and reading a part of it still work.
+LARGEST_LOOKED_THROUGH = 4 << 20
+
+_HOLDS_KEYS = (".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json")  # their names are in no list of secret files
+
+
+@lru_cache(maxsize=1 << 16)
+def _looks_like_text(path: str, _changed: int, _size: int) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return b"\0" not in f.read(8192)
+    except OSError:
+        return False
+
+
+def is_known_kind(name: str) -> bool:
+    return os.path.splitext(name)[1].lower() in TEXT_ENDINGS or name in TEXT_NAMES
+
+
+def is_listed(path: str, all_kinds: bool, secrets_too: bool = False) -> bool:
+    """Whether this file is one of those that are listed. `all_kinds`: `list_all_text`. `secrets_too`: `hide_secret_files` is off."""
+    name = os.path.basename(path)
+    if is_known_kind(name):
+        return True
+    if not all_kinds or not secrets_too and name.lower().endswith(_HOLDS_KEYS):
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and _looks_like_text(path, st.st_mtime_ns, st.st_size)  # a pipe would never end

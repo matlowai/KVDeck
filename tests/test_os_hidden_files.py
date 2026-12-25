@@ -277,7 +277,7 @@ def test_a_person_who_names_a_file(ws: Path, serve: Any, capsys: Any, way: Any, 
 
 @pytest.mark.parametrize("name, why", [
     ("plans/raise.py", "the deny rule 'plans/**' in your Guardrails forbids it."), ("pay/list.py", "the deny rule 'pay/*.py' in your Guardrails forbids it."),
-    (".env", "KVDeck's own rule '.env' forbids it (passwords, keys, KVDeck's settings)."),
+    (".env", "KVDeck's own rule '.env' forbids it (passwords, keys). `/settings hide_secret_files off` opens it."),
 ])
 def test_a_refusal_names_the_rule(ws: Path, start: Any, name: str, why: str) -> None:
     for line in (f"/mount {name}", f"/check {name}"):

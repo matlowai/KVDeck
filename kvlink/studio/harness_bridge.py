@@ -21,6 +21,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from kvlink.switches import everywhere
+
 FIRST_READ = 256 * 1024        # how much of a file's end is read the first time
 MOST_READ = 16 * 1024 * 1024   # how far back to look when that end holds no message
 KEEP_MESSAGES = 40
@@ -54,7 +56,7 @@ def clean(text: Any, limit: int = 1200, *, end: bool = False) -> str:
     if len(s) > 60000:  # drop the word the cut went through: half a secret may not look like one
         s = s[-60000:].partition(" ")[2] if end else s[:60000].rpartition(" ")[0]
     s = _CONTROL.sub("", _ANSI.sub("", s))
-    for pattern, new in _SECRETS:
+    for pattern, new in _SECRETS if everywhere().on("hide_keys") else ():
         s = pattern.sub(new, s)
     s = s.strip()
     if len(s) <= limit:
@@ -470,6 +472,7 @@ class HarnessBridge:
         self._first: dict[str, str] = {}
         self._procs: list[Proc] = []
         self._shown: dict[str, Tail] = {}
+        self._hid_keys = True  # how the texts that are kept were read
         self._agents: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
 
@@ -943,6 +946,10 @@ class HarnessBridge:
         with self._lock:
             now, agents, asks, gone = time.time(), [], [], []
             self._shown = {}
+            if (hides := everywhere().on("hide_keys")) != self._hid_keys:
+                self._hid_keys = hides
+                for kept in (self._tails, self._small, self._first):
+                    kept.clear()
             procs = self._processes()
             if procs is None:
                 gone.append("This system does not list processes the way Linux does, so whether a session is running is unknown")

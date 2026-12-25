@@ -114,7 +114,7 @@ def test_how_often_is_asked_for_each_file(k, monkeypatch: pytest.MonkeyPatch) ->
     asked: list[str] = []
     walked: list[str] = []
     real, walk = k.guardrails.evaluate_path_mode, os.path.realpath
-    monkeypatch.setattr(k.guardrails, "evaluate_path_mode", lambda p: asked.append(p) or real(p))
+    monkeypatch.setattr(k.guardrails, "evaluate_path_mode", lambda p, *own: asked.append(p) or real(p, *own))
     monkeypatch.setattr(guardrails.os.path, "realpath", lambda p, **how: walked.append(str(p)) or walk(p, **how))
     assert len(names(k)) == 30
     # before it is counted in the answer; the hits once more at the end. Nothing is asked again to list it or to keep it in the index

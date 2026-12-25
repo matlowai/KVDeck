@@ -636,7 +636,7 @@ class KVOSPolicy:
                 pass
         from kvlink.os_core.ast_mount import ASTSymbolIndex  # here, because that module loads kvlink.studio
 
-        self._ast_index = ASTSymbolIndex(kernel.workspace_root, read=kernel._text_for_search, cut_state=kernel._cut_state)
+        self._ast_index = ASTSymbolIndex(kernel.workspace_root, read=kernel._text_for_search, cut_state=kernel._cut_state, left_out=kernel.left_out_for_models)
         self.user_request: str = ""
         self._first_messages: list[dict[str, Any]] = []  # from the person, before the first request of the run
         self._later_messages: list[dict[str, Any]] = []  # the others. They stand in the tail too

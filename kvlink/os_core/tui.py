@@ -529,6 +529,9 @@ class KVDeckTUI:
         self.last_thinking_text: str = ""
         self.last_answer_text: str = ""
         self._pending_steer_prompt: Optional[str] = None
+        self._typed_ahead: list[str] = []  # lines for the next question that were typed when KVDeck had asked something
+        if getattr(runtime, "agent_loop", None) is not None:
+            runtime.agent_loop.person_answers = True
         self._queued_steer_texts: list[str] = []
         self._queued_follow_up_texts: list[str] = []
         self.input_buffer: str = ""
@@ -994,6 +997,9 @@ class KVDeckTUI:
                     delta = str(ev.get("delta") or "")
                     if delta:
                         self._write(_style(delta, ANSI_DIM, enabled=self.ansi))
+                elif et == "question":
+                    _close_think_banner_if_needed()
+                    ev["answer"](self._ask_person(ev))
                 elif et == "tool_result":
                     tname = str(ev.get("tool") or "")
                     res = ev.get("result") if isinstance(ev.get("result"), Mapping) else {}
@@ -1008,7 +1014,7 @@ class KVDeckTUI:
                     self._write(
                         _style(f"\n[steer] {ev.get('message', '')}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
                     )
-                elif et in ("card_full", "last_step"):
+                elif et in ("card_full", "last_step", "left_running"):
                     self._write(_style(f"\n{ev.get('text', '')}\n", ANSI_DIM, enabled=self.ansi))
                 elif et == "follow_up_started":
                     self._write(
@@ -1045,6 +1051,8 @@ class KVDeckTUI:
                     enabled=self.ansi,
                 )
             )
+            if line := self.runtime.tools.left_running():
+                self._write(_style(f"{line}\n", ANSI_DIM, enabled=self.ansi))
             if on_interrupt is not None:
                 steered_text = on_interrupt()
             else:
@@ -1070,6 +1078,19 @@ class KVDeckTUI:
             "thinking_text": self.last_thinking_text,
             "answer_text": self.last_answer_text,
         }
+
+    def _ask_person(self, question: Mapping[str, Any]) -> str:
+        """The person's answer to a question about a command: "yes", "all" (for the commands of this answer), "no", or "" if nobody is there."""
+        self._write(_style(f"\n{question['text']}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi))
+        of_all = question.get("about") == "command"
+        known = {"y": "yes", "yes": "yes", "n": "no", "no": "no", **({"a": "all", "all": "all"} if of_all else {})}
+        while (line := self._read_line("y (yes), n (no), a (all commands of this answer)> " if of_all else "y (yes) or n (no)> ")) is not None:
+            if said := known.get(line.strip().lower()):
+                return said
+            if line.strip():  # typed while the answer was written, before the question was there
+                self._typed_ahead.append(line)
+                self._write("That is kept for your next question. Please answer y or n.\n")
+        return ""
 
     def _prompt_steer_correction(self) -> Optional[str]:
         """Prompt user for a non-destructive steering correction after mid-turn `Ctrl-C`."""
@@ -1155,7 +1176,7 @@ class KVDeckTUI:
         while True:
             try:
                 prompt_label = _style("kvdeck> ", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi)
-                raw_line = self._read_line(prompt_label)
+                raw_line = self._typed_ahead.pop(0) if self._typed_ahead else self._read_line(prompt_label)
             except KeyboardInterrupt:
                 self._write("\n" + _style("(Use /quit or Ctrl-D to exit)\n", ANSI_DIM, enabled=self.ansi))
                 continue

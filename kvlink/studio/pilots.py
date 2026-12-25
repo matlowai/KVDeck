@@ -592,8 +592,8 @@ class Pilots(Work):
             if agent.trust == ME:
                 try:
                     return self.k.read_file(path, actor="human")["content"], path
-                except AccessDeniedByGuardrail as e:  # the page does not open it for the person either
-                    raise No(f"KVDeck opens {shown_name(path)} for nobody here, not for the person either: {e.reason}. The person can change that rule.") from None
+                except AccessDeniedByGuardrail as e:
+                    raise No(f"KVDeck opens {shown_name(path)} for no agent, also not for one that acts as the person: {e.reason}. The person can change that.") from None
             return self.k.read_for_model(path, self.view(agent))
         except CutUnclear:
             raise No("Something was cut out of this file, and the place of the cut is not clear. The person has to look at it in KVDeck.") from None
@@ -619,8 +619,11 @@ class Pilots(Work):
         lines = [f"Project: {k.workspace_root.name}", "Loaded:" if loaded else "Nothing is loaded."]
         lines += [f"- {shown_name(f['path'])}{' (a part)' if f['part'] else ''}, about {f['tokens']} tokens, loaded by {', '.join(f['loaded_by'])}" for f in loaded]
         if part:
-            names = [r["path"] for r in k.list_files(prefix="" if part == "*" else part, actor=view.principal, view=view, include_hashes=False)]
+            asked = "" if part == "*" else part
+            names = [r["path"] for r in k.list_files(prefix=asked, actor=view.principal, view=view, include_hashes=False)]
             lines += [f"Files of the project{'' if part == '*' else f' with {part!r}'}: {len(names)}", *map(shown_name, names)]
+            if view.principal == "agent" and (note := k.said_of_left_out(k.left_out_for_models(asked), asked, view)):
+                lines.append(note)
         text, piece = self._piece("\n".join(lines), start, told)
         return text, {"project": k.workspace_root.name, "loaded": loaded, **({"start": piece["start"]} if "start" in piece else {})}
 

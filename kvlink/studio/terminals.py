@@ -19,9 +19,11 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from typing import Any, Iterator, Mapping, Optional
 
 from kvlink.studio import ordinary_harm
+from kvlink.studio.ordinary_harm import Program
 
 # Not `pty.fork`: its second shell inherits the open end of the first one, and after `nohup` a shell would not hear that KVDeck is gone.
 _BECOMES_THE_SHELL = (
@@ -50,8 +52,136 @@ def possible() -> bool:
     return True
 
 
-class Terminal:
+_TO_ITS_GROUP = 4  # PIDFD_SIGNAL_PROCESS_GROUP
+
+
+def moment() -> int:
+    """Now, as `Program.start`."""
+    return int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK")) if hasattr(time, "CLOCK_BOOTTIME") else 0
+
+
+def programs() -> dict[int, Program]:
+    """All that run on this computer. Empty where there is no /proc."""
+    pids = (int(p) for p in (os.listdir("/proc") if os.path.isdir("/proc/self") else ()) if p.isdigit())
+    return {pid: p for pid in pids if (p := ordinary_harm._stat(pid)) is not None and not p.over}
+
+
+class Session:
+    """The programs that a shell has started, that of a terminal or that of one command: all that has not left its session (`setsid`), also what does
+    not end with it (`nohup`). The number of a session can be given out again when all of them have ended. So after the end of the shell they count
+    only if the system says that it is the same one, or if one of them is older than that end or known from before."""
+
+    session = 0  # the number of its shell
+    over: Optional[int] = None  # the `moment` at which the shell had ended
+
+    def __init__(self) -> None:
+        self._known: dict[int, Program] = {}
+
+    def behind(self, there: Optional[Mapping[int, Program]] = None) -> dict[int, int]:
+        """What runs besides the shell itself, each with the one that started it. `there`: `programs()`, if somebody has just looked."""
+        its = {pid: p for pid, p in (programs() if there is None else there).items() if p.session == self.session and pid != self.session}
+        if self.over is not None and not self._is_the_same() and not any(p.start <= self.over or pid in self._known and self._known[pid].start == p.start for pid, p in its.items()):
+            its = {}  # none, or the number belongs to another program now
+        self._known = its
+        return {pid: p.above for pid, p in its.items()}
+
+    def _is_the_same(self) -> bool:
+        return False
+
+    def left(self) -> str:
+        """The names of what runs besides the shell. Empty: nothing."""
+        its = self.behind()
+        return ", ".join(self._name_of(pid) for pid, above in its.items() if above not in its)
+
+    def end_the_rest(self) -> None:
+        """What did not end with the shell. A server has three seconds to close its files, as long as a person waits for a button."""
+        for sign, patience in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
+            end = time.monotonic() + patience
+            told: set[int] = set()
+            while (its := self.behind()) and time.monotonic() < end:
+                for pid in its.keys() - told:
+                    self._tell(pid, sign)
+                told |= its.keys()
+                time.sleep(0.05)  # no system tells when the last one of a session is gone
+
+    def _tell(self, pid: int, sign: signal.Signals) -> None:
+        """To this program and to no other that has got its number since the look: the handle is taken first, then looked at again."""
+        known, handle = self._known.get(pid), None
+        with contextlib.suppress(OSError):
+            with contextlib.suppress(AttributeError, OSError):  # an old system has no handles
+                handle = os.pidfd_open(pid)
+            try:
+                now = ordinary_harm._stat(pid)
+                if known is None or now is None or (now.start, now.session) != (known.start, known.session):
+                    return
+                signal.pidfd_send_signal(handle, sign) if handle is not None else os.kill(pid, sign)
+            finally:
+                if handle is not None:
+                    os.close(handle)
+
+    @staticmethod
+    def _name_of(front: int) -> str:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            if os.path.isdir("/proc/self"):
+                with open(f"/proc/{front}/cmdline", "rb") as f:
+                    words = f.read().split(b"\0")
+                return " ".join([os.path.basename(words[0].decode(errors="replace")), *(w.decode(errors="replace") for w in words[1:3])]).strip() or "a program"
+            return subprocess.run(["ps", "-o", "command=", "-p", str(front)], capture_output=True, text=True, timeout=5).stdout.strip()[:60] or "a program"
+        return "a program"
+
+
+class CommandOver(Session):
+    """The shell of one command of an agent, for what goes on when it has ended. Without /proc nobody can know that."""
+
+    GRACE = 1.0  # seconds. What ends by itself in that time is not worth a word
+
+    def __init__(self, session: int, by: str = "", run: Any = None) -> None:
+        """Made while the shell runs, or nobody has asked yet how it ended: its number is its own until then."""
+        super().__init__()
+        self.session, self.by, self.run = session, by or "KVDeck", run
+        self.id, self.name = f"command_{session}_{time.time_ns()}", f"A command of {time.strftime('%H:%M')}"
+        self.ripe = 0.0
+        self._handle = -1
+        with contextlib.suppress(AttributeError, OSError):
+            self._handle = os.pidfd_open(session)
+            weakref.finalize(self, os.close, self._handle)
+
+    def shell_ended(self) -> None:
+        """To be said at once when the shell has ended."""
+        if self.over is None:
+            self.over, self.ripe = moment(), time.monotonic() + self.GRACE
+
+    def _is_the_same(self) -> bool:
+        """The handle stands for this shell for ever, and Linux 6.9 and later can ask by it whether anything of its group still runs. While it does, the number is not given out again."""
+        with contextlib.suppress(AttributeError, OSError):
+            signal.pidfd_send_signal(self._handle, 0, None, _TO_ITS_GROUP)
+            return True
+        return False
+
+    goes_on = runs = Session.left
+
+    def close(self) -> None:
+        """Its shell has ended already."""
+
+    @staticmethod
+    def that_go_on(them: list[CommandOver]) -> list[CommandOver]:
+        there = programs() if them else {}
+        return [c for c in them if c.behind(there)]
+
+    @staticmethod
+    def one_line(them: list[CommandOver]) -> str:
+        """For `kvdeck chat`, which has no buttons: what still runs of these commands, and how to end it. Waits until that can be said."""
+        if not (them := CommandOver.that_go_on(them)):
+            return ""
+        time.sleep(max(0.0, max(c.ripe for c in them) - time.monotonic()))
+        names = [n for c in them if (n := c.left())]
+        groups = sorted({p.group for c in them for p in c._known.values()})
+        return f"Started by a command and still running: {', '.join(names)}. To end it: kill -- {' '.join(f'-{g}' for g in groups)}" if names and groups else ""
+
+
+class Terminal(Session):
     def __init__(self, number: int, name: str, by: str, folder: str, env: Mapping[str, str], cols: int, rows: int, keep: int, heard: Any) -> None:
+        super().__init__()
         self.id, self.name, self.by, self.folder = f"term_{number}_{time.time_ns()}", name, by, folder
         self.typed_by, self.typed_at = "", 0.0  # the agent that typed here last
         self.allowed: set[str] = set()  # agents that may use this terminal of the person
@@ -84,11 +214,14 @@ class Terminal:
             raise
         finally:
             os.close(shell_end)
+        self.session = self.proc.pid
         threading.Thread(target=self._read, daemon=True, name=self.id).start()
         threading.Thread(target=self._wait, daemon=True, name=f"{self.id} end").start()
 
     def _wait(self) -> None:
-        self.ended = self.proc.wait()
+        code = self.proc.wait()
+        self.over = moment()
+        self.ended = code
         self.close()
 
     def _read(self) -> None:
@@ -171,45 +304,7 @@ class Terminal:
 
     def goes_on(self) -> str:
         """What runs here, also behind the prompt (`npm run dev &`). Empty: nothing. Where there is no /proc only what is in front is seen."""
-        if name := self.runs():
-            return name
-        its = self.behind()
-        return ", ".join(self._name_of(pid) for pid, above in its.items() if above not in its)
-
-    def behind(self) -> dict[int, int]:
-        """The programs of this shell, each with the one that started it. Also what does not end with the terminal (`nohup`), not what has left it (`setsid`)."""
-        out: dict[int, int] = {}
-        if self.ended is not None and os.path.exists(f"/proc/{self.proc.pid}"):
-            return out  # the number of the shell belongs to another program now
-        for pid in (int(p) for p in (os.listdir("/proc") if os.path.isdir("/proc/self") else ()) if p.isdigit()):
-            with contextlib.suppress(OSError, ValueError, IndexError):
-                with open(f"/proc/{pid}/stat", "rb") as f:
-                    said = f.read().rpartition(b")")[2].split()
-                if pid != self.proc.pid and int(said[3]) == self.proc.pid and said[0] != b"Z":
-                    out[pid] = int(said[1])
-        return out
-
-    def end_the_rest(self) -> None:
-        """What did not end with the shell. A server has three seconds to close its files, as long as a person waits for a button."""
-        for sign, patience in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
-            end = time.monotonic() + patience
-            told: set[int] = set()
-            while (its := self.behind()) and time.monotonic() < end:
-                for pid in its.keys() - told:
-                    with contextlib.suppress(OSError):
-                        os.kill(pid, sign)
-                told |= its.keys()
-                time.sleep(0.05)  # no system tells when the last one of a session is gone
-
-    @staticmethod
-    def _name_of(front: int) -> str:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            if os.path.isdir("/proc/self"):
-                with open(f"/proc/{front}/cmdline", "rb") as f:
-                    words = f.read().split(b"\0")
-                return " ".join([os.path.basename(words[0].decode(errors="replace")), *(w.decode(errors="replace") for w in words[1:3])]).strip() or "a program"
-            return subprocess.run(["ps", "-o", "command=", "-p", str(front)], capture_output=True, text=True, timeout=5).stdout.strip()[:60] or "a program"
-        return "a program"
+        return self.runs() or self.left()
 
     def close(self) -> None:
         with contextlib.suppress(OSError):
@@ -223,7 +318,9 @@ class Terminals:
     def __init__(self, kernel: Any) -> None:
         self.kernel = kernel
         self._all: dict[str, Terminal] = {}
-        self._left: dict[str, Terminal] = {}  # shells of agents that have ended (`exit`) while a program of theirs goes on
+        self._left: dict[str, Terminal | CommandOver] = {}  # shells and commands of agents that have ended while a program of theirs goes on
+        self._just_over: list[CommandOver] = []  # nobody has looked yet whether something of them goes on
+        self._closing = threading.Event()
         self._made = 0
         self._lock = threading.RLock()
         self._ears: set[socket.socket] = set()  # one for each page that listens
@@ -291,10 +388,10 @@ class Terminals:
 
     def notices(self) -> list[dict[str, Any]]:
         """What agents left running, so that nothing goes on unseen."""
-        if self.kernel.agent_runs.works():
-            return []
-        out = []
+        runs_now, out = self.kernel.agent_runs, []
         for t in {**self._left, **self._all}.values():
+            if not runs_now.is_over(t.run) if isinstance(t, CommandOver) else runs_now.works():
+                continue
             if t.by and (runs := t.goes_on()):
                 out.append({"text": f"{t.name} still runs \u201c{runs}\u201d, started by {t.by}.", "button": "End it", "call": "/api/studio/terminals/close", "body": {"id": t.id}, "quiet": True})
             else:
@@ -315,10 +412,33 @@ class Terminals:
         self.kernel.guardrails.record_audit("terminal_close", by, t.name, "allow", t.runs().split(" ")[0])  # not its words: `mysql -psecret`
         t.close()
         if t.by:  # in the person's own terminal `nohup` means what it means in every window
-            t.end_the_rest()
-            self._left.pop(number, None)
+            t.end_the_rest()  # `notices` forgets it when nothing goes on
+
+    def command_over(self, command: CommandOver) -> None:
+        """Costs the command nothing: somebody else looks what it has left running."""
+        command.shell_ended()
+        with self._lock:
+            self._just_over.append(command)
+            if len(self._just_over) == 1:
+                threading.Thread(target=self._look_behind, daemon=True, name="what commands left").start()
+
+    def _look_behind(self) -> None:
+        """One look for all commands of the last second: with many programs on the computer it takes 40 ms of the processor."""
+        while not self._closing.wait(max(0.0, self._just_over[-1].ripe - time.monotonic())):  # nothing tells what will still run in a second
+            now = time.monotonic()
+            ripe = [c for c in list(self._just_over) if c.ripe <= now]
+            left = CommandOver.that_go_on(ripe)
+            with self._lock:
+                self._left.update({c.id: c for c in left})
+                self._just_over = [c for c in self._just_over if c not in ripe]
+                more = bool(self._just_over)
+            if left:
+                self.kernel.emit("state_sync", {"reason": "left_running"})
+            if not more:
+                return
 
     def close_all(self) -> None:
+        self._closing.set()
         for t in self.all():
             t.close()
 

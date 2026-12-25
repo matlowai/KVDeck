@@ -13,6 +13,7 @@ import { renderModelSampling } from "./model_sampling.js";
 import { getDisplayFilters, saveDisplayFilters } from "./message_actions.js";
 import { renderPipelineManager } from "./pipeline_topology.js";
 import { showRecord } from "./record.js";
+import { renderSwitches } from "./switches_card.js";
 import {
   DEFAULT_VOICE_GREETING_MODE,
   DEFAULT_VOICE_GREETING_TEXT,
@@ -119,6 +120,7 @@ export function createSettingsModalController({
 
       <div id="set-first-place-row" class="setting-row" hidden></div>
       <div id="set-sampling" class="subcard" hidden></div>
+      <div id="set-switches" class="subcard" hidden></div>
 
       <div class="setting-row">
         <div>
@@ -197,6 +199,7 @@ export function createSettingsModalController({
     `;
     onBindGeneralAdditions(host);
     renderModelSampling(host.querySelector("#set-sampling"), showToast);
+    renderSwitches(host.querySelector("#set-switches"), requestJson, showToast);
     renderChoiceRow(host.querySelector("#set-first-place-row"), "first_place");
 
     host.querySelectorAll("[data-pick-layout]").forEach((btn) => {

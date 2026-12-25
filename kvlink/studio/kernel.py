@@ -55,7 +55,8 @@ from kvlink.studio import fetched, last_step, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.refused_call import MOST_REFUSALS
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
-from kvlink.text_files import TEXT_ENDINGS, TEXT_NAMES
+from kvlink.switches import how
+from kvlink.text_files import LARGEST_LOOKED_THROUGH, TEXT_ENDINGS, is_known_kind, is_listed
 from kvlink.typed_text import as_typed, load_named_files
 from kvlink.studio.adapters import (
     small_model_line,
@@ -119,6 +120,7 @@ from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
     CallerView,
     GuardrailsEngine,
+    is_secret_file,
     canonical_args_sha256,
 )
 from kvlink.studio.deck_again import DeckAgain
@@ -182,6 +184,7 @@ from kvlink.studio.primers import (
 )
 from kvlink.voe_controller import UnifiedVoEController
 from kvlink.studio.hidden_marks import born
+from kvlink.studio.hidden_output import HiddenMeanwhile
 from kvlink.studio.time_machine import StudioTimeMachineDB, diff_w0_snapshots
 from kvlink.studio.tool_registry import StudioToolRegistry
 from kvlink.studio.working_memory import WorkingMemoryBoard
@@ -1137,6 +1140,7 @@ class StudioKernel:
             raise ValueError("At least one workspace file or directory path is required")
         seen: set[str] = set()
         resolved_files: list[tuple[str, Path]] = []
+        taken_along = self._kinds_of_a_folder()
 
         for raw in raw_paths:
             s = str(raw or "").strip().strip("/")
@@ -1163,7 +1167,7 @@ class StudioKernel:
                     rel_parts = child.relative_to(self.workspace_root).parts
                     if any(part in (".git", "node_modules", "__pycache__", ".venv", "venv") for part in rel_parts) or skip and source.leaves_out("/".join(rel_parts)):
                         continue
-                    if child.suffix.lower() not in TEXT_ENDINGS:
+                    if not taken_along(child):
                         continue
                     rel = child.relative_to(self.workspace_root).as_posix()
                     if rel not in seen:
@@ -1830,6 +1834,13 @@ class StudioKernel:
             return False
         return True
 
+    def _kinds_of_a_folder(self) -> Callable[[Path], bool]:
+        """Which files are taken along when a whole folder is loaded."""
+        if not self.guardrails.switches.on("list_all_text"):
+            return lambda p: p.suffix.lower() in TEXT_ENDINGS
+        secrets_too = not self.guardrails.hides_secrets()
+        return lambda p: is_listed(str(p), True, secrets_too)
+
     def _files_on_disk(self) -> dict[str, tuple[int, ...]]:
         """The text files of the project as they are at this moment, in the order of `list_files`: name -> what is another one when
         the file is another one, or nothing for a link, which can lead elsewhere while all of that stays.
@@ -1838,6 +1849,7 @@ class StudioKernel:
         was. A list that is kept would have to hear of each change, and a write through another name of the file, or into memory,
         or a disk that is mounted into the project say nothing.
         """
+        all_kinds, secrets_too, ignored = self.guardrails.switches.on("list_all_text"), not self.guardrails.hides_secrets(), self.left_out_for_models()
         rules = self.guardrails.rules_now()
         known, asked = self._open_folders[1] if self._open_folders[0] == rules else {}, {}
         files: dict[str, tuple[int, ...]] = {}
@@ -1854,15 +1866,17 @@ class StudioKernel:
                 name = above + e.name
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if source.leaves_out(name):
+                        if source.leaves_out(name) or name in ignored:
                             continue
                         if e.name not in SKIP_DIRS or name in source.folders:
                             asked[name] = known[name] if name in known else self._mem_search_base_allow(name, ())
                             if asked[name]:
                                 inner.append((name + "/", e.path))
-                    elif (os.path.splitext(e.name)[1].lower() in TEXT_ENDINGS or e.name in TEXT_NAMES) and not source.leaves_out(name):
+                    elif is_listed(e.path, all_kinds, secrets_too) and not source.leaves_out(name) and name not in ignored:
                         st = os.stat(e.path)
                         name.encode()
+                        if st.st_size > LARGEST_LOOKED_THROUGH and not is_known_kind(e.name):
+                            continue
                         if stat.S_ISREG(st.st_mode):
                             files[name] = () if e.is_symlink() else (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
                 except (OSError, UnicodeEncodeError):  # the second: its name is no text, so nobody could ask for it
@@ -1874,7 +1888,7 @@ class StudioKernel:
     def _sync_mem_search_index(self) -> dict[str, int]:
         """Incrementally sync visible workspace files, pinned RO libraries, and StudioGraph edges."""
         with self.guardrails.one_look():
-            by = self.guardrails.rules_now(), self._cuts.look(), self._cuts.damage
+            by = self.guardrails.rules_now(), self._cuts.look(), self._cuts.damage, self.guardrails.switches.on("list_all_text")
             files = self._files_on_disk()
         rel_paths = list(files)
 
@@ -3237,6 +3251,18 @@ class StudioKernel:
             session_id=session_id,
         )
         return result
+
+    def turn_switch(self, key: str, value: Optional[bool], where: str = "project", anew: bool = False) -> dict[str, Any]:
+        """The person turns one of `kvlink.switches`. None takes their choice back. Callers make sure that it is the person."""
+        switches = self.guardrails.switches
+        if anew:  # a damaged file is given up
+            switches.begin_anew()
+        else:
+            switches.set(key, value, where)
+        self.guardrails.record_audit("switch", "human", "anew" if anew else key, "allow", f"{value} for {where}")
+        self.agent_runs._keep(look=True)  # as when a rule has changed
+        self.emit("state_sync", {"reason": "switches", "bus_revision": self.bus_revision})
+        return {"ok": True, "switches": switches.all(), "damage": switches.damage}
 
     def update_studio_config(self, patch: Mapping[str, Any]) -> dict[str, Any]:
         """Validate, persist, and live-apply centralized runtime configuration.
@@ -6117,7 +6143,7 @@ class StudioKernel:
         if self.texts_so_far() != since:
             raise RuntimeError("Nothing was sent: files were forgotten or cut while this request was put together. Ask again.")
         if hidden := self.hidden_since(view, files, joined, moved):
-            raise RuntimeError(f"Nothing was sent: of the files whose text is in this request, {len(hidden)} were hidden from models meanwhile. Ask again.")
+            raise HiddenMeanwhile(hidden)
         if takes_own_sampling(adapter):
             kwargs.setdefault("own_sampling", self.own_sampling)
         yield from adapter.stream_completion(**kwargs)
@@ -6279,15 +6305,22 @@ class StudioKernel:
     # ------------------------------------------------------------------
 
     def _git_ignored_paths(self) -> frozenset[str]:
-        """Files and whole folders Git ignores here. Empty when this is not a usable Git checkout."""
-        try:
-            got = git_safe.run(self.workspace_root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", timeout=5)
-            got.check_returncode()
-            out = got.stdout.decode("utf-8", errors="surrogateescape")
-        except (OSError, subprocess.SubprocessError):
-            return frozenset()
-        paths = frozenset(p.rstrip("/") for p in out.split("\0") if p)
-        return frozenset() if paths & {"", "."} else paths  # the workspace itself is ignored: hide nothing
+        return git_safe.ignored_paths(self.workspace_root)
+
+    def left_out_for_models(self, named: str = "") -> frozenset[str]:
+        """What lists and searches of models in the folder `named` leave out because Git ignores it: nothing, unless the person has switched `hide_git_ignored` on."""
+        return git_safe.ignored_for(named, self._git_ignored_paths()) if self.guardrails.switches.on("hide_git_ignored") else frozenset()
+
+    def said_of_left_out(self, ignored: Collection[str], named: str = "", view: Optional[CallerView] = None) -> str:
+        """For a model that gets a list or the hits of a search: what Git ignores and is therefore not in it, and which switch shows it. Names that it may
+        not see are not counted. `ignored`: from `left_out_for_models`."""
+        inside = f"{named.strip('/ ')}/".lstrip("/")
+        names = sorted(n for n in ignored if n.startswith(inside) and not SKIP_DIRS.intersection(n.split("/")) and self.model_may_see(n, view))
+        if not names:
+            return ""
+        what = "1 file or folder" if len(names) == 1 else f"{len(names):,} files and folders"
+        some = ", ".join(map(shown_name, names[:3])) + (", ..." if len(names) > 3 else "")
+        return f"[Left out because Git ignores them: {what} ({some}). Name one to look there. All of them are shown with {how('hide_git_ignored')}.]"
 
     def list_files(
         self,
@@ -6297,15 +6330,20 @@ class StudioKernel:
         view: Optional[CallerView] = None,
         max_file_bytes: Optional[int] = None,
         include_hashes: bool = True,
-        include_ignored: bool = True,
+        include_ignored: Optional[bool] = None,
         rest: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         """The text files. `rest` gets, for the person, the names of what else lies there: pictures and other files that are no text, what Git
-        ignores, and with a "/" behind them the folders that are not looked into."""
+        ignores, and with a "/" behind them the folders that are not looked into. `include_ignored`: also what Git ignores. Not said: for a model the
+        switch `hide_git_ignored` decides, for everybody else there is everything."""
         eff_view = self.resolve_view(view, actor=actor)
         if eff_view.principal != "human":
             rest = None
-        ignored = frozenset() if include_ignored else self._git_ignored_paths()
+        if eff_view.principal == "agent":
+            ignored = self.left_out_for_models(prefix) if include_ignored is not False else self._git_ignored_paths()
+        else:
+            ignored = self._git_ignored_paths() if include_ignored is False else frozenset()
+        all_kinds, secrets_too = self.guardrails.switches.on("list_all_text"), not self.guardrails.hides_secrets()
         pref = prefix.strip().lstrip("/").lower()
         results: list[dict[str, Any]] = []
         there: dict[str, os.stat_result] = {}
@@ -6335,7 +6373,7 @@ class StudioKernel:
 
             for fn in sorted(files):
                 p = Path(root) / fn
-                if p.suffix.lower() not in TEXT_ENDINGS and fn not in TEXT_NAMES:
+                if not is_listed(str(p), all_kinds, secrets_too):
                     if rest is not None and (rel := self.guardrails.name_in_project(str(p))):
                         rest.append(rel)
                     continue  # asked first: the rules below take far longer
@@ -6361,7 +6399,7 @@ class StudioKernel:
                     continue
                 brick = self._find_brick_by_path(rel)
                 chash: Optional[str] = None
-                if include_hashes or brick is not None:
+                if (include_hashes or brick is not None) and (sz <= LARGEST_LOOKED_THROUGH or is_known_kind(fn)):
                     cached = hash_cache.get(rel)
                     if cached is not None and cached[0] == stamp and brick is None:
                         chash = cached[1]
@@ -6537,19 +6575,23 @@ class StudioKernel:
         rel_path: str,
         actor: str = "human",
         view: Optional[CallerView] = None,
+        own: bool = False,
     ) -> dict[str, Any]:
-        """Read a workspace file via `O_NOFOLLOW`. For agent views, denied/above-horizon/missing all raise FileNotFoundError."""
+        """Read a workspace file via `O_NOFOLLOW`. For agent views, denied/above-horizon/missing all raise FileNotFoundError.
+
+        `own`: the person has opened it to look at it. Then our list of files with passwords, which is there for models, does not count."""
         eff_view = self.resolve_view(view, actor=actor)
+        own = own and eff_view.principal == "human" and eff_view.horizon_rank is None
         try:
             text, rel_posix, mode, truncated = self.guardrails.safe_read_text(
-                rel_path, actor=eff_view.principal, max_bytes=None
+                rel_path, actor=eff_view.principal, max_bytes=None, own=own
             )
         except AccessDeniedByGuardrail:
             if eff_view.principal == "agent":
                 # Zero existence oracle: uniform NotFound for denied and missing files
                 raise FileNotFoundError("File not found")
             raise
-        if not self.is_path_visible_in_view(rel_posix, eff_view, content=text):
+        if not self.is_path_visible_in_view(rel_posix, eff_view, content=text) and not (own and is_secret_file(rel_posix)):
             if eff_view.principal == "agent":
                 self.guardrails.record_audit("file_read", eff_view.principal, rel_posix, "deny", "Hidden in caller view")
                 raise FileNotFoundError("File not found")
@@ -6581,6 +6623,7 @@ class StudioKernel:
             "brick_id": brick["id"] if brick else None,
             "page_info": page_info,
             **({"hidden_lines": hidden_lines} if hidden_lines else {}),
+            **({"hidden": why} if eff_view.principal == "human" and (why := self.guardrails.why_hidden(rel_posix)) else {}),
         }
 
     def names_in(self, folder: str) -> list[str]:
@@ -6647,16 +6690,18 @@ class StudioKernel:
         defer_brick_refresh: bool = False,
         beside_cuts: bool = False,
         before_write: Optional[Callable[[str, Optional[bytes], bytes], None]] = None,
+        own: bool = False,
     ) -> dict[str, Any]:
         """`beside_cuts`: `content` comes from `edit_beside_cuts`, so an agent may write it to a file with a cut.
 
-        `before_write` hears the path, what stands there and what will, just before it is written.
+        `before_write` hears the path, what stands there and what will, just before it is written. `own`: as for `read_file`.
         """
         resolved, rel_posix, mode = self.guardrails.check_file_access(
             rel_path,
             op="write",
             actor=actor,
             approval_granted=approval_granted,
+            own=own,
         )
         if actor == "agent" and resolved.exists() and not self.model_may_see(rel_posix):
             raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=actor, mode="deny")
@@ -6710,7 +6755,7 @@ class StudioKernel:
         if actor == "agent":
             self.written_by_agent(rel_posix, content)
         ent = self.index_file(rel_posix, content)
-        if defer_brick_refresh:
+        if defer_brick_refresh or own and self.guardrails.hides_secrets() and is_secret_file(rel_posix):  # no model gets it, so it needs no brick
             brick = None
             sync_res = {}
         else:
@@ -7841,6 +7886,7 @@ class StudioKernel:
         if not is_default_view or len(pairs) >= max_files:
             return pairs[:max_files]
 
+        taken_along = self._kinds_of_a_folder()
         for d in candidate_dirs:
             if len(pairs) >= max_files:
                 break
@@ -7851,7 +7897,7 @@ class StudioKernel:
             for p in entries:
                 if len(pairs) >= max_files:
                     break
-                if not p.is_file() or p.suffix.lower() not in TEXT_ENDINGS:
+                if not p.is_file() or not taken_along(p):
                     continue
                 try:
                     rel = p.relative_to(self.workspace_root).as_posix()
@@ -13318,12 +13364,14 @@ class StudioKernel:
             if tool_name == "list_workspace_files":
                 lim_raw = args.get("limit")
                 lim = int(lim_raw) if lim_raw is not None else None
-                files = self.list_files(prefix=str(args.get("prefix") or ""), actor=eff_view.principal, limit=lim, view=eff_view)
+                prefix = str(args.get("prefix") or "")
+                files = self.list_files(prefix=prefix, actor=eff_view.principal, limit=lim, view=eff_view)
+                note = self.said_of_left_out(self.left_out_for_models(prefix), prefix, eff_view) if eff_view.principal == "agent" else ""
                 return {
                     "ok": True,
                     "status": "completed",
                     "tool_name": tool_name,
-                    "result": {"count": len(files), "files": [f["path"] for f in files]},
+                    "result": {"count": len(files), "files": [f["path"] for f in files], **({"left_out": note} if note else {})},
                 }
             if tool_name == "read_workspace_file":
                 try:

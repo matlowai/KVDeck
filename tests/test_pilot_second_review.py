@@ -12,7 +12,7 @@ import time
 import pytest
 
 from kvlink.studio.coding_tools import CodingToolbox
-from kvlink.studio.key_texts import SETTING, KeyTexts
+from kvlink.studio.key_texts import KeyTexts
 
 from test_pilot_repairs import said_to_person, talk, titles
 from test_pilot_rights import Page, choose, here, press, quick, shown, waiting  # noqa: F401
@@ -199,15 +199,32 @@ def test_hiding_keys_is_one_setting(world, quick) -> None:
     choose(srv, "me")
     seen = lambda: ["sk-real" in c.tool("run_command", command="cat .env; cp .env copy.txt")[1], "sk-real" in c.tool("read", path="copy.txt")[1]]  # noqa: E731
     assert seen() == [False, False] and shown(srv)["pilots"]["hides_keys"] and ".env" not in k.agent_runs.hidden_named("grep -r API .") and k.agent_runs.hidden_named("cat .env") == [".env"]  # the question names it, for its other lines
-    k.time_machine.set_meta(SETTING, "off")
+    k.guardrails.switches.set("hide_keys", False)
     assert seen() == [True, True] and not shown(srv)["pilots"]["hides_keys"]
     assert k.agent_runs.hidden_named("cat .env") == [".env"]  # still a hidden file: the question about a command names it
     choose(srv, "asks")
     c.tool("run_command", command="cat .env", wait=False)
     assert "hidden from models" in waiting(srv)[0]["asks"]["note"]
-    k.time_machine.set_meta(SETTING, None)
+    k.guardrails.switches.set("hide_keys", None)
     choose(srv, "me")
     assert seen() == [False, False]
+
+
+def test_files_with_passwords_and_keys_are_two_switches(world, quick) -> None:
+    (world.project / ".env").write_text("API_KEY=sk-real-abc123def456\nCOLOUR=blue\n")
+    srv = world.studio()
+    turn, c = srv.kernel.guardrails.switches.set, world.client()
+    c.tool("list")
+    for trust in ("asks", "me"):
+        choose(srv, trust)
+        assert "blue" not in c.tool("read", path=".env")[1]
+        turn("hide_secret_files", False)
+        said = c.tool("read", path=".env")[1]
+        assert "blue" in said and "sk-real" not in said
+        turn("hide_keys", False)
+        assert "sk-real" in c.tool("read", path=".env")[1]
+        turn("hide_secret_files", None)
+        turn("hide_keys", None)
 
 
 def test_ordinary_output_with_an_ordinary_env(world, quick) -> None:

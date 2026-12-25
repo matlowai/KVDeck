@@ -28,6 +28,7 @@ from kvlink.studio.cloud_models import BrokeOff
 from kvlink.shown_name import name_meant, with_shown_names
 from kvlink.typed_text import as_typed
 from kvlink.studio.cut_note import cut_at_line
+from kvlink.studio.hidden_output import HiddenMeanwhile
 
 from .mcp_experts import TIER0_MCP_META_TOOLS
 from .session_filters import ConservativeBatchEvictor, EvictionPlan
@@ -324,6 +325,7 @@ class AgentLoop:
         self.repair_sidecar_model: Optional[str] = repair_sidecar_model
         self._repair_http_post_fn = repair_http_post_fn
         self.batch_evictor: Optional[ConservativeBatchEvictor] = batch_evictor
+        self.person_answers = False  # somebody reads the events and answers those of type "question"
         self.last_tool_repair: Optional[dict[str, Any]] = None
         self.last_eviction_plan: Optional[dict[str, Any]] = None
         self._steer_queue: queue.Queue[str] = getattr(runtime, "_steer_queue", None) or queue.Queue()
@@ -709,6 +711,7 @@ class AgentLoop:
         round_idx: int = 1,
         on_output: Optional[Callable[[str], Any]] = None,
         abort_event: Optional[threading.Event] = None,
+        on_question: Optional[Callable[[dict[str, Any]], str]] = None,
     ) -> dict[str, Any]:
         """Dispatch one core, KV-native, or extension tool with `on_before_tool` gate enforcement."""
         tname = str(name or "").strip()
@@ -784,6 +787,7 @@ class AgentLoop:
                     timeout=int(args.get("timeout", 120)),
                     on_output=on_output,
                     abort_event=abort_event if abort_event is not None else self._abort_event,
+                    **({"on_question": on_question} if on_question is not None else {}),
                 )
             elif tname == "consult_oracle":
                 res = self.runtime.consult_oracle(
@@ -912,6 +916,11 @@ class AgentLoop:
     ) -> Iterator[tuple[str, Any]]:
         """Execute `bash` in a worker thread while streaming live output chunks and honoring cooperative abort."""
         ev_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        answers: queue.Queue[str] = queue.Queue()
+
+        def _ask(question: dict[str, Any]) -> str:
+            ev_q.put(("question", question))
+            return answers.get()
 
         def _on_chunk(chunk: str) -> None:
             if chunk:
@@ -925,6 +934,7 @@ class AgentLoop:
                     round_idx=round_idx,
                     on_output=_on_chunk,
                     abort_event=self._abort_event,
+                    on_question=_ask if self.person_answers else None,
                 )
             except Exception as exc:
                 res = {"ok": False, "tool": "bash", "error": str(exc)}
@@ -932,16 +942,24 @@ class AgentLoop:
 
         th = threading.Thread(target=_worker, name=f"kvdeck-bash-r{round_idx}", daemon=True)
         th.start()
-        while True:
-            try:
-                kind, payload = ev_q.get(timeout=0.05)
-            except queue.Empty:
-                if not th.is_alive():
+        try:
+            while True:
+                try:
+                    kind, payload = ev_q.get(timeout=0.05)
+                except queue.Empty:
+                    if not th.is_alive():
+                        break
+                    continue
+                if kind == "question":
+                    said: list[str] = []
+                    yield kind, {**payload, "answer": said.append}
+                    answers.put(said[-1] if said else "")
+                    continue
+                yield (kind, payload)
+                if kind == "done":
                     break
-                continue
-            yield (kind, payload)
-            if kind == "done":
-                break
+        finally:  # the answer was stopped, perhaps at the question: nobody will answer any more
+            answers.put("")
         th.join(timeout=1.0)
 
     def _window(self) -> int:
@@ -970,8 +988,16 @@ class AgentLoop:
         return gone + "\n\n".join(rounds[first:])
 
     def run(self, user_prompt: str, **how: Any) -> Iterator[dict[str, Any]]:
-        """`_run`. If the person stops the answer, what was written until then stays in the conversation."""
-        yield from self.runtime.conversation.watched(self._run(user_prompt, **how))
+        """`_run`. If the person stops the answer, what was written until then stays in the conversation. At the end a line about what its commands left running."""
+        broke: Optional[Exception] = None
+        try:
+            yield from self.runtime.conversation.watched(self._run(user_prompt, **how))
+        except Exception as exc:
+            broke = exc
+        if line := self.runtime.tools.left_running():
+            yield {"type": "left_running", "text": line}
+        if broke is not None:
+            raise broke
 
     def _run(
         self,
@@ -1003,6 +1029,7 @@ class AgentLoop:
             refused_in_a_row = 0
             gave_up = False  # the model wrote calls that the server could not read, again and again
             broke: Optional[BrokeOff] = None
+            hidden: Optional[HiddenMeanwhile] = None  # a file that the answer rests on
             repeats, unreadable_in_a_row, own_form = last_step.Repeats(), 0, False
             why_last = ""  # why this is the last request, without tools
 
@@ -1092,6 +1119,8 @@ class AgentLoop:
                         yield ev
                 except BrokeOff as exc:
                     broke = exc
+                except HiddenMeanwhile as exc:
+                    hidden = exc
                 finally:
                     close_fn = getattr(turn_stream, "close", None)
                     if callable(close_fn):
@@ -1107,6 +1136,11 @@ class AgentLoop:
                     yield {"type": "aborted", "round": round_idx, "stage": "after_model"}
                     return
 
+                if hidden:  # nothing of this request was sent, and the answer ends with what it was before
+                    line = f"\n\n{hidden}" if final_text else str(hidden)
+                    final_text = f"{without_calls(final_text)}\n\n{hidden}".lstrip()
+                    yield {"type": "content", "delta": line}
+                    break
                 raw_reply = "".join(content_parts)
                 final_text = raw_reply
                 if broke:  # no tool call of half an answer runs
@@ -1251,6 +1285,8 @@ class AgentLoop:
                         for kind, payload in self._run_bash_streaming(targs, round_idx=round_idx):
                             if kind == "chunk":
                                 yield {"type": "tool_output", "round": round_idx, "tool": "bash", "delta": payload}
+                            elif kind == "question":
+                                yield {"type": "question", "round": round_idx, "tool": "bash", **payload}
                             elif kind == "done":
                                 res = payload
                     elif at in left_out:
@@ -1264,6 +1300,7 @@ class AgentLoop:
                         return
 
                     tool_events.append({"round": round_idx, "tool": tname, "arguments": targs, "result": res})
+                    self.runtime.conversation.rests_on(tname, res)
 
                     if res.get("vetoed"):
                         yield {
@@ -1352,8 +1389,8 @@ class AgentLoop:
 
             if not turn_completed_naturally:
                 # No answer in the last request either, given up, or the answer broke off: persist node cleanly
-                why = "[answer broke off]" if broke else "[tool call not readable]" if gave_up else f"[max_rounds={cap_rounds}]" if why_last == last_step.ROUNDS else f"[{why_last}]"
-                gave_up = gave_up or broke is not None
+                why = "[answer broke off]" if broke else "[a file was hidden]" if hidden else "[tool call not readable]" if gave_up else f"[max_rounds={cap_rounds}]" if why_last == last_step.ROUNDS else f"[{why_last}]"
+                gave_up = gave_up or broke is not None or hidden is not None
                 if not gave_up:
                     line = f"(Stopped after {rounds_executed} rounds of tool calls, before a final answer: {last_step.WHY[why_last]}. What was done so far stays.)"
                     final_text = f"{final_text}\n\n{line}".lstrip()

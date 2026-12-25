@@ -18,6 +18,7 @@ import { initVoiceAndWizard } from "/voice_wizard.js";
 import { initWebMCPAndCompanionKB } from "/webmcp_bridge.js";
 import { createCodingAgentController } from "/viz_coding_agent.js";
 import { renderApprovals } from "/v2/modules/approvals.js";
+import { renderSwitches } from "/v2/modules/switches_card.js";
 import { initTutorials } from "/tutorials.js";
 import { initConfigAndReflectionUI } from "/config_reflection_ui.js";
 import { initChimeraVoiceUI } from "/chimera_voice_ui.js";
@@ -4388,6 +4389,7 @@ window.KVLinkStudioDirector = {
 
 async function boot() {
   wireEvents();
+  if ($("#guard-switches")) renderSwitches($("#guard-switches"), sdk.switches, (text) => showBreadcrumb(text));
   configReflectionCtrl = initConfigAndReflectionUI({
     sdk,
     announceLive,

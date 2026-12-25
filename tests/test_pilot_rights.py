@@ -302,7 +302,7 @@ def test_me_is_everything_and_ends_at_once(world, tmp_path) -> None:
     c, other = world.client(session="1"), world.client("codex-mcp-client", session="2")
     choose(srv, "me")
     assert SECRET in c.tool("read", path="notes.md")[1] and "notes.md" in c.tool("list", name="*")[1]  # hidden from models, and not from the person
-    assert "for the person either" in c.tool("read", path=".env")[1]
+    assert "for one that acts as the person" in c.tool("read", path=".env")[1]
     assert c.tool("write", path="notes.md", text=f"---\ntags: [private]\n---\nNew door: {SECRET}\n")[0] and "New door" in (world.project / "notes.md").read_text()
     question = other.tool("write", path="o.md", text="o", wait=False)[2]
     listed = c.tool("answer_question")[2]["questions"]
