@@ -7,6 +7,7 @@ import { changes, changesHtml, createDiffPane, wireChanges } from "./changes.js"
 import { createEditorTabs } from "./editor_tabs.js";
 import { createMemoryList } from "./memory_list.js";
 import { isPhone } from "./phone.js";
+import { requestJson } from "./api_client.js";
 import { createSearchPane } from "./search_pane.js";
 import { createTerminalPanel } from "./terminal_panel.js";
 import { escapeHtml, showToast } from "./utils.js";
@@ -142,10 +143,11 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     }
     drawChanges();
   });
-  function startSearch() {
-    const marked = String(window.getSelection?.() || "");
+  /** `name`: all places with this name. Else what is marked. */
+  function startSearch(name) {
+    const marked = name || String(window.getSelection?.() || "");
     sheet("search");
-    search.start(marked.includes("\n") ? "" : marked.trim());
+    search.start(marked.includes("\n") ? "" : marked.trim(), { whole: Boolean(name) });
   }
 
   sdk.ui.onLocal("unsaved_files", ({ paths }) => {
@@ -177,6 +179,44 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     await Promise.all([files.load(), changes.load(), search.again()]);
   }
 
+  // ---- to where something begins, and back again ----
+  let palette = null; // the list of Ctrl+P
+  const [behind, ahead] = [[], []]; // places from which the person has jumped
+  const askFor = (more) => requestJson("/api/studio/files/defined", { method: "POST", body: { path: box.here().path, text: box.view.state.doc.toString(), ...more } }).then((got) => got.places);
+  function jump(place) {
+    behind.push(box.here());
+    ahead.length = 0;
+    emitLocal("open_file", place);
+  }
+  /** Alt+Left and Alt+Right. */
+  function step(from, to) {
+    const place = from.pop();
+    if (!place) return;
+    to.push(box.here());
+    emitLocal("open_file", { ...place, length: 0 });
+  }
+  async function go(what) {
+    const { path, line, name, owner } = box.here();
+    if (!name) return;
+    if (what === "used") return startSearch(name);
+    try {
+      const places = await askFor({ name, owner, line });
+      const at = places[0];
+      if (!at) showToast(`No place found where ${name} begins. Shift+F12 shows all places with this name.`);
+      else if (at.path === path && at.line === line) startSearch(name); // it begins here, so: where is it used?
+      else if (places.length === 1 || at.path === path) jump(at);
+      else palette.pick(places.map((p) => ({ label: p.text, category: `${p.path}:${p.line}`, action: () => jump(p) })), `${places.length} places where ${name} begins`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+  /** What begins in the open file, for Ctrl+Shift+O. */
+  async function symbols() {
+    const { path } = box?.here() || {};
+    if (!path) return [];
+    return (await askFor({})).map(({ name, line }) => ({ label: name, category: `Line ${line}`, action: () => jump({ path, line }) }));
+  }
+
   /** On a phone the list of files covers the editor. */
   function uncover() {
     if (isPhone()) $("workspace-files-drawer")?.classList.add("is-hidden");
@@ -197,6 +237,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey;
     const key = ev.key.toLowerCase();
     if (ctrl && ev.shiftKey && key === "f") startSearch();
+    else if (ctrl && ev.shiftKey && key === "o") palette?.open("symbols");
     else if (ctrl && ev.shiftKey && key === "e") {
       sheet("files");
       $("workspace-files-list")?.focus();
@@ -204,6 +245,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     else if (ctrl && !ev.shiftKey && key === "b") $("workspace-files-drawer")?.classList.toggle("is-hidden");
     else if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
     else if (ev.key.toLowerCase() === "w") tabs.active() && tabs.close(tabs.active().key);
+    else if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") ev.key === "ArrowLeft" ? step(behind, ahead) : step(ahead, behind);
     else if (ev.key === "PageDown" || ev.key === "PageUp") tabs.step(ev.key === "PageDown" ? 1 : -1);
     else if (/^[1-9]$/.test(ev.key)) tabs.nth(Number(ev.key) - 1);
     else return;
@@ -247,10 +289,11 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   return {
     /** The editor is made here, so that its marks can be drawn and pressed. */
     async box(create, field, told) {
-      box = await create(field, { ...told, look: (path) => compare(path, marked.from) });
+      box = await create(field, { ...told, look: (path) => compare(path, marked.from), go });
       return box;
     },
-    load, wire, startSearch, sheet, terminal,
+    load, wire, startSearch, sheet, terminal, symbols,
+    usePalette: (it) => { palette = it; },
     /** For Ctrl+P: {paths, lately}. */
     async files() {
       if (!files.paths().length) await files.load();

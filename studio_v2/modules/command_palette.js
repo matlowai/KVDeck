@@ -43,6 +43,7 @@ export function createCommandPaletteController({
   onToggleSrPassthrough,
   onDescribeView,
   files = async () => ({ paths: [], lately: [] }), // the files of the project, for Ctrl+P
+  symbols = async () => [], // what begins in the open file, for Ctrl+Shift+O
   onOpenFile,
   onSearchFiles,
   onTerminal,
@@ -53,12 +54,20 @@ export function createCommandPaletteController({
   let selectedIdx = 0;
   let known = null; // {paths, lately} while files are looked for, null for commands
   let more = 0;
+  let given = null; // a list that another part of the page wants to have one of picked
+  let begins = null; // the symbols, while they are looked for with "@"
 
   /** In both the same list: commands, or files. A ">" before the words asks for commands, as in VS Code. */
   function look(text) {
     selectedIdx = 0;
     more = 0;
-    if (!known || text.startsWith(">")) filtered = fuzzyFilterCommands(buildCommands(), text.replace(/^>/, ""));
+    if (given || (known && text.startsWith("@"))) {
+      const words = text.replace(/^@/, "").toLowerCase().split(/\s+/).filter(Boolean);
+      const all = (given || begins || []).filter((c) => words.every((w) => `${c.label} ${c.category}`.toLowerCase().includes(w)));
+      more = Math.max(0, all.length - 200); // rows that stand in the page at once without delay
+      filtered = all.slice(0, 200);
+      if (!given && !begins) symbols().then((got) => { begins = got; if (open && !given && $("cmd-palette-input")?.value === text) look(text); });
+    } else if (!known || text.startsWith(">")) filtered = fuzzyFilterCommands(buildCommands(), text.replace(/^>/, ""));
     else {
       const { words, line, column } = splitQuery(text);
       const all = findFiles(known.paths, words, known.lately);
@@ -81,6 +90,7 @@ export function createCommandPaletteController({
       { id: "door:guardrails", label: "Guardrails & Security Audit", category: "Doors", keywords: "guardrails audit security ro rw", action: () => onSwitchDoor?.("guardrails") },
       { id: "files:open", label: "Open a file by its name", category: "Files", keywords: "quick open go to", shortcut: "Ctrl+P", action: () => openPalette("files") },
       { id: "files:search", label: "Search in all files", category: "Files", keywords: "find text grep", shortcut: "Ctrl+Shift+F", action: () => onSearchFiles?.() },
+      { id: "files:symbols", label: "Functions of the open file", category: "Files", keywords: "symbols outline methods classes go to", shortcut: "Ctrl+Shift+O", action: () => openPalette("symbols") },
       { id: "files:terminal", label: "Terminal", category: "Files", keywords: "shell console bash output commands", shortcut: "Ctrl+`", action: () => onTerminal?.() },
       { id: "ws:chronicler", label: "Chronicler Manuscript (Prose + Craft)", category: "Workspaces", keywords: "novel book chronicler craft", action: () => onOpenWorkspace?.("chronicler") },
       { id: "ws:code_ide", label: "Files and code", category: "Workspaces", keywords: "code editor ide workbench tree search", action: () => onOpenWorkspace?.("code_ide") },
@@ -132,7 +142,7 @@ export function createCommandPaletteController({
     const listEl = $("cmd-palette-list");
     if (!listEl) return;
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="muted-xs" style="padding:12px;">${known ? "No file with this name." : "No matching commands."}</div>`;
+      listEl.innerHTML = `<div class="muted-xs" style="padding:12px;">${given || begins ? "Nothing with this name." : known ? "No file with this name." : "No matching commands."}</div>`;
       return;
     }
     listEl.innerHTML = filtered
@@ -150,10 +160,11 @@ export function createCommandPaletteController({
     listEl.querySelector?.(".is-selected")?.scrollIntoView?.({ block: "nearest" });
   }
 
-  async function openPalette(what = "commands") {
-    known = null;
-    const list = what === "files" ? await files() : null;
-    known = list;
+  /** `what`: "commands", "files", "symbols", or a list [{label, category, action}] with `hint` in the empty field. */
+  async function openPalette(what = "commands", hint = "") {
+    [known, given, begins] = [null, Array.isArray(what) ? what : null, null];
+    if (!given && what !== "commands") known = await files();
+    if (what === "symbols") begins = await symbols();
     open = true;
     const bd = $("cmd-palette-backdrop");
     const inp = $("cmd-palette-input");
@@ -161,10 +172,11 @@ export function createCommandPaletteController({
       bd.classList.remove("is-hidden");
       bd.setAttribute("aria-hidden", "false");
     }
-    look("");
+    const text = what === "symbols" ? "@" : "";
+    look(text);
     if (inp) {
-      inp.placeholder = known ? "Name of a file. :42 goes to a line, > finds commands" : "Commands, places, themes";
-      inp.value = "";
+      inp.placeholder = hint || (known ? "Name of a file. :42 goes to a line, @ finds functions of the open file, > commands" : "Commands, places, themes");
+      inp.value = text;
       inp.focus();
     }
   }
@@ -224,5 +236,5 @@ export function createCommandPaletteController({
     });
   }
 
-  return { open: openPalette, close: closePalette, isOpen: () => open, wire };
+  return { open: openPalette, pick: openPalette, close: closePalette, isOpen: () => open, wire };
 }

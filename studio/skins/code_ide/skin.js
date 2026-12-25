@@ -1884,6 +1884,9 @@ export async function mount(sdk, container, ctx) {
     menu.innerHTML = box ? `
       ${["Cut", "Copy", "Paste"].map((what) => `<button class="ide-ctx-btn" data-clip="${what.toLowerCase()}">${what}</button>`).join("")}
       <hr class="ide-ctx-line" />
+      <button class="ide-ctx-btn" data-go="defined" title="F12, or Ctrl and a click">Go to where it is defined</button>
+      <button class="ide-ctx-btn" data-go="used" title="Shift+F12">All places with this name</button>
+      <hr class="ide-ctx-line" />
       <button class="ide-ctx-btn" data-act="excise">Hide from the model</button>
       <button class="ide-ctx-btn" data-act="hot" title="Hot T2">Load this file, nearest to the question</button>
       <button class="ide-ctx-btn" data-act="save">Save</button>
@@ -1896,6 +1899,10 @@ export async function mount(sdk, container, ctx) {
     menu.querySelectorAll("[data-clip]").forEach((b) => b.addEventListener("click", () => {
       closeCtxMenu();
       box.clip(b.dataset.clip).catch((err) => (statusLeft.textContent = `Not done: ${err.message}. The keys Ctrl+C and Ctrl+V work.`));
+    }));
+    menu.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => {
+      closeCtxMenu();
+      box.go(b.dataset.go);
     }));
     document.body.appendChild(menu);
     ctxMenuEl = menu;

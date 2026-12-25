@@ -56,7 +56,7 @@ Our best explanation so far: the model ties a line to its file only after it has
 
 Muse Glimmer 1.5 30B and Inkling 2 Mini show the same fault. The same repair brings their values back: **compile each new file behind the files that are already loaded.** Muse still mixes up the order of the files after a shuffle, and its test was small.
 
-On December 25 we had to correct a guess of ours. Qwen4 keeps a running summary next to the KV cache, and we had come to suspect that this summary was to blame. It is not needed. Qwen3-8B, an ordinary model with attention only, got 31 of 64 right when three of eight files had been compiled alone. Normal reading got 55, and so did the three files compiled again behind their neighbours. (64 questions, one run, thinking on. They ask for a name that two loaded files set differently.)
+On December 25 we had to correct a guess of ours. Qwen4 keeps a running summary next to the KV cache, and we had come to suspect that this summary was to blame. It is not needed. Qwen3-8B, an ordinary model with attention only, got 31 and 27 of 64 right when three of eight files had been compiled alone. Normal reading got 55 and 55, and compiling the three again behind their neighbours 55 and 56. (64 questions, two runs, thinking on. They ask for a name that two loaded files set differently.)
 
 → [Other models](other-models.md)
 

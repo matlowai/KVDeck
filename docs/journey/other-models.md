@@ -45,7 +45,7 @@ We gave every setting on Inkling a name of its own. In the same order, the old w
 | Models | Qwen3-8B, Inkling 2 Mini, Qwen3.5-4B |
 | Engines | Inkling on Flare. The two Qwen models in our own PyTorch test engine, **not** in KVDeck |
 | Files | 64 sets of 8 real files from 33 projects, about 3,000 to 16,000 tokens a set |
-| Runs | One for each model. A second one is under way for Qwen3-8B and Inkling. The rules for judging were written down before the first answer |
+| Runs | Two for Qwen3-8B and Inkling, one for Qwen3.5-4B. The rules for judging were written down before the first answer |
 | Thinking | On |
 
 Inkling had already told us that a running summary is not needed for the fault. Two days later we doubted it again.
@@ -60,15 +60,17 @@ Right answers of 64:
 
 | Model | Running summary | Normal reading | Three files compiled alone | The three compiled again behind their neighbours | As much text compiled again, but other files |
 |---|---|---|---|---|---|
-| Qwen3-8B | none | 55 | **31** | 55 | 29 |
-| Inkling | none | 60 | **28** | 60 | 47 |
-| Qwen3.5-4B | in 24 of 32 layers | 57 | **21** | 55 | 29 |
+| Qwen3-8B, first run | none | 55 | **31** | 55 | 29 |
+| Qwen3-8B, second run | none | 55 | **27** | 56 | 31 |
+| Inkling, first run | none | 60 | **28** | 60 | 47 |
+| Inkling, second run | none | 59 | **36** | 60 | 44 |
+| Qwen3.5-4B, one run | in 24 of 32 layers | 57 | **21** | 55 | 29 |
 
-The ordinary model has the fault as well. Qwen3-8B loses 38 points of 100 (95% range 24 to 49), Inkling 50 (35 to 63) and Qwen3.5-4B 56 (43 to 69). With the three files compiled again, Qwen3-8B and Inkling are level with normal reading, and Qwen3.5-4B is two answers behind. The last column is the control: as much text was compiled again, but not the three files. That did not help Qwen3-8B and helped the other two only in part. So it is the neighbours that count, not the extra reading.
+The ordinary model has the fault as well. Over both runs Qwen3-8B loses 41 points of 100 (95% range 30 to 50), Inkling 43 (32 to 54), and Qwen3.5-4B loses 56 in its one run (43 to 69). With the three files compiled again, Qwen3-8B and Inkling are level with normal reading in both runs, and Qwen3.5-4B is two answers behind. The last column is the control: as much text was compiled again, but not the three files. That did not help Qwen3-8B and helped the other two only in part. So it is the neighbours that count, not the extra reading.
 
-**The value is there, under the wrong name.** 27 of the 33 wrong answers that Qwen3-8B gave in the bold column were the value that this name has in another loaded file. For Inkling it was 19 of 36, for Qwen3.5-4B 26 of 43.
+**The value is there, under the wrong name.** 54 of the 70 wrong answers that Qwen3-8B gave in the bold column were the value that this name has in another loaded file. For Inkling it was 36 of 64, for Qwen3.5-4B 26 of 43.
 
-**Names that only one file sets are safer.** We asked for such a name too, in the 33 sets that had one. Three files compiled alone, normal reading in brackets: Qwen3-8B 31 (32) of 33, Inkling 30 (33), Qwen3.5-4B 25 (33). So all three lose less there, though Qwen3.5-4B still loses a good deal. Only for Qwen3-8B may we say that a loss of 15 points or more is ruled out. This is why the earlier test looked so good.
+**Names that only one file sets are safer.** We asked for such a name too, in the 33 sets that had one. Three files compiled alone, normal reading in brackets: Qwen3-8B 31 (32) and 29 (31) of 33, Inkling 30 (33) and 32 (33), Qwen3.5-4B 25 (33). So all three lose less there, though Qwen3.5-4B still loses a good deal. Our two runs together rule out a loss of 15 points or more for Qwen3-8B and Inkling, but only just, and not for Qwen3.5-4B. This is why the earlier test looked so good.
 
 **A look inside Qwen3.5-4B.** This model has both, attention and a running summary. We compiled the three files again and let them hear of their neighbours through one of the two only. One run, right of 64:
 
@@ -86,10 +88,10 @@ So in this model the news of the neighbours comes in through attention. It does 
 
 - **How often it happens in daily use.** We searched for sets in which a name collides.
 - **The other order.** The file with the other value always stood *in front of* the file we asked about.
-- **Only clear questions.** They were not all clear: 30 of the 64 questions are not clearly put, for example because the file sets the name more than once. On the 34 clear ones the loss is as large: 38 points for Qwen3-8B, 50 for Inkling, 53 for Qwen3.5-4B.
+- **Questions that are all clear.** 30 of the 64 are not clearly put, for example because the file sets the name more than once. On the 34 clear ones the loss is as large: 41 points for Qwen3-8B, 49 for Inkling, 53 for Qwen3.5-4B.
 - **Which model is better at this.** They differ in size, engine and settings.
 - **KVDeck's own repair.** KVDeck decides by itself which files to compile again. Here our test plan decided.
-- **More than one try.** Each question was asked once in each setup. **In progress:** the same questions a second time, with other random numbers. If that says something else, we will write it here.
+- **Other questions.** The second run asked the same 64 again, with other random numbers.
 
 What we took from it: change one thing at a time. And read your own notes first. The answer had been on this page for two days, and [the CacheBlend page](cacheblend.md#files-stored-one-by-one) had it too: with *all* files stored alone, the same Qwen3-8B got 29 of 560 right.
 

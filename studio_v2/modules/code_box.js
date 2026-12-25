@@ -52,6 +52,16 @@ export function indentOf(text) {
   return [...steps].sort((a, b) => b[1] - a[1])[0]?.[0] || "  ";
 }
 
+/** The name at this place of a line, and before a point what it belongs to: {name, owner}. In a tag it can have a "-": <my-button>. */
+export function nameAt(line, at) {
+  for (const words of [/(?<=<\/?)[A-Za-z][\w-]*/g, /[\p{L}_$][\p{L}\p{N}_$]*/gu]) {
+    for (const m of line.matchAll(words)) {
+      if (m.index <= at && at <= m.index + m[0].length) return { name: m[0], owner: /([\p{L}_$][\p{L}\p{N}_$]*)\??\.$/u.exec(line.slice(0, m.index))?.[1] || "" };
+    }
+  }
+  return null;
+}
+
 /** Which lines of `a` and `b` are the same, in order: [[i, j], ...] (longest common sequence). */
 function sameLines(a, b) {
   if (a.length * b.length > 1e6) return []; // a file written anew: a table of a million cells takes 10 ms at each key, and all of it is new anyway
@@ -91,8 +101,9 @@ export function newLines(chunks, before, doc) {
  * @param place    ({line, column, cursors, selected, language, indent}): for the status line, when the cursor or the file is another one
  * @param wrapping (on): long lines are broken now, or not any more
  * @param look     (path): a mark beside a changed line was pressed
+ * @param go       ("defined" or "used"): where the name at the cursor begins, or all places with it
  */
-export async function createCodeBox(field, { place = () => {}, wrapping = () => {}, look: lookAt = () => {} } = {}) {
+export async function createCodeBox(field, { place = () => {}, wrapping = () => {}, look: lookAt = () => {}, go = () => {} } = {}) {
   const cm = await import(CODEMIRROR);
   const { EditorView, EditorState, Compartment, Decoration, GutterMarker, StateEffect, StateField, keymap } = cm;
   const parts = Object.fromEntries(["language", "rights", "wrap", "indent", "name"].map((n) => [n, new Compartment()]));
@@ -208,6 +219,15 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
     keydown: (ev) => (ev.ctrlKey || ev.metaKey) && /^[szy]$/i.test(ev.key) && toField(ev),
     beforeinput: (ev) => /^history/.test(ev.inputType) && toField(ev),
     contextmenu: (ev) => toField(ev),
+    mousedown(ev) { // Ctrl and a click on a name. With Alt it is one more cursor
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.button) return false;
+      const at = view.posAtCoords({ x: ev.clientX, y: ev.clientY });
+      const line = at === null ? null : view.state.doc.lineAt(at);
+      if (!line || !nameAt(line.text, at - line.from)) return false;
+      change({ selection: { anchor: at } });
+      go("defined");
+      return true;
+    },
   });
 
   function tellPlace() {
@@ -228,7 +248,7 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
       extensions: [
         cm.Prec.highest(events),
         ...look(cm),
-        keysOf(cm, keymap, () => setWrap(!wrapped)),
+        keysOf(cm, keymap, () => setWrap(!wrapped), go),
         tier, shownLines, hiddenLines, memory,
         cm.lineNumbers(), compared, news, cm.highlightActiveLineGutter(), cm.foldGutter({ openText: "⌄", closedText: "›" }), cm.codeFolding(),
         cm.highlightSpecialChars(), cm.drawSelection(), cm.dropCursor(), cm.highlightActiveLine(), cm.rectangularSelection(), cm.crosshairCursor(),
@@ -302,6 +322,7 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
   return {
     view,
     setWrap,
+    go,
     /** This file is in the field now. Where the person was in it before is shown again. */
     async opened(now) {
       if (now === path) return;
@@ -345,6 +366,12 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
       const { from, to } = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
       const anchor = Math.min(from + column - 1, to);
       change({ selection: { anchor, head: Math.min(anchor + length, to) }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+    },
+    /** Where the cursor is, and the name there. */
+    here() {
+      const at = view.state.selection.main.head;
+      const line = view.state.doc.lineAt(at);
+      return { path, line: line.number, column: at - line.from + 1, name: "", owner: "", ...nameAt(line.text, at - line.from) };
     },
     async clip(what) {
       const { from, to } = view.state.selection.main;
@@ -390,7 +417,7 @@ function howMany(cm) {
 }
 
 /** The keys that people know from VS Code. What the editor uses does not reach the page: Alt+Up is the previous talk there. */
-function keysOf(cm, keymap, toggleWrap) {
+function keysOf(cm, keymap, toggleWrap, go) {
   const run = (fn) => (view) => { fn(view); return true; };
   const keys = [
     { key: "Mod-f", run: cm.openSearchPanel },
@@ -409,6 +436,7 @@ function keysOf(cm, keymap, toggleWrap) {
     { key: "Mod-Shift-k", run: cm.deleteLine },
     { key: "Mod-Enter", run: cm.insertBlankLine },
     { key: "Alt-z", run: run(toggleWrap) },
+    { key: "F12", run: run(() => go("defined")), shift: run(() => go("used")) },
   ].map((k) => ({ ...k, stopPropagation: true, preventDefault: true }));
   return [
     cm.Prec.high(keymap.of(keys)),

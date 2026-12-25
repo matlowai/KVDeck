@@ -25,6 +25,9 @@ export const DEFAULT_SHORTCUTS = [
   { id: "settings", label: "Open Settings", keys: "Ctrl+/", category: "Navigation" },
   { id: "file_search", label: "Open a File by its Name", keys: "Ctrl+P", category: "Navigation" },
   { id: "cmd_palette_alt", label: "Command Palette (Extended)", keys: "Ctrl+Shift+P", category: "Navigation" },
+  { id: "go_definition", label: "Where a name is defined, or with Shift all places with it", keys: "F12", category: "Workspace" },
+  { id: "go_symbols", label: "Functions of the open file", keys: "Ctrl+Shift+O", category: "Workspace" },
+  { id: "go_back", label: "Back to where you were in the code", keys: "Alt+Left", category: "Workspace" },
   { id: "terminal", label: "Terminal", keys: "Ctrl+`", category: "Workspace" },
   { id: "maximize_pane", label: "Maximize Split Pane", keys: "Ctrl+Shift+M", category: "Workspace" },
   { id: "overview_hud", label: "Toggle Overview HUD", keys: "Ctrl+Alt+O", category: "Workspace" },
@@ -425,8 +428,7 @@ export function createAppearanceAndPrefsController({
         ev.preventDefault();
         onShortcutAction("cmd_palette_alt");
       } else if (ev.ctrlKey && !ev.altKey && !ev.shiftKey && (ev.code === "Backquote" || ev.key === "`")) { // by its place too: on some keyboards it is another sign
-        ev.preventDefault();
-        onShortcutAction("terminal");
+        [ev.preventDefault(), onShortcutAction("terminal")];
       } else if (ev.altKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
         ev.preventDefault();
         onShortcutAction(ev.key === "ArrowUp" ? "prev_chat" : "next_chat");

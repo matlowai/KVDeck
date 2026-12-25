@@ -142,11 +142,15 @@ export function createSearchPane({ onOpen }) {
     wire, draw, run,
     /** Files have changed. */
     again: () => ($("search-query")?.value ? run(true) : undefined),
-    /** The field, with this text in it if there is one. */
-    start(text = "") {
+    /** The field, with this text in it if there is one. `whole`: only as a whole word, with the same large and small letters. */
+    start(text = "", { whole = false } = {}) {
       const field = $("search-query");
       if (!field) return;
       if (text) field.value = text;
+      if (whole) {
+        on.case = on.word = true;
+        for (const id of ["case", "word"]) $("search-switches")?.querySelector(`[data-search="${id}"]`)?.setAttribute("aria-pressed", "true");
+      }
       field.focus();
       field.select();
       if (text) run();

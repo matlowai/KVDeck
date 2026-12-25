@@ -41,7 +41,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
-from kvlink.studio import cloud_chat, first_place, old_answers, second_look, second_try, stopping, terminals, text_search
+from kvlink.studio import cloud_chat, definitions, first_place, old_answers, second_look, second_try, stopping, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -2924,6 +2924,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         self.kernel.deck.wait()
         view = self._resolve_caller_view(qs, body)
+
+        if path == "/api/studio/files/defined":
+            if view.principal != "human":  # hidden files are looked at too
+                self.send_json(403, {"ok": False, "error": "This search is the person's", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, definitions.answer(self.kernel, view, body))
+            return
 
         if path == "/api/studio/files/commit":
             edits = body.get("edits")

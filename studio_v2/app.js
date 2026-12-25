@@ -1679,6 +1679,7 @@ function wireEvents() {
     onToggleSrPassthrough: () => a11yCtrl?.toggleSrPassthrough(),
     onDescribeView: () => a11yCtrl?.describeCurrentView(),
     files: () => skinHost.codeView.files(),
+    symbols: () => skinHost.codeView.symbols(),
     onOpenFile: openInEditor,
     onTerminal: () => showTerminal(),
     onSearchFiles: async () => {
@@ -1701,6 +1702,8 @@ function wireEvents() {
     onWebMCPToolsChanged: (tools) => webmcp?.setSkinTools(tools),
     onToggleChatDrawer: () => chatBeside.toggle(),
   });
+
+  skinHost.codeView.usePalette(cmdPalette);
 
   webmcp = createWebMCPController({
     cockpit: missionControlCtrl,

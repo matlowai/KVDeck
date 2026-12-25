@@ -91,6 +91,8 @@ server.py:StudioRequestHandler.do_POST
 time_machine.py:StudioTimeMachineDB.inspect_turn_frame_with_drift
 hidden_marks.py:HiddenMarks._text
 agent_runs.py:AgentRuns._on_disk
+definitions.py:_bytes
+definitions.py:_read
 coding_workspace_api.py:get_git_before
 agent_shell.py:_read
 """
