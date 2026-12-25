@@ -82,6 +82,8 @@ python3 experiments/python/bench_prior_art_pure_rope.py \
   --out my_stage35a_q25_14b_n24.json
 ```
 
+> **Out of date as a comparison.** The CacheBlend and EPIC rows are our own rebuilds. LMCache's public CacheBlend, with its mask repaired, is level with KVDeck: 508 of 560 each. See [the comparison](../docs/journey/cacheblend.md).
+
 **Expected Reference Results** (compare against [`experiments/results/stage35a_pure_rope_30k_n24_receipt.json`](results/stage35a_pure_rope_30k_n24_receipt.json)):
 
 | Arm (Identical Weights + Same Join-Table) | `8k` Pass (`n=24`) | `16k` Pass (`n=24`) | `30k` Pass (`n=24`) | Pooled (`n=72`) | `30k` Setup Time | `30k` Median KL |

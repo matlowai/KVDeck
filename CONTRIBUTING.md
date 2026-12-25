@@ -2,18 +2,34 @@
 
 Welcome! KVDeck is dual-licensed under **Apache-2.0 OR MIT** (code) and **CC-BY-4.0** (documentation & figures). Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in KVDeck is dual-licensed under `Apache-2.0 OR MIT`, without any additional terms or conditions.
 
-## Quickstart (Zero-GPU Verification in 5 Seconds)
+## Run the tests
 
 ```bash
 git clone https://github.com/matlowai/KVDeck.git
 cd KVDeck
-python3 -m unittest discover -s tests -p "test_*.py"
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+
+# small smoke test, standard library only
 python3 tests/test_kvlink_unit.py
+
+# one test compares Python with the C++ engine
+mkdir -p build
+g++ -O2 -std=c++17 -pthread \
+  -Ibackends/llama_cpp/engine \
+  -Ibackends/llama_cpp/cuda \
+  tests/cpp/test_kvlink_llama_cpp.cpp \
+  -o build/test_kvlink_llama_cpp
+
+# everything; it takes a while
+pytest tests
 ```
 
-The core `unittest` suite (`120+` stdlib tests across `kvlink/`, `kvlink/studio/`, `kvlink/os_core/`, two-sided `BpeValidPagePadder`, notebook schemas, and regressions) plus `13/13` standalone engine/KVB3 tests run with zero GPU dependencies.
+No GPU is needed. Tests that need torch or `pi` are skipped if these are missing. The smoke test takes seconds, the whole suite many minutes.
 
 ## Building `kvlink-daemon` (`llama.cpp` Reference Backend)
+
+The whole way, with the patch for llama.cpp: [`backends/llama_cpp/README.md`](backends/llama_cpp/README.md#build).
 
 ```bash
 export LLAMA_EXP_DIR=/path/to/patched-llama.cpp
@@ -32,9 +48,9 @@ export KVLINK_GPU_ID=0
 ## High-Impact Open Research & Engineering Tracks ("Help Wanted!")
 
 1. **New Inference Backends (Implementing [`docs/CROSS_BACKEND_CONTRACT.md`](docs/CROSS_BACKEND_CONTRACT.md)):**
-   - `vLLM`, `SGLang`, `MLX` (Apple Silicon unified memory!), or `inference.rs` backend adapters sharing the identical 10-Law Python & HTTP surface.
+   - `SGLang`, `MLX` (Apple Silicon unified memory!), `Ollama` or `inference.rs`. A connector for `vLLM` is in the works. State of every engine: [`docs/ENGINES.md`](docs/ENGINES.md).
 2. **Cross-Architecture Validation:**
-   - Validating the 10 Engine Laws, two-sided `BpeValidPagePadder` (zero seam BPE corruption), and Back Join-Table Binder across additional architectures (DeepSeek-V3/MLA, Qwen3 dense, Llama-4, Jamba/Mamba hybrids).
+   - Checking the [engine laws](docs/ENGINE_LAWS_STATUS.md) (Law 10 has fallen), two-sided `BpeValidPagePadder` (zero seam BPE corruption), and Back Join-Table Binder across additional architectures (DeepSeek-V3/MLA, Qwen3 dense, Llama-4, Jamba/Mamba hybrids).
 3. **Tier-3 Host-RAM / Optane / TBW-Guarded NVMe Block Paging:**
    - Pairing KVDeck's warm `.kvb` bricks with QSA pooled-indexer demand paging (`64 B/tok` in VRAM) for `1M+`-token workspaces on single consumer GPUs — with strict SSD write-endurance budgets!
 4. **Learned `CuratorPolicy` & `ReasoningLoopPolicy` Micro-Models:**

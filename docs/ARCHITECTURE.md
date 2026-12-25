@@ -53,4 +53,27 @@ KVDeck separates the memory-linking semantics from any individual inference runt
 3. **Recurrent State Checkpoint (`S[k]`):** Snapshot and restore recurrent/SSM state (`DeltaNet`, `Mamba`, etc.) at span boundaries.
 4. **In-Place Re-Decode Hook:** Temporarily redirect KV writes to `[span_start, span_end)` on an active sequence without mutating downstream positions.
 
-Current reference backend: [backends/llama_cpp/](../backends/llama_cpp/) (`kvlink-llama`). Planned future backends: `kvlink-basalt`, `kvlink-vllm`.
+The backend in daily use is [our Flare fork](https://github.com/matlowai/hyperflare-inference). [`backends/llama_cpp/`](../backends/llama_cpp/) came first and is behind. State of all engines: [ENGINES.md](ENGINES.md).
+
+---
+
+## What is where in this repository
+
+| Path | Description |
+| :--- | :--- |
+| [`kvlink/`](../kvlink/) | Python runtime: Split-Plane ECS (`ecs.py`, `systems.py`), `Keystone-KVB` (`keystone_kvb.py`), two-sided `BpeValidPagePadder` (`bpe_seam.py`), 10-Law join-table & `CuratorPolicy` (`join_table.py`), OpenAI-compatible HTTP/SSE server (`server.py`), file watcher (`watcher.py`), and client (`client.py`). |
+| [`kvlink/arch/`](../kvlink/arch/) | Pluggable `KVArchAdapter` registry (`rope_standard`, `olmicro_nope_gdn`, `inkling2_local_relpos`, `qwen4_gdn_mrope`, `qwen35_gdn_imrope`, `gemma4_hybrid`) + `jepa_gdn_ortho_sym_norm`. |
+| [`kvlink/backends/`](../kvlink/backends/) | Pure PyTorch / Hugging Face `transformers` backend (`hf_transformers.py`) & notebook helper (`playground.py`). |
+| [`kvlink/os_core/`](../kvlink/os_core/) | KV-block-native Agent OS: `kvdeckd` daemon (`kvdeckd.py`), **`CrossCheck`** *(B4/B9)* clean-room verifier (`crosscheck.py`), `LCARSWatchdog`, JSONL `SessionTree` (`/fork`, `/switch`), `ASTSymbolIndex`, `KVCompactor`, `ConstitutionalWatcher`, and `/reload` `ExtensionManager`. |
+| [`kvlink/studio/`](../kvlink/studio/) | KVDeck Studio headless kernel: `.kvcore/` Memory Cores (`memory_core.py`), `HippocampalIndex` (`hippocampal_index.py`), `AutoRouterV2` (`auto_router.py`), `AgentGateway` & MCP server (`agent_gateway.py`, `mcp_server.py`), Layer 1 Guardrails (`guardrails.py`), Knowledge Graph (`graph.py`), adapters, kernel (`kernel.py`), and HTTP/SSE server (`server.py`). |
+| [`docs/course/`](course/README.md) | Interactive CPU course (14 lessons `M00–M13`, 13 executable `.ipynb` permutation labs + starter `.kvcore/` bundles + Math/Systems appendices). |
+| [`pi_extension/`](../pi_extension/README.md) | `pi-kvdeck` — zero-npm thin `pi 1.9.0` coding-agent extension backed by local `kvdeckd`. In Pi, KVDeck works with text today: Pi keeps the files it reads in its own conversation. Stored files (memory bricks) are joined in KVDeck Studio and `kvdeck chat`. |
+| [`examples/`](../examples/) | 9 Colab-ready interactive notebooks (`Mid-Bus Yoink`, `Rule-Remix`, `Why Naive KV Breaks`, `Olmicro 2.7B NoPE`, `Inkling 2 Mini RelPos`, `Qwen4-35B-FP8 + KV-OS v2`, `Multi-Agent Blast Radius`, `Live Hot-Swap & 3-Regime Router`, `KV-OS v3 Coding Agent A/B`). |
+| [`hf_space/`](../hf_space/) | Turnkey Hugging Face Space Docker deployment with 1-env-var Pure Apache-2.0 presets (`olmicro-2.7b-gpu` ZeroGPU/T4 + `olmicro-810m-cpu` / `olmicro-275m-cpu` / `qwen35-0.8b-cpu` / `qwen25-0.5b-cpu` `$0` Free CPU Spaces). |
+| [`studio/`](../studio/) | KVDeck Studio 3-pane workbench shell, SDK (`studio-sdk.js`, `sdk.d.ts`), built-in `code_ide` skin, `_template` starter skin, validator (`validate_skin.py`), and [`SKIN_CONTRACT.md`](../studio/SKIN_CONTRACT.md). |
+| [`backends/llama_cpp/`](../backends/llama_cpp/) | Reference `llama.cpp` backend patch and stateful dual-context daemon (`kvlink_daemon.cpp`). |
+| [`tools/spatial_lens/`](../tools/spatial_lens/) | Interactive 3D/2D Spatial Lens UI, live GPU VRAM block graph, text-to-KV explorer, and end-to-end GPU verification suites. |
+| [`experiments/`](../experiments/) | Reproducible benchmark harnesses (`exp1`–`exp36`), DPO glue-calibration pipelines, and JSON receipts (`experiments/results/`). |
+| [`tests/`](../tests/) | Zero-GPU unit & security test suites ([`tests/test_kvlink_unit.py`](../tests/test_kvlink_unit.py), [`tests/test_studio_unit.py`](../tests/test_studio_unit.py)). |
+
+Documents: [to do](TODO.md) · [technical report](index.html) ([PDF preview](papers/kvdeck_technical_report_preview.pdf)) · [scoreboard](SCOREBOARD.md) · [engineering journey](KVLINK_ENGINEERING_JOURNEY.md) · [Studio design](KVLINK_STUDIO_RFC.md) · [backend contract](CROSS_BACKEND_CONTRACT.md) · [Flare blueprint](FLARE_BACKEND_AND_CROSS_POLLINATION_BLUEPRINT.md) · [BPE seam audit](BPE_SEAM_AUDIT.md) · [Inkling 2 Mini](STAGE33E_INKLING2_CODING.md) · [Gemma 4 control](STAGE34_GEMMA4_PROPROPE_CONTROL.md) · [clean room and licences](CLEAN_ROOM_AND_LICENSING.md) · [attribution](CONVERGENCE_AND_ATTRIBUTION.md) · [seam packs](SEAM_PACKS_RFC.md) · [roadmap](../ROADMAP.md)

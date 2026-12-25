@@ -2,7 +2,7 @@
 
 > **Systems, Geometry & Scientific Method of Modular KV Memory, Cross-Scale Transport, and Long-Horizon Agentic Cores**
 
-Welcome to the official hands-on course for **KVDeck / KVLink** (`v0.5.16`). Every module follows a deliberate **3-Beat Rhythm**:
+Welcome to the official hands-on course for **KVDeck / KVLink**. Every module follows a deliberate **3-Beat Rhythm**:
 1. **Core Text (`modules/M0X_*.md`):** Physical intuition & code first → minimal exact math → real lab receipts (both wins **and** honest kills).
 2. **Interactive Permutation Notebook (`notebooks/M0X_*.ipynb`):** Guided problems & systematic parameter permutations that let you *break* naive baselines, sweep the key variables yourself, and verify every mathematical law interactively on CPU (`<5s`, zero GPU / zero `torch` required!).
 3. **Go Deeper & Open Rabbit Holes (end of each module):** Deeper mathematical/systems connections and future research threads to explore later — giving you full onboarding without overwhelming the core path.

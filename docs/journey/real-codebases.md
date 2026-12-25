@@ -129,6 +129,40 @@ The slip is real: in 26 answers only normal reading was right, in 4 only the new
 
 In the first runs, copies of a passage were right 72 of 72 times with bricks and 70 of 72 times with normal reading, over all three sets.
 
+## Prepared files, through the whole program
+
+*December 25, 2026. KVDeck as published (`ab607b0`), Qwen4-35B-A3B on our Flare fork, thinking on, one RTX PRO 6000 Max-Q (300 W), one seed. A ballpark, not an exact measurement.*
+
+Six public repositories that we had not used before: gson, jekyll, libevent, rayon, Newtonsoft.Json and nats.go. The files are loaded, nothing changes, and somebody asks. Three ways of doing it: reading all files anew, a prompt cache that has read exactly these files before, and KVDeck with the files stored. 540 questions, 180 for each way, all answered. They went through KVDeck's own program, only the browser was left out.
+
+Seconds to the first word you see, the middle question, with the fastest and the slowest repository behind it:
+
+| Loaded | Read anew | Prompt cache | KVDeck |
+|---|---:|---:|---:|
+| 5,000 tokens | 0.29 (0.27 to 0.35) | 0.10 (0.07 to 0.24) | 0.18 (0.14 to 0.42) |
+| 60,000 | 2.62 (2.52 to 4.18) | 0.15 (0.12 to 0.30) | 0.53 (0.23 to 1.63) |
+| 150,000 | 6.69 (6.56 to 6.76) | 0.24 (0.19 to 0.28) | 0.71 (0.55 to 6.30) |
+| 5,000, eight at once | 2.04 (1.80 to 2.17) | 0.35 (0.31 to 0.45) | 0.82 (0.57 to 1.47) |
+| 60,000, eight at once | 19.8 (19.5 to 20.6) | 0.55 (0.33 to 0.71) | 1.72 (1.25 to 2.38) |
+| 150,000, eight at once | 52.7 (51.4 to 53.6) | 0.67 (0.56 to 0.78) | 2.97 (2.20 to 3.52) |
+
+One at a time there are 12 questions behind each number, eight at once 48.
+
+Seconds to the end of the answer:
+
+| Loaded | Read anew | Prompt cache | KVDeck |
+|---|---:|---:|---:|
+| 5,000 tokens | 0.39 | 0.24 | 0.53 |
+| 60,000 | 2.78 | 0.33 | 0.84 |
+| 150,000 | 6.79 | 0.42 | 0.93 |
+| 150,000, eight at once | 53.1 | 0.94 | 3.45 |
+
+**Right answers:** 175, 173 and 177 of 180. No difference to be seen.
+
+**Preparing**, not in these seconds: KVDeck stored 60,000 tokens in 4.3 seconds and 150,000 in 11.2. Against reading anew that pays after two questions. Against a prompt cache it never pays while the files stay as they are. With 5,000 tokens it pays after five questions, and to the end of the answer KVDeck was not faster than reading anew.
+
+**So:** if the same files stay unchanged and in the same order, use an ordinary prompt cache. This test says nothing about files that come, go and change. For those see [everyday work](#everyday-work-timed-fairly) and [eight agents](#and-the-speed), both without the rest of the program. The raw answers are not in this repository yet.
+
 ## Everyday work, timed fairly
 
 *December 24, 2026. Qwen4-35B-A3B on Flare, RTX PRO 6000 Max-Q (300 W) next to a second busy card, one run in each of two server modes, one seed.*
@@ -137,7 +171,7 @@ In the first runs, copies of a passage were right 72 of 72 times with bricks and
 
 One earlier table ([seconds in whole sessions](how-a-perfect-law-fell.md)) gave normal reading less help than it can have. The server can only go on from the end of a message or from a place it was told to remember, and there our program had named no such place. This time it named one after every file, and before each part of normal reading we emptied the card, so that nothing of KVDeck's was in the way.
 
-One to three people work on four real projects (Flask, pytest, Django, image-to-3dlab), about 17,000 tokens a question. Seconds from the change of files to the first word, mean:
+One to three people work on four real projects (Flask, pytest, Django, image-to-3dlab), about 17,000 tokens a question. Seconds from the change of files to the first word, mean. The first word here is the model's first token, which belongs to its thinking. The first word of the answer itself comes later:
 
 | What happened before the question | Questions | KVDeck | Normal, working cache | Normal, no cache |
 |---|---:|---:|---:|---:|
@@ -147,7 +181,7 @@ One to three people work on four real projects (Flask, pytest, Django, image-to-
 | All together | 80 | 0.18 / 0.21 | 0.30 / 0.29 | 1.53 / 1.65 |
 | All together, to the end of the answer | 80 | 0.78 / 0.85 | 0.76 / 0.74 | 2.05 / 2.18 |
 
-**What is not in these seconds** (added December 24, 2026): the work KVDeck does itself before it sends a question. The script did that part beforehand. With one person it should change little. With eight people at one KVDeck it may use up the lead in ordinary work that is told below. We will measure it through the whole program.
+**What is not in these seconds** (added December 24, 2026): the work KVDeck does itself before it sends a question. The script did that part beforehand. With one person it should change little. With eight people at one KVDeck it may use up the lead in ordinary work that is told below. For files that do not change we have now measured [the whole program](#prepared-files-through-the-whole-program).
 
 The first number is the server mode that KVDeck starts (`throughput`), the second the server's own default (`balanced`). For "all together" the difference could be chance in both modes.
 

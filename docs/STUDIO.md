@@ -1,0 +1,101 @@
+# KVDeck Studio
+
+A page on your own computer: the files of the project, an editor, a chat, and a coding agent. You see which files are loaded, and you can load, take out, cut and forget them.
+
+```bash
+# Flare on its usual port 8010
+kvlink-studio --workspace .
+
+# another address
+kvlink-studio --backend http://127.0.0.1:8000 --workspace .
+```
+
+Studio asks the server whether it can store files. If it cannot, files go along as text, and one line in the terminal says so. Studio is then at `http://127.0.0.1:8770`, the newer page at `http://127.0.0.1:8770/v2/`. It runs without a model server too, but then nobody answers.
+
+Engines and what works with them: [ENGINES.md](ENGINES.md).
+
+## What the model can see and do
+
+**Hidden files and commands.** Files that you hide, and common files with passwords and keys, are kept away from the model's file tools and searches. What a command prints is not checked. The two A/B coding lanes run commands without asking, and lane A works in your real folder, so a command there can still print a hidden file or change the rules in `.kvstudio/guardrails.json`. Use a copy of the project if it holds secrets. `kvdeck chat` and `kvdeckd` follow your own rules, locks, tags and cuts too. Where you have set nothing they hide less than Studio, only files with keys or passwords, and a file that you name yourself (`/mount FILE`) is loaded and can be edited in that chat, unless a deny rule of yours forbids it or it is one like `.env`, `*.pem` or `*.key`. If something is cut out of `AGENTS.md`, start a new chat. Pi reads files with tools of its own, which do not know your rules.
+
+The coding agent writes in the whole project without asking for ordinary files. It asks before commands. One yes can cover the commands of a run, but sending something to others asks all the same.
+
+A [walkthrough with two coding agents](STUDIO_PILOT.md) shows the page at work on a small game.
+
+## What stays on your disk
+
+Everything lies in `~/.local/state/kvlink` (or where `KVLINK_STATE_DIR` points), for your own user only.
+
+- **Undo.** The last 80 steps and the old texts that belong to them, in at most 1% of the free space, also after you close KVDeck. Runs of the agent are kept whole.
+- **"Kept by Undo".** Every text that Undo took away or wrote over, until you delete it there. The list has a button that empties it.
+- **Recorded turns.** The text of each file that was loaded when a question was asked. In a git project a copy goes into the project's own `.git` folder, outside any commit.
+- **Stored beginnings.** The start of each stored file's front, until the files are stored again.
+
+**Forget** takes a file out for good: from the deck, the model server, the stored beginnings, the undo steps and the texts that Undo kept under this file's name. It says what it could not remove. It does not touch the recorded turns, past answers, or the file itself. If a password was in a file, change the password.
+
+## Settings worth knowing
+
+**How loaded files are joined** can be set for each workspace: in Studio under Settings (Memory tab; in Studio v1 the engine settings), or with `/bus join decay_blend` in `kvdeck chat`. It counts from 3 bricks on (the opening text is one of them).
+`auto`, the default, uses `decay_blend` and in chats changes to `jepa_gdn_ortho_sym_norm` at 8 bricks; Studio's coding agent always uses `decay_blend`.
+With 9 and 17 bricks `decay_blend` got 778 and `jepa_gdn_ortho_sym_norm` 763 of 1,120 answers right (+1.3 points, 95% range -0.5 to +3.3), with 9 alone +3.4 (+1.1 to +6.1). One seed set, one model.
+
+**Second reader** (off by default, beside the setting above, Studio's chat only): now and then a model keeps going round in circles over files that are loaded as bricks. If it is on, KVDeck then asks the same question once more with the files as plain text and shows the answer that is ready first. An answer that has begun to appear always stays.
+Replayed on 1,737 saved answers, not yet measured live: it started for 16 of them. The longest wait went from 690 to 14 seconds with 24,000 tokens loaded, but the 690 seconds were one single answer that never ended; the mean wait went from 1.3 to 0.9 seconds. It needs a free place on a server that reports its free places and memory; Flare/Helios does.
+
+**Load a file again when it is saved** (`compile_on_save`, off by default). [What we measured](journey/real-codebases.md#everyday-work-timed-fairly).
+
+## Pictures
+
+From December 2026, the older page. The numbers on them belong to that day and that machine.
+
+### 1. 3-Pane Sage Light Workspace: VS Code File Tree, Live GPU Chat & Code Editor
+
+Mount or evict any file straight from the collapsible folder tree (`+` / `T1` badge), inspect live thinking/loop telemetry (`H20` + `5.25 KiB` `p_loop`), and edit files with instant `Ctrl+S` Hot `T2` GPU patching.
+
+![KVDeck Studio Sage Light 3-Pane Workspace with VS Code folder tree, live 563.6 tok/s GPU chat, and ecs.py editor](assets/studio_sage_workspace.png)
+
+### 2. 3-Tier Memory Telemetry, KQL Context Query Engine & `64`-Token GPU Page Explorer
+
+Inspect live `[measured]` **GPU 0 VRAM**, **Host DDR5 + Helios Cgroup (RAM safety floor: 16 % of the computer's memory, at most `14 GiB`)**, and **NVMe weights disk + 24h TBW** bars with hover tooltips, query all indexed benchmark receipts & cached bricks via sub-millisecond **KQL** (`Mount` / `Slice` sub-docs / `→RAM` DMA offload), and click any `64`-token GPU page (`P15`) to inspect exact lines or surgically excise it.
+
+![KVDeck Studio 3-Tier Memory Telemetry, KQL Context Query Engine, and 64-Token GPU Page Explorer](assets/studio_sage_kv_inspector.png)
+
+### 3. Live Topbar Performance Telemetry (`KVDeck M tok/s` · `Indexing` · `Decode` · `DMA`)
+
+Click the topbar sparkline pill anytime to inspect separate-scale task history graphs for **KVDeck linking (`M t/s`)**, **cold brick indexing (`k t/s`)**, **per-turn & aggregate decode (`t/s`)**, **in-flight requests**, and **PCIe DMA offload throughput (`MB/s`)**.
+
+![KVDeck Studio Topbar Live Performance Telemetry popover showing KVDeck, Indexing, Decode, and DMA history](assets/studio_sage_perf_meter.png)
+
+### 4. KVB3 `O_DIRECT` Bandwidth Waterfall (Scales With Your SSD — up to `22.75 GB/s` on 2× Gen5 RAID-0) & Manual Read-Only Pinned Library Manifests
+
+Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift → Query Tail = TTFT` waterfalls in both the Topbar Performance Meter and `KV Inspector` (backed by our shipped Phase 0 cold `O_DIRECT` C++ loader — streaming as fast as your SSD can rip, measured up to `22.75 GB/s` on a `2× Gen5 NVMe RAID-0` host — plus `kvlink kvb` CLI and `POST /v1/kv/register_kvb3` binary `.kvb3` registration across both `llama.cpp` and Helios), and manage **pinned read-only library manifests** (stdlibs, reference docs, world bibles) with `source_sha256` drift checks and T1 mounting (up to 24 source files, **`0 B` active SSD spill** with Auto Active Spill hard **`OFF`**).
+
+![KVDeck Studio KV Inspector showing KVB3 O_DIRECT 22.75 GB/s waterfall on 2x Gen5 RAID-0, Auto Active Spill OFF, and Manual Pinned Read-Only KVB3 Libraries](assets/studio_sage_kvb3_pinned_libraries.png)
+
+<details>
+<summary>More Waterfall &amp; Telemetry Captures (Topbar KVB3 Popover &amp; Pages Light/Dark)</summary>
+
+1. **Topbar Performance Meter (`Context Placed` + `KVB3 O_DIRECT` Waterfall, `22.75 GB/s` on 2× Gen5 RAID-0):** ![KVDeck Studio Topbar Performance Meter showing KVB3 O_DIRECT 22.75 GB/s waterfall](assets/studio_sage_kvb3_waterfall_popover.png)
+2. **Overview A Bandwidth Waterfall (Light):** ![KVDeck Pages Overview A Interactive Bandwidth Waterfall in Botanical Sage Light](assets/pages_waterfall_kvb3_light.png)
+3. **Overview A Bandwidth Waterfall (Dark):** ![KVDeck Pages Overview A Interactive Bandwidth Waterfall in Evergreen Night Dark](assets/pages_waterfall_kvb3_dark.png)
+
+</details>
+
+### Interactive Studio Tutorials & Helper Agent
+
+Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **5 built-in Penguin walkthroughs** directly inside KVDeck Studio (`0` files touched on disk, automatic pre-tutorial session snapshot & clean restore):
+
+- **Two Modes on Every Track (Switchable Anytime):**
+  - **▶ Watch Me (Auto-Play Chill Path):** Hit **▶ Watch Me** (or **▶ Play / ⏸ Pause** in the Coach Box) to sit back while the glowing yellow orb glides across Studio, visibly types prompts, clicks real buttons, and runs live GPU inference alongside baked MiniMax-H3 narration (`🔊 / 🔇` toggle; *Voice ref: CSTR VCTK p302, CC BY 4.0*).
+  - **🖱 Interactive (Follow the Yellow Orb):** Follow the glowing theme-matched arrows and yellow orb yourself (`Next →` stays locked until you complete the highlighted action, with an accessible `Skip` override). Clicking the real UI widget (`Send ↵`, Slot #4 hot-swap card, `✕` evict, `Swarm`, `Arena`, `p_loop`, `⚔ Coding A/B`, `♿`, `SR Pass`, `MCP`, or Helper chip) flashes emerald and auto-advances automatically.
+- **Built-In Browser-Agnostic Helper Agent (`🤖 Helper`):** Works in Firefox, Safari, and Chrome even without Chrome's experimental WebMCP flag — explains concepts from your live LLM + zero-VRAM Companion KB (`docs_kb`), opens popovers/tabs, and lights up widgets directly.
+- **Recovery Hub:** When finished or paused, choose **Try It Yourself (Interactive Mode)** (after Watch Me), **Return to Prior State**, **Try Another Tutorial**, **Load a Project**, or **Start Fresh Session**.
+
+## Building a page of your own
+
+```bash
+# check the built-in pages and the template (from a checkout)
+python3 studio/validate_skin.py studio/skins/code_ide studio/skins/_template
+```
+
+The rules are in [SKIN_CONTRACT.md](../studio/SKIN_CONTRACT.md), the design and its security model in the [RFC](KVLINK_STUDIO_RFC.md).

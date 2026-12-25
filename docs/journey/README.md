@@ -10,7 +10,7 @@ Before a language model can answer a question about your files, it has to read t
 
 We wanted something more like a shelf. Read each file once, store the result as a **brick**, and join the bricks when a question comes. Swap one file, and only that file is read again.
 
-It worked, and it was quick. In early December, on 12 code projects of about 30,000 tokens each (a token is a word or a piece of one), the wait for the first word fell from 3.84 to 0.17 seconds. That was Qwen4-35B-A3B on our llama.cpp server, one run per project. Reading the files beforehand is not in that time, and we did not compare with an ordinary prefix cache. The model fixed 9 of 12 bugs either way, although our setup was the best of three tried.
+It worked, and it was quick. In early December, on 12 code projects of about 30,000 tokens each (a token is a word or a piece of one), the wait for the first token fell from 3.84 to 0.17 seconds. That was Qwen4-35B-A3B on our llama.cpp server, one run per project. Reading the files beforehand is not in that time, and we did not compare with an ordinary prefix cache. With one answer for each bug, and the files chosen for it beforehand, the model fixed 9 of 12 bugs either way, although our setup was the best of three tried.
 
 We wrote down ten rules for good bricks and called them laws. Our mascot, the penguin archmage, looked very pleased.
 

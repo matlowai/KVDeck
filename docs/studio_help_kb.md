@@ -8,7 +8,8 @@
 
 KVDeck Studio (formerly KVLink Studio; internal package `kvlink`) is a 3-pane local-first virtual-memory workbench for modular KV-Cache Bricks (`T0–T4`), live mid-bus edits, Layer-1 security guardrails, and dual WebMCP/MCP agent orchestration.
 
-- **Hard `64k` (`65,536`) Thinking Output Floor:** Every thinking/reasoning inference request and live adapter hot-swap enforces `max_tokens >= 65536`. Requests below `65536` are automatically clamped upward so reasoning models never truncate mid-thought.
+- **Hard `64k` (`65,536`) Thinking Output Floor:** Every thinking/reasoning inference request and live adapter hot-swap enforces `max_tokens >= 65536`. A smaller number is raised to it. If the model itself has less room than that, KVDeck uses the room there is.
+- **How Long Undo Keeps Text:** The last 80 steps and their old texts lie in `~/.local/state/kvlink`, in at most 1% of the free disk space, also after KVDeck is closed. "Kept by Undo" lists every text that Undo took away; you can delete them there. "Forget" removes a file from the deck, the model server and Undo, but not from recorded turns.
 - **Localhost Security Boundary:** Studio validates `Host`, rejects non-localhost `Origin`, enforces per-boot `X-Studio-Human-Token` on privileged writes, locks `SHELL_CSP` to `connect-src 'self'` (allowing local `media-src 'self' blob: data:` and `worker-src 'self' blob:`), and isolates external/iframe skins under `sandbox="allow-scripts"`.
 - **Human-Press-Only Weight Installs (`SNAP-R301`):** Hardware Quick-Setup probes local GPUs/RAM and loopback ports (`:8010`, `:18095`, `:8095`, `:8080`, `:11434`, `:1234`) and generates transparent `sha256`-verified install proposals. Studio **never** auto-downloads weights and **never** lets agents or voice trigger model installs.
 
@@ -39,7 +40,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 1. Open **`chrome://flags/#enable-webmcp-testing`** in Chrome or Chromium (`v136+` / Chromium Canary / Playwright Chromium 1234+).
 2. Set **WebMCP for testing** (`#enable-webmcp-testing`) to **Enabled**.
 3. Click **Relaunch** to restart the browser.
-4. Open KVDeck Studio on loopback **`http://127.0.0.1:8765/`** (loopback qualifies as a `window.isSecureContext === true` origin).
+4. Open KVDeck Studio on loopback **`http://127.0.0.1:8770/`** (loopback qualifies as a `window.isSecureContext === true` origin).
 5. Open the Left Rail **MCP** tab — the **WebMCP Status Pill** will display **`● Native WebMCP Active`** with the exact mirrored tool count.
 
 ### Fallback & External MCP Clients

@@ -1,6 +1,6 @@
 # Engine laws: what still stands
 
-December 22, 2026. The laws in the [README](../README.md#architecture--empirical-engine-laws) came from small tests in early December, most of them on one model, Qwen4-35B-A3B. One of them has failed a harder test. Until each law is checked again on each model, read them as working rules, not as guarantees.
+December 22, 2026. The laws in the [record of December](EARLY_DECEMBER.md#architecture--empirical-engine-laws) came from small tests in early December, most of them on one model, Qwen4-35B-A3B. One of them has failed a harder test. Until each law is checked again on each model, read them as working rules, not as guarantees.
 
 ## Law 10 is wrong for Qwen4-35B-A3B
 

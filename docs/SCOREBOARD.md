@@ -237,6 +237,9 @@ Inspecting the saved raw `<think>` traces immediately solved why `A1`/`A2`/`A3` 
 ---
 
 ## Stage 10 — External GitHub SWE-bench Verified (`12/12` Real `sympy` + `django` Bugs on L1 Resident Patch, `GPU 1` — **CHAMPAGNE GATE #1B CLEARED!!**)
+
+> In this and all later SWE-bench stages with 12 tasks the files were chosen beforehand, the one to repair among them. [What the model was given](EARLY_DECEMBER.md#external-codebench-suites).
+
 **Receipt:** [stage10_swebench12_resident_receipt.json](../experiments/results/stage10_swebench12_resident_receipt.json) (`2026-12-06 05:05 EST`, exact external pack `swebench_verified_exec.json`: `6` `sympy` + `6` `django` bugs, hard `>= 65,536` floor, `n_ctx = 196608`, `+256` live-editable slack per file + Slot-0 Repo-Map)
 
 | Arm | Valid `SEARCH/REPLACE` | Exact Gold `touched_files` | Verbatim `clean_apply_ok` | `64k` Cutoffs | **MeanGen** | MaxGen | Mean TTFT ms | **Avg `e2e` Equiv. tok/s** | Speedup vs Native |

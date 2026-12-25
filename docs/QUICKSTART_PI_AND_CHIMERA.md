@@ -1,6 +1,6 @@
 # KVDeck Quickstart: `kvdeck pi`, `kvdeck chat`, & Chimera Chat
 
-**You need a model server that is already running.** No server yet? The [README](../README.md) starts with a way to get one. KVDeck itself needs no heavy ML packages for Tier 0 (a plain OpenAI-compatible server).
+**You need a model server that is already running.** No server yet? The [README](../README.md#start-it) shows how to start our Flare fork, which can store files. On any other server files go along as plain text ([all engines](ENGINES.md)). KVDeck itself needs no heavy ML packages.
 
 ## Prerequisites & Install
 
@@ -17,7 +17,7 @@ pip install -e .
 
 ## Tier 0 — Works Today on ANY OpenAI-Compatible Backend
 
-Works out of the box with `llama.cpp` (`:8080`), `SGLang` / `Igor` (`:18820`), `vLLM` (`:8000`), `Ollama` (`:11434`), `hyperflare-inference` (`:18091`), or cloud OpenAI-compatible endpoints. Even without `.kvb` brick endpoints, `kvdeckd` transparently provides Two-Plane Prefix-Lock, `.kvcore/` Souls, `RetconShear (B10)`, `CrossCheck (B4/B9)`, progressive-disclosure MCP Tool Experts (zero `T0` bloat), `<think>` loop rescue, and blind `/check` red-teaming.
+**As text only**, KVDeck talks to any server with OpenAI's chat format. `--backend auto` looks for one on the ports 18091, 18820 (SGLang), 8000 (vLLM), 8080 (`llama.cpp`) and 11434 (Ollama, not tested). It does not look on 8010, where our Flare fork runs in the README, so give that address: `--backend http://127.0.0.1:8010`. Even without stored files, `kvdeckd` transparently provides Two-Plane Prefix-Lock, `.kvcore/` Souls, `RetconShear (B10)`, `CrossCheck (B4/B9)`, progressive-disclosure MCP Tool Experts (zero `T0` bloat), `<think>` loop rescue, and blind `/check` red-teaming.
 
 ### 1. Run the 3-Second Boot Canary (Sensor #1)
 
