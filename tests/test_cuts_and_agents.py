@@ -258,6 +258,7 @@ def test_every_request_leaves_through_the_one_function() -> None:
     known = {
         "kernel.py:send_to_model",
         "agent_gateway.py", "tutorial_runtime.py",  # texts of their own: what another program sends, and the lessons
+        "first_place.py",  # only what the person has typed, never a file
         "adapters.py", "llama_adapter.py",  # the adapters themselves
     }
     root, new = Path(kvlink.studio.__file__).parent, []

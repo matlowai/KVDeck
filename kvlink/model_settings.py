@@ -49,6 +49,15 @@ def sampling_for(model: str, task: str = THINKING, own: Optional[Callable[[str],
     return {**maker, **(own(str(model or "")) if own else {})}
 
 
+def least_thinking(model: str) -> dict[str, Any]:
+    """What a request says so that this model thinks as little as it can, for a small question of KVDeck's own."""
+    if re.search(r"muse[-_ ]?glimmer", str(model or ""), re.IGNORECASE):
+        return {"reasoning_effort": "low"}  # its template has no "off", and "low" is the least of the four that it knows
+    if re.search(r"qwen", str(model or ""), re.IGNORECASE):
+        return {"chat_template_kwargs": {"enable_thinking": False}}
+    return {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "low"}  # each server and template takes what it knows
+
+
 def own_value(key: str, value: Any) -> Any:
     """A value of the person's, as it will be sent. Refused only where it cannot mean anything; how much a model takes its
     server says itself."""

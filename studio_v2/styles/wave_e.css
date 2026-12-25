@@ -398,7 +398,7 @@
     border-bottom: 1px solid var(--border);
     background: var(--surface);
   }
-  .review-file-list { max-height: 180px; overflow-y: auto; border-bottom: 1px solid var(--border); padding: 6px; display: flex; flex-direction: column; gap: 3px; }
+  .review-file-list { flex: 0 0 auto; max-height: 180px; overflow-y: auto; border-bottom: 1px solid var(--border); padding: 6px; display: flex; flex-direction: column; gap: 3px; }
   .review-file-row {
     width: 100%;
     border: 1px solid transparent;

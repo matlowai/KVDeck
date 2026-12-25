@@ -431,6 +431,7 @@ export function createSkinHostController({
     refreshSkinsManifests, notifyState, dispatchSseEvent,
     getActiveWorkspaceId: () => activeWorkspaceId,
     loadFiles: () => workspaceFilesDrawer.load(),
+    openFile: (path) => emitLocal("open_file", { path }),
     getDiscoveredSkins: () => [...discoveredSkins],
     getRegisteredSkinTools: () => sdk.webmcp.listTools(),
     wire,

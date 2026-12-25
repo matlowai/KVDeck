@@ -600,7 +600,7 @@ def test_the_switch_of_the_page_sends_the_question_to_the_coding_agent(studio: S
     assert ran.returncode == 0, ran.stderr[-1500:]
     out = json.loads(ran.stdout)
     assert out["urls"] == ["/api/studio/agent/run"] * 2 + ["/api/studio/chat"] and all(n.startswith("ans_") for n in out["named"])
-    assert "Done." in out["shown"]["content"] and out["shown"]["steps"] == ["edit_file · words.py"] and set(out["others"]) <= {"content", "think", "step", "card_full", "done"}
+    assert "Done." in out["shown"]["content"] and out["shown"]["steps"] == ["edit_file · words.py"] and set(out["others"]) <= {"content", "think", "step", "files", "card_full", "done"}
     kept = studio.turns(out["turn"][1])
     assert (studio.workspace / "words.py").read_text() == "A = 2\n" and out["turn"][0] == kept[0]["assistant"] and out["turn"][2]
     assert out["stopped"] == kept[1]["receipt"]["stopped"] and kept[1]["assistant"] == "Well"

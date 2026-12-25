@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory, kept_start
-from kvlink.model_settings import CODING, OWN_KEYS, THINKING, claude_takes, sampling_for
+from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_takes, least_thinking, sampling_for
 from kvlink.refused_call import refused_call
 from kvlink.studio import mailbox, stopping
 from kvlink.studio.brick_fronts import LateText
@@ -3061,6 +3061,7 @@ class HeliosAdapter:
         tools: Optional[list[dict[str, Any]]] = None,
         monitor_entropy: Optional[bool] = None,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
+        quick: bool = False,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         eff_dpo = validate_dpo_scale(dpo_scale) if dpo_scale is not None else self.dpo_scale
@@ -3082,9 +3083,10 @@ class HeliosAdapter:
             "loop_detector_profile": eff_profile,
             "monitor_entropy": eff_entropy,
             "max_tokens": eff_max,
-            **sampling_for(model_id, CODING if tools else THINKING, own_sampling),
+            **sampling_for(model_id, DIRECT if quick else CODING if tools else THINKING, own_sampling),
             "stream": True,
             "stream_options": {"include_usage": True},
+            **(least_thinking(model_id) if quick else {}),
         }
         if eff_entropy:
             payload["logprobs"] = True
@@ -3128,9 +3130,11 @@ class HeliosAdapter:
         line: Any = None,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
         kept_at: Sequence[int] = (),
+        quick: bool = False,
     ) -> Iterator[dict[str, Any]]:
         """`line` opens the connection instead (`second_reader.SecondReader`): asked once, and it can be ended from outside.
-        `kept_at`: places in the message behind stored files where the server should keep its reading (see `kept_start`)."""
+        `kept_at`: places in the message behind stored files where the server should keep its reading (see `kept_start`).
+        `quick`: a small question of KVDeck's own, with as little thinking as the model can."""
         payload = self.build_completion_payload(
             model_id=model_id,
             messages=messages,
@@ -3144,6 +3148,7 @@ class HeliosAdapter:
             compose_mode=compose_mode,
             tools=tools,
             own_sampling=own_sampling,
+            quick=quick,
         )
         text = kept_start.one_message(messages) if kept_at and brick_ids and tail_only else None
         if text and (places := self._tokens_before(text, kept_at)) and places[-1] >= kept_start.WORTH_KEEPING:
@@ -3305,12 +3310,18 @@ def _named(tokens_in: int, from_cache: int, tokens_out: int) -> dict[str, Any]:
     return {"named_usage": {"in": tokens_in, "from_cache": from_cache, "out": tokens_out}} if tokens_in else {}
 
 
+# Servers, as they call themselves in `/v1/models`, that still have a conversation ready after another question came in between.
+# Ollama keeps one text for each place that it answers at, and has one place unless it is told otherwise.
+_KEEP_OTHER_PROMPTS = ("sglang", "vllm", "llamacpp")
+
+
 class OpenAIFallbackAdapter:
     """Standard OpenAI-compatible prompt-assembly adapter with delimited `sl_{brick_id}_` keys."""
 
     name: str = "openai_fallback"
     address_found: bool = False  # KVDeck took this address itself (a default, or a search); no person has named it
     address_by_variable: bool = False  # OPENAI_BASE_URL decided it
+    keeps_other_prompts: bool = False  # known once the server has listed its models
     _service: str = OPENAI  # whose words and address count when it refuses
 
     def __init__(
@@ -3698,6 +3709,7 @@ class OpenAIFallbackAdapter:
         loop_breaker_mode: Optional[str] = None,
         tools: Optional[list[dict[str, Any]]] = None,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
+        quick: bool = False,
     ) -> dict[str, Any]:
         eff_max = enforce_thinking_max_tokens(max_tokens)
         assembled_msgs = list(messages)
@@ -3730,9 +3742,10 @@ class OpenAIFallbackAdapter:
             "model": eff_model,
             "messages": assembled_msgs,
             "max_tokens": eff_max,
-            **sampling_for(eff_model, CODING if tools else THINKING, own_sampling),
+            **sampling_for(eff_model, DIRECT if quick else CODING if tools else THINKING, own_sampling),
             "stream": True,
             "stream_options": {"include_usage": True},
+            **(least_thinking(eff_model) if quick else {}),
         }
         if tools:
             payload["tools"] = list(tools)
@@ -3770,6 +3783,7 @@ class OpenAIFallbackAdapter:
     def _note_sizes(self, listed: Any) -> None:
         """How much each model takes, from the list of a server. One address can serve several."""
         items = [i for i in (listed.get("data") or [] if isinstance(listed, dict) else []) if isinstance(i, dict)]
+        self.keeps_other_prompts = any(str(i.get("owned_by") or "").lower() in _KEEP_OTHER_PROMPTS for i in items)
         sizes: dict[str, Optional[int]] = {}
         props = functools.lru_cache(self._size_in_props)  # one question for a look, however many models there are
         for item in items:
@@ -3846,6 +3860,7 @@ class OpenAIFallbackAdapter:
         tools: Optional[list[dict[str, Any]]] = None,
         timeout_s: float = 600.0,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
+        quick: bool = False,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -3858,6 +3873,7 @@ class OpenAIFallbackAdapter:
             loop_breaker_mode=loop_breaker_mode,
             tools=tools,
             own_sampling=own_sampling,
+            quick=quick,
         )
         # Context-fit max_tokens dynamically against server max_model_len (zero artificial sandbagging;
         # P0.12 standing order: preserves >= 65536 floor across context-fit and HTTP-retry adjustments).
@@ -3959,7 +3975,7 @@ class OpenAIFallbackAdapter:
                     payload["max_tokens"] = retry_max
                     retried_max = True
                     continue
-                extras = [k for k in ("stream_options", "top_k", "min_p", "repetition_penalty", "dpo_scale") if k in payload]
+                extras = [k for k in ("stream_options", "top_k", "min_p", "repetition_penalty", "dpo_scale", "chat_template_kwargs", "reasoning_effort") if k in payload]
                 if exc.code in (400, 422) and extras and not retried_plain:
                     # Not every server takes these: ask once more without them.
                     self._refused_sampling[payload["model"]] = tuple(k for k in extras if k in OWN_KEYS)

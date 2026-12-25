@@ -676,6 +676,20 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="first_place",
+        group="generation",
+        label="Choose the right place by itself",
+        kind="select",
+        default="on",
+        choices=("on", "off"),
+        description=(
+            "on: before a request in a conversation the model that answers there first says in one word whether it is work in the project's "
+            "folder or something to answer. For work the page changes to the coding agent and shows the files beside the conversation; one "
+            "click leads back. Only your own words decide. What you have chosen yourself in a conversation stays. The coding agent has "
+            "the same rights as when you press its button. If the model does not answer in time, all goes on as without it."
+        ),
+    ),
+    ConfigField(
         key="needed_files",
         group="keystone",
         label="Remember which files were needed",

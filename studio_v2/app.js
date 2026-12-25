@@ -10,6 +10,7 @@ import { createCloudProvidersUiController } from "./modules/cloud_providers_ui.j
 import { createCommandPaletteController } from "./modules/command_palette.js";
 import { createMemoryLabController } from "./modules/door_memory.js";
 import { createVoiceStageController } from "./modules/door_voice.js";
+import { createFirstPlace } from "./modules/first_place.js";
 import { createGuardrailsController } from "./modules/guardrails_panel.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
 import { createKvCoreWizardController } from "./modules/kvcore_wizard.js";
@@ -36,6 +37,7 @@ import { applyTheme, initThemeAndPrefs } from "./modules/theme_manager.js";
 import { createTutorialEngineController } from "./modules/tutorial_engine.js";
 import { clientId as cockpitClient } from "./modules/cockpit_tools.js";
 import { createWebMCPController } from "./modules/webmcp.js";
+import { createAgentFiles } from "./modules/agent_files.js";
 import { createAgentsLine } from "./modules/agents_line.js";
 import {
   TIER0_CHECK_SUBTITLE,
@@ -160,6 +162,8 @@ let settingsModal = null;
 let skinHost = null;
 let webmcp = null;
 let agentsLine = null;
+let firstPlace = null;
+let agentFiles = null;
 let guardrailsCtrl = null;
 let missionControlCtrl = null;
 let deskCtrl = null;
@@ -202,7 +206,8 @@ function renderApprovalsChrome() {
   if (!host) return;
   const pending = (state.studioState?.pendingApprovals || []).filter((a) => !a.cockpit && (!a.status || a.status === "pending"));
   hintAtQuestions(pending);
-  const talk = $("chat-messages"), follow = talk && atEnd(talk);
+  const talk = $("chat-messages"), follow = talk && atEnd(talk), last = state.chatTurns.at(-1);
+  if (questionsOpen() && last?.streaming) nowDoes(last, ""); // it does not think while it waits for the person
   if (follow) requestAnimationFrame(() => (talk.scrollTop = talk.scrollHeight)); // the question takes room from the talk
   renderApprovals(host, {
     pending,
@@ -257,6 +262,7 @@ function renderChrome() {
     $("hero-subtitle").textContent = cloud ? [cloud.name, cloud.model].filter(Boolean).join(" · ") : `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
   }
   agentsLine?.render();
+  firstPlace?.sync();
   const cloudNote = $("cloud-note");
   if (cloudNote) {
     const said = noteHtml(state);
@@ -571,24 +577,29 @@ function agentWaits() {
   return state.ephemeralMode ? ". It does not work in an incognito chat" : `. It works with the local model only, so here ${modelLabel(state)} answers as before`;
 }
 
-async function streamAssistantReply(msg, assistantTurn) {
+/** `fresh`: a new request. The model is asked first where it belongs. */
+async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) {
   const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
   const reqIncognito = Boolean(state.ephemeralMode);
   const streamThreadId = state.studioState?.activeThreadId || assistantTurn.threadId || null;
   const isMultiSwipe = Array.isArray(assistantTurn.swipes) && assistantTurn.swipes.length > 1;
   const choice = choiceOf(state);
-  const agent = state.codingAgentMode && !choice && !reqIncognito; // it works with the local model, and its answers are kept
-  assistantTurn.answerWith = agent ? "The coding agent" : choice && (chosenModel(state).name || modelLabel(state));
+  let agent = false;
   state.chatStreaming = true;
   $("plus-popover")?.classList.add("is-hidden"); // the menu of the question that has gone
   $("btn-composer-plus")?.setAttribute("aria-expanded", "false");
   const run = stopper.begin();
-  if (!choice && !agent) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
-  Object.assign(assistantTurn, { askedAt: Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null });
+  Object.assign(assistantTurn, { askedAt: Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null, answerWith: "" });
   renderChatMessages();
   const clock = setInterval(() => renderLiveAnswer(assistantTurn), 1000); // the time goes on, also when no word comes
 
   try {
+    if (fresh) await firstPlace.before(msg, run);
+    if (stopper.ending()) throw new Error("Stopped");
+    agent = state.codingAgentMode && !choice && !reqIncognito; // it works with the local model, and its answers are kept
+    assistantTurn.answerWith = agent ? "The coding agent" : choice && (chosenModel(state).name || modelLabel(state));
+    if (!choice && !agent) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
+    renderChatMessages();
     await api.streamChat(
       {
         message: msg,
@@ -610,6 +621,8 @@ async function streamAssistantReply(msg, assistantTurn) {
           } else if (evName === "card_full" || evName === "files_found") {
             assistantTurn.cardFull = payload.text;
             renderChatMessages({ stay: !atEnd($("chat-messages")) });
+          } else if (evName === "files") {
+            agentFiles.wrote(payload.paths);
           } else if (evName === "step") {
             addStep(assistantTurn, payload.text);
             renderChatMessages({ stay: !atEnd($("chat-messages")) });
@@ -706,7 +719,7 @@ async function streamAssistantReply(msg, assistantTurn) {
   } catch (err) {
     assistantTurn.streaming = false;
     assistantTurn.localOnly = reqIncognito || !run.kept();
-    if (run.note()) assistantTurn.receipt = { stopped: { note: run.note() } };
+    if (run.note() || stopper.ending()) assistantTurn.receipt = { stopped: { note: run.note() } };
     else assistantTurn.content = `[Request error: ${err.message}]`;
     ensureTurnSwipes(assistantTurn);
     assistantTurn.swipes[assistantTurn.activeSwipe] = {
@@ -730,6 +743,7 @@ async function streamAssistantReply(msg, assistantTurn) {
     state.chatStreaming = false;
     run.end();
     sigkvCtrl?.syncComposerStreamingMode(false);
+    firstPlace.render();
     renderChatMessages();
     refreshLightState().catch(() => {});
   }
@@ -832,6 +846,23 @@ async function regenerateAssistantTurn(idx) {
   await streamAssistantReply(prompt, turn);
 }
 
+/** The last request once more, in the place that the person has now chosen. */
+async function askElsewhere() {
+  if (state.chatStreaming) {
+    stopper.stop();
+    await stopper.ending();
+  }
+  const idx = state.chatTurns.findLastIndex((t) => t.role === "assistant");
+  if (idx < 1) return;
+  if (!state.chatTurns[idx - 1].localOnly) return regenerateAssistantTurn(idx);
+  const input = $("chat-input");
+  const draft = input.value;
+  await askAgain(idx, false);
+  $("chat-form").requestSubmit();
+  input.value = draft;
+  syncComposerButtons();
+}
+
 /** The question of an answer that was stopped before its first word: back into the box, or sent once more. */
 async function askAgain(idx, send) {
   if (state.chatStreaming || state.changingThread) return;
@@ -909,7 +940,7 @@ async function handleSendChat(evt) {
     receipt: null,
   });
   state.chatTurns.push(assistantTurn);
-  await streamAssistantReply(msg, assistantTurn);
+  await streamAssistantReply(msg, assistantTurn, { fresh: true });
 }
 
 async function swapSoulByPreset(presetId) {
@@ -1686,6 +1717,28 @@ function wireEvents() {
     state, send: (body) => api.aboutAgent(body), say: showToast, onOpenThread: (id) => changeThread(id), onMore: () => settingsModal?.open("agents"),
   });
 
+  agentFiles = createAgentFiles({
+    pane: { show: rightSplit.openView, close: rightSplit.closeView, shown: (id) => rightSplit.getState().open && rightSplit.getState().activeId === id },
+    list: async () => (await api.listFiles("", { includeHashes: false })).files.map((f) => f.path),
+    read: async (path) => (await api.readFile(path)).content,
+    edit: async (path) => {
+      await openWorkspace("code_ide");
+      skinHost.openFile(path);
+    },
+    onChange: () => firstPlace?.render(),
+  });
+  firstPlace = createFirstPlace({
+    state, files: agentFiles, again: askElsewhere, isPhone,
+    ask: (body) => requestJson("/api/studio/chat/place", { method: "POST", body }),
+    cloud: () => choiceOf(state),
+    setAgent: (on) => {
+      if (state.codingAgentMode === on) return;
+      state.codingAgentMode = on;
+      renderChrome();
+    },
+    setLayout: (mode) => layoutModes.setLayoutMode(mode, { silent: true }),
+  });
+
   voiceStage.wire();
   inspector.wire();
   memoryLab.wire();
@@ -1717,6 +1770,7 @@ function wireEvents() {
   });
   appearancePrefs.wire();
   deskCtrl.wire();
+  firstPlace.wire();
 
   let restoreSidebar = false;
   let wasMobileViewport = isPhone();

@@ -499,6 +499,7 @@ def test_send_to_model_looks_once_more(k: StudioKernel) -> None:
 def test_every_request_leaves_through_the_one_function() -> None:
     known = {
         "kernel.py:send_to_model", "agent_gateway.py", "tutorial_runtime.py",  # texts of their own
+        "first_place.py",  # only what the person has typed, never a file
         "arena.py",  # the side without bricks sends files that the person named
         "adapters.py", "llama_adapter.py",
     }

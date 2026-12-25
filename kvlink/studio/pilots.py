@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_meant, shown_name
-from kvlink.studio import cloud_chat, old_answers, pilot_actions, stopping
+from kvlink.studio import cloud_chat, first_place, old_answers, pilot_actions, stopping
 from kvlink.studio.adapters import CloudAdapter, HybridOracleAdapter
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -527,6 +527,11 @@ class Pilots(Work):
         if action == "kvlink_switch_workspace":
             self.k.emit("pilots", {**self.for_the_page(), "open": a["workspace"]})
             return f"The page opens {a['workspace']}.", {"workspace": a["workspace"], **look("Another workspace covers the page now.")}
+        if action == "which_place":
+            self._local()
+            found = first_place.decide(self.k, str(a["request"]), counts=False)
+            words = {"off": "The person has switched off that KVDeck chooses the place.", "": f"It belongs to: {found['name']}."}
+            return words.get(found["why"], f"The model did not say it ({found['why']}). Without its word a request stays where it was typed."), found
         if action == "read":
             text, path = self._read(agent, path)
             if a.get("start", 0) == 0 or path not in self._box(who)._knows:

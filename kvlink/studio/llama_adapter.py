@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-from kvlink.model_settings import sampling_for
+from kvlink.model_settings import DIRECT, THINKING, least_thinking, sampling_for
 from kvlink.studio import stopping
 from kvlink.studio.adapters import (
     DEFAULT_DPO_SCALE,
@@ -557,6 +557,7 @@ class LlamaCppAdapter:
         brick_ids: Optional[list[str]] = None,
         compose_mode: Optional[str] = None,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
+        quick: bool = False,
     ) -> dict[str, Any]:
         eff_max = max(int(max_tokens), MIN_THINKING_MAX_TOKENS)
         eff_scale = validate_dpo_scale(self.dpo_scale if dpo_scale is None else dpo_scale)
@@ -572,7 +573,8 @@ class LlamaCppAdapter:
             "messages": messages,
             "max_tokens": eff_max,
             "stream": True,
-            **sampling_for(model_id or self.default_model, own=own_sampling),
+            **sampling_for(model_id or self.default_model, DIRECT if quick else THINKING, own_sampling),
+            **(least_thinking(model_id or self.default_model) if quick else {}),
             "lora_path": self.lora_path,
             "lora_scale": eff_scale,
             "dpo_scale": eff_scale,
@@ -610,6 +612,7 @@ class LlamaCppAdapter:
         compose_mode: Optional[str] = None,
         timeout_s: float = 600.0,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
+        quick: bool = False,
     ) -> Iterator[dict[str, Any]]:
         payload = self.build_completion_payload(
             model_id=model_id,
@@ -623,6 +626,7 @@ class LlamaCppAdapter:
             brick_ids=brick_ids,
             compose_mode=compose_mode,
             own_sampling=own_sampling,
+            quick=quick,
         )
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",

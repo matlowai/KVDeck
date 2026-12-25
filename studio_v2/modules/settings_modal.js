@@ -117,6 +117,7 @@ export function createSettingsModalController({
         </div>
       </div>
 
+      <div id="set-first-place-row" class="setting-row" hidden></div>
       <div id="set-sampling" class="subcard" hidden></div>
 
       <div class="setting-row">
@@ -196,6 +197,7 @@ export function createSettingsModalController({
     `;
     onBindGeneralAdditions(host);
     renderModelSampling(host.querySelector("#set-sampling"), showToast);
+    renderChoiceRow(host.querySelector("#set-first-place-row"), "first_place");
 
     host.querySelectorAll("[data-pick-layout]").forEach((btn) => {
       btn.addEventListener("click", () => {

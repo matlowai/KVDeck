@@ -40,7 +40,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
-from kvlink.studio import cloud_chat, old_answers, second_look, second_try, stopping
+from kvlink.studio import cloud_chat, first_place, old_answers, second_look, second_try, stopping
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -5308,6 +5308,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, build_cockpit_error("MISSION_CONTROL_READ_ONLY", str(e)))
             except ValueError as e:
                 self.send_json(400, build_cockpit_error("INVALID_MISSION_CONTROL_RESOLVE", str(e)))
+            return
+
+        if path == "/api/studio/chat/place":  # where a request belongs, before it is sent. `answer_id`: a name by which Stop ends the question
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            tid = "" if body.get("incognito") else str(body.get("thread_id") or self.kernel.active_thread_id or "")
+            with self.kernel.answers.begin(tid, str(body.get("answer_id") or "")) as answer:
+                res = first_place.decide(self.kernel, str(body.get("message") or ""), thread_id=tid, now=str(body.get("now") or ""), line=answer)
+            self.send_json(200, {"ok": True, **res})
             return
 
         if path == "/api/studio/chat/look_again":

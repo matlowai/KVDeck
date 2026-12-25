@@ -159,6 +159,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
       return;
     }
 
+    if (active.kind === "view") return active.meta.show(body); // it draws and listens itself
     if (active.kind === "review") {
       const files = gitSummary?.files || [];
       const listHtml = files.length
@@ -298,6 +299,10 @@ export function createRightSplitStageController({ state, onMountFile = async () 
     }
   }
 
+  /** A tab of another module: `tab.meta.show(host)` fills it. */
+  const openView = (tab) => { store.openTab(tab); render(); };
+  const closeView = (id) => { store.closeTab(id); render(); };
+
   function openPreviewTab(url = null) {
     if (url) previewUrl = url;
     previewError = "";
@@ -436,7 +441,7 @@ export function createRightSplitStageController({ state, onMountFile = async () 
 
   return {
     wire, render, openTimeline, resumeTimeline,
-    openReviewTab, openFileTab, openPreviewTab, openTerminalTab,
+    openReviewTab, openView, closeView, openFileTab, openPreviewTab, openTerminalTab,
     togglePane, toggleMaximize,
     getState: () => store.getState(),
   };

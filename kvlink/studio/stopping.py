@@ -84,9 +84,10 @@ class Answers:
         self._running: dict[str, Answer] = {}
 
     @contextlib.contextmanager
-    def begin(self, thread_id: str) -> Iterator[Answer]:
-        """Everything this thread does inside belongs to one answer."""
+    def begin(self, thread_id: str, name: str = "") -> Iterator[Answer]:
+        """Everything this thread does inside belongs to one answer. `name`: the one that the page has given it."""
         answer = Answer(thread_id)
+        answer.id = name or answer.id
         with self._lock:
             before = [a for a in self._running.values() if a.thread_id == thread_id and a.stopped]
             self._running[answer.id] = answer
@@ -115,6 +116,17 @@ class Answers:
 
 def current() -> Optional[Answer]:
     return getattr(_here, "answer", None)
+
+
+@contextlib.contextmanager
+def belongs_to(answer: Answer) -> Iterator[None]:
+    """What this thread asks inside belongs to `answer` and ends with it; afterwards to the one from before again."""
+    before = current()
+    _here.answer = answer
+    try:
+        yield
+    finally:
+        _here.answer = before
 
 
 def stopped() -> bool:

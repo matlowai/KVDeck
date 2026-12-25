@@ -167,6 +167,13 @@ ACTIONS: tuple[dict[str, Any], ...] = (
         "needs": ["workspace"], "kind": "undoable", "who": "agent",
     },
     {
+        "name": "which_place",
+        "description": "Where a request belongs in KVDeck: with the coding agent, which writes files and runs commands in the project, or in the chat, which "
+                       "only answers. The local model says it in one word. It only says so and opens nothing: the page does the same with what the person types.",
+        "arguments": {"request": {"type": "string", "description": "The request, in the words of the person."}},
+        "needs": ["request"], "kind": "costs", "who": "agent",
+    },
+    {
         "name": "stop",
         "description": "Stop something of yours: a question, a helper, or something that still waits for a yes.",
         "arguments": {"id": _ID}, "needs": [], "kind": "undoable", "who": "agent",

@@ -134,6 +134,7 @@ CASES = [  # action, arguments, and what shows that it was done
     ("kvlink_kb_search", {"query": "undo"}, lambda k, s: True),
     ("kvlink_describe_view", {}, lambda k, s: "files loaded" in s),
     ("kvlink_switch_workspace", {"workspace": "code_ide"}, lambda k, s: "code_ide" in s),
+    ("which_place", {"request": "make a game"}, lambda k, s: "did not say it" in s),  # the pretended model cannot be asked quickly
     ("write", {"path": "new.md", "text": "Moss.\n"}, lambda k, s: (k.workspace_root / "new.md").read_text() == "Moss.\n"),
     ("edit", {"path": "new.md", "old": "Moss", "new": "Fern"}, lambda k, s: (k.workspace_root / "new.md").read_text() == "Fern.\n"),
     ("steps", {}, lambda k, s: "new.md" in s),
