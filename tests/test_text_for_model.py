@@ -50,6 +50,7 @@ source_views.py:resolve_python_view
 PERSON_OR_WRITING = """
 text_search.py:look
 guardrails.py:_no_link_in
+git_source.py:_index_of
 pilots.py:Pilots._read
 pilot_work.py:Work._mark
 pilot_work.py:Work._write_now

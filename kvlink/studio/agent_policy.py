@@ -1721,7 +1721,7 @@ class KVOSPolicy:
             else:
                 lbl = str(b.get("file") or b.get("title") or b["id"])
                 tier_lbl = f"{b.get('tier', 'T1')} &mut" if lbl in self._mut_borrows else str(b.get("tier", "T1"))
-                lbl = shown_name(lbl)
+                lbl = shown_name(lbl) + (f", only {b.get('slice_label')}" if b.get("kind") == "subdoc" else "")
             if not supports_kv:
                 text_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
             elif b["id"] in gpu_ids:

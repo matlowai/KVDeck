@@ -6,6 +6,8 @@ nobody wants to see. And a kind of file that nobody thought of stays out, so sta
 """
 from __future__ import annotations
 
+import re
+
 TEXT_ENDINGS: frozenset[str] = frozenset(
     # documents and data that people write
     ".md .markdown .mdx .rst .adoc .txt .tex .json .toml .yaml .yml .svg "
@@ -27,3 +29,18 @@ TEXT_NAMES: frozenset[str] = frozenset(
     "Makefile makefile GNUmakefile Dockerfile Containerfile Jenkinsfile Vagrantfile Justfile justfile Rakefile Gemfile BUILD WORKSPACE "
     "LICENSE COPYING NOTICE README CHANGELOG go.mod".split()
 )
+
+_PROGRAM = frozenset(
+    "asm astro awk bash bat bzl c cc cjs cl clj cljs cmake cmd comp cpp cs css cts cu cuh cxx dart el erb erl ex exs f f90 f95 fish for frag fs glsl go "
+    "gql gradle graphql groovy h hcl hh hlsl hpp hrl hs hxx inl ipp java jl js jsx kt kts less lisp lua m metal mjs mk ml mli mm mts nim nix pas php pl "
+    "pm proto ps1 psm1 pxd py pyi pyx r rb rkt rs s sass scala scm scss sh sol sql sv svelte swift tcl tf thrift tpp ts tsx vb vert vhd vhdl vue wgsl zig zsh".split()
+)
+_BESIDE = re.compile(
+    r"(^|/)(tests?|__tests__|testdata|benches|benchmarks?|fixtures|evals?|vendor|vendored|third_party|third-party|3rdparty|thirdparty)/"
+    r"|_test\.|\.test\.|\.spec\.|(^|/)test_|(^|/)conftest\.|\.d\.ts$"
+)
+
+
+def is_program(path: str) -> bool:
+    """The project's own program text by its name: no test, no text, no data, nothing taken over from others."""
+    return path.rpartition(".")[2].lower() in _PROGRAM and not _BESIDE.search(path)

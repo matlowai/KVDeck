@@ -37,7 +37,7 @@ def ask(k: StudioKernel, words: str, top_k: int = 30) -> dict[str, Any]:
 
 
 def names(k: StudioKernel, words: str) -> list[str]:
-    return sorted(h["path"] for h in ask(k, words)["hits"])
+    return sorted(h["path"] for h in ask(k, words)["hits"] if "named" in h["rrf_breakdown"])  # behind them stand files that hold only a part of the name
 
 
 def rules(k: StudioKernel, **change: Any) -> None:
@@ -254,9 +254,7 @@ def test_one_long_file_does_not_hide_another(make) -> None:
         assert found_files.how_many(ask(k, words, top_k=1))["found"] == res["found"] == all_hits["found"] >= 4
 
 
-def test_files_after_the_best_pieces_stand_behind_and_are_counted(make, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mem_search, "WORD_PIECES", 4)
-    monkeypatch.setattr(mem_search, "WORD_FILES", 2)
+def test_every_file_that_fits_is_counted_and_can_be_reached(make) -> None:
     k = make()
     for i in range(12):
         (k.workspace_root / f"n{i:02}.md").write_text("lantern " * (12 - i) + "word " * 40)

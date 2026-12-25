@@ -4782,7 +4782,8 @@ class TestHybridMemSearchAndHeadroomStaging(unittest.TestCase):
 
         # .env never enters SQLite or returns for ANY view
         res_env = k.mem_search_query("top_secret_canary_999", view=human_view)
-        self.assertEqual(res_env["hits"], [])
+        self.assertFalse([h for h in res_env["hits"] if h["path"].endswith(".env") or "named" in h["rrf_breakdown"]])  # others share a word of the name
+        self.assertNotIn("top_secret", str(res_env["hits"]))
 
         # Human (uncapped) finds ch03 #1 directly and via 1-hop edge from ch01
         res_h_spoiler = k.mem_search_query("SPOILER_CANARY_XYZ", view=human_view)

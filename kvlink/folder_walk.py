@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
-from typing import Collection, Optional
+from typing import Any, Collection, Optional
+
+BUILT = ("build", "dist", "target")  # folders that a compiler or bundler fills, if Git does not track what is in them
 
 # Last limits, against folders with hundreds of thousands of files. A model is told when one of them is reached.
 LIST_LIMIT = 200_000  # only names are looked at
@@ -10,15 +12,20 @@ SEARCH_LIMIT = 50_000  # every file is read
 PICTURE_LIMIT = 20_000  # every command pays this, before and after
 
 
-def walk_names(root: str, skip_dirs: Collection[str], limit: int, odd: Optional[set[str]] = None) -> tuple[list[str], bool]:
+def walk_names(root: str, skip_dirs: Collection[str], limit: int, odd: Optional[set[str]] = None, source: Any = None) -> tuple[list[str], bool]:
     """Names of the files below `root`, "/" between folders, always in the same order. True: there are more than `limit`.
 
-    `odd` gets the links to folders and, with a "/" behind them, the empty folders and those that are skipped."""
+    `odd` gets the links to folders and, with a "/" behind them, the empty folders and those that are skipped.
+    `source` (`git_source.Source`): what is no build output although a folder above it is called build, dist or target."""
     names: list[str] = []
     for folder, folders, files in os.walk(root):
-        skipped = [d for d in folders if d in skip_dirs]
-        folders[:] = sorted(d for d in folders if d not in skip_dirs and not d.startswith(".kv"))
         inside = folder[len(root):].strip(os.sep).replace(os.sep, "/")
+        path = lambda name, inside=inside: f"{inside}/{name}" if inside else name
+        if source is not None:
+            files = [f for f in files if not source.leaves_out(path(f))]
+            folders[:] = [d for d in folders if d in BUILT or not source.leaves_out(path(d))]
+        skipped = [d for d in folders if d in skip_dirs and not (source is not None and path(d) in source.folders)]
+        folders[:] = sorted(d for d in folders if d not in skipped and not d.startswith(".kv"))
         if odd is not None:
             odd.update(f"{inside}/{d}" if inside else d for d in folders if os.path.islink(os.path.join(folder, d)))
             odd.update(f"{inside}/{d}/" if inside else f"{d}/" for d in skipped)

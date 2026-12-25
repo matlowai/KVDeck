@@ -3,6 +3,8 @@
 Without this nothing is loaded for a question that a person pastes: the model sees at most ten names and has to open files one by one.
 It happens for the first question of a conversation. What is loaded already stays and costs nothing; nothing leaves the card for it.
 
+A long file (`mem_search.LONG`) is not loaded whole: its sections stand in the list one by one, each with its own points, and only those that are chosen are loaded.
+
 Tests, texts and data speak the language of the reports and would push the program aside, so they stand behind it (`in_order`).
 """
 from __future__ import annotations
@@ -10,33 +12,18 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from kvlink.shown_name import shown_name
 from kvlink.studio import agent_room, full_card
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS
+from kvlink.text_files import is_program
 
 SETTING = "load_found_files"
 MOST = {"100k": 100_000, "200k": 200_000}  # tokens that are stored for one question; "all": what the server has room for
 NAMES = 60  # so many names of files without room are told to the model, best first
 
-_PROGRAM = frozenset(
-    "asm astro awk bash bat bzl c cc cjs cl clj cljs cmake cmd comp cpp cs css cts cu cuh cxx dart el erb erl ex exs f f90 f95 fish for frag fs glsl go "
-    "gql gradle graphql groovy h hcl hh hlsl hpp hrl hs hxx inl ipp java jl js jsx kt kts less lisp lua m metal mjs mk ml mli mm mts nim nix pas php pl "
-    "pm proto ps1 psm1 pxd py pyi pyx r rb rkt rs s sass scala scm scss sh sol sql sv svelte swift tcl tf thrift tpp ts tsx vb vert vhd vhdl vue wgsl zig zsh".split()
-)
-_BESIDE = re.compile(
-    r"(^|/)(tests?|__tests__|testdata|benches|benchmarks?|fixtures|evals?|vendor|vendored|third_party|third-party|3rdparty|thirdparty)/"
-    r"|_test\.|\.test\.|\.spec\.|(^|/)test_|(^|/)conftest\.|\.d\.ts$"
-)
-
-
 _ABOUT = re.compile(r"(?i)\b(tests?|testing|test suite|docs?|documentation|readme|changelog|docstrings?|typos?)\b")
-
-
-def is_program(path: str) -> bool:
-    """The project's own program text by its name: no test, no text, no data, nothing taken over from others."""
-    return path.rpartition(".")[2].lower() in _PROGRAM and not _BESIDE.search(path)
 
 
 def in_order(hits: Sequence[Mapping[str, Any]], question: str) -> list[Mapping[str, Any]]:
@@ -48,8 +35,28 @@ def in_order(hits: Sequence[Mapping[str, Any]], question: str) -> list[Mapping[s
     return [h for h, f in zip(hits, front) if f] + [h for h, f in zip(hits, front) if not f]
 
 
-def pick(hits: Iterable[Mapping[str, Any]], loaded: Collection[str], tokens: int, pages: int, page: int = 64, state: int = 0) -> tuple[list[str], int, list[str]]:
-    """(files to load, their tokens, the found files without room). `tokens`, `pages`: the room. A file that does not fit is passed over."""
+class Wanted(NamedTuple):
+    """A file, or a section of a long one: characters `start` to `end`."""
+
+    path: str
+    tokens: int
+    start: int = 0
+    end: int = 0
+    lines: tuple[int, int] = (0, 0)
+
+    @property
+    def what(self) -> Any:  # as `kernel.load_together` takes it
+        return (self.path, self.start, self.end) if self.end else self.path
+
+
+def one_by_one(hits: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The hits with the sections of a long file in its place, each where its own points put it."""
+    out = [{**h, **s} for h in hits for s in h.get("sections") or ({},)]
+    return sorted(out, key=lambda h: -float(h.get("score") or 0.0)) if any("sections" in h for h in out) else out
+
+
+def pick(hits: Iterable[Mapping[str, Any]], loaded: Collection[str], tokens: int, pages: int, page: int = 64, state: int = 0) -> tuple[list[Wanted], int, list[str]]:
+    """(what to load, its tokens, the found files without room). `tokens`, `pages`: the room. What does not fit is passed over."""
     chosen, used, no_room = [], 0, []
     for h in hits:
         path, size = str(h["path"]), max(64, int(h.get("est_tokens") or 0))
@@ -59,10 +66,11 @@ def pick(hits: Iterable[Mapping[str, Any]], loaded: Collection[str], tokens: int
         if used + size > tokens or need > pages:
             no_room.append(path)
             continue
-        chosen.append(path)
+        chosen.append(Wanted(path, size, *((h["start"], h["end"], (h["line_start"], h["line_end"])) if "sections" in h else ())))
         used += size
         pages -= need
-    return chosen, used, no_room
+    have = {w.path for w in chosen}
+    return chosen, used, [p for p in dict.fromkeys(no_room) if p not in have]
 
 
 def how_many(res: Mapping[str, Any]) -> dict[str, Any]:
@@ -74,7 +82,7 @@ def how_many(res: Mapping[str, Any]) -> dict[str, Any]:
 def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], how: str) -> dict[str, Any]:
     """Search and load. Says what happened, also when no file was loaded: nothing found, no room, not readable, or a server that does not tell its room."""
     t0 = time.perf_counter()
-    out: dict[str, Any] = {"files": [], "tokens": 0, "found": 0, "no_room": 0, "next": [], "further": 0, "not_read": [], "note": "", "search_ms": 0.0, "load_ms": 0.0}
+    out: dict[str, Any] = {"files": [], "parts": {}, "because": {}, "tokens": 0, "found": 0, "no_room": 0, "next": [], "further": 0, "not_read": [], "note": "", "search_ms": 0.0, "load_ms": 0.0}
     context = int(health.get("max_model_len") or 0)
     room = full_card.Room(health.get("gpu_metrics") or {})
     if not context or not room.known:
@@ -91,13 +99,20 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
     hits, note = res["hits"], str(res.get("note") or "")
     searched = time.perf_counter()
     loaded = kernel.loaded_files(view) | aside  # what had to leave a full card does not come back by a search
-    files, _, no_room = pick(in_order(hits, question), loaded, tokens, pages, room.page, room.state)
-    done = kernel.load_together(files, view, f"Loaded {len(files)} files for your question") if files else []
-    size = {str(h["path"]): max(64, int(h.get("est_tokens") or 0)) for h in hits}
-    used = sum(size[f] for f in done)
-    not_read = [f for f in files if f not in done and kernel.is_path_visible_in_view(f, view)]  # one that was hidden meanwhile is not spoken of
-    if done:
-        said = f"{len(done)} files loaded for this question (about {used:,} tokens)" + (f"; {len(no_room):,} more were found but have no room." if no_room else ".")
+    files, _, no_room = pick(in_order(one_by_one(hits), question), loaded, tokens, pages, room.page, room.state)
+    done = set(kernel.load_together([w.what for w in files], view, f"Loaded {len({w.path for w in files})} files for your question")) if files else set()
+    got = [w for w in files if w.what in done]
+    names = list(dict.fromkeys(w.path for w in got))
+    used = sum(w.tokens for w in got)
+    parts: dict[str, list[tuple[int, int]]] = {}
+    for w in sorted(got, key=lambda w: w.start):
+        if w.end:
+            parts.setdefault(w.path, []).append(w.lines)
+    because = {str(h["path"]): h.get("because") or "" for h in hits if str(h["path"]) in set(names)}
+    not_read = [f for f in dict.fromkeys(w.path for w in files) if f not in names and kernel.is_path_visible_in_view(f, view)]  # one that was hidden meanwhile is not spoken of
+    if names:
+        of_long = f", of {len(parts)} long {'one' if len(parts) == 1 else 'ones'} only the sections that fit it" if parts else ""
+        said = f"{len(names)} files loaded for this question (about {used:,} tokens{of_long})" + (f"; {len(no_room):,} more were found but have no room." if no_room else ".")
     elif no_room:
         said = f"No file was loaded for this question: {len(no_room):,} were found, but there is no room for them."
     elif hits and not files:
@@ -109,7 +124,7 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
     if not_read:
         said += f" Found, but could not be read: {', '.join(map(shown_name, not_read))}."
     return {
-        **out, "searched": True, "files": done, "tokens": used, "found": len(hits), "no_room": len(no_room), "next": no_room[:NAMES], "further": len(no_room[NAMES:]),
+        **out, "searched": True, "files": names, "parts": parts, "because": because, "tokens": used, "found": len(hits), "no_room": len(no_room), "next": no_room[:NAMES], "further": len(no_room[NAMES:]),
         "not_read": not_read, "note": note, "search_ms": round((searched - t0) * 1000.0, 1), "load_ms": round((time.perf_counter() - searched) * 1000.0, 1),
         "text": f"{said} {note}".strip(),
     }
@@ -129,6 +144,11 @@ def for_the_model(found: Mapping[str, Any], loaded: Collection[str], read: str =
     if not found.get("searched"):
         return ""
     lines = []
+    if parts := {n: p for n, p in (found.get("parts") or {}).items() if n in loaded}:
+        lines.append(
+            f"LOADED IN PART (long files: only these lines are in front of you, {read} shows the others): "
+            + "; ".join(f"{shown_name(n)} lines {', '.join(f'{a}-{b}' for a, b in p)}" for n, p in parts.items())
+        )
     if names := [n for n in found["next"] if n not in loaded]:
         lines.append(
             f"FOUND, NOT LOADED (the search found them for the first question, there was no room; you cannot see them now, {read} shows one), best first: "

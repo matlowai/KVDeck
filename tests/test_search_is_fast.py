@@ -223,7 +223,7 @@ def test_rules_and_files_change_all_the_time(k) -> None:
 # --- the index ---
 
 
-def test_few_names_and_many_find_the_same(k, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_index_of_words_finds_every_file_that_holds_a_name(k, monkeypatch: pytest.MonkeyPatch) -> None:
     (k.workspace_root / "deep.py").write_text("import os\n\nclass Door:\n    def lost_connection(self):\n        return 1\n")
     (k.workspace_root / "user.py").write_text("from deep import Door\n\nDoor().lost_connection()\n")
     (k.workspace_root / "door.ts").write_text("export class Door {\n  lost_connection() {\n    return 1;\n  }\n}\n")
@@ -233,8 +233,9 @@ def test_few_names_and_many_find_the_same(k, monkeypatch: pytest.MonkeyPatch) ->
         return [k.mem_search_query(q, view=k.model_view())["hits"] for q in asks]
 
     quick = answers()
-    monkeypatch.setattr(mem_search, "FEW_NAMES", -1)
+    monkeypatch.setattr(k.mem_search, "_files_with", lambda *_: {"": {f"file:{p.relative_to(k.workspace_root).as_posix()}" for p in k.workspace_root.rglob("*")}})  # all are looked through
     assert answers() == quick and all("named" in hits[0]["rrf_breakdown"] for hits in quick)
+    monkeypatch.undo()
     many = " ".join(f"some_name_{i}" for i in range(1500))
     assert names(k, f"{many} lost_connection")[0] in ("deep.py", "door.ts")
 

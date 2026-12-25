@@ -42,7 +42,7 @@ from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import ordinary_harm
+from kvlink.studio import found_lines, git_source, ordinary_harm
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.os_core.behavioral_digest import (
@@ -74,6 +74,7 @@ _SCAN_SKIP_DIRS = frozenset({
     "dist",
     "build",
 })
+LINES = 200  # of a list of files, about 3,000 tokens; what does not fit is folded into folders, and the model can ask for more
 _BUILT = frozenset({"target", "dist", "build"})  # of these the only ones that are no store or copy of another program: it is noticed when one goes
 
 
@@ -321,7 +322,7 @@ class CodingToolbox:
         specs: list[dict[str, Any]] = [
             {
                 "name": "list_files",
-                "description": "List visible workspace files (optionally filtered by subdir or glob pattern).",
+                "description": "List visible workspace files (optionally filtered by subdir or glob pattern). A large project comes as folders with the number of files in them; name a subdir to go on.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -334,7 +335,7 @@ class CodingToolbox:
             },
             {
                 "name": "grep_code",
-                "description": "Regex search across visible workspace files; returns matching file:line snippets.",
+                "description": "Regex search across visible workspace files; returns matching file:line snippets. If there are many, some of every file, the likeliest files first, and where the others are.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -710,7 +711,7 @@ class CodingToolbox:
                 return self.list_files(
                     subdir=str(a.get("subdir") or ""),
                     pattern=str(a.get("pattern") or ""),
-                    limit=int(a.get("limit") or 200),
+                    limit=int(a.get("limit") or LINES),
                 )
             if tname == "grep_code":
                 return self.grep_code(
@@ -766,15 +767,14 @@ class CodingToolbox:
         except Exception as exc:
             return {"ok": False, "tool": tname, "error": str(exc)}
 
-    def list_files(self, *, subdir: str = "", pattern: str = "", limit: int = 200) -> dict[str, Any]:
+    def list_files(self, *, subdir: str = "", pattern: str = "", limit: int = LINES) -> dict[str, Any]:
+        """Names of files. If they are more than `limit`, folders with the number of files in them, so that nothing is missing without a word."""
         sub = subdir.strip().strip("/")
         patterns = _expand_glob_braces(pattern)
-        most = max(1, min(limit, 500))
         root = str(self.workspace_root)
         view = self._view()
-        names, too_large = walk_names(root, _SCAN_SKIP_DIRS, LIST_LIMIT)
+        names, too_large = walk_names(root, _SCAN_SKIP_DIRS, LIST_LIMIT, source=git_source.source_in_built(root))
         matched: list[str] = []
-        more = False
         for rel in sorted(names):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
@@ -783,25 +783,28 @@ class CodingToolbox:
                 for name in {rel, shown_name(rel)} for pat in patterns
             ):
                 continue
-            if not os.path.exists(os.path.join(root, rel)) or not self._may_see(rel, view):
-                continue
-            if len(matched) >= most:
-                more = True
-                break
-            matched.append(rel)
-        summary = f"Found {len(matched)} file(s)" + (f" in {shown_name(sub)}" if sub else "")
+            if os.path.exists(os.path.join(root, rel)) and self._may_see(rel, view):
+                matched.append(rel)
+        lines, folded = found_lines.overview(matched, max(1, limit))
+        shown = [name for name, count in lines if not count]
+        text = "\n".join(f"{shown_name(name)}  ({count:,} files)" if count else shown_name(name) for name, count in lines) or "(no matching files)"
+        if folded:
+            text = (
+                f"{len(matched):,} files match, too many for one list. A folder with a number stands for all files in it; "
+                f"list_files with this folder as subdir shows them, and a pattern finds names.\n{text}"
+            )
         return {
             "ok": True,
             "tool": "list_files",
-            "files": matched,
-            "raw_text": ("\n".join(map(shown_name, matched)) if matched else "(no matching files)")
-            + (f"\n[Cut here: more files match than the {len(matched)} shown. Narrow the pattern or the folder.]" if more else "")
-            + ("\n[Cut here: this folder is too large to look through all of it, so there may be more files that match.]" if too_large else ""),
-            "summary": summary,
+            "files": shown,
+            "raw_text": text + ("\n[Cut here: this folder is too large to look through all of it, so there may be more files that match.]" if too_large else ""),
+            "summary": f"Found {len(matched)} file(s)" + (f" in {shown_name(sub)}" if sub else ""),
             "mutated_paths": [],
         }
 
     def grep_code(self, *, pattern: str, subdir: str = "", max_matches: int = 40) -> dict[str, Any]:
+        """Lines that match. All files are looked through; if there are more matches than `max_matches`, every file gets some of them, the
+        likeliest files first (`found_lines.spread`), and the text says how many are left out and in which folders."""
         if not pattern:
             return {"ok": False, "tool": "grep_code", "error": "pattern is required", "mutated_paths": []}
         try:
@@ -810,17 +813,16 @@ class CodingToolbox:
             return {"ok": False, "tool": "grep_code", "error": f"Invalid regex: {exc}", "mutated_paths": []}
 
         sub = subdir.strip().strip("/")
-        hits: list[str] = []
-        found: set[str] = set()
+        in_file: dict[str, list[tuple[int, str]]] = {}
         waiting: list[str] = []
-        cap = max(1, min(max_matches, 200))
-        more = False
+        in_whole = found_lines.for_whole_text(pattern)
         view = self._view()
-        names, too_large = walk_names(str(self.workspace_root), _SCAN_SKIP_DIRS, SEARCH_LIMIT)
+        root = str(self.workspace_root)
+        names, too_large = walk_names(root, _SCAN_SKIP_DIRS, SEARCH_LIMIT, source=git_source.source_in_built(root))
         for rel in sorted(names):
             if sub and not (rel == sub or rel.startswith(sub + "/")):
                 continue
-            full = os.path.join(self.workspace_root, rel)
+            full = os.path.join(root, rel)
             if not os.path.isfile(full) or not self._may_see(rel, view):  # a pipe would never end
                 continue
             try:
@@ -838,21 +840,20 @@ class CodingToolbox:
                 except CutUnclear:
                     waiting.append(rel)
                     continue
-            for idx, ln in enumerate(text.splitlines(), start=1):
-                if rx.search(ln):
-                    if len(hits) >= cap:
-                        more = True
-                        break
-                    line = ln.strip()
-                    if len(line) > 220:
-                        line = f"{line[:220]} [first 220 of {len(line)} characters]"
-                    hits.append(f"{shown_name(rel)}:{idx}: {line}")
-                    found.add(rel)
-            if more:
-                break
-        raw_out = "\n".join(hits) if hits else f"(0 matches for {pattern!r})"
-        if more:
-            raw_out += f"\n[Cut here: there are more matches than the {cap} shown. Narrow the pattern or the folder.]"
+            if in_whole is not None and "\r" not in text and not in_whole.search(text):
+                continue
+            if found := [(idx, ln) for idx, ln in enumerate(text.splitlines(), start=1) if rx.search(ln)]:
+                in_file[rel] = found
+        hits, left = found_lines.spread(in_file, rx, max(1, max_matches))
+        raw_out = "\n".join(f"{shown_name(rel)}:{idx}: {line}" for rel, idx, line in hits) if hits else f"(0 matches for {pattern!r})"
+        total = sum(map(len, in_file.values()))
+        if left:
+            where, _ = found_lines.overview(list(left), 12, left)
+            raw_out += (
+                f"\n[Cut here: {len(hits)} of {total:,} matching lines in {len(in_file):,} files are shown, the likeliest files first. Not shown: "
+                + "; ".join(f"{shown_name(name)} {count:,}" for name, count in where)
+                + ". To see them name a subdir, narrow the pattern, or ask for more with max_matches.]"
+            )
         if too_large:
             raw_out += "\n[Cut here: this folder is too large to search all of it. Name a subdir to search in.]"
         if waiting:
@@ -862,9 +863,9 @@ class CodingToolbox:
             "tool": "grep_code",
             "pattern": pattern,
             "match_count": len(hits),
-            "files": sorted(found),
+            "files": sorted({rel for rel, _, _ in hits}),
             "raw_text": raw_out,
-            "summary": f"grep {pattern!r}: {len(hits)} match(es)",
+            "summary": f"grep {pattern!r}: {total} match(es)" + (f", {len(hits)} shown" if left else ""),
             "mutated_paths": [],
         }
 

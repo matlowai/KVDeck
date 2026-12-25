@@ -48,7 +48,8 @@ from kvlink.join_table import (
 from kvlink.studio import brick_fronts as bf
 from kvlink.studio import cloud_chat, servers
 from kvlink.studio import conversation
-from kvlink.studio import cuts
+from kvlink.studio import cuts, git_source
+from kvlink.folder_walk import BUILT
 from kvlink.studio import found_files as by_search
 from kvlink.studio import last_step
 from kvlink.studio.cut_note import cut_at_line
@@ -1140,11 +1141,15 @@ class StudioKernel:
                     seen.add(rel)
                     resolved_files.append((rel, p_cand))
             elif p_cand.is_dir():
+                inside = p_cand.relative_to(self.workspace_root).parts
+                # a folder that was asked for by its own name is taken as it is
+                skip = not set(inside) & set(BUILT)
+                source = git_source.source_in_built(str(self.workspace_root))
                 for child in sorted(p_cand.rglob("*")):
                     if not child.is_file():
                         continue
                     rel_parts = child.relative_to(self.workspace_root).parts
-                    if any(part in (".git", "node_modules", "__pycache__", ".venv", "venv") for part in rel_parts):
+                    if any(part in (".git", "node_modules", "__pycache__", ".venv", "venv") for part in rel_parts) or skip and source.leaves_out("/".join(rel_parts)):
                         continue
                     if child.suffix.lower() not in TEXT_ENDINGS:
                         continue
@@ -1824,7 +1829,7 @@ class StudioKernel:
         rules = self.guardrails.rules_now()
         known, asked = self._open_folders[1] if self._open_folders[0] == rules else {}, {}
         files: dict[str, tuple[int, ...]] = {}
-        todo = [("", str(self.workspace_root))]
+        todo, source = [("", str(self.workspace_root))], git_source.source_in_built(str(self.workspace_root))
         while todo:
             above, folder = todo.pop()
             try:
@@ -1837,11 +1842,13 @@ class StudioKernel:
                 name = above + e.name
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if e.name not in SKIP_DIRS:
+                        if source.leaves_out(name):
+                            continue
+                        if e.name not in SKIP_DIRS or name in source.folders:
                             asked[name] = known[name] if name in known else self._mem_search_base_allow(name, ())
                             if asked[name]:
                                 inner.append((name + "/", e.path))
-                    elif os.path.splitext(e.name)[1].lower() in TEXT_ENDINGS or e.name in TEXT_NAMES:
+                    elif (os.path.splitext(e.name)[1].lower() in TEXT_ENDINGS or e.name in TEXT_NAMES) and not source.leaves_out(name):
                         st = os.stat(e.path)
                         name.encode()
                         if stat.S_ISREG(st.st_mode):
@@ -6261,16 +6268,17 @@ class StudioKernel:
         if hash_cache is None:
             hash_cache = {}
             self._file_hash_cache = hash_cache
+        source = git_source.source_in_built(str(self.workspace_root))
         for root, dirs, files in os.walk(self.workspace_root):
             kept_dirs: list[str] = []
             for d in sorted(dirs):
                 dp = Path(root) / d
-                if d in SKIP_DIRS:
+                if d in SKIP_DIRS and d not in BUILT:
                     if rest is not None and d not in (".git", ".kvstudio") and (rel_d := self.guardrails.name_in_project(str(dp))):
                         rest.append(f"{rel_d}/")
                     continue
                 rel_d = self.guardrails.name_in_project(str(dp))
-                if rel_d is None or rel_d in ignored:
+                if rel_d is None or rel_d in ignored or source.leaves_out(rel_d) or d in SKIP_DIRS and rel_d not in source.folders:
                     if rest is not None and rel_d:
                         rest.append(f"{rel_d}/")
                     continue
@@ -6287,9 +6295,9 @@ class StudioKernel:
                         rest.append(rel)
                     continue  # asked first: the rules below take far longer
                 rel = self.guardrails.name_in_project(str(p))
-                if rest is not None and rel in ignored:
+                if rest is not None and rel and (rel in ignored or source.leaves_out(rel)):
                     rest.append(rel)
-                if rel is None or rel in ignored or (pref and pref not in rel.lower() and pref not in shown_name(rel).lower()):
+                if rel is None or rel in ignored or source.leaves_out(rel) or (pref and pref not in rel.lower() and pref not in shown_name(rel).lower()):
                     continue
                 mode = self._mode_in_view(rel, eff_view)
                 if mode is None:
@@ -8385,7 +8393,8 @@ class StudioKernel:
         lines = ["### LIVE KV-GRAPHRAG OS MEMORY TABLE"]
         def _items(bricks: Sequence[Mapping[str, Any]]) -> str:
             return "; ".join(
-                f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}, {int(b.get('tokens') or 0)}t, {b.get('tier', 'T1')})"
+                f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}{', only ' + str(b.get('slice_label')) if b.get('kind') == 'subdoc' else ''}, "
+                f"{int(b.get('tokens') or 0)}t, {b.get('tier', 'T1')})"
                 for b in bricks
             )
 
@@ -9010,20 +9019,23 @@ class StudioKernel:
             for key in ("slice_key", "slice_label", "source_chars", "asked"):
                 brick.pop(key, None)
 
-    def load_together(self, files: Sequence[str], view: CallerView, label: str) -> list[str]:
-        """Load these files as one step that one Undo takes back, also when an error ends it half way. A file that is gone, hidden or unreadable
-        by now is left out; the names that come back are the loaded ones. Nothing is compiled yet."""
+    def load_together(self, files: Sequence[str | tuple[str, int, int]], view: CallerView, label: str) -> list[str | tuple[str, int, int]]:
+        """Load these files, or a part of one (name, first character, last), as one step that one Undo takes back, also when an error ends it half
+        way. A file that is gone, hidden or unreadable by now is left out; what comes back is loaded. Nothing is compiled yet."""
         with self._lock:
             before = {"active_bricks": [bf.copy_of(b) for b in self.active_bricks], "vault_bricks": bf.copy_of(self.vault_bricks)}
         had = [b["id"] for b in before["active_bricks"]]
-        done: list[str] = []
+        done: list[str | tuple[str, int, int]] = []
         quiet, self._doing.quiet = getattr(self._doing, "quiet", False), True
         try:
             with self.defer_kv_sync(), self.graph.many_files():
-                for rel in files:
+                for what in files:
                     with contextlib.suppress(OSError, ValueError, AccessDeniedByGuardrail, cuts.CutUnclear):
-                        self.mount_file(rel, actor=view.principal, view=view)
-                        done.append(rel)
+                        if isinstance(what, str):
+                            self.mount_file(what, actor=view.principal, view=view)
+                        else:
+                            self.mount_subdoc(what[0], start_char=what[1], end_char=what[2], actor=view.principal, view=view)
+                        done.append(what)
         finally:
             self._doing.quiet = quiet
             if [b["id"] for b in self.active_bricks] != had:

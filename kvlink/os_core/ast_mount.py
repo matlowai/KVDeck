@@ -492,6 +492,8 @@ class ASTSymbolIndex:
             if kind == "header":
                 header_end = max(header_end, l1)
                 continue
+            if kind == "part":  # goes on with the one before
+                continue
             if kind == "file" and (classes or funcs):
                 continue
             seen_names.add(sym)

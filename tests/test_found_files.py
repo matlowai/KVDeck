@@ -191,14 +191,16 @@ def test_what_is_picked():
     assert paths("it leaks, see test_b.py")[3:5] == ["tests/test_b.py", "b.rs"]
     assert paths("The documentation is wrong\nsays a.py") == paths("tests fail") == [h["path"] for h in hits]  # these are asked about
     assert paths("it leaks\nsince the tests ran")[0] == "big.py"  # a word further down is not what the question is about
-    assert ff.pick(ff.in_order(hits, "it leaks"), {"have.py"}, 8000, 10**6) == (["a.py", "b.rs", "tests/test_a.py", "notes.md", "tests/test_b.py"], 8000, ["big.py"])
-    assert ff.pick([hit("a.py", 6400), hit("b.py", 640)], set(), 10**6, 150, 64, 92) == (["b.py"], 640, ["a.py"])
+    chosen, used, no_room = ff.pick(ff.in_order(hits, "it leaks"), {"have.py"}, 8000, 10**6)
+    assert ([w.what for w in chosen], used, no_room) == (["a.py", "b.rs", "tests/test_a.py", "notes.md", "tests/test_b.py"], 8000, ["big.py"])
+    chosen, used, no_room = ff.pick([hit("a.py", 6400), hit("b.py", 640)], set(), 10**6, 150, 64, 92)
+    assert ([w.what for w in chosen], used, no_room) == (["b.py"], 640, ["a.py"])
     assert ff.pick([], set(), 100, 100) == ([], 0, [])
 
 
 @pytest.mark.parametrize("question", ["the marmalade tests fail", "the documentation of the marmalade press is wrong"])
 def test_a_question_about_tests_or_documents_finds_them(project, question):
-    (project.workspace_root / "guide.md").write_text("# The marmalade press\n" + "how the marmalade press is cleaned\n" * 80)
+    (project.workspace_root / "guide.md").write_text("# Documentation of the marmalade press\n" + "how the marmalade press is cleaned\n" * 80)
     switch(project)
     tight(project, 6)
     (got,) = found(ask(project, question, thread_id=project.new()))
@@ -273,10 +275,11 @@ def test_the_coding_agent_starts_with_the_found_files_too(project):
 @pytest.mark.parametrize("room", [True, False])
 def test_the_coding_agent_still_has_the_found_files_at_its_first_request(project, monkeypatch, room):
     """It used to put up to four of them aside before the first request, the best hit first, because its own fixed limit was eight files."""
-    (project.workspace_root / "press99.py").write_text(f"# {WORD} {WORD}\n" + "\n".join(f"part_99_{n} = {n}  # {WORD}" for n in range(2000)))
+    for i in range(10):
+        (project.workspace_root / f"marmalade_press{i}.py").write_text(f"# {WORD} {WORD}\n" + "\n".join(f"part_99_{n} = {n}  # {WORD}" for n in range(500)))
     monkeypatch.setattr(ap, "ROOM_FROM_SERVER", room)
     switch(project)
     (got,) = found(agent(project))
     gone = set(got["files"]) - {f for b in project.active_bricks for f in (b.get("file"), *(b.get("members") or ()))}  # small ones are in bundles
-    assert "press99.py" in got["files"] and len(got["files"]) > 12
+    assert "marmalade_press0.py" in got["files"] and len(got["files"]) > 12
     assert not gone if room else gone  # with the fixed limits some have left: the test sees the difference

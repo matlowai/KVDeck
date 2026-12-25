@@ -112,12 +112,12 @@ def test_many_notices_do_not_push_out_the_errors(box: CodingToolbox) -> None:
 def test_search_and_list(k: StudioKernel, box: CodingToolbox) -> None:
     got, _ = tool_round(box, "grep_code", pattern="value_", max_matches=200)
     assert re.search(r"\n\[Cut here: lines \d+ to 201 of this result are not shown\.", got) is None  # the older note stays
-    assert got.endswith("\n[Cut here: there are more matches than the 200 shown. Narrow the pattern or the folder.]")
+    assert re.search(r"\n\[Cut here: 200 of [\d,]+ matching lines in \d+ files are shown, the likeliest files first\. Not shown: .*max_matches\.\]$", got)
     assert "of this result are not shown." in got
     assert "[Cut here:" not in box.execute("grep_code", {"pattern": "value_000[1-3]", "max_matches": 3})["raw_text"]
     for n in range(3):
         on_disk(k, "x\n", f"f{n}.txt")
-    assert "more files match than the 2 shown" in box.execute("list_files", {"pattern": "f*.txt", "limit": 2})["raw_text"]
+    assert "3 files match, too many for one list" in box.execute("list_files", {"pattern": "f*.txt", "limit": 2})["raw_text"]
     assert box.execute("list_files", {"pattern": "f*.txt", "limit": 3})["raw_text"] == "f0.txt\nf1.txt\nf2.txt"
     on_disk(k, "needle " + "y" * 300 + "\n", "w.txt")
     assert "[first 220 of 307 characters]" in box.execute("grep_code", {"pattern": "needle"})["raw_text"]
