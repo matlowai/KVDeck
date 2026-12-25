@@ -874,6 +874,7 @@ class BackendBridge:
         adapter: Optional[Any] = None,
         bricks_meta: Optional[Sequence[Mapping[str, Any]]] = None,
         tools: Optional[list[dict[str, Any]]] = None,
+        kept_at: Sequence[int] = (),
     ) -> Iterator[dict[str, Any]]:
         """Invoke `stream_completion` with resolved model ID, 256k default / 64k floor, inline `brick_ids`, native `tools`, and telemetry."""
         target = self.adapter if adapter is None else adapter
@@ -902,6 +903,8 @@ class BackendBridge:
                 stream_kwargs["brick_ids"] = list(brick_ids)
                 if "compose_mode" in sig or accepts_var_kw:
                     stream_kwargs["compose_mode"] = eff_compose
+                if kept_at and "kept_at" in sig:
+                    stream_kwargs["kept_at"] = list(kept_at)
             else:
                 mres = target.mount_bus(list(brick_ids), compose_mode=eff_compose)
                 stream_kwargs["checkpoint_id"] = mres.get("checkpoint_id")

@@ -38,7 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
-from kvlink import git_safe, host_memory, written_calls
+from kvlink import git_safe, host_memory, kept_start, written_calls
 from kvlink.paths import owner_only, without_dot_slash
 from kvlink.join_table import (
     parse_file_ast,
@@ -10176,8 +10176,9 @@ class StudioKernel:
                     eff_view.principal,
                     eff_view.horizon_rank,
                     eff_view.strip_summaries,
+                    tuple(sorted(eff_view.extra_deny_tags)),
                     bool(self._active_coding_runners),  # look-alike bricks are kept apart only outside a coding run
-                    getattr(self._chat_ctx, "thread_id", None),  # each conversation sees its own tool results
+                    tuple(b["id"] for b in self.active_bricks if self._is_other_threads_brick(b)),  # each conversation sees its own tool results
                     self.compose_setting(),
                 )
                 pre_fast_key = (pre_rev, *fast_key_prefix, pre_sig)
@@ -15141,11 +15142,20 @@ class StudioKernel:
             f"\n### MOUNTED NOW, IN THIS ORDER ({len(names)})\n"
             + "".join(f"{i}{ends.get(i, '')}: {shown_name(name)}\n" for i, name in enumerate(names, 1))
         ) if names else ""
-        user_tail = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}{hist_section}{order_section}\n### USER REQUEST\n{message}{tool_transcript}"
+        same = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}"  # for every question while the deck stays as it is
+        before = f"{same}{hist_section}{order_section}\n"
+        user_tail = f"{before}### USER REQUEST\n{message}{tool_transcript}"
+        kept_at = [
+            len(same) + 1,  # for the next question of any conversation: its first answer comes in right here
+            kept_start.last_line(user_tail, len(same) + len(hist_section)) if hist_section else None,  # for the next one of this conversation
+            len(before),  # for another first question
+            kept_start.last_line(user_tail) if tool_transcript else None,  # for the next step of this answer
+        ]
         messages = []
         if ephemeral_system_text and mounted_gpu_ids and self._adapter_holds_kv():
             # Behind bricks the server leaves a system message out, so the person's own instructions go with the question.
-            user_tail = f"\n### INSTRUCTIONS\n{ephemeral_system_text}\n{user_tail}"
+            first = f"\n### INSTRUCTIONS\n{ephemeral_system_text}\n"
+            user_tail, kept_at = first + user_tail, [None if at is None else at + len(first) for at in kept_at]
         elif ephemeral_system_text:
             messages.append({"role": "system", "content": ephemeral_system_text})
         messages.append({"role": "user", "content": user_tail})
@@ -15158,6 +15168,7 @@ class StudioKernel:
             "inline_blocks": inline_blocks,
             "user_tail": user_tail,
             "messages": messages,
+            "kept_at": kept_start.usable(user_tail, kept_at),
             "behind": behind,
             "left_out_line": left_out,
         }
@@ -15535,6 +15546,8 @@ class StudioKernel:
                             stream_kwargs["compose_mode"] = str(mount_info.get("compose_mode") or "naive_last")
                             stream_kwargs["checkpoint_id"] = None
                             stream_kwargs["tail_only"] = True
+                            if composed.get("kept_at") and "kept_at" in sig_params:
+                                stream_kwargs["kept_at"] = composed["kept_at"]
                     except Exception:
                         pass
                     if self.texts_so_far() == before and not self.hidden_since(chat_view, files, gpu_ids):

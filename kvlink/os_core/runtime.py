@@ -33,6 +33,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterator, Mapping, NamedTuple, Optional, Sequence
 
+from kvlink import kept_start
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
@@ -2442,14 +2443,19 @@ class KVOSRuntime:
         self._last_two_plane_prompt = two_plane
 
         if cap.native_kv_bricks:
-            tail_text = self.conversation.in_front() + self.build_live_memory_tail(user_prompt)
+            said = self.conversation.in_front()
+            tail_text = said + self.build_live_memory_tail(user_prompt)
             msgs: list[dict[str, Any]] = [{"role": "user", "content": tail_text}]
+            # for the next question of this conversation, which adds to what was said, for another first one, and for the next round
+            question = tail_text.rfind("\n### USER REQUEST\n") + 1  # `AgentLoop` has put its tools before it
+            kept_at = kept_start.usable(tail_text, [len(said), question, kept_start.last_line(tail_text)])
             brick_ids: Optional[list[str]] = self._active_engine_ids()
             eff_compose = self.compose_mode_for(brick_ids)
             eff_tail_only = True
         else:
             msgs = self.conversation.among(two_plane.messages)
             brick_ids = None
+            kept_at = []
             eff_compose = "none"
             eff_tail_only = False
         self._last_compose_mode = eff_compose
@@ -2463,6 +2469,7 @@ class KVOSRuntime:
             is_classifier=False,
             lane="main",
             tools=tools,
+            kept_at=kept_at,
         )
         first = next(stream, None)
 

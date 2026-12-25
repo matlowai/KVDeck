@@ -24,6 +24,7 @@ class Server(FrontAdapter):
         super().__init__()
         self.context, self.pages, self.others = 1_048_576, 55_872, 0  # what it says; pages that others hold
         self.held: dict[str, int] = {}
+        self.lets_go = False  # of what the last request did not join, as the real adapter does
         self.sent: list[dict] = []
         self.steps: list[tuple[str, dict]] = []
 
@@ -51,6 +52,8 @@ class Server(FrontAdapter):
 
     def stream_completion(self, *a, **k):
         self.sent.append({"messages": k["messages"], "bricks": list(k.get("brick_ids") or [])})
+        if self.lets_go:
+            self.held = {i: self.held[i] for i in self.sent[-1]["bricks"]}
         if self.steps:
             name, args = self.steps.pop(0)
             yield {"type": "content", "delta": "<tool_call>" + json.dumps({"name": name, "arguments": args}) + "</tool_call>"}
@@ -156,9 +159,72 @@ def test_the_only_file_stays_when_there_is_no_room(k) -> None:
     assert ask(k) == [] and loaded(k) == ["f00.py"]
 
 
+def short_by(k: StudioKernel, pages: int) -> None:
+    """Others take so much of the server that this many pages are missing for the files as they are."""
+    k.adapter.lets_go = True
+    k._metrics_cache_ts = 0.0
+    k.adapter.others += pages - ap.KVOSPolicy(k, [], room_ctx=1_048_576, output_floor=262_144)._too_much()[1]
+    k._metrics_cache_ts = 0.0
+
+
+def groups(k: StudioKernel) -> list[str]:
+    return [b["id"] for b in k.active_bricks if b.get("kind") == "crate"]
+
+
+def test_small_files_stay_as_they_were_built_while_there_is_room(k) -> None:
+    names = [*load(k, 12, 1_000), *load(k, 2, 12_800, start=12)]
+    ask(k)
+    built = list(k.adapter.compiled)
+    sent = [k.adapter.sent[0]]
+    ask(k, ("read_file", {"path": "f03.py"}))
+    sent += k.adapter.sent
+    assert groups(k) == [] and loaded(k) == names and k.adapter.compiled == built, "the next task compiles nothing"
+    for request in sent:
+        assert len(request["bricks"]) == 15 and "LOADED FILES AS TEXT" not in request["messages"][1]["content"]
+
+
+def test_a_server_that_is_short_of_room_still_groups_them(k) -> None:
+    names = [*load(k, 12, 1_000), *load(k, 2, 12_800, start=12)]
+    short_by(k, 100)
+    assert ask(k) == [] and groups(k) and loaded(k) == names, "grouped, and then nobody has to leave"
+
+
+@pytest.mark.parametrize("silent", ["context", "pages"])
+def test_a_server_that_does_not_say_its_room_groups_as_before(k, silent) -> None:
+    load(k, 12, 1_000)
+    setattr(k.adapter, silent, 0)
+    ask(k)
+    assert groups(k)
+
+
+def test_groups_stay_groups_when_room_comes_back(k) -> None:
+    names = load(k, 12, 1_000)
+    short_by(k, 100)
+    ask(k)
+    were = groups(k)
+    k.adapter.others = 0
+    ask(k, ("read_file", {"path": "f03.py"}))
+    assert were and groups(k) == were and loaded(k) == names
+
+
+def test_a_file_changed_after_loading_is_there_once_and_as_it_is_now(k) -> None:
+    names = load(k, 12, 1_000)
+    ask(k)
+    old = (k.workspace_root / "f03.py").read_text().splitlines()[0]
+    ask(k, ("write_file", {"path": "f03.py", "content": "value_3 = 'KIWI'\n" * 400}))
+    ask(k)
+    request = k.adapter.sent[-1]
+    joined = "".join(k.adapter.made[i][1] for i in request["bricks"])
+    everywhere = joined + "".join(str(m.get("content") or "") for m in request["messages"][1:])
+    assert loaded(k) == names and "KIWI" in everywhere and old not in everywhere
+    for name in names:
+        assert everywhere.count(f"FILE: {name}\n") == 1, name
+
+
 def test_a_group_is_as_old_as_its_last_used_file(k) -> None:
-    load(k, 8, 1_000)  # small ones share a brick
+    load(k, 8, 1_000)  # small ones share a brick where room is short
     load(k, 3, 12_800, start=8)
+    short_by(k, 100)
     ask(k)
     policy = ap.KVOSPolicy(k, [], room_ctx=1_048_576)
     group = next(b for b in k.active_bricks if b.get("kind") == "crate")

@@ -41,7 +41,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
-from kvlink import host_memory
+from kvlink import host_memory, kept_start
 from kvlink.model_settings import CODING, OWN_KEYS, THINKING, claude_takes, sampling_for
 from kvlink.refused_call import refused_call
 from kvlink.studio import mailbox, stopping
@@ -321,6 +321,14 @@ def takes_own_sampling(adapter: Any) -> bool:
     """Whether this adapter can be handed the person's own temperature, top_p and top_k."""
     try:
         return "own_sampling" in inspect.signature(adapter.stream_completion).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def takes_kept_at(adapter: Any) -> bool:
+    """Whether this adapter can be told where the server should keep its reading (see `kept_start`)."""
+    try:
+        return "kept_at" in inspect.signature(adapter.stream_completion).parameters
     except (TypeError, ValueError):
         return False
 
@@ -1514,6 +1522,10 @@ _TAG_WORDS = {
 _TAG_RE = re.compile(rf"(</?)({'|'.join(_TAG_WORDS)})(>)")
 
 
+def _untagged(text: str) -> str:
+    return _TAG_RE.sub(lambda m: m[1] + m[2].replace(*_TAG_WORDS[m[2]]) + m[3], text)
+
+
 def _size_of(row: Mapping[str, Any]) -> tuple[int, int]:
     """Tokens and pages of a brick in the server's list. 0: it does not say."""
     def first(*names: str) -> int:
@@ -1587,6 +1599,7 @@ class HeliosAdapter:
         self.fits_pages: Optional[bool] = None  # whether the server has a tokenizer; None: not known yet
         self._late_sums: dict[str, str] = {}  # hash of the text of a front -> the short one in the names of bricks
         self._page_fits: dict[tuple[str, Optional[str]], str] = {}  # hash of a text -> what is added at its end, never the text
+        self._read_as: dict[str, int] = {}  # hash of a piece of a request -> its tokens (`_tokens_before`)
         self._reloaded: set[str] = set()
         self._answers: set[str] = set()  # names of the answers of this Studio that are running
         self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
@@ -1777,8 +1790,32 @@ class HeliosAdapter:
                 self._page_fits[key] = fitted[len(text) :]  # so a forgotten file leaves nothing here
         return fitted
 
+    def _tokens_before(self, text: str, places: Sequence[int]) -> list[int]:
+        """How many tokens of `text` stand before each place. Empty if that is not known: then the server only reads more."""
+        out, begin, total = [], 0, 0
+        try:
+            for place in kept_start.usable(text, places):
+                piece = _untagged(text[begin:place])
+                key = sha12(piece) + str(len(piece))
+                with self._cache_lock:
+                    count = self._read_as.get(key)
+                if count is None:
+                    ids = self._count_tokens(prompt=piece)
+                    if ids is None:
+                        return []
+                    count = len(ids)
+                    with self._cache_lock:
+                        if len(self._read_as) >= 4096:
+                            self._read_as.clear()
+                        self._read_as[key] = count
+                begin, total = place, total + count
+                out.append(total)
+        except RuntimeError:  # the tokenizer does not answer now: the question goes without
+            return []
+        return out
+
     def _fit_pages(self, text: str, system_prompt: Optional[str]) -> str:
-        plain = _TAG_RE.sub(lambda m: m[1] + m[2].replace(*_TAG_WORDS[m[2]]) + m[3], text)
+        plain = _untagged(text)
         for tag in {m[2] for m in _TAG_RE.finditer(text)}:
             a, b = (self._count_tokens(prompt=w) for w in _TAG_WORDS[tag])
             if a is None or b is None or len(a) != len(b):
@@ -3090,8 +3127,10 @@ class HeliosAdapter:
         timeout_s: float = 600.0,
         line: Any = None,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
+        kept_at: Sequence[int] = (),
     ) -> Iterator[dict[str, Any]]:
-        """`line` opens the connection instead (`second_reader.SecondReader`): asked once, and it can be ended from outside."""
+        """`line` opens the connection instead (`second_reader.SecondReader`): asked once, and it can be ended from outside.
+        `kept_at`: places in the message behind stored files where the server should keep its reading (see `kept_start`)."""
         payload = self.build_completion_payload(
             model_id=model_id,
             messages=messages,
@@ -3106,6 +3145,9 @@ class HeliosAdapter:
             tools=tools,
             own_sampling=own_sampling,
         )
+        text = kept_start.one_message(messages) if kept_at and brick_ids and tail_only else None
+        if text and (places := self._tokens_before(text, kept_at)) and places[-1] >= kept_start.WORTH_KEEPING:
+            payload["message_boundaries"], payload["force_boundary_snapshots"] = places, True
         name = payload["kvlink_agent_id"] = f"kvdeck-{uuid.uuid4().hex[:12]}"  # others may be answered there too
         req = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",

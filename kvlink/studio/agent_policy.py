@@ -39,6 +39,7 @@ from kvlink.studio.adapters import (
     extract_cached_tokens,
     came_without_state,
     select_compose_mode_for_k,
+    takes_kept_at,
 )
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff
@@ -418,6 +419,7 @@ class ComposedRequest:
     files: set[str] = field(default_factory=set)  # whose text or name may be in it, with those on the bus below
     joined: set[str] = field(default_factory=set)
     safe_tokens: int = 0  # as prompt_tokens, but rather too many than too few
+    kept_at: list[int] = field(default_factory=list)  # where the next question begins to differ (see `kept_start`)
 
 
 class LegacyLinearPolicy:
@@ -663,6 +665,7 @@ class KVOSPolicy:
         self._turn_touched_files: list[str] = []
         self.checkpoint_flushes: int = 0
         self.crates_packed: int = 0
+        self._replaced: list[dict[str, Any]] = []  # single files that now stand in a group and are still on the server
         # Persist LRU across multi-snap turns on StudioKernel (never lose track of inherited bricks!)
         shared_lru = getattr(kernel, "_coding_files_lru", None)
         if not isinstance(shared_lru, list):
@@ -1100,7 +1103,13 @@ class KVOSPolicy:
         Keeps active `&mut` edited files (`_mut_borrows`) and large files (`>= 10k` chars) standalone,
         while packing sibling small files by directory so 12-40 small files live simultaneously inside
         2-4 GPU bricks with sharp GDN `decay_blend` fidelity and ZERO page-fault thrashing!
+
+        Only where the server is short of room for the files as they are: a group saves the state of each file, but it has to
+        be compiled, and every file behind it again. Groups that are there stay groups when room comes back.
         """
+        over = self._too_much()
+        if over is not None and over[0] <= 0 and over[1] <= 0:
+            return {"action": "none", "packed_files": 0, "crates": sum(b.get("kind") == "crate" for b in self.kernel.active_bricks)}
         active = list(getattr(self.kernel, "active_bricks", []) or [])
         mut_set = set(self._mut_borrows[-2:])
         view = self.kernel.model_view(self.thread_id)
@@ -1230,6 +1239,7 @@ class KVOSPolicy:
             self.kernel.bus_revision += 1
 
         after_n = len(self.kernel.active_bricks)
+        self._replaced = [b for b in active if b["id"] in drop_ids and b.get("helios_brick_id")]
         self.crates_packed += 1
         return {
             "action": "pack_crates",
@@ -1239,6 +1249,12 @@ class KVOSPolicy:
             "bricks_after": after_n,
             "path": f"{len(new_crate_bricks)} crates ({packed_file_count} files)",
         }
+
+    def _groups_are_there(self) -> None:
+        """The groups are compiled, so the server has let go of the single files that they replace."""
+        if self._replaced:
+            self._replaced = []
+            self.kernel._metrics_cache_ts = 0.0  # what was kept of the server's numbers is old now
 
     def flush_dirty_bricks(self, *, sync: bool = True) -> dict[str, Any]:
         """KVDeck-OS v3.5 Checkpoint Flush: promote dirty/touched files to KV bricks & pack cohesive `&T` crates.
@@ -1325,6 +1341,7 @@ class KVOSPolicy:
             if "system_prompt" in sig_sync and self._tools_in_bricks:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
             self.kernel.sync_kv(**sync_kw)
+            self._groups_are_there()
 
         self._dirty_files.clear()
         self._dirty_files.update(retained_dirty)
@@ -1640,6 +1657,7 @@ class KVOSPolicy:
                 sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
                 if self._opening_user_text is None and self._compile_until_the_rest_fits(sync_res, view=view, **sync_kw):
                     sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
+                self._groups_are_there()
         except Exception:
             # Never use an old bus after a failed registry check or extraction.
             if supports_kv and supports_bids:
@@ -1852,11 +1870,12 @@ class KVOSPolicy:
             else ""
         )
 
+        kept_at: list[int] = []
         if not self.session_tail:
+            same = [tool_proto_block, mem_table_block, join_table_block]
+            kept_at = [len("\n\n".join(s for s in same if s)) + 2]  # the next task begins there, over the same files
             sections = [
-                tool_proto_block,
-                mem_table_block,
-                join_table_block,
+                *same,
                 f"### ACTIVE USER REQUEST\n{self.user_request}",
                 *self.mutation_notices[-4:],
                 inline_bricks_block,
@@ -1966,6 +1985,7 @@ class KVOSPolicy:
             files=files | self._opening_files,
             joined=gpu_ids,
             safe_tokens=(brick_tokens if supports_kv else as_file(brick_tokens)) + as_file(opening) + sure(tail_tokens - opening),
+            kept_at=kept_at,
         )
 
     def _loaded_bricks(self) -> list[dict[str, Any]]:
@@ -1999,6 +2019,8 @@ class KVOSPolicy:
             need += pages  # the server may lay a copy of every file in line for the request
             if not b.get("helios_brick_id"):
                 need += pages + state  # still to be compiled
+        for b in self._replaced:  # the server holds them until the groups are compiled, and lets go of them then
+            need -= -(-int(b.get("tokens") or 0) // page) + state
         return tokens, need - int(free) - int(said.get("flare_cached_kv_pages_idle") or 0), state, page
 
     def make_room(self) -> Iterator[dict[str, Any]]:
@@ -2699,6 +2721,8 @@ class CodingAgentRunner:
             }
             if self.mode == "kv_os" and req.brick_ids and getattr(self.kernel.adapter, "supports_brick_ids", False):
                 stream_kwargs["brick_ids"] = req.brick_ids
+                if req.kept_at and takes_kept_at(self.kernel.adapter):
+                    stream_kwargs["kept_at"] = req.kept_at
             # Forward overthinking controls & #376 compose_mode
             try:
                 sig_params = inspect.signature(self.kernel.adapter.stream_completion).parameters
