@@ -14,7 +14,7 @@
 
 [Back to the short story](README.md)
 
-**The code is public too:** [`experiments/echo_chain/`](../../experiments/echo_chain/), a single Python file with its tests. KVDeck does not use it yet.
+**The code is public too:** [`experiments/echo_chain/`](https://github.com/matlowai/KVDeck/tree/main/experiments/echo_chain), a single Python file with its tests. KVDeck does not use it yet.
 
 **In short, so far:** on files that it had never seen, the echo chain got 95.2%, normal reading 96.3%. A simpler way did better: our present rule with *exact repairs*, 96.1%. On our own sets the echo chain had looked much better than it is. [The test](#on-files-it-had-never-seen).
 

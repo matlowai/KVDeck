@@ -2,7 +2,7 @@
 
 **We built a way to give a language model its files in separate bricks, as others have before us, and it was fast. Then our best rule for using them turned out to be wrong.** This is the short story, about five minutes. Each chapter links to a page that goes deeper.
 
-*December 22, 2026. Work on this is still going on, and we mark what is open.*
+*Written on December 22, 2026, last added to on December 25. Work on this is still going on, and we mark what is open.*
 
 ## 1. The idea
 
@@ -60,6 +60,8 @@ On December 25 we had to correct a guess of ours. Qwen4 keeps a running summary 
 
 → [Other models](other-models.md)
 
+**And the order?** We feared that a stored file would have to keep its place. On December 25 we put the same eight files in a new order and read nothing again: 92.1% right with stored files, 92.1% with the plain text. With three of the files stored alone, as law 10 wants it, it was 60.4%. (Qwen4-35B-A3B, 120 questions about a name that two loaded files set differently, 36 projects, two runs; the range for the first difference is −2.2 to +2.5 points.) That fits our idea that files must have met once, and that their later place does not matter to this model, but it does not prove it. The small Qwen3-8B still loses with a new order, and we do not know why. Large projects are not tested this way yet.
+
 There is a limit that we have to state plainly. Suppose a file that stood in front is taken out later. Can the bricks behind it still quote wording that they shared with it? **No, not if the files look alike.** Of 12 paragraphs from look-alike sheets, none came back word for word, and normal reading got all 14 of its own. Real library files did not suffer: 24 of 24. Real files that are nearly identical did: 23 of 32, against 29 of 32. **Since the afternoon of December 22, KVDeck Studio repairs this by itself:** when a file leaves, it compiles only those bricks again that shared wording with it. On the nearly identical files that brought copies from 19 of 32 to 28 of 32 through Studio. The same files as plain text got 29.
 
 ## 6. The helpful sheet that did not help
@@ -102,4 +104,4 @@ The penguin has put the hat back on and gone back to the workbench.
 
 ---
 
-**What you can check yourself.** The December results are in [`experiments/results/`](../../experiments/results/). The raw answers behind the December 22 numbers are not in this repository yet, so for now you have our word and our counts. The state of each law is in [Engine laws: what still stands](../ENGINE_LAWS_STATUS.md).
+**What you can check yourself.** The December results are in [`experiments/results/`](https://github.com/matlowai/KVDeck/tree/main/experiments/results). The raw answers behind the December 22 numbers are not in this repository yet, so for now you have our word and our counts. The state of each law is in [Engine laws: what still stands](../ENGINE_LAWS_STATUS.md).

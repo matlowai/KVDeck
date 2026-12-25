@@ -11,7 +11,7 @@
 | Questions | 620 per row, 8 at a time: facts, which file, exact copies, how many files, the largest value. Asked in the stored order, in a new order, and with one file taken out |
 | Runs | One |
 
-[Back to the short story](README.md)
+[Back to the short story](README.md) · [The short version, beside a third way: Read Once, Ask Often](https://huggingface.co/datasets/MATLOWAI/read-once-ask-often)
 
 ## What was compared
 
