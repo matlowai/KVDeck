@@ -18,13 +18,23 @@ at 0 re-prefill!
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
+import os
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Optional
+
+if TYPE_CHECKING:
+    from kvlink.talk_place import TalkPlace
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 
 def _normalize_manifest(raw: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -77,14 +87,21 @@ class SessionNode:
 class SessionTree:
     """Single-file append-only JSONL directed tree of CoW KV-backed agent session states."""
 
-    def __init__(self, path: Optional[str | Path] = None) -> None:
+    def __init__(self, path: Optional[str | Path] = None, *, place: Optional["TalkPlace"] = None) -> None:
         self.path: Optional[Path] = Path(path) if path is not None else None
         self.nodes: dict[str, SessionNode] = {}
         self.children: dict[Optional[str], list[str]] = {}
         self.bookmarks: dict[str, str] = {}  # bookmark_name -> node_id
         self.head_id: Optional[str] = None
+        self.not_kept = ""  # why the last lines are not in the file. They go there with the next one, if it can be written then
+        self._waiting: list[bytes] = []
+        self._begun = b""  # a talk from another place that goes on here; its own file stays as it is
+        self._place = place
         if self.path is not None and self.path.exists():
-            self._load()
+            self._load(self.path.read_bytes())
+        elif place is not None and self.path in place.begins:
+            self._begun = place.begins[self.path].read_bytes() + b"\n"
+            self._load(self._begun)
         if not self.nodes:
             root = self.append_node(
                 kind="root",
@@ -104,14 +121,18 @@ class SessionTree:
         if node.kind == "bookmark" and node.label:
             self.bookmarks[node.label] = node.node_id
 
-    def _load(self) -> None:
-        assert self.path is not None
+    def _load(self, data: bytes) -> None:
         last_id: Optional[str] = None
-        for line in self.path.read_text(encoding="utf-8").splitlines():
+        for line in data.decode("utf-8", errors="replace").split("\n"):  # `splitlines` would also cut inside a text
             line = line.strip()
             if not line:
                 continue
-            obj = json.loads(line)
+            try:
+                obj = json.loads(line)
+            except ValueError:  # cut off when the disk was full or the computer went down
+                continue
+            if not isinstance(obj, dict) or not (obj.get("_meta") or obj.get("node_id")):
+                continue
             meta = obj.get("_meta")
             if meta == "head_switch":
                 hid = obj.get("head_id")
@@ -132,9 +153,47 @@ class SessionTree:
     def _persist_record(self, obj: dict[str, Any]) -> None:
         if self.path is None:
             return
+        self._waiting.append((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8", errors="replace"))
+        if obj.get("kind") == "root" and len(self._waiting) == 1:
+            return  # a chat that is closed without a question leaves no file
+        if self._place is not None:
+            self._place.note()
+        try:
+            self._write(b"".join(self._waiting))
+        except OSError as exc:
+            self.not_kept = exc.strerror or str(exc)
+            self._waiting, self._begun = [self._begun, *self._waiting], b""
+        else:
+            self._waiting, self._begun, self.not_kept = [], b"", ""
+
+    def _write(self, data: bytes) -> None:
+        """All of it at the end of the file. If it breaks off, a part may stay: it is written again whole, and `_load` takes the same line twice."""
+        assert self.path is not None
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        mode = 0o666 if self._place is not None and self._place.in_project else 0o600  # as the other files there: root in a container writes for a person outside
+        fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), mode)
+        try:
+            alone = False  # another terminal may write to the same file
+            if fcntl is not None:
+                with contextlib.suppress(OSError):  # some network drives know no locks
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    alone = True
+            size = os.fstat(fd).st_size
+            if not size and self._begun:
+                data = self._begun + data
+            elif size:
+                os.lseek(fd, size - 1, os.SEEK_SET)
+                if os.read(fd, 1) != b"\n":
+                    data = b"\n" + data
+            try:
+                while data:
+                    data = data[os.write(fd, data):]
+            except OSError:
+                if alone:
+                    os.ftruncate(fd, size)
+                raise
+        finally:
+            os.close(fd)
 
     @property
     def head(self) -> SessionNode:

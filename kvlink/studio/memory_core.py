@@ -2316,6 +2316,10 @@ def save_checkpoint(
 def load_checkpoint(bundle_dir: str | Path) -> MemoryCore:
     """Load a `.kvcore/` bundle and strictly verify every file & layer SHA-256."""
     bdir = Path(bundle_dir).resolve(strict=False)
+    if not (bdir / "manifest.json").is_file():
+        from kvlink.talk_place import kept_at  # late: it asks this package
+
+        bdir = kept_at(bdir)
     if not bdir.is_dir():
         raise FileNotFoundError(f"MemoryCore bundle directory not found: {bundle_dir}")
 

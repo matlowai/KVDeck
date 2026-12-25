@@ -51,6 +51,7 @@ from kvlink.studio.adapters import (
     create_adapter_from_spec,
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
+from kvlink.talk_place import TalkPlace
 
 
 class _ScriptedAdapter:
@@ -486,14 +487,12 @@ class TestSprintU1CliAndRpc(unittest.TestCase):
     def test_cli_continue_and_tool_filter_flags(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
-            sessions_dir = ws / ".kv_os" / "sessions"
+            sessions_dir = TalkPlace(ws).folder / "sessions"
             sessions_dir.mkdir(parents=True)
             older = sessions_dir / "session_old.jsonl"
             newer = sessions_dir / "session_new.jsonl"
-            older.write_text("", encoding="utf-8")
-            os.utime(older, (1_700_000_000, 1_700_000_000))
-            newer.write_text("", encoding="utf-8")
-            os.utime(newer, (1_700_000_999, 1_700_000_999))
+            newer.write_text('{"node_id": "tu_2", "kind": "turn", "user_text": "Two.", "timestamp": 1700000999}\n', encoding="utf-8")
+            older.write_text('{"node_id": "tu_1", "kind": "turn", "user_text": "One.", "timestamp": 1700000000}\n', encoding="utf-8")
 
             resolved = resolve_session_path(ws, continue_session=True)
             self.assertEqual(resolved, newer)

@@ -114,7 +114,14 @@ class Conversation:
             self.anew = False
             tree.switch_to(tree.branch_path()[0].node_id)
         added, self._asked = (self._asked or [""])[1:], None
-        return tree.append_node(kind="turn", user_text="\n\n".join([self.kept_as.pop(user_text, user_text), *added]), **turn)
+        node = tree.append_node(kind="turn", user_text="\n\n".join([self.kept_as.pop(user_text, user_text), *added]), **turn)
+        self._rt.room.tell(self.not_kept())
+        return node
+
+    def not_kept(self) -> str:
+        """For the person: why `-c` will not find all of it."""
+        tree = self._rt.session_tree
+        return f"This conversation cannot be written to {tree.path} ({tree.not_kept}). It goes on, but -c will not find what is missing there." if tree.not_kept else ""
 
     def asks(self, question: str) -> None:
         self._asked = [question]

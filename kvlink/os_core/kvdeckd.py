@@ -788,7 +788,7 @@ class KVDeckDaemon:
     # it from the state folder, or the model would not learn that a file has changed or was put aside.
 
     def _told_path(self, begins: str) -> Path:
-        return self.runtime._state_dir / "pi_told" / f"{begins[:32]}.json"
+        return self.runtime.talk_place.folder / "pi_told" / f"{begins[:32]}.json"
 
     def _save_told(self, waiting: Sequence[str] = ()) -> None:
         self._unsaved = False
@@ -800,7 +800,9 @@ class KVDeckDaemon:
 
     def _recall_told(self, begins: str) -> None:
         try:
-            kept = json.loads(self._told_path(begins).read_bytes())
+            file = self._told_path(begins)
+            old = (p / "pi_told" / file.name for p in self.runtime.talk_place.places())  # an older version kept it in the project
+            kept = json.loads(next((p for p in old if p.is_file()), file).read_bytes())
             (concept_map, events), waiting = kept["began"], [str(n) for n in kept["waiting"]]
             added = {str(key): (str(text), [str(e) for e in entries]) for key, (text, entries) in kept["added"].items()}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -2604,7 +2606,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     runtime, daemon = build_daemon_from_args(args)
     ws = runtime.workspace_root
-    for line in runtime.tools.damage():
+    for line in (*runtime.tools.damage(), *runtime.talk_place.at_start(seen=False)):
         print(line, file=sys.stderr, flush=True)
     daemon.start(background=False)
     print(

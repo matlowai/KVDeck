@@ -41,7 +41,13 @@ If you also run a second small model for `/check` and loop rescue (a **sidecar**
 
 *Preview any launch plan without spawning a session by appending `--dry-run --json`.*
 
-Each question goes out with the questions and answers before it. If they no longer fit, the oldest leave, and both you and the model are told. A new start begins a new conversation; `kvdeck chat -c` goes on with the last one.
+Each question goes out with the questions and answers before it. If they no longer fit, the oldest leave, and both you and the model are told. A new start begins a new conversation; `kvdeck chat -c` goes on with the last one, and `/talks` shows all of this folder.
+
+**Where conversations are kept.** In `~/.local/state/kvlink/chat` (or `KVLINK_STATE_DIR`), which only you can open, and not in the project: there a model would find them with a plain `grep`. A project that you rename keeps them, a copy of it does not have them.
+
+- **Older versions kept them in the project**, in `.kv_os` and `.kvcore`. Those files stay as they are; `-c` and `/talks` find them, and going on with one writes a copy. KVDeck's own search leaves these folders out, but an ordinary shell command that a model runs can read them. `/talks move` ends that: it copies them to your home folder, compares, and takes the old ones out. What is in Git, of another user or behind a link stays there, without a copy, and so do your own files.
+- **`-c` takes the one with the newest entry**, whatever the date of the file. If another is about as new, one line names it. One that may be another person's (it is in Git, or of another user) or another folder's is not sent to the model: the line says how to go on with it. Then a copy goes on in your own place, and the other person's file stays as it is.
+- **To keep them in the project**, set `KVDECK_TALKS=project` or write `{"talks": "project"}` into `~/.config/kvdeck/settings.json` (the usual is `home`). KVDeck does so by itself, and says it once, where your home folder cannot be written to, and in a container with a mounted project, when the state folder lies in the container's own layer and the project does not.
 
 A question may take as many rounds of tools as it needs. If the same call comes three times in a row with the same result, the model answers with what it has and says what is missing. Esc or Ctrl-C stops it at any time.
 
@@ -57,6 +63,7 @@ A question may take as many rounds of tools as it needs. If the same call comes 
 | `/canary` | Re-run Sensor #1 backend & policy health canary |
 | `/mcp` | Inspect progressive-disclosure MCP Tool Experts & `T0` token savings |
 | `/new` | Begin a new conversation; loaded files stay |
+| `/talks [move]` | Show the conversations of this folder, or move old ones out of the project |
 | `/tree` | View ASCII session branch tree |
 | `/think` | Toggle collapsed/expanded `<think>` reasoning blocks |
 | `/bus join [mode]` | Show or set how loaded files are joined in this workspace (`auto`, `decay_blend`, `jepa_gdn_ortho_sym_norm`) |

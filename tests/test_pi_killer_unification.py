@@ -431,7 +431,7 @@ class TestPiKillerUnification(unittest.TestCase):
             ckpt1 = rt.checkpoint_core(tag="v1_baseline")
             self.assertTrue(ckpt1["ok"])
             # Verify 4-folder `.kvcore/` layout exists on disk
-            core_dir = root / ".kvcore"
+            core_dir = rt.core_root
             self.assertTrue((core_dir / "01_soul" / "basis.json").is_file())
             self.assertTrue((core_dir / "02_episodic" / "l3_concept_map.md").is_file())
             self.assertTrue((core_dir / "02_episodic" / "l3_events.jsonl").is_file())
@@ -498,7 +498,7 @@ class TestPiKillerUnification(unittest.TestCase):
             self.assertTrue(res["ok"])
             ev_types = [e["type"] for e in res["events"]]
             self.assertIn("context_wrap_triggered", ev_types)
-            wrap_lines = (root / ".kvcore" / "02_episodic" / "wrap_deltas.jsonl").read_text(encoding="utf-8").splitlines()
+            wrap_lines = (rt.core_root / "02_episodic" / "wrap_deltas.jsonl").read_text(encoding="utf-8").splitlines()
             self.assertGreaterEqual(len(wrap_lines), 1)
 
     def test_consult_oracle_surgical_packet_templates_and_hybrid_tool(self) -> None:

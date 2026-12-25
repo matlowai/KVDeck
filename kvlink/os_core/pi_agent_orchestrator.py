@@ -521,6 +521,7 @@ class PiKVOSv3Orchestrator:
                 soul_preset=soul_src,
                 max_loop_rounds=max_rounds,
                 enable_time_machine=False,
+                state_dir=lane_root / ".kv_os",  # it ends with the lane
             )
             try:
                 loop_res = child_rt.agent_loop.run_to_completion(

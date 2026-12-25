@@ -270,7 +270,7 @@ def test_what_another_daemon_does_not_say(pi: Pi, new_daemon: Any, why: str) -> 
     assert "a note" in pi.request()
     pi.d.runtime._pending_notices.append("a later note")
     pi.d = new_daemon(*more)
-    folder = pi.ws / ".kv_os/pi_told"
+    folder = pi.d.runtime.talk_place.folder / "pi_told"
     if why == "no session":
         assert not folder.exists()
     elif why == "damaged":
@@ -287,7 +287,7 @@ def test_a_conversation_without_anything_to_say_leaves_no_file(pi: Pi, new_daemo
     pi.read("alpha.py")
     pi.request()
     pi.d = new_daemon()
-    assert not (pi.ws / ".kv_os/pi_told").exists()
+    assert not (pi.d.runtime.talk_place.folder / "pi_told").exists()
 
 
 @pytest.mark.parametrize("cut", ["the middle", "another branch"])

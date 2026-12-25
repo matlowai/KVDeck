@@ -18,11 +18,13 @@ Unites:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
 import re
 import shlex
+import sqlite3
 import tempfile
 import threading
 import time
@@ -87,6 +89,7 @@ from kvlink.studio.memory_core import (
     save_checkpoint,
 )
 from kvlink.studio.time_machine import StudioTimeMachineDB
+from kvlink.talk_place import TalkPlace
 
 from .agent_loop import AgentLoop
 from .ast_mount import ASTQuickLinker, ASTSymbolIndex, files_in_order
@@ -205,6 +208,7 @@ class KVOSRuntime:
         sidecar_url: Optional[str] = None,
         expose_mcp_tools: Optional[bool] = None,
         new_conversation: bool = False,
+        talk_place: Optional[TalkPlace] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         self.adapter = adapter
@@ -233,8 +237,11 @@ class KVOSRuntime:
         custom_state_dir = Path(state_dir).resolve() if state_dir is not None else None
         eff_state_dir = custom_state_dir if custom_state_dir is not None else (self.workspace_root / ".kv_os")
         self._state_dir = eff_state_dir
-        eff_session_path = None if self.no_session else (session_path or (eff_state_dir / "session.jsonl"))
-        self.session_tree = SessionTree(eff_session_path)
+        self.talk_place = talk_place or TalkPlace(self.workspace_root, given=custom_state_dir)
+        eff_session_path = None if self.no_session else Path(session_path or self.talk_place.folder / "session.jsonl")
+        self.session_tree = SessionTree(eff_session_path, place=self.talk_place)
+        if core_path is not None:
+            core_path = self.talk_place.find(Path(core_path).resolve())
         self.conversation = Conversation(self, anew=new_conversation)
         ext_dirs = list(extension_dirs) if extension_dirs is not None else [eff_state_dir / "extensions"]
         self.extensions = ExtensionManager(ext_dirs)
@@ -263,9 +270,9 @@ class KVOSRuntime:
         self.core_root: Path = (
             Path(core_path).resolve()
             if core_path is not None
-            else ((custom_state_dir / "kvcore") if custom_state_dir is not None else (self.workspace_root / ".kvcore"))
+            else self.talk_place.kvcore
         )
-        self.core_checkpoints_dir: Path = eff_state_dir / "cores"
+        self.core_checkpoints_dir: Path = self.talk_place.folder / "cores"
         self._l3_concept_map: str = ""
         self._scars: list[dict[str, Any]] = []
         self._wrap_deltas: list[dict[str, Any]] = []
@@ -345,16 +352,15 @@ class KVOSRuntime:
                         else (self.workspace_root / ".kvdeck" / "time_machine.sqlite")
                     )
                 )
-                self.time_machine = StudioTimeMachineDB(
-                    tm_path,
-                    workspace_root=self.workspace_root,
-                )
-                self._owns_time_machine = True
-            self.time_machine.save_thread({
-                "id": self._tm_thread_id,
-                "title": f"KVDeck CLI ({self.workspace_root.name})",
-                "context_mode": self.tier.value,
-            })
+                with contextlib.suppress(OSError, sqlite3.Error):  # not to be written, as after root in a container: the chat goes without it
+                    self.time_machine = StudioTimeMachineDB(tm_path, workspace_root=self.workspace_root)
+                    self._owns_time_machine = True
+            thread = {"id": self._tm_thread_id, "title": f"KVDeck CLI ({self.workspace_root.name})", "context_mode": self.tier.value}
+            try:
+                if self.time_machine is not None:
+                    self.time_machine.save_thread(thread)
+            except sqlite3.OperationalError:
+                self.time_machine = None
 
         self.sidecar_url: Optional[str] = (
             str(sidecar_url).strip().rstrip("/") if sidecar_url and str(sidecar_url).strip() else None
@@ -751,11 +757,10 @@ class KVOSRuntime:
         elif session_path is not None:
             eff_path = Path(session_path)
         else:
-            sessions_dir = self._state_dir / "sessions"
-            sessions_dir.mkdir(parents=True, exist_ok=True)
+            sessions_dir = self.talk_place.folder / "sessions"
             ts = int(time.time() * 1000)
             eff_path = sessions_dir / f"session_{ts}.jsonl"
-        self.session_tree = SessionTree(eff_path)
+        self.session_tree = SessionTree(eff_path, place=self.talk_place)
         self.conversation = Conversation(self)
         self.reset_abort()
         return {
@@ -2039,6 +2044,7 @@ class KVOSRuntime:
         """Atomically sync both the 4-folder `.kvcore/` layout AND SHA-256 `manifest.json` bundle for shared MCP/CLI reads."""
         self.memory_core.world.workspace_root = str(self.workspace_root)
         self.memory_core.world.brick_ids = sorted(dict.fromkeys(list(self._mounted) + list(self._ram_warm)))
+        self.talk_place.note()
         root = self.core_root
         d_soul = root / "01_soul"
         d_ep = root / "02_episodic"
@@ -2108,7 +2114,7 @@ class KVOSRuntime:
         """Rewind `.kvcore` to a prior SHA-256 verified checkpoint (`prev`, tag, SHA prefix, or path)."""
         key = str(ref or "prev").strip()
         target_path: Optional[Path] = None
-        cand_path = Path(key)
+        cand_path = self.talk_place.find(Path(key).resolve())
         if cand_path.is_dir() and (cand_path / "manifest.json").is_file():
             target_path = cand_path
         elif key in ("prev", "previous", "back", "-1"):
@@ -2121,11 +2127,9 @@ class KVOSRuntime:
                 if rec.get("tag") == key or str(rec.get("core_sha256") or "").startswith(key):
                     target_path = Path(rec["bundle_path"])
                     break
-            if target_path is None and self.core_checkpoints_dir.is_dir():
-                for child in sorted(self.core_checkpoints_dir.glob("*.kvcore")):
-                    if key in child.name:
-                        target_path = child
-                        break
+            if target_path is None:
+                saved = (c for p in self.talk_place.places() for c in sorted((p / "cores").glob("*.kvcore")))
+                target_path = next((c for c in saved if key in c.name and (c / "manifest.json").is_file()), None)
         if target_path is None:
             return {"ok": False, "error": f"No .kvcore checkpoint matching {ref!r}"}
         return self.load_core(target_path)
@@ -2726,7 +2730,7 @@ class KVOSRuntime:
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /think | /reload | /help | /quit\n"
                 "KV / Session commands: /mount /ast-mount /yoink /reload-brick /back /bus [join <mode>] "
-                "/new /fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
+                "/new /talks [move] /fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
                 f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}"
             )
             return {"ok": True, "output": help_txt}
@@ -2912,6 +2916,8 @@ class KVOSRuntime:
         if cmd == "new":
             self.conversation.anew = True
             return {"ok": True, "output": "New conversation. The files stay loaded. /tree shows the earlier one."}
+        if cmd == "talks":
+            return {"ok": True, "output": (self.talk_place.move if arg == "move" else self.talk_place.listed)(self.session_tree.path)}
         if cmd == "fork":
             toks = arg.split(None, 1)
             src = None

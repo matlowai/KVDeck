@@ -404,7 +404,7 @@ class TestPiKillerPhase23And3a(unittest.TestCase):
             ed = rt.tools.write("billing.py", "TAX_RATE = 0.0825\n")
             self.assertIsNotNone(ed["kv"]["l3_patch"])
             self.assertEqual(len(seen_payloads), before_calls + 1)
-            cmap_disk = (root / ".kvcore" / "02_episodic" / "l3_concept_map.md").read_text(encoding="utf-8")
+            cmap_disk = (rt.core_root / "02_episodic" / "l3_concept_map.md").read_text(encoding="utf-8")
             self.assertIn("TAX_RATE = 0.0825", cmap_disk)
             self.assertNotIn("TAX_RATE = 0.05", cmap_disk)
             self.assertIn("TOKEN_TTL = 300", cmap_disk)

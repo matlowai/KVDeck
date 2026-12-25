@@ -44,6 +44,7 @@ from kvlink.studio.cloud_models import (
     usual_address,
 )
 from kvlink.studio.llama_adapter import LlamaCppAdapter
+from kvlink.talk_place import TalkPlace
 from kvlink.typed_text import as_typed
 
 from .backend_discovery import (
@@ -199,27 +200,17 @@ def resolve_session_path(
     session: Optional[str | Path] = None,
     continue_session: bool = False,
     no_session: bool = False,
+    place: Optional[TalkPlace] = None,
 ) -> Optional[Path]:
     """Resolve the session JSONL path honoring `--no-session`, `--session`, and `-c`/`--continue`."""
     if no_session:
         return None
-    ws = Path(workspace).resolve()
+    place = place or TalkPlace(workspace)
     if session:
-        p = Path(session)
-        return p if p.is_absolute() else (ws / p)
-    state_dir = ws / ".kv_os"
-    default_path = state_dir / "session.jsonl"
-    if continue_session:
-        candidates: list[Path] = []
-        sessions_dir = state_dir / "sessions"
-        if sessions_dir.is_dir():
-            candidates.extend(p for p in sessions_dir.glob("*.jsonl") if p.is_file())
-        if default_path.is_file():
-            candidates.append(default_path)
-        if candidates:
-            candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
-            return candidates[0]
-    return default_path
+        return place.named(Path(session))
+    if continue_session and (talk := place.newest()):
+        return place.go_on(talk)
+    return place.folder / "session.jsonl"
 
 
 def parse_positional_prompt_args(prompt_args: Sequence[str]) -> tuple[list[str], str]:
@@ -986,7 +977,7 @@ def run_pi_launcher(
             return 2
 
         nothing: Any = lambda *_: {}  # noqa: E731
-        for line in WorkspaceKVTools(ws, on_mount_file=nothing, on_patch_file=nothing).damage():  # nobody sees what the daemon prints
+        for line in (*WorkspaceKVTools(ws, on_mount_file=nothing, on_patch_file=nothing).damage(), *TalkPlace(ws).at_start()):  # nobody sees what the daemon prints
             print(line, file=sys.stderr)
         pi_env = dict(os.environ)
         pi_env["KVDECKD_URL"] = daemon_url
@@ -1248,8 +1239,10 @@ def _main_legacy(
         eff_oracle = oracle_adapter
 
     ws_path = Path(args.workspace).resolve()
+    place = TalkPlace(ws_path)
     sess_path = resolve_session_path(
         ws_path,
+        place=place,
         session=args.session,
         continue_session=args.continue_session,
         no_session=args.no_session,
@@ -1259,7 +1252,7 @@ def _main_legacy(
         ws_path,
         eff_adapter,
         session_path=sess_path,
-        new_conversation=not (args.continue_session or args.session),
+        new_conversation=not (args.continue_session and place.taken or args.session),
         watch_mode=args.watch_mode,
         vram_token_budget=args.vram_budget,
         context_window_tokens=_window_of(eff_adapter),
@@ -1276,8 +1269,9 @@ def _main_legacy(
         no_tools=args.no_tools,
         offline=args.offline,
         sidecar_url=args.sidecar,
+        talk_place=place,
     )
-    for line in os_rt.tools.damage():
+    for line in (*os_rt.tools.damage(), *place.at_start()):
         print(line, file=sys.stderr)
     try:
         if args.mode == "rpc":
@@ -1336,6 +1330,8 @@ def _main_legacy(
         )
         return tui.run_repl()
     finally:
+        if missing := os_rt.conversation.not_kept():
+            print(missing, file=sys.stderr)
         os_rt.close()
 
 
