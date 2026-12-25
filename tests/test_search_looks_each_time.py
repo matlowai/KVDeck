@@ -5,6 +5,7 @@ import json
 import mmap
 import os
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -58,6 +59,7 @@ def while_it_searches(k: StudioKernel, monkeypatch: pytest.MonkeyPatch, do: Call
 
 def test_rules_are_asked_only_about_what_changed(make, monkeypatch: pytest.MonkeyPatch) -> None:
     k = make()
+    time.sleep(0.1)  # what was changed just now is read once more
     names(k, "ash_tree")
     asked: list[str] = []
     real = k.guardrails.evaluate_path_mode
