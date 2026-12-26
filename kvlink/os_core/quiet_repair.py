@@ -187,6 +187,11 @@ class QuietRepair:
             due = [i for i in recs if self._store.has_old_lines(recs[i], present, texts)]
             return {i: now[i] for i in due}, self._store.changed_before(due, bodies)
 
+    def holding_lost_lines(self, due: Mapping[str, str]) -> set[str]:
+        """Of the files that `due` has just named, those that still have a line which a file in front of them has lost."""
+        with self._lock:
+            return self._store.holding_lost_lines(due, {i: rec["body"] for i, rec in self._store.recs.items()}, due.__getitem__)
+
     def front_of_new(self, lid: str, body: str) -> tuple[tuple[tuple[str, str], ...], frozenset[str]]:
         """What a file that is not loaded yet is compiled behind, as (name, text), and the files in it that have left. That is the
         text the server read last, as far as it may be used, and behind it the loaded files that are missing there."""

@@ -8425,9 +8425,7 @@ class StudioKernel:
             most = min(most, self._room_for_text())
         most -= sum(n for i, n in tokens.items() if i not in may)  # these stay due whatever is renewed now
         due = [i for i in due if i in may and i in bricks]
-        with self._lock:
-            hold = self._fronts.holding_lost_lines([i for i in due if i in self._joined_bodies], self._joined_bodies, lambda i: self._whole_pages(_format_brick_body(bricks[i])))
-        return after_edit.renew_first(due, tokens, most, hold) or due[:1] * (said is not None)
+        return after_edit.renew_first(due, tokens, most, self._holding_lost_lines(due, bricks)) or due[:1] * (said is not None)
 
     def _room_for_text(self) -> float:
         """So many tokens of text the card can still take beside the files. No file leaves a full card so that others can go as text."""
@@ -8589,21 +8587,32 @@ class StudioKernel:
             if not due and not asker.fixed:
                 return set(), {}
             changed = self._fronts.changed_before(due, self._joined_bodies)
+            bricks = {str(b["id"]): b for b in self.active_bricks}
             noted = any(bf.has_note(r) for i in bodies if (r := self._fronts.recs.get(i)))
             sizes = {str(b["id"]): (int(b.get("tokens") or 0), len(str(b.get("content") or ""))) for b in self.active_bricks if str(b["id"]) in joined}
         if asker.fixed is not None:
             return {i for i in asker.fixed if i in joined}, {}
-        now = {i: bodies[i] for i in due}
-        made_of = (frozenset(now.items()), tuple(joined[i]["helios_brick_id"] for i in joined))
-        as_text = self._goes_as_text(now, sizes, lambda last: last == made_of)
-        seconds = self._due_seconds.get(made_of[0], math.inf)
-        if as_text:
-            asker.pays(seconds, made_of)
+        handles = tuple(joined[i]["helios_brick_id"] for i in joined)
+        made_of = lambda ids: (frozenset((i, bodies[i]) for i in ids), handles)  # noqa: E731
+        go = after_edit.which(
+            how, due, lambda ids: self._goes_as_text({i: bodies[i] for i in ids}, sizes, lambda last: last == made_of(ids)),
+            lambda: self._holding_lost_lines(due, bricks),
+        )
+        seconds = self._due_seconds.get(made_of(due)[0], math.inf)
+        if go:
+            asker.pays(self._due_seconds.get(made_of(go)[0], math.inf), made_of(go))
+        asker.some = 0 < len(go) < len(due)
         info = {
-            "how": "text" if as_text else "note" if noted else "stored", "files": len(due), "changed": changed,
-            "tokens": sum(sizes.get(i, (0, 0))[0] for i in due), "seconds": seconds if math.isfinite(seconds) else None,
+            "how": "some" if asker.some else "text" if go else "note" if noted else "stored", "files": len(due), "changed": changed,
+            "tokens": sum(sizes.get(i, (0, 0))[0] for i in go or due), "seconds": seconds if math.isfinite(seconds) else None,
+            **({"as_text": len(go)} if asker.some else {}),
         }
-        return set(due) if as_text else set(), {"after_edit": info} if asker.tell(info) else {}
+        return set(go), {"after_edit": info} if asker.tell(info) else {}
+
+    def _holding_lost_lines(self, due: Sequence[str], bricks: Mapping[str, Mapping[str, Any]]) -> set[str]:
+        """Of these joined bricks, those that still have a line which a file in front of them has lost."""
+        with self._lock:
+            return self._fronts.holding_lost_lines([i for i in due if i in self._joined_bodies and i in bricks], self._joined_bodies, lambda i: self._whole_pages(_format_brick_body(bricks[i])))
 
     def _goes_as_text(self, due: Mapping[str, str], sizes: Mapping[str, tuple[int, int]], same: Callable[[Any], bool]) -> bool:
         """Whether the text of these bricks (id -> hash of the text) is read quickly enough. `sizes`: tokens and characters of each.
@@ -10404,6 +10413,8 @@ class StudioKernel:
         if self._not_forgotten:
             self._finish_forgetting()
         on = self.config_store.get(after_edit.SETTING) != "off"
+        if asker is not None:
+            asker.some = False
         asker = asker if on else None
         if isinstance(self.adapter, HeliosAdapter):
             self.adapter.measures = on
@@ -15663,6 +15674,7 @@ class StudioKernel:
         soul_preset: Optional[str] = None,
         system_prompt_override: Optional[str] = None,
         history: Optional[Sequence[Mapping[str, Any]]] = None,
+        text_line: str = "",
     ) -> dict[str, Any]:
         """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
 
@@ -15671,6 +15683,7 @@ class StudioKernel:
 
         P0.1: When `context_mode="legacy"` (or `"legacy_linear"`), composes a genuine append-only
         linear conversation message array with zero `.kvb` brick wrapping or turn paging.
+        `text_line` stands in front of the files that go as text.
         """
         tid = thread_id or self.active_thread_id
         eff_view = self._effective_chat_view(tid, view=view)
@@ -15747,7 +15760,7 @@ class StudioKernel:
             for b in non_t0
             if b["id"] not in mounted_gpu_ids
         ]
-        inline_section = ("\n### S2 INLINE MICRO-BRICKS\n" + "\n\n".join(inline_blocks) + "\n") if inline_blocks else ""
+        inline_section = ("\n### S2 INLINE MICRO-BRICKS\n" + (f"{text_line}\n\n" if text_line else "") + "\n\n".join(inline_blocks) + "\n") if inline_blocks else ""
         tomb_section = ("\n### SUPERSEDED TOOL TOMBSTONES\n" + "\n".join(tombstones) + "\n") if tombstones else ""
 
         hist_section = f"\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n{conversation.in_words(active_turns)}\n" if active_turns else ""
@@ -16115,6 +16128,7 @@ class StudioKernel:
                             auto_page_turns=eff_auto_page,
                             soul_preset=soul_preset,
                             system_prompt_override=system_prompt_override,
+                            text_line=after_edit.SOME_LINE if asker.some and use_native_kv else "",
                             **so_far,
                         ) if answerer is None else cloud_chat.compose(
                             self, cleaned_msg, answerer, thread_id=tid, view=chat_view, named=named, enable_tools=enable_tools,

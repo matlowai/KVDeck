@@ -210,9 +210,9 @@ def front_of(k: StudioKernel, name: str) -> str:
 # --- off -------------------------------------------------------------------------------------------
 
 
-def test_text_when_nobody_has_chosen(k: StudioKernel, server: Server) -> None:
+def test_all_go_when_nobody_has_chosen_and_it_is_quick(k: StudioKernel, server: Server) -> None:
     field = next(f for f in CONFIG_FIELDS if f.key == "after_edit")
-    assert field.default == "text" and field.choices == ("text", "note", "off")
+    assert field.default == "some" and field.choices == ("text", "some", "note", "off")
     edit(k)
     events = events_of(k)
     assert as_pieces(server) == ["ash"] and as_text(server) == NAMES[1:] and k.adapter.measures
@@ -608,6 +608,8 @@ def test_a_new_file_never_stands_behind_a_note(k: StudioKernel, server: Server, 
 @pytest.mark.parametrize("info, said", [
     ({"how": "text", "files": 1, "changed": ["a.py"], "tokens": 1234, "seconds": 0.1}, "a.py has changed, and 1 loaded file was stored before that. So it went along as plain text this time, about 1,234 tokens. KVDeck stores it again when nothing else happens."),
     ({"how": "note", "files": 200, "changed": ["a.py", "b.py", "c.py", "d.py"], "tokens": 1, "seconds": 21.4}, "a.py, b.py, c.py and 1 more have changed, and 200 loaded files were stored before that. As plain text they would have taken about 21 seconds. So a few lines"),
+    ({"how": "some", "files": 9, "as_text": 3, "changed": ["a.py"], "tokens": 2345, "seconds": 4.06}, "a.py has changed, and 9 loaded files were stored before that. As plain text they would have taken about 4.1 seconds. So only the 3 of them that still have a removed line went along as plain text this time, about 2,345 tokens, and the others as stored. About those the answer may mix up old and new lines. KVDeck stores them again"),
+    ({"how": "some", "files": 2, "as_text": 1, "changed": ["a.py"], "tokens": 10, "seconds": None}, "a.py has changed, and 2 loaded files were stored before that. So only the one of them that still has a removed line went along"),
     ({"how": "stored", "files": 2, "changed": ["a.py"], "tokens": 1, "seconds": None}, "a.py has changed, and 2 loaded files were stored before that. So they went along as stored, and the answer may mix up"),
 ])
 def test_the_words(info: dict, said: str) -> None:

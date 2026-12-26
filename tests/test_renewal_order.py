@@ -119,6 +119,7 @@ def test_the_fewest_behind_old_lines_come_before_the_ones_that_go_as_text(k: Stu
 def test_as_soon_as_the_rest_fits_a_question_gets_it_as_text(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
     n = sizes(k)
     speed(monkeypatch, n["middle"] + n["tiny"])
+    k.update_studio_config({"after_edit": "text"})  # with "some" the one with the line goes at once
     edit(k)
     assert told(events_of(k))["steps"][0]["how"] == "stored"
     assert [tick(k), tick(k)] == ["same", "large"]

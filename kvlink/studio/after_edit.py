@@ -6,14 +6,19 @@ tokens, 332 were right with the files as they were stored, 370 with the due ones
 edited file (full text: 362). The renewal in the quiet time ends all this.
 
 As built, on 18 other sets of real commits in decks of 10,000 and 120,000 tokens, "text" had 429 of 440 such lists right and "off"
-351, and of the lines to copy 274 and 275 of 284. So "text" is the default since December 26, 2026.
+351, and of the lines to copy 274 and 275 of 284.
 
-The setting `after_edit`: "text" (the due files go as text while that is quick), "note" (the same, and above that a note), "off".
+In large decks the due files are usually too many for that. Asked in the middle of a rename, 20 sets of real commits in 12 projects at
+120,000 tokens, "text" then had 122 of 160 such lists right, "some" 144 and everything as plain text 145. So "some" is the default since
+December 26, 2026.
+
+The setting `after_edit`: "some" (the due files go as text while that is quick, and above that only those that still have a removed
+line, see `which`), "text" (all of them or none), "note" (the same as "text", and above that a note), "off".
 """
 from __future__ import annotations
 
 import math
-from typing import Any, Collection, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
 
@@ -24,6 +29,9 @@ SETTING = "after_edit"
 # questions at once the first word came about 2.5 s later, and 4.4 s with 13,568 tokens of text. Sharing the second among all
 # questions was tried on December 26 and left out: only 3 of 24 got the text, and right answers come before the first word.
 MOST_SECONDS = 1.0
+
+# The model reads this in front of the text when only some of the due files go as text ("some")
+SOME_LINE = "This is the present text of some of the loaded files. The other loaded files stand in front of this message, as they were stored."
 
 Due = frozenset[tuple[str, str]]  # the bricks behind an old line, each with the hash of its text
 
@@ -41,6 +49,7 @@ class Asker:
         self.spent = 0.0
         self.last: Any = None  # what the last request with such text was made of
         self.infos: list[dict[str, Any]] = []
+        self.some = False  # the last request took only some of the due files as text
 
     def takes(self, seconds: float, same: bool) -> bool:
         return same or self.spent + seconds <= MOST_SECONDS
@@ -60,6 +69,23 @@ class Asker:
 
     def receipt(self) -> dict[str, Any]:
         return {SETTING: {"note": " ".join(map(words, self.infos)), "steps": self.infos, "seconds": round(self.spent, 2)}} if self.infos else {}
+
+
+def which(how: str, due: Sequence[str], fits: Callable[[Sequence[str]], bool], holding: Callable[[], Collection[str]]) -> list[str]:
+    """The due files that go along as text with this question. The rule of the studio and of `kvdeck chat`.
+
+    All of them if they fit. If not, with the setting "some": those that still have a line that a file in front of them has lost
+    (`FrontStore.holding_lost_lines`), if these fit together. In large projects they are few. Else none, and everything goes as it is
+    stored. On a card that is nearly full their text can be what makes the server turn a question away: with eight projects of 120,000
+    tokens at once it did so for 4 of 16 questions, and for none without it. KVDeck asks again by itself.
+    """
+    if fits(due):
+        return list(due)
+    if how != "some":
+        return []
+    hold = holding()
+    some = [i for i in due if i in hold]
+    return some if some and fits(some) else []
 
 
 def most_text(how: str, speed: float) -> float:
@@ -111,6 +137,13 @@ def words(info: Mapping[str, Any]) -> str:
     if info["how"] == "text":
         return f"{first} So {they} went along as plain text this time, about {int(info['tokens']):,} tokens. {later}"
     long = f"As plain text {they} would have taken about {about(info['seconds'])}. " if about(info["seconds"]) and info["seconds"] > MOST_SECONDS else ""
+    if info["how"] == "some":
+        k = int(info["as_text"])
+        went = f"the {k} of them that still have a removed line" if k != 1 else "the one of them that still has a removed line"
+        return (
+            f"{first} {long}So only {went} went along as plain text this time, about {int(info['tokens']):,} tokens, and the others as stored. "
+            f"About those the answer may mix up old and new lines. {later}"
+        )
     if info["how"] == "note":
         return f"{first} {long}So a few lines in front of the changed text say which other files still have the old lines. {later}"
     return f"{first} {long}So {they} went along as stored, and the answer may mix up old and new lines. {later}"

@@ -2685,7 +2685,8 @@ class KVOSRuntime:
     def _due_as_text(self) -> dict[str, str]:
         """Loaded files that were compiled behind an old line and go along as text, name -> text (see `after_edit`). There is no note
         here, so with "note" they go as they are stored when their text would take too long."""
-        on = self._workspace_config.get(after_edit.SETTING) != "off"
+        how = self._workspace_config.get(after_edit.SETTING)
+        on = how != "off"
         if hasattr(self.adapter, "measures"):
             self.adapter.measures = on
         if not on:
@@ -2694,16 +2695,23 @@ class KVOSRuntime:
         due, changed = self.repairs.due()
         if not due:
             return {}
-        tokens = sum(map(estimate_tokens, due.values()))
-        made_of = (tuple(sorted(due.items())), tuple(self._active_engine_ids()))
-        seconds = tokens / speed if speed else math.inf
-        as_text = self.asker.takes(seconds, made_of == self.asker.last)
-        if as_text:
-            self.asker.pays(seconds, made_of)
-        info = {"how": "text" if as_text else "stored", "files": len(due), "changed": changed, "tokens": tokens, "seconds": seconds}
+        handles = tuple(self._active_engine_ids())
+        made_of = lambda ids: (tuple(sorted((i, due[i]) for i in ids)), handles)  # noqa: E731
+        tokens = lambda ids: sum(estimate_tokens(due[i]) for i in ids)  # noqa: E731
+        seconds = lambda ids: tokens(ids) / speed if speed else math.inf  # noqa: E731
+        go = after_edit.which(
+            how, list(due), lambda ids: self.asker.takes(seconds(ids), made_of(ids) == self.asker.last), lambda: self.repairs.holding_lost_lines(due),
+        )
+        if go:
+            self.asker.pays(seconds(go), made_of(go))
+        self.asker.some = some = 0 < len(go) < len(due)
+        info = {
+            "how": "some" if some else "text" if go else "stored", "files": len(due), "changed": changed, "tokens": tokens(go or due),
+            "seconds": seconds(due), **({"as_text": len(go)} if some else {}),
+        }
         if self.asker.tell(info):
             self.room.tell(after_edit.words(info))
-        return due if as_text else {}
+        return {i: due[i] for i in go}
 
     def _ask(self, user_prompt: str, max_tokens: int, tools: Optional[list[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
         """Put the request together from what is loaded now, send it and wait for its first event, or for the server's no."""
@@ -2713,7 +2721,8 @@ class KVOSRuntime:
 
         if cap.native_kv_bricks:
             as_text = self._due_as_text()
-            said = "".join(["### LOADED FILES AS PLAIN TEXT\n", *as_text.values(), "\n"] if as_text else []) + self.conversation.in_front()
+            line = [after_edit.SOME_LINE + "\n\n"] if self.asker.some else []
+            said = "".join(["### LOADED FILES AS PLAIN TEXT\n", *line, *as_text.values(), "\n"] if as_text else []) + self.conversation.in_front()
             tail_text = said + self.build_live_memory_tail(user_prompt)
             msgs: list[dict[str, Any]] = [{"role": "user", "content": tail_text}]
             # for the next question of this conversation, which adds to what was said, for another first one, and for the next round

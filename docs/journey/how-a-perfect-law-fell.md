@@ -182,12 +182,12 @@ For files that share less, only longer shared passages count. In our tests the o
 | The same, about 120,000 tokens loaded | 119 of 156 | 151 of 156 |
 | Copies of lines, both sizes | 275 of 284 | 274 of 284 |
 
-On the lists that is 17.9 points more (95% range 8.7 to 28.2, whole projects drawn again). On copies the range is -3.8 to +3.8, so a small loss is possible. **So this is now the default** ("Questions right after a change").
+On the lists that is 17.9 points more (95% range 8.7 to 28.2, whole projects drawn again). On copies the range is -3.8 to +3.8, so a small loss is possible. **So this is now what KVDeck does** ("Questions right after a change"). For decks where the files are too many, a part was added [on the same day](#when-old-lines-do-harm).
 
 What it costs and where it ends:
 
 - **One second at most, as KVDeck reckons it.** Asked alone, the first visible word came 0.3 seconds later in the middle of seven decks and 1.4 in the worst. With eight questions at once the first word came 2.5 to 3.2 seconds later in the middle: the second is reckoned for the reading of one question, and the server reads the text for each of them. In a short run with ten files and longer texts (13,568 tokens) the first word came after 6.0 seconds in the middle when all eight had the text, and after 1.6 without it. We tried to share the second among all questions. Then the first word came after 1.7 seconds, but only 3 of 24 questions got the text, so most of the gain in the table would have been lost for many at once. We left it out.
-- **Above that second the files go along as they are stored,** and the answer may still mix up old and new lines ([for how long](#in-which-order)). In a deck of 120,000 tokens this is so for 83% of the places at which the changed file can stand (reckoned). In the table the eight files were loaded last, which is the good case.
+- **Above that second they went along as they are stored,** and the answer could still mix up old and new lines ([for how long](#in-which-order)). Now those with a removed line go as text [there too](#when-old-lines-do-harm). In a deck of 120,000 tokens this is so for 83% of the places at which the changed file can stand (reckoned). In the table the eight files were loaded last, which is the good case.
 - **The files were cut** at about 2,000 tokens each. Longer ones reach the limit sooner.
 - **One set got worse:** near twins, where the old and the new line differ in one capital letter. Right 12 of 12 as stored and 7 of 12 as text: the new spelling was read into files that nobody had changed. It is one set, so it may be chance.
 - Only lists and copies were asked. The coding agent, several edits in a row and other models were not.
@@ -205,6 +205,23 @@ The changed file was named for its old line in 0 of 30 answers, though 109 store
 **What makes the difference is only half known.** We asked seven of the decks that had gone wrong again. The changed file was named for its old line in 29 of 56 answers, so today's KVDeck has the fault too. In these decks the new line was nearly the old one, as with a renamed path. With the new line taken out of the file it was 1 of 28. But such a line is not enough: put by hand into the 15 commits above, it brought the fault in 0 of 30 answers. How the deck is built did not remove it either (13 of 28). What else those commits have in common we do not know yet.
 
 In the two runs behind the default, plain text brought 19.3 points more (11.6 to 27.1) where the lines were alike, and 2.7 (0.0 to 5.9) elsewhere. All these commits were caught halfway, by hand or by a coding agent that is not through yet. Among 457 ordinary finished commits from 20 projects, 49 left another loaded file with a removed line. The default stays: it costs a second at most and helps when it is needed.
+
+**So we asked fresh commits halfway through a rename.** 20 commits from 12 projects, none used before, that rename a thing or move a path in four files or more. Decks of 120,000 tokens, whole files, loaded in the order of the file tree. The change had reached the first file, or the first two. In such decks the files behind the changed one are too many for the one second. The new rule then sends only those that still have a removed line themselves, about 7,000 tokens in the middle.
+
+| Right | Before | With the new rule | Everything as plain text |
+|---|---:|---:|---:|
+| Which files hold the old or the new line | 122 of 160 | 144 of 160 | 145 of 160 |
+
+That is 13.8 points more than before (95% range 3.9 to 25.7, whole projects drawn again) and 0.6 fewer than plain text (6.5 fewer to 5.0 more). On 168 other questions, among them copies of lines and lists that have nothing to do with the change, it was 3.6 points better (-2.1 to +9.0). **So this is now the default** (`some`).
+
+- **Seconds:** the first word came 0.4 seconds later when one question was asked alone (four decks, once each way), and 1.8 with eight at once (the middle of seven decks, -0.6 to +4.8). For the eight, the changed files had been stored beforehand and the reading speed was fixed.
+- **A nearly full card:** with eight such projects at once the server turned 4 of the 16 questions with this text away for a while, 21 times in all, and none without it. One of them was then answered without nine of its files, and without the text.
+- **Only decks where the rule acts were asked.** Of 370 renames caught halfway it does something in 116, of 627 ordinary commits in 46. In 88 of the renames even the files with a removed line are too long together, and nothing changes there.
+- **Two projects bring much of the gain.** Without them it is 6.6 points (0.7 to 13.4).
+- **Unchanged files that are left out of a list are not cured:** 12 answers before, 8 with the rule, 5 with plain text, so within chance.
+- The gate before this run asked for a certain kind of mistake, the changed file named for its old line, in half of the wrong lists. It was 8 of 19, and we went on all the same, because the gap to plain text was there. The mistakes are of more kinds than we thought.
+
+What the decks that went wrong have in common beyond this is still open.
 
 ### In which order
 
