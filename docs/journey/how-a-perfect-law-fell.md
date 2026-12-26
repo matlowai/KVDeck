@@ -187,10 +187,41 @@ On the lists that is 17.9 points more (95% range 8.7 to 28.2, whole projects dra
 What it costs and where it ends:
 
 - **One second at most, as KVDeck reckons it.** Asked alone, the first visible word came 0.3 seconds later in the middle of seven decks and 1.4 in the worst. With eight questions at once the first word came 2.5 to 3.2 seconds later in the middle: the second is reckoned for the reading of one question, and the server reads the text for each of them. In a short run with ten files and longer texts (13,568 tokens) the first word came after 6.0 seconds in the middle when all eight had the text, and after 1.6 without it. We tried to share the second among all questions. Then the first word came after 1.7 seconds, but only 3 of 24 questions got the text, so most of the gain in the table would have been lost for many at once. We left it out.
-- **Above that second nothing has changed.** The files go along as they are stored, and the answer may still mix up old and new lines. In a deck of 120,000 tokens this is so for 83% of the places at which the changed file can stand (reckoned). In the table the eight files were loaded last, which is the good case.
+- **Above that second the files go along as they are stored,** and the answer may still mix up old and new lines ([for how long](#in-which-order)). In a deck of 120,000 tokens this is so for 83% of the places at which the changed file can stand (reckoned). In the table the eight files were loaded last, which is the good case.
 - **The files were cut** at about 2,000 tokens each. Longer ones reach the limit sooner.
 - **One set got worse:** near twins, where the old and the new line differ in one capital letter. Right 12 of 12 as stored and 7 of 12 as text: the new spelling was read into files that nobody had changed. It is one set, so it may be chance.
 - Only lists and copies were asked. The coding agent, several edits in a row and other models were not.
+
+### In which order
+
+*December 26, 2026.* Above that second, a question uses the stored files with their old lines until KVDeck has stored them again. So the order counts. Until now KVDeck began with another kind: files that shared a longer passage with the changed one and have lost it. They matter too, but a question gets them as plain text anyway. They cost seconds, not right answers.
+
+In a first look at a real server, 20 seconds after a commit in a deck of 72 files, KVDeck had stored 34 files again, and none of the 28 that still remembered the old line.
+
+Now this comes first, whenever those files are too many to go along as text:
+
+1. **the files that have a changed line themselves.** One change often runs through several files, and all our questions so far were about such files. For the others we do not know whether they do any harm.
+2. **then the fewest that bring the rest under the second,** the largest ones, but in the order of the deck. Simply taking the largest first reads nearly three times as much, because each file is read behind the ones in front of it.
+
+Reckoned with KVDeck's own rules on real commits, in the middle of 8 decks each, about 120,000 tokens, seconds after an answer until no question uses a stored file with an old line any more:
+
+| The eight files of the commit | Before | Now | Of these, the ones that have the line themselves: before | now |
+|---|---:|---:|---:|---:|
+| loaded together | 40 | 24 | 9 | 4 |
+| scattered over the deck | 101 | 73 | 95 | 10 |
+
+Then on a real server, a deck of 72 files and about 100,000 tokens, three commits made outside KVDeck, one run each. "Later" is a second question, 20 seconds after the answer to the first:
+
+| Stored files with an old line that a question used | First question | Later |
+|---|---:|---:|
+| Commit 1, order as before (an earlier run) | 28 | 28, read from its record of what was stored |
+| Commit 1 | 28 | 18 |
+| Commit 2 | 50 | 39 |
+| Commit 3 | 30 | 0 |
+
+The first question gains nothing: KVDeck hears of such a commit only when somebody asks. And it has a price. More files go along as text in between, so an answer can begin one or two seconds later, and in this deck the server read about a third more in all.
+
+**Not measured:** whether more answers are right. We counted what was sent, not how good the answers were. Decks above 100,000 tokens were not tried with a real model.
 
 ## Files that never met
 

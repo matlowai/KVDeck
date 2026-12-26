@@ -4,7 +4,8 @@ waits for an answer.
 Which file, and behind what, is decided by `FrontStore.plan` in kvlink/studio/brick_fronts.py. A loaded file is compiled again
 when a deleted line stands in its front, when it and a file much like it never read each other, when a file it shares wording
 with has left, or when a file in its front is hidden by now. One file at a time: a line typed meanwhile waits for that one at
-most.
+most. While the files behind old lines are too many to go along as text, the fewest that change this come first
+(`after_edit.renew_first`), as in the studio.
 """
 from __future__ import annotations
 
@@ -13,7 +14,8 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional
 
-from kvlink.studio import brick_fronts as bf
+from kvlink.join_table import estimate_tokens
+from kvlink.studio import after_edit, brick_fronts as bf
 from kvlink.studio.adapters import ServerBusyError
 
 if TYPE_CHECKING:
@@ -100,9 +102,11 @@ class QuietRepair:
         plan, texts, recs = self._plan(waiting=waiting)
         now = self._store.present({i: rec["body"] for i, (_, rec) in plan.items()})
         other = [i for i, (_, rec) in plan.items() if rec["front"] != recs[i]["front"]]
-        old = [i for i in recs if i not in {*other, *waiting} and self._store.has_old_lines(recs[i], now, texts)]
+        due = [i for i in recs if self._store.has_old_lines(recs[i], now, texts)]
+        old = [i for i in due if i not in {*other, *waiting}]
+        alone = [i for i in waiting if i not in due]  # behind a file that has left: these never go as text here (`due`), so they stay in front
         later: list[float] = []
-        for lid in (*other, *waiting, *old):
+        for lid in dict.fromkeys((*other, *alone, *self._too_long_for_text(due, now), *waiting, *old)):
             rest = bf.OLD_LINES_SECONDS - idle if lid in old else bf.rest_left(self._repairs, lid)
             if rest > 0:
                 later.append(rest)
@@ -130,6 +134,12 @@ class QuietRepair:
                 rt.room.for_a_better_place = False
             return bf.REPAIR_SECONDS
         return min(later, default=None)
+
+    def _too_long_for_text(self, due: list[str], now: Mapping[str, str]) -> list[str]:
+        rt = self._rt
+        most = after_edit.most_text(rt._workspace_config.get(after_edit.SETTING), getattr(rt.adapter, "reading_speed", float)())
+        text = {i: rt._compiled[rt._handles[i]].body for i in due}
+        return after_edit.renew_first(due, {i: estimate_tokens(t) for i, t in text.items()}, most, self._store.holding_lost_lines(due, now, text.__getitem__))
 
     def due(self) -> tuple[dict[str, str], list[str]]:
         """The loaded files behind a line that has been deleted since, with their text, and the files that lost it. For the next question."""

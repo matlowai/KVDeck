@@ -632,6 +632,20 @@ class FrontStore:
             now = self.present(bodies)
             return [i for i in bodies if i in self.recs and self.has_old_lines(self.recs[i], now, {})]
 
+    def holding_lost_lines(self, due: Iterable[str], bodies: Mapping[str, str], text_of: Callable[[str], str]) -> set[str]:
+        """Of these bricks, those whose own text has a line that a file in their front has lost since."""
+        found = set()
+        with self._lock:
+            now = self.present(bodies)
+            for i in due:
+                if i not in self.recs:
+                    continue  # a file of its front is hidden by now: it gets another one in any case
+                changed = [(p["sha"], new) for p in self.recs[i]["files"] if not is_note(p) and (new := now.get(p["id"], p["sha"])) != p["sha"]]
+                lost = frozenset().union(*((self.lines(old) or frozenset()) - (self.lines(new) or frozenset()) for old, new in changed))
+                if lost and lost & (self.lines(bodies[i]) or self.lines(bodies[i], text_of(i)) or frozenset()):
+                    found.add(i)
+        return found
+
     def changed_before(self, due: Iterable[str], bodies: Mapping[str, str]) -> list[str]:
         """The files whose old text stands in front of these bricks."""
         with self._lock:

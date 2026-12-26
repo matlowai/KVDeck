@@ -13,7 +13,7 @@ The setting `after_edit`: "text" (the due files go as text while that is quick),
 from __future__ import annotations
 
 import math
-from typing import Any, Collection, Mapping, Optional
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
 
@@ -60,6 +60,36 @@ class Asker:
 
     def receipt(self) -> dict[str, Any]:
         return {SETTING: {"note": " ".join(map(words, self.infos)), "steps": self.infos, "seconds": round(self.spent, 2)}} if self.infos else {}
+
+
+def most_text(how: str, speed: float) -> float:
+    """So many tokens of due files go along with a question. None with the setting on "off", or while nobody knows how fast the server reads."""
+    return MOST_SECONDS * speed if how != "off" else 0.0
+
+
+def renew_first(due: Sequence[str], tokens: Mapping[str, int], most: float, hold: Collection[str] = ()) -> list[str]:
+    """The due files that the quiet time renews before all others: the fewest after which the rest can go along as text. The rule of the
+    studio and of `kvdeck chat`. Empty when they all go already.
+
+    They go all or none. Above the limit every question uses them as they are stored, old lines included, while files that wait for lost
+    wording go as text anyway and cost only seconds. So the shortest way below the limit leaves the fewest wrong answers.
+    `hold`: those that have a lost line themselves, as when one change runs through several files. All that we asked was about such files,
+    so the harm is known for them, and they are few. They come before the rest: otherwise they would wait several times as long.
+    `due` is in the order of the deck, and both parts of the answer are too: then a front goes on where the last one ended. The largest
+    file first would mean reading nearly three times as much. Reckoned on real commits in decks of 60,000 and 120,000 tokens, December 26, 2026.
+    """
+    left = sum(tokens[i] for i in due)
+    if left <= most:
+        return []
+    first = [i for i in due if i in hold]
+    left -= sum(tokens[i] for i in first)
+    more = set()
+    for i in sorted((i for i in due if i not in hold), key=lambda i: -tokens[i]):
+        if left <= most:
+            break
+        left -= tokens[i]
+        more.add(i)
+    return first + [i for i in due if i in more]
 
 
 def _names(files: Collection[str]) -> str:

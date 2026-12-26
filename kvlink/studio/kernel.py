@@ -734,6 +734,7 @@ class StudioKernel:
         self._due_seconds: dict[after_edit.Due, float] = {}  # how long the text of due bricks takes, as reckoned the first time
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
+        self._quiet_since = 0.0  # when the last change or answer was over, by the running clock
         self._old_lines_failed = (-1, 0)  # state of the deck, and how often in a row a compile failed there
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
@@ -8228,16 +8229,17 @@ class StudioKernel:
                 self._front_timer = None
             if self._closed:
                 return
+            if not getattr(self._doing, "idle", False):
+                self._quiet_since = time.monotonic()
             if delay is None:
-                rests = [self._rest_left(i) for i in self._front_waiting]
-                if rests:
-                    delay = max(bf.REPAIR_SECONDS, min(rests))
-                elif self._behind_old_lines():
-                    delay = bf.REPAIR_SECONDS if self._repairing_old_lines else bf.OLD_LINES_SECONDS
-                elif self._stale_fronts():
-                    delay = bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS
-                else:
+                delays = [max(bf.REPAIR_SECONDS, min(map(self._rest_left, self._front_waiting)))] if self._front_waiting else []
+                if self._behind_old_lines():  # also when others wait: those may rest for minutes
+                    delays.append(bf.REPAIR_SECONDS if self._repairing_old_lines else max(bf.REPAIR_SECONDS, self._old_lines_rest()))
+                elif not delays and self._stale_fronts():
+                    delays.append(bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS)
+                if not delays:
                     return
+                delay = min(delays)
             self._front_timer = threading.Timer(delay, self._refresh_when_idle)
             self._front_timer.daemon = True
             self._front_timer.start()
@@ -8251,7 +8253,7 @@ class StudioKernel:
         elif self._room_when_idle():  # else the next change or answer looks whether there is room by then
             self._doing.idle = True
             try:
-                done = self.repair_next_front() or self.repair_old_lines() or self.refresh_stale_fronts()
+                done = self.repair_too_long_for_text() or self.repair_next_front() or self.repair_old_lines() or self.refresh_stale_fronts()
             finally:
                 self._doing.idle = False
             if not done and not self.idle_work.full:
@@ -8289,6 +8291,45 @@ class StudioKernel:
                 if self._old_lines_failed[1] >= 3:
                     return
             self._arm_front_refresh(max(bf.IDLE_SECONDS, min(rests)))
+
+    def _old_lines_rest(self) -> float:
+        """Seconds until the quiet time is long enough for files behind an old line. When it has just begun: all of it."""
+        return bf.OLD_LINES_SECONDS - (time.monotonic() - self._quiet_since if getattr(self._doing, "idle", False) else 0.0)
+
+    def repair_too_long_for_text(self) -> Optional[str]:
+        """While the files behind old lines are too many to go along as text, a question uses them as they are stored. Then they come
+        before the files that lack wording, which go as text anyway (`after_edit.renew_first`). One at a time. Returns the id."""
+        if self._old_lines_rest() > 0:
+            return None  # the others need less quiet, and are repaired meanwhile
+        return self._repair_when_idle(self._too_long_for_text(), lambda: self._fronts.behind_old_lines(self._joined_bodies))
+
+    def _too_long_for_text(self) -> list[str]:
+        if not getattr(self.adapter, "supports_brick_ids", False):
+            return []  # a checkpoint cannot leave a file out: neither kind goes as text
+        with self._lock:
+            due = [i for i in self._fronts.due(self._joined_bodies) if i not in self._front_waiting]
+            may = {i for i in self._behind_old_lines() if self._rest_left(i) <= 0}
+            bricks = {str(b["id"]): b for b in self.active_bricks}
+            said = self._due_seconds.get(frozenset((i, self._joined_bodies[i]) for i in due))  # what the last question reckoned holds for the next one
+        tokens = {i: int((bricks.get(i) or {}).get("tokens") or 0) for i in due}
+        if not may.intersection(due) or said is not None and said <= after_edit.MOST_SECONDS and self.config_store.get(after_edit.SETTING) != "off":
+            return []
+        most = after_edit.most_text(self.config_store.get(after_edit.SETTING), getattr(self.adapter, "reading_speed", float)())
+        if most:
+            most = min(most, self._room_for_text())
+        most -= sum(n for i, n in tokens.items() if i not in may)  # these stay due whatever is renewed now
+        due = [i for i in due if i in may and i in bricks]
+        with self._lock:
+            hold = self._fronts.holding_lost_lines([i for i in due if i in self._joined_bodies], self._joined_bodies, lambda i: self._whole_pages(_format_brick_body(bricks[i])))
+        return after_edit.renew_first(due, tokens, most, hold) or due[:1] * (said is not None)
+
+    def _room_for_text(self) -> float:
+        """So many tokens of text the card can still take beside the files. No file leaves a full card so that others can go as text."""
+        said = self._get_engine_metrics()
+        free, page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 64)
+        if free is None:
+            return math.inf
+        return (int(free) + int(said.get("flare_cached_kv_pages_idle") or 0) - full_card.SPARE_PAGES // full_card.SPARE_SHARE + 1) * page - 1
 
     def repair_old_lines(self) -> Optional[str]:
         """Compile the first brick again that stands behind a line that has been deleted since. One at a time, so that a
@@ -8463,12 +8504,10 @@ class StudioKernel:
             return due.keys() <= asker.fixed
         tokens = sum(sizes.get(i, (0, 0))[0] for i in due)
         if key not in self._due_seconds and (speed := getattr(self.adapter, "reading_speed", float)()):
-            said = self._get_engine_metrics()
-            free, page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 64)
-            full = free is not None and int(free) + int(said.get("flare_cached_kv_pages_idle") or 0) < tokens // page + full_card.SPARE_PAGES // full_card.SPARE_SHARE
+            full = tokens > self._room_for_text()
             while len(self._due_seconds) >= 64:
                 self._due_seconds.pop(next(iter(self._due_seconds)))
-            self._due_seconds[key] = math.inf if full else tokens / speed  # no file leaves a full card so that others can go as text
+            self._due_seconds[key] = math.inf if full else tokens / speed
         seconds = self._due_seconds.get(key, math.inf)
         if asker is None:
             return seconds <= after_edit.MOST_SECONDS
