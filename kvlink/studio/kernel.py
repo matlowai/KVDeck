@@ -508,6 +508,29 @@ def files_read_by(tool: str, args: Mapping[str, Any], result: Any) -> set[str]:
     return {without_dot_slash(f.strip()) for f in found if isinstance(f, str) and f.strip()}
 
 
+class _Stored:
+    """What one join has stored, over all its passes: it can begin again when the server has no room or the deck has changed, and
+    the last pass finds the pieces of the earlier ones there already. Without this their seconds are told nowhere."""
+
+    def __init__(self) -> None:
+        self.ms: dict[str, float] = {}  # piece on the server -> milliseconds
+        self.again: list[str] = []  # why it began again, each time
+
+    def told(self, res: dict[str, Any]) -> dict[str, Any]:
+        if res.get("fast_path_hit"):  # the join of last time: this one has stored nothing
+            return {**res, "compiled_count": 0, "brick_meta": [{**m, "cached": True, "extract_ms": 0.0} for m in res.get("brick_meta") or []]}
+        if not self.ms and not self.again:
+            return res
+        meta = [
+            {**m, "cached": False, "extract_ms": round(self.ms[m["helios_brick_id"]], 2)} if m.get("cached") and m.get("helios_brick_id") in self.ms else m
+            for m in res.get("brick_meta") or []
+        ]
+        return {
+            **res, "brick_meta": meta, "extract_total_ms": round(sum(self.ms.values()), 2),
+            "compiled_count": len(self.ms), "began_again": list(self.again),
+        }
+
+
 class ForgottenMeanwhile(RuntimeError):
     """Something was forgotten or cut while bricks were compiled. They may hold it, so none of them is used."""
 
@@ -8311,7 +8334,8 @@ class StudioKernel:
             return None, None
         try:
             with self._lock:
-                bid = None if self._closed else next((i for i in waiting if self._rest_left(i) <= 0), None)
+                late = getattr(self._doing, "idle", False) and self._asking  # a question came since this quiet moment was looked at
+                bid = None if self._closed or late else next((i for i in waiting if self._rest_left(i) <= 0), None)
                 if bid is None:
                     return None, None
                 if bid in self._front_waiting:  # else another question had it done while this one waited for the lock
@@ -10117,13 +10141,19 @@ class StudioKernel:
         """
         if self._not_forgotten:
             self._finish_forgetting()
-        if override_bricks is None and (for_question or self._active_coding_runners):
-            with without_process_search():
-                res = self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
-            self._asked_model = (self.adapter, model_id)
-            self.on_save.asked({str(m["helios_brick_id"]) for m in res["brick_meta"]})
-            return res
-        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
+        before, told = getattr(self._doing, "stored", None), _Stored()
+        self._doing.stored = told
+        try:
+            if override_bricks is None and (for_question or self._active_coding_runners):
+                with without_process_search():
+                    res = self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
+                self._asked_model = (self.adapter, model_id)
+                self.on_save.asked({str(m["helios_brick_id"]) for m in res["brick_meta"]})
+            else:
+                res = self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
+        finally:
+            self._doing.stored = before
+        return told.told(res)
 
     def _sync_kv_once(
         self,
@@ -10167,7 +10197,9 @@ class StudioKernel:
                 raise
             tries -= 1
             override_bricks = None  # they are on the bus by now, without what was forgotten
+            why = "a file was forgotten"
         except ServerBusyError:
+            why = "the server had no room"
             if getattr(self._doing, "repair", False):  # the old brick is still good: for a better place no file leaves the card
                 raise
             if narrowed or not isinstance(adapter, HeliosAdapter):  # only what is kept beside the deck can go
@@ -10179,11 +10211,13 @@ class StudioKernel:
         except RuntimeError as e:
             if was_no_place(e) and isinstance(adapter, HeliosAdapter) and self.kept.make_a_place():
                 refused, override_bricks = 0, override_bricks if narrowed else None
+                why = "the server had no place for a state"
             elif narrowed or tries <= 1 or "Studio bus changed" not in str(e) or (override_bricks is not None and self._room_moves == moved):
                 raise
             else:
                 tries -= 1  # a loaded file changed meanwhile (a command of the agent, another window), or another question made room
                 override_bricks, refused = None, 0
+                why = "the deck changed"
         finally:
             with self._lock:
                 self._syncs -= 1
@@ -10196,6 +10230,8 @@ class StudioKernel:
                         self.on_card.joined()
                     self.kept.wake()
             self._follow_saves()
+        if stored := getattr(self._doing, "stored", None):
+            stored.again.append(why)
         if refused:
             override_bricks = None  # they are on the bus by now, and some of them leave it
             self.make_room(refused=refused)
@@ -10759,6 +10795,8 @@ class StudioKernel:
                 helios_ids.append(new_hid)
                 if not info.get("cached"):
                     extract_total_ms += float(info.get("extract_ms", 0.0))
+                    if stored := getattr(self._doing, "stored", None):
+                        stored.ms[new_hid] = stored.ms.get(new_hid, 0.0) + float(info.get("extract_ms", 0.0))
                 p_start = page_cursor
                 p_end = page_cursor + int(info["pages"])
                 page_cursor = p_end
@@ -15654,14 +15692,16 @@ class StudioKernel:
         else:
             model_id = str(health.get("model_id") or getattr(active_adapter, "default_model", None) or "qwen4")
         found: Optional[dict[str, Any]] = None
-        if use_native_kv and answerer is None and not (is_ephemeral or as_it_is) and (found := self._search_for(cleaned_msg, tid, chat_view, health)):
-            yield ("files_found", found)
-            health = active_adapter.health()  # the room is another one now
         turn_id = f"turn_{uuid.uuid4().hex[:8]}"
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         with self._lock:
-            self._asking.add(gen_id)  # from here on no file gets another text ahead of the question
+            # From here on no file gets another text ahead of the question, and no piece is repaired: a repair joins the whole deck, so
+            # it would store the files that the search is just loading, and the question the same files a second time beside it.
+            self._asking.add(gen_id)
         try:
+            if use_native_kv and answerer is None and not (is_ephemeral or as_it_is) and (found := self._search_for(cleaned_msg, tid, chat_view, health)):
+                yield ("files_found", found)
+                health = active_adapter.health()  # the room is another one now
             self.read_changed_files()
         except BaseException:
             self._asking.discard(gen_id)
@@ -15794,6 +15834,7 @@ class StudioKernel:
                         "compose_ms": mount_info["compose_ms"],
                         "compose_mode": mount_info.get("compose_mode"),
                         "extract_total_ms": mount_info["extract_total_ms"],
+                        "began_again": mount_info.get("began_again") or [],
                         "total_tokens": mount_info["total_tokens"],
                         "total_pages": mount_info["total_pages"],
                         "brick_meta": mount_info["brick_meta"],
