@@ -371,6 +371,8 @@ It was to read less, and did not. So it is not in KVDeck, as agreed before. The 
 
 **What we do not know.** The card was nearly alone in these tests. Whether the new way is worth more now that the copies are gone was not measured.
 
+**Later that day: why the server dropped just that text.** Its rule takes the middle of a chain for free to drop, because in an ordinary conversation nobody goes on from there. But every stored file is such a middle: the next one is stored behind it. So on a full card this text left before old questions that nobody asked again. Our fork of the server now gives it a price (commit `1e61ea8d`). In a day's work with two projects on a full card, 13 edits a run, the server read 0.12 million tokens of text in front again instead of 0.66 and 0.75, and the first word after an edit came after 1.3 seconds (one run) instead of 2.4 and 2.5 (two runs). Before that we had tried it with eight projects at once and asked for half as much reading. It was 38% less, so that trial missed its bar.
+
 ## What we took from it
 
 Ask questions that more than one file could answer. Repeat. Suspect your own helpful additions. The long version is [How to test memory bricks](how-to-test-memory-bricks.md).
