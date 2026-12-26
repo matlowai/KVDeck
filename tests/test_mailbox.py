@@ -132,14 +132,14 @@ def test_each_run_has_its_own_mark(k, mode: str) -> None:
 
 
 def test_the_notices_of_kvdeck_stand_before_it(k) -> None:
-    """A command changed a file that is loaded: KVDeck says so at the end of each request from then on."""
+    """A command changed a file that is loaded: KVDeck says so once, behind that command."""
     k.mount_file("calc.py")
     change = call("run_command", command="sed -i 's/a, b/a, b, c/' calc.py")
     sent = model(k, READ, change, says(k, "And B"), LIST, READ, "Done.")
     go(k)
     notice = "[file_changed calc.py"
-    assert notice in sent[2][-1]["content"] and sent[2][-1]["content"].count(notice) >= 2  # in the result, and glued behind it
-    assert "And B" in sent[3][-1]["content"] and notice not in sent[3][-1]["content"] and notice in sent[3][-2]["content"]
+    assert sent[2][-1]["content"].count(notice) == 1
+    assert "And B" in sent[3][-1]["content"] and notice not in sent[3][-1]["content"] and json.dumps(sent[-1]).count(notice) == 1
     assert begins_with(sent[3], sent[2]) and begins_with(sent[4], sent[3])
 
 

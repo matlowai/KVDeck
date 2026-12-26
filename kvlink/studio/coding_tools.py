@@ -105,15 +105,14 @@ def format_head_tail(text: str, *, max_chars: int = 4000, head_ratio: float = 0.
     return f"{s[:head_n]}\n... [{omitted} chars omitted; total={len(s)}] ...\n{s[-tail_n:]}"
 
 
-def command_for_model(command: str, status: str, stdout: str, stderr: str, notices: Sequence[str] = (), *, max_chars: int, plain: bool = False) -> str:
+def command_for_model(command: str, status: str, stdout: str, stderr: str, *, max_chars: int, plain: bool = False) -> str:
     """A command and its output in `max_chars`, always with the exit line and with the end of both outputs. `plain`: a cut names its lines."""
     cut = (lambda s, n: cut_middle(s, n)) if plain else (lambda s, n: format_head_tail(s, max_chars=n))
     head = f"$ {format_head_tail(command, max_chars=600)}\n{status}"
-    note = f"\n\n[Cut here: {len(notices)} notices about changed files, the first 3 follow.]" if len(notices) > 3 else ""
-    room = max_chars - len(head) - len(note) - len("\nSTDOUT:\n\n\nSTDERR:\n")
+    room = max_chars - len(head) - len("\nSTDOUT:\n\n\nSTDERR:\n")
     err = cut(stderr, max(room // 3, room - len(stdout)))
     parts = ["STDOUT:\n" + cut(stdout, room - len(err))] if stdout else []
-    return head + "\n" + "\n\n".join([*parts, *(["STDERR:\n" + err] if err else [])]) + note
+    return head + "\n" + "\n\n".join([*parts, *(["STDERR:\n" + err] if err else [])])
 
 
 def _number_lines(text: str, start_line: int = 1) -> str:
@@ -1469,7 +1468,7 @@ class CodingToolbox:
             "stderr": format_head_tail(stderr_txt, max_chars=1600),
             "raw_text": raw_out,
             "for_model": raw_out if len(raw_out) <= COMMAND_MAX_CHARS and (self.command_chars == COMMAND_MAX_CHARS or len(stdout_txt) <= 3200 and len(stderr_txt) <= 1600)
-            else command_for_model(cmd_str, status, stdout_txt, stderr_txt, rescan["notices"], max_chars=self.command_chars, plain=self.command_chars > COMMAND_MAX_CHARS),
+            else command_for_model(cmd_str, status, stdout_txt, stderr_txt, max_chars=self.command_chars, plain=self.command_chars > COMMAND_MAX_CHARS),
             "summary": summary,
             "mutated_paths": mutated_paths,
             "rescan": rescan,

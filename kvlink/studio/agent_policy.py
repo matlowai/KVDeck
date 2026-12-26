@@ -541,6 +541,12 @@ class LegacyLinearPolicy:
         return {"action": "compact", "compacted_messages": len(dropped), "dropped_tokens": dropped_tok}
 
 
+def changed_files_told(notices: Sequence[str]) -> str:
+    """Behind the output of the command that changed the files, once: three notices whole, of every other file its name."""
+    more = [n.partition("\n")[0] for n in notices[3:]]
+    return "\n".join(["", *notices[:3], *more, *(["Earlier quotes of these files are from before this command too."] if more else [])]) if notices else ""
+
+
 class KVOSPolicy:
     """Composable KV-OS memory policy backed directly by `StudioKernel` (single state owner).
 
@@ -643,9 +649,7 @@ class KVOSPolicy:
         self.user_request: str = ""
         self._first_messages: list[dict[str, Any]] = []  # from the person, before the first request of the run
         self._later_messages: list[dict[str, Any]] = []  # the others. They stand in the tail too
-        self._glued: Optional[tuple[dict[str, Any], str]] = None  # the end of the last request, and how it was sent: with KVDeck's notices
-        self._fixed: Optional[dict[str, Any]] = None
-        self.mutation_notices: list[str] = []
+        self.mutation_notices: dict[str, str] = {}  # file that a command changed since the agent read it -> the newest notice, which stands behind that command
         self.mutable_paths: set[str] = set()
         self.round_trace: list[str] = []
         self.session_tail: list[dict[str, Any]] = []
@@ -720,8 +724,8 @@ class KVOSPolicy:
         if self._freeze_h_bus_mid_turn and hasattr(self.kernel, "enable_coding_symbol_anchor"):
             self.kernel.enable_coding_symbol_anchor()
         self.user_request = str(user_prompt or "")
-        self._first_messages, self._later_messages, self._glued, self._fixed = [], [], None, None
-        self.mutation_notices = []
+        self._first_messages, self._later_messages = [], []
+        self.mutation_notices = {}
         self.round_trace = []
         self.session_tail = []
         self._folded_step_notes = []
@@ -796,19 +800,12 @@ class KVOSPolicy:
 
     def record_message(self, words: str) -> None:
         """What the person wrote during the run, as the mailbox words it. The task stays, and nothing before this changes."""
-        self._leave_as_sent()
         message = {"role": "user", "content": words}
         if not self.session_tail and self._opening_user_text is None:
             self._first_messages.append(message)
         else:
             self._later_messages.append(message)
             self.session_tail.append(message)
-
-    def _leave_as_sent(self) -> None:
-        """Notices go along at the end of each request and leave it again. Before a message they stay, so the server reads only what is new."""
-        if self._glued is not None:
-            self._fixed, self._fixed["content"] = self._glued
-            self._glued = None
 
     def _estimate_session_tail_tokens(self) -> int:
         tok = 0
@@ -1063,6 +1060,20 @@ class KVOSPolicy:
             if brick is not None and stored == chash and not brick.get("sliced"):
                 m["content"] = f"[{WHOLE_IN_FRONT}: {shown_name(rel)} (hash={chash}). It was read here and is loaded now.]"
                 del self._read_of[str(m.get("tool_call_id"))]
+
+    def fold_talk(self) -> None:
+        """Older steps become short notes in a new opening message, and the server reads the talk again."""
+        self._compact_older_tail_turns(keep_recent_turns=4, force=True)
+        self._forget_loaded_texts()
+        self._opening_user_text = None
+        # A short old quote may stay where the notice of the change is folded: the notice is said again, once, behind the newest step.
+        told = [str(m.get("content") or "") for m in self.session_tail]
+        view = self.kernel.model_view(self.thread_id)
+        gone = [rel for rel, notice in self.mutation_notices.items() if not any(notice.strip() in t for t in told) and self.kernel.model_may_see(rel, view)]
+        last = next((m for m in reversed(self.session_tail) if m.get("role") in ("tool", "user") and not any(m is p for p in self._later_messages)), None)
+        if gone and last is not None:
+            self.mutation_notices.update({rel: f"[file_changed {shown_name(rel)} · by a command, in an earlier step]" for rel in gone})
+            last["content"] = "\n".join([f"{last.get('content') or ''}\n", *(self.mutation_notices[rel] for rel in gone), "What stands above from before that step is their old text. Read again what you need of it."])
 
     def _append_tail_tool_result(self, tool_call_id: Optional[str], tname: str, content: str) -> None:
         if not tool_call_id:
@@ -1491,7 +1502,7 @@ class KVOSPolicy:
                 self._touch_file_lru(rel)
 
             if rel:
-                self.mutation_notices = [n for n in self.mutation_notices if shown_name(rel) not in n]
+                self.mutation_notices.pop(rel, None)
 
             has_t0_already = any(
                 b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor"
@@ -1600,16 +1611,14 @@ class KVOSPolicy:
                     self.mutable_paths.add(sp)
                     if not is_ephemeral_scratch_path(sp):
                         self._dirty_files.add(sp)
-            for notice in list(rescan.get("notices") or []):
-                if notice and notice not in self.mutation_notices:
-                    self.mutation_notices.append(str(notice))
-            self.mutation_notices = self.mutation_notices[-4:]
+            notices = [str(n) for n in rescan.get("notices") or [] if n]
+            for ch in rescan.get("changed") or []:
+                begins = f"[file_changed {shown_name(str(ch.get('path') or ''))} rev "
+                self.mutation_notices.update({str(ch["path"]): n for n in notices if n.startswith(begins)})
             self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary') or result.get('error')}")
             # The errors of a test run stand at the end, so what does not fit is left out in the middle.
             tail_cmd = str(result.get("for_model") or format_head_tail(raw_txt, max_chars=COMMAND_MAX_CHARS) or result.get("summary") or result.get("error") or "")
-            if rescan.get("notices"):
-                tail_cmd += "\n" + "\n".join(str(n) for n in rescan["notices"][:3])
-            self._append_tail_tool_result(tool_call_id, tname, tail_cmd)
+            self._append_tail_tool_result(tool_call_id, tname, tail_cmd + changed_files_told([n for n in notices if n.strip() not in tail_cmd]))
             return
 
         body = str(result.get("raw_text") or result.get("summary") or json.dumps(with_shown_names(result), ensure_ascii=False))
@@ -1890,7 +1899,7 @@ class KVOSPolicy:
             sections = [
                 *same,
                 f"### ACTIVE USER REQUEST\n{self.user_request}",
-                *self.mutation_notices[-4:],
+                *self.mutation_notices.values(),
                 inline_bricks_block,
                 w0_block,
                 cmd_block,
@@ -1931,20 +1940,9 @@ class KVOSPolicy:
                 self._note_left_out(mounted_bricks, as_text, aside)
             tail_msgs = [dict(m) for m in self.session_tail]
             self._talk_seen = len(self.session_tail)
-            if self._freeze_h_bus_mid_turn:
-                delta_parts = [p for p in self.mutation_notices[-4:] if p]
-            else:
-                delta_parts = [p for p in (mem_table_block, join_table_block, inline_bricks_block, w0_block, *self.mutation_notices[-4:]) if p]
-            by_person = bool(self._later_messages) and self.session_tail[-1] is self._later_messages[-1]
-            end = len(tail_msgs) - 1 - by_person  # KVDeck's notices stand before the words of the person, not in them
-            self._glued = None
-            if delta_parts and end >= 0 and tail_msgs[end].get("role") in ("tool", "user") and self.session_tail[end] is not self._fixed:
-                last_m = dict(tail_msgs[end])
-                last_m["content"] = f"{last_m.get('content') or ''}\n\n" + "\n\n".join(delta_parts)
-                tail_msgs[end] = last_m
-                self._glued = (self.session_tail[end], last_m["content"])
-                if by_person:
-                    self._leave_as_sent()
+            if not self._freeze_h_bus_mid_turn and tail_msgs[-1].get("role") in ("tool", "user"):
+                last_m = tail_msgs[-1]
+                last_m["content"] = "\n\n".join([str(last_m.get("content") or ""), *(p for p in (mem_table_block, join_table_block, inline_bricks_block, w0_block) if p)])
             opening_msg = self._opening_user_text
             if self._folded_step_notes:
                 opening_msg = (
@@ -2651,9 +2649,7 @@ class CodingAgentRunner:
                     elif need_compact_ckpt:
                         flush_res = self.policy.flush_dirty_bricks(sync=False)
                         if not flush_res.get("failed_files"):
-                            self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
-                            self.policy._forget_loaded_texts()
-                            self.policy._opening_user_text = None
+                            self.policy.fold_talk()
                         yield ("context_relief", {"round": round_idx, "mode": self.mode, **flush_res})
                 else:
                     pack_res = self.policy.pack_immutable_crates()
@@ -2698,9 +2694,7 @@ class CodingAgentRunner:
                 self.policy.cumulative_prompt_tokens -= req.prompt_tokens
                 flush_res = self.policy.flush_dirty_bricks(sync=False)
                 if not flush_res.get("failed_files"):
-                    self.policy._compact_older_tail_turns(keep_recent_turns=4, force=True)
-                    self.policy._forget_loaded_texts()
-                    self.policy._opening_user_text = None
+                    self.policy.fold_talk()
                 yield ("context_relief", {"round": round_idx, "mode": self.mode,
                                           "trigger_prompt_tokens": req.prompt_tokens, **flush_res})
                 req = self.policy.compose()

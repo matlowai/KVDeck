@@ -323,7 +323,7 @@ class TestWave1AStudioAndPolicyIntegration(unittest.TestCase):
             # Re-reading auth.py clears resolved mutation_notices
             read_res2 = toolbox.execute("read_file", {"path": "auth.py"})
             policy.record_tool_outcome({"name": "read_file", "arguments": {"path": "auth.py"}}, read_res2)
-            self.assertEqual(policy.mutation_notices, [])
+            self.assertEqual(policy.mutation_notices, {})
 
             # Policy hotswap router delegation matches locked matrix
             h = policy.choose_hotswap_action(read_flag=True, gen_tokens=2000, thinking_open=True)

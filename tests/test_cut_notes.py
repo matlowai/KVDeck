@@ -106,7 +106,7 @@ def test_many_notices_do_not_push_out_the_errors(box: CodingToolbox) -> None:
         box.execute("read_file", {"path": f"m{n}.py"})
     got, result = tool_round(box, "run_command", command="for f in m*.py; do echo 'def f(x): pass' >> $f; done; seq 9000; echo 'E  assert 1 == 2'")
     assert len(result["rescan"]["notices"]) == 30 and "\nE  assert 1 == 2\n" in got
-    assert "[Cut here: 30 notices about changed files, the first 3 follow.]" in got
+    assert all(got.count(f"[file_changed m{n}.py rev ") == 1 for n in range(30)) and got.count("Your orthogonal work stands.") == 3  # three whole, of the others the name
 
 
 def test_search_and_list(k: StudioKernel, box: CodingToolbox) -> None:
