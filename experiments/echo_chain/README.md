@@ -2,7 +2,7 @@
 
 **Work in progress. KVDeck does not use this yet.** This is version 10 of December 22, 2026, and it may still change. What it can and cannot do so far: [the echo chain page](../../docs/journey/echo-chain.md).
 
-A memory brick is a file that a model has read once and stored. If it was read alone, the model later mixes it up with other bricks. KVDeck therefore reads each new file behind all files already loaded. This script makes a much shorter text to put in front instead: the title of each earlier file, and the lines that look like the new file's own.
+A memory brick is a file that a model has read once and stored. If it was read alone, the model later mixes it up with other bricks. KVDeck therefore reads each new file behind all files already loaded (since December 26, 2026 also behind some that have left). This script makes a much shorter text to put in front instead: the title of each earlier file, and the lines that look like the new file's own.
 
 - `echo_front.py`: plain Python, no model, no other packages.
 - `test_echo_front.py`: its tests. Run `python -m pytest experiments/echo_chain`.

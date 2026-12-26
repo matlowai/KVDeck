@@ -1,6 +1,6 @@
 """What goes along with a question that comes right after an edit, before the quiet time has compiled the files behind it again.
 
-A file is compiled behind the files that were loaded before it. When a line in one of those is changed, the stored files behind it
+A file is compiled behind the text of other files (`brick_fronts`). When a line in one of those is changed, the stored files behind it
 still remember the old one. In 384 lists of who holds the old line and who the new one, asked right after a commit in decks of 10,000
 tokens, 332 were right with the files as they were stored, 370 with the due ones as plain text and 366 with a note in front of the
 edited file (full text: 362). The renewal in the quiet time ends all this.

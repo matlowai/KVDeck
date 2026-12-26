@@ -2,7 +2,8 @@
 
 The stored values of a brick depend on the text in front of it (its "front"). Two bricks compiled behind the same
 front claim the same place and hide each other, so by default a new brick is compiled behind the files that are already
-mounted. A brick keeps its front when it is moved, taken out or put back: it is still the same brick.
+mounted, and behind some that have left if the server read their text last (`READ_FRONTS`). A brick keeps its front when
+it is moved, taken out or put back: it is still the same brick.
 
 `RECIPES` is the only place that decides which text a front holds.
 """
@@ -47,12 +48,15 @@ MAX_REPAIRS, REPAIR_WINDOW = 4, 600.0  # so many repairs of a brick in so many s
 NOTE = "note:"  # begins the id of such a piece, "note:" and the id of the quoted brick
 
 # Where a new file is stored has a price: everything in its front that the server has not just read is read again, 20 to 25 seconds in
-# a deck of 450,000 tokens. Neither switch changes where a file stands in the deck or in the answer's text.
-NEW_FILES_LAST = False  # of several new files, each goes behind the one stored before it, not between the older ones as in the deck
+# a deck of 450,000 tokens. This does not change where a file stands in the deck or in the answer's text.
 # A new file goes behind the text the server read last, even if some files of it have left since. That text counts up to the first
-# file that has changed, or has left and shares wording with the new one; what is loaded and missing in it is put behind it.
-READ_FRONTS = False
-MOST_LEFT = 1.0  # so much text of files that have left may stand in such a front, for every character of loaded files
+# file that has changed, or has left and shares wording with the new one; what is loaded and missing in it is put behind it. In decks of
+# 14 projects exact facts were read as well as behind the loaded files in the order of the deck: 96.9 and 97.0 of 100 right.
+READ_FRONTS = True
+# So much text of files that have left may stand in such a front, for every character of loaded files. Above about a third next to
+# nothing was tested, and the one weak place, perhaps chance, lay nearest to it: new files in decks of 150,000 tokens after 20 files
+# had left. Beyond the limit the front ends earlier, and the loaded files behind that place are read once more.
+MOST_LEFT = 0.35
 MOST_CHAINS = 64  # so many earlier texts are looked at, the longest ones
 
 MAP_ID = "t0_repo_anchor"
@@ -927,7 +931,7 @@ class FrontStore:
             bid = str(b["id"])
             later = behind(bid) if REPAIR_SHARED else {bid}
             before = [str(o["id"]) for o in bricks if str(o["id"]) in plan and str(o["id"]) not in later]
-            if NEW_FILES_LAST or READ_FRONTS:
+            if READ_FRONTS:
                 before = [i for i in before if i not in late] + [i for i in late if i in before]
             files = [pieces[i] for i in before if may_stand_before(pieces[i], b)]
             if READ_FRONTS and remember:
@@ -967,12 +971,13 @@ class FrontStore:
             fits: dict[tuple[str, str], bool] = {}
 
             def may(p: Mapping[str, Any]) -> bool:
-                """Loaded with this very text, or gone without wording of this brick; and this brick may read it."""
+                """Loaded with this very text, or gone with it and without wording of this brick; and this brick may read it."""
                 key = (str(p["id"]), str(p["sha"]))
                 if key not in fits:
                     # without "kind" only the hash of it is known, so nobody can say who may read it
                     fits[key] = "kind" in p and not is_note(p) and key[0] != bid and key[0] not in later and (
-                        joined[key[0]] == key[1] if key[0] in joined else not self.shares(joined[bid], key[1], texts)
+                        joined[key[0]] == key[1] if key[0] in joined
+                        else not self.has_old_lines({"files": [p]}, self._others, texts) and not self.shares(joined[bid], key[1], texts)
                     ) and may_stand_before(p, b)
                 return fits[key]
 

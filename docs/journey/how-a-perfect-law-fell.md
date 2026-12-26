@@ -95,11 +95,11 @@ These are two different faults. A neutral first page does not save the old law: 
 
 ## What we do now
 
-KVDeck Studio compiles each new file behind the files that are already loaded. After an edit, only that file is compiled again. The price:
+KVDeck Studio compiles each new file behind the files that are already loaded. Since December 26 [some that have left](#one-new-file-and-everything-was-read-again) may stand there too. After an edit, only that file is compiled again. The price:
 
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - Files are compiled one after another. Since December 22 the files in front are read once, and not again for every brick: 45,820 tokens instead of 232,929 for eight real files.
-- A brick carries traces of the files that stood in front of it. When you ask Studio to forget a file, it compiles the bricks behind that file again.
+- A brick carries traces of the files that stood in front of it, also of some that had left before it was compiled. When you ask Studio to forget a file, it compiles the bricks behind that file again.
 - **"Forget" does not reach the history yet.** For its "what changed since then" view, Studio keeps a full copy of every file that was loaded when you asked a question. The copy lies in a database on your own disk and stays after "forget". In a git project, a copy also goes into the project's own `.git` folder, outside any commit. Undo keeps the text from before an edit on your disk too, also after KVDeck is closed, until you forget the file ([what stays where](../STUDIO.md#what-stays-on-your-disk)). If a password was in a file, change the password.
 
 On [four whole projects](real-codebases.md) the new rule answered 439 of 480 questions, normal reading 441, the old law 351. The next idea is [a much shorter front](echo-chain.md).
@@ -234,6 +234,40 @@ Right answers in these sessions, of 210: 195, 196 and 195 on December 22, and 19
 **So if you swap files before every question, normal reading is faster in the lower four projects.** Three of them are full of look-alikes. Studio's chat does not wait that long: it sends what is not ready as plain text. With a fixed set of files and a few edits the cost stays small. The [echo chain](echo-chain.md) needs hardly any repairs, because a file keeps the similar lines of *all* earlier files. It is not in KVDeck yet: in projects of hundreds of files its fronts need a limit, and on files it had never seen it was 1.1 points behind normal reading. Both are being worked on.
 
 **What this last repair adds:** a few more files are read again after a swap, in ordinary projects almost none. In Space Station the first word right after a swap came after 2.3 seconds in place of 0.9 (December 22, on the hot card), and what was not ready went along as text. With files that were taken out and put back, 200 of 204 answers were right with the repair, 193 before and 198 with plain text (one run).
+
+## One new file, and everything was read again
+
+*Found on December 25, repaired on December 26, 2026.* The new rule had a price that small decks did not show. With 440,000 tokens loaded, one small new file took 20 to 25 seconds to store.
+
+**How it was found.** KVDeck answered 20 questions about the code of a game, in a trial version that also puts files aside which a question does not need. Storing files took 1,661 seconds in all. Many a new file cost as much as reading the whole deck once, and the server's own counter said the same: for a file of 1,472 tokens it had read 443,328 tokens in front of it. KVDeck put the loaded files in front of a new one in the order of the deck. When one of them had left, or a new one stood further forward, the text was a different one from there on. The server can only go on where the text is the same, so it read the rest again. Of several new files, more than one often paid for that.
+
+**What we tried:**
+
+- **New files last.** The same loaded files in front, but the newest at the end. The 20 questions then took 794 seconds of storing. We had asked for a third of the time, so we dropped it. A file that came back still wanted its old text in front, and the server no longer had it.
+- **Behind the stored pieces themselves,** without any text. It read nothing again, but it needs a change in the model server, and right after a commit its answers were not surely as good. It stays in the drawer.
+- **Behind the text that the server read last.** 292 and 281 seconds in two runs. In KVDeck as it is released, where files stay loaded, 150 seconds in place of 395 (19 questions, one run each). This is what KVDeck does now.
+
+**How it works.** KVDeck knows what the server read last, and puts the new file behind it, even if some of those files have left since. It cuts that text before the first file that has changed, that you have hidden or forgotten, or that has left and has wording in common with the new file. Loaded files that are missing in it are put behind it. Text of files that have left may be about a third as long as that of the loaded files. Above that the text is cut too, and the rest is read once more.
+
+**What it gives.** In 14 real projects five files left and three new ones came, four times in a row. The bars were written down first. Qwen4, thinking on.
+
+| | Before | Now |
+|---|---:|---:|
+| Storing three new files, about 400,000 tokens loaded | 34.9 s | **1.6 s** |
+| The same, about 150,000 tokens loaded | 11.3 s | **1.1 s** |
+| Exact facts right, of 1,930 | 97.0% | 96.9% |
+
+The seconds are the middle of 28 rounds each. In one session through Studio with another project of that size, the first new file after two had left took 1.0 second instead of 20. A real loss of more than 1.3 points in 100 is unlikely (95%), and more than 2.8 in the smaller decks.
+
+**What it costs, and what we do not know:**
+
+- **Now and then everything is still read once.** In 3 of the 56 rounds a new file had wording in common with one that had left, and storing took 9 to 31 seconds. The server may also drop that text when it needs the room, and KVDeck does not hear of it.
+- **The limit of a third came after the test,** because above it we had tested next to nothing. Reckoned on the same rounds it would have cut three times, all with 150,000 tokens loaded, at about five seconds each.
+- **The weakest place** were new files in the smaller decks after 20 files had left: 6 points fewer right than before. With so few questions that can be chance. It is also the place nearest to the limit.
+- **Only facts asked by name were counted.** In the 20 questions about the game, free answers held 1.4 false side statements each, before 1.05. That can be chance too, and we did not ask again.
+- **Right answers were not counted** with several people at once, with a changed file in front, with files that come back, or in long conversations. That the program does the right thing there is tested without a model, and in a few short sessions with one.
+- **A new file can remember something of files that had left before it came.** Hide or forget such a file, and all that was read behind it is stored again with the next question. In that session the question waited 26 seconds for it.
+- **`kvdeck chat` in the terminal does not do this yet.** There a new file goes behind the loaded files, as before.
 
 ## What we took from it
 

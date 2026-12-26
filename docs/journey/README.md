@@ -2,7 +2,7 @@
 
 **We built a way to give a language model its files in separate bricks, as others have before us, and it was fast. Then our best rule for using them turned out to be wrong.** This is the short story, about five minutes. Each chapter links to a page that goes deeper.
 
-*Written on December 22, 2026, last added to on December 25. Work on this is still going on, and we mark what is open.*
+*Written on December 22, 2026, last added to on December 26. Work on this is still going on, and we mark what is open.*
 
 ## 1. The idea
 
@@ -59,6 +59,8 @@ Muse Glimmer 1.5 30B and Inkling 2 Mini show the same fault. The same repair bri
 On December 25 we had to correct a guess of ours. Qwen4 keeps a running summary next to the KV cache, and we had come to suspect that this summary was to blame. It is not needed. Qwen3-8B, an ordinary model with attention only, got 31 and 27 of 64 right when three of eight files had been compiled alone. Normal reading got 55 and 55, and compiling the three again behind their neighbours 55 and 56. (64 questions, two runs, thinking on. They ask for a name that two loaded files set differently.)
 
 → [Other models](other-models.md)
+
+**The rule had a price that small tests did not show.** In a large project, as soon as one file had left, the server read all loaded text again for the next new file, 20 to 25 seconds, and often once more for another one. Since December 26 KVDeck stores a new file behind the text that was read last. → [One new file, and everything was read again](how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again)
 
 **And the order?** We feared that a stored file would have to keep its place. On December 25 we put the same eight files in a new order and read nothing again: 92.1% right with stored files, 92.1% with the plain text. With three of the files stored alone, as law 10 wants it, it was 60.4%. (Qwen4-35B-A3B, 120 questions about a name that two loaded files set differently, 36 projects, two runs; the range for the first difference is −2.2 to +2.5 points.) That fits our idea that files must have met once, and that their later place does not matter to this model, but it does not prove it. The small Qwen3-8B still loses with a new order, and we do not know why. Large projects are not tested this way yet.
 

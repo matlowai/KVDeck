@@ -78,11 +78,11 @@ With setting names of their own, Inkling's bricks under the old law got 83 of 96
 
 **What goes wrong, first look inside Qwen4:** a brick keeps its content, but the model loses track of which file each line belongs to. The loss sits in the stored keys and values together. Putting back the good ones for only the file's title line and the line that is asked about brought 32 of 96 right answers up to 96 of 96. (Four files of 320 tokens with the same setting name, first answer token only, PyTorch.)
 
-**The new rule:** compile a new file behind the files that are already loaded. Later it can be moved, taken out and put back without compiling it again. After an edit, only that file is compiled. What this costs:
+**The new rule:** compile a new file behind the files that are already loaded. Since December 26 KVDeck Studio takes the text that the server read last, which may also hold some files that have left since. [Why](journey/how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again). Later the file can be moved, taken out and put back without compiling it again. After an edit, only that file is compiled. What this costs:
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - When a file in front is taken out, a look-alike file behind it can no longer be quoted word for word. KVDeck Studio now compiles such bricks again. [Before and after](journey/how-a-perfect-law-fell.md#when-a-file-leaves).
-- Files are compiled one after another.
-- A brick carries traces of the files that were in front of it. KVDeck Studio therefore never puts a hidden file in front, and "forget" compiles every loaded brick again that was compiled behind the forgotten file. The recorded history on your own disk still keeps copies of files that were loaded when a question was asked.
+- Files are compiled one after another. In a large project one new file could make the server read all loaded text again, 20 to 25 seconds. Since December 26 that happens only now and then.
+- A brick carries traces of the files that were in front of it, also of some that had left before it was compiled. KVDeck Studio therefore never puts a hidden file in front, and "forget" compiles every loaded brick again that was compiled behind the forgotten file. The recorded history on your own disk still keeps copies of files that were loaded when a question was asked.
 
 **On whole projects** (Flask, `django/core`, pytest, image-to-3dlab, files swapped in from RAM, thinking on, one run each): new rule 439 of 480, normal reading 441, old rule 351. [Details](journey/real-codebases.md).
 

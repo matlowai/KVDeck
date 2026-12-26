@@ -15,7 +15,7 @@
 
 ## The idea
 
-Today KVDeck compiles a file behind the full text of the files that are loaded at that moment. That gives right answers. But each brick depends on its company. Swap the company, and bricks have to be compiled again.
+KVDeck compiles a file behind the full text of the files that are loaded at that moment. (Since December 26 [some that have left](how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again) may stand there too. The tests on this page are older.) That gives right answers. But each brick depends on its company. Swap the company, and bricks have to be compiled again.
 
 [The echo chain](echo-chain.md) showed that a few similar lines of the other files can be enough. Here we made it fit for real use, where every file is a brick of its own:
 

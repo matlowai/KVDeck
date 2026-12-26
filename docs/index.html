@@ -1673,6 +1673,9 @@
             We blame the wrong thing first, that a piece was moved, and say so in public. Then a moved piece scores 8 of 8, and one that never moved 1 of 8.</li>
           <li><strong>The cause was the law itself.</strong> A file that is read alone seems to think that it is the only one. Pieces that all start from the same text can hide each other.</li>
           <li><strong>The same day.</strong> We take the law back and turn it round: each new file is read <em>behind the files that are already loaded</em>.</li>
+          <li><strong>December 26.</strong> In a large project that had become slow: once a file had left, the server read everything again for the next new one. Now a new file goes behind the text that was read last.
+            Three new files with 400,000 tokens loaded: 1.6 seconds instead of 34.9. Exact facts were right as often as before.
+            <a href="https://matlowai.github.io/KVDeck/journey/how-a-perfect-law-fell.html#one-new-file-and-everything-was-read-again">How, and what was not tested</a></li>
         </ol>
         <div class="table-scroll"><table class="plain">
           <thead><tr><th>Right answers</th><th>Law 10</th><th>The new rule</th><th>Plain text</th></tr></thead>
@@ -2915,7 +2918,7 @@
         <p>
           KVDeck acts like a <strong>build cache for model memory</strong>: compile each file once into an addressable
           block, then link it for each conversation, branch, or subagent in the same workspace without reading it again.
-          A new file has to be compiled behind the files already loaded, or look-alike files
+          A new file has to be compiled behind other files of the project, those that are loaded above all, or look-alike files
           <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">can hide each other</a>. The figure below shows the early December design. On the open <code>llama.cpp</code> daemon, compiled bricks are shared in host RAM
           and copied into VRAM per view (<code>76–87 ms</code>). On the public Flare/Helios fork, <code>/v1/kv/patch</code>
           and identical-prefix forks share physical VRAM <code>PageId</code>s copy-on-write, while reordered multi-brick
@@ -3139,7 +3142,7 @@
             <p>
               Separately compiled blocks cannot attend to each other during prefill, and naive KV stitching fails badly
               (especially on recurrent layers). KVDeck earns empirical task parity through <strong>hard-won rules</strong>
-              &mdash; including compiling each file behind the files already loaded (this replaces Law 10, <a href="https://github.com/matlowai/KVDeck/blob/main/docs/ENGINE_LAWS_STATUS.md">which fell</a>), cohesive file packing, an AST/import join-table right
+              &mdash; including compiling each file behind other files of the project, those that are loaded above all (this replaces Law 10, <a href="https://github.com/matlowai/KVDeck/blob/main/docs/ENGINE_LAWS_STATUS.md">which fell</a>), cohesive file packing, an AST/import join-table right
               before <code>&lt;think&gt;</code>, and two-sided <code>BpeValidPagePadder</code> eliminating unmerged <code>[198, 198]</code> BPE seam shocks.
               Some strict configurations still trail native (e.g., strict T1 modular daemon <code>8/12</code>, multi-branch <code>5/6</code>).
             </p>
@@ -3471,7 +3474,7 @@
           <div class="metric-label">Reuse in a New Order</div>
           <div class="metric-value">1&times; Compile</div>
           <span class="metric-pill teal">Within one workspace</span>
-          <div class="metric-sub">Linear prefix caching drops to <code>0%</code> hit rate the instant two agents mount files in a different order. KVDeck joins stored files in a new order without reading them again. Each file must be compiled behind the files already loaded, so a brick belongs to its workspace. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">Why</a></div>
+          <div class="metric-sub">Linear prefix caching drops to <code>0%</code> hit rate the instant two agents mount files in a different order. KVDeck joins stored files in a new order without reading them again. Each file must be compiled behind other files of its project, so a brick belongs to its workspace. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/how-a-perfect-law-fell.md">Why</a></div>
         </div>
       </div>
 </div>

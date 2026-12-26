@@ -43,9 +43,8 @@ class Deck:
         return {n: [p["id"] for p in r["files"]] for n, (_, r) in plan.items()}
 
 
-@pytest.fixture(params=["today", "last", "read"])
+@pytest.fixture(params=["today", "read"])
 def way(request, monkeypatch) -> str:
-    monkeypatch.setattr(bf, "NEW_FILES_LAST", request.param == "last")
     monkeypatch.setattr(bf, "READ_FRONTS", request.param == "read")
     return request.param
 
@@ -113,6 +112,20 @@ def test_the_front_ends_before_a_file_that_has_changed(way) -> None:
     assert d.text["old2"] in front and "one more line" in front and front.count("### FILE: old2") == 1
 
 
+def test_the_front_ends_before_the_old_text_of_a_file_that_has_changed_and_left(way) -> None:
+    """The last text the server read has it from before the change. Behind it the new file would have to be stored again at once."""
+    d = Deck()
+    d.ask(*OLD)
+    d.text["old2"] += "one more line\n"
+    d.text["old2"] = d.text["old2"].replace("w", "v", 1)
+    d.ask(*OLD)
+    left = [n for n in OLD if n != "old2"]
+    now = bf.sha(d.text["old2"])
+    d.store.publish({}, {now: d.text["old2"]}, {n: bf.sha(d.text[n]) for n in left}, {"old2": now})
+    fronts = d.ask(*left, "new1")
+    assert "old2" not in fronts["new1"] and set(fronts["new1"]) == set(left)
+
+
 def test_what_may_not_be_seen_stands_in_no_front(way) -> None:
     d = Deck()
     d.ask(*OLD)
@@ -128,13 +141,42 @@ def test_a_forgotten_file_stands_in_no_front(way) -> None:
     assert "old5" not in fronts["new1"]
 
 
-def test_not_more_text_of_left_files_than_of_loaded_ones(way) -> None:
-    d = Deck()
-    d.ask(*OLD)
-    fronts = d.ask("old6", "old7", "new1")
+def share_of_left(d: Deck, fronts: dict[str, list[str]], new: str) -> float:
     size = lambda names: sum(len(d.text[n]) for n in names)  # noqa: E731
-    left = [n for n in fronts["new1"] if n not in ("old6", "old7")]
-    assert size(left) <= size(["old6", "old7"]) and {"old6", "old7"} <= set(fronts["new1"])
+    loaded = [n for n in fronts[new] if n in fronts]
+    return size([n for n in fronts[new] if n not in fronts]) / size(loaded)
+
+
+def test_text_of_left_files_is_at_most_about_a_third_of_the_loaded_text(way) -> None:
+    """Three of twelve files have left: 3 to 9 is within the limit. With four, 4 to 8, the front ends before the third of them."""
+    twelve = [f"old{i}" for i in range(12)]
+    d = Deck()
+    d.ask(*twelve)
+    fronts = d.ask(*twelve[3:], "new1")
+    if way == "read":
+        assert 0.32 < share_of_left(d, fronts, "new1") < bf.MOST_LEFT and d.read == 0
+    d = Deck()
+    d.ask(*twelve)
+    fronts = d.ask(*[n for n in twelve if n not in ("old2", "old4", "old6", "old8")], "new1")
+    assert share_of_left(d, fronts, "new1") <= bf.MOST_LEFT < 4 / 8
+    if way == "read":
+        assert fronts["new1"][:6] == twelve[:6] and set(fronts["new1"][6:]) == {"old7", "old9", "old10", "old11"}
+        assert 3.5 * len(d.text["old0"]) < d.read < 4.5 * len(d.text["old0"]), "only what stands behind that place is read"
+
+
+def test_a_long_session_stays_under_the_limit_and_reads_all_only_now_and_then(way) -> None:
+    """Forty rounds: one file leaves, one comes."""
+    d, names, reads = Deck(), [f"old{i}" for i in range(20)], []
+    d.ask(*names)
+    for n in range(40):
+        names = [*names[1:], f"new{n}"]
+        fronts = d.ask(*names)
+        reads.append(d.read / len(d.text["old0"]))
+        assert share_of_left(d, fronts, f"new{n}") <= bf.MOST_LEFT if way == "read" else True
+    if way == "read":
+        assert sum(r > 0.5 for r in reads) <= 12 and sum(reads) < 160, reads
+    else:
+        assert sum(reads) > 600
 
 
 def gone_and_back(d: Deck) -> list[str]:
@@ -214,7 +256,6 @@ def test_a_piece_for_another_prompt_counts_as_stored() -> None:
 
 def test_a_file_that_left_and_is_hidden_now_stands_in_no_new_front(monkeypatch) -> None:
     """Only the record of a file that is not loaded names it: the pieces of the loaded files never read it."""
-    monkeypatch.setattr(bf, "NEW_FILES_LAST", False)
     monkeypatch.setattr(bf, "READ_FRONTS", False)
     d = Deck()
     d.text["secret"] = words("secret", 20)

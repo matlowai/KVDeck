@@ -22,7 +22,7 @@
 
 ## The problem with the new rule
 
-Today KVDeck compiles each new file behind *all* files that are already loaded. That gives right answers, [also on whole projects](real-codebases.md). But the last brick has read everything in front of it, so it depends on everything in front of it.
+Today KVDeck compiles each new file behind *all* files that are already loaded, and [since December 26](how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again) also behind some that have left. That gives right answers, [also on whole projects](real-codebases.md). But the last brick has read everything in front of it, so it depends on everything in front of it.
 
 Bricks that know nothing of each other would be ideal. We tried hard, and [facts came back](what-did-not-work.md#still-running-made-up-files-that-are-taken-away). Two things did not: exact quotes, and questions that go through all files, like "which one has the largest value?". With 13 look-alike settings files, bricks behind made-up neighbours got 30 of 35 and 37 of 55. Normal reading and the new rule got 42 of 42.
 

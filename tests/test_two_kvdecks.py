@@ -99,6 +99,35 @@ def test_what_has_to_go_goes_whoever_has_it(two: Any, how: str) -> None:
         assert not set(behind) & set(b.server.held)
 
 
+@pytest.mark.parametrize("how", ["closed", "taken out", "forgotten"])
+def test_a_file_stored_behind_one_that_has_left_here_and_is_loaded_there(two: Any, how: str) -> None:
+    """The first took a file out before it loaded a new one, the second still has it. Both store the new one behind the same text,
+    so it is one piece. Whatever the second does, the first keeps its files; only a forgotten text goes, with all that was read behind it."""
+    a, b = two
+    a.update_studio_config({"keep_taken_out": "off"})
+    take_out(a, FILES[1:2])
+    for k in two:
+        k.ids[FILES[6]] = k.mount_file(FILES[6])["brick"]["id"]
+        ask(k)
+    new = handle(a, FILES[6])
+    assert new == handle(b, FILES[6]) and a.ids[FILES[1]] in {p["id"] for p in a._fronts.recs[a.ids[FILES[6]]]["files"]}
+    if how == "closed":
+        b.close()
+    elif how == "taken out":
+        b.update_studio_config({"keep_taken_out": "off"})
+        take_out(b, [FILES[1], FILES[6]])
+        ask(b)
+        assert not on_server(b, FILES[1])
+    else:
+        b.forget_brick(b.ids[FILES[1]])
+        assert not on_server(b, FILES[1]) and new not in b.server.held and handle(b, FILES[6]) != new
+        assert b.ids[FILES[1]] not in {p["id"] for r in b._fronts.recs.values() for p in r["files"]}
+    assert compiles(a, lambda: ask(a)) == (5 if how == "forgotten" else 0)
+    assert loaded(a) == [n for n in FILES[:7] if n != FILES[1]]
+    behind = {p["id"] for i in a._active_helios_ids if i in a._fronts.recs for p in a._fronts.recs[i]["files"]}
+    assert (new in a.server.held, a.ids[FILES[1]] in behind) == ((False, False) if how == "forgotten" else (True, True)), "stored anew without that text"
+
+
 def test_a_file_that_the_other_one_moved_to_memory_comes_back(two: Any) -> None:
     """Before, every question of the first was refused with 409 until its deck changed."""
     a, b = two

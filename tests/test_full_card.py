@@ -409,3 +409,26 @@ def test_no_file_leaves_a_full_card_only_to_store_another_one_in_a_better_place(
         waiting = [k.ids[n] for n in here][3:]
         k._front_waiting = list(waiting)
     assert k._repair_front(waiting) == (None, None) and loaded(k) == here and not aside(k)
+
+
+@pytest.mark.parametrize("server_says", [True, False])
+def test_files_that_left_for_room_and_a_new_one_behind_their_text(k, server_says: bool) -> None:
+    """A new file goes behind the text that was read last, though files of it had to leave the card. It loads, the answer comes,
+    and when they come back nothing has to be stored twice."""
+    k.adapter._last_model_id = "m"
+    ask(k, "what does tree00.py do?")
+    short_of(k, 2)
+    ask(k)
+    gone = aside(k)
+    assert gone == ["tree01.py", "tree02.py"]
+    k.server.tells = server_says  # else only a refusal tells that the card is full
+    (k.workspace_root / "leaf.py").write_text("".join(f"leaf_{i:03d} = {i}  # it falls into the river\n" for i in range(250))[: FILE * 256], encoding="utf-8")
+    k.ids["leaf.py"] = k.mount_file("leaf.py")["brick"]["id"]
+    events = ask(k, "what does leaf.py do?")
+    assert not [e for e, _ in events if e == "error"] and "leaf.py" in loaded(k)
+    assert k._active_helios_ids[k.ids["leaf.py"]] in k.server.joined[-1]
+    k.server.tells, k.server.others = True, 0
+    k.server.log.clear()
+    k.bring_back(aside(k))
+    ask(k)
+    assert not aside(k) and sorted(loaded(k)) == ["leaf.py", *NAMES] and not [what for what, _ in k.server.log if what == "compile"]

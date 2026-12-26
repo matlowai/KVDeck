@@ -21,12 +21,12 @@ A programmer compiles each source file once and then joins the parts. Two differ
 
 We had the first. We could put a brick anywhere in a few thousandths of a second, and shift its positions exactly. What we did not have was the second. The lines in a brick point to "this file", and in a brick that was read alone, "this file" means nothing in particular. [Inside a brick](inside-a-brick.md) shows how that looks.
 
-Compiling each file behind the files already loaded is a simple form of linking. It happens early, while the brick is made. That is why it works, and why the brick then belongs to its workspace.
+Compiling each file behind other files of the project, the loaded ones above all, is a simple form of linking. It happens early, while the brick is made. That is why it works, and why the brick then belongs to its workspace.
 
 ## What we can say today
 
 - **On four whole projects, with files swapped in from ordinary RAM, edited and removed, bricks answered 439 of 480 questions and normal reading 441.** Questions that compare several files, like "which of these four has the most functions?", are among them. One run per project, thinking on. [The scores](real-codebases.md)
-- The conditions: each file is compiled behind the ones before it, and the first page [says nothing misleading about the files](how-a-perfect-law-fell.md#the-second-fault-our-own-map).
+- The conditions: each file is compiled behind the ones before it (since December 26 [some that have left](how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again) may be among them), and the first page [says nothing misleading about the files](how-a-perfect-law-fell.md#the-second-fault-our-own-map).
 - After an edit, only the changed file is compiled.
 - Law 10, "the same text in front of every brick", is wrong on three models.
 
