@@ -3,6 +3,8 @@
 Lines that delete name only places in the test's own project or places that do not exist, so nothing is lost if one is let through by mistake."""
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from kvlink.studio import agent_shell, terminals
@@ -444,6 +446,24 @@ def test_what_the_person_types_ahead_of_a_program(agent, kernel):  # noqa: F811
     types(kernel, t, *"xed", "\r")
     until(lambda: (kernel.workspace_root / "src/mixed").exists(), "the person's line does nothing")
     assert use(agent, type="touch src/agent", terminal=t.name)["ok"] and not (kernel.workspace_root / "src/mine").exists()
+
+
+def test_the_agent_hears_that_its_line_has_run_while_the_person_types(agent, kernel):  # noqa: F811
+    """On the screen the two run into one another. A real model took its own line for lost and ran it a second time."""
+    t = kernel.terminals.open()
+    until(lambda: agent_shell._state(t) == "prompt", "the shell does not begin")
+    said = {}
+    its = threading.Thread(target=lambda: said.update(use(agent, type="echo begins; sleep 1; echo over", terminal=t.name, wait=20)))
+    its.start()
+    until(lambda: t.runs() == "sleep 1", "it does not run")
+    types(kernel, t, *"echo mi")
+    its.join(30)
+    assert "your line was run and has ended" in said["raw_text"] and "The person is typing a line there" in said["raw_text"], said
+    seen = use(agent, terminal=t.name)["raw_text"]
+    assert "no program runs" in seen and "your line" not in seen
+    types(kernel, t, *"ne", "\r")
+    until(lambda: not t.person_line and agent_shell._state(t) == "prompt", "the person's line does not end")
+    assert "typing" not in use(agent, terminal=t.name)["raw_text"]
 
 
 def test_letters_for_a_program_that_takes_keys_are_no_line(agent, kernel):  # noqa: F811

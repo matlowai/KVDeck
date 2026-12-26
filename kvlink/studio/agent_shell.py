@@ -299,14 +299,16 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
             changed = [c["path"] for c in rescan["changed"]] + list(rescan["deleted"])
     hidden = set(before.snap.hidden if before is not None else box._snapshot_stat().hidden)
     text = _read(box, t, me, hidden)
-    result = _said(t, state, format_head_tail(text, max_chars=3200) if text else "(nothing new)")
+    result = _said(t, state, format_head_tail(text, max_chars=3200) if text else "(nothing new)", ran=bool(line and not ahead))
     return {**result, "mutated_paths": changed}
 
 
-def _said(t: Terminal, state: str, text: str) -> dict[str, Any]:
+def _said(t: Terminal, state: str, text: str, ran: bool = False) -> dict[str, Any]:
     now = {"prompt": "it waits for a line", "password": "somebody is asked for a password. Leave that to the person", "ended": "it has ended"}.get(state) or f"`{t.runs() or 'a command'}` still runs"
     if t.half:
         now = "the shell waits for the rest of the line"
+    elif state == "prompt" and t.person_line:  # on the screen the two run into one another: seen with a real model, it took its own line for lost and ran it a second time
+        now = f"{'your line was run and has ended' if ran else 'no program runs'}. The person is typing a line there now, which can stand in the middle of the output"
     return {"ok": True, "tool": "terminal", "terminal": t.name, "state": state, "raw_text": f"[{t.name}: {now}]\n{text}", "summary": f"{t.name}: {now}", "mutated_paths": []}
 
 
