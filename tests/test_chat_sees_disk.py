@@ -28,8 +28,11 @@ SEEDS = range(int(os.environ.get("KVDECK_ROWS", "12")))
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: Any) -> None:
-    """The lists of cuts are kept there by the name of the project's folder. One that a test here damages would wait for the next folder of that name."""
+    """The lists of cuts are kept there by the name of the project's folder. One that a test here damages would wait for the next folder of that name.
+    Talks are found again by the number of the folder, and a file system gives the number of a deleted folder to the next one: with one state
+    folder for all tests, a test went on with the talk of another one."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("KVLINK_STATE_DIR", raising=False)
 
 
 @pytest.fixture
@@ -67,7 +70,10 @@ def loaded(rt: Any) -> dict[str, str]:
 
 def asked(rt: Any, text: str = "What is hidden_size in each file?") -> tuple[dict[str, str], str, list[str]]:
     """The files of the next question, the rest of what the model reads, and the lines for the person."""
-    lines = [ev["text"] for ev in rt.run_turn(text) if ev["type"] == "card_full"]
+    before = len(rt.engine.chats)
+    events = list(rt.run_turn(text))
+    assert len(rt.engine.chats) > before, events  # else what is looked at below is the question before
+    lines = [ev["text"] for ev in events if ev["type"] == "card_full"]
     assert not rt.engine.refused
     return loaded(rt), str(rt.engine.chats[-1]["messages"][-1]["content"]), lines
 
@@ -258,6 +264,35 @@ def test_a_locked_file_is_not_followed_to_another_name(rt: Any, ws: Path) -> Non
     since = len(rt.engine.requests)
     (ws / B).rename(ws / "delta.py")
     assert list(asked(rt)[0]) == [A, C] and "delta.py" not in everything_sent(rt, since)
+    assert not rt.tools.may_load("delta.py")
+
+
+@pytest.mark.parametrize("who", ["the chat", "Pi"])
+def test_a_file_that_was_just_made_is_locked_and_renamed(start: Any, ws: Path, monkeypatch: Any, who: str) -> None:  # noqa: F811
+    """A model writes a file, which is loaded at once. The person locks it by hand and renames it, both before the next question.
+    What is noted of a loaded file lies a tick before the look. Here a tick is so long that every computer loads the file within it."""
+    monkeypatch.setattr("kvlink.os_core.disk_look.TICK_NS", 60 * 10**9)
+    rt = start(A)
+    ask(rt)
+    daemon: Any = KVDeckDaemon(rt, port=0, backend_url=rt.adapter.base_url)
+    if who == "Pi":  # it writes with its own tool
+        (ws / "plan.py").write_text(source("plan.py") + SECRET)
+        daemon.handle_tool_after({"tool_name": "write", "input": {"path": "plan.py"}})
+    else:
+        rt.engine.script = [[("write", {"path": "plan.py", "content": source("plan.py") + SECRET})], None]
+        list(rt.run_agent_loop("Write the plan"))
+    assert "plan.py" in rt._mounted
+    rules(ws, locked_paths=["plan.py"])
+    (ws / "plan.py").rename(ws / "notes.py")
+    since = len(rt.engine.requests)
+    if who == "Pi":
+        daemon.handle_prepare_turn({"system_prompt": "x", "messages": [{"role": "user", "content": "And now?"}]})
+        got = str(daemon.handle_tool_before({"tool_name": "read", "input": {"path": "notes.py"}}))
+    else:
+        rt.engine.script = [[("read", {"path": "notes.py"})], None]
+        got = str(list(rt.run_agent_loop("What do the notes say?")))
+        assert "Workspace file not found: notes.py" in got
+    assert "bridge at night" not in everything_sent(rt, since) + got and "notes.py" not in rt._mounted
 
 
 # --- what comes back ---

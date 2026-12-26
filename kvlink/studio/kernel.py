@@ -49,7 +49,7 @@ from kvlink.studio import brick_fronts as bf
 from kvlink.studio import cloud_chat, servers
 from kvlink.studio import conversation
 from kvlink.studio import cuts, git_source
-from kvlink.folder_walk import BUILT
+from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
 from kvlink.studio import found_files as by_search
 from kvlink.studio import fetched, last_step, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
@@ -6474,12 +6474,22 @@ class StudioKernel:
     def _locks_go_along(self, there: Optional[Mapping[str, os.stat_result]] = None) -> None:
         """The person hides a file by hand, in the rules file, and renames it before KVDeck was asked anything again. The rules know only
         names. The last list of all files knows what they were: it is the same file if it has the same number and was made before
-        that list. `there`: all files as they are. Without it, before a model gets anything: they are listed if a name fits no file."""
+        that list. `there`: all files as they are. Without it, before a model gets anything: they are listed if a name fits no file.
+        A server for other programs (MCP) has no page that asks for the list, so there their numbers are noted at the first call."""
         names = [n for n in self.guardrails.names_without_file() if n not in self._not_found]
         if there is None:
             if names and self._files_were:
                 self.list_files(actor="human", include_hashes=False)
                 self._not_found.update(names)
+            elif not self._files_were:
+                root, now = str(self.workspace_root), {}
+                for name in walk_names(root, SKIP_DIRS, PICTURE_LIMIT)[0]:
+                    with contextlib.suppress(OSError):
+                        st = os.lstat(os.path.join(root, name))
+                        now[name] = st.st_dev, st.st_ino
+                at = time.time_ns()
+                with self._lock:
+                    self._files_were = self._files_were or {name: (number, at) for name, number in now.items()}
             return
         with self._lock:
             lost = {

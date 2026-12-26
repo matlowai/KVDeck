@@ -180,7 +180,8 @@ class DiskLook:
         if not names:
             return
         self._followed.update(names)
-        known = {**self._numbers, **{base: (tuple(seen["entry"]), seen["at"]) for base, seen in self._seen.items()}}
+        # `at` lies a tick before the look, for texts. The number was read at the look itself: a file that was made just before, as by a model, had it then
+        known = {**self._numbers, **{base: (tuple(seen["entry"]), seen["at"] + TICK_NS) for base, seen in self._seen.items()}}
         lost = {entry: (base, at) for base, (entry, at) in known.items()
                 if any(f"{base}/".startswith(f"{n}/") for n in names) and not os.path.lexists(os.path.join(root, base))}
         found = {}

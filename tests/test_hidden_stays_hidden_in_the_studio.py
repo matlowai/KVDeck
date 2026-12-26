@@ -79,6 +79,23 @@ def test_locked_by_hand_and_renamed_before_the_next_question(s: Studio, who: str
     assert [n["text"] for n in s.k.guardrails.followed_notices()] == [f"{new} stays hidden from models. It was {old}. {goes_by_name([new])}"]
 
 
+def test_the_same_without_a_page(s: Studio) -> None:
+    """An MCP server with a kernel of its own: nobody has ever asked it for the list of all files."""
+    def read(name: str) -> str:
+        return json.dumps(k.dispatch_tool_call("read_workspace_file", {"path": name}, actor="agent", view=CallerView(principal="agent", view_id="agent")), default=str)
+
+    state = s.root.parent / "s2"
+    k = StudioKernel(s.root, adapter=OpenAIFallbackAdapter(base_url=s.server.url, api_key="k"), state_dir=state,
+                     guardrails=GuardrailsEngine(s.root, audit_path=state / "a.jsonl", floor_path=state / "none.json"))
+    try:
+        assert "11111" in read("open.py")
+        s.by_hand("beta.py")
+        (s.root / "beta.py").rename(s.root / "delta.py")
+        assert WORD not in read("delta.py") and "11111" in read("open.py")
+    finally:
+        k.close()
+
+
 def test_a_name_that_fits_no_file_is_looked_for_once(s: Studio, monkeypatch: pytest.MonkeyPatch) -> None:
     s.by_hand("nothing.py")
     listed, real = [], s.k.list_files
