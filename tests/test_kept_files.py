@@ -345,7 +345,7 @@ def test_an_ordinary_end_leaves_nothing(start: Any) -> None:
     assert not a.server.held and not list((a.state_dir / "on_server").iterdir())
 
 
-def test_as_it_comes_the_last_eight_stay_and_nothing_of_another_conversation(k: StudioKernel) -> None:
+def test_on_few_the_last_eight_stay_and_nothing_of_another_conversation(k: StudioKernel) -> None:
     k.update_studio_config({"keep_taken_out": "few"})
     ask(k, "hello")
     take_out(k, FILES[:12])
@@ -406,3 +406,9 @@ def test_a_server_that_refuses_gets_half_of_it_back_and_then_all(k: StudioKernel
     assert len(k.kept.handles()) == n // 2
     k.make_room(refused=2)
     assert not k.kept.handles() and loaded(k) == FILES[20:]
+
+
+def test_as_it_comes_as_many_stay_as_there_is_room_for() -> None:
+    from kvlink.studio.config_registry import CONFIG_FIELDS
+
+    assert next(f for f in CONFIG_FIELDS if f.key == "keep_taken_out").default == "all"

@@ -108,13 +108,16 @@ def _state(t: Terminal) -> str:
 
 
 def find(kernel: Any, me: str, name: str, line: str) -> Optional[Terminal]:
-    """`me`: the id of the agent. Without a name: for a line one of its own that is free, else the one that it used last. None: there is none."""
+    """`me`: the id of the agent. Without a name, or with one that does not exist: for a line one of its own that is free, else the one that it used last. None: there is none."""
     ts = kernel.terminals.all()
     if name:
         found = next((t for t in ts if name.strip().lower() in (t.name.lower(), t.id)), None)
-        if found is None:
-            raise No(f"There is no terminal called {name}. There are: {', '.join(t.name for t in ts) or 'none'}.")
-        return found
+        if found is not None:
+            return found
+        if not line:  # a key or a look needs the very terminal that was meant
+            own, theirs = [t.name for t in ts if t.owner == me], [t.name for t in ts if t.owner != me]
+            raise No(f"There is no terminal called {name}. Yours: {', '.join(own) or 'none yet'}." + (f" Of others: {', '.join(theirs)}." if theirs else ""))
+        # a line for a terminal with a name of its own choice: it wants one for itself, not the person's. The answer says how it is called.
     own = [t for t in ts if t.owner == me]
     return next((t for t in own if not t.runs() and not t.person_line), None) if line else max(own, key=lambda t: t.typed_at, default=None)
 

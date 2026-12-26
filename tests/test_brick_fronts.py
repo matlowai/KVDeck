@@ -131,6 +131,7 @@ def test_moving_taking_out_and_putting_back_compile_nothing(k: StudioKernel) -> 
 
 
 def test_only_the_last_few_taken_out_bricks_stay_on_the_server(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    k.update_studio_config({"keep_taken_out": "few"})
     monkeypatch.setattr(bf, "KEEP_TAKEN_OUT", 1)
     a, b, _ = add(k, "ash", "birch", "cedar")
     k.evict_brick(a)

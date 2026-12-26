@@ -551,3 +551,13 @@ def test_a_question_about_a_key_names_the_program_without_its_words(agent, kerne
     until(lambda: t.runs() == "tail -f /dev/null", "it does not run")
     use(agent, key="q", terminal=t.name, wait=0)
     assert [a["command"] for _, a in agent.asked] == ["the key q, for tail"] * 2  # the terminal, then the key
+
+
+def test_a_name_that_does_not_exist_gives_the_agent_a_terminal_of_its_own(agent, kernel):  # noqa: F811
+    """It wanted one called "webserver", was told that there is "Terminal 1", and ran its server in the person's terminal."""
+    mine = kernel.terminals.open()
+    got = use(agent, type="echo up", terminal="webserver")
+    assert got["ok"] and got["terminal"] == "Terminal 2" and "echo up" not in out(mine)
+    assert use(agent, type="echo again", terminal="webserver")["terminal"] == "Terminal 2"  # its own, as it is free
+    said = use(agent, key="ctrl+c", terminal="webserver")["error"]
+    assert "Yours: Terminal 2" in said and "Of others: Terminal 1" in said

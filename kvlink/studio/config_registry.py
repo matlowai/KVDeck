@@ -638,7 +638,7 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         group="keystone",
         label="Keep files that you take out ready",
         kind="select",
-        default="few",
+        default="all",
         choices=("all", "few", "off"),
         description=(
             "Files that you take out can stay on the model server, so that they are there at once when they come back. all: as many as it "
