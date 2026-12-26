@@ -215,6 +215,7 @@ def ensure_warm_manifold_floor(
     mounted_files: Sequence[Tuple[str, str]],
     min_tokens: int = WARM_MANIFOLD_MIN_TOKENS,
     token_counter: Optional[TokenCounter] = None,
+    heading: str = "### IN-DOMAIN MANIFOLD EXCERPTS (STRICTLY FROM MOUNTED FILES)",
 ) -> str:
     """Engine Law #1: Guarantee Brick-0 clears >= 512 tokens strictly using in-domain content."""
     cleaned = strip_off_domain_primer(brick0_text)
@@ -226,7 +227,7 @@ def ensure_warm_manifold_floor(
             "and no in-domain mounted_files were provided."
         )
     lines = [cleaned] if cleaned else []
-    lines.append("\n### IN-DOMAIN MANIFOLD EXCERPTS (STRICTLY FROM MOUNTED FILES)")
+    lines.append(f"\n{heading}")
 
     file_queues: List[Tuple[str, str, List[str]]] = []
     for fid, code in mounted_files:

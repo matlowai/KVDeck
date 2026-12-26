@@ -50,7 +50,7 @@ DEFAULT_BUILTIN_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "read",
-            "description": "Read a workspace file (and auto-mount into KV VRAM on KV_NATIVE/HYBRID).",
+            "description": "Read a file of the project and load it.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -67,7 +67,7 @@ DEFAULT_BUILTIN_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "write",
-            "description": "Write/overwrite a workspace file with AST-CoW gated refresh.",
+            "description": "Write a whole file, a new one or in place of the old one.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -83,7 +83,7 @@ DEFAULT_BUILTIN_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "edit",
-            "description": "Exact string-replacement edit with AST-CoW cosmetic-skip & single-brick refresh.",
+            "description": "Replace old_text in a file, exactly as it stands there, by new_text.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -100,7 +100,7 @@ DEFAULT_BUILTIN_TOOL_SCHEMAS: tuple[dict[str, Any], ...] = (
         "type": "function",
         "function": {
             "name": "bash",
-            "description": "Run a thread-capped workspace shell command and auto-refresh mutated files.",
+            "description": "Run a shell command in the project folder. Loaded files that it changes are loaded again.",
             "parameters": {
                 "type": "object",
                 "properties": {

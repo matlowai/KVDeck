@@ -148,7 +148,7 @@ def test_kvdeck_chat_tells_it_too(tmp_path: Path, serve: Any) -> None:  # noqa: 
     texts = [c["messages"][-1]["content"] for c in engine.chats]
     first, second, _ = [c["message_boundaries"] for c in engine.chats]
     assert count(texts[0][: texts[0].rindex("### USER REQUEST\nFirst?")]) in first, "for another first question"
-    was = texts[1][: texts[1].index("### LIVE KV-OS")]
+    was = texts[1][: texts[1].index("### LIVE MEMORY TABLE")]
     assert second[0] == count(was) and texts[2].startswith(was) and "User: First?" in was
 
 

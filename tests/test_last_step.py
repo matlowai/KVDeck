@@ -142,7 +142,7 @@ def test_the_terminal_ends_a_circle_with_an_answer(notes: Any) -> None:
     model, kept, seen = terminal(notes[0], [look(1), look(2), look(2), look(2), "Two of forty."])
     assert kept.assistant_text == "Two of forty." and len(model.asked) == 5 and f"No more tool calls: {SAME}" in seen
     last = model.asked[-1].partition("### USER REQUEST")[2]
-    assert SAME in last and "CODE02X" in last and "CODE01X" in last and "AVAILABLE KV-OS TOOLS" in model.asked[-2] and "AVAILABLE KV-OS TOOLS" not in last
+    assert SAME in last and "CODE02X" in last and "CODE01X" in last and "### TOOLS (call via" in model.asked[-2] and "### TOOLS" not in last
 
 
 def test_the_terminal_says_when_even_then_no_answer_came(notes: Any) -> None:

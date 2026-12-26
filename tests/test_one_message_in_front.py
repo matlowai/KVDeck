@@ -159,11 +159,10 @@ def test_the_agents_texts_hold_none_of_them_either() -> None:
     assert not [w for w in texts if HOUSE.search(w) and not re.fullmatch(r"T[0-4]|W0", w)]
 
 
-def test_the_terminal_chat_has_one_message_for_everything() -> None:
-    """`kvdeck chat` has one loop for questions and work, and its list of tools stands behind the files. It never had the fault."""
+def test_the_terminal_chat_has_the_same_message() -> None:
+    """`kvdeck chat` has one loop for questions and work, and its list of tools stands behind the files."""
     import inspect
 
     from kvlink.os_core.runtime import KVOSRuntime
 
-    front = inspect.signature(KVOSRuntime.__init__).parameters["system_prompt"].default
-    assert "<tools>" not in front and "tool call" not in front and "first" not in front
+    assert inspect.signature(KVOSRuntime.__init__).parameters["system_prompt"].default == STUDIO_SYS_PROMPT

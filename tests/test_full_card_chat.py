@@ -117,7 +117,7 @@ def test_the_longest_unused_leave_and_the_chat_goes_on(rt) -> None:
     seen = say(rt, "what does tree00.py do?")
     assert TOLD.format(TWO) in seen and "\nok\n" in seen and rt.room.aside() == ["tree01.py", "tree02.py"]
     assert "PUT ASIDE (no room left, you cannot see these files now; read shows one again): tree01.py; tree02.py" in table(rt)
-    assert "RAM_WARM (0 VRAM cost, instant reload): (none)" in table(rt) and "tree01.py," not in table(rt)
+    assert "PUT AWAY" not in table(rt) and "tree01.py," not in table(rt)
     assert len(rt.server.said[-1]["bricks"]) == 1 + 6
     away = [rt.server.held[handle(rt, n)] for n in rt.room.aside()]
     assert all(b["tier"] == "ram" and not b["state_stripped"] for b in away)
@@ -228,7 +228,7 @@ def test_hidden_and_cut_text_does_not_come_back(rt, rule) -> None:
         assert h not in rt.server.joined[-1]
     assert not any(line in text for text in rt.server.compiled)
     if rule == "hidden":
-        assert "tree00.py" not in rt._mounted and "tree00" not in table(rt).partition("### LIVE KV-OS MEMORY TABLE")[2].split("### USER REQUEST")[0]
+        assert "tree00.py" not in rt._mounted and "tree00" not in table(rt).partition("### LIVE MEMORY TABLE")[2].split("### USER REQUEST")[0]
     else:
         assert "tree00.py" in rt._mounted and "tree00_leaf_006 = 6" in rt._compiled[handle(rt, "tree00.py")].content
 

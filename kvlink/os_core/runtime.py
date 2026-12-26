@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Collection, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink import kept_start
+from kvlink.front_message import FRONT_MESSAGE
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
@@ -186,6 +187,14 @@ class _Slot0(NamedTuple):
     more: str = ""  # the line that says that it does not name all
 
 
+TABLE = "### LIVE MEMORY TABLE: WHAT IS LOADED NOW"
+
+
+def put_away_line(names: Collection[str]) -> list[str]:
+    """For the model: files that it can have back at once. No line if there are none."""
+    return [f"PUT AWAY (not in front of you; read one and it is there at once): {', '.join(map(shown_name, names))}"] if names else []
+
+
 class KVOSRuntime:
     """Headless, adapter-agnostic KV-block agent operating system v2 runtime."""
 
@@ -196,11 +205,7 @@ class KVOSRuntime:
         *,
         session_path: Optional[str | Path] = None,
         extension_dirs: Optional[Sequence[str | Path]] = None,
-        system_prompt: str = (
-            "You are KV-OS, a minimalist coding agent with addressable KV-block memory. "
-            "Mounted workspace files live directly in your KV cache; rely on the LIVE MEMORY TABLE "
-            "in the tail to know which files are currently mounted in VRAM vs offloaded in RAM."
-        ),
+        system_prompt: str = FRONT_MESSAGE,
         compose_mode: Optional[str] = None,
         watch_mode: str = "off",
         rules_dir: Optional[str | Path] = None,
@@ -1055,8 +1060,8 @@ class KVOSRuntime:
                 more += "\n(Files that Git ignores are not listed. They can be read by name.)"
             listing = "\n".join(f"- {shown_name(f)}" for f in files) or "- (empty workspace)"
             t0_sections = [
-                "# IMMUTABLE WORKSPACE T0 ANCHOR (SLOT 0)\n"
-                f"Workspace: {shown_name(self.workspace_root.name)}\n"
+                f"# NAMES OF THE FILES IN THE PROJECT {shown_name(self.workspace_root.name)}\n"
+                "Names only. The live memory table near the end says which of them are loaded now.\n"
                 f"Files:\n{listing}{more}"
             ]
             ctx_section = render_context_files_section(self.context_files)
@@ -1069,8 +1074,9 @@ class KVOSRuntime:
             raw_t0 = "\n\n".join(t0_sections) + "\n"
             self._t0_text = ensure_warm_manifold_floor(
                 raw_t0,
-                [("workspace_manifest.md", raw_t0)],
+                [("names", raw_t0)],
                 min_tokens=512,
+                heading="### THE SAME NAMES AGAIN",
             )
         says = says or self._slot0s[self._t0_text]
         self._note_slot0(says)
@@ -2604,9 +2610,9 @@ class KVOSRuntime:
     def build_live_memory_tail(self, user_prompt: str) -> str:
         """Engine Law #10 + Law #3 + Law #15: keep LIVE OS MEMORY TABLE, W0 board, AST notices, and Join-Table strictly in tail."""
         parts = [
-            "### LIVE KV-OS MEMORY TABLE",
-            f"VRAM_ACTIVE: {', '.join(map(shown_name, self._mounted)) if self._mounted else '(none)'}",
-            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, self.parked(self.room.aside()))) or '(none)'}",
+            TABLE,
+            f"IN FRONT OF YOU: {', '.join(map(shown_name, self._mounted)) or '(none)'}",
+            *put_away_line(self.parked(self.room.aside())),
             *self.room.lines_for_model(),
         ]
         w0_md = self.notes_to_tell()
@@ -2622,6 +2628,14 @@ class KVOSRuntime:
         parts.append(f"### USER REQUEST\n{user_prompt}")
         return "\n".join(parts)
 
+    def table_beside_no_files(self) -> list[str]:
+        """The table for a message that no stored file stands in front of: the model has seen of a loaded file what `read` has shown."""
+        return [
+            TABLE,
+            f"LOADED (read one to see its text, unless it stands further below): {', '.join(map(shown_name, self._mounted)) or '(none)'}",
+            *put_away_line(self.parked()),
+        ]
+
     def build_two_plane_prompt(self, user_prompt: str) -> TwoPlanePrompt:
         """Compile a prefix-cache-safe Two-Plane prompt (immutable `t0` Soul+L3 Concept Map, append-only L3, volatile tail)."""
         self.ensure_t0_anchor()
@@ -2630,11 +2644,7 @@ class KVOSRuntime:
             cap.supports_prefix_cache_control
             and str(getattr(self.adapter, "provider", "") or "").lower() in ("anthropic", "claude")
         )
-        mem_lines = [
-            "### LIVE KV-OS MEMORY TABLE",
-            f"VRAM_ACTIVE: {', '.join(map(shown_name, self._mounted)) if self._mounted else '(none)'}",
-            f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, self.parked())) or '(none)'}",
-        ]
+        mem_lines = self.table_beside_no_files()
         if self._last_join_table:
             mem_lines.append(self._last_join_table.rstrip())
         ctx_section = render_context_files_section(self.context_files)

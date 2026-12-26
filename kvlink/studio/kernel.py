@@ -51,6 +51,7 @@ from kvlink.studio import cloud_chat, servers
 from kvlink.studio import conversation
 from kvlink.studio import cuts, git_source
 from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
+from kvlink.front_message import FRONT_MESSAGE
 from kvlink.studio import found_files as by_search
 from kvlink.studio import fetched, last_step, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
@@ -213,11 +214,7 @@ VALID_COMMENT_CATEGORIES: tuple[str, ...] = ("continuity", "voice", "pacing", "s
 
 SKIP_DIRS: set[str] = {".git", "__pycache__", "node_modules", ".venv", ".kvstudio", "dist", "build"}
 
-# Stands in front of every stored file, for the chat and the coding agent alike, and is part of what the files are stored behind: with
-# another text all of them are stored once more. Its wording decides how long the model thinks before an open answer: the one before,
-# with a warning never to fabricate, made it 2.4 times as long, with no more right answers (December 26, 2026, Qwen4-35B-A3B, 441 pairs).
-# In a small screen the same words with and without "say so if something is not in them" gave the same picture. Measure before changing it.
-STUDIO_SYS_PROMPT = "You are a helpful assistant for questions about the user's project. Answer from the files below."
+STUDIO_SYS_PROMPT = FRONT_MESSAGE
 
 def _describe_tool_args(schema: Any) -> str:
     """`door?: a|b, ref` — argument names (`?` = optional), with the allowed values where the schema limits them."""

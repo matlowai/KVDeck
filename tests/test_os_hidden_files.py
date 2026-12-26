@@ -267,7 +267,7 @@ def test_a_person_who_names_a_file(ws: Path, serve: Any, capsys: Any, way: Any, 
         ) if person or way is by_mount else by_at(ws, url, name)
         said = out + capsys.readouterr().err
         sent = json.dumps(engine.requests)
-        assert (word(name) in sent or f"VRAM_ACTIVE: {name}" in sent) == person, name
+        assert (word(name) in sent or f"LOADED (read one to see its text, unless it stands further below): {name}" in sent) == person, name
         lines = [line for line in said.splitlines() if "is not loaded" in line]
         assert len(lines) == (not person), said
         if not person:
@@ -730,10 +730,10 @@ def test_the_name_of_a_parked_file_that_is_hidden_since(ws: Path, start: Any) ->
     rt.yoink_brick("open.py")
     daemon = KVDeckDaemon(rt, port=0, backend_url="http://127.0.0.1:9")
     said = lambda: str(daemon.handle_prepare_turn({"messages": [{"role": "user", "content": "Well?"}]})) + str(rt.build_two_plane_prompt("Well?"))
-    table = lambda text: [line for line in text.replace("\\n", "\n").split("\n") if line.startswith("RAM_WARM")]
-    assert table(said()) and all("open.py" in line for line in table(said()))
+    table = lambda text: [line for line in text.replace("\\n", "\n").split("\n") if line.startswith("PUT AWAY")]  # the daemon's and the chat's
+    assert len(table(said())) == 2 and all("open.py" in line for line in table(said()))
     (ws / ".kvstudio/guardrails.json").write_text(json.dumps({**RULES, "locked_paths": ["open.py"]}))
-    assert table(said()) and not any("open.py" in line for line in table(said()))
+    assert "WHAT IS LOADED NOW" in said() and not table(said())
 
 
 def test_a_file_with_a_new_name_is_not_added_to_the_text_before_the_files(ws: Path, start: Any) -> None:

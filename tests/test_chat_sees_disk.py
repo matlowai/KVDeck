@@ -193,7 +193,7 @@ def test_parked_and_another_name(rt: Any, ws: Path) -> None:  # noqa: F811
     asked(rt)
     (ws / "eps.py").unlink()
     said = asked(rt)[1]
-    assert "eps.py" not in said and "RAM_WARM (0 VRAM cost, instant reload): delta.py" in said
+    assert "eps.py" not in said and "PUT AWAY (not in front of you; read one and it is there at once): delta.py" in said
     assert rt.handle_slash_command("/reload-brick delta.py")["ok"]
     assert asked(rt)[0]["delta.py"].startswith(source(B, 17))
 

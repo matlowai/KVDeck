@@ -505,7 +505,7 @@ class AgentLoop:
         core_tools: list[dict[str, Any]] = [
             {
                 "name": "read",
-                "description": "Read a workspace file (and auto-mount into KV VRAM on KV_NATIVE/HYBRID).",
+                "description": "Read a file of the project and load it.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -519,7 +519,7 @@ class AgentLoop:
             },
             {
                 "name": "write",
-                "description": "Write/overwrite a workspace file with AST-CoW gated refresh.",
+                "description": "Write a whole file, a new one or in place of the old one.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -532,7 +532,7 @@ class AgentLoop:
             },
             {
                 "name": "edit",
-                "description": "Exact string-replacement edit with AST-CoW cosmetic-skip & single-brick refresh.",
+                "description": "Replace old_text in a file, exactly as it stands there, by new_text.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -546,7 +546,7 @@ class AgentLoop:
             },
             {
                 "name": "bash",
-                "description": "Run a thread-capped workspace shell command and auto-refresh mutated files.",
+                "description": "Run a shell command in the project folder. Loaded files that it changes are loaded again.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -562,7 +562,7 @@ class AgentLoop:
         if callable(has_oracle_fn) and has_oracle_fn():
             core_tools.append({
                 "name": "consult_oracle",
-                "description": "Escalate a hard architectural or debugging question with a compact ~10k-token L3 dossier to the cloud oracle.",
+                "description": "Ask a stronger model in the cloud a hard question about design or a fault. A summary of the work so far goes along.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -595,7 +595,7 @@ class AgentLoop:
             core_tools.extend([
                 {
                     "name": "mem.search",
-                    "description": "BM25 + hub-normalized 1-hop PPR symbol/code search across workspace.",
+                    "description": "Search names and code in the whole project.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -608,7 +608,7 @@ class AgentLoop:
                 },
                 {
                     "name": "ast.mount",
-                    "description": "AST Quick-Linker: sync working set within budget (RAM reload + 1-hop callees + Law #8).",
+                    "description": "Load the parts of the project that fit a question, up to budget_tokens.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -623,7 +623,7 @@ class AgentLoop:
                 },
                 {
                     "name": "kv.yoink",
-                    "description": "Offload a brick from VRAM to RAM_WARM (0 attention tokens, lossless DMA reload).",
+                    "description": "Put a loaded file away. It can come back at once.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -635,7 +635,7 @@ class AgentLoop:
                 },
                 {
                     "name": "kv.reload",
-                    "description": "DMA-reload a RAM_WARM brick back into VRAM at 0 prefill.",
+                    "description": "Bring back a file that was put away.",
                     "parameters": {
                         "type": "object",
                         "properties": {"path": {"type": "string"}},
@@ -644,7 +644,7 @@ class AgentLoop:
                 },
                 {
                     "name": "kv.update_memory",
-                    "description": "Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) to W0 board.",
+                    "description": "Change the notes of this conversation, with the ops `add`, `update`, `resolve`, `remove`, `compact`.",
                     "parameters": {
                         "type": "object",
                         "properties": {"ops": {"type": "array"}},
@@ -653,7 +653,7 @@ class AgentLoop:
                 },
                 {
                     "name": "kv.commit_turn",
-                    "description": "Commit a compact turn micro-capsule to W0 and record a SessionTree compact node.",
+                    "description": "Keep a short summary of this turn in the notes of this conversation.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -887,7 +887,8 @@ class AgentLoop:
         if not avail_tools:
             return ""
         lines = [
-            "### AVAILABLE KV-OS TOOLS (call via <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>)",
+            "### TOOLS (call via <tool_call>{\"name\": \"...\", \"arguments\": {...}}</tool_call>)",
+            "Use them when you need a file that is not in front of you, and to change files or run commands.",
         ]
         for tool in avail_tools:
             name = str(tool.get("name") or "")
@@ -904,7 +905,7 @@ class AgentLoop:
         lines.append(
             "When finished, emit your concise final answer and optional "
             "<kv_commit>{\"upsert\": [{\"key\": \"...\", \"value\": \"...\"}], \"resolve\": []}</kv_commit> "
-            "to persist verified facts in W0 working memory."
+            "to keep verified facts in the notes of this conversation."
         )
         return "\n".join(lines)
 

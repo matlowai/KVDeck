@@ -118,7 +118,7 @@ def test_behind_stored_files_it_comes_first_and_no_file_is_read_again(ws: Path, 
     was = f"### CONVERSATION SO FAR\nUser: {FIRST}\nAssistant: Done."
     (_, asked), (_, later) = said(two)[-1], said(three)[-1]
     assert "teal" in said(one)[-1][1] and "CONVERSATION SO FAR" not in said(one)[-1][1]
-    assert asked.startswith(f"{was}\n\n### LIVE KV-OS MEMORY TABLE") and later.startswith(f"{was}\n\nUser: {SECOND}\nAssistant: Done.\n\n### LIVE")
+    assert asked.startswith(f"{was}\n\n### LIVE MEMORY TABLE: WHAT IS LOADED NOW\nIN FRONT OF YOU: ") and later.startswith(f"{was}\n\nUser: {SECOND}\nAssistant: Done.\n\n### LIVE")
 
 
 def test_asked_once_it_goes_on_only_with_c(ws: Path, texts: Texts) -> None:

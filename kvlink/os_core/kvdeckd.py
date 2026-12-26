@@ -657,11 +657,7 @@ class KVDeckDaemon:
             pending_notices = rt.notices_to_tell()
             frozen = self._began.get(begins)
             concept_map = may_be_told(rt, frozen[0]) if frozen else rt.concept_map_to_tell()
-            mem_lines = [
-                "### LIVE KV-OS MEMORY TABLE",
-                f"VRAM_ACTIVE: {', '.join(map(shown_name, rt._mounted)) if rt._mounted else '(none)'}",
-                f"RAM_WARM (0 VRAM cost, instant reload): {', '.join(map(shown_name, rt.parked())) or '(none)'}",
-            ]
+            mem_lines = rt.table_beside_no_files()
             two_plane = TwoPlanePromptBuilder.build(
                 system_prompt=base_sys,
                 user_prompt=user_text or "(continue)",
