@@ -107,6 +107,14 @@ def _state(t: Terminal) -> str:
     return "prompt" if t.in_front() == t.proc.pid and not mode & termios.ICANON else "busy"
 
 
+def works(t: Terminal) -> bool:
+    """Something still runs there, if only a loop of the shell itself: between two of its commands no program is in front."""
+    try:
+        return t.ended is None and (_state(t) != "prompt" or bool(t.goes_on()))
+    except NoTerminal:
+        return False
+
+
 def find(kernel: Any, me: str, name: str, line: str) -> Optional[Terminal]:
     """`me`: the id of the agent. Without a name, or with one that does not exist: for a line one of its own that is free, else the one that it used last. None: there is none."""
     ts = kernel.terminals.all()
@@ -288,6 +296,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
         k.terminals.changed()
         k.guardrails.record_audit("terminal_type", who, t.name, "allow", (line or f"key {key}")[:2000])
     changed: list[str] = []
+    rescan: dict[str, Any] = {}
     state = ""
     try:
         state = _wait(box, t, wait if line or key else 0, since if line else None)
@@ -295,12 +304,18 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
             t.write(b"\x03")
     finally:
         if before is not None:  # once. What changes later belongs to nobody: the person may work there meanwhile
-            _, rescan = box.look_after(line or f"key {key}", before)
+            now, rescan = box.look_after(line or f"key {key}", before, by="terminal", used=[t])
             changed = [c["path"] for c in rescan["changed"]] + list(rescan["deleted"])
-    hidden = set(before.snap.hidden if before is not None else box._snapshot_stat().hidden)
+        else:  # it only looks, or has ended a program
+            was = box._left_running[1]
+            now = box.picture_after(used=[t])
+            if was is not None:
+                late = box._meanwhile(was, now, box._loaded_texts())
+                rescan = {"meanwhile": late["changed"], "notices": late["notices"]}
+    hidden = set(before.snap.hidden if before is not None else now.hidden)
     text = _read(box, t, me, hidden)
     result = _said(t, state, format_head_tail(text, max_chars=3200) if text else "(nothing new)", ran=bool(line and not ahead))
-    return {**result, "mutated_paths": changed}
+    return {**result, "mutated_paths": changed, **({"rescan": rescan} if rescan else {})}
 
 
 def _said(t: Terminal, state: str, text: str, ran: bool = False) -> dict[str, Any]:

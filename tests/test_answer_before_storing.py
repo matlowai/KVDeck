@@ -1,0 +1,269 @@
+"""A run of the coding agent is over when its answer is there. What its commands have changed is stored after that, and a question that comes first gets the new text.
+
+CPU only. The real kernel and the real client against a pretended server that can hold a compile back."""
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+
+from kvlink.studio import brick_fronts as bf
+from kvlink.studio.agent_policy import KVOSPolicy
+from kvlink.studio.coding_workspace_api import build_overview_snapshot
+from kvlink.studio.kernel import StudioKernel
+
+from test_on_save import ask, limits, make, until
+
+
+def keep_texts(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """handle -> the limit in the text that was stored under it."""
+    k.texts = {}  # type: ignore[attr-defined]
+    old = k.adapter._post
+
+    def post(path: str, body: dict, *a: Any, **kw: Any) -> tuple[int, dict]:
+        out = old(path, body, *a, **kw)
+        if path == "/v1/kv/extract" and "_LIMIT = " in body["body_text"]:
+            k.texts[body["brick_id"]] = body["body_text"].partition("_LIMIT = ")[2].partition("\n")[0]  # type: ignore[attr-defined]
+        return out
+
+    monkeypatch.setattr(k.adapter, "_post", post)
+
+
+@pytest.fixture()
+def k(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[StudioKernel]:
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 0.05)
+    monkeypatch.setattr(bf, "IDLE_SECONDS", 0.2)
+    kernel = make(tmp_path, monkeypatch, on=False)
+    keep_texts(kernel, monkeypatch)
+    go(kernel)  # the files are stored behind the opening of the agent now
+    assert until(lambda: done(kernel))
+    kernel.server.bodies.clear()  # type: ignore[attr-defined]
+    kernel.server.inside.clear()  # type: ignore[attr-defined]
+    yield kernel
+    kernel.server.gate.set()  # type: ignore[attr-defined]
+    kernel.close()
+
+
+def go(k: StudioKernel, *steps: tuple[str, dict]) -> list[tuple[str, dict]]:
+    k.server.steps = [*steps]  # type: ignore[attr-defined]
+    return list(k.run_coding_agent_turn("Merge it.", auto_approve_writes=True, auto_approve_commands=True, context_mode="kv_os"))
+
+
+def change(k: StudioKernel, n: int = 42, names: str = "*.py") -> tuple[str, dict]:
+    return "run_command", {"command": f"sed -i 's/_LIMIT = 10/_LIMIT = {n}/' {names}"}
+
+
+def in_front(k: StudioKernel, which: int = -1) -> list[str]:
+    """What the bricks of a request hold as the limit, one entry for each file."""
+    return [v for h in k.server.joined[which] if (v := k.texts.get(h, ""))]
+
+
+def in_a_thread(what: Any, *a: Any) -> tuple[threading.Thread, list[Any]]:
+    out: list[Any] = []
+    t = threading.Thread(target=lambda: out.extend(what(*a)), daemon=True)
+    t.start()
+    return t, out
+
+
+def done(k: StudioKernel) -> bool:
+    return not k._to_store and not k.in_the_way()
+
+
+def notices(k: StudioKernel) -> list[str]:
+    return [e["payload"]["text"] for e in k.event_journal.replay_after(0, principal="human")["events"] if e["payload"].get("quiet")]
+
+
+def test_the_answer_does_not_wait_for_the_storing(k) -> None:
+    k.server.gate.clear()
+    t, out = in_a_thread(go, k, change(k))
+    t.join(8)
+    assert not t.is_alive() and out[-1][0] == "done" and out[-1][1]["ok"] and limits(k) in ([], ["42"])
+    assert until(lambda: k.server.inside.is_set()) and "3 changed files are still to be stored" in build_overview_snapshot(k)["workspace"]["idle_work"]
+    k.server.gate.set()
+    assert until(lambda: done(k)) and limits(k) == ["42"] * 3
+    now = {b["file"]: b["helios_brick_id"] for b in k.active_bricks if b.get("file")}
+    assert all(k._active_helios_ids[b["id"]] == b["helios_brick_id"] and k.texts[b["helios_brick_id"]] == "42" for b in k.active_bricks if b.get("file")) and len(now) == 3
+    assert "stored on the model server" not in build_overview_snapshot(k)["workspace"]["idle_work"]
+    ask(k)
+    assert limits(k) == ["42"] * 3 and in_front(k) == ["42"] * 3  # the question stored nothing
+
+
+def test_a_question_that_comes_first_gets_the_new_text(k) -> None:
+    k.server.gate.clear()
+    go(k, change(k))
+    asked = len(k.server.joined)
+    t, out = in_a_thread(ask, k)
+    assert until(lambda: k._asking)
+    time.sleep(0.3)
+    assert len(k.server.joined) == asked  # it waits for the new texts, and does not take the old ones
+    k.server.gate.set()
+    t.join(10)
+    assert not t.is_alive() and in_front(k) == ["42"] * 3 and out[-1][0] == "done"
+    assert until(lambda: done(k)) and limits(k) == ["42"] * 3  # each once
+
+
+def test_a_question_goes_before_the_rest_of_the_storing(k, monkeypatch) -> None:
+    """At most one file is stored between a question and its turn."""
+    k.server.gate.clear()
+    go(k, change(k))
+    assert until(lambda: k.server.inside.is_set())
+    k._asking.add("a question")
+    n = len(k.server.bodies)
+    k.server.gate.set()
+    time.sleep(0.5)
+    assert len(k.server.bodies) == n and k._to_store
+    k._asking.clear()
+    assert until(lambda: done(k)) and limits(k) == ["42"] * 3
+
+
+def test_another_run_at_once(k) -> None:
+    k.server.gate.clear()
+    go(k, change(k))
+    k.server.gate.set()
+    out = go(k, change(k, 43, "ash.py; sed -i 's/_LIMIT = 42/_LIMIT = 43/' ash.py"))
+    assert out[-1][1]["ok"] and in_front(k) == ["42"] * 3  # as its own run began: the rest is told in the talk
+    assert until(lambda: done(k)) and sorted(k.texts[h] for h in k._active_helios_ids.values() if h in k.texts) == ["42", "42", "43"]
+
+
+def test_without_room_nothing_leaves_the_card(k) -> None:
+    deck = [b["id"] for b in k.active_bricks]
+    k.server.free_pages = 3_000
+    tries = []
+    old = k.compile_ahead
+    k.compile_ahead = lambda: tries.append(1) or old()
+    go(k, change(k))
+    assert until(lambda: tries)
+    time.sleep(0.6)
+    assert limits(k) == [] and len(tries) == 1 and [b["id"] for b in k.active_bricks] == deck  # and it does not try again and again
+    k.server.free_pages = 100_000
+    ask(k)
+    assert in_front(k) == ["42"] * 3
+
+
+def test_a_server_that_is_busy_with_others(k) -> None:
+    k.server.active = 9
+    go(k, change(k))
+    time.sleep(0.4)
+    assert limits(k) == []
+    k.server.active = 0
+    assert until(lambda: done(k)) and limits(k) == ["42"] * 3
+
+
+def test_a_server_that_is_gone(k, monkeypatch) -> None:
+    go(k, change(k, 41))
+    assert until(lambda: done(k))
+    old, tries = k.adapter._post, []
+
+    def gone(path: str, body: dict, *a: Any, **kw: Any) -> Any:
+        if path == "/v1/kv/extract":
+            tries.append(path)
+            raise OSError("connection refused")
+        return old(path, body, *a, **kw)
+
+    monkeypatch.setattr(k.adapter, "_post", gone)
+    out = go(k, ("run_command", {"command": "sed -i 's/_LIMIT = 41/_LIMIT = 42/' *.py"}))
+    assert out[-1][0] == "done" and out[-1][1]["ok"] and until(lambda: tries and done(k))
+    time.sleep(0.4)
+    assert len(tries) <= 3
+    monkeypatch.setattr(k.adapter, "_post", old)
+    ask(k)
+    assert in_front(k) == ["42"] * 3
+
+
+def test_files_stored_behind_an_old_line_have_their_turn(k, monkeypatch) -> None:
+    """They are known only when the changed ones are joined."""
+    monkeypatch.setattr(bf, "OLD_LINES_SECONDS", 0.3)
+    go(k, change(k, names="ash.py"))
+    assert until(lambda: done(k)) and k._behind_old_lines()
+    assert until(lambda: not k._behind_old_lines())
+    assert limits(k)[0] == "42" and sorted(limits(k)[1:]) == ["10", "10"]
+
+
+def test_a_question_right_after_takes_the_files_behind_it_as_text(k) -> None:
+    k.adapter._read_speeds.append(20_000.0)
+    go(k, change(k, names="ash.py"))
+    out = ask(k)
+    mount = next(d for e, d in out if e == "mount")
+    assert mount["after_edit"]["how"] == "text" and mount["after_edit"]["changed"] == ["ash.py"] and in_front(k) == ["42"]
+
+
+@pytest.mark.parametrize("speed, told", [(100.0, 1), (1_000_000.0, 0), (None, 0)])
+def test_the_person_is_told_when_it_takes_long(k, speed, told: int) -> None:
+    k.adapter._read_speeds.clear()
+    if speed:
+        k.adapter._read_speeds.append(speed)
+    k.server.active = 9  # so that it has to begin more than once
+    go(k, change(k))
+    time.sleep(0.5)
+    k.server.active = 0
+    assert until(lambda: done(k))
+    said = [n for n in notices(k) if "stores 3 changed files now" in n]
+    assert len(said) == told
+
+
+def test_after_stop_it_is_the_same(k) -> None:
+    out: list[Any] = []
+    k.server.steps = [change(k), change(k, 43)]
+    for e, d in k.run_coding_agent_turn("Merge it.", auto_approve_writes=True, auto_approve_commands=True, context_mode="kv_os"):
+        out.append((e, d))
+        if e == "tool_result":
+            k.abort_coding_agent()
+    assert out[-1][1]["aborted"] and until(lambda: done(k)) and limits(k) == ["42"] * 3
+
+
+def test_closed_while_it_stores(k) -> None:
+    k.server.gate.clear()
+    go(k, change(k))
+    assert until(lambda: k.server.inside.is_set())
+    k.close()
+    n = len(k.server.bodies)
+    k.server.gate.set()
+    time.sleep(0.4)
+    assert len(k.server.bodies) == n
+
+
+@pytest.mark.parametrize("how", ["on", "all"])
+def test_with_saved_files_stored_at_once_nothing_is_stored_twice(tmp_path, monkeypatch, how: str) -> None:
+    """Both would do it: the watcher of saved files, and this."""
+    (tmp_path / "on").mkdir()
+    k = make(tmp_path / "on", monkeypatch, on=True)
+    k.update_studio_config({"compile_on_save": how})
+    go(k)
+    assert until(lambda: done(k))
+    k.server.bodies.clear()
+    go(k, change(k))
+    assert until(lambda: done(k) and not k.on_save.waits)
+    time.sleep(0.4)
+    ask(k)
+    assert limits(k) == ["42"] * 3
+    k.close()
+
+
+def one_too_many(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the run ends, one file has to leave."""
+    monkeypatch.setattr(KVOSPolicy, "_too_much", lambda self: (0, 0, 0, 1) if not self._dirty_files else (1, 0, 0, 1))
+
+
+def test_a_file_that_leaves_does_not_take_its_old_text_along(k, monkeypatch) -> None:
+    """Its stored piece still has the old text. It must not come back as the new one."""
+    one_too_many(k, monkeypatch)
+    go(k, change(k))
+    assert until(lambda: done(k))
+    gone, = [b for b in k.vault_bricks.values() if b.get("aside")]
+    assert "_LIMIT = 42" in gone["content"]
+    out = list(k.stream_chat(f"What is the limit in {gone['file']}?", enable_tools=False, context_mode="kv_os"))  # it comes back by itself
+    assert out[-1][0] == "done" and in_front(k) == ["42"] * 3
+
+
+def test_a_file_that_leaves_does_not_have_the_others_stored(k, monkeypatch) -> None:
+    """Room was made with a join for each file, and the first of them stored everything. The server is not asked to move an old text either."""
+    one_too_many(k, monkeypatch)
+    moved = []
+    monkeypatch.setattr(k.adapter, "park_bricks", lambda *a, **kw: moved.append(a) or {"ok": False, "there": None, "whole": True})
+    k.server.gate.clear()
+    t, out = in_a_thread(go, k, change(k))
+    t.join(8)
+    assert not t.is_alive() and out[-1][1]["offloads"] == 1 and len(limits(k)) <= 1 and not moved

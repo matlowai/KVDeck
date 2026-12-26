@@ -429,6 +429,8 @@ def build_overview_snapshot(
                 "message": f"{shown_name(row.get('target') or '')} ({row.get('decision')}, {row.get('actor')}{why})",
             })
     idle = work.line() if (work := getattr(kernel, "idle_work", None)) else ""
+    if getattr(kernel, "_to_store", False) and (left := len(kernel._not_stored())):
+        idle = "; ".join(filter(None, [f"{left} changed file{'s are' if left > 1 else ' is'} still to be stored on the model server", idle]))
 
     running_tasks = [t for t in bg_tasks if str(t.get("status", "")).lower() in ("running", "active", "pending")]
     active_subagents = [s for s in subagent_items if str(s.get("status", "")).lower() in ("running", "active", "busy")]

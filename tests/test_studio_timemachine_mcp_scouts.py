@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional, Sequence
@@ -994,6 +995,10 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
                 # 1. Native tools forwarded to adapter AND Qwen4 <tools> baked into extracted T0 system prompt!
                 self.assertEqual(len(adapter.stream_calls), 4)
                 self.assertTrue(adapter.stream_calls[0].get("tools"))
+                for _ in range(500):  # the files are stored after the answer
+                    if not kernel._to_store:
+                        break
+                    time.sleep(0.02)
                 self.assertTrue(any("<tools>" in sp and "write_file" in sp for sp in adapter.extract_sys_prompts))
 
                 # 2. True multi-turn messages preserved across rounds (user -> assistant(tool_calls) -> tool -> ...)

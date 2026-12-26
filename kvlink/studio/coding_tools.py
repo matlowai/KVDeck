@@ -265,6 +265,9 @@ class ChangedSince(Exception):
         super().__init__(f"{shown_name(rel)} was changed after the question, so the yes does not hold for it. Nothing was written. Read it again, then ask again.")
 
 
+THE_LOADED_ONE = "The loaded text of it in front of you is the old one."
+
+
 class CodingToolbox:
     """Shared workspace coding toolbox backed directly by `StudioKernel`."""
 
@@ -303,6 +306,8 @@ class CodingToolbox:
         # Per-session read-set hashes & 3-hash FileDigests for CAS + behavioral classification
         self.last_read_hashes: dict[str, str] = {}
         self._knows: dict[str, str] = {}  # the text that the model had last of a file, or made itself, as a hash. "": the file was gone
+        self._has_loaded = False  # the loaded files stand in front of this model
+        self._left_running: tuple[list[Any], Optional[_Picture]] = [], None  # terminals of this agent in which something still ran, and the folder as it was then
         self.file_digests: dict[str, FileDigest] = {}
         self.stale_edit_count: int = 0
         self._edits_made = EditsMade()
@@ -536,14 +541,24 @@ class CodingToolbox:
         """At the start of a run: the model has the loaded files without reading them with a tool."""
         if self.mode != "kv_os":
             return
-        loaded: dict[str, str] = {}
+        self._has_loaded = True
+        self._knows.update({f: _sha256_text(text) for f, (whole, text) in self._loaded_texts().items() if whole and text == self._text_now(f)})
+
+    def _loaded_texts(self) -> dict[str, tuple[bool, str]]:
+        """The files that the model has in front of it without having opened them: whether that is the whole file, and the text."""
+        loaded: dict[str, tuple[bool, str]] = {}
+        if not self._has_loaded:
+            return loaded
         with self.kernel._lock:
             for b in self.kernel.active_bricks:
                 if b.get("kind") == "crate":
-                    loaded.update(b.get("member_contents") or {})
-                elif b.get("kind") != "subdoc" and self.kernel._is_text_of(b, str(b.get("file") or "")):
-                    loaded[str(b["file"])] = str(b.get("content") or "")
-        self._knows.update({f: _sha256_text(text) for f, text in loaded.items() if text == self._text_now(f)})
+                    loaded.update({f: (True, str(text)) for f, text in (b.get("member_contents") or {}).items()})
+                elif self.kernel._is_text_of(b, str(b.get("file") or "")):
+                    if b.get("kind") != "subdoc" and not b.get("sliced"):
+                        loaded[str(b["file"])] = True, str(b.get("content") or "")
+                    else:
+                        loaded.setdefault(str(b["file"]), (False, re.sub(r"^### BRICK: .*\n", "", str(b.get("content") or ""))))
+        return loaded
 
     def stands_again(self, files: Mapping[str, Optional[bytes]]) -> None:
         """KVDeck itself has exchanged the texts of these files between two tries of the model."""
@@ -558,9 +573,16 @@ class CodingToolbox:
         self,
         before_snap: Mapping[str, tuple[int, int]],
         after_snap: Mapping[str, tuple[int, int]],
+        loaded: Mapping[str, tuple[bool, str]] = {},
+        by: str = "run_command",
     ) -> dict[str, Any]:
-        """Reconcile bash-mutated/created/deleted files into StudioKernel + 3-hash classifier."""
+        """Reconcile bash-mutated/created/deleted files into StudioKernel + 3-hash classifier.
+
+        `loaded`: files that the model has in front of it without having opened them (`_loaded_texts`). They get a notice too:
+        without one the model takes their old text for the present one.
+        """
         changed: list[dict[str, Any]] = []
+        of_loaded: list[str] = []  # behind those of files that the model has opened, of which the first three are told whole
         created: list[str] = []
         deleted: list[str] = []
         notices: list[str] = []
@@ -614,6 +636,10 @@ class CodingToolbox:
                     self.kernel.bus_revision += 1
 
             prev_digest = self.file_digests.get(rel_posix)
+            only_loaded = rel_posix not in self.last_read_hashes and (rel_posix in loaded or self._has_loaded and rel_posix in self._knows)
+            whole, before = loaded.get(rel_posix, (False, ""))
+            if prev_digest is None and only_loaded and whole:
+                prev_digest = compute_file_digest(rel_posix, before)
             new_digest = compute_file_digest(rel_posix, shown)
             self.file_digests[rel_posix] = new_digest
             self.mutated_paths_since_last_test.add(rel_posix)
@@ -628,6 +654,9 @@ class CodingToolbox:
                 classification = str(delta["classification"])
                 should_silent = bool(delta["should_silent_swap"])
                 changed_syms = list((delta.get("symbol_changes") or {}).keys())
+            if only_loaded:  # blanks count too, for whoever quotes or edits. A part that still stands in the file is not old
+                should_silent = shown == before if whole else bool(before.strip()) and before.strip() in shown
+                should_silent = should_silent or rel_posix in self._knows and not self._changed_by_others(rel_posix, shown)
 
             ast_sig = (
                 extract_changed_ast_signature(shown, changed_syms)
@@ -661,16 +690,17 @@ class CodingToolbox:
                 self.bash_refreshed_files.append(rel_posix)
 
             # Emit calm Wave 1-A A3_new_notice_sig declarative notice when an already-read file changes non-cosmetically
-            if rel_posix in self.last_read_hashes and not should_silent:
-                self.last_read_hashes[rel_posix] = new_hash
-                notices.append(
+            if (only_loaded or rel_posix in self.last_read_hashes) and not should_silent:
+                if not only_loaded:
+                    self.last_read_hashes[rel_posix] = new_hash
+                (of_loaded if only_loaded else notices).append(
                     format_declarative_tool_notice(
                         path=rel_posix,
                         rev=new_rev,
-                        committer="run_command",
+                        committer=by,
                         new_signature=ast_sig or f"classification={classification} hash={new_hash}",
                         blind_mode=False,
-                        preserved_work_note="Your orthogonal work stands. Re-read changed spans if needed.",
+                        preserved_work_note=f"{THE_LOADED_ONE} read_file gives the new one." if only_loaded else "Your orthogonal work stands. Re-read changed spans if needed.",
                     )
                 )
 
@@ -678,8 +708,14 @@ class CodingToolbox:
             "changed": changed,
             "created": created,
             "deleted": deleted,
-            "notices": notices,
+            "notices": [*notices, *of_loaded],
         }
+
+    def _meanwhile(self, was: Mapping[str, tuple[int, int]], now: Mapping[str, tuple[int, int]], loaded: Mapping[str, tuple[bool, str]]) -> dict[str, Any]:
+        """What has changed since a line in a terminal was left running, of the files that the model has. Nobody knows who did it: the person
+        may work there too. So it is only told, and does not count as the agent's. What the agent has changed itself since is no news."""
+        new = [f for f in {*was, *now} if was.get(f) != now.get(f) and f in now and (self._changed_by_others(f, self._text_now(f)) or f in loaded and f not in self._knows)]
+        return self._sync_external_mutations({f: was[f] for f in new if f in was}, {f: now[f] for f in new}, loaded, by="while a terminal ran")
 
     # ------------------------------------------------------------------
     # Tool Executors
@@ -1227,15 +1263,28 @@ class CodingToolbox:
         snap = self._snapshot_stat()
         if self.keys is not None:
             self.keys.look()
+        loaded = self._loaded_texts()
+        was = self._left_running[1]
+        meanwhile = self._meanwhile(was, snap, loaded) if was is not None else None
         known = {f for f in self._knows if not self._changed_by_others(f, self._text_now(f))}
         steps = self.kernel.steps_that_stand()
         self._texts.note(snap)
-        return SimpleNamespace(snap=snap, known=known, steps=steps, saved=self.kernel.undo_stack[-1:],
+        return SimpleNamespace(snap=snap, known=known, loaded=loaded, meanwhile=meanwhile, steps=steps, saved=self.kernel.undo_stack[-1:],
                                git=git_may_change(command, self.workspace_root) and git_state(self.workspace_root), began=time.time_ns())
 
-    def look_after(self, command: str, before: SimpleNamespace) -> tuple[Any, dict[str, Any]]:
-        after = self._snapshot_stat(since=before.snap)
-        rescan = self._sync_external_mutations(before.snap, after)
+    def picture_after(self, since: Optional[_Picture] = None, used: Sequence[Any] = ()) -> _Picture:
+        """The folder now. If something still runs in a terminal of this agent, the next look asks what it has changed since. `used`: just now."""
+        still = [t for t in {id(t): t for t in (*self._left_running[0], *used)}.values() if agent_shell.works(t)]  # before the look, or its last change is missed
+        now = self._snapshot_stat(since=since)
+        self._left_running = still, now if still else None
+        return now
+
+    def look_after(self, command: str, before: SimpleNamespace, by: str = "run_command", used: Sequence[Any] = ()) -> tuple[Any, dict[str, Any]]:
+        after = self.picture_after(before.snap, used)
+        with self.kernel.graph.many_files():  # after a merge the graph is written once, not once for each file
+            rescan = self._sync_external_mutations(before.snap, after, before.loaded, by)
+        if before.meanwhile:
+            rescan.update(meanwhile=before.meanwhile["changed"], notices=[*before.meanwhile["notices"], *rescan["notices"]])
         self._knows.update({f: _sha256_text(text) if (text := self._text_now(f)) is not None else "" for f in before.known})  # its own doing
         newer = self.kernel.saved_since(before.saved)
         steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}

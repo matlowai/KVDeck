@@ -98,6 +98,10 @@ class NotNow(Exception):
     """No compile ahead of the question at this moment. Never shown to anybody."""
 
 
+class NoRoom(NotNow):
+    """The card has no room for it. Waiting does not help: the next question makes room."""
+
+
 class OnSave:
     """Watches the folders of the loaded files of one kernel and has saved files compiled, one at a time."""
 

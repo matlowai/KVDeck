@@ -544,7 +544,7 @@ class LegacyLinearPolicy:
 def changed_files_told(notices: Sequence[str]) -> str:
     """Behind the output of the command that changed the files, once: three notices whole, of every other file its name."""
     more = [n.partition("\n")[0] for n in notices[3:]]
-    return "\n".join(["", *notices[:3], *more, *(["Earlier quotes of these files are from before this command too."] if more else [])]) if notices else ""
+    return "\n".join(["", *notices[:3], *more, *(["Earlier quotes of these files are from before this command too, and so is their text where they are loaded. read_file gives the new one."] if more else [])]) if notices else ""
 
 
 class KVOSPolicy:
@@ -1284,7 +1284,7 @@ class KVOSPolicy:
         if candidates:
             # Never compact away tool evidence if the source checkpoint cannot be built.
             # Leave dirty candidates pending on failure, and let the runner record the error.
-            with self.kernel.defer_kv_sync():
+            with self.kernel.defer_kv_sync(), self.kernel.graph.many_files():
                 for rel in candidates:
                     if not rel or is_ephemeral_scratch_path(rel):
                         continue
@@ -1343,7 +1343,8 @@ class KVOSPolicy:
         self._mut_borrows = []
         pack_res = self.pack_immutable_crates()
 
-        offloaded_now = sum(1 for _ in self.make_room())
+        with self.kernel.defer_kv_sync():  # or the first file that leaves has all changed ones stored, also those that leave after it
+            offloaded_now = sum(1 for _ in self.make_room())
 
         # Text-only adapters do not implement a Helios brick extraction contract.
         if sync and getattr(self.kernel.adapter, "supports_kv_bricks", False):
@@ -1370,6 +1371,20 @@ class KVOSPolicy:
             "pack_res": pack_res,
             "offloaded": offloaded_now,
         }
+
+    def _changed_by_command(self, result: Mapping[str, Any]) -> list[str]:
+        """What a command or a line in a terminal has changed: it is stored after the run or with the next fold. Returns the notices."""
+        rescan = result.get("rescan") or {}
+        changed = [c for c in (*(rescan.get("changed") or ()), *(rescan.get("meanwhile") or ())) if isinstance(c, Mapping) and c.get("path")]
+        for rel in dict.fromkeys(str(p) for p in (*(result.get("mutated_paths") or ()), *(c["path"] for c in changed)) if p):
+            self.mutable_paths.add(rel)
+            if not is_ephemeral_scratch_path(rel) and (result.get("tool") != "terminal" or self._find_mounted_file(rel)[0] is not None):
+                self._dirty_files.add(rel)  # what a server or a build in a terminal writes is not loaded for that
+        notices = [str(n) for n in rescan.get("notices") or [] if n]
+        for c in changed:
+            begins = f"[file_changed {shown_name(str(c['path']))} rev "
+            self.mutation_notices.update({str(c["path"]): n for n in notices if n.startswith(begins)})
+        return notices
 
     def record_tool_outcome(
         self,
@@ -1597,24 +1612,7 @@ class KVOSPolicy:
             raw_txt = str(result.get("raw_text") or "")
             # Supersede earlier runs of the same semantic probe so stale pytest failures evaporate!
             self.command_t3_outputs[cmd_key] = raw_txt
-            rescan = result.get("rescan") or {}
-            for rel_m in list(result.get("mutated_paths") or []):
-                if rel_m:
-                    s_rel = str(rel_m)
-                    self.mutable_paths.add(s_rel)
-                    if not is_ephemeral_scratch_path(s_rel):
-                        self._dirty_files.add(s_rel)
-            for ch in list(rescan.get("changed") or []):
-                p = ch.get("path") if isinstance(ch, Mapping) else None
-                if p:
-                    sp = str(p)
-                    self.mutable_paths.add(sp)
-                    if not is_ephemeral_scratch_path(sp):
-                        self._dirty_files.add(sp)
-            notices = [str(n) for n in rescan.get("notices") or [] if n]
-            for ch in rescan.get("changed") or []:
-                begins = f"[file_changed {shown_name(str(ch.get('path') or ''))} rev "
-                self.mutation_notices.update({str(ch["path"]): n for n in notices if n.startswith(begins)})
+            notices = self._changed_by_command(result)
             self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary') or result.get('error')}")
             # The errors of a test run stand at the end, so what does not fit is left out in the middle.
             tail_cmd = str(result.get("for_model") or format_head_tail(raw_txt, max_chars=COMMAND_MAX_CHARS) or result.get("summary") or result.get("error") or "")
@@ -1623,7 +1621,8 @@ class KVOSPolicy:
 
         body = str(result.get("raw_text") or result.get("summary") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.round_trace.append(f"[TOOL_RESULT {tname}] {cut_at_line(body, 1600, of='this result')}")
-        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, self._output_chars(3500), of="this result"))
+        told = changed_files_told(self._changed_by_command(result)) if tname == "terminal" else ""
+        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, self._output_chars(3500), of="this result") + told)
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:
@@ -2263,7 +2262,8 @@ class KVOSPolicy:
 
         supports_offload = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         ram_offloaded = False
-        if supports_offload and hasattr(self.kernel, "apply_ids"):
+        # One whose text is not stored yet just leaves. The server could only move its old text, after several requests for each file.
+        if supports_offload and target_b.get("helios_brick_id") and hasattr(self.kernel, "apply_ids"):
             try:
                 off_res = self.kernel.apply_ids(
                     action="offload",
@@ -3209,10 +3209,12 @@ class CodingAgentRunner:
                         ),
                     })
 
-        # Publish already-written sources on exit. Defer GPU extraction after timeout.
+        # The new texts are on the deck when the run ends. The model server gets them after the answer (`store_when_quiet`).
         flush_errors: list[dict[str, str]] = []
         if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy) and self.policy._freeze_h_bus_mid_turn:
-            flush_end = self.policy.flush_dirty_bricks(sync=not timed_out and not self._aborted)
+            flush_end = self.policy.flush_dirty_bricks(sync=False)
+            if getattr(self.kernel.adapter, "supports_kv_bricks", False):
+                self.kernel.store_when_quiet()
             flush_errors = list(flush_end.get("failed_files") or [])
             if (
                 flush_end.get("flushed_files")

@@ -116,7 +116,7 @@ from kvlink.studio.adapters import takes_own_sampling
 from kvlink.studio import after_edit, agent_runs, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
-from kvlink.studio.on_save import NotNow, OnSave
+from kvlink.studio.on_save import NoRoom, NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
 from kvlink.studio.terminals import Terminals
 from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
@@ -735,6 +735,9 @@ class StudioKernel:
         self._due_seconds: dict[after_edit.Due, float] = {}  # how long the text of due bricks takes, as reckoned the first time
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
+        self._to_store: Optional[object] = None  # a run of the agent is over, and what it has changed is not stored yet (`store_when_quiet`). A new one for each run
+        self._tell_storing = False
+        self._ahead_lock = threading.Lock()  # one compiles ahead at a time
         self._quiet_since = 0.0  # when the last change or answer was over, by the running clock
         self._old_lines_failed = (-1, 0)  # state of the deck, and how often in a row a compile failed there
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
@@ -7392,6 +7395,14 @@ class StudioKernel:
         The finished bricks wait on the server. Raises NotNow when a question comes or a text is not the newest any more, or
         when the server is busy or has little room.
         """
+        if not self._ahead_lock.acquire(blocking=False):
+            raise NotNow  # the other one does it
+        try:
+            self._compile_ahead()
+        finally:
+            self._ahead_lock.release()
+
+    def _compile_ahead(self) -> None:
         adapter = self.adapter
         if not isinstance(adapter, HeliosAdapter) or not self._adapter_holds_kv():
             return
@@ -7420,7 +7431,7 @@ class StudioKernel:
             answer = room.for_answer(getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS))
             want = room.for_bricks(self._files_on_card()) + answer  # as `make_room` counts for a question
             if want > room.free and want > self.kept.give(want, room).free:
-                raise NotNow
+                raise NoRoom
 
         with self._chat_scope(tid):
             view = self._effective_chat_view(tid)
@@ -8282,6 +8293,8 @@ class StudioKernel:
                     delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else max(bf.REPAIR_SECONDS, self._old_lines_rest()), bf.REPAIR_SECONDS))
                 elif not delays and self._stale_fronts():
                     delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS, bf.IDLE_SECONDS))
+                if self._to_store:
+                    delays.append(bf.REPAIR_SECONDS)
                 if not delays:
                     return
                 delay = min(delays)
@@ -8295,6 +8308,8 @@ class StudioKernel:
             busy = bool(self._asking or self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
         if busy or isinstance(self.adapter, HeliosAdapter) and self.on_save.others_wait(self.adapter):
             self._arm_front_refresh(bf.IDLE_SECONDS)
+        elif self._to_store:
+            self._store_what_changed()
         elif self.on_save.rests():
             pass  # what is behind a file that was just saved would be renewed for nothing; `join_ahead` starts it when the file is in place
         elif self._room_when_idle():  # else the next change or answer looks whether there is room by then
@@ -8305,6 +8320,48 @@ class StudioKernel:
                 self._doing.idle = False
             if not done and not self.idle_work.full:
                 self._try_old_lines_later()
+
+    def store_when_quiet(self) -> None:
+        """A run of the agent is over. What it has changed has its new text on the deck, and only the model server does not have it yet.
+
+        The answer does not wait for that: after a merge with 160 files it would take minutes. A question that comes first stores what is
+        left itself, as after an edit, so it never gets the old text of a changed file. For the files behind them the rule of `after_edit` holds.
+        """
+        self._to_store, self._tell_storing = object(), True
+        self._arm_front_refresh()
+
+    def _not_stored(self) -> list[dict[str, Any]]:
+        return [b for b in self._files_on_card() if b.get("residency") != "VRAM_ACTIVE"]
+
+    def _store_what_changed(self) -> None:
+        """One file after the other, and a question goes first (`compile_ahead`). At the end they are joined, and from then on the files
+        that were stored behind an old line are known, and their turn comes."""
+        left, owed = self._not_stored(), self._to_store
+        speed = getattr(self.adapter, "reading_speed", float)()
+        seconds = sum(int(b.get("tokens") or 0) for b in left) / speed if speed else 0.0
+        tell, self._tell_storing = self._tell_storing, False
+        if tell and seconds > after_edit.MOST_SECONDS:  # less than that nobody notices
+            self.emit("notice", {"text": idle_work.storing(len(left), seconds), "quiet": True})
+        self._doing.idle = True
+        try:
+            self.read_saved_files({f for b in left for f in _files_of(b)})  # what a command wrote was not looked at yet, and somebody may have saved since
+            self.compile_ahead()
+            if self.in_the_way():
+                raise NotNow
+            with self._chat_scope(self.active_thread_id):
+                self.sync_kv(skip_mount=getattr(self.adapter, "supports_brick_ids", False))
+            if self._to_store is owed:  # else another run has ended meanwhile
+                self._to_store = None
+            self._arm_front_refresh()  # the join has set the timer for one more round of this
+            self.emit("state_sync", {"reason": "kv_front_refresh", "bus_revision": self.bus_revision})
+        except NoRoom:
+            pass  # after the next change or answer once more
+        except NotNow:
+            self._arm_front_refresh(bf.IDLE_SECONDS)
+        except Exception:  # the server is away or refuses: the next question will tell
+            self._to_store = None
+        finally:
+            self._doing.idle = False
 
     def _room_when_idle(self) -> bool:
         """Whether the card has room for the largest file that may be its turn, and for loaded files that are not stored yet: a sync

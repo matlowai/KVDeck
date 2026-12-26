@@ -618,9 +618,15 @@ class StudioGraph:
 
     @contextlib.contextmanager
     def many_files(self) -> Iterator[None]:
-        """Files that are read in here get their links together, and the graph is written once, at the end."""
+        """Files that are read in here get their links together, and the graph is written once, at the end. One inside another, or beside it in
+        another thread, belongs to the first."""
         with self._lock:
-            self._links_later = set()
+            first = self._links_later is None
+            if first:
+                self._links_later = set()
+        if not first:
+            yield
+            return
         try:
             yield
         finally:

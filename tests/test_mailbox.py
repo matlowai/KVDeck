@@ -399,15 +399,19 @@ def test_a_message_while_the_two_tries_are_compared(twice) -> None:
 
 
 def test_random_moments_with_a_second_try(twice) -> None:
-    k, dice, count = twice, random.Random(5), [0, 0, 0]
-    for i in range(6):
+    k, dice, count, span = twice, random.Random(5), [0, 0, 0], 0.0
+    for i in range(7):
         (k.workspace_root / "calc.py").write_text(CODE)
         k.create_thread(title=str(i))
         sent = model(k, *FIRST, edit(MINUS, RIGHT), run(), "Done.", *["More."] * 9)
-        person, seen = Person(k, dice, 2.0), []
+        t0, seen = time.perf_counter(), []
+        person = Person(k, dice, span) if i else None  # nobody writes in the first run: it says how long a run takes on this computer
         for event in k.run_coding_agent_turn(TASK, auto_approve_writes=True, auto_approve_commands=True):
             seen.append(event)
-        count = [a + b for a, b in zip(count, check(person, seen, sent))]
+        if person is None:
+            span = 1.2 * (time.perf_counter() - t0)
+        else:
+            count = [a + b for a, b in zip(count, check(person, seen, sent))]
     assert count[0], count
 
 

@@ -10,6 +10,12 @@ from typing import Any, Iterable, Mapping, Optional
 from kvlink.studio.full_card import Room
 
 
+def storing(files: int, seconds: float) -> str:
+    """For the person, after a run of the agent that has changed a lot."""
+    return (f"The answer is done. The model server stores {files} changed file{'s' if files != 1 else ''} now, which takes about {seconds:.0f} seconds. "
+            "You can go on: a question that comes earlier waits until the rest is stored, and gets the new text.")
+
+
 class IdleWork:
     def __init__(self) -> None:
         self._lock = threading.Lock()
