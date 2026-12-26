@@ -26,8 +26,9 @@ import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio import brick_fronts as bf, cuts, full_card
-from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, HeliosAdapter, _sanitize_brick_body_text
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, HeliosAdapter, _sanitize_brick_body_text, make_delimited_brick_prefix
 
 if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
@@ -346,7 +347,9 @@ class Kept:
         with k.adapter._reader_lock:
             held = k.adapter._managed | k._in_memory
         rows = [[h, int(m.brick.get("tokens") or 0) if (m := self.made.get(h)) else 0] for h in kept]
-        self.neighbours.write(k.adapter.base_url, rows, sorted(held - set(kept)))
+        pieces = {id(p): p for h in (*held, *kept) if (m := self.made.get(h)) for p in m.pieces}  # shared: each front names all files before its own
+        behind = [make_delimited_brick_prefix(str(p["id"]), ns=k.adapter.brick_ns) + str(p["sha"])[:12] for p in pieces.values()]
+        self.neighbours.write(k.adapter.base_url, rows, sorted(held - set(kept)), behind)
 
     def wake(self) -> None:
         """After every join. Costs nothing while nothing is kept."""
@@ -377,11 +380,35 @@ def _names(brick: Mapping[str, Any]) -> list[str]:
     return [str(f) for f in named if f]
 
 
+def still_elsewhere(found: Collection[tuple[str, str, bool]], title: str) -> str:
+    """For the person who has forgotten a file: which other KVDecks of theirs still have its text (`Neighbours.who_has`), and what helps. Or nothing."""
+    lines = []
+    for loaded in (True, False):
+        some = [(kind, name) for kind, name, there in found if there == loaded]
+        if not some:
+            continue
+        who = " and ".join(dict.fromkeys(f"{kind}, project “{shown_name(name)}”" if name else "of an older version" for kind, name in some))
+        chat, other = any(kind == "chat" for kind, _ in some), any(kind != "chat" for kind, _ in some)
+        lines.append(
+            f"Another KVDeck of yours ({who}) " + (
+                f"has {title} loaded too. Its text stays on the model server, or is there again with that one's next question." if loaded else
+                f"has taken {title} out, but other files there were stored behind it. Its text stays on the model server, or can be there again with that one's next question."
+            ) + f"{' Forget it there too.' if other else ''}{f' In a chat that is /forget {title}; otherwise it goes when the chat ends.' if chat else ''}"
+        )
+    return " ".join(lines)
+
+
+def text_part(handle: str) -> str:
+    """The name of a brick up to the hash of its text, without what it was stored behind (`extract_brick` makes it)."""
+    return handle.rsplit("_", 3)[0]
+
+
 class Neighbours:
     """KVDecks of this person on this computer: what each has on which server, one note for each.
 
     A note belongs to a living KVDeck as long as its lock is held; the system lets go of it when the program ends, however it
     ends. In the notes are names of bricks and of the project, never texts. Without file locks (Windows) there are no notes.
+    `behind` names what is not loaded there but stands in front of what is: the beginning of a brick's name, up to the hash of its text.
     """
 
     def __init__(self, folder: Optional[Path], kind: str = "", project: Optional[Path] = None) -> None:
@@ -400,8 +427,9 @@ class Neighbours:
                 os.close(fd)
             return None
 
-    def write(self, server: str, kept: list[list[Any]], loaded: list[str]) -> None:
-        said = json.dumps({"server": server, "who": self._who, "kept": kept, "loaded": loaded})
+    def write(self, server: str, kept: list[list[Any]], loaded: list[str], behind: Collection[str] = ()) -> None:
+        here = {text_part(h) for h in (*loaded, *(h for h, _ in kept))}
+        said = json.dumps({"server": server, "who": self._who, "kept": kept, "loaded": loaded, "behind": sorted(set(behind) - here)})
         with self._mutex:
             if self._folder is None or bf.fcntl is None or said == self._said or not (self._lock or kept or loaded):
                 return
@@ -426,10 +454,11 @@ class Neighbours:
                 said = json.loads(path.read_text(encoding="utf-8"))
                 kept, loaded = [(str(h), int(n)) for h, n in said["kept"]], [str(h) for h in said["loaded"]]
                 kind, name, project = map(str, said.get("who") or ["", "", ""])  # not in a note of an older KVDeck
+                behind = [str(h) for h in said.get("behind") or []]  # nor this
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
                 continue
             if said.get("server") == server:
-                found.append((path, {"kept": kept, "loaded": loaded, "who": (kind, name, project)}))
+                found.append((path, {"kept": kept, "loaded": loaded, "behind": behind, "who": (kind, name, project)}))
         return found
 
     def loaded(self, server: str) -> set[str]:
@@ -442,17 +471,20 @@ class Neighbours:
                 os.close(fd)
         return out
 
-    def who_has(self, server: str, names: Collection[str], body: str = "") -> list[tuple[str, str]]:
-        """(kind, name of the project) of the living that have a file on this server: any that has this very text of it (`body`, its
-        hash in the names of bricks), and those on this project with whatever text. `names`: its names there, a chat has another one."""
-        versions = re.compile(rf"(?:{'|'.join(map(re.escape, names))})([0-9a-f]{{12}})_[0-9a-f]{{6}}_(?:root|[0-9a-f]{{12}})_[0-9a-f]{{12}}")
+    def who_has(self, server: str, names: Collection[str], body: str = "") -> list[tuple[str, str, bool]]:
+        """(kind, name of the project, whether it is loaded or kept there) of the living that have a file on this server, or other files
+        that were stored behind its text: any that has this very text of it (`body`, its hash in the names of bricks), and those on this
+        project with whatever text. `names`: its names there, a chat has another one."""
+        versions = re.compile(rf"(?:{'|'.join(map(re.escape, names))})([0-9a-f]{{12}})")
         found = []
         for path, said in self._others(server):
             kind, name, project = said["who"]
-            has = [m for h in (*said["loaded"], *(h for h, _ in said["kept"])) if (m := versions.fullmatch(h))]
-            if any(m[1] == body or project and project == self._who[2] for m in has):
+            this = lambda some: any(  # noqa: E731
+                m[1] == body or project and project == self._who[2] for h in some if (m := versions.fullmatch(h)))
+            there = this(map(text_part, (*said["loaded"], *(h for h, _ in said["kept"]))))
+            if there or this(said["behind"]):
                 if (fd := self._claim(path.with_suffix(".lock"))) is None:
-                    found.append((kind, name))
+                    found.append((kind, name, there))
                 else:
                     os.close(fd)
         return sorted(found)

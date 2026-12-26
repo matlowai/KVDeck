@@ -715,6 +715,9 @@ def run_rpc_loop(
             if words[:1] == ["settings"] and (len(words) > 2 or words[1:] == ["anew"]):  # a program speaks here
                 respond("slash", req_id=req_id, success=False, error="Only the person turns these settings, on the Settings page or in `kvdeck chat`.")
                 continue
+            if words[:1] == ["forget"]:  # it cannot be taken back
+                respond("slash", req_id=req_id, success=False, error="Only the person makes KVDeck forget a file, in KVDeck Studio or in `kvdeck chat`.")
+                continue
             res = os_rt.handle_slash_command(slash_cmd)
             respond("slash", req_id=req_id, success=bool(res.get("ok")), data=res, error=res.get("error"))
 

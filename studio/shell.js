@@ -9,6 +9,7 @@
 
 import { createStudioSDK, keptCalls } from "/studio-sdk.js";
 import { mountKept, openKept } from "/kept_by_undo.js";
+import { openFileActions } from "/forget_file.js";
 import { createOscilloscopeController } from "/viz_oscilloscope.js";
 import { renderSlotRibbon } from "/viz_slot_ribbon.js";
 import { createW0RailController } from "/viz_w0_memory.js";
@@ -1406,7 +1407,8 @@ function renderLensesAndBricks(st) {
                 <span>${fmtTokens(spanStart)}–${fmtTokens(spanEnd)}t (${fmtTokens(toks)}t) · v${b.rev || 1} · <span class="badge badge-res">${esc(b.residency || "VRAM_ACTIVE")}</span> ${ttlBadge}</span>
                 <span style="display:flex;gap:3px;">
                   ${b.tier === "T3" ? `<button class="btn btn-xs" data-pin="${esc(b.id)}">📌</button>` : ""}
-                  ${b.tier !== "T0" ? `<button class="btn btn-xs" data-evict="${esc(b.id)}" title="Evict to T4 Vault">✕</button>` : ""}
+                  ${b.tier !== "T0" ? `<button class="btn btn-xs" data-evict="${esc(b.id)}" title="Evict to T4 Vault">✕</button>
+                  <button class="btn btn-xs" data-more="${esc(b.id)}" aria-haspopup="dialog" aria-label="Take out or forget ${esc(b.title)}" title="Take it out, or forget it for good">⋯</button>` : ""}
                 </span>
               </div>
             </div>
@@ -1461,7 +1463,10 @@ function renderLensesAndBricks(st) {
       <div class="brick-card">
         <div class="brick-card-top">
           <span class="brick-title">${esc(v.title)}</span>
-          <button class="btn btn-xs btn-accent" data-recall="${esc(v.id)}">Recall</button>
+          <span style="display:flex;gap:3px;">
+            <button class="btn btn-xs btn-accent" data-recall="${esc(v.id)}">Recall</button>
+            <button class="btn btn-xs" data-more="${esc(v.id)}" aria-haspopup="dialog" aria-label="Forget ${esc(v.title)}" title="Forget it for good">⋯</button>
+          </span>
         </div>
         <div class="brick-card-meta"><span>${fmtTokens(v.tokens)} tok · ${esc(v.residency || "TEXT_ONLY")}</span></div>
       </div>
@@ -1476,6 +1481,16 @@ function renderLensesAndBricks(st) {
       await sdk.kv.mountEntity(recalledId, "T1");
       await sdk.refreshState();
       window.dispatchEvent(new CustomEvent("kvlink:brick-recalled", { detail: { brickId: recalledId } }));
+    });
+  });
+
+  document.querySelectorAll("#active-bricks-list [data-more], #vault-bricks-list [data-more]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const id = btn.dataset.more;
+      const loaded = bricks.find((b) => b.id === id);
+      const name = (loaded || vault.find((v) => v.id === id))?.title || id;
+      openFileActions({ ...keptWith, id, name, takeOut: loaded && ((i) => sdk.kv.evict(i)) });
     });
   });
 

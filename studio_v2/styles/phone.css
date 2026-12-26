@@ -145,7 +145,7 @@
   .workspace-bottom { height: 50%; }
   .memory-act { width: 44px; height: 44px; }
   .memory-name { min-height: 44px; line-height: 38px; }
-  .is-fixed .memory-size { margin-right: 96px; }
+  .is-fixed .memory-size { margin-right: 144px; }
   .memory-list summary { padding: 12px 10px; }
   .terminal-keys { display: flex; }
   .terminal-keys .btn, #btn-terminal-new, #btn-terminal-close { min-width: var(--touch); min-height: 40px; }

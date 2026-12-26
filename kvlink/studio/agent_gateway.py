@@ -601,6 +601,13 @@ class WorkspaceCoWTracker:
         with self._lock:
             self.skip_cosmetic = bool(enabled)
 
+    def forget(self, file_path: str, brick_id: str) -> None:
+        """Keep no text of this file."""
+        with self._lock:
+            for key in (normalize_rel_path(file_path), f"brick:{brick_id}"):
+                for books in (self._source_cache, self._hash_cache, self._digest_cache, self._file_revs, self._fast_guard._entries):
+                    books.pop(key, None)  # type: ignore[attr-defined]
+
     def seed_source(
         self,
         file_path: str,

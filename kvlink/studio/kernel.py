@@ -114,7 +114,7 @@ from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_pl
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
 from kvlink.studio import after_edit, agent_runs, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
-from kvlink.studio.kept import Kept
+from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
@@ -8521,6 +8521,8 @@ class StudioKernel:
                         kept.pop(brick_id, None)
             steps, not_clean = self.undo_kept.forget(names)
             hit = self._fronts.forget(brick_id, [rel] if rel else [])
+            for f in names:
+                self.cow_tracker.forget(f, brick_id)
             for i in (brick_id, *hit):
                 self._parked.pop(i, None)
             parked = [i for i in hit if i in self.vault_bricks]
@@ -8650,19 +8652,13 @@ class StudioKernel:
         return res
 
     def _still_elsewhere(self, brick_id: str) -> str:
-        """For the person: which other KVDecks of theirs have the forgotten file, so that its text comes back to the model server. Or nothing."""
+        """For the person: which other KVDecks of theirs have the forgotten file, or files that were stored behind it, so that its text
+        comes back to the model server. Or nothing."""
         if not isinstance(self.adapter, HeliosAdapter) or not (forgotten := self._forgotten_as.get(brick_id)):
             return ""
         names, body = forgotten
         found = self.kept.neighbours.who_has(self.adapter.base_url, names, body)
-        if not found:
-            return ""
-        who = " and ".join(dict.fromkeys(f"{kind}, project “{shown_name(name)}”" if name else "of an older version" for kind, name in found))
-        chat, other = any(kind == "chat" for kind, _ in found), any(kind != "chat" for kind, _ in found)
-        return (
-            f"Another KVDeck of yours ({who}) has {self._forgotten_titles.get(brick_id, brick_id)} loaded too. Its text stays on the model server, "
-            f"or is there again with that one's next question.{' Forget it there too.' if other else ''}{' A chat lets go of it when it ends.' if chat else ''}"
-        )
+        return still_elsewhere(found, self._forgotten_titles.get(brick_id, brick_id))
 
     def about_the_project(self, view: CallerView, tid: str, shown: Collection[str], search: str = "mem.search", read: str = "read_workspace_file") -> tuple[list[str], set[str]]:
         """(lines for the model, the files they name): that there is a project, how much of it the model sees, and what the search for the first question found."""

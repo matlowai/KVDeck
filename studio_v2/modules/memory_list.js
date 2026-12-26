@@ -14,7 +14,11 @@ export function memoryRows(bricks) {
   })).sort((a, b) => b.tokens - a.tokens);
 }
 
-export function memoryHtml(rows, room) {
+const more = (r, words) =>
+  `<button type="button" class="memory-act" data-memory-more="${escapeHtml(r.id)}" aria-haspopup="dialog" aria-label="${words} ${escapeHtml(r.name)}" title="${words}">⋯</button>`;
+
+/** `gone`: files that were taken out. KVDeck still has their texts, so they can be forgotten too. */
+export function memoryHtml(rows, room, gone = []) {
   const all = rows.reduce((n, r) => n + r.tokens, 0);
   const said = `${number(all)}${room ? ` of ${number(room)}` : ""}`;
   return `<summary title="These files stand ready for the model with each question: ${said} tokens. The conversation needs room beside them">In the model's memory <span class="memory-room">${short(all)}${room ? ` of ${short(room)}` : ""}</span>
@@ -25,16 +29,18 @@ export function memoryHtml(rows, room) {
       return `<li class="memory-row${r.fixed ? " is-fixed" : ""}" title="${escapeHtml(words)}">${r.path ? `<button type="button" class="memory-name" data-memory-open="${escapeHtml(r.path)}">${name}</button>` : `<span class="memory-name">${name}</span>`}
         <span class="memory-size">${number(r.tokens)}</span>${r.fixed ? "" : `
         <button type="button" class="memory-act" data-memory-keep="${escapeHtml(r.id)}" aria-pressed="${r.stays}" aria-label="Always keep ${escapeHtml(r.name)}" title="${r.stays ? "It stays, also when room gets short (Pin). Press to let it go then" : "Keep it, also when room gets short (Pin)"}">${r.stays ? "★" : "☆"}</button>
-        <button type="button" class="memory-act" data-memory-out="${escapeHtml(r.id)}" aria-label="Take ${escapeHtml(r.name)} out of memory" title="Take out of memory. The file stays on the disk (Evict)">×</button>`}</li>`;
-    }).join("") || '<li class="memory-row"><span class="memory-name">Nothing yet. Press + beside a file.</span></li>'}</ul>`;
+        <button type="button" class="memory-act" data-memory-out="${escapeHtml(r.id)}" aria-label="Take ${escapeHtml(r.name)} out of memory" title="Take out of memory. The file stays on the disk (Evict)">×</button>${more(r, "Take out or forget")}`}</li>`;
+    }).join("") || '<li class="memory-row"><span class="memory-name">Nothing yet. Press + beside a file.</span></li>'}${gone.length ? `
+      <li class="memory-row memory-gone">Taken out, still with KVDeck</li>${gone.map((r) => `<li class="memory-row is-gone" title="${escapeHtml(r.path || r.name)}">
+        <span class="memory-name">${escapeHtml(r.name)}</span><button type="button" class="memory-act" data-memory-back="${escapeHtml(r.id)}" aria-label="Load ${escapeHtml(r.name)} again" title="Load it again">+</button>${more(r, "Forget")}</li>`).join("")}` : ""}</ul>`;
 }
 
-export function createMemoryList({ onOpenFile, onTakeOut, onKeep }) {
+export function createMemoryList({ onOpenFile, onTakeOut, onKeep, onMore, onBack }) {
   const host = () => document.getElementById("memory-list");
   let drawn = "";
   return {
-    set(bricks, room) {
-      const html = memoryHtml(memoryRows(bricks), room);
+    set(bricks, room, vault = []) {
+      const html = memoryHtml(memoryRows(bricks), room, memoryRows(vault.filter((b) => b.file)));
       if (html === drawn || !host()) return;
       const at = document.activeElement?.closest?.(".memory-row") && [...document.activeElement.attributes].find((a) => a.name.startsWith("data-memory"));
       host().innerHTML = drawn = html;
@@ -48,6 +54,8 @@ export function createMemoryList({ onOpenFile, onTakeOut, onKeep }) {
         const d = ev.target.closest("button")?.dataset || {};
         if (d.memoryOpen) onOpenFile(d.memoryOpen);
         else if (d.memoryOut) onTakeOut(d.memoryOut);
+        else if (d.memoryMore) onMore(d.memoryMore);
+        else if (d.memoryBack) onBack(d.memoryBack);
         else if (d.memoryKeep) onKeep(d.memoryKeep, ev.target.closest("button").getAttribute("aria-pressed") !== "true");
       });
     },

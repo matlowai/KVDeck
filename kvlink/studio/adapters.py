@@ -1616,6 +1616,8 @@ class HeliosAdapter:
         self._managed: set[str] = set()
         self.fits_pages: Optional[bool] = None  # whether the server has a tokenizer; None: not known yet
         self._read_speeds: deque[float] = deque(maxlen=16)  # tokens a second, see `reading_speed`
+        self._unanswered: set[str] = set()  # those of `_answers` whose first word has not come yet
+        self._beside_others: set[str] = set()  # those that had to share the server's reading with another one of them
         self.measures = False  # whether compiles are measured for `reading_speed`; only the setting `after_edit` wants to know
         self._measured_at = -math.inf  # when a compile was last measured with the server's own count
         self._measured_length = 0  # and the longest text of the last minute that was
@@ -2163,11 +2165,22 @@ class HeliosAdapter:
     def _running(self, name: str) -> Iterator[None]:
         with self._cache_lock:
             self._answers.add(name)
+            self._unanswered.add(name)
+            if len(self._unanswered) > 1:
+                self._beside_others |= self._unanswered
         try:
             yield
         finally:
             with self._cache_lock:
                 self._answers.discard(name)
+                self._unanswered.discard(name)
+                self._beside_others.discard(name)
+
+    def _has_first_word(self, name: str) -> bool:
+        """The server has read this question. Whether it read for no other question of ours meanwhile."""
+        with self._cache_lock:
+            self._unanswered.discard(name)
+            return name not in self._beside_others
 
     def own_answers(self) -> set[str]:
         """Names that this Studio's running answers have at the server, which may be answering others as well."""
@@ -2742,7 +2755,9 @@ class HeliosAdapter:
     def reading_speed(self) -> float:
         """Tokens a second that this server has really read, 0.0 when that is not known yet.
 
-        A short text or a queue makes a measurement slower, so the fastest of the last ones counts. What the server took from its
+        A short text or a queue makes a measurement slower, so the fastest of the last ones counts, and an answer that had to wait for
+        others of ours does not count at all: after two times eight questions at once the last ones all had, and the speed looked three
+        to five times too low, also to a question alone. What the server took from its
         cache is not in it. Under load it is the speed of the whole server and not the share of this KVDeck: the server's counter
         has what it reads for everybody. With eight questions at once it said 17,570, nearly as much as alone (20,400), while the
         first word with text came about 2.5 s later and not one (December 26, 1,448 answers).
@@ -3275,6 +3290,7 @@ class HeliosAdapter:
         )
         t0 = time.perf_counter()
         first_t: Optional[float] = None
+        read_alone = False
         h_buf: list[float] = []
         last_h20: Optional[float] = None
         usage: dict[str, Any] = {}
@@ -3325,12 +3341,14 @@ class HeliosAdapter:
                 if rc:
                     if first_t is None:
                         first_t = time.perf_counter()
+                        read_alone = self._has_first_word(name)
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     think_toks += 1
                     yield {"type": "think", "delta": rc, "tokens": think_toks}
                 if ct:
                     if first_t is None:
                         first_t = time.perf_counter()
+                        read_alone = self._has_first_word(name)
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
                     yield {"type": "content", "delta": ct}
@@ -3339,6 +3357,7 @@ class HeliosAdapter:
                         continue
                     if first_t is None:
                         first_t = time.perf_counter()
+                        read_alone = self._has_first_word(name)
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     idx = int(tc_delta.get("index") or 0)
                     slot = tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments_raw": ""})
@@ -3375,7 +3394,7 @@ class HeliosAdapter:
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
         comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
         prompt_toks = int(usage.get("prompt_tokens") or 0)
-        if first_t and (kept := extract_cached_tokens(usage)) is not None:
+        if first_t and read_alone and (kept := extract_cached_tokens(usage)) is not None:
             self._note_reading(prompt_toks - kept, first_t - t0)
         total_ms = round((t_end - t0) * 1000.0, 2)
         decode_tps = round(comp_toks / gen_s, 1)

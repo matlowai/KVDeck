@@ -67,7 +67,8 @@ async function apiFetch(url, { method = "GET", body = undefined, privileged = fa
   return data;
 }
 
-/** For the page itself, not for skins (`kept_by_undo.js`): the list can name files that are hidden from models. */
+/** For the page itself, not for skins (`kept_by_undo.js`, `forget_file.js`): the list can name files that are hidden from models, and
+ *  what is forgotten does not come back. */
 export const keptCalls = {
   call: (url, body) => apiFetch(url, body ? { method: "PUT", body } : {}),
   fetchText: async (url) => {
@@ -75,6 +76,7 @@ export const keptCalls = {
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || `HTTP ${resp.status}`);
     return resp.arrayBuffer();
   },
+  forget: (id) => apiFetch("/api/studio/kv/forget", { method: "POST", body: { brick_id: id } }),
 };
 
 const IFRAME_RESERVED_WEBMCP_NAMESPACES = new Set([

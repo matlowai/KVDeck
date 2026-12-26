@@ -7,7 +7,7 @@ import { changes, changesHtml, createDiffPane, wireChanges } from "./changes.js"
 import { createEditorTabs } from "./editor_tabs.js";
 import { createMemoryList } from "./memory_list.js";
 import { isPhone } from "./phone.js";
-import { requestJson } from "./api_client.js";
+import { api, requestJson } from "./api_client.js";
 import { createSearchPane } from "./search_pane.js";
 import { createTerminalPanel } from "./terminal_panel.js";
 import { escapeHtml, showToast } from "./utils.js";
@@ -58,6 +58,15 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     onOpenFile: openFile,
     onTakeOut: (id) => reload(() => sdk.kv.evict(id), "Not taken out"),
     onKeep: (id, on) => reload(() => sdk.kv.pin(id, on), "Not changed"),
+    onBack: (id) => reload(() => sdk.kv.mountEntity(id, "T1"), "Not loaded"),
+    onMore(id) {
+      const st = sdk.getState();
+      const loaded = st?.activeBricks?.find((b) => b.id === id);
+      const name = (loaded || st?.vaultBricks?.find((b) => b.id === id))?.file || id;
+      import("/forget_file.js").then((m) => m.openFileActions({
+        id, name, takeOut: loaded && ((i) => sdk.kv.evict(i)), forget: api.forgetBrick, say: showToast, changed: () => reload(() => {}, ""),
+      })).catch((err) => showToast(err.message, true));
+    },
   });
 
   const tabs = createEditorTabs({
@@ -163,7 +172,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   });
   sdk.subscribe((st) => {
     files.setLoaded(st?.activeBricks);
-    memory.set(st?.activeBricks, st?.adapter?.max_model_len);
+    memory.set(st?.activeBricks, st?.adapter?.max_model_len, st?.vaultBricks);
   });
   for (const event of ["state_sync", "file_saved"]) {
     sdk.onEvent(event, (ev) => {

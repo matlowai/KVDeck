@@ -51,9 +51,12 @@ from kvlink.studio.adapters import (
     BackendTier,
     OpenAIFallbackAdapter,
     ServerBusyError,
+    _sanitize_brick_body_text,
     body_of,
     create_adapter_from_spec,
+    make_delimited_brick_prefix,
     service_of,
+    sha12,
     split_model_spec,
 )
 from kvlink.studio.agent_gateway import (
@@ -95,7 +98,7 @@ from kvlink.studio.memory_core import (
     save_checkpoint,
 )
 from kvlink.studio.hidden_output import HiddenMeanwhile
-from kvlink.studio.kept import Neighbours
+from kvlink.studio.kept import Neighbours, text_part
 from kvlink.studio.time_machine import StudioTimeMachineDB
 from kvlink.switches import by_command
 from kvlink.talk_place import TalkPlace
@@ -127,6 +130,7 @@ from .discovery import (
 )
 from .disk_look import DiskLook
 from .extensions import ExtensionManager, GateDecision
+from .forget import forget
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
 from .session_tree import NotThere, SessionNode, SessionTree
@@ -165,6 +169,7 @@ class _Compiled(NamedTuple):
     content: str  # the file's text, without title and filler
     cuts: int  # `CutList.version` when it was made
     slot0: str  # the text before the files
+    left: frozenset[str] = frozenset()  # files in the front that had been taken out before it was made
 
     def stands_behind(self, rel_path: str) -> bool:
         return any(lid == rel_path for lid, _ in self.front)
@@ -582,8 +587,18 @@ class KVOSRuntime:
             adapter.others_need = self._others_need
         if not self.no_session:  # such a chat leaves nothing on the disk
             used = {h for h in (self._t0_handle, *self._vram_handles, *self.watcher.compiled_rule_handles()) if h}
-            self.neighbours.leaving(adapter.base_url, used) if leaving else self.neighbours.write(adapter.base_url, [], sorted(used))
+            if leaving:
+                self.neighbours.leaving(adapter.base_url, used)
+            else:
+                self.neighbours.write(adapter.base_url, [], sorted(used), self._stored_behind(used, adapter.brick_ns))
         return set() if self.no_session else set(adapter._under_way)
+
+    def _stored_behind(self, used: Collection[str], ns: str) -> list[str]:
+        """What is not loaded, but parked at the server or read before a file that is: the beginnings of the names, as `Neighbours` says."""
+        fronts = {f for h in (*used, *self._ram_handles) if (made := self._compiled.get(h)) for f in made.front}
+        fronts -= {(lid, made.body) for lid in self._mounted if (made := self._compiled.get(self._handles.get(lid, "")))}
+        behind = [make_delimited_brick_prefix(lid, ns=ns) + sha12(_sanitize_brick_body_text(text)) for lid, text in fronts]
+        return [*behind, *map(text_part, self._ram_handles)]
 
     def _others_need(self, handles: Collection[str]) -> set[str]:
         """As `Kept.others_need`: what another KVDeck has loaded stays on the server, but nothing that was hidden, cut or changed here."""
@@ -593,7 +608,7 @@ class KVOSRuntime:
         def same(lid: str, body: str) -> bool:
             if lid not in now:
                 try:
-                    now[lid] = self.bridge.whole_pages(_brick_body(lid, self._text_now(lid))) if self.tools.may_refresh(lid.partition("::")[0]) else None
+                    now[lid] = self.body_now(lid) if self.tools.may_refresh(lid.partition("::")[0]) else None
                 except Exception:  # it is gone, or a cut does not fit
                     now[lid] = None
             return now[lid] == body
@@ -1101,8 +1116,9 @@ class KVOSRuntime:
             **options,
         )
 
-    # What stands before a file when it is compiled. The recipe is the studio's (kvlink/studio/brick_fronts.py). Two files
-    # compiled behind the same text claim the same place, and the model can answer from the wrong one.
+    # What stands before a file when it is compiled. The recipe is the studio's (kvlink/studio/brick_fronts.py), and so is the
+    # place of a new file (`QuietRepair.front_of_new`). Two files compiled behind the same text claim the same place, and the model
+    # can answer from the wrong one.
 
     def _others_mounted(self, rel_path: str) -> dict[str, _Compiled]:
         pairs = ((lid, self._compiled.get(self._handles.get(lid, ""))) for lid in self._mounted if lid != rel_path)
@@ -1116,35 +1132,39 @@ class KVOSRuntime:
             for lid, made in self._others_mounted(rel_path).items()
         )
 
-    def _front_for(self, rel_path: str) -> tuple[tuple[str, str], ...]:
-        """The files, as (name, text), to compile this one behind.
+    def _front_for(self, rel_path: str, body: str) -> tuple[tuple[tuple[str, str], ...], frozenset[str]]:
+        """The files, as (name, text), to compile this one behind, and which of them are not mounted any more.
 
         A file that is known keeps the order of the front it has, with the present text of the files in it and without
-        those that are not mounted any more, so that no text is sent again that the user took away. Any other file goes
-        behind all mounted files except those that stand behind it already, directly or through another file. So no
-        other mounted file can have the same front.
+        those that were taken out since, so that no text is sent again that the user took away. A new file goes behind the
+        text that the server read last (`READ_FRONTS`), and all mounted files stand in it. A file that others stand behind
+        already, directly or through another file, goes behind the rest. So no other mounted file can have the same front.
         """
         others = self._others_mounted(rel_path)
         own = self._compiled.get(self._handles.get(rel_path, ""))
         if own is not None:
-            front = tuple((lid, others[lid].body) for lid, _ in own.front if lid in others)
+            left = frozenset(lid for lid, text in own.front if lid in own.left and lid not in others and self.repairs.may_stay(lid, text))
+            front = tuple((lid, others[lid].body if lid in others else text) for lid, text in own.front if lid in others or lid in left)
             if not any(made.front == front or made.stands_behind(rel_path) and lid in dict(front) for lid, made in others.items()):
-                return front
+                return front, left
         behind = {rel_path}
         while more := {lid for lid, made in others.items() if lid not in behind and any(map(made.stands_behind, behind))}:
             behind |= more
-        return tuple((lid, made.body) for lid, made in others.items() if lid not in behind)
+        front = tuple((lid, made.body) for lid, made in others.items() if lid not in behind)
+        if len(behind) == 1 and front and others[front[-1][0]].front != front[:-1]:  # else all of it was read just now, in this order
+            return self.repairs.front_of_new(rel_path, body)
+        return front, frozenset()
 
     def _compile_file(self, rel_path: str, content: str, *, replace: bool = False) -> dict[str, Any]:
         """Compile one file behind its front. `replace` lets the server drop all older versions of the file."""
         try:
             body = self.bridge.whole_pages(_brick_body(rel_path, content))  # asks the server too
             return self.room.fit(  # the front is asked for each time: files in it may have made room
-                lambda: self._compile_behind(rel_path, body, content, self._front_for(rel_path), replace=replace),
+                lambda: self._compile_behind(rel_path, body, content, *self._front_for(rel_path, body), replace=replace),
                 lid=rel_path, tokens=estimate_tokens(body),
             )
         except RuntimeError as exc:
-            alone = not self._front_for(rel_path)
+            alone = not self._front_for(rel_path, content)[0]
             had = self._compiled.get(self._handles.get(rel_path, ""))
             if rel_path in self._mounted:  # its brick is gone or has an old text
                 self.yoink_brick(rel_path, keep_in_ram=False)
@@ -1164,7 +1184,9 @@ class KVOSRuntime:
             self._handle_to_logical.pop(old, None)
             self._handle_tokens.pop(old, None)
 
-    def _compile_behind(self, rel_path: str, body: str, content: str, front: tuple[tuple[str, str], ...], *, replace: bool = False) -> dict[str, Any]:
+    def _compile_behind(
+        self, rel_path: str, body: str, content: str, front: tuple[tuple[str, str], ...], left: frozenset[str] = frozenset(), *, replace: bool = False,
+    ) -> dict[str, Any]:
         """Compile this text behind slot 0 and these files, given as (name, text), and note how the brick was made."""
         info = (self.adapter.patch_brick if replace else self.adapter.extract_brick)(
             rel_path,
@@ -1177,9 +1199,9 @@ class KVOSRuntime:
         if not info.get("cached"):
             self._stripped_handles.discard(handle)
         elif handle in self._ram_handles and not self._bring_back(handle):  # the very brick that was parked
-            return self._compile_behind(rel_path, body, content, front, replace=replace)
+            return self._compile_behind(rel_path, body, content, front, left, replace=replace)
         self._compiled = {h: made for h, made in self._compiled.items() if h in self._handle_to_logical}
-        self._compiled[handle] = _Compiled(front, body, content, self.tools.cuts.look(), self._t0_text)
+        self._compiled[handle] = _Compiled(front, body, content, self.tools.cuts.look(), self._t0_text, left)
         return info
 
     def compile_again(self, rel_path: str, front: tuple[tuple[str, str], ...], *, cuts: int) -> None:
@@ -1322,6 +1344,10 @@ class KVOSRuntime:
         if name:
             self.ast_index.sync()  # it knows on which lines the parts of this text are
         return str(self.ast_index.extract_surgical_slice(base, text, name).get("text") or text) if name else text
+
+    def body_now(self, lid: str) -> str:
+        """The text with which this file would be compiled now, with its title and filled pages."""
+        return self.bridge.whole_pages(_brick_body(lid, self._text_now(lid)))
 
     def _note_slot0(self, says: _Slot0) -> None:
         if self._slot0s.get(self._t0_text) is not says:  # made now of what may be said, also if it is word for word an older one
@@ -2994,7 +3020,7 @@ class KVOSRuntime:
                 "Core commands: /model [[SERVICE/]NAME] [--base-url ADDRESS] | /soul [name] | /core | /wrap [summary] | /check [path] | "
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /settings [NAME on|off] | /think | /reload | /help | /quit\n"
-                "KV / Session commands: /mount /ast-mount /yoink /reload-brick /back /bus [join <mode>] "
+                "KV / Session commands: /mount /ast-mount /yoink /forget /reload-brick /back /bus [join <mode>] "
                 "/new /talks [move] /fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
                 f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}"
             )
@@ -3261,6 +3287,8 @@ class KVOSRuntime:
         if cmd == "yoink":
             res = self.yoink_brick(arg, keep_in_ram=True)
             return {**res, "output": f"Yoinked {arg} -> RAM_WARM (0 VRAM cost)"}
+        if cmd == "forget":
+            return forget(self, arg)
         if cmd == "reload-brick":
             self.disk.take_the_disk(arg)
             res = self.reload_brick(arg)

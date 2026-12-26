@@ -965,7 +965,8 @@ class CodingToolbox:
         return approved
 
     def _check_write_access(self, path: str, text: str, *, tool_name: str = "write_file") -> tuple[Path, str, bool]:
-        """Enforce floor/secret deny rules strictly, while honoring explicit human `auto_approve_writes` or interactive approvals.
+        """Whether this file may be written. As it comes an agent writes in the project without a question; the person is asked where a rule
+        says so (`confirm_write`, `ro`), such as for files that start by themselves later. What a rule hides or forbids stays so.
         `text`: what the question shows of it. The last value: a person allowed this write, so it is made with their rights."""
         # Always run agent-level read check first so denied/hidden paths (.env, .kv_os, .git) stay 100% invisible & blocked!
         resolved, rel_posix, _ = self.kernel.guardrails.check_file_access(path, op="read", actor="agent")

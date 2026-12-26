@@ -1,0 +1,124 @@
+"""`/forget FILE` in `kvdeck chat`: a file leaves for good, as with Forget in the studio.
+
+Taking a file out keeps it parked, and its text stands in front of what was compiled behind it. This takes both away: from the
+memory of the chat, from its bookmarks and from the server. The files that stood behind it are compiled again without it. The file on
+the disk, what was said in the conversation and what the record of turns has are not touched.
+
+Only the person has this. There is no tool for it, and a program that speaks to the chat over `--mode rpc` is refused.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Mapping
+
+from kvlink.shown_name import name_behind, shown_name
+from kvlink.studio.adapters import HeliosAdapter, _sanitize_brick_body_text, make_delimited_brick_prefix, sha12
+from kvlink.studio.graph import slugify_id
+from kvlink.studio.kept import still_elsewhere
+
+from .session_tree import NotThere
+from .tools import FileNotLoaded
+
+if TYPE_CHECKING:
+    from .runtime import KVOSRuntime
+
+STAYS = "The file itself stays on the disk. What was said in this conversation, and the record of it, stay too."
+
+
+def _base(lid: str) -> str:
+    return lid.partition("::")[0]
+
+
+def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
+    """Take this file out for good, with its parts (`file::name`) and all that was compiled behind it."""
+    if not typed:
+        raise NotThere("Usage: /forget <file>")
+    name = _base(name_behind(typed).removeprefix("./"))
+    owner = {h: lid for lid, h in rt._handles.items()} | rt._handle_to_logical
+    own = {h for h, lid in owner.items() if _base(lid) == name}
+    behind = {h for h, made in rt._compiled.items() if h not in own and any(_base(lid) == name for lid, _ in made.front)}
+    if not own and not behind and name not in map(_base, rt._file_sources):
+        raise NotThere(f"{shown_name(name)} is not known in this chat. Loaded: {', '.join(map(shown_name, rt._mounted)) or 'nothing'}.")
+
+    bodies = [rt._compiled[h].body for h in own if h in rt._compiled]
+    bodies += [text for h in behind for lid, text in rt._compiled[h].front if lid == name]
+    opening = any(name in map(_base, rt._slot0s[t].texts) or any(p == rt.workspace_root / name for p in rt._slot0s[t].notes) for t in {rt._t0_text} & rt._slot0s.keys())
+    _out_of_the_books(rt, name, own, behind)
+    again, not_loaded = _compile_again(rt, name, own, behind)
+    rt._last_join_table = ""
+    rt._sync_bus_view()
+    rt._tell_neighbours()
+
+    lines = [f"{shown_name(name)} is forgotten: it is not loaded or parked any more, and not on the model server. {STAYS}"]
+    if again:
+        lines.append(f"{len(again)} {'file that was' if len(again) == 1 else 'files that were'} stored behind it {'is' if len(again) == 1 else 'are'} stored anew.")
+    if opening:
+        lines.append("It is also in the text that this chat began with, and stays there until you start another chat.")
+    if isinstance(rt.adapter, HeliosAdapter):
+        ns = rt.adapter.brick_ns
+        names = [make_delimited_brick_prefix(i, ns=ns) for i in (name, slugify_id("ent", name))]
+        body = sha12(_sanitize_brick_body_text(bodies[0])) if bodies else ""
+        lines.append(still_elsewhere(rt.neighbours.who_has(rt.adapter.base_url, names, body), shown_name(name)))
+        rows = rt.adapter.brick_rows()
+        if left := sum(h in rows for h in own | behind) if rows else 0:
+            lines.append(f"The model server still has {left} {'piece' if left == 1 else 'pieces'} with its text, perhaps because an answer is being written. /forget {shown_name(name)} tries again.")
+    return {"ok": True, "forgotten": name, "read_again": again, "not_loaded": not_loaded, "output": "\n".join([*filter(None, lines), *not_loaded])}
+
+
+def _out_of_the_books(rt: "KVOSRuntime", name: str, own: set[str], behind: set[str]) -> None:
+    """What the chat knows of the file besides its bricks. Bookmarks keep their other files."""
+    mine = lambda lid: _base(str(lid)) == name  # noqa: E731
+    for node in rt.session_tree.nodes.values():
+        m: Any = node.kv_manifest
+        for key in ("mounted_bricks", "ram_warm_bricks", "put_aside"):
+            if key in m:
+                m[key] = [lid for lid in m[key] if not mine(lid)]
+        for key in ("handles", "content_shas"):  # without its handle a file is compiled anew when the bookmark is opened
+            if key in m:
+                m[key] = {lid: v for lid, v in m[key].items() if not mine(lid) and (key != "handles" or v not in behind)}
+    lids = {lid for lid in (*rt._handles, *rt._file_sources, *rt._mounted, *rt._ram_warm) if mine(lid)}
+    rt._mounted[:] = [lid for lid in rt._mounted if not mine(lid)]
+    for lid in lids:
+        for books in (rt._handles, rt._content_shas, rt._file_sources, rt._file_revs, rt.memory_core.world.ast_hashes, rt.disk._seen,
+                      rt.disk._looked, rt.disk._kept, rt.disk._away, rt.tools.known):
+            books.pop(lid, None)  # type: ignore[attr-defined]
+        rt._ram_warm.discard(lid)
+        rt._pinned.discard(lid)
+        rt.room.forget(lid)
+        rt.compactor.remove_tracking(lid)
+        rt.hippocampal_index.remove_brick(lid)
+        rt.cow_tracker.forget(lid, lid)
+    rt.memory_core.world.brick_ids[:] = [lid for lid in rt.memory_core.world.brick_ids if not mine(lid)]
+    rt.repairs.forget()
+
+
+def _compile_again(rt: "KVOSRuntime", name: str, own: set[str], behind: set[str]) -> tuple[list[str], list[str]]:
+    """Take all bricks with the text off the server, and compile those that are loaded without it. A parked one follows when it is needed.
+    Returns the loaded files that were compiled anew, and why others were not."""
+    made = {h: rt._compiled.pop(h) for h in own | behind if h in rt._compiled}  # first, so that nobody takes them for clean (`_others_need`)
+    for h in own | behind:
+        rt._evict_exact_handle_safe(h)
+        rt._vram_handles.discard(h)
+    for h in own:
+        for books in (rt._handle_to_logical, rt._handle_tokens):
+            books.pop(h, None)  # type: ignore[attr-defined]
+        rt._ram_handles.discard(h)
+        rt._stripped_handles.discard(h)
+    in_use: Mapping[str, str] = {h: lid for lid, h in rt._handles.items()}
+    for h in behind & in_use.keys():
+        rt._compiled[h] = made[h]._replace(front=tuple(f for f in made[h].front if _base(f[0]) != name))
+        if in_use[h] not in rt._mounted:
+            rt._stripped_handles.add(h)
+            rt._ram_handles.add(h)
+    again, not_loaded = [], []
+    for lid in [lid for lid in rt._mounted if rt._handles.get(lid) in behind]:
+        old = rt._handles[lid]
+        try:
+            rt.mount_file_text(lid, rt._compiled[old].content)
+            again.append(lid)
+            for books in (rt._handle_to_logical, rt._handle_tokens, rt._compiled):
+                books.pop(old, None)  # type: ignore[attr-defined]
+        except (FileNotLoaded, OSError) as exc:
+            if lid in rt._mounted:
+                rt.yoink_brick(lid, keep_in_ram=False)
+            not_loaded.append(str(exc))
+    return again, not_loaded

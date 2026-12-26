@@ -15,14 +15,14 @@ export function sizeOf(bytes) {
 
 const when = (s) => (s ? new Date(s * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
 
-function make(doc, tag, text = "", style = "") {
+export function make(doc, tag, text = "", style = "") {
   const el = doc.createElement(tag);
   el.textContent = text;
   el.style.cssText = style;
   return el;
 }
 
-function button(doc, text, act) {
+export function button(doc, text, act) {
   const b = make(doc, "button", text, "min-height:44px;min-width:44px;");
   b.type = "button";
   b.className = "btn btn-sm";
@@ -30,8 +30,8 @@ function button(doc, text, act) {
   return b;
 }
 
-/** A second press is needed: this is the one place where a text is gone afterwards. */
-function sureButton(doc, text, sure, act) {
+/** A second press is needed: here, and where a file is forgotten (`forget_file.js`), a text is gone afterwards. */
+export function sureButton(doc, text, sure, act) {
   const b = button(doc, text, () => {
     if (b.textContent === sure) return act();
     b.textContent = sure;

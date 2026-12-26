@@ -249,6 +249,10 @@ export const api = {
     return requestJson("/api/studio/kv/mount", { method: "POST", body: { path, tier } });
   },
 
+  /** For good: the person's own act, refused to agents. */
+  forgetBrick(brickId) {
+    return requestJson("/api/studio/kv/forget", { method: "POST", body: { brick_id: brickId } });
+  },
   evictBrick(brickId) {
     return requestJson("/api/studio/kv/evict", { method: "POST", body: { brick_id: brickId } });
   },

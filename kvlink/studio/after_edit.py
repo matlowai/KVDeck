@@ -21,7 +21,8 @@ SETTING = "after_edit"
 # So long may the text of due files make one answer wait, all its steps together. One second is about where a person who waits loses
 # the thread (Miller 1968, Nielsen 1993). It is a choice, not a measurement: with it the first word came after 0.8 instead of 0.4 s
 # in decks of 10,000 tokens, and a deck of 120,000 would take 5 s. It is reckoned with the speed of the whole server: with eight
-# questions at once the first word came about 2.5 s later.
+# questions at once the first word came about 2.5 s later, and 4.4 s with 13,568 tokens of text. Sharing the second among all
+# questions was tried on December 26 and left out: only 3 of 24 got the text, and right answers come before the first word.
 MOST_SECONDS = 1.0
 
 Due = frozenset[tuple[str, str]]  # the bricks behind an old line, each with the hash of its text

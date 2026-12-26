@@ -202,6 +202,46 @@ def test_forget_names_another_project_only_if_it_has_this_text(start: Any) -> No
     assert "project “c”" in a.forget_brick(a.ids[FILES[2]])["elsewhere"]
 
 
+@pytest.mark.parametrize("kept", ["all", "off"])
+def test_forget_names_a_window_that_has_files_stored_behind_the_text(two: Any, kept: str) -> None:
+    """The other one has taken the file out. A file that it stored behind it before, and that changes, keeps its front: then the text is back."""
+    a, b = two
+    a.update_studio_config({"keep_taken_out": kept})
+    take_out(a, FILES[1:2])
+    ask(a)
+    line = b.forget_brick(b.ids[FILES[1]])["elsewhere"]
+    assert ("has taken file1.py out" in line.replace(FILES[1], "file1.py")) == (kept == "off") and line.count(FILES[1]) == 1
+    assert "(Studio, project “a”)" in line and line.endswith("Forget it there too.")
+    (a.workspace_root / FILES[4]).write_text((a.workspace_root / FILES[4]).read_text() + "one_more = 1\n")
+    ask(a)
+    assert a.ids[FILES[1]] in {p["id"] for i in a._active_helios_ids if i in a._fronts.recs for p in a._fronts.recs[i]["files"]}, "as it says"
+    assert "elsewhere" not in a.forget_brick(a.ids[FILES[1]])
+    ask(a), ask(b)
+    assert not [i for k in two for i in k._active_helios_ids if a.ids[FILES[1]] in {p["id"] for p in k._fronts.recs.get(i, {"files": []})["files"]}]
+
+
+def test_a_window_that_stored_nothing_behind_the_file_is_not_named(two: Any) -> None:
+    a, b = two
+    a.update_studio_config({"keep_taken_out": "off"})
+    take_out(a, FILES[5:6])  # the last one
+    ask(a)
+    assert "elsewhere" not in b.forget_brick(b.ids[FILES[5]])
+
+
+def test_a_window_on_another_project_is_named_only_with_this_text_in_front(start: Any) -> None:  # noqa: F811
+    a, c = start("a", files=3), start("c", files=3)
+    (c.workspace_root / FILES[1]).write_text((a.workspace_root / FILES[1]).read_text())
+    for k in (a, c):
+        k.update_studio_config({"keep_taken_out": "off"})
+    ask(c)
+    c.mount_file(FILES[3])
+    ask(c)
+    take_out(c, FILES[:2])
+    ask(c)
+    assert "elsewhere" not in a.forget_brick(a.ids[FILES[0]]), "another text of the same name"
+    assert "(Studio, project “c”) has taken" in a.forget_brick(a.ids[FILES[1]])["elsewhere"]
+
+
 def test_a_kvdeck_that_has_ended_is_not_named(two: Any) -> None:
     a, b = two
     a.close()
@@ -282,7 +322,7 @@ def test_lines_that_are_gone_do_not_stay_for_the_other_chat(chat: Any, last: boo
 
 
 def test_forget_names_a_chat_and_what_it_says_of_it_is_true(chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chat has other names for the same files, and no Forget: it lets go of them when it ends."""
+    """A chat has other names for the same files. It lets go of them with /forget, or when it ends."""
     rt = chat()
     ad = HeliosAdapter(base_url="http://127.0.0.1:9")
     for name, does in (("_post", rt.server.post), ("list_engine_bricks", rt.server.bricks), ("stream_completion", rt.server.answer), ("metrics", rt.server.metrics)):
@@ -294,9 +334,33 @@ def test_forget_names_a_chat_and_what_it_says_of_it_is_true(chat: Any, tmp_path:
         brick = k.mount_file(FILES[1])["brick"]["id"]
         ask(k)
         line = k.forget_brick(brick)["elsewhere"]
-        assert "(chat, project “ws”)" in line and line.endswith("A chat lets go of it when it ends.") and "Forget it there" not in line
+        assert "(chat, project “ws”)" in line and line.endswith("otherwise it goes when the chat ends.") and f"In a chat that is /forget {FILES[1]};" in line and "Forget it there" not in line
         assert any(FILES[1] in h for h in rt.server.held)
         rt.close()
         assert not any(FILES[1] in h for h in rt.server.held)
+    finally:
+        k.close()
+
+
+@pytest.mark.parametrize("which, parked", [(1, True), (1, False), (3, True)], ids=["parked", "gone", "parked, the last one"])
+def test_forget_names_a_chat_that_has_the_file_no_more(chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: int, parked: bool) -> None:
+    """Parked at the server, or gone from there while other files of the chat stand behind its text."""
+    rt = chat()
+    rt.yoink_brick(FILES[which], keep_in_ram=parked)
+    turns(rt)
+    ad = HeliosAdapter(base_url="http://127.0.0.1:9")
+    for name, does in (("_post", rt.server.post), ("list_engine_bricks", rt.server.bricks), ("stream_completion", rt.server.answer), ("metrics", rt.server.metrics)):
+        monkeypatch.setattr(ad, name, does)
+    monkeypatch.setattr(ad, "health", lambda *a, **kw: {"ok": True, "live": True, "model_id": "m", "gpu_metrics": ad.metrics()})
+    ad._last_model_id = "m"
+    k = StudioKernel(tmp_path / "ws", adapter=ad)
+    try:
+        brick = {n: k.mount_file(n)["brick"]["id"] for n in (FILES[0], FILES[which])}
+        ask(k)
+        line = k.forget_brick(brick[FILES[which]])["elsewhere"]
+        assert "(chat, project “ws”) has taken" in line and line.endswith("otherwise it goes when the chat ends.")
+        assert "loaded too" in k.forget_brick(brick[FILES[0]])["elsewhere"] and rt.adapter.others_need is not None
+        note = next(p for p in (tmp_path / "home").rglob("on_server/*.json") if '"chat"' in p.read_text())
+        assert "it grows by the river" not in note.read_text() and json.loads(note.read_text())["behind"]
     finally:
         k.close()

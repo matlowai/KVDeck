@@ -296,7 +296,8 @@
   .memory-name { flex: 1 1 0; min-width: 0; padding: 3px 0; overflow: hidden; border: 0; background: none; color: var(--text-1); font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
   button.memory-name { cursor: pointer; }
   .memory-size { color: var(--text-2); font-variant-numeric: tabular-nums; }
-  .is-fixed .memory-size { margin-right: 52px; }
+  .is-fixed .memory-size { margin-right: 78px; }
+  .memory-gone { padding-top: 6px; color: var(--text-2); }
   .memory-act { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-2); font-size: 13px; cursor: pointer; }
   .memory-act:hover { background: var(--surface-2); color: var(--text-1); }
   .memory-act[aria-pressed="true"] { color: var(--emerald-hi); }

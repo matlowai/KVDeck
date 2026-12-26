@@ -291,6 +291,19 @@ def test_the_limit_is_seconds_at_the_speed_of_this_server(k: StudioKernel, serve
     assert as_text(server) == NAMES[1:]
 
 
+def test_an_answer_that_waited_for_others_says_nothing_about_the_speed(server: Server) -> None:
+    ad = HeliosAdapter(server.url)
+    ask_it = lambda q: list(ad.stream_completion("qwen4", [{"role": "user", "content": q * 50}]))  # noqa: E731
+    with ad._running("another"):
+        ask_it("one ")
+        assert not ad._read_speeds
+        first = ad.stream_completion("qwen4", [{"role": "user", "content": "two " * 50}])
+    list(first)
+    assert len(ad._read_speeds) == 1, "it was sent when the other one had ended"
+    ask_it("three ")
+    assert len(ad._read_speeds) == 2 and not ad._beside_others
+
+
 def test_an_unknown_speed_sends_no_text(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
     setting(k, "text")
     monkeypatch.setattr(HeliosAdapter, "reading_speed", lambda self: 0.0)

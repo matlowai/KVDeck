@@ -1,9 +1,10 @@
-"""Compiles loaded files of `kvdeck chat` again while nobody waits for an answer.
+"""What the files of `kvdeck chat` are compiled behind by the studio's rule: a new file at once, loaded ones again while nobody
+waits for an answer.
 
-Which file, and behind what, is the rule of the studio: `FrontStore.plan` in kvlink/studio/brick_fronts.py. A file is compiled
-again when a deleted line stands in its front, when it and a file much like it never read each other, when a file it shares
-wording with has left, or when a file in its front is hidden by now. One file at a time: a line typed meanwhile waits for
-that one at most.
+Which file, and behind what, is decided by `FrontStore.plan` in kvlink/studio/brick_fronts.py. A loaded file is compiled again
+when a deleted line stands in its front, when it and a file much like it never read each other, when a file it shares wording
+with has left, or when a file in its front is hidden by now. One file at a time: a line typed meanwhile waits for that one at
+most.
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ class QuietRepair:
         self._closed = False
         self._store = bf.FrontStore(None)
         self._repairs: dict[str, list[float]] = {}
+        self._made: dict[str, tuple[Any, dict[str, Any], dict[str, str]]] = {}  # brick -> how it was made, the same as a record, its texts
         self._failed: dict[tuple[str, str], int] = {}  # (brick, front) -> how often that compile failed
 
     @contextmanager
@@ -55,6 +57,12 @@ class QuietRepair:
         with self._lock:
             self._closed = True
             self._stop()
+
+    def forget(self) -> None:
+        """A file was forgotten: keep no text of it. The next plan is made of what is loaded then."""
+        with self._lock:
+            self._store = bf.FrontStore(None)
+            self._made.clear()
 
     def _stop(self) -> None:
         if self._timer is not None:
@@ -136,23 +144,69 @@ class QuietRepair:
             due = [i for i in recs if self._store.has_old_lines(recs[i], present, texts)]
             return {i: now[i] for i in due}, self._store.changed_before(due, bodies)
 
-    def _plan(self, **how: Any) -> tuple[dict[str, tuple[str, dict[str, Any]]], dict[str, str], dict[str, dict[str, Any]]]:
-        """The studio's plan for the files that are loaded now, the texts by hash, and the fronts the files have."""
+    def front_of_new(self, lid: str, body: str) -> tuple[tuple[tuple[str, str], ...], frozenset[str]]:
+        """What a file that is not loaded yet is compiled behind, as (name, text), and the files in it that have left. That is the
+        text the server read last, as far as it may be used, and behind it the loaded files that are missing there."""
+        with self._lock:
+            plan, texts, _ = self._plan(new=(lid, body), waiting=[], late_text=True)
+        rec = plan[lid][1]
+        return tuple((str(p["id"]), texts[p["sha"]]) for p in rec["files"]), frozenset(rec.get("left") or ())
+
+    def may_stay(self, lid: str, text: str) -> bool:
+        """Whether the text of a file that has left may go on standing in a front: nothing in it is hidden, cut out or changed by now."""
+        if not self._rt.tools.may_refresh(lid.partition("::")[0]):
+            return False
+        now = self._text_now(lid)
+        with self._lock:
+            return not self._store.has_old_lines({"files": [{"id": lid, "sha": bf.sha(text)}]}, {lid: bf.sha(now)}, {bf.sha(t): t for t in (text, now)})
+
+    def _text_now(self, lid: str) -> str:
+        """The text with which a file would be loaded now. Empty if it is gone or nobody can say what a cut leaves of it."""
+        try:
+            return self._rt.body_now(lid)
+        except (OSError, ValueError, RuntimeError):  # CutWaits is an OSError
+            return ""
+
+    def _record(self, handle: str, made: Any) -> tuple[dict[str, Any], dict[str, str]]:
+        """How a brick was made, as the studio notes it, and the texts by hash. Worked out once: a front holds all files before its own."""
+        have = self._made.get(handle)
+        if have is None or have[0] is not made:
+            texts: dict[str, str] = {}
+            files = [bf.piece_of({"id": lid, "file": lid.partition("::")[0]}, text, texts) for lid, text in made.front]
+            rec = bf.make_front(bf.piece_of({"id": bf.MAP_ID, "kind": "anchor"}, made.slot0, texts), files, made.body, texts)[1]
+            if made.left:
+                rec["left"] = sorted(made.left)
+            have = self._made[handle] = made, rec, texts
+        return have[1], have[2]
+
+    def _plan(
+        self, *, new: Optional[tuple[str, str]] = None, **how: Any,
+    ) -> tuple[dict[str, tuple[Any, dict[str, Any]]], dict[str, str], dict[str, dict[str, Any]]]:
+        """The studio's plan for the files that are loaded now, the texts by hash, and the fronts the files have. `new`: with
+        this file, as (name, text), behind them."""
         rt, texts = self._rt, {}
-        piece = lambda lid, text: bf.piece_of({"id": lid, "file": lid.partition("::")[0]}, text, texts)  # noqa: E731
-        first = lambda text: bf.piece_of({"id": bf.MAP_ID, "kind": "anchor"}, text, texts)  # noqa: E731
         seen = lambda lid: rt.tools.may_refresh(lid.partition("::")[0])  # noqa: E731
         made = {lid: c for lid, h in rt._handles.items() if (c := rt._compiled.get(h)) is not None}
-        loaded = [lid for lid in rt._mounted if lid in made and seen(lid)]
-        recs = {
-            lid: bf.make_front(first(made[lid].slot0), [piece(*p) for p in made[lid].front], made[lid].body, texts)[1] for lid in loaded
-        }
-        slot0 = first(rt._t0_text)
-        self._store.hold(recs, texts, {lid: bf.sha(c.body) for lid, c in made.items() if lid not in rt._mounted})
+        loaded = [lid for lid in rt._mounted if lid in made and seen(lid) and lid != (new or ("",))[0]]
+        recs = {}
+        for lid in loaded:
+            recs[lid], more = self._record(rt._handles[lid], made[lid])
+            texts.update(more)
+        in_use = set(rt._handles.values())
+        self._made = {h: kept for h, kept in self._made.items() if h in in_use}
+        slot0 = bf.piece_of({"id": bf.MAP_ID, "kind": "anchor"}, rt._t0_text, texts)
+        bodies = {lid: made[lid].body for lid in loaded}
+        others = {lid: bf.sha(c.body) for lid, c in made.items() if lid not in rt._mounted}
+        if new:
+            bodies[new[0]] = new[1]
+            for lid in {str(p["id"]) for rec in recs.values() for p in rec["files"]}.difference(rt._mounted):
+                now = self._text_now(lid) if seen(lid) else ""
+                others[lid] = bf.sha(now)
+                texts[others[lid]] = now
+        self._store.hold(recs, texts, others)
 
         def may_see(p: Mapping[str, Any], text: str) -> bool:
             return p["id"] == bf.MAP_ID or seen(str(p["id"]))
 
-        bricks = [{"id": lid, "file": lid.partition("::")[0]} for lid in loaded]
-        bodies = {lid: made[lid].body for lid in loaded}
+        bricks = [{"id": lid, "file": lid.partition("::")[0]} for lid in bodies]
         return self._store.plan(bricks, bodies, slot0, texts, may_see=may_see, joined_before=loaded, **how), texts, recs

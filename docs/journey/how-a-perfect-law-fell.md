@@ -186,7 +186,7 @@ On the lists that is 17.9 points more (95% range 8.7 to 28.2, whole projects dra
 
 What it costs and where it ends:
 
-- **One second at most, as KVDeck reckons it.** Asked alone, the first visible word came 0.3 seconds later in the middle of seven decks and 1.4 in the worst. With eight questions at once the first word came 2.5 to 3.2 seconds later in the middle.
+- **One second at most, as KVDeck reckons it.** Asked alone, the first visible word came 0.3 seconds later in the middle of seven decks and 1.4 in the worst. With eight questions at once the first word came 2.5 to 3.2 seconds later in the middle: the second is reckoned for the reading of one question, and the server reads the text for each of them. In a short run with ten files and longer texts (13,568 tokens) the first word came after 6.0 seconds in the middle when all eight had the text, and after 1.6 without it. We tried to share the second among all questions. Then the first word came after 1.7 seconds, but only 3 of 24 questions got the text, so most of the gain in the table would have been lost for many at once. We left it out.
 - **Above that second nothing has changed.** The files go along as they are stored, and the answer may still mix up old and new lines. In a deck of 120,000 tokens this is so for 83% of the places at which the changed file can stand (reckoned). In the table the eight files were loaded last, which is the good case.
 - **The files were cut** at about 2,000 tokens each. Longer ones reach the limit sooner.
 - **One set got worse:** near twins, where the old and the new line differ in one capital letter. Right 12 of 12 as stored and 7 of 12 as text: the new spelling was read into files that nobody had changed. It is one set, so it may be chance.
@@ -255,7 +255,7 @@ Right answers in these sessions, of 210: 195, 196 and 195 on December 22, and 19
 |---|---:|---:|
 | Storing three new files, about 400,000 tokens loaded | 34.9 s | **1.6 s** |
 | The same, about 150,000 tokens loaded | 11.3 s | **1.1 s** |
-| Exact facts right, of 1,930 | 97.0% | 96.9% |
+| Exact facts right (965 facts, each asked twice each way: 1,930 answers) | 97.0% | 96.9% |
 
 The seconds are the middle of 28 rounds each. In one session through Studio with another project of that size, the first new file after two had left took 1.0 second instead of 20. A real loss of more than 1.3 points in 100 is unlikely (95%), and more than 2.8 in the smaller decks.
 
@@ -267,7 +267,7 @@ The seconds are the middle of 28 rounds each. In one session through Studio with
 - **Only facts asked by name were counted.** In the 20 questions about the game, free answers held 1.4 false side statements each, before 1.05. That can be chance too, and we did not ask again.
 - **Right answers were not counted** with several people at once, with a changed file in front, with files that come back, or in long conversations. That the program does the right thing there is tested without a model, and in a few short sessions with one.
 - **A new file can remember something of files that had left before it came.** Hide or forget such a file, and all that was read behind it is stored again with the next question. In that session the question waited 26 seconds for it.
-- **`kvdeck chat` in the terminal does not do this yet.** There a new file goes behind the loaded files, as before.
+- **`kvdeck chat` in the terminal does the same,** by the same code, since later that day. In one session with 400,000 tokens loaded, the first new file after two had left took 1.6 seconds instead of 19.5. Two things are stricter there: the text of a file that has left stands in front of a new one only while the file on your disk still has every line of it, and a file taken out of the project leaves no text behind for the next new one. Right answers were not counted there again.
 
 ## What we took from it
 
