@@ -634,6 +634,19 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="keep_taken_out",
+        group="keystone",
+        label="Keep files that you take out ready",
+        kind="select",
+        default="few",
+        choices=("all", "few", "off"),
+        description=(
+            "Files that you take out can stay on the model server, so that they are there at once when they come back. all: as many as it "
+            "has room for, also those of your other conversations; they leave first when you or others need the room. few: the last eight. off: they "
+            "leave at once and are read again; for a server that you share with programs that count its free memory before they start."
+        ),
+    ),
+    ConfigField(
         key="agent_commands",
         group="keystone",
         label="Commands of the coding agent",

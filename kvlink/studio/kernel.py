@@ -85,6 +85,7 @@ from kvlink.studio.adapters import (
     validate_loop_breaker_mode,
     validate_loop_detector_profile,
     validate_sigkv_excise_mode,
+    was_no_place,
 )
 from kvlink.studio.agent_gateway import (
     AgentTelemetryLog,
@@ -110,6 +111,7 @@ from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_pl
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
 from kvlink.studio import agent_runs, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio.kept import Kept
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
@@ -697,7 +699,7 @@ class StudioKernel:
         self._told_left_out: dict[str, str] = {}  # conversation -> the last line about old answers that no model gets
         self._not_forgotten: dict[str, str] = {}  # brick versions that the model server still holds after a Forget -> title
         self.step_ms: deque[float] = deque(maxlen=50)  # how long the last steps took that ended with a tool call
-        self._parked: dict[str, str] = {}  # taken-out bricks still on the model server, oldest first: id -> handle
+        self._parked: dict[str, str] = {}  # bricks that left the deck and are still on the model server: id -> handle (kept.py)
         self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
         self._front_timer: Optional[threading.Timer] = None
         self._front_lock = threading.RLock()  # one repair at a time
@@ -953,6 +955,7 @@ class StudioKernel:
         self.undo_stack = self.undo_kept.load()
         self.undo_kept.keep(look=True)  # a rule may have come meanwhile
         self.on_card = OnCard(self)
+        self.kept = Kept(self)
         self._fronts.tidy(keep={*self.vault_bricks, *self.deck.ids(), bf.MAP_ID, "t0_repo_anchor"})
         self.record = Record(self)
         self.forget_left = ForgetLeft(self)
@@ -3299,6 +3302,8 @@ class StudioKernel:
         self._sync_reflection_monitors(vals)
         self._sync_gateway_config(vals)
         self._follow_saves()
+        if "keep_taken_out" in updated_keys:
+            self.kept.look()
         self.record.follow()
         self.emit("state_sync", {"reason": "studio_config_updated", "updated": res["updated"]})
         return {"ok": True, **self.get_studio_config(), "updated": res["updated"], "applied_live": res["applied_live"], "requires_restart": res["requires_restart"]}
@@ -7342,7 +7347,8 @@ class StudioKernel:
             if not room.known or said.get("flare_pending_requests") or int(said.get("flare_active_requests") or 0) > OnSave.MOST_BESIDE:
                 raise NotNow
             answer = room.for_answer(getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS))
-            if room.for_bricks(self._files_on_card()) + answer > room.free:  # as `make_room` counts for a question
+            want = room.for_bricks(self._files_on_card()) + answer  # as `make_room` counts for a question
+            if want > room.free and want > self.kept.give(want, room).free:
                 raise NotNow
 
         with self._chat_scope(tid):
@@ -8445,7 +8451,7 @@ class StudioKernel:
         sync_res = self._try_sync_kv_nonfatal()
         with self._lock:
             here = {b["id"] for b in self.active_bricks} | set(self.vault_bricks)
-            in_use = {h for i, h in (*self._active_helios_ids.items(), *self._parked.items()) if i not in hit}
+            in_use = {h for i, h in (*self._active_helios_ids.items(), *self._parked.items()) if i not in hit} | set(self._spares)
         if isinstance(self.adapter, HeliosAdapter):
             for i in here:  # versions that swarm lanes made: nobody holds them, and the file may stand in their fronts
                 answers[i] = self._drop_on_server(i)
@@ -10018,15 +10024,16 @@ class StudioKernel:
         return {"ok": True, "brick_id": brick_id, "pinned": pinned}
 
     def _park(self, brick: Mapping[str, Any]) -> dict[str, Any]:
-        """Leave a taken-out brick on the model server, joined to nothing, and let go of the oldest above the limit."""
+        """Leave a taken-out brick on the model server, joined to nothing, until somebody needs the room (see kept.py)."""
         handle = str(brick.get("helios_brick_id") or "")
-        if not handle or not self._adapter_holds_kv():
+        if not handle or not self._adapter_holds_kv() or not self.kept.on():
             return self.adapter.evict_brick(brick["id"])
         with self._lock:
             self._parked.pop(brick["id"], None)
             self._parked[brick["id"]] = handle
+            self.kept.left(handle)
             mine = [i for i in self._parked if i != bf.MAP_ID and not (self.vault_bricks.get(i) or {}).get("fetched")]  # the others stay until room is needed
-            over = [self._parked.pop(i) for i in mine[: -bf.KEEP_TAKEN_OUT]]
+            over = [self._parked.pop(i) for i in mine[: -bf.KEEP_TAKEN_OUT]] if self.kept.few() else []
         for h in over:
             self.adapter.evict_brick(h)
         return {"ok": True, "status": 200, "evicted": 0, "kept": True}
@@ -10041,10 +10048,12 @@ class StudioKernel:
     def _parked_handles(self, plan: Optional[_ReaderPlan]) -> list[str]:
         """Handles to hold on to, without those that were put back, forgotten or lost by the server."""
         with self._lock:
-            out = {*self.vault_bricks, *({bf.MAP_ID} - set(self._active_helios_ids))}
+            good = self.kept.may_stay(self._parked.values())
             self._parked = {
                 i: h for i, h in self._parked.items()
-                if i in out and (plan is None or plan.resident is None or h in plan.resident)
+                if i not in self._active_helios_ids and good.get(h, i in self.vault_bricks or i == bf.MAP_ID)
+                and (h not in self.kept.made or i in self.vault_bricks or self.kept.remembered(i, self.kept.made[h].front))
+                and (plan is None or plan.resident is None or h in plan.resident)
             }
             return list(self._parked.values())
 
@@ -10072,23 +10081,24 @@ class StudioKernel:
 
     def _keep_spare(self, brick_id: str, handle: Optional[str]) -> None:
         """Note the handle a brick had until now, before another front takes its place."""
-        rec = self._fronts.recs.get(brick_id)
-        if handle and rec and isinstance(self.adapter, HeliosAdapter):  # other backends hold one version of a brick
-            self._spares.pop(handle, None)
-            self._spares[handle] = (brick_id, str(rec["front"]), str(rec["body"]))
+        made, rec = self.kept.made.get(str(handle)), self._fronts.recs.get(brick_id)
+        if handle and (made or rec) and self.kept.on() and isinstance(self.adapter, HeliosAdapter):  # other backends hold one version of a brick
+            self._spares[handle] = (brick_id, made.front, made.body) if made else (brick_id, str(rec["front"]), str(rec["body"]))
+            self.kept.left(handle)
 
     def _spare_handles(self, plan: _ReaderPlan) -> list[str]:
-        """Handles of second versions to hold on to: only for bricks still here, with the text they have now, and only
-        while their front is remembered. A forgotten, hidden, cut or edited text is let go here."""
+        """Handles of second versions to hold on to: only with the text that the file has now, and only while their front is
+        remembered. A forgotten, hidden, cut or edited text is let go here."""
         with self._lock:
             use = {*self._active_helios_ids.values(), *self._parked.values()}
-            fronts = {(i, r["front"]) for i, rows in self._fronts.older.items() for r in rows}
-            kept = {
+            good = self.kept.may_stay(self._spares)
+            self._spares = {
                 h: v for h, v in self._spares.items()
-                if h not in use and v[:2] in fronts and (plan.resident is None or h in plan.resident or h in plan.handles)
-                and (v[0] in self.vault_bricks or self._joined_bodies.get(v[0]) == v[2])
+                if h not in use and self.kept.remembered(*v[:2]) and self.kept.second(self._active_helios_ids.get(v[0]) or self._parked.get(v[0]), v[1]) and (plan.resident is None or h in plan.resident or h in plan.handles)
+                and good.get(h, v[0] in self.vault_bricks or v[0] in self._joined_bodies) and self._joined_bodies.get(v[0], v[2]) == v[2]
             }
-            self._spares = dict(list(kept.items())[-bf.KEEP_SPARES :])
+            if self.kept.few():
+                self._spares = dict(list(self._spares.items())[-bf.KEEP_SPARES :])
             return list(self._spares)
 
     def sync_kv(
@@ -10130,6 +10140,8 @@ class StudioKernel:
         narrowed = view is not None and (view.horizon_rank is not None or view.strip_summaries)
         plan = adapter.begin_plan() if isinstance(adapter, HeliosAdapter) and not narrowed else None
         published = None
+        if plan is not None:
+            plan.making = self.kept.before_compile
         self._note_lost(plan.resident if plan else None)
         with self._lock:
             self._syncs += 1
@@ -10140,6 +10152,7 @@ class StudioKernel:
                     if self.bus_revision != result["bus_revision"] or self.adapter is not adapter:
                         self._last_sync_fast_key = None
                         raise RuntimeError("Studio bus changed before Helios publication")
+                    self.kept.follow(result["brick_meta"], plan.resident)
                     published = [m["helios_brick_id"] for m in result["brick_meta"]] + [
                         *self._parked_handles(plan), *self._spare_handles(plan)
                     ]
@@ -10158,17 +10171,19 @@ class StudioKernel:
             if getattr(self._doing, "repair", False):  # the old brick is still good: for a better place no file leaves the card
                 raise
             if narrowed or not isinstance(adapter, HeliosAdapter):  # only what is kept beside the deck can go
-                with self._lock:
-                    kept, self._parked, self._spares = {*self._parked.values(), *self._spares}, {}, {}
-                if not kept:
+                if not (kept := self.kept.handles()):
                     raise
+                self.kept.drop(kept)
             else:
                 refused += 1
         except RuntimeError as e:
-            if narrowed or tries <= 1 or "Studio bus changed" not in str(e) or (override_bricks is not None and self._room_moves == moved):
+            if was_no_place(e) and isinstance(adapter, HeliosAdapter) and self.kept.make_a_place():
+                refused, override_bricks = 0, override_bricks if narrowed else None
+            elif narrowed or tries <= 1 or "Studio bus changed" not in str(e) or (override_bricks is not None and self._room_moves == moved):
                 raise
-            tries -= 1  # a loaded file changed meanwhile (a command of the agent, another window), or another question made room
-            override_bricks, refused = None, 0
+            else:
+                tries -= 1  # a loaded file changed meanwhile (a command of the agent, another window), or another question made room
+                override_bricks, refused = None, 0
         finally:
             with self._lock:
                 self._syncs -= 1
@@ -10176,8 +10191,10 @@ class StudioKernel:
                 plan.adapter.finish_plan(plan, self, published)
                 if published is not None:
                     self._drop_old_copies()
+                    self.kept.tidy()
                     if override_bricks is None:
                         self.on_card.joined()
+                    self.kept.wake()
             self._follow_saves()
         if refused:
             override_bricks = None  # they are on the bus by now, and some of them leave it
@@ -10221,7 +10238,8 @@ class StudioKernel:
     ) -> Iterator[None]:
         """Before a question goes out: files that it needs come back, and the rest makes room for them.
 
-        `said`: the server's numbers, if the caller has just read them. Else they are read only while something is aside.
+        `said`: the server's numbers, if the caller has just read them. Else they are read only while something is aside or
+        kept without being loaded.
         While something is aside, no other question moves files until the bricks of this one are joined.
         """
         self._room_lock.acquire()
@@ -10235,7 +10253,7 @@ class StudioKernel:
                 self._asked_in_a_row += key not in self._needed_now  # not for every round
                 self._needed_now[key] = needed
             self._touch(sorted(needed))
-            if said is not None or aside:
+            if said is not None or aside or self.kept.handles():
                 self.call_back(back, view)
                 self.make_room(said, answer)
             if not any(b.get("aside") for b in list(self.vault_bricks.values())):
@@ -10280,14 +10298,6 @@ class StudioKernel:
         here = wanted & self.loaded_files(self.resolve_view(None, actor="human"))
         return {"ok": True, "back": sorted(here), "text": full_card.back_text(len(here), len(wanted))}
 
-    def _let_go_of_spares(self, adapter: HeliosAdapter) -> bool:
-        """What nobody misses: second versions and taken-out bricks that are kept on the card. False if there was nothing."""
-        with self._lock:
-            kept, self._parked, self._spares = {*self._parked.values(), *self._spares}, {}, {}
-        if kept:
-            adapter.let_go(self, kept)
-        return bool(kept)
-
     def room_for_one_more(self, tokens: int) -> bool:
         """Would a file of this size fit beside all that is loaded, so that the next question moves nothing out of the way?"""
         adapter = self.adapter
@@ -10304,15 +10314,16 @@ class StudioKernel:
                 want = room.for_bricks([*self._files_on_card(), {"tokens": tokens}]) + room.for_answer(self.default_max_tokens) if room.known else 0
                 if not room.known or want <= room.free:
                     return True
-                if not again or not self._let_go_of_spares(adapter):
+                if not again or not self.kept.handles():
                     break
+                self.kept.give(want, room)
         return False
 
     def make_room(self, said: Optional[Mapping[str, Any]] = None, answer: int = 0, refused: int = 0) -> None:
         """Take files off a full card until the question fits. Tells it in one line with a way back.
 
-        First what nobody misses: second versions and taken-out bricks that are kept on the card. Then the longest unused
-        files. `refused`: so often the server has just said no; then something has to leave, whatever the numbers say.
+        First what nobody has loaded and is only kept on the card, as much of it as is needed. Then the longest unused files.
+        `refused`: so often the server has just said no; then something has to leave, whatever the numbers say.
         """
         adapter = self.adapter
         if not isinstance(adapter, HeliosAdapter) or not self._adapter_holds_kv():
@@ -10327,10 +10338,13 @@ class StudioKernel:
             want = must + room.for_answer(answer) if room.known else 0
             if want <= room.free and not refused:
                 return
-            if self._let_go_of_spares(adapter):
-                room = full_card.Room(adapter.metrics())
+            if some := len(self.kept.handles()):  # every refusal costs seconds: half of them, and all the next time
+                room = self.kept.give(want, room, at_least=-(-some // 2) if refused == 1 and room.known else some if refused else 0)
                 if want <= room.free or not room.known:
                     return
+            before, room = room, self.kept.neighbours.take(adapter, want, room, at_least=int(refused > 0))
+            if room is not before and (want <= room.free or not room.known):
+                return
             loaded = self._files_on_card()
             with self._lock:
                 newest = max((b["id"] for b in loaded), key=lambda i: self._used.get(i, 0), default=None)
@@ -10368,6 +10382,13 @@ class StudioKernel:
                     self._too_much.setdefault(own, set()).update(ids)
             if leave:
                 self._put_aside(adapter, leave, full_card.too_much_text(len(leave)) if too_much else "")
+
+    def free_for(self, want: int) -> None:
+        """Let go of what nobody has loaded, here and in other KVDecks on this computer, as far as so many pages need it."""
+        if isinstance(self.adapter, HeliosAdapter):
+            room = self.kept.give(want, full_card.Room(self.adapter.metrics()))
+            self.kept.neighbours.take(self.adapter, want, room)
+            self._metrics_cache_ts = 0.0
 
     def _put_aside(self, adapter: HeliosAdapter, bricks: Sequence[Mapping[str, Any]], text: str = "") -> None:
         """Out of the deck: into the computer's memory if its reserve allows it, else as text that is compiled when needed."""
@@ -10717,6 +10738,8 @@ class StudioKernel:
                 with self._lock:
                     self._active_brick_keys[b["id"]] = cur_key
                     self._handle_keys[new_hid] = cur_key
+                    if str(b["id"]) in fronts:
+                        self.kept.note(new_hid, b, fronts[str(b["id"])][1])
 
                 if is_patch_pending or content_changed:
                     mutated_indices.append(slot_idx)
@@ -10915,7 +10938,8 @@ class StudioKernel:
                 }
                 if fronts:
                     taken_out = {  # and what is in the deck, but goes along as plain text
-                        str(b["id"]): _format_brick_body(b) for b in (*self.vault_bricks.values(), *self.active_bricks)
+                        # as in `_whole_pages`, or a file that names one of the chat's own signs looks as if a line of it were gone
+                        str(b["id"]): _sanitize_brick_body_text(_format_brick_body(b)) for b in (*self.vault_bricks.values(), *self.active_bricks)
                         if b.get("id") and b.get("content") and not bf.is_private(b)
                     }
                     others = {i: bf.sha(t) for i, t in taken_out.items() if i not in self._joined_bodies}
@@ -18708,6 +18732,7 @@ class StudioKernel:
                     b.pop(key, None)
             self.bus_revision += 1
 
+        self.kept.clear()
         if isinstance(previous, HeliosAdapter):
             previous.release_reader(self)
         health = self.adapter.health()
@@ -19165,12 +19190,14 @@ class StudioKernel:
                 self._front_timer.cancel()
             self._parked.clear()
             self._spares.clear()
+        self.kept.close()
         self.on_save.close()
         self._fronts.close()
         try:
-            self.evict_mounted_bricks()
+            clean = bool(self.evict_mounted_bricks().get("ok"))
         except Exception:
-            pass
+            clean = False
+        self.kept.neighbours.close(clean)
         self.on_card.note()
         self.record.close()
         for attr in ("time_machine", "mem_search", "catalog"):

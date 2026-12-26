@@ -1,0 +1,470 @@
+"""Files that left the deck stay on the model server as long as nobody needs the room.
+
+Taking a file out, opening another conversation, undoing a step: the brick stays, joined to nothing, and is there at once when
+the file comes back. How many stay is no number of ours, the server's free pages say it. Whoever needs room gets theirs first,
+the one unused for longest first, before anything that is loaded: a question, an answer, a file that is read, and others at the
+same server. What a file held before it was changed, hidden or deleted is let go as soon as that is seen.
+
+Others are thought of in two ways. Room for a long answer and for one copy of all text that is loaded there, by whomever, always
+stays free; that is what a question of theirs asks for. And KVDecks of one person on one computer tell each other in a folder what
+nobody uses (`Neighbours`), so that one takes that before it puts away a file of its own person. The same folder says what a killed
+KVDeck has left on the server.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Optional, Sequence
+
+from kvlink.studio import brick_fronts as bf, full_card
+from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, HeliosAdapter, _sanitize_brick_body_text
+
+if TYPE_CHECKING:
+    from kvlink.studio.kernel import StudioKernel
+
+# A timer, because the server tells nobody when others need room. A request that finds the card full is sent again for nearly
+# eight seconds (`adapters.BUSY_PAUSES`), so with a look every two seconds it gets through. Runs only while something is kept.
+LOOK_S = 2.0
+
+
+_HEAD = re.compile(r"^### (?:FILE|BRICK): .*$", re.M)  # written by KVDeck before every file
+
+
+class Made:
+    """What a brick on the server was made of."""
+
+    __slots__ = ("brick", "front", "body", "pieces", "seen", "good", "same")
+
+    def __init__(self, brick: Mapping[str, Any], rec: Mapping[str, Any]) -> None:
+        self.brick, self.front, self.body, self.pieces = dict(brick), str(rec["front"]), str(rec["body"]), [rec["slot0"], *rec["files"]]
+        self.seen: Any = None  # the rules and files at the last look, and what was found
+        self.good, self.same = True, None
+
+
+class Kept:
+    """The books are `kernel._parked` (brick -> handle) and `kernel._spares` (handles of second versions)."""
+
+    def __init__(self, kernel: StudioKernel) -> None:
+        self._k = kernel
+        self.made: dict[str, Made] = {}  # for every joined and every kept handle
+        self._since: dict[str, float] = {}  # handle -> when it was joined last
+        self._deck: dict[str, str] = {}  # brick -> handle, as joined last
+        self._looked: dict[tuple[str, str], Any] = {}  # piece of a front -> what the last look at its file found
+        self._missed: Optional[int] = None  # the server's count at the last look, see `adapters.NO_PLACE`
+        self._thread: Optional[threading.Thread] = None
+        self._end = threading.Event()
+        self.neighbours = Neighbours(kernel.state_dir / "on_server" if kernel.auto_persist else None)
+
+    # -- which
+
+    def on(self) -> bool:
+        return self._k.config_store.get("keep_taken_out") != "off"
+
+    def few(self) -> bool:
+        """Only the last ones of this conversation, `bf.KEEP_TAKEN_OUT` and `bf.KEEP_SPARES`, however much room there is."""
+        return self._k.config_store.get("keep_taken_out") == "few"
+
+    def handles(self) -> list[str]:
+        """The one unused for longest first. The list of names in slot 0 goes last: all others stand behind it."""
+        k = self._k
+        with k._lock:
+            top, joined = k._parked.get(bf.MAP_ID), set(k._active_helios_ids.values())
+            coming = {str(b["id"]) for b in k.active_bricks}  # on its way back into the deck
+            of = {**{h: i for i, h in k._parked.items()}, **{h: v[0] for h, v in k._spares.items()}}
+            return sorted((h for h in of if h not in joined), key=lambda h: (h == top, of[h] in coming, self._since.get(h, 0.0)))
+
+    def follow(self, joined: Iterable[Mapping[str, Any]], resident: Optional[Collection[str]]) -> None:
+        """The deck is joined. What was joined before and is not now stays on the server, however it left the deck."""
+        k, now, on, few = self._k, time.monotonic(), self.on(), self.few()
+        with k._lock:
+            here = {str(m["id"]): str(m["helios_brick_id"]) for m in joined}
+            away = getattr(k.adapter, "_away", ())
+            for i, h in self._deck.items():
+                m = self.made.get(h)
+                if h in here.values() or h in k._spares or m is None or bf.is_private(m.brick) or not on or few:
+                    continue
+                self._since[h] = now
+                if k._parked.get(i) == h or resident is not None and h not in resident or h in away:
+                    continue
+                if other := here.get(i) or k._parked.get(i):
+                    if self.second(other, m.front):
+                        k._spares[h] = (i, m.front, m.body)
+                else:
+                    k._parked[i] = h
+            self._deck = here
+
+    def second(self, handle: Optional[str], front: str) -> bool:
+        """Whether a version with this front is another one than that brick, which is loaded or kept."""
+        return handle is None or (m := self.made.get(handle)) is None or m.front != front
+
+    def note(self, handle: str, brick: Mapping[str, Any], rec: Mapping[str, Any]) -> None:
+        if handle not in self.made:
+            self.made[handle] = Made(brick, rec)
+
+    def tidy(self) -> None:
+        k = self._k
+        with k._lock:
+            alive = {*k._active_helios_ids.values(), *k._parked.values(), *k._spares}
+            self.made = {h: m for h, m in self.made.items() if h in alive}
+            self._since = {h: t for h, t in self._since.items() if h in alive}
+
+    def left(self, handle: str) -> None:
+        self._since[handle] = time.monotonic()
+
+    # -- may it stay
+
+    def remembered(self, brick_id: str, front: str) -> bool:
+        """Whether this version would be found again: by the deck, as a second version, or by another conversation."""
+        store = self._k._fronts
+        rows = (store.recs.get(brick_id), *store.older.get(brick_id, ()), *(t.get(brick_id) for t in list(store.threads.values())))
+        return any(r is not None and r["front"] == front for r in rows)
+
+    def may_stay(self, handles: Iterable[str]) -> dict[str, bool]:
+        """Whether models may see the files and all that was read before them, the files are on disk as they were read, and no
+        line is gone that stood before them."""
+        k = self._k
+        rules = (*(k.guardrails._stamp(p) for p in (k.guardrails.floor_path, k.guardrails.policy_path)), k._cuts.look(), k.active_lens_id, k.bus_revision)
+        view, out = k.resolve_view(None, actor="agent"), {}
+        stamps: dict[str, Any] = {}
+        fits: dict[int, bool] = {}  # pieces are shared: nearly every file stands before all later ones
+        looked: dict[tuple[str, str], Any] = {}
+
+        def stamp(names: Iterable[str]) -> tuple[Any, ...]:
+            for name in names:
+                if name not in stamps:
+                    try:
+                        st = os.stat(k.workspace_root / name)
+                        stamps[name] = st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+                    except OSError:
+                        stamps[name] = None
+            return tuple(stamps[n] for n in names)
+
+        def fit(p: Mapping[str, Any]) -> bool:
+            if (found := fits.get(id(p))) is None:
+                names, key = _names(p), (str(p["id"]), str(p["sha"]))
+                now, was = (rules, stamp(names)), looked.get(key) or self._looked.get(key)
+                if was is None or was[0] != now:
+                    text = k._fronts.text(key[1])
+                    lines = was[2] if was and was[0][1] == now[1] and was[0][0][2] == rules[2] else text is not None and self._lines_there(text, names)
+                    was = now, lines and k._piece_visible(p, str(text), view), lines
+                looked[key] = was
+                found = fits[id(p)] = was[1]
+            return found
+
+        with k.guardrails.one_look():
+            for h in handles:
+                m = self.made.get(h)
+                if m is None:
+                    continue
+                mine = _names(m.brick)
+                files = stamp(mine)
+                if m.seen != (rules, files):
+                    good = all(k.is_path_visible_in_view(f, view, content=str(m.brick.get("content") or "")) for f in mine)
+                    if good and mine and (m.same is None or m.seen is None or m.seen[1] != files or m.seen[0][2] != rules[2]):
+                        try:
+                            same = k._made_anew(m.brick)["content"] == m.brick.get("content")
+                        except Exception:  # not there, or a cut that does not fit
+                            same = False
+                        # some excerpts cannot be made again from the file: they stay until it changes
+                        good = same or m.same is None and m.brick["id"] in k.vault_bricks and None not in files
+                        m.same = same
+                    m.seen, m.good = (rules, files), good
+                out[h] = m.good and all(map(fit, m.pieces))
+        self._looked = looked
+        return out
+
+    def _lines_there(self, text: str, names: Sequence[str]) -> bool:
+        """Whether these files still have every line of a text that was made of them. One that is not on disk has lost none."""
+        k, now = self._k, []
+        for name in names:
+            try:
+                now.append(k.as_model_reads(name, k._whole_text(name)))
+            except OSError:
+                return True
+            except Exception:  # a cut that does not fit
+                return False
+        return not names or bf.all_lines(_HEAD.sub("", text)) <= bf.all_lines(_sanitize_brick_body_text("\n".join(now)))
+
+    # -- room
+
+    def give(self, want: int, room: full_card.Room, at_least: int = 0) -> full_card.Room:
+        """Let go until so many pages are free, but not more than that takes. Returns the server's numbers of afterwards."""
+        k = self._k
+        while order := self.handles():
+            short, states = want - room.free if room.known else 0, self._states_short(room)
+            if short <= 0 and states <= 0 and at_least <= 0:
+                break
+            gone: list[str] = []
+            for h in order:
+                if short <= 0 and len(gone) >= max(states, at_least):
+                    break
+                gone.append(h)
+                m = self.made.get(h)
+                short -= room.state + (full_card.pages_of(m.brick, room.page) if m and room.page else 0)
+            self.drop(gone)
+            at_least -= len(gone)
+            room = full_card.Room(k.adapter.metrics())
+        return room
+
+    def gives(self, room: full_card.Room) -> int:
+        """Pages that come free if all of it leaves, for one who asks how much can still be loaded."""
+        return sum(room.state + (full_card.pages_of(m.brick, room.page) if (m := self.made.get(h)) else 0) for h in self.handles())
+
+    def _states_short(self, room: full_card.Room) -> int:
+        """Every brick takes one of the server's places for states too, and a request needs some."""
+        spare = room.slots // full_card.SPARE_SHARE
+        if room.free_slots is None or room.free_slots >= spare:
+            return 0  # the rest may be idle ones, which the server takes back by itself; the list tells
+        rows = self._k.adapter.brick_rows() or {}
+        return sum(r.get("tier", "vram") == "vram" and not r.get("state_stripped") for r in rows.values()) - (room.slots - spare)
+
+    def for_all(self, room: full_card.Room) -> int:
+        """Pages that stay free for the next question of anybody: its answer, and a copy of the text that is loaded. Of the text
+        of all, because two people may ask at the same moment."""
+        k = self._k
+        own = room.for_bricks([b for b in k._files_on_card() if b.get("helios_brick_id")])
+        kept = sum(full_card.pages_of(m.brick, room.page) for h in self.handles() if (m := self.made.get(h)))
+        spare = self.neighbours.tokens(getattr(k.adapter, "base_url", ""), but=self.handles())
+        everybody = 0 if room.held is None else room.held - kept - sum(-(-n // room.page) for n in spare)
+        return room.for_answer(getattr(k, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)) + max(own, everybody)
+
+    def before_compile(self, brick_id: str) -> None:
+        """A file is about to be read by the server. To be refused costs eight seconds, so room is made first."""
+        k = self._k
+        if not self.handles():
+            return
+        room = full_card.Room(k.adapter.metrics())
+        if room.known:
+            with k._lock:
+                new = [{"tokens": b.get("tokens")} for b in k.active_bricks if b["id"] == brick_id]
+            self.give(self.for_all(room) + room.for_bricks(new), room)
+
+    def make_a_place(self) -> bool:
+        """The server had no place for the state of a new brick. Half of what is kept leaves, or what neighbours keep. False: there
+        is nothing; a file of the person does not leave for this, because the error can have another reason."""
+        k = self._k
+        if some := len(self.handles()):
+            self.give(0, full_card.Room(k.adapter.metrics()), at_least=-(-some // 2))
+            return True
+        room = full_card.Room(k.adapter.metrics())
+        return self.neighbours.take(k.adapter, 0, room, at_least=1) is not room
+
+    def drop(self, handles: Collection[str]) -> None:
+        """These leave the server, unless another KVDeck on the same project has them loaded."""
+        k, gone = self._k, set(handles)
+        if not gone:
+            return
+        with k._lock:
+            for i in [i for i, h in k._parked.items() if h in gone]:
+                del k._parked[i]
+            for h in gone:
+                k._spares.pop(h, None)
+                self.made.pop(h, None)
+                self._since.pop(h, None)
+        if isinstance(k.adapter, HeliosAdapter):
+            k.adapter.drop_now(k, gone, but=self.neighbours.loaded(k.adapter.base_url))
+
+    def clear(self) -> None:
+        """Another server: what this one held is not there."""
+        with self._k._lock:
+            for books in (self._k._parked, self._k._spares, self.made, self._since, self._deck):
+                books.clear()
+
+    # -- the look
+
+    def look(self) -> None:
+        k = self._k
+        if not isinstance(k.adapter, HeliosAdapter):
+            return
+        handles = self.handles()
+        self.drop(handles if not self.on() else [h for h, good in self.may_stay(handles).items() if not good])
+        if self.handles() and not k._syncs and k._room_lock.acquire(blocking=False):  # else somebody is making room just now
+            try:
+                room = full_card.Room(k.adapter.metrics())
+                if room.known:
+                    want = self.for_all(room)
+                    # Somebody at the server found no place for a state since the last look: half of it goes. With much more free
+                    # than needed the count rises too, for states that a server only likes to have.
+                    missed = self._missed is not None and room.no_place > self._missed and room.free < 2 * want
+                    self._missed = room.no_place
+                    self.give(want, room, at_least=-(-len(self.handles()) // 2) if missed else 0)
+            finally:
+                k._room_lock.release()
+        self.tell()
+
+    def tell(self) -> None:
+        """For the other KVDecks here, and what is left if this one is killed."""
+        k = self._k
+        if not isinstance(k.adapter, HeliosAdapter):
+            return
+        kept = self.handles()
+        with k.adapter._reader_lock:
+            held = k.adapter._managed | k._in_memory
+        rows = [[h, int(m.brick.get("tokens") or 0) if (m := self.made.get(h)) else 0] for h in kept]
+        self.neighbours.write(k.adapter.base_url, rows, sorted(held - set(kept)))
+
+    def wake(self) -> None:
+        """After every join. Costs nothing while nothing is kept."""
+        self.tell()
+        with self._k._lock:
+            if self._thread is None and not self._end.is_set() and self.handles():
+                self._thread = threading.Thread(target=self._run, name="kvdeck-kept", daemon=True)
+                self._thread.start()
+
+    def _run(self) -> None:
+        while not self._end.wait(LOOK_S):
+            with contextlib.suppress(Exception):  # the server is away for a moment: with the next look
+                self.look()
+            with self._k._lock:
+                if not self.handles():
+                    self._thread = None
+                    return
+
+    def close(self) -> None:
+        self._end.set()
+        thread = self._thread
+        if thread and thread is not threading.current_thread():
+            thread.join(3.0)
+
+
+def _names(brick: Mapping[str, Any]) -> list[str]:
+    named = (brick.get("file") or brick.get("source_file"), *(brick.get("members") or ()))
+    return [str(f) for f in named if f]
+
+
+class Neighbours:
+    """KVDecks of this person on this computer: what each has on which server, one note for each.
+
+    A note belongs to a living KVDeck as long as its lock is held; the system lets go of it when the program ends, however it
+    ends. In the notes are names of bricks, never texts. Without file locks (Windows) there are no notes.
+    """
+
+    def __init__(self, folder: Optional[Path]) -> None:
+        self._folder, self._name, self._lock, self._said = folder, f"{os.getpid()}_{secrets.token_hex(4)}", None, ""
+        self._mutex = threading.Lock()
+
+    def _claim(self, path: Path) -> Optional[int]:
+        fd = None
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+            bf.fcntl.flock(fd, bf.fcntl.LOCK_EX | bf.fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if fd is not None:
+                os.close(fd)
+            return None
+
+    def write(self, server: str, kept: list[list[Any]], loaded: list[str]) -> None:
+        said = json.dumps({"server": server, "kept": kept, "loaded": loaded})
+        with self._mutex:
+            if self._folder is None or bf.fcntl is None or said == self._said or not (self._lock or kept or loaded):
+                return
+            with contextlib.suppress(OSError):  # a full disk is no reason to refuse a question
+                if self._lock is None:
+                    self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    self._lock = self._claim(self._folder / f"{self._name}.lock")
+                if self._lock is not None:
+                    bf.FrontStore._write(self._folder / f"{self._name}.json", said.encode("utf-8"))
+                    self._said = said
+
+    def _others(self, server: str) -> list[tuple[Path, dict[str, Any]]]:
+        found = []
+        if self._folder is None or bf.fcntl is None:
+            return []
+        try:
+            paths = [p for p in self._folder.iterdir() if p.suffix == ".json" and p.stem != self._name]
+        except OSError:
+            return []
+        for path in paths:
+            try:
+                said = json.loads(path.read_text(encoding="utf-8"))
+                kept, loaded = [(str(h), int(n)) for h, n in said["kept"]], [str(h) for h in said["loaded"]]
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                continue
+            if said.get("server") == server:
+                found.append((path, {"kept": kept, "loaded": loaded}))
+        return found
+
+    def loaded(self, server: str) -> set[str]:
+        """What the living have loaded."""
+        out: set[str] = set()
+        for path, said in self._others(server):
+            if (fd := self._claim(path.with_suffix(".lock"))) is None:
+                out.update(said["loaded"])
+            else:
+                os.close(fd)
+        return out
+
+    def tokens(self, server: str, but: Collection[str] = ()) -> list[int]:
+        """The size of every brick that others keep and nobody has loaded. Two KVDecks on one project may keep the same one."""
+        loaded = {h for _, said in self._others(server) for h in said["loaded"]}
+        return list({h: n for _, said in self._others(server) for h, n in said["kept"] if h not in loaded and h not in but}.values())
+
+    def after_the_dead(self, adapter: HeliosAdapter, all_of_it: bool = False) -> bool:
+        """What a killed KVDeck kept leaves the server, nobody will ask for it. What it had loaded its next start uses again, so
+        that goes only when room is needed. Whether anything went."""
+        some = False
+        living = self.loaded(adapter.base_url)
+        for path, said in self._others(adapter.base_url):
+            lock = path.with_suffix(".lock")
+            if (fd := self._claim(lock)) is None:
+                continue
+            try:
+                there = adapter.brick_rows()
+                if there is None:
+                    continue
+                gone = [h for h in (*(h for h, _ in said["kept"]), *(said["loaded"] if all_of_it else ())) if h in there and h not in living]
+                if gone:
+                    adapter.drop_now(None, gone)
+                    some = True
+                if all_of_it or not any(h in there and h not in living for h in said["loaded"]):
+                    path.unlink(missing_ok=True)
+                    lock.unlink(missing_ok=True)
+                else:
+                    bf.FrontStore._write(path, json.dumps({"server": adapter.base_url, "kept": [], "loaded": said["loaded"]}).encode("utf-8"))
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+        return some
+
+    def take(self, adapter: HeliosAdapter, want: int, room: full_card.Room, at_least: int = 0) -> full_card.Room:
+        """Room for our person: first what the dead have left, then what the living keep and nobody has loaded, the one unused for
+        longest first. A living one sees with its next join that it is gone, and reads the file again when it comes back."""
+        if (want > room.free or at_least) and self.after_the_dead(adapter, all_of_it=True):
+            room = full_card.Room(adapter.metrics())
+            at_least = 0
+        tried: set[str] = set()  # the server's numbers say what was gained, not what a note promised
+        while room.known and want > room.free or at_least:
+            loaded, there = self.loaded(adapter.base_url), adapter.brick_rows() or {}
+            kept = {h: n for _, said in self._others(adapter.base_url) for h, n in said["kept"] if h in there and h not in loaded and h not in tried}
+            gone, short = [], want - room.free if room.known else 0
+            for h, n in kept.items():
+                if short <= 0 and gone:
+                    break
+                gone.append(h)
+                short -= room.state + (-(-n // room.page) if room.page else 0)
+            if not gone:
+                break
+            tried.update(gone)
+            adapter.drop_now(None, gone)
+            room, at_least = full_card.Room(adapter.metrics()), 0
+        return room
+
+    def close(self, clean: bool) -> None:
+        """`clean`: nothing of ours is on the server any more."""
+        with self._mutex:
+            if self._lock is not None:
+                if clean:
+                    with contextlib.suppress(OSError):
+                        (self._folder / f"{self._name}.json").unlink(missing_ok=True)
+                        (self._folder / f"{self._name}.lock").unlink(missing_ok=True)
+                os.close(self._lock)
+                self._lock = None
+            self._folder = None

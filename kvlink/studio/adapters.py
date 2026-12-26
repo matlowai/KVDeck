@@ -1509,6 +1509,15 @@ def _reconcile_gpu_and_arena(
 BUSY_PAUSES = (0.25, 0.5, 1.0, 2.0, 4.0)  # seconds; the server frees memory in the meantime but does not say when
 
 
+NO_PLACE = 'flare_checkpoint_skips_total{reason="storage"}'  # so often the server had no place for a state that somebody needed
+
+
+def was_no_place(error: BaseException) -> bool:
+    """Whether a brick could not be stored because its state found no place. The server needs a whole piece of free pages for one,
+    so on a scattered card that happens while it still says that thousands of pages are free."""
+    return "terminal checkpoint" in str(error)
+
+
 class ServerBusyError(RuntimeError):
     """The model server had no free page memory, also after waiting."""
 
@@ -1543,6 +1552,7 @@ class _ReaderPlan:
 
     before: Optional[Callable[[str], None]] = None  # set for a plan that only compiles ahead: asked before every compile, may raise
     made: dict[str, str]  # brick -> handle, what such a plan has compiled
+    making: Optional[Callable[[str], None]] = None  # told before every compile of an ordinary plan, so that there is room for it
 
     def __init__(self, adapter: HeliosAdapter) -> None:
         self.adapter = adapter
@@ -1554,7 +1564,8 @@ class _ReaderPlan:
         with self.adapter._reader_lock:
             self.adapter._active_extractions += 1
         try:
-            info = self.adapter.extract_brick(**kwargs, **({"before": self.before} if self.before else {}))
+            before = self.before or self.making
+            info = self.adapter.extract_brick(**kwargs, **({"before": before} if before else {}))
             handle = info["helios_brick_id"]
             if self.before and (not info["cached"] or info.get("found")):
                 self.made[kwargs["brick_id"]] = handle
@@ -2246,6 +2257,7 @@ class HeliosAdapter:
             "flare_free_kv_pages",
             "flare_cached_kv_pages",
             "flare_cached_kv_pages_idle",
+            "flare_cached_kv_pages_pinned",
             "flare_kv_page_tokens",
             "flare_total_kv_tokens",
             "flare_free_kv_tokens",
@@ -2253,6 +2265,7 @@ class HeliosAdapter:
             "flare_snapshot_capacity",
             "flare_free_snapshots",
             "flare_snapshot_backing_pages",
+            NO_PLACE,
             "flare_cached_checkpoints",
             "flare_active_requests",
             "flare_free_request_slots",
@@ -2674,6 +2687,19 @@ class HeliosAdapter:
             to_evict = self._claim_unused_for_eviction()
         if to_evict:
             self._evict_handles(to_evict)
+
+    def drop_now(self, reader: Any, handles: Collection[str], but: Collection[str] = ()) -> None:
+        """As `let_go`, also in the middle of a compile that needs the room, and for bricks that another program left (`reader`
+        None). A request that has just looked one of them up is refused by the server, and joins again.
+        `but`: others use these. They are let go here and stay there."""
+        with self._reader_lock:
+            if reader is not None:
+                self._readers[reader] = self._readers.get(reader, set()) - set(handles)
+            gone = sorted(set(handles) - self._pinned())
+            self._managed.difference_update(gone)
+        gone = [h for h in gone if h not in but]
+        if gone:
+            self._evict_handles(gone)
 
     def release_reader(self, reader: Any) -> None:
         to_evict: list[str] = []

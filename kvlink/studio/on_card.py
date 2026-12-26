@@ -2,7 +2,7 @@
 
 An ordinary end takes them off. After a kill the next Studio uses those of the open conversation again (`look_for_old_bricks`).
 The rest, such as the old text of a file that has changed meanwhile, nobody would ever ask for: it leaves the card as soon as
-the deck is joined. Written down are names of bricks and the server's address, never texts.
+the deck is joined. If this project is not opened again, another KVDeck of the same person clears up (`kept.Neighbours`). Written down are names of bricks and the server's address, never texts.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ class OnCard:
         self.kernel = kernel
         self._said: Optional[str] = None
         self._server = ""
+        self._first = True
         self._left: set[str] = set()  # of a Studio that has ended without taking them off
         self._alone = kernel.auto_persist and kernel.undo_kept.alone  # else the other Studio may still be using them
         if self._alone:
@@ -48,6 +49,9 @@ class OnCard:
     def joined(self) -> None:
         """The deck is joined: what an earlier Studio left there and nobody uses leaves the card."""
         adapter = self.kernel.adapter
+        if self._first and isinstance(adapter, HeliosAdapter):
+            self._first = False
+            self.kernel.kept.neighbours.after_the_dead(adapter)
         if self._left and isinstance(adapter, HeliosAdapter) and self._server == adapter.base_url:
             there = adapter.brick_rows()
             gone: list[str] = []

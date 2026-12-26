@@ -2021,7 +2021,12 @@ class KVOSPolicy:
                 need += pages + state  # still to be compiled
         for b in self._replaced:  # the server holds them until the groups are compiled, and lets go of them then
             need -= -(-int(b.get("tokens") or 0) // page) + state
-        return tokens, need - int(free) - int(said.get("flare_cached_kv_pages_idle") or 0), state, page
+        free = int(free) + int(said.get("flare_cached_kv_pages_idle") or 0)
+        if need > free and hasattr(self.kernel, "free_for"):  # what nobody has loaded goes first
+            self.kernel.free_for(need)
+            said = self.kernel._get_engine_metrics()
+            free = int(said.get("flare_free_kv_pages") or 0) + int(said.get("flare_cached_kv_pages_idle") or 0)
+        return tokens, need - free, state, page
 
     def make_room(self) -> Iterator[dict[str, Any]]:
         """Put files aside, one at a time, until the rest fits. Yields what was done."""

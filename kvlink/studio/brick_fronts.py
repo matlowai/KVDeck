@@ -35,7 +35,7 @@ STRANGERS_ALIKE = 1 / 20  # much alike: with so many equal lines, and up from 7 
 REPAIR_SHARED = True  # a brick is compiled again when a file that shares wording with it has left; False: it stays as it is
 SHARED_WORDS = 16  # so many equal words in a row count as shared wording; harm was measured from 24 on
 KEEP_VERSIONS = 2  # versions of one brick, each behind another front; the first one is found again when a file comes back
-KEEP_SPARES = 64  # so many second versions stay on the model server; they go first when its memory is full
+KEEP_SPARES, KEEP_TAKEN_OUT = 64, 8  # with the setting `keep_taken_out` on "few": so many second versions and taken-out bricks stay, the last ones
 OLD_LINES_SECONDS = 5.0  # after the last change or answer, so that saving again and again compiles nothing
 REPAIR_SECONDS = 1.0  # after the last change, so that a row of changes is repaired once
 # A question takes files that wait for a repair along as plain text, and they are repaired in the quiet time after the answer: the first
@@ -43,7 +43,6 @@ REPAIR_SECONDS = 1.0  # after the last change, so that a row of changes is repai
 # repairs first, for so many seconds. Otherwise the text grows with every edit, and is read again and again.
 QUESTIONS_IN_A_ROW, WAIT_SECONDS = 5, 2.0
 MAX_REPAIRS, REPAIR_WINDOW = 4, 600.0  # so many repairs of a brick in so many seconds, then plain text until it rests
-KEEP_TAKEN_OUT = 8  # so many taken-out bricks stay on the model server, so putting one back compiles nothing
 
 MAP_ID = "t0_repo_anchor"
 PRIMER_ID = "primer"  # a fixed public text, holds nothing of the workspace

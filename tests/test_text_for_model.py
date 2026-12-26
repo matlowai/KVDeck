@@ -119,6 +119,8 @@ brick_fronts.py:FrontStore.__init__
 brick_fronts.py:FrontStore._claim
 brick_fronts.py:FrontStore._write
 brick_fronts.py:FrontStore.text
+kept.py:Neighbours._claim
+kept.py:Neighbours._others
 catalog.py:StudioCatalog.refresh_receipts
 cloud_lists.py:Lists._read
 cloud_providers.py:CloudProviderManager._load_settings

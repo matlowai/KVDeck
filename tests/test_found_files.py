@@ -37,6 +37,7 @@ def found(events):
 
 def tight(k, files):  # noqa: F811
     """Others fill the card until there is room for so many more files beside what is loaded and the answer."""
+    k.kept.drop(k.kept.handles())  # the files that `project` has taken out would give their room
     room = full_card.Room(k.server.metrics())
     k.server.others += room.free - room.for_answer(262_144) - room.for_bricks(k._files_on_card()) - files * (2 * 7 + room.state)
 

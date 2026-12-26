@@ -95,7 +95,7 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
     # `as_file`: KVDeck counts four signs a token, a file has up to a sixth more
     tokens = max(0, agent_room.Room.of(context).files * 6 // 7 - held)
     tokens = min(tokens, MOST.get(how, tokens))
-    pages = room.free - room.for_answer(DEFAULT_THINKING_MAX_TOKENS) - room.for_bricks(here)
+    pages = room.free + kernel.kept.gives(room) - room.for_answer(DEFAULT_THINKING_MAX_TOKENS) - room.for_bricks(here)
     res = kernel.mem_search_query(question, top_k=1_000_000, view=view)
     hits, note = res["hits"], str(res.get("note") or "")
     searched = time.perf_counter()

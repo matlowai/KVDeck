@@ -140,6 +140,15 @@ def test_only_the_last_few_taken_out_bricks_stay_on_the_server(k: StudioKernel, 
     assert compiled(k, lambda: k.mount_entity(a, tier="T1")) == [a]
 
 
+def test_with_the_setting_on_all_every_taken_out_brick_stays_on_the_server(k: StudioKernel) -> None:
+    k.update_studio_config({"keep_taken_out": "all"})
+    a, b, _ = add(k, "ash", "birch", "cedar")  # until somebody needs the room: test_kept_files.py
+    k.evict_brick(a)
+    k.evict_brick(b)
+    assert set(k._parked) == {a, b} and bf.MAP_ID in k._active_helios_ids  # one file is left, and slot 0 with it
+    assert compiled(k, lambda: [k.mount_entity(i, tier="T1") for i in (b, a)]) == []
+
+
 def test_an_edit_keeps_the_old_front_and_the_switch_changes_that(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
     a, b, _ = add(k, "ash", "birch", "cedar")
     edit = lambda n, r: k.write_file(f"{n}.md", text_of(n, r), actor="human")
@@ -1179,8 +1188,9 @@ def test_random_sequences_with_shared_wording(tmp_path: Path, monkeypatch: pytes
                 mine = {*k._active_helios_ids.values(), *(h for h, v in k._spares.items() if v[0] in k._active_helios_ids)}
                 assert not {m.split("-r")[0] for m in marks(held(k, mine))} & hidden, where
                 assert set(srv.held) == {*k._active_helios_ids.values(), *k._parked.values(), *k._spares}, where
-                per = [v[0] for v in k._spares.values()]
-                assert len(per) == len(set(per)), where  # never more than two versions
+                assert all(k.kept.remembered(i, front) for i, front, _ in k._spares.values()), where
+                older = [(i, front) for i, front, _ in k._spares.values() if front in {r["front"] for r in k._fronts.older.get(i, ())}]
+                assert len(older) == len({i for i, _ in older}), where  # the others are those of other conversations
                 now, texts = k._joined_bodies, {}
                 sent = {m["id"] for m in res["brick_meta"]}
                 assert all(not k._fronts.missing(k._fronts.recs[i], now[i], now, texts) for i in now if i not in k._front_waiting), where

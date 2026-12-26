@@ -9,7 +9,7 @@ import re
 from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
-from kvlink.studio.adapters import ServerBusyError
+from kvlink.studio.adapters import NO_PLACE, ServerBusyError
 
 STATE_PAGES = 92  # what a brick takes beside its text on Qwen4-35B, asked from the server where it can say
 SPARE_PAGES = 5_000  # stay free for compiling and for others at the same server
@@ -66,6 +66,10 @@ class Room:
         states = int(said.get("flare_snapshot_capacity") or 0) - int(said.get("flare_free_snapshots") or 0)
         self.state = (-(-int(said.get("flare_snapshot_backing_pages") or 0) // states) if states > 0 else 0) or STATE_PAGES
         self.total = int(said.get("flare_total_kv_pages") or 0)
+        self.held = None if (held := said.get("flare_cached_kv_pages_pinned")) is None else int(held)  # text of bricks, by whomever
+        self.no_place = int(said.get(NO_PLACE) or 0)
+        self.slots = int(said.get("flare_snapshot_capacity") or 0)  # places for states
+        self.free_slots = None if (slots := said.get("flare_free_snapshots")) is None or not self.slots else int(slots)
 
     def for_answer(self, tokens: int) -> int:
         spare = -(-tokens // self.page) + SPARE_PAGES
