@@ -45,7 +45,7 @@ from kvlink.studio import after_edit
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.cut_note import cut_at_line, read_window
-from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, left_out_text, named_in, put_aside_line
+from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, Turn, left_out_text, named_in, put_aside_line
 from kvlink.studio.coding_tools import (
     COMMAND_MAX_CHARS,
     MATCHED_FILE_TOOLS,
@@ -2529,16 +2529,20 @@ class CodingAgentRunner:
 
             stream = send(req)
             try:
-                for tries in range(1, 4 if kwargs.get("brick_ids") and hasattr(self.kernel, "_opened") else 1):
-                    opened = self.kernel._opened(stream, last=tries == 3, tries=tries)
-                    if opened is not None:
-                        stream = opened
-                        break
-                    self.policy.cumulative_prompt_tokens -= req.prompt_tokens  # only what is sent counts
-                    req = self.policy.compose()  # without the files that had to leave
-                    now = {"messages": req.messages, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
-                    kwargs = {**kwargs, **{key: v for key, v in now.items() if key in kwargs}}
-                    stream = send(req)
+                turn = Turn(getattr(self.kernel, "_room_lock", None))
+                try:
+                    for tries in range(1, 5 if kwargs.get("brick_ids") and hasattr(self.kernel, "_opened") else 1):
+                        opened = self.kernel._opened(stream, last=tries >= 3, tries=tries, turn=turn)
+                        if opened is not None:
+                            stream = opened
+                            break
+                        self.policy.cumulative_prompt_tokens -= req.prompt_tokens  # only what is sent counts
+                        req = self.policy.compose()  # without the files that had to leave
+                        now = {"messages": req.messages, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
+                        kwargs = {**kwargs, **{key: v for key, v in now.items() if key in kwargs}}
+                        stream = send(req)
+                finally:
+                    turn.give_back()
                 for event in stream:
                     if expired():
                         return

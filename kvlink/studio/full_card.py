@@ -55,6 +55,27 @@ def pages_of(brick: Mapping[str, Any], page: int) -> int:
     return -(-int(brick.get("tokens") or 0) // page)
 
 
+class Turn:
+    """A question whose files another one has just taken off the card asks again, and from then on it is its turn: until the
+    server has begun to answer, no other question of this KVDeck moves files. Else the same can happen to it again and again.
+
+    `lock`: under which files are moved. The same thread has to give it back, so nothing is yielded meanwhile.
+    """
+
+    def __init__(self, lock: Any) -> None:
+        self._lock, self.held = lock, False
+
+    def take(self) -> None:
+        if not self.held:
+            self._lock.acquire()
+            self.held = True
+
+    def give_back(self) -> None:
+        if self.held:
+            self.held = False
+            self._lock.release()
+
+
 class Room:
     """What the server says of its pages. `known` is False if it does not say."""
 

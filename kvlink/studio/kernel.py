@@ -6186,7 +6186,9 @@ class StudioKernel:
             kwargs.setdefault("own_sampling", self.own_sampling)
         yield from adapter.stream_completion(**kwargs)
 
-    def _opened(self, stream: Iterator[dict[str, Any]], *, last: bool, tries: int) -> Optional[Iterator[dict[str, Any]]]:
+    def _opened(
+        self, stream: Iterator[dict[str, Any]], *, last: bool, tries: int, turn: full_card.Turn,
+    ) -> Optional[Iterator[dict[str, Any]]]:
         """The stream once its first event is here. None: there was no room, or a brick has just left the card; ask again."""
         try:
             first = next(stream, None)
@@ -6197,8 +6199,10 @@ class StudioKernel:
             return None
         except urllib.error.HTTPError as e:
             raw = e.read()
-            if last or e.code != 409 and not (e.code == 400 and b"unknown brick_id" in raw):  # another Studio there has just taken it off
+            gone = e.code == 409 or e.code == 400 and b"unknown brick_id" in raw
+            if not gone or last and turn.held:  # in its turn only another Studio there can have taken it off
                 raise urllib.error.HTTPError(e.url, e.code, e.reason, e.headers, io.BytesIO(raw)) from None
+            turn.take()
             return None
 
         def go_on() -> Iterator[dict[str, Any]]:
@@ -10514,7 +10518,10 @@ class StudioKernel:
         if refused:
             override_bricks = None  # they are on the bus by now, and some of them leave it
             self.make_room(refused=refused)
-        return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused)
+        quiet = getattr(self._doing, "repair", False) or getattr(self._doing, "idle", False)
+        # Before it is given up, it is the turn of this one: other questions move no files while it runs. Quiet work holds up nobody.
+        with self._room_lock if why == "the deck changed" and tries <= 1 and not quiet else contextlib.nullcontext():
+            return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused)
 
     def _follow_saves(self) -> None:
         """Tell the watcher which files are loaded now, and that something has ended."""
@@ -15985,6 +15992,7 @@ class StudioKernel:
         rests_on = self._rests_on_now[tid] = set(behind)  # the files whose text the model had, and those behind the earlier answers that it had
         room_seen = len(self.room_told)
         without: dict[str, Any] = {}  # loaded files that had to leave a full card and are not in this answer
+        turn = full_card.Turn(self._room_lock)
         here = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_of(b)}
         named = set(full_card.named_in(cleaned_msg, here))
         tool_calls_log: list[dict[str, Any]] = []
@@ -16046,7 +16054,13 @@ class StudioKernel:
                     },
                     session_id=session_id,
                 )
-                for attempt in range(MOST_ATTEMPTS):
+                told: list[tuple[str, dict[str, Any]]] = []  # in its turn: said when the server has begun
+                for attempt in itertools.count():
+                    if attempt >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
+                        self.perf.abort_stream(stream_req_id)
+                        raise RuntimeError(
+                            "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
+                        )
                     before = self.texts_so_far()
                     looked: dict[Any, Any] = {}  # each file is looked at once while this attempt is put together (`_looking`)
                     said = (health.get("gpu_metrics") or {}) if use_native_kv and round_idx == attempt == 0 else None
@@ -16093,12 +16107,15 @@ class StudioKernel:
                         }
                     last_round_mount_info = mount_info
                     for line in self.room_told[room_seen:]:
-                        yield ("card_full", line)
+                        if turn.held:
+                            told.append(("card_full", line))
+                        else:
+                            yield ("card_full", line)
                     room_seen = len(self.room_told)
                     aside = self.files_aside(chat_view)
                     without = full_card.without(aside, self.loaded_files(chat_view), read_files) if aside else {}
 
-                    yield ("mount", {
+                    mounted = ("mount", {
                         "round": round_idx,
                         "context_mode": eff_mode,
                         "native_kv_bypassed": not use_native_kv,
@@ -16114,6 +16131,10 @@ class StudioKernel:
                         "brick_meta": mount_info["brick_meta"],
                         "vram_map": mount_info["vram_map"],
                     })
+                    if turn.held:
+                        told.append(mounted)
+                    else:
+                        yield mounted
 
                     gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
                     with self._chat_scope(tid, is_ephemeral), self._looking(looked):
@@ -16140,7 +16161,10 @@ class StudioKernel:
                     files |= {*composed["behind"], *behind}
                     if (line := composed["left_out_line"]) and self._told_left_out.get(tid) != line:
                         self._told_left_out[tid] = line
-                        yield ("card_full", {"text": line})
+                        if turn.held:
+                            told.append(("card_full", {"text": line}))
+                        else:
+                            yield ("card_full", {"text": line})
 
                     cur_bricks = composed["bricks"]
                     messages = composed["messages"]
@@ -16200,14 +16224,11 @@ class StudioKernel:
                         # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
                         stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
                         if stream_kwargs.get("brick_ids"):
-                            stream = self._opened(stream, last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1)
+                            stream = self._opened(stream, last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1, turn=turn)
                         if stream is not None:
                             break
-                else:
-                    self.perf.abort_stream(stream_req_id)
-                    raise RuntimeError(
-                        "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
-                    )
+                turn.give_back()
+                yield from told
                 rests_on |= {*composed["behind"], *composed.get("files", ()), *read_files, *(f for b in cur_bricks for f in _files_of(b)), *self.files_joined(chat_view, gpu_ids)}
                 round_stats: dict[str, Any] = {}
                 if round_idx == 0 and lane_id is None and stream_kwargs.get("brick_ids") and self.config_store.get("second_reader") == "on":
@@ -16604,6 +16625,7 @@ class StudioKernel:
             self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "cancelled"}, session_id=session_id)
         finally:
             self.time_machine.end_active_turn_ms(tid)
+            turn.give_back()
             with self._lock:
                 self._pinned_generations.pop(gen_id, None)
                 self._asking.discard(gen_id)
