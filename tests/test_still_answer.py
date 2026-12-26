@@ -6,6 +6,7 @@ connection: words, then only the empty line that Flare writes when nothing has c
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import select
 import threading
@@ -261,3 +262,17 @@ def test_when_one_that_stood_has_gone_the_others_count_anew(monkeypatch) -> None
     last.close()
     next(first), next(first)
     assert calls[4:] == [(1, False), (2, False)]
+
+
+def test_the_agents_time_limit_strikes_while_the_server_is_silent(k, flare, monkeypatch) -> None:  # noqa: F811
+    """Its empty lines keep the connection alive, so nothing else would ever end this wait."""
+    monkeypatch.setattr(k.adapter, "metrics", lambda m=k.adapter.metrics: {**m(), SET_ASIDE: 0})  # it waits for another reason than room
+    monkeypatch.setattr(k.adapter, "stream_completion", functools.partial(HeliosAdapter.stream_completion, k.adapter))
+    began = time.monotonic()
+    events = list(k.run_coding_agent_turn("say hello", context_mode="kv_os", max_rounds=1, timeout_s=1.0))
+    assert time.monotonic() - began < 8, "it waited for the server"  # the pretended server gives up after 12 seconds
+    assert any(e == "timeout" for e, _ in events)
+    stop = time.monotonic() + 5
+    while not flare.ended and time.monotonic() < stop:
+        time.sleep(0.02)
+    assert flare.ended == 1, "the server goes on writing for nobody"

@@ -2812,6 +2812,8 @@ class CodingAgentRunner:
             })
             if "timeout_s" in sig_params:
                 stream_kwargs["timeout_s"] = max(0.001, box.turn_deadline - time.perf_counter())
+            if "over" in sig_params:
+                stream_kwargs["over"] = expired
             broke: Optional[BrokeOff] = None
             answer = stream_until_deadline(req, stream_kwargs)
             while True:

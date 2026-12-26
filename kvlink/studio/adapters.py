@@ -3286,8 +3286,10 @@ class HeliosAdapter:
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
         kept_at: Sequence[int] = (),
         quick: bool = False,
+        over: Optional[Callable[[], bool]] = None,
     ) -> Iterator[dict[str, Any]]:
         """`line` opens the connection instead (`second_reader.SecondReader`): asked once, and it can be ended from outside.
+        `over`: whether the time of the one who asks is over. Flare's empty lines keep a silent connection alive, so `timeout_s` does not end it.
         `kept_at`: places in the message behind stored files where the server should keep its reading (see `kept_start`).
         `quick`: a small question of KVDeck's own, with as little thinking as the model can."""
         payload = self.build_completion_payload(
@@ -3334,6 +3336,8 @@ class HeliosAdapter:
             stood, not_before, others = 0, 0.0, 0
             for ev in told:
                 if ev is QUIET:
+                    if over is not None and over():
+                        raise TimeoutError(SILENT)
                     if (now := time.monotonic()) < not_before:
                         continue  # perhaps written while room was being made, so it says nothing about the time after
                     if others != self._stood_until_now:
