@@ -192,6 +192,20 @@ What it costs and where it ends:
 - **One set got worse:** near twins, where the old and the new line differ in one capital letter. Right 12 of 12 as stored and 7 of 12 as text: the new spelling was read into files that nobody had changed. It is one set, so it may be chance.
 - Only lists and copies were asked. The coding agent, several edits in a row and other models were not.
 
+### When old lines do harm
+
+*December 26, 2026, looked at afterwards and in short tests, so not settled.* The table above is the middle of a rename: one or two files have the new line, the others still have the old one. Is an ordinary commit as bad? We applied 15 other commits to every file they touch, in decks of 120,000 tokens, and asked with the files as stored.
+
+| Right | As stored | Everything as plain text |
+|---|---:|---:|
+| Which files hold the old or the new line | 54 of 60 | 53 of 60 |
+
+The changed file was named for its old line in 0 of 30 answers, though 109 stored files still remembered that line. So here nothing had to be repaired.
+
+**What makes the difference is only half known.** We asked seven of the decks that had gone wrong again. The changed file was named for its old line in 29 of 56 answers, so today's KVDeck has the fault too. In these decks the new line was nearly the old one, as with a renamed path. With the new line taken out of the file it was 1 of 28. But such a line is not enough: put by hand into the 15 commits above, it brought the fault in 0 of 30 answers. How the deck is built did not remove it either (13 of 28). What else those commits have in common we do not know yet.
+
+In the two runs behind the default, plain text brought 19.3 points more (11.6 to 27.1) where the lines were alike, and 2.7 (0.0 to 5.9) elsewhere. All these commits were caught halfway, by hand or by a coding agent that is not through yet. Among 457 ordinary finished commits from 20 projects, 49 left another loaded file with a removed line. The default stays: it costs a second at most and helps when it is needed.
+
 ### In which order
 
 *December 26, 2026.* Above that second, a question uses the stored files with their old lines until KVDeck has stored them again. So the order counts. Until now KVDeck began with another kind: files that shared a longer passage with the changed one and have lost it. They matter too, but a question gets them as plain text anyway. They cost seconds, not right answers.
@@ -317,6 +331,26 @@ The seconds are the middle of 28 rounds each. In one session through Studio with
 - **Right answers were not counted** with several people at once, with a changed file in front, with files that come back, or in long conversations. That the program does the right thing there is tested without a model, and in a few short sessions with one.
 - **A new file can remember something of files that had left before it came.** Hide or forget such a file, and all that was read behind it is stored again with the next question. In that session the question waited 26 seconds for it.
 - **`kvdeck chat` in the terminal does the same,** by the same code, since later that day. In one session with 400,000 tokens loaded, the first new file after two had left took 1.6 seconds instead of 19.5. Two things are stricter there: the text of a file that has left stands in front of a new one only while the file on your disk still has every line of it, and a file taken out of the project leaves no text behind for the next new one. Right answers were not counted there again.
+
+## After a branch switch: a way that we put back
+
+*December 26, 2026. Tried, and not taken in.* When Git changes many loaded files at once, each of them is stored behind the text it had in front before, though that text now holds old lines of the others. In one long session four questions waited 168 seconds in all after such a change. The server had dropped those texts and read them again, and the quiet time then stored the same files a second time.
+
+**What we tried.** A changed file goes behind the files that stay as they are, if a line is gone from the text it had in front. Reckoned, the four questions would have cost 44 seconds of storing instead of 285, or 42 instead of 75 if the server had still held everything.
+
+**What came out.** Four Python projects of 150,000 to 233,000 tokens, a real `git checkout` that changes 11 to 24 of the loaded files, the same questions both ways, Qwen4 with thinking. The bars were written down first.
+
+| | As it is | The new way |
+|---|---:|---:|
+| First word after the switch, mean of four | 9.1 s | 8.5 s |
+| Files stored again in the quiet time, all four | 146 | 74 |
+| Tokens the server read, first question after the switch and quiet time, all four | 2.43 million | 2.49 million |
+| Facts right (688 each way) | 94.8% | 93.8% |
+| Of these, lists of which files hold a line (118 each way) | 80.5% | 73.7% |
+
+It was to read less, and did not. So it is not in KVDeck, as agreed before. The lists may be chance (-13.6 to 0 points, 90%), but they are what one would fear when a file has read fewer of the others.
+
+**What we do not know.** The card was nearly alone in this test, so the server had seldom dropped a text before the question came. Where it has, the new way may still save the person much time: that is reckoned, not measured. Half as many files in the quiet time cost as much as before, it seems because the server had dropped much of the text in front by then, after 48 answers. KVDeck does not hear of that and reckoned with text that was gone. That is the next thing to look at.
 
 ## What we took from it
 

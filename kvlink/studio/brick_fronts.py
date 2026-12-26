@@ -633,7 +633,8 @@ class FrontStore:
             return [i for i in bodies if i in self.recs and self.has_old_lines(self.recs[i], now, {})]
 
     def holding_lost_lines(self, due: Iterable[str], bodies: Mapping[str, str], text_of: Callable[[str], str]) -> set[str]:
-        """Of these bricks, those whose own text has a line that a file in their front has lost since."""
+        """Of these bricks, those whose own text has a line that a file in their front has lost since: a whole line of the version that
+        stands in that front, which the file does not have any more. `text_of` is asked only for texts that are not known here."""
         found = set()
         with self._lock:
             now = self.present(bodies)
@@ -642,7 +643,12 @@ class FrontStore:
                     continue  # a file of its front is hidden by now: it gets another one in any case
                 changed = [(p["sha"], new) for p in self.recs[i]["files"] if not is_note(p) and (new := now.get(p["id"], p["sha"])) != p["sha"]]
                 lost = frozenset().union(*((self.lines(old) or frozenset()) - (self.lines(new) or frozenset()) for old, new in changed))
-                if lost and lost & (self.lines(bodies[i]) or self.lines(bodies[i], text_of(i)) or frozenset()):
+                if not lost:
+                    continue
+                own = self.lines(bodies[i])
+                if own is None and sha(text := text_of(i)) == bodies[i]:  # else it has been edited just now, and is another text
+                    own = self.lines(bodies[i], text)
+                if own and lost & own:
                     found.add(i)
         return found
 

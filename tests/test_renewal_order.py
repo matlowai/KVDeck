@@ -271,3 +271,15 @@ def test_chat_a_file_that_lost_one_that_left_stays_in_front(rt: Any, monkeypatch
     due, _ = rt.repairs.due()
     assert list(due) == ["middle.md", "same.md"]
     assert chat_order(rt)[:3] == ["lacks", "middle", "same"]
+
+
+def test_a_text_that_changed_just_now_is_not_kept_under_the_old_name() -> None:
+    """The deck has a newer text than the one that is joined: no lines of the one may ever count for the other."""
+    s, texts = bf.FrontStore(None), {}
+    piece = bf.piece_of({"id": "e", "file": "e"}, "old = 1\n", texts)
+    rec = bf.make_front(bf.piece_of({"id": bf.MAP_ID, "kind": "anchor"}, "map", texts), [piece], "old = 1\n", texts)[1]
+    now, first = bf.sha("new = 2\n"), bf.sha("old = 1\n # b\n")
+    s.hold({"b": rec}, {**texts, now: "new = 2\n"}, {})
+    assert s.holding_lost_lines(["b"], {"e": now, "b": first}, lambda i: "all of it is new\n") == set()
+    assert s.lines(first) is None, "still unknown"
+    assert s.holding_lost_lines(["b"], {"e": now, "b": first}, lambda i: "old = 1\n # b\n") == {"b"}
