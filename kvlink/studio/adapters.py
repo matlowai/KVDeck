@@ -44,7 +44,7 @@ from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Proto
 from kvlink import host_memory, kept_start
 from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_takes, least_thinking, sampling_for
 from kvlink.refused_call import refused_call
-from kvlink.studio import mailbox, stopping
+from kvlink.studio import at_once, mailbox, stopping
 from kvlink.studio.brick_fronts import LateText
 from kvlink.studio.chat_stream import HELD, LOST, QUIET, SILENT, ChatStream, says_no_room
 from kvlink.studio.cloud_lists import openrouters_limits, takes
@@ -1639,6 +1639,7 @@ class HeliosAdapter:
         self._extracted_cache: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self._inflight_extract_locks: dict[tuple[str, str, str, str, str], threading.Lock] = {}
         self._id_to_key: dict[str, tuple[str, str, str, str, str]] = {}
+        self.one_reads = at_once.OneReads(self._tokens_before)  # what several questions share is read once
         self._last_model_id: str = "unknown"
         self._last_alloc: dict[str, Any] = {"tokens": 0, "pages": 0, "brick_ids": []}
 
@@ -1891,6 +1892,7 @@ class HeliosAdapter:
                 raw = e.read()
                 if not says_no_room(e.code, raw.decode("utf-8", errors="replace")):
                     raise urllib.error.HTTPError(req.full_url, e.code, e.reason, e.headers, io.BytesIO(raw)) from None
+            self.one_reads.goes_slowly()
             if pause is None or time.monotonic() + pause >= end:
                 raise ServerBusyError()
             stopping.sleep(pause)
@@ -3336,6 +3338,7 @@ class HeliosAdapter:
             stood, not_before, others = 0, 0.0, 0
             for ev in told:
                 if ev is QUIET:
+                    self.one_reads.goes_slowly()
                     if over is not None and over():
                         raise TimeoutError(SILENT)
                     if (now := time.monotonic()) < not_before:

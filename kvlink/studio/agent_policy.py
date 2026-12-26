@@ -55,7 +55,7 @@ from kvlink.studio.coding_tools import (
 )
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio import second_try as second
-from kvlink.studio import fetched, mailbox, stopping
+from kvlink.studio import at_once, fetched, mailbox, stopping
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
@@ -2532,7 +2532,17 @@ class CodingAgentRunner:
                 turn = Turn(getattr(self.kernel, "_room_lock", None))
                 try:
                     for tries in range(1, 5 if kwargs.get("brick_ids") and hasattr(self.kernel, "_opened") else 1):
-                        opened = self.kernel._opened(stream, last=tries >= 3, tries=tries, turn=turn)
+                        left = lambda: box.turn_deadline - time.perf_counter()  # noqa: E731
+                        with at_once.ask(
+                            self.kernel.adapter, kwargs, may_wait=not turn.held, seconds_left=left, meanwhile=lambda: self.kernel._needs_nothing(self.policy),
+                        ) as reader:
+                            if reader.waited:
+                                if expired():
+                                    return
+                                if "timeout_s" in kwargs:
+                                    kwargs = {**kwargs, "timeout_s": max(0.001, left())}
+                                    stream = send(req)
+                            opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn)
                         if opened is not None:
                             stream = opened
                             break

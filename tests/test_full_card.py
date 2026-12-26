@@ -432,3 +432,17 @@ def test_files_that_left_for_room_and_a_new_one_behind_their_text(k, server_says
     k.bring_back(aside(k))
     ask(k)
     assert not aside(k) and sorted(loaded(k)) == ["leaf.py", *NAMES] and not [what for what, _ in k.server.log if what == "compile"]
+
+
+def test_room_is_made_for_a_question_that_ends_or_begins_to_wait_meanwhile(k, monkeypatch) -> None:
+    """Its files were all that could leave. Between the look at them and their leaving the question itself is gone from the list."""
+    short_of(k, 3)
+    k._needed_now["q"] = set(k.ids.values())
+    freed = full_card.Room.freed_by
+
+    def meanwhile(self, *a, **kw):
+        k._needed_now.pop("q", None)
+        return freed(self, *a, **kw)
+
+    monkeypatch.setattr(full_card.Room, "freed_by", meanwhile)
+    assert k.make_room(refused=1) and aside(k)

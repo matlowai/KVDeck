@@ -114,7 +114,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, at_once, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
@@ -693,6 +693,7 @@ class StudioKernel:
         self._in_catalog: set[str] = set()  # bricks that the catalogue names since it was renewed last
         self._in_memory: set[str] = set()  # handles this Studio has moved to the computer's memory
         self._room_lock = threading.RLock()  # one at a time decides what leaves a full card
+        self._own_work = at_once.OwnWork()  # what questions that come together have in common is done once
         self._used: dict[str, int] = {}  # brick -> a number that grows: loaded, edited, named in a question, read by the agent
         self._needed_now: dict[Any, set[str]] = {}  # question being asked -> bricks that must not leave meanwhile
         self._too_much: dict[Any, set[str]] = {}  # question being asked -> bricks that it needs and that do not fit; they do not come back for it
@@ -8551,6 +8552,8 @@ class StudioKernel:
             if all(self._rest_left(i) > 0 for i in res.get("waiting_ids") or ()):
                 self._asked_in_a_row = 0
             first = not as_text or self._asked_in_a_row > bf.QUESTIONS_IN_A_ROW
+        if first and res.get("waiting_ids"):
+            self._own_work.over()  # else eight questions would wait for this one after the other
         while first and res.get("waiting_ids") and time.monotonic() < end:
             _, again = self._repair_front(res["waiting_ids"], **sync_args)
             if again is None:
@@ -10581,6 +10584,19 @@ class StudioKernel:
             if held:
                 self._room_lock.release()
 
+    @contextlib.contextmanager
+    def _needs_nothing(self, key: Any) -> Iterator[None]:
+        """While this question waits for another one, its files may leave a full card. If they do, the server refuses it, and it is put
+        together again."""
+        with self._lock:
+            needed = self._needed_now.pop(key, None)
+        try:
+            yield
+        finally:
+            if needed is not None:
+                with self._lock:
+                    self._needed_now[key] = needed
+
     def call_back(self, ids: Collection[str], view: CallerView) -> None:
         """Put files back into the deck. The next sync brings the same bricks back, or compiles those that are lost."""
         self._room_moves += bool(ids)
@@ -10720,7 +10736,8 @@ class StudioKernel:
             if leave and too_much:
                 ids = {str(b["id"]) for b in leave}
                 with self._lock:
-                    self._needed_now[own] -= ids
+                    if own in self._needed_now:  # else it has just begun to wait for another one, or has ended
+                        self._needed_now[own] -= ids
                     self._too_much.setdefault(own, set()).update(ids)
             if leave:
                 self._put_aside(adapter, leave, full_card.too_much_text(len(leave)) if too_much else "", full_card.GOES_ON if still else "")
@@ -15898,7 +15915,9 @@ class StudioKernel:
         )
         self.deck.wait()
         self.deck.asked()
-        self._locks_go_along()
+        came = self._own_work.number()
+        with self._own_work.turn(came):
+            self._locks_go_along()
         scope = self.get_session(session_id, create=True) if session_id is not None else None
         tid = thread_id or (scope.active_thread_id if scope and scope.active_thread_id else self.active_thread_id)
         if context_mode is not None:
@@ -16001,7 +16020,8 @@ class StudioKernel:
             if use_native_kv and answerer is None and not (is_ephemeral or as_it_is) and (found := self._search_for(cleaned_msg, tid, chat_view, health)):
                 yield ("files_found", found)
                 health = active_adapter.health()  # the room is another one now
-            self.read_changed_files()
+            with self._own_work.turn(came):
+                self.read_changed_files()
         except BaseException:
             self._asking.discard(gen_id)
             raise
@@ -16014,6 +16034,7 @@ class StudioKernel:
         room_seen = len(self.room_told)
         without: dict[str, Any] = {}  # loaded files that had to leave a full card and are not in this answer
         turn = full_card.Turn(self._room_lock)
+        own_work: Optional[threading.Event] = None
         here = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_of(b)}
         named = set(full_card.named_in(cleaned_msg, here))
         tool_calls_log: list[dict[str, Any]] = []
@@ -16049,6 +16070,8 @@ class StudioKernel:
         ended_rounds: list[dict[str, Any]] = []
 
         try:
+            if use_native_kv:
+                own_work = self._own_work.begin(came)  # nothing is held here that another question may need
             adapter_supports_brick_ids = False
             try:
                 adapter_supports_brick_ids = "brick_ids" in inspect.signature(active_adapter.stream_completion).parameters
@@ -16076,6 +16099,7 @@ class StudioKernel:
                     session_id=session_id,
                 )
                 told: list[tuple[str, dict[str, Any]]] = []  # in its turn: said when the server has begun
+                early: list[tuple[str, dict[str, Any]]] = []  # else as soon as the question is put together
                 for attempt in itertools.count():
                     if attempt >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
                         self.perf.abort_stream(stream_req_id)
@@ -16127,16 +16151,13 @@ class StudioKernel:
                             "helios_brick_ids": [],
                         }
                     last_round_mount_info = mount_info
-                    for line in self.room_told[room_seen:]:
-                        if turn.held:
-                            told.append(("card_full", line))
-                        else:
-                            yield ("card_full", line)
+                    say = told if turn.held else early
+                    say += (("card_full", line) for line in self.room_told[room_seen:])
                     room_seen = len(self.room_told)
                     aside = self.files_aside(chat_view)
                     without = full_card.without(aside, self.loaded_files(chat_view), read_files) if aside else {}
 
-                    mounted = ("mount", {
+                    say.append(("mount", {
                         "round": round_idx,
                         "context_mode": eff_mode,
                         "native_kv_bypassed": not use_native_kv,
@@ -16151,11 +16172,7 @@ class StudioKernel:
                         "total_pages": mount_info["total_pages"],
                         "brick_meta": mount_info["brick_meta"],
                         "vram_map": mount_info["vram_map"],
-                    })
-                    if turn.held:
-                        told.append(mounted)
-                    else:
-                        yield mounted
+                    }))
 
                     gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
                     with self._chat_scope(tid, is_ephemeral), self._looking(looked):
@@ -16182,10 +16199,10 @@ class StudioKernel:
                     files |= {*composed["behind"], *behind}
                     if (line := composed["left_out_line"]) and self._told_left_out.get(tid) != line:
                         self._told_left_out[tid] = line
-                        if turn.held:
-                            told.append(("card_full", {"text": line}))
-                        else:
-                            yield ("card_full", {"text": line})
+                        say.append(("card_full", {"text": line}))
+                    self._own_work.over(own_work)  # the others find the deck joined and the tables made
+                    yield from early
+                    early = []
 
                     cur_bricks = composed["bricks"]
                     messages = composed["messages"]
@@ -16241,13 +16258,16 @@ class StudioKernel:
                                 stream_kwargs["kept_at"] = composed["kept_at"]
                     except Exception:
                         pass
-                    if self.texts_so_far() == before and not self.hidden_since(chat_view, files, gpu_ids):
-                        # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
-                        stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
-                        if stream_kwargs.get("brick_ids"):
-                            stream = self._opened(stream, last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1, turn=turn)
-                        if stream is not None:
-                            break
+                    with at_once.ask(
+                        active_adapter, stream_kwargs, may_wait=not turn.held, meanwhile=lambda: self._needs_nothing(gen_id),
+                    ) as reader:
+                        if self.texts_so_far() == before and not self.hidden_since(chat_view, files, gpu_ids):
+                            # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
+                            stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
+                            if stream_kwargs.get("brick_ids"):
+                                stream = self._opened(reader.watch(stream), last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1, turn=turn)
+                            if stream is not None:
+                                break
                 turn.give_back()
                 yield from told
                 rests_on |= {*composed["behind"], *composed.get("files", ()), *read_files, *(f for b in cur_bricks for f in _files_of(b)), *self.files_joined(chat_view, gpu_ids)}
@@ -16649,6 +16669,7 @@ class StudioKernel:
             self.perf.abort_stream(stream_req_id)
             self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "cancelled"}, session_id=session_id)
         finally:
+            self._own_work.over(own_work)
             self.time_machine.end_active_turn_ms(tid)
             turn.give_back()
             with self._lock:
