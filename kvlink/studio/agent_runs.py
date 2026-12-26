@@ -29,6 +29,7 @@ from kvlink.host_memory import total_ram_gib
 from kvlink.shown_name import shown_name
 from kvlink.studio import second_try, stopping, undo_marks
 from kvlink.studio.file_tags import settled
+from kvlink.studio.git_source import index_stamp
 from kvlink.studio.hidden_output import ONLY_NAMES, CommandFiles, HiddenOutput, files_shown, in_last_commit
 from kvlink.studio.key_texts import hides_keys
 from kvlink.studio.mcp_connector import agents_folder, notices_folder
@@ -129,6 +130,7 @@ class AgentRuns:
         self._now: dict[str, Run] = {}
         self._ended: dict[str, Run] = {}
         self._last: Optional[Run] = None
+        self._in_git: dict[str, tuple[Any, bool]] = {}  # see `_is_in_git`
         self._back: Optional[dict[str, Any]] = None  # the steps that `undo` took back last. The texts are on the shelf (`undo_shelf`)
 
     # --- a run ---
@@ -160,6 +162,8 @@ class AgentRuns:
             run.yes = False
             if self.what_changed(run.id):
                 self._ended[run.id] = run
+                if (steps := self._steps(run.id)) and (head := self._head()):
+                    steps[-1]["head"] = head
             self._now.pop(run.id, None)
         self._name_them(run)
         self.kernel.terminals.end_idle(run=run.id)
@@ -612,11 +616,50 @@ class AgentRuns:
                 ended = self._ended.get(run_id)
                 if any(e.get("run_seen") for e in self._steps(run_id)) or ended is not None and ended.seen or run_id in done:
                     continue
-                if text := self.what_changed(run_id):
+                if (text := self.what_changed(run_id)) and not self._is_in_git(run_id):
                     what = "undo" if self._changes(run_id)[0] else "seen"
                     address = "/api/studio/agent/changes/{}?run=" + run_id
                     out.append({"text": text, "button": "Undo all of it" if what == "undo" else "OK", "call": address.format(what), "close": address.format("seen"), "quiet": True})
         return out
+
+    def _head(self) -> str:
+        """The commit that is checked out."""
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            got = git_safe.run(self.kernel.workspace_root, "rev-parse", "--verify", "-q", "HEAD", timeout=3)
+            return got.stdout.decode().strip() if got.returncode == 0 else ""
+        return ""
+
+    def _is_in_git(self, run_id: str) -> bool:
+        """Whether the line after a run is out of date: the person has committed what the run left, or is on a branch that does not have it.
+        The steps stay in the undo list.
+        Git is asked only if its index or one of these files has changed."""
+        head = next((e["head"] for e in reversed(self._steps(run_id)) if e.get("head")), "")  # "": the run is of an earlier version
+        stamp = index_stamp(str(self.kernel.workspace_root))
+        if stamp is None:
+            return False
+        files = {f: mark for f, (_, mark, _) in self._changes(run_id)[0].items()}
+        now = {f: undo_marks.mark_now(self.kernel, f) for f in files}
+        key = stamp, tuple(sorted(now.items()))
+        if self._in_git.get(run_id, (None,))[0] != key:
+            self._in_git[run_id] = key, bool(files) and self._look_in_git(head, files, {f: m for f, m in files.items() if now[f] == m})
+        return self._in_git[run_id][1]
+
+    def _look_in_git(self, head: str, files: Collection[str], there: Mapping[str, str]) -> bool:
+        """`head`: the commit at the end of the run. `files`: all of the run. `there`: those that are as it left them, and their marks."""
+        root, gone = self.kernel.workspace_root, [f for f, mark in there.items() if not mark]
+        if there and (not head or self._head() in ("", head)):
+            return False
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            names = [f":(literal){f}" for f in there or files]
+            for at in range(0, len(names), 200):  # a command line has a longest length
+                got = git_safe.run(root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--", *names[at : at + 200], timeout=5)
+                if got.returncode or got.stdout:
+                    return False
+            for f in gone:  # a file that Git never had is not in it because it is gone
+                if git_safe.run(root, "cat-file", "-e", f"{head}:./{f}", timeout=3).returncode:
+                    return False
+            return True
+        return False
 
     def seen(self, run_id: str) -> dict[str, Any]:
         with self.kernel._lock:

@@ -573,8 +573,6 @@ class StudioKernel:
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve(strict=False)
         self.guardrails = guardrails or GuardrailsEngine(self.workspace_root)
-        self.graph = graph or StudioGraph(self.workspace_root, auto_persist=auto_persist)
-        self.graph.keep_out(self.guardrails.hidden_by_name, cuts.state_folder(self.guardrails.audit_path) / "hidden" / "graph.key")
         self.adapter: KVBackendAdapter = adapter or HeliosAdapter()
         self.studio_ui_dir = Path(studio_ui_dir) if studio_ui_dir else _resolve_default_studio_ui_dir()
         self.auto_persist = auto_persist
@@ -595,6 +593,9 @@ class StudioKernel:
             resolved_state_dir.mkdir(parents=True, exist_ok=True)
 
         self.state_dir = resolved_state_dir
+        self.graph = graph or StudioGraph(self.workspace_root, auto_persist=auto_persist, state_dir=self.state_dir)
+        self.graph.keep_out(self.guardrails.hidden_by_name, cuts.state_folder(self.guardrails.audit_path) / "hidden" / "graph.key")
+        self.graph.settle()
         # The texts of files are kept here. A folder that was there before is left as it is: other programs may use it.
         self.state_dir_notice = ""
         mode = stat.S_IMODE(self.state_dir.stat().st_mode)
@@ -639,7 +640,7 @@ class StudioKernel:
             infer_hidden_size_for_model,
         )
 
-        self.arena_elo = ArenaEloLedger(self.workspace_root)
+        self.arena_elo = ArenaEloLedger(self.workspace_root, self.state_dir / f"arena_elo_{ws_sha}.json")
         self._custom_backbones: list[dict[str, Any]] = []
         self._servers_here: list[dict[str, Any]] = []  # found on this computer, when somebody has looked
         self._backbone_audio_url_overrides: dict[str, str] = {}
@@ -4349,6 +4350,7 @@ class StudioKernel:
         if self.graph.auto_persist:
             with self.graph.saving_can_wait():
                 self.graph.save_graph()  # what it said of a file that is hidden now leaves it
+                self.graph.clear_up()
         purged = self.catalog.purge_denied(extra_deny_tags=extra_deny)
         mem_purged = self.mem_search.purge_denied()
         with self._lock:
@@ -12070,7 +12072,7 @@ class StudioKernel:
         actor: str = "human",
         view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
-        """Reorder `contains(order)` edges under `parent_id`, persist to `.kvstudio/graph.json`, and record undo.
+        """Reorder `contains(order)` edges under `parent_id`, persist to the graph file, and record undo.
 
         For agent or capped `CallerView`, performs slot-preserving reorder over visible children ONLY,
         pinning hidden/denied children at their exact original slots and never leaking hidden IDs.
@@ -18623,7 +18625,7 @@ class StudioKernel:
         text = self.guardrails.looser_on_disk()
         rules = [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
         broken_off = second_try.notice(self)
-        return [*rules, *([broken_off] if broken_off else self.agent_runs.notices()), *self.terminals.notices(), *self.guardrails.followed_notices()]
+        return [*rules, *([broken_off] if broken_off else self.agent_runs.notices()), *self.terminals.notices(), *self.guardrails.followed_notices(), *self.graph.place.notices()]
 
     def standing_notices(self) -> list[str]:
         """What the person has to know as long as it holds. Not for models: it can name hidden files."""

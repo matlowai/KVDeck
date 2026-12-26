@@ -1164,7 +1164,7 @@ function takeNotices(studioState) {
       throw err;
     }),
     more: b.list ? () => import("/kept_by_undo.js").then((m) => m.openKept(keptWith)).catch((err) => showToast(err.message, true))
-      : b.call.includes("/agent/changes/undo") && (() => agentFiles.open()),
+      : b.call?.includes("/agent/changes/undo") && (() => agentFiles.open()),
     close: b.close && (() => requestJson(b.close, { method: "PUT", body: b.body || {} }).catch((err) => showToast(err.message, true))),
   }));
   notices.setStanding(studioState?.notices, buttons);

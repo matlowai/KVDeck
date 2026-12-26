@@ -135,7 +135,7 @@ def test_a_new_file_goes_but_can_be_had_again(ws: Path, start: Any, paths: Any) 
     res = d.handle_beam_restore({"pattern": "one"})
     assert sorted(res["removed_files"]) == ["fresh/new.py", "new.py"] and not (ws / "new.py").exists()
     assert (aside(res) / "new.py").read_text() == "by pi\n" and (aside(res) / "fresh/new.py").read_text() == "also new\n"
-    assert aside(res).is_relative_to(d.runtime._state_dir) and aside(res).stat().st_mode & 0o077 == 0
+    assert aside(res).is_relative_to(d.runtime.talk_place.folder) and aside(res).stat().st_mode & 0o077 == 0
 
 
 def test_a_new_file_stays_if_it_cannot_be_kept(ws: Path, start: Any, monkeypatch: Any) -> None:
@@ -172,7 +172,7 @@ def test_nothing_changed_nothing_said(ws: Path, start: Any) -> None:
     d.handle_beam_save({"label": "one"})
     d.handle_tool_after({"tool_name": "edit", "input": {"path": "old.py"}})
     res = d.handle_beam_restore({"pattern": "one"})
-    assert res["note"] == "" and res["unchanged_files"] == ["seen.py", "old.py"] and not (d.runtime._state_dir / "beam_back").exists()
+    assert res["note"] == "" and res["unchanged_files"] == ["seen.py", "old.py"] and not (d.runtime.talk_place.folder / "beam_back").exists()
 
 
 def test_a_new_link_to_an_old_file(ws: Path, start: Any) -> None:

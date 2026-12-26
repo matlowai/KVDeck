@@ -381,12 +381,10 @@ class KVOSRuntime:
                 tm_path = (
                     Path(time_machine_db)
                     if time_machine_db is not None
-                    else (
-                        (custom_state_dir / "time_machine.sqlite")
-                        if custom_state_dir is not None
-                        else (self.workspace_root / ".kvdeck" / "time_machine.sqlite")
-                    )
+                    else self.talk_place.folder / "time_machine.sqlite"  # with the talks. In the project Git would take it along
                 )
+                if time_machine_db is None:
+                    self.talk_place.note()
                 with contextlib.suppress(OSError, sqlite3.Error):  # not to be written, as after root in a container: the chat goes without it
                     self.time_machine = StudioTimeMachineDB(tm_path, workspace_root=self.workspace_root)
                     self._owns_time_machine = True

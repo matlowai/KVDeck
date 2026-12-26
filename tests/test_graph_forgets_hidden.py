@@ -1,8 +1,9 @@
-"""The graph file lies in the project. It says nothing of the text of hidden files, and marks of others tell nothing without a key."""
+"""The graph file lay in the project until December 26, 2026, and in many it still does. It says nothing of the text of hidden files, and marks of others tell nothing without a key."""
 from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,7 @@ def test_an_old_file_is_changed_without_reading_the_texts(start: Any, monkeypatc
             e["seen"].pop("kept")
             e["seen"]["mark"] = plain(SECRET if "plan" in e["uri"] else OPEN)
     path.write_text(json.dumps(old))
+    (k.workspace_root / ".kvstudio").mkdir()
     (k.workspace_root / ".kvstudio/guardrails.json").write_text(json.dumps({"locked_paths": ["vault/plan.md"]}))
     monkeypatch.setattr(StudioKernel, "_index_file", lambda *a, **k: pytest.fail("read again"))
     k = start()
@@ -111,6 +113,8 @@ def test_another_computer_and_a_graph_without_a_key(start: Any) -> None:
     k = start()
     index(k)
     k.close()
+    (k.workspace_root / ".kvstudio").mkdir()
+    shutil.copy(k.graph.graph_path, k.workspace_root / ".kvstudio/graph.json")  # as an earlier version left it, and Git took it along
     there = start("another")
     seen = next(e for e in there.graph.entities.values() if e.uri == "file://open.md").seen
     assert "mark" not in seen and seen["size"]

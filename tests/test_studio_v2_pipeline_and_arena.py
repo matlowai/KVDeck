@@ -913,8 +913,8 @@ class TestArenaParallelOverridesAndElo(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertEqual(elo["total_votes"], 1)
                 self.assertEqual(elo["leaderboard"][0]["id"], "kv_os|Qwen4")
-                elo_file = Path(td) / "ws" / ".kvdeck_state" / "arena_elo.json"
-                self.assertTrue(elo_file.is_file())
+                self.assertTrue(list((Path(td) / "state").glob("arena_elo_*.json")))
+                self.assertFalse((Path(td) / "ws" / ".kvdeck_state").exists())
             finally:
                 srv.shutdown()
                 srv.server_close()

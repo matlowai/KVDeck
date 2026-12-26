@@ -159,8 +159,9 @@ class TestPiKillerPhase23And3a(unittest.TestCase):
             rt = KVOSRuntime(root, _Phase23MockAdapter(), enable_time_machine=True)
             self.addCleanup(rt.close)
 
-            # Verify default WAL SQLite path created under `<workspace>/.kvdeck/time_machine.sqlite`
-            tm_path = root / ".kvdeck" / "time_machine.sqlite"
+            # The WAL SQLite file lies with the talks, not in the project
+            tm_path = rt.talk_place.folder / "time_machine.sqlite"
+            self.assertFalse(tm_path.is_relative_to(root))
             self.assertTrue(tm_path.is_file())
             conn = sqlite3.connect(str(tm_path))
             self.addCleanup(conn.close)

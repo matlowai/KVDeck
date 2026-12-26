@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Project:
-    def __init__(self, root: Path) -> None:
-        self.root, self.graph = root, StudioGraph(root)
+    def __init__(self, root: Path, state: Optional[Path] = None) -> None:
+        self.root, self.graph = root, StudioGraph(root, state_dir=state)
 
     def save(self, rel: str, text: str) -> str:
         (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -173,7 +173,7 @@ def test_links_from_before(p: Project) -> None:
 
 def test_an_agent_does_not_hear_of_a_hidden_sheet(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
-    p = Project(ws)
+    p = Project(ws, tmp_path / "state")
     p.save("characters/ada.md", "# Ada\n")
     p.save("characters/bo.md", "---\ntags: [secret]\n---\n# Bo Finch\n")
     p.scene("Ada", "Bo Finch")

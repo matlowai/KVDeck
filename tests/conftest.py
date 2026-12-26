@@ -10,7 +10,7 @@ from typing import Any, Iterator
 import pytest
 
 from kvlink import host_memory, talk_place
-from kvlink.studio import cloud_lists
+from kvlink.studio import cloud_lists, graph
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +27,13 @@ def talks_of_the_tests(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest
     monkeypatch.setattr(talk_place, "state_root", lambda: real() if os.environ.get("KVLINK_STATE_DIR") else own)
     monkeypatch.setattr(talk_place, "ends_soon", lambda path: False)
     monkeypatch.delenv("KVDECK_TALKS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def graphs_of_the_tests(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """The same for a graph that is made without a kernel."""
+    own = tmp_path_factory.getbasetemp() / "graphs" / uuid.uuid4().hex[:12]
+    monkeypatch.setattr(graph, "state_folder", lambda audit_path: own)
 
 
 @pytest.fixture(autouse=True)

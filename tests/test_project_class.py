@@ -199,7 +199,9 @@ def test_a_damaged_file_is_named_and_takes_no_links_away(story: StudioKernel, ru
     assert says in out["damage"] and "class.json is not used" in out["damage"]
     story.index_file("scenes/three.md", STORY_FILES["scenes/three.md"])
     assert links(story) == before
-    again = make(story.workspace_root, story.workspace_root.parent / "state2")  # Studio starts with it
+    state2 = story.workspace_root.parent / "state2"
+    shutil.copytree(story.state_dir / "graph", state2 / "graph")
+    again = make(story.workspace_root, state2)  # Studio starts with it
     again.index_file("scenes/three.md", STORY_FILES["scenes/three.md"])
     assert links(again) >= {x for x in before if x[1] == "pays"}
     write(story.workspace_root, STORY)

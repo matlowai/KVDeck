@@ -24,11 +24,12 @@ A [walkthrough with two coding agents](STUDIO_PILOT.md) shows the page at work o
 
 ## What stays on your disk
 
-Everything lies in `~/.local/state/kvlink` (or where `KVLINK_STATE_DIR` points), for your own user only.
+Everything lies in `~/.local/state/kvlink` (or where `KVLINK_STATE_DIR` points), for your own user only. Of its own things Studio puts only one into your project: your rules for files (`.kvstudio/guardrails.json`), once you have made some. Commit that file or not, as you like.
 
 - **Undo.** The last 80 steps and the old texts that belong to them, in at most 1% of the free space, also after you close KVDeck. Runs of the agent are kept whole.
 - **"Kept by Undo".** Every text that Undo took away or wrote over, until you delete it there. The list has a button that empties it.
 - **Recorded turns.** The text of each file that was loaded when a question was asked. In a git project a copy goes into the project's own `.git` folder, outside any commit.
+- **Links and lenses.** Which files belong together, orders that you set by hand, and what was loaded in which lens. If you rename the project folder, KVDeck finds them again. Lenses in `.kvstudio/lenses/` of the project are read too, whenever one has changed.
 - **Stored beginnings.** The start of each stored file's front, until the files are stored again.
 
 **Forget** takes a file out for good: from the deck, the model server, the stored beginnings, the undo steps and the texts that Undo kept under this file's name. It says what it could not remove. You find it under `⋯` beside a loaded file, and beside one that you have taken out. The button wants a second press, because this cannot be taken back. In `kvdeck chat` type `/forget FILE`; bookmarks of that chat let go of the file too. Only you can do this, not an agent. If another KVDeck of yours on this computer (a second Studio, or `kvdeck chat`) has the file loaded too, or has taken it out but stored other files behind it, its text stays on the model server or can be there again with that one's next question. Forget says so and names the other one: forget the file there too, or end that chat. KVDeck cannot see other people or other computers that use the same server, and on Windows not your other KVDecks either. Forget does not touch the recorded turns, past answers, or the file itself. So the file can be loaded again, with the text it has then; after a restart of `kvdeck chat` an older bookmark can do that too. If a password was in a file, change the password.

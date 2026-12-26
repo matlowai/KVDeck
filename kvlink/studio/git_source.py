@@ -44,13 +44,22 @@ def _index_of(root: str) -> Optional[str]:
         folder = above
 
 
+def index_stamp(root: str) -> Optional[tuple[int, ...]]:
+    """Another one after each `git add`, `commit` or `switch`. None: no project of Git, or nothing was ever added."""
+    try:
+        if (index := _index_of(root)) is None:
+            return None
+        st = os.stat(index)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino
+
+
 def source_in_built(root: str) -> Source:
     """Asked at every listing; Git itself is asked only when its index has changed."""
     try:
-        if (index := _index_of(root)) is None:
+        if (stamp := index_stamp(root)) is None:
             return NOTHING
-        st = os.stat(index)
-        stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         with _lock:
             kept = _kept.get(root)
         if kept and kept[0] == stamp:

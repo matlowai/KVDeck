@@ -293,7 +293,7 @@ class KVDeckDaemon:
             pattern_buffer
             if pattern_buffer is not None
             else TransporterPatternBuffer(
-                state_dir=self.runtime._state_dir,
+                state_dir=self.runtime.talk_place.folder,
                 # without a session the state goes when the daemon ends, and files of the person must not go with it
                 aside_dir=Path.home() / ".local" / "state" / "kvlink" / "beam_back" if ephemeral_dir is not None else None,
             )

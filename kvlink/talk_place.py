@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from kvlink import git_safe
+from kvlink.known_folder import KnownFolder
 from kvlink.shown_name import shown_name
 
 NEAR_S = 600  # two talks that ended so close to each other: the person hears which one is taken
@@ -100,7 +101,7 @@ def kept_at(core: Path) -> Path:
     return core
 
 
-class TalkPlace:
+class TalkPlace(KnownFolder):
     def __init__(self, project: str | Path, *, given: Optional[Path] = None) -> None:
         """`given`: a folder for everything that this start writes. Then no other is looked at."""
         self.project = Path(project).resolve()
@@ -115,7 +116,8 @@ class TalkPlace:
         if wish and wish not in ("home", "project"):
             self.said.append(f"The setting for talks is {wish!r}. Known are home and project.")
             wish = None
-        self._all, self._inside = state_root() / "chat", self._look()
+        super().__init__(self.project)
+        self._all = state_root() / "chat"
         self._unasked = "" if wish else "cannot be written to" if not os.access(_there(self._all), os.W_OK) else "ends with the container" if ends_soon(self._all) and not ends_soon(self.project) else ""
         self.in_project = wish == "project" or bool(self._unasked)
         self._home = self._find_home()
@@ -123,23 +125,6 @@ class TalkPlace:
         self.folder, self.kvcore = here / ".kv_os", here / ".kvcore"
 
     # --- which folder in the state folder belongs to this project ---
-
-    def _look(self) -> dict[str, int]:
-        """The numbers of the things in it. With these and its own a folder is known again when it was renamed."""
-        self._own: dict[str, int] = {}
-        with contextlib.suppress(OSError), os.scandir(self.project) as entries:
-            self._own = {"ino": self.project.stat().st_ino, "disk": os.statvfs(self.project).f_fsid if hasattr(os, "statvfs") else 0}
-            return {e.name: e.inode() for e in sorted(entries, key=lambda e: not e.is_dir()) if e.name != "lost+found"}
-        return {}
-
-    def _is_mine(self, note: dict[str, Any], sure: bool = True) -> bool:
-        """The name alone may have been used again, and so may the number."""
-        same_name, was, inside = note.get("path") == str(self.project), note.get("inside") or {}, self._inside
-        if (os.path.ismount(self.project) or not same_name) and note.get("disk") != self._own.get("disk"):
-            return False  # the top folders of all disks have the same numbers, and so may the folders of two new ones
-        if note.get("ino") == self._own.get("ino"):
-            return any(inside.get(n) == i for n, i in was.items()) or same_name and (not was or any(n in inside for n in was if not n.startswith(".")))
-        return not sure and same_name and bool(was) and all(n in inside for n in was)  # exFAT and others give new numbers now and then
 
     def _find_home(self) -> Path:
         from kvlink.studio.cuts import project_name
@@ -155,9 +140,12 @@ class TalkPlace:
         if self.given:
             return
         file = self.folder / "folder.json"
+        if not self.in_project:
+            with contextlib.suppress(OSError):
+                (self.project / ".kvdeck").mkdir(exist_ok=True)  # by its number a renamed folder is known again, also one that was empty. Git does not see empty folders
         with contextlib.suppress(OSError):
             self._inside = self._look()
-            new = {**(was := _read(file)), "path": str(self.project), **self._own, "inside": dict(itertools.islice(self._inside.items(), 200)), **more}
+            new = {**(was := _read(file)), **self._whose(), **more}
             if not self.in_project:
                 self._all.parent.mkdir(parents=True, exist_ok=True)
                 for folder in (self._all, self._home):

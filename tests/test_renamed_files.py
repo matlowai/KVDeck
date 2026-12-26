@@ -90,7 +90,7 @@ def test_a_scene_with_a_note_links_and_an_order(k: StudioKernel) -> None:
     assert [c["path"] for c in k.list_comments(actor="human")] == ["part 1/pier.md"]
     k.index_file("scenes/two.md", (k.workspace_root / "scenes/two.md").read_text())  # its text still names the old file
     assert links(k) == before
-    again = StudioGraph(k.workspace_root)
+    again = StudioGraph(k.workspace_root, state_dir=k.state_dir)
     assert again.entities[one].uri == "file://part 1/pier.md" and again.entities[one].also == ["scenes/one.md"]
 
 

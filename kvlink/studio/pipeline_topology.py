@@ -1707,17 +1707,17 @@ def forward_ear_sidecar_reload(
 
 
 class ArenaEloLedger:
-    """Persistent local Elo (`K=32`) JSON ledger stored under `.kvdeck_state/arena_elo.json`."""
+    """Persistent local Elo (`K=32`) JSON ledger. Until December 26, 2026 it lay in the project: that one is only read, as long as there is none at `path`."""
 
-    def __init__(self, workspace_root: Path, *, k_factor: float = DEFAULT_ELO_K) -> None:
-        self.path = Path(workspace_root) / ".kvdeck_state" / "arena_elo.json"
+    def __init__(self, workspace_root: Path, path: Path, *, k_factor: float = DEFAULT_ELO_K) -> None:
+        self.path, self._earlier = path, Path(workspace_root) / ".kvdeck_state" / "arena_elo.json"
         self.k_factor = float(k_factor)
         self._lock = threading.RLock()
 
     def _load_unlocked(self) -> dict[str, Any]:
-        if self.path.is_file():
+        if (path := self.path if self.path.is_file() else self._earlier).is_file():
             try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
                     data.setdefault("schema", SCHEMA_ARENA_ELO)
                     data.setdefault("k_factor", self.k_factor)

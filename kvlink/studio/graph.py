@@ -32,6 +32,8 @@ from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
 from kvlink.shown_name import shown_name
 from kvlink.studio import renames
+from kvlink.studio.cuts import state_folder
+from kvlink.studio.graph_place import GRAPH, GraphPlace
 from kvlink.studio.link_tables import Entities, LinkTables, Table
 from kvlink.studio.project_class import Check, ProjectClass, Rules
 
@@ -490,18 +492,19 @@ class StudioGraph:
         workspace_root: Path | str,
         auto_persist: bool = True,
         indexers: Optional[IndexerRegistry] = None,
+        state_dir: Optional[Path] = None,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve(strict=False)
-        self.kvstudio_dir = self.workspace_root / ".kvstudio"
-        self.graph_path = self.kvstudio_dir / "graph.json"
-        self.lenses_dir = self.kvstudio_dir / "lenses"
+        self.place = GraphPlace(self.workspace_root, state_dir or state_folder(Path.home() / ".local" / "state" / "kvlink" / "studio_audit.jsonl"))
+        self.graph_path = self.place.folder / GRAPH
+        self.lenses_dir = self.place.folder / "lenses"
         self.auto_persist = auto_persist
         self.indexers = indexers or IndexerRegistry()
         self._lock = threading.RLock()
         self._waits = threading.local()  # see saving_can_wait
         self._hides: Callable[[], Callable[[str], bool]] = lambda: lambda path: False
         self._mark_key = b""  # see keep_out
-        self.project_class = ProjectClass(self.kvstudio_dir / "class.json")
+        self.project_class = ProjectClass(self.place.in_project / "class.json")
         self._links_later: Optional[set[str]] = None  # see many_files
         self._tables: Optional[LinkTables] = None  # what the texts say; made anew when the rules of the project change
         self._tables_for: Optional[Rules] = None
@@ -512,38 +515,77 @@ class StudioGraph:
         self.edges: list[Edge] = []
         self.lenses: dict[str, ContextLens] = {}
         self._active_t3_ids: set[str] = set()
+        self._came: dict[str, str] = {}  # what was read in the project, until it is saved outside of it
         self._load()
         self._ensure_default_lens()
 
     def _load(self) -> None:
         with self._lock:
-            if self.graph_path.exists():
-                try:
-                    raw = json.loads(self.graph_path.read_text(encoding="utf-8"))
-                    for eid, edata in (raw.get("entities") or {}).items():
-                        d = dict(edata)
-                        d.setdefault("id", eid)
-                        ent = Entity.from_dict(d)
-                        self.entities[ent.id] = ent
-                        if ent.kind == "tool_output" and not ent.tombstone and ent.ttl_turns is not None:
-                            if ent.age_turns < ent.ttl_turns:
-                                self._active_t3_ids.add(ent.id)
-                    for edge_d in raw.get("edges") or []:
-                        e = Edge.from_dict(edge_d)
-                        if e.from_id and e.to_id:
-                            self.edges.append(e)
-                except Exception:
-                    pass
+            with contextlib.suppress(OSError, ValueError):
+                self._read_graph(self.graph_path.read_text(encoding="utf-8"))
+            if not self.entities and (text := self.place.new_in_project(GRAPH)) is not None and self._read_graph(text):
+                self._came[GRAPH] = text
+            for lp in sorted(self.lenses_dir.glob("*.json")):
+                with contextlib.suppress(OSError, ValueError):
+                    self._read_lens(lp.stem, lp.read_text(encoding="utf-8"))
+            for lp in sorted((self.place.in_project / "lenses").glob("*.json")):  # written by hand, or it came with the project
+                name = f"lenses/{lp.name}"
+                if (text := self.place.new_in_project(name)) is not None and self._read_lens(lp.stem, text):
+                    self._came[name] = text
 
-            if self.lenses_dir.exists():
-                for lp in sorted(self.lenses_dir.glob("*.json")):
-                    try:
-                        ldata = json.loads(lp.read_text(encoding="utf-8"))
-                        ldata.setdefault("id", lp.stem)
-                        lens = ContextLens.from_dict(ldata)
-                        self.lenses[lens.id] = lens
-                    except Exception:
-                        pass
+    def _read_graph(self, text: str) -> bool:
+        """What can be read of it. False: not all of it."""
+        whole = True
+        try:
+            raw = json.loads(text)
+            entities, edges = dict(raw.get("entities") or {}).items(), list(raw.get("edges") or [])
+        except (ValueError, TypeError, AttributeError):
+            return False
+        for eid, edata in entities:
+            try:
+                ent = Entity.from_dict({"id": eid, **edata})
+            except (ValueError, TypeError, AttributeError):
+                whole = False
+                continue
+            self.entities[ent.id] = ent
+            if ent.kind == "tool_output" and not ent.tombstone and ent.ttl_turns is not None and ent.age_turns < ent.ttl_turns:
+                self._active_t3_ids.add(ent.id)
+        for edge_d in edges:
+            try:
+                e = Edge.from_dict(edge_d)
+            except (ValueError, TypeError, AttributeError):
+                whole = False
+                continue
+            if e.from_id and e.to_id:
+                self.edges.append(e)
+        return whole
+
+    def _read_lens(self, stem: str, text: str) -> bool:
+        try:
+            lens = ContextLens.from_dict({"id": stem, **json.loads(text)})
+        except (ValueError, TypeError, AttributeError):
+            return False
+        self.lenses[lens.id] = lens
+        return True
+
+    def settle(self) -> None:
+        """What was read in the project is saved outside of it, and then what Studio itself had left there can go."""
+        if not self.auto_persist:
+            return
+        with contextlib.suppress(OSError), self._lock:  # what cannot be saved stays in the project and is read again next time
+            if self._came:
+                self._write_graph()
+                for lens in list(self.lenses.values()):
+                    self.save_lens(lens)
+                self.place.took(self._came)
+                self._came = {}
+            elif self.place.was_renamed():
+                self.place.ready()  # before another project gets the name that it had
+            self.clear_up()
+
+    def clear_up(self) -> None:
+        hidden = self._hides()
+        self.place.clear_up(any(e.uri.startswith("file://") and hidden(e.uri[7:]) for e in self.entities.values()))
 
     def _ensure_default_lens(self) -> None:
         with self._lock:
@@ -599,8 +641,8 @@ class StudioGraph:
                 raise
             failed.append(e.strerror or type(e).__name__)
 
-    # The graph file lies in the project, and a commit can take it along. So it has no headings of files that are hidden from
-    # models, and of the text of any file only a mark that tells nothing without the key, which is kept outside.
+    # The graph file has no headings of files that are hidden from models, and of the text of any file only a mark that tells
+    # nothing without the key. That is from the time when it lay in the project, and in many it still does.
 
     def keep_out(self, hides: Callable[[], Callable[[str], bool]], key_file: Path) -> None:
         """`hides`: makes the question whether a file is hidden by the rules of now. A file from before is changed at once. No text is read for that."""
@@ -647,7 +689,7 @@ class StudioGraph:
 
     def _write_graph(self) -> None:
         with self._lock:
-            self.kvstudio_dir.mkdir(parents=True, exist_ok=True)
+            self.place.ready()
             hidden = self._hides()
             payload = {
                 "version": 1,
@@ -663,7 +705,8 @@ class StudioGraph:
         with self._lock:
             self.lenses[obj.id] = obj
             if self.auto_persist:
-                self.lenses_dir.mkdir(parents=True, exist_ok=True)
+                self.place.ready()
+                self.lenses_dir.mkdir(exist_ok=True)
                 safe_stem = re.sub(r"[^a-zA-Z0-9_.-]+", "_", obj.id)
                 fp = self.lenses_dir / f"{safe_stem}.json"
                 tmp = fp.with_suffix(".json.tmp")
@@ -1233,7 +1276,7 @@ class StudioGraph:
         rel: str = "contains",
         visible_ids: Optional[Iterable[str]] = None,
     ) -> dict[str, Any]:
-        """Atomically reorder `contains(order)` edges under `parent_id` and persist to `.kvstudio/graph.json`.
+        """Atomically reorder `contains(order)` edges under `parent_id` and persist to the graph file.
 
         When `visible_ids` is provided (capped / agent view), splices ONLY the reordered visible
         children back into the exact index slots previously occupied by visible children, leaving

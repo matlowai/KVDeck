@@ -226,6 +226,9 @@ second_try.py:Note.read
 forget_words.py:clean_audit
 stopping.py:urlopen
 graph.py:_key_in
+graph_place.py:GraphPlace._read_note
+graph_place.py:GraphPlace.clear_up
+graph_place.py:GraphPlace.new_in_project
 guardrails.py:GuardrailsEngine._rules_on_disk
 hidden_marks.py:HiddenMarks._load
 hidden_marks.py:HiddenMarks.locked

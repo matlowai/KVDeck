@@ -2774,6 +2774,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True})
             return
 
+        if path == "/api/studio/graph/seen":  # the line about files of KVDeck that are in Git
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            try:
+                self.kernel.graph.place.seen()
+            except OSError as e:
+                self.send_json(409, {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"})
+                return
+            self.send_json(200, {"ok": True})
+            return
+
         if path == "/api/studio/guardrails/show_it" or path == "/api/studio/guardrails/seen":  # of a hidden file that was renamed
             ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
             if not ok:

@@ -251,7 +251,7 @@ def test_only_the_rule_has_an_upper_end() -> None:
 
 def test_no_setting_writes_no_file(tmp_path: Path, state: Path) -> None:
     KVOSRuntime(folder(tmp_path, 3), HeliosAdapter(base_url="http://127.0.0.1:9"), offline=True).close()
-    assert not state.exists()
+    assert [p.name for p in state.iterdir()] == ["chat"] and not list(state.rglob("*config*"))  # the talk's own record, no setting
 
 
 def test_the_select_in_both_studios(tmp_path: Path) -> None:

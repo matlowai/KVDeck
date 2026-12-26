@@ -1925,7 +1925,7 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
         )
         self.assertEqual(st_forged, 403)
 
-        # 3. Valid human token updates contains(order) edges & persists to .kvstudio/graph.json
+        # 3. Valid human token updates contains(order) edges & persists
         valid_hdrs = {
             "Host": f"127.0.0.1:{self.port}",
             "Content-Type": "application/json",
@@ -1939,7 +1939,7 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
         self.assertEqual(graph.get_ordered_children("act1"), ["sc3", "sc1", "sc2"])
 
         # Persisted on disk
-        reloaded = StudioGraph(self.root)
+        reloaded = StudioGraph(self.root, state_dir=self.srv.kernel.state_dir)
         self.assertEqual(reloaded.get_ordered_children("act1"), ["sc3", "sc1", "sc2"])
 
         # 4. Undo restores exact original order [sc1, sc2, sc3]
@@ -1947,7 +1947,7 @@ class TestChroniclerSkinAndBookWorkflow(unittest.TestCase):
         self.assertEqual(st_undo, 200)
         self.assertTrue(json.loads(raw_undo)["ok"])
         self.assertEqual(graph.get_ordered_children("act1"), ["sc1", "sc2", "sc3"])
-        reloaded2 = StudioGraph(self.root)
+        reloaded2 = StudioGraph(self.root, state_dir=self.srv.kernel.state_dir)
         self.assertEqual(reloaded2.get_ordered_children("act1"), ["sc1", "sc2", "sc3"])
 
     def test_spoiler_shield_noninterference_across_listing_catalog_graph_and_open_scene(self) -> None:
