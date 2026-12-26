@@ -176,7 +176,37 @@ On December 25 KVDeck (`ab607b0`) was slower in the same questions, repositories
 | 60,000, eight at once | 1.72 | 0.84 |
 | 150,000, eight at once | 2.97 | 1.25 |
 
-What changed is how much the server reads for a question about files that did not change: 78 tokens in the middle with 150,000 loaded, 5,058 a day earlier. Until then it read KVDeck's own list of the files again for every question. With 5,000 tokens loaded nothing changed there (600 and 596), and the seconds did not get better. The slowest repository had needed 6.3 seconds with 150,000 tokens on December 25; now it was 0.65.
+What changed is how much the server reads for a question about files that did not change. Until then it read KVDeck's own list of the files again for every question, 5,058 tokens in the middle with 150,000 loaded. Now only the first question reads it (2,180 to 5,679 tokens), each later one 59 to 96. A list below about 900 tokens is still read every time, so with 5,000 tokens loaded nothing changed (600 and 596), and the seconds did not get better. The slowest repository had needed 6.3 seconds with 150,000 tokens on December 25; now it was 0.65.
+
+## Eight agents, through the whole program
+
+*December 26, 2026. KVDeck as published (`ac3524e`), Qwen4-35B-A3B on our Flare fork, thinking on, one RTX PRO 6000 Max-Q (300 W), one seed for each question. The bars were written down before the first number.*
+
+Eight agents ask one open KVDeck through `kvdeck mcp`. They share a public project of about 60,000 or 150,000 tokens, six of each size. One file is changed as in a real commit, then all eight ask. The clock starts when the file is saved.
+
+The prompt cache plays in two ways. *At once:* all eight ask at the same moment, so all of them read the changed part. *One first:* one agent asks, and the other seven follow at its first word. That is the best case for a prompt cache, and few programs do it by themselves. Our test of December 22, further down, had not tried it.
+
+Seconds until all eight have begun to answer / until all are done, means over the rounds that all ways have (6 with 60,000 tokens, 5 with 150,000):
+
+| Loaded, edited file | KVDeck | Prompt cache, one first | Prompt cache, at once |
+|---|---:|---:|---:|
+| 60,000, near the front | 6.0 / 14.3 | 5.1 / **8.5** | 21.9 / 25.6 |
+| 60,000, in the middle | 5.9 / 14.0 | 3.5 / **7.0** | not asked |
+| 60,000, at the end | 3.3 / 12.2 | **1.7** / 5.4 | not asked |
+| 60,000, none | 2.8 / 10.5 | **0.5 / 5.5** | not asked |
+| 150,000, near the front | 6.7 / 15.1 | 8.9 / 13.7 | 51.8 / 56.3 |
+| 150,000, in the middle | 6.6 / 16.4 | 5.6 / **10.1** | not asked |
+| 150,000, at the end | 5.5 / 14.9 | **2.0 / 6.1** | not asked |
+| 150,000, none | 5.2 / 16.3 | **0.7 / 6.9** | not asked |
+
+Bold: the cache is sooner by our bars. Against all at once KVDeck is sooner in every value. The other differences are not decided. In the third row "done" is the middle round, because one answer of KVDeck went in circles until our limit of 300 seconds.
+
+- **Right answers are level:** 345 of 352 with KVDeck, 340 with the cache by our counting program. Read one by one it is 347 and 349. Nobody gave an old value for a new one.
+- **Why KVDeck begins sooner and is done later:** with it the model thinks longer, 846 tokens in the middle against 116, for an answer of the same length. A first small test points to the text that KVDeck puts in front of the files. We are working on that.
+- **When nothing changed** each of the eight questions still read 2,600 or 6,300 tokens, mostly KVDeck's lists of files and links, eight times over.
+- **After an edit** KVDeck sends some files along as plain text. In 3 of 12 rounds with an edit near the front this cost the lead: 10 to 11.4 seconds instead of 3.2 to 6.0.
+
+Agents that use tools were not measured. The raw answers are not in this repository yet.
 
 ## Everyday work, timed fairly
 
@@ -234,6 +264,8 @@ Right answers of 100:
 What this does not show: it is one model (Qwen4-35B-A3B, thinking on) and one answer a question. The rows have 32 to 96 questions, and the real versions come from only five projects. In the rows with copies we made the changes ourselves. We stored the files one behind the other here. When KVDeck opens a big project it also decides which files stand in front of which, and that choice was not part of this test. One answer with files stored alone never came to an end and counts as wrong.
 
 ## And the speed?
+
+*A newer test asks through KVDeck itself and gives the prompt cache its best case: [eight agents](#eight-agents-through-the-whole-program).*
 
 A separate test on the same day. Eight agents each hold eight files out of a shared set of 24, about 315,000 tokens in all. One file is edited, then all eight answer. Mean of 5 runs, thinking on. The wait for the edited file is inside. This first table is from December 22 on a 450 W card (RTX PRO 6000):
 
