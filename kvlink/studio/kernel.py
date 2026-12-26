@@ -8523,6 +8523,9 @@ class StudioKernel:
                 self._asked_in_a_row = 0
                 self._compile_again = bid
             self._doing.repair = True
+            # No joined copy of the whole deck for each of them: a question brings the names of its bricks and never uses it, but the
+            # server makes room for up to all pages of the deck, and drops the text that the next bricks are to be stored behind.
+            sync_args.setdefault("skip_mount", bool(getattr(self.adapter, "supports_brick_ids", False)))
             res = self._sync_kv_once(**sync_args)
             if getattr(self._doing, "idle", False):
                 self.idle_work.stored(time.strftime("%H:%M"))

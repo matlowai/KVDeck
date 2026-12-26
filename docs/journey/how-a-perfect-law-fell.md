@@ -350,7 +350,9 @@ The seconds are the middle of 28 rounds each. In one session through Studio with
 
 It was to read less, and did not. So it is not in KVDeck, as agreed before. The lists may be chance (-13.6 to 0 points, 90%), but they are what one would fear when a file has read fewer of the others.
 
-**What we do not know.** The card was nearly alone in this test, so the server had seldom dropped a text before the question came. Where it has, the new way may still save the person much time: that is reckoned, not measured. Half as many files in the quiet time cost as much as before, it seems because the server had dropped much of the text in front by then, after 48 answers. KVDeck does not hear of that and reckoned with text that was gone. That is the next thing to look at.
+**Why half as many files cost as much.** The server had dropped much of the text in front by then and read it again, and most of that was KVDeck's own doing. After each file that it stored anew in the quiet time it had the server join the whole deck once more. No question ever used that copy, but it needed room on the card, and the server made room by dropping the text that the next files are stored behind. In this test there were 220 such copies. They are gone now. Tried again with two of the projects, the server read 224,000 tokens of text in front in the quiet time instead of 618,000. The first word after an ordinary edit came after 1.0 seconds instead of 3.6 (mean of six edits), and the slowest after 1.5 instead of 7.9.
+
+**What we do not know.** The card was nearly alone in these tests. Whether the new way is worth more now that the copies are gone was not measured.
 
 ## What we took from it
 
