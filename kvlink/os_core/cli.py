@@ -13,7 +13,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TextIO
 
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
@@ -213,7 +213,14 @@ def resolve_session_path(
     return place.folder / "session.jsonl"
 
 
-def parse_positional_prompt_args(prompt_args: Sequence[str]) -> tuple[list[str], str]:
+def _file_and_words(typed: str, is_file: Callable[[str], bool]) -> tuple[str, str]:
+    """`a.py Which port?`, all in one argument, as the file and the words after it. A file with blanks in its name is meant first."""
+    ends = [len(typed), *reversed([m.start() for m in re.finditer(r"\s", typed)])]
+    end = next((n for n in ends if is_file(typed[:n])), len(typed))
+    return typed[:end], typed[end:].strip()
+
+
+def parse_positional_prompt_args(prompt_args: Sequence[str], is_file: Callable[[str], bool] = lambda name: True) -> tuple[list[str], str]:
     """Split positional CLI arguments into `(at_file_refs, message_text)`.
 
     Files in front of the question are only attached. One inside a sentence (`Explain @a.py to me`) keeps its name there."""
@@ -222,9 +229,12 @@ def parse_positional_prompt_args(prompt_args: Sequence[str]) -> tuple[list[str],
     for tok in prompt_args:
         s = str(tok)
         if s.startswith("@") and len(s) > 1:
-            file_refs.append(s[1:])
+            name, words = _file_and_words(s[1:], is_file)
+            file_refs.append(name)
             if msg_parts:
-                msg_parts.append(f'"{s[1:]}"' if " " in s else s[1:])
+                msg_parts.append(f'"{name}"' if " " in name else name)
+            if words:
+                msg_parts.append(words)
         else:
             msg_parts.append(s)
     return file_refs, " ".join(msg_parts).strip()
@@ -458,7 +468,7 @@ def _render_text_event(
     elif et == "steer_applied":
         out.write(f"\n[steer] {ev.get('message', '')}\n")
         out.flush()
-    elif et in ("card_full", "last_step", "left_running"):
+    elif et in ("card_full", "last_step", "left_running") or et == "w0_commit" and ev.get("text"):
         out.write(f"\n{ev.get('text', '')}\n")
         out.flush()
     elif et == "follow_up_started":
@@ -1300,7 +1310,7 @@ def _main_legacy(
                 max_tokens=args.max_tokens,
             )
 
-        file_refs, msg_text = parse_positional_prompt_args(args.prompt_args)
+        file_refs, msg_text = parse_positional_prompt_args(args.prompt_args, os_rt.tools.is_there)
         piped_stdin = ""
         is_tty = bool(getattr(in_s, "isatty", lambda: True)())
         if not is_tty and (args.print_mode or args.mode == "json" or file_refs or msg_text):
@@ -1317,7 +1327,7 @@ def _main_legacy(
                     msg_text,
                     piped_stdin=piped_stdin,
                 )
-            except WorkspaceSecurityError as exc:
+            except (WorkspaceSecurityError, FileNotFoundError, ValueError) as exc:  # hidden, not there, not a text
                 print(exc, file=sys.stderr)
                 return 2
             if not prompt:

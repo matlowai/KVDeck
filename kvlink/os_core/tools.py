@@ -481,6 +481,10 @@ class WorkspaceKVTools:
             raise WorkspaceSecurityError(f"Path escapes workspace root: {rel_path!r}") from exc
         return rel.as_posix(), candidate
 
+    def is_there(self, name: str) -> bool:
+        """Whether a file has this name, allowed or not."""
+        return bool(name.strip()) and os.path.isfile(self.workspace_root / name_meant(name, self.workspace_root))
+
     def resolve_safe_path(self, rel_path: str, *, person: bool = False) -> tuple[str, Path]:
         """As `locate`, for a file that is allowed. `person`: the person has typed this name, it is not a model that asks.
 
@@ -505,7 +509,7 @@ class WorkspaceKVTools:
     ) -> dict[str, Any]:
         """Read a workspace file and mount it directly onto the live KV bus (supports opt-in `hashline` mode)."""
         rel_str, full = self.resolve_safe_path(path, person=person)
-        if not full.exists() or not full.is_file():
+        if not os.path.isfile(full):  # also for a name that is longer than a name can be
             raise FileNotFoundError(f"Workspace file not found: {shown_name(rel_str)}")
         raw_bytes = full.read_bytes()
         self.resolve_safe_path(path, person=person)  # it can have become another file since it was asked for

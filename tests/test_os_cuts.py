@@ -174,6 +174,20 @@ def test_nothing_is_compiled_twice_for_a_cut(ws: Path, start: Any) -> None:
     assert len(rt.engine.extracts) == n
 
 
+def test_one_line_for_a_file_that_cannot_go_along(ws: Path, serve: Any, capsys: Any) -> None:  # noqa: F811
+    engine, url = serve()
+    (ws / "picture.png").write_bytes(b"\x89PNG\x00\x00")
+    chat(ws, url, "-p", "@door.py What is in it?")
+    asked = len(engine.requests)
+    assert asked and "What is in it?" in json.dumps(engine.requests)
+    capsys.readouterr()
+    for words, said in (("@gone.py Why?", "not found"), ("@picture.png", "binary"), ("@../x.py", "x.py"), (f"@{'n' * 5000}", "")):
+        end = main(["chat", "--workspace", str(ws), "--backend", url, "--no-canary", "-p", words], stdin=io.StringIO(), stdout=io.StringIO())
+        err = capsys.readouterr().err
+        assert end == 2 and said in err and len(err.strip().splitlines()) == 1, (words[:20], err[-300:])
+    assert len(engine.requests) == asked
+
+
 @pytest.mark.parametrize("tier", ["kv_native", "text_api"])
 def test_a_chat_from_the_terminal(ws: Path, serve: Any, tier: str) -> None:  # noqa: F811
     engine, url = serve()

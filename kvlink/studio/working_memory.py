@@ -70,6 +70,63 @@ def parse_kv_commit_block(text: str) -> tuple[str, Optional[dict[str, Any]]]:
     return cleaned, parsed
 
 
+class NotesApart:
+    """Takes the model's notes for later (`<kv_commit>{...}</kv_commit>`) out of an answer while it is being written.
+
+    What only looks like one is shown: a tag in a sentence, one without an end, one that cannot be read.
+    """
+
+    _OPEN, _CLOSE = "<kv_commit>", "</kv_commit>"
+
+    def __init__(self) -> None:
+        self._held = ""
+        self.last: Optional[dict[str, Any]] = None  # the last one, which is the one that is kept
+
+    def feed(self, piece: str) -> str:
+        self._held += piece
+        shown = ""
+        while True:
+            low = self._held.lower()
+            begin = low.find(self._OPEN)
+            if begin < 0:  # the end may be the first part of a tag
+                hold = next((n for n in range(len(self._OPEN) - 1, 0, -1) if low.endswith(self._OPEN[:n])), 0)
+                cut = len(self._held) - hold
+                shown, self._held = shown + self._held[:cut], self._held[cut:]
+                return shown
+            shown, self._held = shown + self._held[:begin], self._held[begin:]
+            inside = self._held[len(self._OPEN):].lstrip()
+            if inside and inside[0] not in "{`":  # no note begins like this
+                shown, self._held = shown + self._held[:len(self._OPEN)], self._held[len(self._OPEN):]
+                continue
+            end = self._held.lower().find(self._CLOSE)
+            if end < 0:
+                return shown
+            whole, self._held = self._held[:end + len(self._CLOSE)], self._held[end + len(self._CLOSE):]
+            note = parse_kv_commit_block(whole)[1]
+            if note is None:
+                shown += whole
+            else:
+                self.last = note
+
+    def flush(self) -> str:
+        rest, self._held = self._held, ""
+        return rest
+
+
+def noted_text(note: Mapping[str, Any]) -> str:
+    """For the person: what the model has written down for later. Empty if it holds no fact."""
+    facts = []
+    for key in ("upsert", "keep_facts", "verified_facts"):
+        entries = note.get(key)
+        for entry in entries if isinstance(entries, list) else ():
+            if isinstance(entry, Mapping):
+                entry = ": ".join(t for t in (str(entry.get("key") or "").strip(), str(entry.get("value") or entry.get("text") or "").strip()) if t)
+            if text := " ".join(str(entry).split()):
+                facts.append(text)
+    begin = "Noted for later in this conversation:"
+    return "\n- ".join([begin, *facts]) if facts[1:] else f"{begin} {facts[0]}" if facts else ""
+
+
 class WorkingMemoryBoard:
     """Thread-safe structured `W0` working-memory board with atomic op diffs."""
 

@@ -157,6 +157,21 @@ def test_in_the_terminal_a_file_inside_a_sentence_keeps_its_name(typed: list[str
     assert parse_positional_prompt_args(typed) == (refs, text)
 
 
+@pytest.mark.parametrize(
+    ("typed", "refs", "text"),
+    [
+        (["@a.py Which port?"], ["a.py"], "Which port?"),
+        (["@a.py\nWhich port?\nAnd why?"], ["a.py"], "Which port?\nAnd why?"),
+        (["@my plan.md What next?"], ["my plan.md"], "What next?"),
+        (["@my plan.md"], ["my plan.md"], ""),
+        (["Look at", "@a.py and tell me"], ["a.py"], "Look at a.py and tell me"),
+        (["@gone.py Which port?"], ["gone.py Which port?"], ""),
+    ],
+)
+def test_in_the_terminal_a_file_and_a_question_in_one_argument(typed: list[str], refs: list[str], text: str) -> None:
+    assert parse_positional_prompt_args(typed, {"a.py", "my plan.md", "my"}.__contains__) == (refs, text)
+
+
 def test_what_stands_behind_a_command_keeps_its_lines(k: StudioKernel) -> None:
     k.mount_file("src/main.py")
     sent, actions = say(k, f"/unmount src/main.py\n{FUNCTION}")

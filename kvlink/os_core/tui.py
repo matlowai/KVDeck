@@ -1014,7 +1014,7 @@ class KVDeckTUI:
                     self._write(
                         _style(f"\n[steer] {ev.get('message', '')}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
                     )
-                elif et in ("card_full", "last_step", "left_running"):
+                elif et in ("card_full", "last_step", "left_running") or et == "w0_commit" and ev.get("text"):
                     self._write(_style(f"\n{ev.get('text', '')}\n", ANSI_DIM, enabled=self.ansi))
                 elif et == "follow_up_started":
                     self._write(

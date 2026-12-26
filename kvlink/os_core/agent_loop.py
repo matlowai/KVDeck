@@ -29,6 +29,7 @@ from kvlink.shown_name import name_meant, with_shown_names
 from kvlink.typed_text import as_typed
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.hidden_output import HiddenMeanwhile
+from kvlink.studio.working_memory import NotesApart, noted_text
 
 from .mcp_experts import TIER0_MCP_META_TOOLS
 from .session_filters import ConservativeBatchEvictor, EvictionPlan
@@ -1074,6 +1075,7 @@ class AgentLoop:
                 specs = [t["function"] for t in schemas]
                 # the text without the calls. With stored files a server leaves its tools out, and the model writes calls as on the page
                 for_person = written_calls.WrittenCalls({s["name"] for s in specs}.__contains__, None, "once_more" if own_form else "ask")
+                notes = NotesApart()
                 shown_parts: list[str] = []
                 turn_stream = self.runtime.run_turn(
                     current_prompt,
@@ -1092,13 +1094,13 @@ class AgentLoop:
                             return
                         if ev_type == "content":
                             content_parts.append(str(ev.get("delta") or ""))
-                            ev = {**ev, "delta": for_person.feed(content_parts[-1])}
+                            ev = {**ev, "delta": notes.feed(for_person.feed(content_parts[-1]))}
                             shown_parts.append(ev["delta"])
                             if not ev["delta"]:
                                 continue
                         elif ev_type == "done":
                             last_done_ev = dict(ev)
-                            if rest := for_person.flush():
+                            if rest := notes.feed(for_person.flush()) + notes.flush():
                                 shown_parts.append(rest)
                                 yield {"type": "content", "delta": rest}
                         elif ev_type == "tool_calls":
@@ -1130,7 +1132,7 @@ class AgentLoop:
                         except Exception:
                             pass
 
-                if rest := for_person.flush():
+                if rest := notes.feed(for_person.flush()) + notes.flush():
                     shown_parts.append(rest)
                     yield {"type": "content", "delta": rest}
                 if self.is_aborted():
@@ -1241,7 +1243,7 @@ class AgentLoop:
                     cleaned_text, commit_diff = self.runtime.compactor.ingest_assistant_output(raw_reply)
                     final_text = cleaned_text
                     if commit_diff is not None:
-                        yield {"type": "w0_commit", "diff": commit_diff}
+                        yield {"type": "w0_commit", "diff": commit_diff, "text": noted_text(notes.last or {})}
                     node = self.runtime.conversation.keep(
                         user_text=active_prompt,
                         assistant_text=final_text,
