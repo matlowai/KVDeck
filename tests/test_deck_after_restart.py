@@ -345,6 +345,7 @@ def _again_with_its_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file
     k._fronts.close()  # what the system does for a killed program
     k.undo_kept.close()
     k.kept.neighbours.close(False)
+    k.on_save.close()  # else the killed one goes on watching the files and stores them too
     k2 = StudioKernel(k.workspace_root, adapter=ad, guardrails=GuardrailsEngine(k.workspace_root, audit_path=tmp_path / "state" / "a.jsonl",
                       floor_path=tmp_path / "none.json"), state_dir=tmp_path / "state")
     return k2, server

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Mapping, Optional
 from kvlink.join_table import estimate_tokens
 from kvlink.studio import after_edit, brick_fronts as bf
 from kvlink.studio.adapters import ServerBusyError
+from kvlink.studio.on_save import NotNow
 
 if TYPE_CHECKING:
     from .runtime import KVOSRuntime
@@ -31,6 +32,9 @@ class QuietRepair:
         self._rt = runtime
         self._lock = threading.RLock()  # held while a file is compiled
         self._working = 0
+        self._door = threading.Lock()  # for the next number alone
+        self._wanted = 0  # so many wait for the lock: whoever is in front of them stops after the file at hand
+        self._rest = bf.OLD_LINES_SECONDS  # so long it is quiet before a file behind an old line is compiled again
         self._idle_since = 0.0
         self._timer: Optional[threading.Timer] = None
         self._closed = False
@@ -42,7 +46,11 @@ class QuietRepair:
     @contextmanager
     def working(self) -> Iterator[None]:
         """Around everything that is done for the person: nothing is repaired meanwhile, and the quiet time starts after it."""
+        with self._door:
+            self._wanted += 1
         with self._lock:
+            with self._door:
+                self._wanted -= 1
             self._working += 1
             self._failed.clear()
             self._stop()
@@ -51,9 +59,31 @@ class QuietRepair:
         finally:
             with self._lock:
                 self._working -= 1
-                self._idle_since = time.monotonic()
+                self._idle_since, self._rest = time.monotonic(), bf.OLD_LINES_SECONDS
                 if not self._working and len(self._rt._mounted) > 1:
                     self._arm(bf.REPAIR_SECONDS)
+                if not self._working and not self._closed:
+                    self._rt.saved.follow()
+
+    @property
+    def busy(self) -> bool:
+        return bool(self._working or self._wanted or self._closed)
+
+    @contextmanager
+    def free_moment(self) -> Iterator[None]:
+        """Around one file that is read or compiled ahead. Raises NotNow while something is done for the person."""
+        with self._lock:
+            if self.busy:
+                raise NotNow
+            yield
+
+    def begin(self) -> None:
+        """Files that were saved have taken their places: the quiet time starts anew."""
+        with self.free_moment():
+            self._stop()
+            self._idle_since, self._rest = time.monotonic(), self._rt.saved.on_save.quiet(bf.OLD_LINES_SECONDS, bf.REPAIR_SECONDS)
+            if len(self._rt._mounted) > 1:
+                self._arm(bf.REPAIR_SECONDS)
 
     def close(self) -> None:
         with self._lock:
@@ -81,8 +111,8 @@ class QuietRepair:
 
     def _when_idle(self) -> None:
         with self._lock:
-            if self._working or self._closed:
-                return
+            if self.busy or self._rt.saved.on_save.rests():
+                return  # after the next line, or when the files that were just saved are in place (`begin`)
             try:
                 delay = self.step(time.monotonic() - self._idle_since)
             except Exception:  # never a message in the middle of a line that is being typed; the next line starts it again
@@ -95,6 +125,8 @@ class QuietRepair:
         rt = self._rt
         if not rt.capability().native_kv_bricks:
             return None
+        if rt.saved.on_save.others_wait(rt.adapter):
+            return bf.IDLE_SECONDS
         cuts = rt.tools.cuts.look()
         if any(rt._before_a_cut(h) for h in rt._active_engine_ids()):
             return None  # the next question loads these again without the cut part, see `follow_cuts`
@@ -107,7 +139,7 @@ class QuietRepair:
         alone = [i for i in waiting if i not in due]  # behind a file that has left: these never go as text here (`due`), so they stay in front
         later: list[float] = []
         for lid in dict.fromkeys((*other, *alone, *self._too_long_for_text(due, now), *waiting, *old)):
-            rest = bf.OLD_LINES_SECONDS - idle if lid in old else bf.rest_left(self._repairs, lid)
+            rest = self._rest - idle if lid in old else bf.rest_left(self._repairs, lid)
             if rest > 0:
                 later.append(rest)
                 continue
@@ -120,11 +152,12 @@ class QuietRepair:
                 continue
             if any(made.front == front for made in rt._others_mounted(lid).values()):
                 continue  # a loaded file that is hidden by now is not in the plan, and the two would hide each other
-            if lid not in old:
+            if lid not in old and not rt.saved.on_save.unasked:  # what only a save has started has a limit of its own (`OnSave.SHARE`)
                 self._repairs[lid].append(time.monotonic())
             try:
                 rt.room.for_a_better_place = lid not in other  # then no other file leaves a full card for it
-                rt.compile_again(lid, front, cuts=cuts)
+                with rt.saved.on_save.renewing():
+                    rt.compile_again(lid, front, cuts=cuts)
             except ServerBusyError:
                 return None  # until the next line of the person: the old brick is good, and room comes only from what is done then
             except (RuntimeError, OSError):  # the old brick stays in use
@@ -132,7 +165,7 @@ class QuietRepair:
                 return bf.IDLE_SECONDS
             finally:
                 rt.room.for_a_better_place = False
-            return bf.REPAIR_SECONDS
+            return rt.saved.on_save.pause(bf.REPAIR_SECONDS)
         return min(later, default=None)
 
     def _too_long_for_text(self, due: list[str], now: Mapping[str, str]) -> list[str]:

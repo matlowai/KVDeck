@@ -5,6 +5,7 @@ import base64
 import http.client
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -63,9 +64,10 @@ def test_a_shell_in_the_project_with_the_persons_surroundings(kernel):  # noqa: 
 def test_two_shells_have_nothing_of_each_other_and_closing_ends_what_runs(kernel):  # noqa: F811
     a, b = kernel.terminals.open(), kernel.terminals.open()
     a.write(b"sleep 1000 & echo child=$!\n")
-    says(a, "child=")
-    until(lambda: any(c.isdigit() for c in out(a).rpartition("child=")[2]), "no number")
-    child = int(out(a).rpartition("child=")[2].split()[0])
+    # the typed line is in what comes out, too, and "[1] 4711" of the shell may stand between the two
+    number = re.compile(r"child=(\d+)\r?\n")
+    until(lambda: number.search(out(a)), lambda: f"no number in {out(a)[-600:]!r}")
+    child = int(number.search(out(a))[1])
     if os.path.isdir("/proc/self"):
         assert not [f for f in os.listdir(f"/proc/{b.proc.pid}/fd") if "ptmx" in os.readlink(f"/proc/{b.proc.pid}/fd/{f}")]
     kernel.terminals.close(a.id)

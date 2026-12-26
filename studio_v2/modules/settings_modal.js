@@ -354,6 +354,7 @@ export function createSettingsModalController({
       <div id="set-after-edit-row" class="setting-row" hidden></div>
       <div id="set-keep-taken-out-row" class="setting-row" hidden></div>
       <div id="set-needed-files-row" class="setting-row" hidden></div>
+      <div id="set-compile-on-save-row" class="setting-row" hidden></div>
       <div id="set-agent-commands-row" class="setting-row" hidden></div>
       <div id="set-needed-files-line" class="setting-row" hidden></div>
     `;
@@ -364,6 +365,7 @@ export function createSettingsModalController({
     renderChoiceRow(host.querySelector("#set-after-edit-row"), "after_edit");
     renderChoiceRow(host.querySelector("#set-keep-taken-out-row"), "keep_taken_out");
     renderChoiceRow(host.querySelector("#set-needed-files-row"), "needed_files");
+    renderChoiceRow(host.querySelector("#set-compile-on-save-row"), "compile_on_save");
     renderChoiceRow(host.querySelector("#set-agent-commands-row"), "agent_commands");
     showRecord(host.querySelector("#set-needed-files-line"));
 

@@ -627,10 +627,12 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         label="Get saved files ready at once",
         kind="select",
         default="off",
-        choices=("off", "on"),
+        choices=("off", "on", "all"),
         description=(
             "on: when a loaded file is saved, in whatever editor, it is compiled right away and not only when the next question "
-            "comes. It waits while the server is busy or the card is full. Linux only; elsewhere nothing changes."
+            "comes. all: a few seconds later the files stored after it, which still remember its old lines, are stored again too, so "
+            "that a question finds everything ready. Both wait while the server is busy or the card is full. "
+            "Linux only, and only for changes made on this computer; elsewhere nothing changes."
         ),
     ),
     ConfigField(

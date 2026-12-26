@@ -14,15 +14,16 @@ import time
 from typing import TYPE_CHECKING, Any, Collection, Iterable, Iterator, Optional
 
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names
+from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
-from kvlink.studio import renames
+from kvlink.studio import full_card, renames
 from kvlink.studio.cuts import WAITS
 from kvlink.studio.file_tags import settled
 from kvlink.studio.graph import IndexerRegistry
 from kvlink.studio.hidden_marks import born
 from kvlink.studio.kernel import _some, _stamp
 from kvlink.studio.line_ends import plain, text_of
-from kvlink.studio.on_save import OnSave
+from kvlink.studio.on_save import NotNow, OnSave
 
 from .tools import _BASH_SCAN_SKIP_DIRS, CutWaits, FileNotLoaded, WorkspaceSecurityError, is_text, text_sha
 
@@ -47,6 +48,7 @@ class DiskLook:
         self._last = 0  # when all loaded files were looked at
         self._kept: dict[str, tuple[Any, Optional[str]]] = {}  # text of a bookmark, and the other one that the disk had (None: no file)
         self._away: dict[str, bool] = {}  # loaded files that are not on disk now, perhaps only because of another Git branch -> pinned
+        self._early: dict[str, str] = {}  # file that was taken over when it was saved -> what came of it; told with the next question
 
     # What is on disk
 
@@ -114,13 +116,63 @@ class DiskLook:
             # when that is over, so it is looked at again, for a third of a second at most. The next question looks once more.
             time.sleep(STEP_S)
             first = False
-        if changed or gone or back:
+        if changed or gone or back or self._early:
             self._follow(changed, gone, back)
         self._last = time.time_ns()
 
-    def _compare(self) -> tuple[list[str], list[str], list[str], bool]:
+    # While nobody asks (`saved_files`)
+
+    def take_saved(self, name: str) -> bool:
+        """This loaded file has just been saved: take over its text and compile it. Whether there was a new one.
+
+        A file that is gone, hidden, or made before something was cut out is left to the question. Raises NotNow if the server is busy
+        or has no room for it beside the files that are there."""
+        rt = self._rt
+        self.locks_go_along()  # a hidden file may have got this name
+        if name not in rt._mounted or not rt.tools.may_refresh(name) or self._cut_since():
+            return False
+        if name not in self._compare({name})[0]:
+            return False
+        self._ask_for_room(name)
+        self._follow([name], [], [], ahead=True)
+        return True
+
+    def take_moved(self) -> bool:
+        """Git is through with the files of the project: put out the loaded ones that it took away, or load one that it brought back."""
+        rt = self._rt
+        self.locks_go_along()
+        if self._cut_since():
+            return False
+        _, gone, back, _ = self._compare(())
+        back = [lid for lid in back if rt.tools.may_refresh(lid.partition("::")[0])]
+        if gone:
+            self._follow([], gone, [], ahead=True)
+        elif back:
+            self._ask_for_room(back[0])
+            self._follow([], [], back[:1], ahead=True)
+        return bool(gone or back)
+
+    def _cut_since(self) -> bool:
+        """The next question loads again what was made before a cut (`follow_cuts`). Until then nothing is made behind it."""
+        rt = self._rt
+        rt.tools.cuts.look()
+        return any(rt._before_a_cut(h) for h in rt._active_engine_ids())
+
+    def _ask_for_room(self, lid: str) -> None:
+        rt = self._rt
+        said = rt.adapter.metrics() if hasattr(rt.adapter, "metrics") else {}
+        room = full_card.Room(said)
+        if not room.known or said.get("flare_pending_requests") or int(said.get("flare_active_requests") or 0) > OnSave.MOST_BESIDE:
+            raise NotNow
+        with contextlib.suppress(OSError):
+            tokens = estimate_tokens(self._text(lid.partition("::")[0]))
+            if room.for_bricks([{"tokens": tokens}]) + room.for_answer(rt.room.answer) > room.free:
+                raise NotNow
+
+    def _compare(self, only: Optional[Collection[str]] = None) -> tuple[list[str], list[str], list[str], bool]:
         """Loaded files with another text on disk, loaded and parked files that are gone, those that are back, and whether
-        all that is new has rested. A parked file with another text is no matter yet: `newer` looks when it comes back."""
+        all that is new has rested. A parked file with another text is no matter yet: `newer` looks when it comes back.
+        `only`: compare the text of these files alone."""
         rt, root = self._rt, self._rt.workspace_root
         states: dict[str, Any] = {}
         texts: dict[str, tuple[bytes, bool, int]] = {}
@@ -140,6 +192,8 @@ class DiskLook:
         ]
         back = [lid for lid in self._away if state(lid)]
         for lid in rt._mounted:
+            if only is not None and lid not in only:
+                continue
             now, sha = state(lid), rt._content_shas.get(lid)
             if not now or self._looked.get(lid) == (now, sha):
                 continue
@@ -244,7 +298,8 @@ class DiskLook:
 
     # What follows from it
 
-    def _follow(self, changed: list[str], gone: list[str], back: list[str]) -> None:
+    def _follow(self, changed: list[str], gone: list[str], back: list[str], ahead: bool = False) -> None:
+        """`ahead`: nobody asks now. The person hears of it with the next question, together with what is found then."""
         rt, room = self._rt, self._rt.room
         needed, named = set(room._needed), lambda lids: _some(list(dict.fromkeys(shown_name(i.partition("::")[0]) for i in lids)))  # noqa: E731
         new_names = self._new_names({lid.partition("::")[0] for lid in gone})
@@ -297,11 +352,19 @@ class DiskLook:
             room._in_a_line.update(parked)  # with the line below
             room._moves.append(parked)
 
+        came = {**dict.fromkeys(left, "left"), **{i: "back" if i in back else "again" for i in again if i in changed or i in back}}
+        for lid in [i for i, what in came.items() if what == "back" and self._early.get(i) == "left"]:
+            del came[lid], self._early[lid]  # neither the person nor the model has heard that it was away
+            with contextlib.suppress(ValueError):
+                rt._pending_notices.remove(self._gone_line(lid.partition("::")[0]))
+        came = {**self._early, **came}
+        self._early = came if ahead else {}
+        told = lambda what: [i for i, w in came.items() if w == what and i in (self._away if what == "left" else rt._mounted)] if not ahead else []  # noqa: E731
         news = [
             f"{named(lids)} {words}" for lids, words in (
-                ([i for i in again if i in changed], "changed on disk, read again"),
-                (left, "not on disk now. It comes back by itself when it is there again"),
-                ([i for i in again if i in back], "on disk again, loaded again"),
+                (told("again"), "changed on disk, read again"),
+                (told("left"), "not on disk now. It comes back by itself when it is there again"),
+                (told("back"), "on disk again, loaded again"),
             ) if lids
         ]
         if moved := {old.partition("::")[0]: to.partition("::")[0] for to, old in renamed.items()}:
@@ -313,8 +376,12 @@ class DiskLook:
             news.append(f"{len(waiting)} more changed on disk and are not loaded now. Name one in a question and it is, /back loads all")
         if news:
             room.tell(". ".join(news) + ".")
-        rt._pending_notices += [f"[file_gone {shown_name(b)}] It is not on disk now, and not loaded any more." for b in dict.fromkeys(i.partition("::")[0] for i in left)]
+        rt._pending_notices += [self._gone_line(b) for b in dict.fromkeys(i.partition("::")[0] for i in left)]
         rt._pending_notices += [f"[file_renamed {shown_name(old)}] Its name is {shown_name(to)} now." for old, to in moved.items()]
+
+    @staticmethod
+    def _gone_line(base: str) -> str:
+        return f"[file_gone {shown_name(base)}] It is not on disk now, and not loaded any more."
 
     def _load_now(self, lid: str) -> dict[str, Any]:
         """Load a file with the text that it has on disk now. The notice for the model is that of an edit."""

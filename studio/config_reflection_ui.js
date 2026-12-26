@@ -316,7 +316,7 @@ export function renderV051StatusBarHtml({ values = {}, corePresets = null } = {}
 /**
  * Pure helper: render Panel 1 (Keystone-KVB A9-Prod & gamma_gdn) + Panel 3 (Compose Mode Selector).
  */
-export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}, composeField = {}, readerField = null, tryField = null, keepField = null, editField = null) {
+export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {}, composeField = {}, readerField = null, tryField = null, keepField = null, editField = null, saveField = null) {
   const autoboostOn = Boolean(values.keystone_autoboost_enabled);
   const boostB = Number.isFinite(Number(values.keystone_boost_b)) ? Number(values.keystone_boost_b) : 1.5;
   const bayramOn = values.keystone_bayram_nope_exclusion !== undefined ? Boolean(values.keystone_bayram_nope_exclusion) : true;
@@ -462,6 +462,7 @@ export function renderKeystoneAndComposePanelHtml(values = {}, savedValues = {},
     ${readerField ? choiceCard("second_reader", readerField, String(values.second_reader)) : ""}
     ${tryField ? choiceCard("second_try", tryField, String(values.second_try)) : ""}
     ${editField ? choiceCard("after_edit", editField, String(values.after_edit)) : ""}
+    ${saveField ? choiceCard("compile_on_save", saveField, String(values.compile_on_save)) : ""}
     ${keepField ? choiceCard("keep_taken_out", keepField, String(values.keep_taken_out)) : ""}
   `;
 }
@@ -1181,7 +1182,7 @@ export function initConfigAndReflectionUI({
           return `
             <section class="config-group-section" data-group-id="keystone">
               <h3 class="config-group-title">${esc(grp.label)}</h3>
-              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {}, ...["compose_mode", "second_reader", "second_try"].map((k) => schema.find((f) => f.key === k)), ...["keep_taken_out", "after_edit"].map((k) => schema.find((f) => f.key === k)))}
+              ${renderKeystoneAndComposePanelHtml(draftValues, configSnapshot.values || {}, ...["compose_mode", "second_reader", "second_try"].map((k) => schema.find((f) => f.key === k)), ...["keep_taken_out", "after_edit", "compile_on_save"].map((k) => schema.find((f) => f.key === k)))}
             </section>`;
         }
         if (grp.id === "lightning") {

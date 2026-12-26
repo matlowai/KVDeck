@@ -223,6 +223,24 @@ The first question gains nothing: KVDeck hears of such a commit only when somebo
 
 **Not measured:** whether more answers are right. We counted what was sent, not how good the answers were. Decks above 100,000 tokens were not tried with a real model.
 
+### Before you ask
+
+*December 26, 2026.* The other way is to begin at the save and not at the question. The setting "Get saved files ready at once" has a third choice for it, `all`. KVDeck hears from the system that a loaded file was saved, or that Git is through, and stores the files behind it again while nobody asks. The order is the one above.
+
+The same deck and the same commits on the real server, question 20 seconds after the commit:
+
+| Commit | Stored files with an old line that the question used: off | all | First word: off | all |
+|---|---:|---:|---:|---:|
+| 1 | 28 | 0 | 3.3 s | 3.6 s |
+| 2 | 50 | 0 | 1.6 s | 2.2 s |
+| 3 | 30 | 0 | 2.5 s | 1.8 s |
+
+The first word came about as late as without it: files that were not ready yet went along as text, up to 49 of them. In decks of about 12,000 tokens everything was ready after 4 seconds, and the first word came after 0.2 to 0.3 seconds instead of 0.7 to 1.1 (three pairs of questions).
+
+**Why it is off.** If you save often and ask seldom, it reads for nobody. For 3,860 saves of our own coding agents, with one question at the end of each session, we reckoned six to nine times as many tokens. In time that is little, 0.2 to 1.3% of those hours. KVDeck holds back while others use the server, and gives work that nobody used at most a tenth of the time.
+
+**Not measured:** whether more answers are right, a person's way of saving, decks of more than 100,000 tokens with a real model. It runs on Linux only, and only for changes made on the same computer.
+
 ## Files that never met
 
 *Found and repaired on December 22, 2026.* Joining pieces that were stored at different times is normal in other systems, such as [Cache-Craft](https://arxiv.org/abs/2502.15734). The closest work we know shows it for [judges that pick among candidate answers](https://arxiv.org/abs/2601.08343): their choice drifts when the stored candidates have not read each other. We did not find a test with files that look alike.

@@ -133,6 +133,7 @@ from .extensions import ExtensionManager, GateDecision
 from .forget import forget
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
+from .saved_files import SavedFiles
 from .session_tree import NotThere, SessionNode, SessionTree
 from .told import lines_to_tell, may_be_told
 from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError, text_sha as _sha12
@@ -362,6 +363,7 @@ class KVOSRuntime:
         self.asker = after_edit.Asker()  # of the question that is answered now, see `_due_as_text`
         self.room = CardRoom(self)
         self.disk = DiskLook(self)
+        self.saved = SavedFiles(self)
         self.last_not_loaded: list[str] = []  # after a switch or a fork: one line for each file that could not be compiled
         self._mounted: list[str] = []  # ordered logical IDs active in VRAM (excluding t0)
         self._ram_warm: set[str] = set()  # logical IDs offloaded in Host CPU RAM
@@ -560,6 +562,7 @@ class KVOSRuntime:
     def close(self) -> None:
         """Evict mounted KV-native bricks (best-effort) and release internal resources cleanly."""
         self.repairs.close()
+        self.saved.on_save.close()
         late = self._tell_neighbours(leaving=True)
         try:
             clean = bool(self.evict_mounted_bricks().get("ok"))
@@ -2809,6 +2812,7 @@ class KVOSRuntime:
             self._pending_notices.clear()
         if self.capability().native_kv_bricks:  # else only names of files are sent
             self.disk.was_shown()
+            self.saved.on_save.asked(set(self._active_engine_ids()))
 
         content_parts: list[str] = []
         done_ev: dict[str, Any] = {}

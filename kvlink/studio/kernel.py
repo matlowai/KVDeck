@@ -7351,10 +7351,40 @@ class StudioKernel:
 
         A file that is gone or hidden is left to the question, and the person hears of it all only then.
         """
+        self._locks_go_along()  # a hidden file may have got one of these names
         shown = [n for n in names if self.model_may_see(n)]
         done = [n for n in names if n not in shown]
         self.read_changed_files(shown, done)
         return done
+
+    def look_after_git(self) -> None:
+        """Git is through with the files of the project: a loaded file that it took away leaves the deck now, and one that it brought
+        back takes its place again. Without this both would wait for the question, and then the files behind them would be renewed twice."""
+        self._locks_go_along()
+        with self._lock:
+            names = {f for b in self.active_bricks if b.get("ttl_turns") is None for f in _files_of(b)}
+            some = [n for n in names if not (self.workspace_root / n).exists()] + [n for n in self._away if (self.workspace_root / n).exists()]
+        if some:
+            self.read_changed_files(some, git=True)
+            if self.in_the_way():
+                raise NotNow  # it may have stopped halfway: once more when that is over
+
+    def join_ahead(self) -> None:
+        """The saved files are compiled: put them in the place of the old ones, so that the quiet time can renew what was stored behind their
+        old lines. Nothing is compiled or mounted here, and no file leaves the card."""
+        with self._lock:
+            if self.in_the_way():
+                raise NotNow  # that joins them
+            tid, model = self.active_thread_id, self._asked_model[1] if self._asked_model[0] is self.adapter else ""
+        self._doing.repair = True
+        try:
+            with self._chat_scope(tid):
+                self._sync_kv_once(None, model, None, True, None, 1)  # one try: whoever changed the deck meanwhile joins it
+        except RuntimeError:
+            raise NotNow from None
+        finally:
+            self._doing.repair = False
+        self._arm_front_refresh()  # an unchanged deck does not come that far
 
     def compile_ahead(self) -> None:
         """Compile what the next question would have to, one file after the other. Nothing is joined and no file has to leave.
@@ -7414,12 +7444,12 @@ class StudioKernel:
                 adapter.finish_plan(plan, self, None)
                 self.on_card.note()
 
-    def read_changed_files(self, saved: Optional[Collection[str]] = None, done: Optional[list[str]] = None) -> list[str]:
+    def read_changed_files(self, saved: Optional[Collection[str]] = None, done: Optional[list[str]] = None, git: bool = False) -> list[str]:
         """A question is about the files as they are on disk now. Returns the lines that tell what was read again.
 
         Another editor, Git or a command may have changed a loaded file. As long as time, size and number of a file are
         those of the last look, nothing is read. A new text is taken over as if it had been saved in Studio.
-        `saved`: no question, only these files have just been saved (see `read_saved_files`).
+        `saved`: no question, only these files have just been saved (see `read_saved_files`). `git`: Git has taken them away or brought them back.
         """
         ahead = saved is not None
         if not ahead and self.forget_left.left:
@@ -7429,7 +7459,7 @@ class StudioKernel:
                 not (self.workspace_root / f).exists() for b in self.active_bricks
                 if b.get("ttl_turns") is None and b.get("kind") in ("file", "subdoc", "crate") for f in _files_of(b)
             )
-        if left and not ahead:
+        if left and (git or not ahead):
             self.list_files(actor="human", include_hashes=False)  # perhaps it has another name
         with self._lock:
             loaded: dict[str, list[tuple[Any, Any]]] = {}
@@ -7444,7 +7474,13 @@ class StudioKernel:
         with self._lock:
             for name in {f for b in self.active_bricks for f in _files_of(b)} & set(self._away):
                 del self._away[name]  # the person has loaded it again by hand
-        back = [name for name in list(self._away) if self._bring_back(name)] if not ahead else []
+        back = []
+        for name in list(self._away) if git or not ahead else ():
+            with self._lock:
+                if ahead and self.in_the_way():
+                    break
+                if self._bring_back(name):
+                    back.append(name)
         for name, bricks in loaded.items():
             if ahead and name not in saved:
                 continue
@@ -7462,11 +7498,12 @@ class StudioKernel:
                 text = None
             except (OSError, AccessDeniedByGuardrail):
                 continue  # cannot be read just now: as before
-            if ahead and text is None:
+            if ahead and text is None and not git:
                 continue
             with self._lock:
                 if ahead and self.in_the_way():  # it must not get another text now
-                    done.remove(name)
+                    if done is not None:
+                        done.remove(name)
                     break
                 what = self._take_over(name, text)
                 if what:
@@ -7479,18 +7516,24 @@ class StudioKernel:
                     self._looked_at[name] = now, [(i, h) for i, h in bricks] if not what else [
                         (b["id"], b.get("content_hash")) for b in (*self.active_bricks, *self.vault_bricks.values()) if b["id"] in ids
                     ]
+        deck = bool(again or gone or back)
         if ahead:
-            self._read_ahead.update({**dict.fromkeys(again, "again"), **dict.fromkeys(cut, "cut")})
+            for name in back:
+                if self._read_ahead.pop(name, "") == "gone":  # nobody has heard that it was away
+                    continue
+                self._read_ahead[name] = "back"
+            self._read_ahead.update({**dict.fromkeys(again, "again"), **dict.fromkeys(cut, "cut"), **dict.fromkeys(gone, "gone")})
         else:
             early, self._read_ahead = self._read_ahead, {}
+            back = [name for name in back if early.pop(name, "") != "gone"]
             for name, what in early.items():
-                if name in loaded and name not in (*again, *gone, *cut):
-                    (again if what == "again" else cut).append(name)
+                if (name in self._away if what == "gone" else name in loaded) and name not in (*again, *gone, *cut, *back):
+                    {"again": again, "gone": gone, "cut": cut, "back": back}[what].append(name)
         lines = [f"{_some(names)} {words}" for names, words in (
             (again, "changed on disk, read again"), (gone, "not on disk now. It comes back by itself when it is there again"), (back, "on disk again, back on the deck"),
             (cut, "changed on disk, and the place of a cut cannot be found any more. The model does not get it until you decide"),
         ) if names and not ahead]
-        if again or gone or back:
+        if deck:
             self._save_persisted_vault()
             self.emit("state_sync", {"reason": "files_changed_on_disk", "bus_revision": self.bus_revision})
         for line in lines:
@@ -8234,11 +8277,11 @@ class StudioKernel:
             if not getattr(self._doing, "idle", False):
                 self._quiet_since = time.monotonic()
             if delay is None:
-                delays = [max(bf.REPAIR_SECONDS, min(map(self._rest_left, self._front_waiting)))] if self._front_waiting else []
+                delays = [max(self.on_save.quiet(bf.REPAIR_SECONDS, bf.REPAIR_SECONDS), min(map(self._rest_left, self._front_waiting)))] if self._front_waiting else []
                 if self._behind_old_lines():  # also when others wait: those may rest for minutes
-                    delays.append(bf.REPAIR_SECONDS if self._repairing_old_lines else max(bf.REPAIR_SECONDS, self._old_lines_rest()))
+                    delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else max(bf.REPAIR_SECONDS, self._old_lines_rest()), bf.REPAIR_SECONDS))
                 elif not delays and self._stale_fronts():
-                    delays.append(bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS)
+                    delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS, bf.IDLE_SECONDS))
                 if not delays:
                     return
                 delay = min(delays)
@@ -8250,8 +8293,10 @@ class StudioKernel:
         with self._lock:
             self._front_timer = None
             busy = bool(self._asking or self._pinned_generations or self._active_coding_runners or self._defer_kv_sync_depth)
-        if busy:
+        if busy or isinstance(self.adapter, HeliosAdapter) and self.on_save.others_wait(self.adapter):
             self._arm_front_refresh(bf.IDLE_SECONDS)
+        elif self.on_save.rests():
+            pass  # what is behind a file that was just saved would be renewed for nothing; `join_ahead` starts it when the file is in place
         elif self._room_when_idle():  # else the next change or answer looks whether there is room by then
             self._doing.idle = True
             try:
@@ -8295,7 +8340,10 @@ class StudioKernel:
             self._arm_front_refresh(max(bf.IDLE_SECONDS, min(rests)))
 
     def _old_lines_rest(self) -> float:
-        """Seconds until the quiet time is long enough for files behind an old line. When it has just begun: all of it."""
+        """Seconds until the quiet time is long enough for files behind an old line. When it has just begun: all of it. What only a save has
+        started has rested already (`OnSave.quiet`)."""
+        if self.on_save.unasked:
+            return 0.0
         return bf.OLD_LINES_SECONDS - (time.monotonic() - self._quiet_since if getattr(self._doing, "idle", False) else 0.0)
 
     def repair_too_long_for_text(self) -> Optional[str]:
@@ -8347,7 +8395,7 @@ class StudioKernel:
         try:
             if not behind:
                 return None
-            with self._chat_scope(tid):
+            with self._chat_scope(tid), self.on_save.renewing():
                 done, _ = self._repair_front(behind)
             if done:
                 self._due_seconds.clear()  # fewer files are due now, and by the next edit the server may be a busier one
@@ -8394,7 +8442,9 @@ class StudioKernel:
         the next one. Returns the brick's id."""
         with self._lock:
             tid, waiting = self.active_thread_id, list(self._front_waiting)
-        with self._chat_scope(tid):  # so that the tool results of the open conversation stay joined
+        if not waiting:
+            return None
+        with self._chat_scope(tid), self.on_save.renewing():  # so that the tool results of the open conversation stay joined
             done, _ = self._repair_front(waiting)
         if done:
             self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": [done], "bus_revision": self.bus_revision})
@@ -8410,7 +8460,8 @@ class StudioKernel:
                 bid = None if self._closed or late else next((i for i in waiting if self._rest_left(i) <= 0), None)
                 if bid is None:
                     return None, None
-                if bid in self._front_waiting:  # else another question had it done while this one waited for the lock
+                # else another question had it done while this one waited for the lock, or a save alone has started it, which has a limit of its own
+                if bid in self._front_waiting and not self.on_save.unasked:
                     self._repairs[bid].append(time.monotonic())
                 self._asked_in_a_row = 0
                 self._compile_again = bid
@@ -10398,11 +10449,12 @@ class StudioKernel:
     def _follow_saves(self) -> None:
         """Tell the watcher which files are loaded now, and that something has ended."""
         with self._lock:
-            on = not self._closed and self.config_store.get("compile_on_save") == "on" and isinstance(self.adapter, HeliosAdapter)
+            how = self.config_store.get("compile_on_save")
+            on = not self._closed and how != "off" and isinstance(self.adapter, HeliosAdapter)
             files = {
                 str(f) for b in self.active_bricks if b.get("ttl_turns") is None and not b.get("cut_and_changed") for f in _files_of(b)
             } if on else ()
-        self.on_save.follow(files)
+        self.on_save.follow(files, how == "all")
         self.on_save.ring()
 
     # ------------------------------------------------------------------

@@ -47,7 +47,7 @@ Replayed on 1,737 saved answers, not yet measured live: it started for 16 of the
 
 **Where a new file is stored,** in Studio and in `kvdeck chat`. Behind the text that the model server read last, because that costs least: with 400,000 tokens loaded, three new files took 1.6 seconds instead of 34.9. That text holds the loaded files, and it may hold files that have left since, up to about a third as much as is loaded. It never holds a hidden or forgotten file, an old version of a file, or one that has left and has wording in common with the new file. So taking a file out of the deck is not the same as forgetting it: files stored later can still carry traces of it. Hide it or press Forget, and everything that was read behind it is stored again. There is no setting for this. [What we measured, and what not](journey/how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again).
 
-**Load a file again when it is saved** (`compile_on_save`, off by default). [What we measured](journey/real-codebases.md#everyday-work-timed-fairly).
+**Load a file again when it is saved** (`compile_on_save`, off by default). With `all`, the files stored after it are renewed too, before you ask. [What we measured](journey/real-codebases.md#everyday-work-timed-fairly).
 
 ## Pictures
 
