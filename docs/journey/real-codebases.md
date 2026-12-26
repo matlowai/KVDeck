@@ -131,7 +131,7 @@ In the first runs, copies of a passage were right 72 of 72 times with bricks and
 
 ## Prepared files, through the whole program
 
-*December 25, 2026. KVDeck as published (`ab607b0`), Qwen4-35B-A3B on our Flare fork, thinking on, one RTX PRO 6000 Max-Q (300 W), one seed. A ballpark, not an exact measurement.*
+*December 26, 2026. KVDeck as published (`7e69e0f`), Qwen4-35B-A3B on our Flare fork, thinking on, one RTX PRO 6000 Max-Q (300 W), one seed. A ballpark, not an exact measurement. [The same test a day earlier](#the-same-test-a-day-earlier) stands below.*
 
 Six public repositories that we had not used before: gson, jekyll, libevent, rayon, Newtonsoft.Json and nats.go. The files are loaded, nothing changes, and somebody asks. Three ways of doing it: reading all files anew, a prompt cache that has read exactly these files before, and KVDeck with the files stored. 540 questions, 180 for each way, all answered. They went through KVDeck's own program, only the browser was left out.
 
@@ -139,12 +139,12 @@ Seconds to the first word you see, the middle question, with the fastest and the
 
 | Loaded | Read anew | Prompt cache | KVDeck |
 |---|---:|---:|---:|
-| 5,000 tokens | 0.29 (0.27 to 0.35) | 0.10 (0.07 to 0.24) | 0.18 (0.14 to 0.42) |
-| 60,000 | 2.62 (2.52 to 4.18) | 0.15 (0.12 to 0.30) | 0.53 (0.23 to 1.63) |
-| 150,000 | 6.69 (6.56 to 6.76) | 0.24 (0.19 to 0.28) | 0.71 (0.55 to 6.30) |
-| 5,000, eight at once | 2.04 (1.80 to 2.17) | 0.35 (0.31 to 0.45) | 0.82 (0.57 to 1.47) |
-| 60,000, eight at once | 19.8 (19.5 to 20.6) | 0.55 (0.33 to 0.71) | 1.72 (1.25 to 2.38) |
-| 150,000, eight at once | 52.7 (51.4 to 53.6) | 0.67 (0.56 to 0.78) | 2.97 (2.20 to 3.52) |
+| 5,000 tokens | 0.29 (0.27 to 0.35) | 0.10 (0.08 to 0.15) | 0.23 (0.18 to 0.43) |
+| 60,000 | 2.62 (2.50 to 2.75) | 0.15 (0.09 to 0.27) | 0.35 (0.27 to 0.59) |
+| 150,000 | 6.74 (6.59 to 6.95) | 0.17 (0.14 to 0.32) | 0.50 (0.43 to 0.65) |
+| 5,000, eight at once | 2.09 (1.69 to 2.15) | 0.34 (0.28 to 0.57) | 0.86 (0.63 to 1.17) |
+| 60,000, eight at once | 20.7 (20.2 to 21.1) | 0.54 (0.46 to 0.65) | 0.84 (0.62 to 1.23) |
+| 150,000, eight at once | 52.6 (51.9 to 53.0) | 0.77 (0.53 to 0.94) | 1.25 (0.96 to 1.78) |
 
 One at a time there are 12 questions behind each number, eight at once 48.
 
@@ -152,16 +152,31 @@ Seconds to the end of the answer:
 
 | Loaded | Read anew | Prompt cache | KVDeck |
 |---|---:|---:|---:|
-| 5,000 tokens | 0.39 | 0.24 | 0.53 |
-| 60,000 | 2.78 | 0.33 | 0.84 |
-| 150,000 | 6.79 | 0.42 | 0.93 |
-| 150,000, eight at once | 53.1 | 0.94 | 3.45 |
+| 5,000 tokens | 0.40 | 0.21 | 0.46 |
+| 60,000 | 2.76 | 0.31 | 0.63 |
+| 150,000 | 6.90 | 0.35 | 0.74 |
+| 150,000, eight at once | 53.0 | 1.04 | 1.81 |
 
-**Right answers:** 175, 173 and 177 of 180. No difference to be seen.
+**Right answers:** 177, 176 and 178 of 180. No difference to be seen.
 
-**Preparing**, not in these seconds: KVDeck stored 60,000 tokens in 4.3 seconds and 150,000 in 11.2. Against reading anew that pays after two questions. Against a prompt cache it never pays while the files stay as they are. With 5,000 tokens it pays after five questions, and to the end of the answer KVDeck was not faster than reading anew.
+**Preparing**, not in these seconds: KVDeck stored 60,000 tokens in 4.3 seconds and 150,000 in 11.5. Against reading anew that pays after two questions. Against a prompt cache it never pays while the files stay as they are. With 5,000 tokens it pays after five questions, and to the end of the answer KVDeck was not faster than reading anew.
 
 **So:** if the same files stay unchanged and in the same order, use an ordinary prompt cache. This test says nothing about files that come, go and change. For those see [everyday work](#everyday-work-timed-fairly) and [eight agents](#and-the-speed), both without the rest of the program. The raw answers are not in this repository yet.
+
+### The same test a day earlier
+
+On December 25 KVDeck (`ab607b0`) was slower in the same questions, repositories and order. The other two ways were as fast as now. First word you see, KVDeck only:
+
+| Loaded | December 25 | December 26 |
+|---|---:|---:|
+| 5,000 tokens | 0.18 | 0.23 |
+| 60,000 | 0.53 | 0.35 |
+| 150,000 | 0.71 | 0.50 |
+| 5,000, eight at once | 0.82 | 0.86 |
+| 60,000, eight at once | 1.72 | 0.84 |
+| 150,000, eight at once | 2.97 | 1.25 |
+
+What changed is how much the server reads for a question about files that did not change: 78 tokens in the middle with 150,000 loaded, 5,058 a day earlier. Until then it read KVDeck's own list of the files again for every question. With 5,000 tokens loaded nothing changed there (600 and 596), and the seconds did not get better. The slowest repository had needed 6.3 seconds with 150,000 tokens on December 25; now it was 0.65.
 
 ## Everyday work, timed fairly
 
