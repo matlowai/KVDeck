@@ -19,7 +19,7 @@ from array import array
 import asyncio
 import base64
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import io
 import ipaddress
 import json
@@ -39,6 +39,7 @@ import zlib
 
 from kvlink import host_memory
 from kvlink.model_settings import DIRECT, THINKING, sampling_for
+from kvlink.web_server import WebServer
 from kvlink.chimera.abi import (
     CancellationRegistry,
     DEFAULT_BRAIN_MAX_TOKENS,
@@ -3939,7 +3940,7 @@ class ChimeraDaemon:
         }
 
 
-class _ChimeraHTTPServer(ThreadingHTTPServer):
+class _ChimeraHTTPServer(WebServer):
     allow_reuse_address = True
     daemon_threads = True
 

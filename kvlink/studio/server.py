@@ -29,7 +29,7 @@ import time
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
 
@@ -41,6 +41,7 @@ from kvlink.chimera import (
 )
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
+from kvlink.web_server import WebServer
 from kvlink.studio import cloud_chat, definitions, first_place, old_answers, second_look, second_try, stopping, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
@@ -298,7 +299,7 @@ def _spatial_lens_dir() -> Path:
     return checkout if (checkout / "index.html").is_file() else here.parents[1] / "_spatial_lens_assets"
 
 
-class StudioHTTPServer(ThreadingHTTPServer):
+class StudioHTTPServer(WebServer):
     allow_reuse_address = True
     daemon_threads = True
 

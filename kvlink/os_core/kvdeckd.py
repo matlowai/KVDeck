@@ -26,12 +26,13 @@ import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink import git_safe
 from kvlink.shown_name import name_meant, shown_name
+from kvlink.web_server import WebServer
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.keystone_kvb import (
     DEFAULT_GDN_DAMPING_GAMMA,
@@ -368,7 +369,7 @@ class KVDeckDaemon:
         self._last_loop_rescue: Optional[dict[str, Any]] = None
         self._last_check_report: Optional[dict[str, Any]] = None
         self._last_canary_report: Optional[dict[str, Any]] = None
-        self._server: Optional[ThreadingHTTPServer] = None
+        self._server: Optional[WebServer] = None
         self._thread: Optional[threading.Thread] = None
         self._started_at: float = time.time()
 
@@ -2375,7 +2376,7 @@ class KVDeckDaemon:
         if self._server is not None:
             return self
         handler_cls = self._build_handler_cls()
-        server = ThreadingHTTPServer((self.host, self.requested_port), handler_cls)
+        server = WebServer((self.host, self.requested_port), handler_cls)
         server.daemon_threads = True
         self._server = server
         if background:

@@ -43,7 +43,7 @@ from kvlink import __version__
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -62,6 +62,7 @@ from kvlink.client import KVLinkDaemonError
 from kvlink.join_table import ensure_warm_manifold_floor
 from kvlink.shown_name import shown_name
 from kvlink.systems import IN_DOMAIN_WARM_FLOOR_PROTOCOL
+from kvlink.web_server import WebServer
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are an engineering assistant running on the KVDeck Split-Plane Workspace Engine. "
@@ -1532,7 +1533,7 @@ def main() -> None:
         default_lora_path=args.default_lora,
         loop_profile_weights={"default": args.micro_loop_weights} if args.micro_loop_weights else None,
     )
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(state))
+    srv = WebServer((args.host, args.port), make_handler(state))
     print(
         f"[kvlink-server v{__version__}] Listening on http://{args.host}:{args.port} "
         f"(GPU {args.gpu}, kv={args.kv_type}, ssd={'ON' if use_nvme else 'OFF'}, hard_min_max_new={HARD_MIN_MAX_NEW})",
