@@ -586,6 +586,7 @@ class KVOSRuntime:
             return set()
         if adapter.others_need is None:
             adapter.others_need = self._others_need
+            adapter.when_it_stands = self.room.answer_stands
         if not self.no_session:  # such a chat leaves nothing on the disk
             used = {h for h in (self._t0_handle, *self._vram_handles, *self.watcher.compiled_rule_handles()) if h}
             if leaving:
@@ -2835,6 +2836,9 @@ class KVOSRuntime:
                     content_parts.append(str(ev.get("delta") or ""))
                 elif ev.get("type") == "loop_telemetry" and ev.get("triggered"):
                     self.extensions.emit("on_loop_detected", dict(ev))
+                elif ev.get("type") == "told":  # the answer stood still on a full card
+                    yield from self._card_lines()
+                    continue
                 elif ev.get("type") == "done":
                     ev = done_ev = {**ev, "compose_mode": eff_compose}
                 yield ev

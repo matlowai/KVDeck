@@ -46,7 +46,7 @@ from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_tak
 from kvlink.refused_call import refused_call
 from kvlink.studio import mailbox, stopping
 from kvlink.studio.brick_fronts import LateText
-from kvlink.studio.chat_stream import HELD, LOST, SILENT, ChatStream, says_no_room
+from kvlink.studio.chat_stream import HELD, LOST, QUIET, SILENT, ChatStream, says_no_room
 from kvlink.studio.cloud_lists import openrouters_limits, takes
 from kvlink.studio.cloud_models import (
     ADDRESS_VARIABLES,
@@ -1511,6 +1511,7 @@ BUSY_PAUSES = (0.25, 0.5, 1.0, 2.0, 4.0)  # seconds; the server frees memory in 
 
 READ_SO_FAR = "flare_prefill_tokens_total"  # so much text the server has read since its start, without what it had in its cache
 LEAST_READ = 400  # tokens of a compile that say something about the speed; 2,000 characters are about 500
+SET_ASIDE = "flare_swapped_requests"  # answers that found no page to go on. They wait, without a word, until something leaves the card
 NO_PLACE = 'flare_checkpoint_skips_total{reason="storage"}'  # so often the server had no place for a state that somebody needed
 
 
@@ -1628,6 +1629,9 @@ class HeliosAdapter:
         self._answers: set[str] = set()  # names of the answers of this Studio that are running
         self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
         self.others_need: Optional[Callable[[Collection[str]], set[str]]] = None  # which of these stay, because another KVDeck of this person uses them
+        self.when_it_stands: Optional[Callable[[int, bool], bool]] = None  # makes room for an answer that stands still (`_stands`)
+        self._standing: dict[str, None] = {}  # names of the answers that the server has set aside, the last one at the end
+        self._stood_until_now = 0  # so many have gone on or ended: each gave room or took some, so the others count anew
         self._left_there: set[str] = set()  # these stayed for that reason. They go when nobody needs them any more
         self._under_way: set[str] = set()  # the server may still be storing these
         self.registry_revision = 0
@@ -2173,6 +2177,7 @@ class HeliosAdapter:
         finally:
             with self._cache_lock:
                 self._answers.discard(name)
+                self._stands_no_more(name)
                 self._unanswered.discard(name)
                 self._beside_others.discard(name)
 
@@ -2181,6 +2186,27 @@ class HeliosAdapter:
         with self._cache_lock:
             self._unanswered.discard(name)
             return name not in self._beside_others
+
+    def _stands_no_more(self, name: str) -> None:
+        if name in self._standing:
+            del self._standing[name]
+            self._stood_until_now += 1
+
+    def _stands(self, name: str, times: int) -> Optional[bool]:
+        """Nothing has come for this answer for a while. If the server has set it aside because the card is full, make room for it.
+
+        None: that is not the reason. Else whether the person is told something. The server does not say whose answer it has set
+        aside, so ours is one that it does not name among the running ones. `times`: how often in a row it stood still.
+        """
+        if self.when_it_stands is None or not self.metrics().get(SET_ASIDE):
+            return None
+        running = self.list_active_slots()
+        if not running["supported"] or any(a["agent_id"] == name for a in running["active"]):
+            return None
+        with self._cache_lock:
+            self._standing[name] = None
+            first_others = next(reversed(self._standing)) != name  # if one has to end, it is the last; its room may do for the rest
+        return self.when_it_stands(times, bool(running["active"]) or first_others)
 
     def own_answers(self) -> set[str]:
         """Names that this Studio's running answers have at the server, which may be answering others as well."""
@@ -2293,6 +2319,7 @@ class HeliosAdapter:
             "flare_active_requests",
             "flare_free_request_slots",
             "flare_pending_requests",
+            SET_ASIDE,
             "flare_host_cache_memory_bytes",
             "flare_kvlink_ram_room_bytes",
         }
@@ -3303,8 +3330,24 @@ class HeliosAdapter:
 
         with self._running(name), (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
             note_raised_zero(self, resp, payload)
-            told = ChatStream(resp, None if line else lambda: self._open_stream(req, float(timeout_s)))
+            told = ChatStream(resp, None if line else lambda: self._open_stream(req, float(timeout_s)), says_quiet=True)
+            stood, not_before, others = 0, 0.0, 0
             for ev in told:
+                if ev is QUIET:
+                    if (now := time.monotonic()) < not_before:
+                        continue  # perhaps written while room was being made, so it says nothing about the time after
+                    if others != self._stood_until_now:
+                        stood, others = 0, self._stood_until_now
+                    news = self._stands(name, stood + 1)
+                    not_before = 2 * time.monotonic() - now  # as long again as that took
+                    stood = 0 if news is None else stood + 1
+                    if news:
+                        yield {"type": "told"}
+                    continue
+                if stood:
+                    stood = 0
+                    with self._cache_lock:
+                        self._stands_no_more(name)
                 refused = refused or refused_call(ev)
                 if ev.get("usage"):
                     usage = ev["usage"]

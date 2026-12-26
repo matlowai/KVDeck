@@ -139,6 +139,24 @@ def moved_text(in_memory: int, off_card: int) -> str:
     return f"Card full: {files} moved, {in_memory} to the computer's memory. The other {off_card} will be read again when needed."
 
 
+GOES_ON = " The answer had stopped for want of room and goes on now."
+WAITS = "Card full: this answer waits until another one on this server has ended. Nothing can be moved out of its way."
+
+
+def let_go_text() -> str:
+    return "Card full: files that were still on the card but not loaded any more were let go." + GOES_ON
+
+
+def ended_text(pinned: int, kept: int) -> str:
+    """The answer stood still, nothing can leave and nobody else is answered who could give room back."""
+    held = " and ".join(filter(None, [f"{pinned} pinned" if pinned else "", f"{kept} that you brought back" if kept else ""]))
+    return (
+        "The answer ended here: the graphics card is full, and nothing could be moved out of its way. What it had written until then is not the whole answer."
+        + (f" Among the loaded files are {held}." if held else "")
+        + f" Take files out of the deck{' or unpin some' if pinned else ''}, then ask again."
+    )
+
+
 def too_much_text(files: int) -> str:
     left = "1 file" if files == 1 else f"{files} files"
     return f"Card full: this question needs more files than fit beside each other. It goes on without {left} of them; ask about {'it' if files == 1 else 'them'} in a question of its own."

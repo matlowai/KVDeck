@@ -68,7 +68,7 @@ class Kept:
         self.meet(kernel.adapter)
 
     def meet(self, adapter: Any) -> None:
-        """This adapter asks before it takes something off its server."""
+        """This adapter asks before it takes something off its server, and has room made when an answer stands still there."""
         if not isinstance(adapter, HeliosAdapter) or adapter.others_need is not None:  # it serves another kernel too, which was first
             return
         me = weakref.ref(self)
@@ -78,6 +78,12 @@ class Kept:
             return kept.others_need(adapter, handles) if kept else set()
 
         adapter.others_need = others_need
+
+        def when_it_stands(times: int, waits: bool) -> bool:
+            kept = me()
+            return kept._k.answer_stands(times, waits) if kept else False
+
+        adapter.when_it_stands = when_it_stands
 
     def others_need(self, adapter: HeliosAdapter, handles: Collection[str]) -> set[str]:
         """Those that another KVDeck of this person has loaded. Not a text that was forgotten, hidden, cut or changed here: that one

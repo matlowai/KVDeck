@@ -26,6 +26,7 @@ def says_no_room(status: int, said: str) -> bool:
     return status == 503 and any(word in said for word in (NO_ROOM_YET, *NO_ROOM))
 LOST = "the connection was lost"
 SILENT = "nothing more came for a long time"
+QUIET: dict[str, Any] = {"quiet": True}  # in place of an event, see `ChatStream`
 
 
 class ChatStream:
@@ -33,10 +34,12 @@ class ChatStream:
 
     `again` opens the same question anew. It is used once, if the server fails by itself before the answer has begun: nobody
     has read anything yet, so nobody needs to hear of it.
+
+    `says_quiet`: `QUIET` comes for every line of the server that holds nothing. Flare writes one after 15 seconds without an event.
     """
 
-    def __init__(self, answer: Any, again: Optional[Callable[[], ContextManager[Any]]] = None) -> None:
-        self._answer, self._again = answer, again
+    def __init__(self, answer: Any, again: Optional[Callable[[], ContextManager[Any]]] = None, says_quiet: bool = False) -> None:
+        self._answer, self._again, self._says_quiet = answer, again, says_quiet
         self._finished = False  # the server named a reason for the end, and a good one
         self._ended = self._gave_up = self._usage_last = False
         self._usages = 0
@@ -67,7 +70,7 @@ class ChatStream:
         yield from self._events()
         if self._again and self._failed_before_a_word():
             with self._again() as answer:
-                self.__init__(answer)  # type: ignore[misc]
+                self.__init__(answer, says_quiet=self._says_quiet)  # type: ignore[misc]
                 yield from self._events()
 
     def _failed_before_a_word(self) -> bool:
@@ -83,6 +86,9 @@ class ChatStream:
                 continue
             if line.startswith("event:"):
                 kind = line[6:].strip()
+                continue
+            if line.startswith(":") and self._says_quiet:
+                yield QUIET
                 continue
             if not line.startswith("data:"):
                 kind = kind if line else ""

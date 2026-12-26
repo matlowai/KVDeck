@@ -10642,32 +10642,55 @@ class StudioKernel:
                 self.kept.give(want, room)
         return False
 
-    def make_room(self, said: Optional[Mapping[str, Any]] = None, answer: int = 0, refused: int = 0) -> None:
-        """Take files off a full card until the question fits. Tells it in one line with a way back.
+    def answer_stands(self, times: int, waits: bool) -> bool:
+        """The server has set a running answer aside because it found no page to go on (`HeliosAdapter._stands`). Files make room.
+
+        `times`: so often in a row it stood still. `waits`: another answer runs, whose end gives room too. Whether there is a line for the
+        person. If nothing can leave and nobody else runs, the answer ends with the reason; not at the first time, because
+        pages that others have just given back may be on their way.
+        """
+        with self._room_lock:
+            lines = len(self.room_told)
+            try:
+                if self.make_room(still=times) and len(self.room_told) == lines:
+                    self.room_told.append({"text": full_card.let_go_text()})
+            except full_card.CardFullError:
+                if waits and times == 2:
+                    self.room_told.append({"text": full_card.WAITS})
+                elif not waits and times >= 2:
+                    loaded = self._files_on_card()
+                    raise BrokeOff(full_card.ended_text(sum(bool(b.get("pinned")) for b in loaded), sum(b["id"] in self._stay for b in loaded))) from None
+            return len(self.room_told) > lines
+
+    def make_room(self, said: Optional[Mapping[str, Any]] = None, answer: int = 0, refused: int = 0, still: int = 0) -> bool:
+        """Take files off a full card until the question fits. Tells it in one line with a way back. Whether anything left the card.
 
         First what nobody has loaded and is only kept on the card, as much of it as is needed. Then the longest unused files.
         `refused`: so often the server has just said no; then something has to leave, whatever the numbers say.
+        `still`: so often in a row a running answer stood still. It has its files, so only the rest of its text needs room; from the
+        second time on something has to leave. No file that a running question names goes.
         """
         adapter = self.adapter
         if not isinstance(adapter, HeliosAdapter) or not self._adapter_holds_kv():
-            return
+            return False
+        refused = still - 1 if still else refused
         with self._room_lock:
-            room = full_card.Room(adapter.metrics() if said is None else said)
+            room = at_first = full_card.Room(adapter.metrics() if said is None else said)
             if not room.known and not refused:
-                return
+                return False
             answer = answer or getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
             loaded = self._files_on_card()
-            must = room.for_bricks(loaded) if room.known else 0
+            must = room.for_bricks(loaded) if room.known and not still else 0
             want = must + room.for_answer(answer) if room.known else 0
             if want <= room.free and not refused:
-                return
+                return False
             if some := len(self.kept.handles()):  # every refusal costs seconds: half of them, and all the next time
                 room = self.kept.give(want, room, at_least=-(-some // 2) if refused == 1 and room.known else some if refused else 0)
                 if want <= room.free or not room.known:
-                    return
+                    return room is not at_first
             before, room = room, self.kept.neighbours.take(adapter, want, room, at_least=int(refused > 0))
             if room is not before and (want <= room.free or not room.known):
-                return
+                return True
             loaded = self._files_on_card()
             with self._lock:
                 newest = max((b["id"] for b in loaded), key=lambda i: self._used.get(i, 0), default=None)
@@ -10678,13 +10701,13 @@ class StudioKernel:
                 may_go.sort(key=lambda b: (not b.get("fetched"), self._used.get(b["id"], 0)))  # first what no person has loaded
                 lines = {b["id"]: bf.front_ids(rec) for b in loaded if (rec := self._fronts.recs.get(b["id"]))}
                 own = next(iter(self._needed_now)) if len(self._needed_now) == 1 else None
-                too_much = bool(refused) and not may_go and own is not None and mine is None
+                too_much = bool(refused) and not may_go and own is not None and mine is None and not still
                 if too_much:  # only the files of the one question that is asked are left: it goes on with those that fit
                     needed = self._needed_now[own]
                     may_go = [b for b in loaded if b["id"] in needed and not (b.get("pinned") or b.get("tier") == "T2" or b["id"] in {newest, *self._stay})]
                     may_go.sort(key=lambda b: self._used.get(b["id"], 0))
             gain = room.freed_by(may_go, lines) if room.known else 0
-            goal = want if gain >= want - room.free else must  # the answer's room only if it can be had
+            goal = want if still or gain >= want - room.free else must  # the answer's room only if it can be had
             leave: list[dict[str, Any]] = []
             freed = 0
             for b in may_go:
@@ -10692,7 +10715,9 @@ class StudioKernel:
                     break
                 leave.append(b)
                 freed = room.freed_by(leave, lines) if room.known else 0
-            if refused and not leave:
+            if (refused or still) and not leave:
+                if still and room is not at_first:
+                    return True
                 need = room.for_bricks(loaded) if room.known else 0
                 raise full_card.CardFullError(full_card.full_text(
                     room, need, len(loaded), sum(bool(b.get("pinned")) for b in loaded),
@@ -10704,7 +10729,8 @@ class StudioKernel:
                     self._needed_now[own] -= ids
                     self._too_much.setdefault(own, set()).update(ids)
             if leave:
-                self._put_aside(adapter, leave, full_card.too_much_text(len(leave)) if too_much else "")
+                self._put_aside(adapter, leave, full_card.too_much_text(len(leave)) if too_much else "", full_card.GOES_ON if still else "")
+            return bool(leave) or room is not at_first
 
     def free_for(self, want: int) -> None:
         """Let go of what nobody has loaded, here and in other KVDecks on this computer, as far as so many pages need it."""
@@ -10713,8 +10739,9 @@ class StudioKernel:
             self.kept.neighbours.take(self.adapter, want, room)
             self._metrics_cache_ts = 0.0
 
-    def _put_aside(self, adapter: HeliosAdapter, bricks: Sequence[Mapping[str, Any]], text: str = "") -> None:
-        """Out of the deck: into the computer's memory if its reserve allows it, else as text that is compiled when needed."""
+    def _put_aside(self, adapter: HeliosAdapter, bricks: Sequence[Mapping[str, Any]], text: str = "", more: str = "") -> None:
+        """Out of the deck: into the computer's memory if its reserve allows it, else as text that is compiled when needed.
+        `more` stands behind the usual line for the person."""
         self._room_moves += 1
         ids = [str(b["id"]) for b in bricks]
         there: dict[str, dict[str, Any]] = {}
@@ -10747,9 +10774,9 @@ class StudioKernel:
             self._update_active_lens_membership()
         if gone:
             adapter.let_go(self, gone, for_room=True)
-        self.tell_aside(ids, text)
+        self.tell_aside(ids, text, more)
 
-    def tell_aside(self, ids: Sequence[str], text: str = "") -> None:
+    def tell_aside(self, ids: Sequence[str], text: str = "", more: str = "") -> None:
         """These bricks have just left a full card: remember why, and say so in one line with a way back. No names: agents listen too."""
         with self._lock:
             here = [b for i in ids if (b := self.vault_bricks.get(i))]
@@ -10757,7 +10784,7 @@ class StudioKernel:
                 b["aside"] = True
             in_memory = sum(b.get("residency") == "RAM_WARM" for b in here)
         self._save_persisted_vault()
-        text = text or full_card.moved_text(in_memory, len(here) - in_memory)
+        text = (text or full_card.moved_text(in_memory, len(here) - in_memory)) + more
         ev = self._push_undo("kv_room", text, {"ids": list(ids)})
         line = {"text": text, "undo_event_id": ev["id"]}
         self.room_told.append(line)
@@ -16250,7 +16277,11 @@ class StudioKernel:
                             cancelled = True
                             break
                         etype = ev.get("type")
-                        if etype == "ttft":
+                        if etype == "told":  # the answer stood still on a full card
+                            for told_line in self.room_told[room_seen:]:
+                                yield ("card_full", told_line)
+                            room_seen = len(self.room_told)
+                        elif etype == "ttft":
                             yield ("ttft", {"ttft_ms": ev["ttft_ms"]})
                         elif etype == "entropy":
                             h_val = ev.get("h_top20") if ev.get("h_top20") is not None else ev.get("h20")

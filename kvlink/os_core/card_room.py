@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Optional, TypeVar
 from kvlink.shown_name import shown_name
 from kvlink.studio import full_card
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, KV_BYTES_PER_PAGE, ServerBusyError
+from kvlink.studio.cloud_models import BrokeOff
 
 from .tools import FileNotLoaded
 
@@ -147,34 +148,51 @@ class CardRoom:
                 self.make_room(refused=refused, lid=lid, tokens=tokens)
         return do()
 
-    def make_room(self, *, refused: int = 0, lid: str = "", tokens: int = 0) -> None:
+    def answer_stands(self, times: int, waits: bool) -> bool:
+        """As `StudioKernel.answer_stands`: the server has set a running answer aside because it found no page to go on."""
+        lines = len(self._untold)
+        try:
+            if self.make_room(still=times) and len(self._untold) == lines:
+                self.tell(full_card.let_go_text())
+        except full_card.CardFullError:
+            if waits and times == 2:
+                self.tell(full_card.WAITS)
+            elif not waits and times >= 2:
+                loaded = set(self._rt._mounted)
+                raise BrokeOff(full_card.ended_text(len(loaded & self._rt._pinned), len(loaded & self._stay))) from None
+        return len(self._untold) > lines
+
+    def make_room(self, *, refused: int = 0, lid: str = "", tokens: int = 0, still: int = 0) -> bool:
         """Put the longest unused files aside until the question fits. `refused`: so often the server has just said no; then
-        something has to leave, whatever the numbers say. Called while it handles that error, which goes on if nothing is loaded."""
+        something has to leave, whatever the numbers say. Called while it handles that error, which goes on if nothing is loaded.
+        `still`: so often in a row a running answer stood still; it has its files, so only the rest of its text needs room.
+        Whether anything left the card."""
         rt = self._rt
         if not callable(getattr(rt.adapter, "park_bricks", None)):
             if refused:
                 raise
-            return
+            return False
+        refused = still - 1 if still else refused
         room = full_card.Room(rt.adapter.metrics())
         if not room.known and not refused:
-            return
+            return False
         loaded = [{"id": i, "tokens": rt._handle_tokens.get(h, 0), "helios_brick_id": h} for i in rt._mounted if (h := rt._handles.get(i))]
         coming = [{"tokens": tokens}] if lid else []
-        must = room.for_bricks([b for b in loaded if b["id"] != lid] + coming) if room.known else 0
+        must = room.for_bricks([b for b in loaded if b["id"] != lid] + coming) if room.known and not still else 0
         want = must + room.for_answer(self.answer) if room.known else 0
         if want <= room.free and not refused:
-            return
-        if self._drop_old_versions() and room.known:
+            return False
+        if (dropped := self._drop_old_versions()) and room.known:
             room = full_card.Room(rt.adapter.metrics())
             if room.known and want <= room.free:
-                return
+                return True
         used = rt.compactor.last_used
         newest = max(rt._mounted, key=used, default=None)
         never = {newest, lid} | rt._pinned | self._needed | self._stay
         may_go = sorted((b for b in loaded if b["id"] not in never), key=lambda b: used(b["id"]))
         lines = {b["id"]: {i for i, _ in made.front} for b in loaded if (made := rt._compiled.get(b["helios_brick_id"]))}
         gain = room.freed_by(may_go, lines) if room.known else 0
-        goal = want if gain >= want - room.free else must  # the answer's room only if it can be had
+        goal = want if still or gain >= want - room.free else must  # the answer's room only if it can be had
         leave: list[str] = []
         freed = 0
         for b in may_go:
@@ -183,8 +201,10 @@ class CardRoom:
             leave.append(b["id"])
             freed = room.freed_by([b for b in may_go if b["id"] in leave], lines) if room.known else 0
         if leave:
-            self._put_aside(leave)
-        elif refused:
+            self._put_aside(leave, full_card.GOES_ON if still else "")
+        elif still and not dropped:
+            raise full_card.CardFullError("")
+        elif refused and not still:
             if not loaded:
                 raise  # it is not our files that fill the card
             on_card = {b["id"] for b in loaded}
@@ -192,6 +212,7 @@ class CardRoom:
                 room, must, len(on_card | {lid} - {""}), len(on_card & rt._pinned), len(on_card & self._stay), KV_BYTES_PER_PAGE,
             )
             raise full_card.CardFullError(f"{text.replace('Undo', '/back')} /bus shows what is loaded, /yoink FILE takes a file out.")
+        return bool(leave) or dropped
 
     def _drop_old_versions(self) -> bool:
         """Bricks of files that have a newer one and that no saved branch needs."""
@@ -205,7 +226,7 @@ class CardRoom:
             rt._handle_tokens.pop(h, None)
         return bool(old)
 
-    def _put_aside(self, lids: list[str]) -> None:
+    def _put_aside(self, lids: list[str], more: str = "") -> None:
         """To the computer's memory with their states, or off the card as text where memory has no room."""
         rt = self._rt
         handles = [rt._handles[lid] for lid in lids]
@@ -230,4 +251,4 @@ class CardRoom:
         rt._last_join_table = ""
         self._aside.update(lids)
         self._moves.append(list(lids))
-        self._untold.append(full_card.moved_text(len(whole), len(lids) - len(whole)) + " /back brings them back.")
+        self._untold.append(full_card.moved_text(len(whole), len(lids) - len(whole)) + more + " /back brings them back.")
