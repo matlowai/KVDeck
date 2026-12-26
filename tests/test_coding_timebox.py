@@ -96,6 +96,45 @@ class CodingTimeboxTests(unittest.TestCase):
             spawn.assert_not_called()
         self.assertFalse(out["ok"])
 
+    def test_a_command_that_hangs_leaves_time_for_the_answer(self):
+        """Seen with real reports: a test run that hung took all that was left, and the run ended without a word about what it had done."""
+        asked = []
+
+        def stream(**kwargs):
+            asked.append([str(m.get("content")) for m in kwargs["messages"]])
+            if len(asked) == 1:
+                yield {"type": "content", "delta": '<tool_call>{"name":"run_command","arguments":{"command":"echo begun; sleep 60","timeout":900}}</tool_call>'}
+            else:
+                yield {"type": "content", "delta": "The repair is written. The tests hung, so they are not proven."}
+            yield {"type": "done", "completion_tokens": 9, "finish_reason": "stop"}
+
+        self.adapter.stream_completion = stream
+        receipt = list(CodingAgentRunner(self.k, timeout_s=10, auto_approve_commands=True).run("Repair it"))[-1][1]
+        self.assertTrue(receipt["ok"])
+        self.assertFalse(receipt["timed_out"])
+        self.assertIn("not proven", receipt["final_text"])
+        self.assertEqual(len(asked), 2)
+        told = "\n".join(asked[1])
+        self.assertIn("begun", told)  # what it had printed until then
+        self.assertIn("the rest of the time is for your answer", told)
+        self.assertIn("Give your answer now", told)
+
+    def test_no_command_starts_in_the_time_for_the_answer(self):
+        box = CodingAgentRunner(self.k, auto_approve_commands=True).toolbox
+        box.turn_s, box.turn_deadline = 900.0, time.perf_counter() + 80
+        with patch("kvlink.studio.coding_tools.subprocess.Popen") as spawn:
+            out = box.run_command(command="echo should-not-run")
+            spawn.assert_not_called()
+        self.assertFalse(out["ok"])
+        self.assertIn("Give your answer now", out["error"])
+
+    def test_a_short_command_is_not_told_about_the_time(self):
+        box = CodingAgentRunner(self.k, auto_approve_commands=True).toolbox
+        box.turn_s, box.turn_deadline = 900.0, time.perf_counter() + 500
+        out = box.run_command(command="sleep 5", timeout=1)
+        self.assertTrue(out["timed_out"])
+        self.assertNotIn("your answer", out["raw_text"])
+
     def test_bad_time_limits(self):
         for seconds in (0, -1, True, float("nan"), float("inf"), "900"):
             with self.subTest(seconds=seconds), self.assertRaises(ValueError):

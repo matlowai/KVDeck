@@ -143,8 +143,8 @@ def _wait(box: CodingToolbox, t: Terminal, seconds: float, since: Optional[int] 
     """Until the shell waits for a line again, somebody is asked for a password, or the time is over. `since`: the place at which a line was typed."""
     now = time.monotonic()
     end = now + seconds
-    if box.turn_deadline is not None:
-        end = min(end, now + box.turn_deadline - time.perf_counter())
+    if (left := box.time_for_commands()) is not None:
+        end = min(end, now + left)
     quiet = 0
     while t.ended is None and not _stopped(box) and time.monotonic() < end:
         state = _state(t)

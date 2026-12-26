@@ -88,6 +88,9 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+FOR_THE_ANSWER = 0.1  # of the time of a run. Measured: 48 closing answers took 3 s in the middle and 9 s at most on a fast server; 90 s of 15 minutes leave room for one ten times slower
+NO_TIME = "It was not run: the time for this request is nearly over. Give your answer now: what is done, what is not tested, what is still open."
+ENDED_FOR_THE_ANSWER = "Ended by KVDeck: the rest of the time is for your answer. Say what is done, what is not tested, what is still open"
 COMMAND_MAX_CHARS = 4500  # of a command and its output, for the coding agent
 
 
@@ -937,6 +940,10 @@ class CodingToolbox:
             "mutated_paths": [],
         }
 
+    def time_for_commands(self) -> Optional[float]:
+        """Seconds that a command may still take. The last part of a run is for the answer: without it a command that hangs would end the run without a word."""
+        return None if self.turn_deadline is None else self.turn_deadline - FOR_THE_ANSWER * self.turn_s - time.perf_counter()
+
     def asks_for_commands(self) -> bool:
         return (not self.auto_approve_commands and self.kernel.guardrails.get_webmcp_tier("term.run_command") == "confirm"
                 and not (self.run is not None and self.run.auto and self.kernel.agent_runs.is_open(self.run)))
@@ -1289,10 +1296,12 @@ class CodingToolbox:
         env = _scrubbed_shell_env()
         t0 = time.perf_counter()
         wait_s = max(1, int(timeout))
-        if self.turn_deadline is not None:
-            wait_s = min(wait_s, self.turn_deadline - t0)
-            if wait_s <= 0:
-                return {"ok": False, "tool": "run_command", "error": "Turn timed out", "mutated_paths": []}
+        left = self.time_for_commands()
+        if left is not None and left <= 0:
+            return {"ok": False, "tool": "run_command", "error": NO_TIME, "mutated_paths": []}
+        cut_short = left is not None and left < wait_s
+        if left is not None:
+            wait_s = min(wait_s, left)
         timed_out = False
         exit_code = -1
         stdout_txt = ""
@@ -1438,7 +1447,7 @@ class CodingToolbox:
             combined_out.append("STDERR:\n" + format_head_tail(stderr_txt, max_chars=1600))
         if rescan["notices"]:
             combined_out.append("WORKSPACE MUTATION NOTICES:\n" + "\n".join(rescan["notices"]))
-        status = f"exit={exit_code} elapsed={elapsed_ms:.1f}ms" + (" [TIMEOUT KILLED PROCESS GROUP]" if timed_out else "")
+        status = f"exit={exit_code} elapsed={elapsed_ms:.1f}ms" + (" [TIMEOUT KILLED PROCESS GROUP]" if timed_out else "") + (f" [{ENDED_FOR_THE_ANSWER}]" if timed_out and cut_short else "")
         raw_out = (
             f"$ {cmd_str}\n{status}"
             + ("\n" + "\n\n".join(combined_out) if combined_out else "\n(no output)")

@@ -3184,11 +3184,13 @@ class CodingAgentRunner:
                     wrapup_nudge_sent = True
                     rem = (f"{max(0, math.ceil(box.turn_deadline - time.perf_counter()))} seconds"
                            if time_warning or self.max_rounds is None else f"{self.max_rounds - round_idx} rounds")
+                    no_more_commands = (box.time_for_commands() or 0) <= 0 and time_warning
                     self.policy.session_tail.append({
                         "role": "user",
                         "content": (
                             f"[HARNESS CHECKPOINT] {rem} remaining in this turn. "
-                            "Prioritize finishing end-to-end wiring/visual fixes, run one final verification pass, and provide a concise summary."
+                            + ("Give your answer now: what is done, what is not tested, what is still open. No command starts any more." if no_more_commands else
+                               "Prioritize finishing end-to-end wiring/visual fixes, run one final verification pass, and provide a concise summary.")
                         ),
                     })
 
