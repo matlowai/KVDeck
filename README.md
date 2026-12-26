@@ -89,7 +89,7 @@ kvdeck chat \
   --backend http://127.0.0.1:8010
 ```
 
-`/mount src/app.py` loads a file. If the answer is `Mounted src/app.py ... into VRAM`, the engine has stored it.
+`/mount src/app.py` loads a file, and the answer says whether the engine has stored it.
 
 Your own agents can use the page that is open. For Claude Code:
 

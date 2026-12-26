@@ -550,14 +550,12 @@ class TestSprint1BLightweightTUI(unittest.TestCase):
             # Live Top Status Strip
             strip_ansi_txt = format_status_strip(
                 {**rt.status_summary(), "last_check_verdict": "PASS"},
-                alert_level="GREEN",
                 ansi=True,
             )
             plain_strip = strip_ansi(strip_ansi_txt)
             self.assertIn("KVDeck", plain_strip)
-            self.assertIn("LCARS GREEN", plain_strip)
-            self.assertIn("MCP Experts: 5", plain_strip)
-            self.assertIn("chk:PASS", plain_strip)
+            self.assertIn("no file loaded | ", plain_strip)
+            self.assertIn("last check: pass", plain_strip)
 
             # Chunk-split <think>...</think> separation + collapsible rendering + /think toggle + block cache
             out = io.StringIO()

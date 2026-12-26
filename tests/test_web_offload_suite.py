@@ -237,7 +237,7 @@ def test_pico_task_board_and_prefix_hygiene() -> None:
     board.transition(t2.task_id, "running")
     orphans = board.orphan_stale_tasks(max_idle_s=10.0, now=time.time() + 20.0)
     assert orphans == [t2.task_id]
-    assert "orph:1" in board.render_status_line()
+    assert "1 without an end" in board.render_status_line()
 
     hdrs = session_filters.make_session_affinity_headers("s-123", extra={"X-Mode": "tier0"})
     assert hdrs["x-session-id"] == "s-123"

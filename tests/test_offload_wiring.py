@@ -362,10 +362,10 @@ def test_tui_ctrl_o_shift_l_and_pico_task_board_status_strip(tmp_path: pathlib.P
 
         # PicoTaskBoard status line is rendered inside render_status_strip()
         strip1 = strip_ansi(tui.render_status_strip())
-        assert "tasks[run:1 pend:0 blk:0 done:0 orph:0]" in strip1
+        assert "tasks: 1 running" in strip1
         board.transition(t1.task_id, "completed", staged_output="0 errors")
         strip2 = strip_ansi(tui.render_status_strip())
-        assert "tasks[run:0 pend:0 blk:0 done:1 orph:0]" in strip2
+        assert "tasks: 1 done" in strip2
 
         # Shift+L labels active node via SessionBookmarkStore.set_label(...)
         lbl_res = tui.handle_key_action("shift_l", "green-checkpoint")

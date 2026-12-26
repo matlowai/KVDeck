@@ -185,7 +185,7 @@ def test_loading_and_editing_on_a_full_card_make_room(rt) -> None:
     (rt.workspace_root / "new.py").write_text("new_leaf = 1  # it grows by the river\n" * 270, encoding="utf-8")
     full(rt)
     seen = say(rt, "/mount new.py")
-    assert "Mounted new.py" in seen and "Card full: " in seen and rt._mounted[-1] == "new.py"
+    assert "Loaded new.py" in seen and "Card full: " in seen and rt._mounted[-1] == "new.py"
     full(rt)
     rt.patch_file_text("tree07.py", "tree07_leaf = 2\n" * 600)
     assert "tree07.py" in rt._mounted and "tree07.py" not in rt.room.aside()

@@ -376,7 +376,7 @@ def test_a_file_that_comes_back_beside_one_with_the_same_front(ws: Path, serve: 
     out = typed(ws, url, f"/mount {A}", f"/yoink {A}", f"/mount {B}", f"/reload-brick {A}")
     assert engine.fronts() == {B: [], A: [B]}
     assert len(engine.extracts) == 4  # slot 0, a, b, and a once more
-    assert f"Compiled {A} again" in out
+    assert f"Loaded {A} again" in out
 
 
 def test_moving_and_reloading_alone_compiles_nothing(runtime: Any) -> None:
@@ -687,7 +687,7 @@ def test_a_text_server_is_not_told_that_something_was_compiled(ws: Path) -> None
     rt = KVOSRuntime(ws, OpenAIFallbackAdapter(base_url="http://127.0.0.1:9", default_model="m"), offline=True)
     for line in (f"/mount {A}", f"/yoink {A}", f"/mount {B}"):
         rt.handle_slash_command(line)
-    assert rt.handle_slash_command(f"/reload-brick {A}")["output"] == f"Reloaded {A} from RAM_WARM -> VRAM"
+    assert rt.handle_slash_command(f"/reload-brick {A}")["output"] == f"{A} is back"
     rt.close()
 
 

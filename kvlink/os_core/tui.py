@@ -6,7 +6,7 @@ Design Goals:
     `prompt_toolkit` lazily if installed in the active environment, AND falls back
     seamlessly to a crisp pure-stdlib ANSI streaming renderer (`0` required third-party deps).
   - **Live Top Status Strip:**
-      `[KVDeck | Tier | Soul | ctx% | LCARS GREEN/YELLOW/RED | MCP Experts: N (saved Xk tok) | chk:PASS]`
+      `KVDeck | MODEL | 3 files loaded, 1 put away | 18% full`, and warnings, tasks and the last check if there are any
   - **Collapsible `<think>` Live Stream:**
       Streams compact dimmed live reasoning token counter / preview while thinking, cleanly
       separating `<think>` from final markdown answer (with `/think` toggle to expand/collapse).
@@ -248,42 +248,32 @@ class ThinkStreamSplitter:
 def format_status_strip(
     status: Mapping[str, Any],
     *,
-    alert_level: str = "GREEN",
+    alerts: Sequence[str] = (),
     ansi: bool = True,
     task_status: Optional[str] = None,
 ) -> str:
-    """Render the live top status strip:
-    `[KVDeck | Tier | Soul | ctx% | LCARS GREEN/YELLOW/RED | MCP Experts: N (saved Xk tok) | chk:PASS | tasks[...]]`
-    """
-    tier = str(status.get("tier") or "text_api").upper()
-    soul = str(status.get("soul_id") or status.get("soul") or "default")
-    ctx_pct = float(status.get("context_fill_pct") or 0.0)
-    lcars = str(alert_level or status.get("alert_level") or "GREEN").strip().upper()
-    if lcars not in ("GREEN", "YELLOW", "RED"):
-        lcars = "GREEN"
-    mcp_experts = int(status.get("mcp_experts_count") or 0)
-    mcp_saved = int(status.get("mcp_saved_tokens") or 0)
-    chk_raw = status.get("last_check_verdict")
-    chk = str(chk_raw).strip().upper() if chk_raw else "IDLE"
-    eff_task_status = task_status if task_status is not None else status.get("task_status")
+    """The line above the prompt: the model, what is loaded and how full it is. Anything else only if there is something to say.
 
-    lcars_color = ANSI_GREEN if lcars == "GREEN" else (ANSI_YELLOW if lcars == "YELLOW" else ANSI_RED)
-    chk_color = ANSI_GREEN if chk == "PASS" else (ANSI_YELLOW if chk == "WARN" else (ANSI_RED if chk == "FAIL" else ANSI_GRAY))
-    ctx_color = ANSI_GREEN if ctx_pct < 60.0 else (ANSI_YELLOW if ctx_pct < 75.0 else ANSI_RED)
-
+    `alerts`: what the watchdog warns of, in its own words."""
+    name = str(status.get("model") or "")
+    model = name.rstrip("/").rpartition("/")[2] if name and name != status.get("adapter") else "model unknown"
+    loaded, away = int(status.get("mounted_bricks") or 0), int(status.get("ram_warm_bricks") or 0)
+    files = f"{loaded} file{'' if loaded == 1 else 's'} loaded" if loaded else "no file loaded"
+    fill = float(status.get("context_fill_pct") or 0.0)
+    check = str(status.get("last_check_verdict") or "").strip().upper()
     parts = [
         _style("KVDeck", ANSI_BOLD, ANSI_CYAN, enabled=ansi),
-        _style(tier, ANSI_BOLD, enabled=ansi),
-        _style(soul, ANSI_MAGENTA, enabled=ansi),
-        _style(f"ctx {ctx_pct:.1f}%", ctx_color, enabled=ansi),
-        _style(f"LCARS {lcars}", ANSI_BOLD, lcars_color, enabled=ansi),
-        _style(f"MCP Experts: {mcp_experts} (saved {_format_saved_tokens(mcp_saved)} tok)", ANSI_CYAN, enabled=ansi),
-        _style(f"chk:{chk}", ANSI_BOLD, chk_color, enabled=ansi),
+        _style(model, ANSI_BOLD, enabled=ansi),
+        files + (f", {away} put away" if away else ""),
+        _style(f"{fill:.0f}% full" if fill >= 0.5 or not loaded else "under 1% full", ANSI_GREEN if fill < 60.0 else ANSI_YELLOW if fill < 75.0 else ANSI_RED, enabled=ansi),
     ]
-    if eff_task_status:
-        parts.append(_style(str(eff_task_status), ANSI_DIM, ANSI_CYAN, enabled=ansi))
-    sep = _style(" | ", ANSI_DIM, enabled=ansi)
-    return f"[{sep.join(parts)}]"
+    if check:
+        colour = {"PASS": ANSI_GREEN, "WARN": ANSI_YELLOW, "FAIL": ANSI_RED}.get(check, ANSI_GRAY)
+        parts.append(_style(f"last check: {check.lower()}", ANSI_BOLD, colour, enabled=ansi))
+    if task_status:
+        parts.append(_style(str(task_status), ANSI_DIM, ANSI_CYAN, enabled=ansi))
+    parts += [_style(line, ANSI_BOLD, ANSI_YELLOW, enabled=ansi) for line in alerts]
+    return _style(" | ", ANSI_DIM, enabled=ansi).join(parts)
 
 
 def format_ansi_diff_preview(
@@ -737,20 +727,18 @@ class KVDeckTUI:
             return self.label_session_node(text)
         return {"ok": False, "error": f"Unknown key action: {action!r}"}
 
-    def _alert_level(self) -> str:
+    def _alerts(self) -> list[str]:
         if self.watchdog is not None:
-            try:
-                return str(self.watchdog.evaluate().alert_level)
-            except Exception:
-                pass
-        return "GREEN"
+            with contextlib.suppress(Exception):
+                return [str(a.message) for a in self.watchdog.evaluate().alerts]
+        return []
 
     def render_status_strip(self) -> str:
         """Return the formatted live top status strip string (including `PicoTaskBoard` status)."""
         st = self.runtime.status_summary()
         return format_status_strip(
             st,
-            alert_level=self._alert_level(),
+            alerts=self._alerts(),
             ansi=self.ansi,
             task_status=self.task_board.render_status_line(),
         )
@@ -759,24 +747,34 @@ class KVDeckTUI:
         from kvlink.studio.adapters import HOW_NAMES_ARE_READ, OTHER_SERVICES  # here, to keep the import of this module light
 
         lines = [
-            _style("KVDeck Interactive Commands:", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi),
-            "  /help                           Show this command guide",
-            "  /model [[SERVICE/]NAME] [--base-url ADDRESS]  Show or change the model, and say where questions go",
-            "  /soul [preset]                  Show or hot-swap .kvcore Soul preset",
-            "  /core [status|save|load <p>]    Inspect, checkpoint, or load .kvcore bundle",
-            "  /wrap [summary]                 Deliberate 75%-fill context wrap + .kvcore checkpoint",
-            "  /check [path]                   Blind clean-room Ritual #4 diff/config red-team check",
-            "  /canary                         Run Sensor #1 3-second Anti-Sandbagging Boot Canary",
-            "  /mcp [list|experts|discover <q>|reload|savings]  Progressive-disclosure MCP Tool Experts",
-            "  /tree [id | fork [id] [label] | filter [mode] | label <name>]  Visual ASCII session DAG",
-            "  /new                            Begin a new conversation; loaded files stay",
-            "  /talks [move]                   Show the talks of this folder, or move old ones out of the project",
-            "  /back [all|list]                Bring back the files that left a full card last, or all of them, or show them",
-            "  /think                          Toggle collapsible <think> reasoning display",
-            "  /reload                         Hot-reload .kv_os/extensions/*.py, rules, skills & MCP",
-            "  /quit                           Exit interactive session cleanly",
+            _style("Commands", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi),
+            _style("Files", ANSI_BOLD, enabled=self.ansi),
+            "  /mount FILE               load a file",
+            "  /yoink FILE               put a loaded file away; /reload-brick FILE brings it back",
+            "  /back [all|list]          bring back the files that left a full card last, or all of them, or show them",
+            "  /forget FILE              take a loaded file out for good, with all that was stored behind it",
+            "  /bus                      show what is loaded",
+            _style("Conversation", ANSI_BOLD, enabled=self.ansi),
+            "  /new                      begin a new conversation; loaded files stay",
+            "  /talks [move]             show the talks of this folder, or move old ones out of the project",
+            "  /tree [ID]                show the conversation as a tree and go to a place in it; /tree fork ID begins a branch there",
+            "  /wrap [SUMMARY]           write a summary into the notes and keep a copy of where you are",
+            "  /think                    show or hide what the model thinks",
+            _style("Model and tools", ANSI_BOLD, enabled=self.ansi),
+            "  /model [[SERVICE/]NAME] [--base-url ADDRESS]",
+            "                            show or change the model, and say where questions go",
+            "  /check [PATH]             have your changes looked at by a second reader",
+            "  /canary                   a test of three seconds whether the model answers and calls tools as it should",
+            "  /mcp [list|experts|discover WORDS|reload|savings]",
+            "                            tools of MCP servers",
+            "  /soul [NAME]              show or change the rules for how the model works",
+            "  /core [status|save|load FILE]",
+            "                            keep or load the rules and notes as one file",
+            "  /settings [NAME on|off]   show or change a setting",
+            "  /reload                   read extensions, rules, skills and MCP servers again",
+            "  /quit                     end",
             f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}",
-            _style("Tip: Ctrl-O cycles /tree filter, Shift-L labels active node, Ctrl-C pauses mid-turn to steer.", ANSI_DIM, enabled=self.ansi),
+            _style("Ctrl-C stops an answer, and you can say how it should go on.", ANSI_DIM, enabled=self.ansi),
         ]
         return "\n".join(lines)
 
@@ -1166,8 +1164,7 @@ class KVDeckTUI:
         self._write_sync_frame(
             f"{self.render_status_strip()}\n{rule}\n{said}"
             + _style(
-                "Commands: /help /soul /core /wrap /check /canary /mcp /tree /think /reload /quit  "
-                "(Enter=steer, Alt+Enter=follow-up, Ctrl+O=tree-filter, Shift+L=label, Esc/Ctrl-C=abort)\n",
+                "Type a question. /mount FILE loads a file, /help shows every command, /quit ends. Ctrl-C stops an answer.\n",
                 ANSI_DIM,
                 enabled=self.ansi,
             )

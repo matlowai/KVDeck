@@ -362,11 +362,11 @@ class PicoTaskBoard:
         return counts
 
     def render_status_line(self) -> str:
-        c = self.summary_counts()
-        return (
-            f"tasks[run:{c['running']} pend:{c['pending']} blk:{c['blocked']} "
-            f"done:{c['completed']} orph:{c['orphaned']}]"
-        )
+        """Such as `tasks: 1 running, 2 done`. Empty if there is none."""
+        words = {"running": "running", "pending": "waiting", "blocked": "blocked", "completed": "done", "orphaned": "without an end"}
+        counts = self.summary_counts()
+        said = [f"{counts[state]} {word}" for state, word in words.items() if counts[state]]
+        return f"tasks: {', '.join(said)}" if said else ""
 
 
 def make_session_affinity_headers(

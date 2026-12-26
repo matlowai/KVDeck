@@ -1330,6 +1330,11 @@ def _main_legacy(
             except (WorkspaceSecurityError, FileNotFoundError, ValueError) as exc:  # hidden, not there, not a text
                 print(exc, file=sys.stderr)
                 return 2
+            except (OSError, RuntimeError) as exc:
+                if (said := backend_error_message(str(getattr(os_rt.adapter, "base_url", "") or ""), exc)) is None:
+                    raise
+                print(said, file=sys.stderr)
+                return 2
             if not prompt:
                 return 0
             if where := os_rt.where_text_goes(only_by_variable=not (say_where or getattr(args, "say_where", False))):

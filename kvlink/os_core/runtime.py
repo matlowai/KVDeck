@@ -113,7 +113,7 @@ from .backend_bridge import (
     TwoPlanePromptBuilder,
     consult_oracle as _consult_oracle_helper,
 )
-from .backend_discovery import classify_url_network_scope, is_loopback_or_private_lan
+from .backend_discovery import backend_error_message, classify_url_network_scope, is_loopback_or_private_lan
 from .card_room import CardRoom
 from .compactor import KVCompactor
 from .conversation import Conversation
@@ -1333,6 +1333,18 @@ class KVOSRuntime:
             "w0_capsules": list(self._w0_capsules),
             "w0_snapshot": self.compactor.export_w0_snapshot(),
         }
+
+    def _what_is_loaded(self) -> str:
+        """`/bus` for the person. A program finds more in the `manifest` beside it."""
+        aside = self.room.aside()
+        lines = []
+        for title, names in (("Loaded", self._mounted), ("Put aside, the card was full", aside), ("Put away", sorted(self._ram_warm.difference(aside)))):
+            if names:
+                lines.append(f"{title}:")
+            for lid in names:
+                tokens = self._handle_tokens.get(self._handles.get(lid, ""), 0)
+                lines.append(f"  {shown_name(lid)}" + (f"  {tokens:,} tokens" if tokens else ""))
+        return "\n".join(lines) or "No file is loaded. /mount FILE loads one."
 
     def _refuse_hidden(self, rel_path: str) -> None:
         """The last door: whatever way a file comes, one that Guardrails hides is not loaded unless the person has named it."""
@@ -2936,10 +2948,15 @@ class KVOSRuntime:
 
     def handle_slash_command(self, line: str) -> dict[str, Any]:
         """Dispatch built-in Pi-style slash commands or dynamically loaded extension commands."""
+        meant = (FileNotLoaded, OSError, WorkspaceSecurityError, ServerBusyError, NotThere, CoreIntegrityError)
         try:
             res = self._slash_command(line)
-        except (FileNotLoaded, OSError, WorkspaceSecurityError, ServerBusyError, NotThere, CoreIntegrityError) as exc:  # a chat does not end with a wrong word
-            res = {"ok": False, "error": str(exc)}
+        except (*meant, RuntimeError) as exc:  # a chat does not end with a wrong word, nor because its server is not there
+            url = str(getattr(self.adapter, "base_url", "") or "")
+            said = backend_error_message(url, exc) if isinstance(exc, (OSError, RuntimeError)) else None
+            if said is None and not isinstance(exc, meant):
+                raise
+            res = {"ok": False, "error": said or str(exc)}
         if lines := self.room.told():
             key = "output" if res.get("output") or not res.get("error") else "error"
             res[key] = "\n".join([str(res.get(key) or ""), *lines]).lstrip("\n")
@@ -3235,8 +3252,7 @@ class KVOSRuntime:
         if cmd == "bus" and arg.split()[:1] == ["join"]:
             return self._join_command(" ".join(arg.split()[1:]))
         if cmd == "bus":
-            m = self.kv_manifest()
-            return {"ok": True, "manifest": m, "output": json.dumps(m, indent=2)}
+            return {"ok": True, "manifest": self.kv_manifest(), "output": self._what_is_loaded()}
         if cmd == "new":
             self.conversation.begin_anew()
             return {"ok": True, "output": "New conversation. The files stay loaded. /tree shows the earlier one."}
@@ -3285,7 +3301,9 @@ class KVOSRuntime:
                 res = self.tools.read(arg, mount_to_kv=True, person=True)
             except ValueError as exc:  # no text, as a picture
                 return {"ok": False, "error": str(exc)}
-            return {**res, "output": f"Mounted {res['path']} ({res['total_lines']} lines) into VRAM"}
+            stored, n = self.capability().native_kv_bricks, res["total_lines"]
+            how = "It is stored on the model server." if stored else "This server cannot store files, so the model reads it when it needs it."
+            return {**res, "output": f"Loaded {shown_name(res['path'])} ({n} line{'' if n == 1 else 's'}). {how}"}
         if cmd == "ast-mount":
             if not arg:
                 return {"ok": False, "error": "Usage: /ast-mount <query> [--budget N]"}
@@ -3319,7 +3337,7 @@ class KVOSRuntime:
             }
         if cmd == "yoink":
             res = self.yoink_brick(arg, keep_in_ram=True)
-            return {**res, "output": f"Yoinked {arg} -> RAM_WARM (0 VRAM cost)"}
+            return {**res, "output": f"Put {shown_name(arg)} away. /reload-brick {shown_name(arg)} brings it back"}
         if cmd == "forget":
             return forget(self, arg)
         if cmd == "reload-brick":
@@ -3328,8 +3346,8 @@ class KVOSRuntime:
             if res.get("changed_on_disk"):
                 return {**res, "output": f"Loaded {arg} as it is on disk now"}
             if res.get("recompiled"):
-                return {**res, "output": f"Compiled {arg} again, behind the files that are mounted now"}
-            return {**res, "output": f"Reloaded {arg} from RAM_WARM -> VRAM"}
+                return {**res, "output": f"Loaded {shown_name(arg)} again, behind the files that are loaded now"}
+            return {**res, "output": f"{shown_name(arg)} is back"}
         if cmd == "back":
             return self.room.bring_back(arg.strip())
         if cmd == "reload":
