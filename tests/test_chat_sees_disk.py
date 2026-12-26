@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterator
 import pytest
 
 from kvlink.os_core import KVDeckDaemon, KVOSRuntime
+from kvlink.studio import after_edit
 from kvlink.studio.adapters import HeliosAdapter
 from kvlink.studio.cuts import list_for_chat
 from test_os_brick_fronts import A, B, C, ask, serve, source, ws  # noqa: F401
@@ -59,6 +60,12 @@ def rt(start: Any) -> Any:
     return rt
 
 
+def behind(name: str, files: int) -> str:
+    """The person is told that the files stored behind the changed one were not read anew. The server here never says how fast it reads,
+    so they do not go along as text."""
+    return after_edit.words({"how": "stored", "files": files, "changed": [name], "tokens": 0, "seconds": None})
+
+
 def loaded(rt: Any) -> dict[str, str]:
     """The files of the last question: name -> text, without title and filler."""
     out = {}
@@ -92,10 +99,10 @@ def test_a_file_that_was_changed(rt: Any, ws: Path, remark: bool) -> None:  # no
     files, said, lines = asked(rt)
     assert files[A].startswith(new) and list(files) == [A, B, C]
     assert ("[file_changed alpha.py rev 2" in said) != remark  # as for an edit of the model's own
-    assert lines == ["alpha.py: changed on disk, read again."]
+    assert lines == ["alpha.py: changed on disk, read again.", *([] if remark else [behind(A, 2)])]  # a new line alone makes nothing old
     sent = len(rt.engine.extracts)
     files, said, lines = asked(rt)
-    assert files[A].startswith(new) and "file_changed" not in said and not lines and len(rt.engine.extracts) == sent
+    assert files[A].startswith(new) and "file_changed" not in said and lines == ([] if remark else [behind(A, 2)]) and len(rt.engine.extracts) == sent
 
 
 def test_written_again_with_the_same_text(rt: Any, ws: Path) -> None:  # noqa: F811
@@ -115,7 +122,7 @@ def test_between_two_rounds_of_the_agent(rt: Any, ws: Path) -> None:  # noqa: F8
     rt.tools.read = read
     rt.engine.script = [[("read", {"path": A})], None]
     lines = [ev["text"] for ev in rt.run_agent_loop("Look at it") if ev["type"] == "card_full"]
-    assert "hidden_size = 99" in loaded(rt)[B] and lines == ["beta.py: changed on disk, read again."]
+    assert "hidden_size = 99" in loaded(rt)[B] and lines == ["beta.py: changed on disk, read again.", behind(B, 1)]
 
 
 def test_a_text_that_is_no_file_stays(rt: Any) -> None:
@@ -151,7 +158,7 @@ def test_a_file_that_is_gone_and_comes_back(rt: Any, ws: Path) -> None:  # noqa:
     assert "beta.py" not in asked(rt)[1]
     (ws / B).write_text(source(B, 99))
     files, _, lines = asked(rt)
-    assert "hidden_size = 99" in files[B] and lines == ["beta.py: on disk again, loaded again."]
+    assert "hidden_size = 99" in files[B] and lines == ["beta.py: on disk again, loaded again.", behind(B, 1)]
 
 
 def test_a_parked_file_that_is_gone_is_in_no_list(rt: Any, ws: Path) -> None:  # noqa: F811
@@ -401,7 +408,7 @@ def test_half_a_file_is_not_taken_for_the_whole(rt: Any, ws: Path, monkeypatch: 
         f.flush()
         while_it_waits(monkeypatch, lambda: (f.write(new[300:]), f.flush()))
         files, _, lines = asked(rt)
-    assert files[A].startswith(new) and lines == ["alpha.py: changed on disk, read again."]
+    assert files[A].startswith(new) and lines == ["alpha.py: changed on disk, read again.", behind(A, 2)]
 
 
 def test_a_slow_save_is_read_again_by_the_next_question(rt: Any, ws: Path) -> None:  # noqa: F811
@@ -415,7 +422,7 @@ def test_an_editor_that_moves_the_old_file_away_first(rt: Any, ws: Path, monkeyp
     (ws / A).rename(ws / f"{A}~")
     while_it_waits(monkeypatch, lambda: (ws / A).write_text(source(A, 99)))
     files, _, lines = asked(rt)
-    assert "hidden_size = 99" in files[A] and f"{A}~" not in files and lines == ["alpha.py: changed on disk, read again."]
+    assert "hidden_size = 99" in files[A] and f"{A}~" not in files and lines == ["alpha.py: changed on disk, read again.", behind(A, 2)]
 
 
 def test_another_git_branch_with_forty_files(start: Any, ws: Path, monkeypatch: Any) -> None:  # noqa: F811
@@ -439,7 +446,8 @@ def test_another_git_branch_with_forty_files(start: Any, ws: Path, monkeypatch: 
     files, said, lines = asked(rt, "What is in part_03.py?")
     assert time.monotonic() - began < 2.5 and 1 <= len(compiled) < 30
     assert "part_03.py" in files and all(files[n].startswith((ws / n).read_text()) for n in files)
-    assert len(lines) == 1 and f"{40 - len(files)} more changed on disk and are not loaded now" in lines[0]
+    assert len(lines) == 2 and f"{40 - len(files)} more changed on disk and are not loaded now" in lines[0]
+    assert "went along as stored" in lines[1]
     waiting = next(n for n in names if n not in files)
     assert waiting in said.split("PUT ASIDE", 1)[1].split("\\n")[0]
     files, _, _ = asked(rt, f"And in {waiting}?")

@@ -123,6 +123,19 @@ class QuietRepair:
             return bf.REPAIR_SECONDS
         return min(later, default=None)
 
+    def due(self) -> tuple[dict[str, str], list[str]]:
+        """The loaded files behind a line that has been deleted since, with their text, and the files that lost it. For the next question."""
+        rt = self._rt
+        with self._lock:
+            now = {lid: made.body for lid, h in rt._handles.items() if lid in rt._mounted and (made := rt._compiled.get(h)) is not None}
+            if not any(now.get(p, text) != text for lid in now for p, text in rt._compiled[rt._handles[lid]].front):
+                return {}, []  # nothing was edited, as nearly always
+            plan, texts, recs = self._plan(waiting=[])
+            bodies = {i: rec["body"] for i, (_, rec) in plan.items()}
+            present = self._store.present(bodies)
+            due = [i for i in recs if self._store.has_old_lines(recs[i], present, texts)]
+            return {i: now[i] for i in due}, self._store.changed_before(due, bodies)
+
     def _plan(self, **how: Any) -> tuple[dict[str, tuple[str, dict[str, Any]]], dict[str, str], dict[str, dict[str, Any]]]:
         """The studio's plan for the files that are loaded now, the texts by hash, and the fronts the files have."""
         rt, texts = self._rt, {}

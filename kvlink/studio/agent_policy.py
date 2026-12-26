@@ -41,6 +41,7 @@ from kvlink.studio.adapters import (
     select_compose_mode_for_k,
     takes_kept_at,
 )
+from kvlink.studio import after_edit
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff
 from kvlink.studio.cut_note import cut_at_line, read_window
@@ -573,6 +574,8 @@ class KVOSPolicy:
         self.room = None if room_ctx is None else Room.of(min(room_ctx, n_ctx), thinking=thinking)  # None: the fixed limits hold
         self.put_aside: list[str] = []  # files that had to leave in this turn, for the model to know
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
+        self._asker = after_edit.Asker()  # of the kept opening message: which files behind an old line stand in it as text
+        self.after_edit_told: list[dict[str, Any]] = []  # what the opening messages of this run said about such files
         self._opening_files: set[str] = set()  # loaded files that the kept opening message tells about
         self._opening_joined: set[str] = set()  # bricks that the kept opening message says are joined
         self._not_whole: set[str] = set()  # loaded bricks that are cut or only named in the opening message
@@ -1644,6 +1647,11 @@ class KVOSPolicy:
                 sync_kw["skip_mount"] = supports_bids
             if "system_prompt" in sig_sync and self._tools_in_bricks:
                 sync_kw["system_prompt"] = self._brick_sys_prompt
+            asks = "asker" in sig_sync and self._freeze_h_bus_mid_turn  # else every step would write the text anew behind the talk
+            if asks:
+                if self._opening_user_text is None:
+                    self._asker = self._new_asker()
+                sync_kw["asker"] = self._asker
             room = getattr(self.kernel, "room_for_question", None)
             in_use = self._turn_borrows | set(self._mut_borrows[-2:])
             if self._opening_user_text is None:
@@ -1655,8 +1663,13 @@ class KVOSPolicy:
                 in_use = self._that_fit(in_use)
             with room(self, in_use, view, answer=self.output_floor) if room else contextlib.nullcontext():
                 sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
-                if self._opening_user_text is None and self._compile_until_the_rest_fits(sync_res, view=view, **sync_kw):
+                if self._opening_user_text is None and self._compile_until_the_rest_fits(sync_res, view=view, **{n: v for n, v in sync_kw.items() if n != "asker"}):
+                    if asks:
+                        sync_kw["asker"] = self._asker = self._new_asker()
                     sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
+                if asks and self._asker.fixed is None:  # from here on they stay as they are, so that no step reads them again
+                    self._asker.fixed = frozenset(sync_res.get("as_text_ids") or ()) - set(sync_res.get("waiting_ids") or ())
+                    self.after_edit_told += self._asker.infos
                 self._groups_are_there()
         except Exception:
             # Never use an old bus after a failed registry check or extraction.
@@ -2082,6 +2095,10 @@ class KVOSPolicy:
         if self.room is not None:  # 3.5 characters for a token, as in `as_file`
             return max(12_000, 7 * (self.room.files + self.room.after_fold(self.room.files) - joined) // 2)
         return max(12_000, 4 * (self.n_ctx - self.output_floor - self.compact_high_water))
+
+    def _new_asker(self) -> after_edit.Asker:
+        """Files behind an old line may go as text as far as all of it has room; a part of a file would be worse than its stored piece."""
+        return after_edit.Asker(self._text_room(sum(int(b.get("tokens") or 0) for b in self._loaded_bricks())))
 
     def _compile_until_the_rest_fits(self, res: Mapping[str, Any], **sync_args: Any) -> bool:
         """Files that wait for a new compile go as text. If that is too much text, compile as many as needed now; a brick takes no room of it.
@@ -2540,6 +2557,7 @@ class CodingAgentRunner:
 
         room_seen = len(getattr(self.kernel, "room_told", []))
         told_left_out: set[str] = set()
+        after_edit_seen = len(getattr(self.policy, "after_edit_told", []))
         self.kernel.read_changed_files()
         self.toolbox.knows_what_is_loaded()
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
@@ -2720,6 +2738,9 @@ class CodingAgentRunner:
             if set(left_out) - told_left_out:
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": list(left_out), "honest_label": left_out_text(left_out)})
             told_left_out |= set(left_out)
+            for info in getattr(self.policy, "after_edit_told", [])[after_edit_seen:]:
+                after_edit_seen += 1
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "after_edit", "honest_label": after_edit.words(info), "after_edit": info})
             shadow_snap = self.shadow.record_round(req.prompt_tokens) if self.shadow is not None else None
             yield ("mount", {
                 "round": round_idx,

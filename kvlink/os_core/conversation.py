@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Iterator, Mapping
 
+from kvlink.studio import after_edit
 from kvlink.join_table import estimate_tokens
 from kvlink.studio import stopping
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
@@ -71,6 +72,7 @@ class Conversation:
         self.turns, self.tokens, self.gone, self.behind = [], 0, 0, set()
         self.found, self._own_doing = set(), set()
         self._rt.tools.new_answer()
+        self._rt.asker = after_edit.Asker()
         nodes = self._nodes()
         begins = nodes[0].node_id if nodes else ""
         if nodes and begins != self._begins and self._begins != "":  # `kvdeck chat -c` or /switch: what this talk had been given is known again

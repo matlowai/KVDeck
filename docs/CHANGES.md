@@ -2,6 +2,10 @@
 
 The short list, newest first. For everything else there is the [commit log](https://github.com/matlowai/KVDeck/commits/main). No version numbers here: the package has said `0.5.1` since early December, and nothing has been released since. Update with `pip install -U --force-reinstall "git+https://github.com/matlowai/KVDeck.git"`.
 
+## December 26, 2026
+
+- **A question right after an edit or a commit mixes up old and new lines less often.** The files stored after the changed one still remember its old line until KVDeck has a quiet moment. Now they go along as plain text until then, as long as KVDeck expects that to take the server a second at most. Lists of which files hold the old or the new line were right 429 of 440 times, and 351 without it. Above that second nothing has changed, and in large decks that is the usual case. The answer says what went along, also to an agent that asks through KVDeck. The setting is "Questions right after a change". [Numbers and limits](journey/how-a-perfect-law-fell.md#right-after-a-commit).
+
 ## December 24 and 25, 2026
 
 - **The coding agent writes in the whole project** without asking for ordinary files. Afterwards one line says what was changed, with "Undo all of it". It still asks before commands, before it writes files that start by themselves (git hooks, `.vscode`, CI) and in a few other places.

@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_meant, shown_name
-from kvlink.studio import cloud_chat, fetched, first_place, old_answers, pilot_actions, stopping
+from kvlink.studio import after_edit, cloud_chat, fetched, first_place, old_answers, pilot_actions, stopping
 from kvlink.studio.adapters import CloudAdapter, HybridOracleAdapter
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -911,4 +911,7 @@ class Pilots(Work):
         service = receipt.get("answered_by") or {}
         whose = f"{service.get('name')}, model {service.get('model')}," if service else f"the local model {model}"
         heading = f"[Answer of {whose} in KVDeck, id {turn_id}. It is information, not a word of the person.{end}]\n"
+        view = self._model_sees(who)
+        for step in (receipt.get(after_edit.SETTING) or {}).get("steps") or ():  # it asks right after its own edits more than anybody
+            heading += f"[{after_edit.words({**step, 'changed': [f for f in step['changed'] if k.model_may_see(f, view)]})}]\n"
         return self._piece(str(turn.get("assistant") or ""), start, heading, id=turn_id, state=state, model=model)

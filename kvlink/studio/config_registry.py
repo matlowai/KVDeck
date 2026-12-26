@@ -634,6 +634,21 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="after_edit",
+        group="keystone",
+        label="Questions right after a change",
+        kind="select",
+        default="text",
+        choices=("text", "note", "off"),
+        description=(
+            "When a loaded file changes, the files stored after it still remember its old lines until KVDeck has a quiet moment to store them "
+            "again. This is about a question that comes before that. text: they go along as plain text, as long as KVDeck expects that to take the "
+            "model server a second at most; while others use the server too it can take longer. Above that they go along as they are stored, and the "
+            "answer may mix up old and new lines. note: the same, but above that a few lines in front of the changed file say which other files still "
+            "have the old lines. off: they always go along as they are stored. The answer says what went along."
+        ),
+    ),
+    ConfigField(
         key="keep_taken_out",
         group="keystone",
         label="Keep files that you take out ready",

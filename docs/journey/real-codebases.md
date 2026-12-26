@@ -189,6 +189,8 @@ The first number is the server mode that KVDeck starts (`throughput`), the secon
 
 **After an edit** KVDeck reads the file again, behind the files in front of it, and today it starts only when the question comes. There is now a setting that starts when the file is saved (`compile_on_save`, off by default). In a first test with one person, one second after a save or later, the first word came after 0.15 s instead of 0.30 s, and with three long answers running beside it after 0.21 s instead of 0.79 s (15 questions each, one seed). A question in the very second of the save gains nothing. Before we switch it on for everyone we want a larger test.
 
+Since December 26 the files stored behind the edited one go along as plain text in that moment, if KVDeck expects that to take a second at most. The seconds in the table are from before that. [What it brings and costs](how-a-perfect-law-fell.md#right-after-a-commit).
+
 **Eight people at once:** in ordinary work 0.43 / 0.39 s with KVDeck and 0.69 / 0.80 s with the cache, which could be chance too (56 questions). In projects full of look-alikes, with half the files changed before every question, KVDeck is clearly slower: 17.5 / 19.5 s against 8.6 / 10.1 s (27 questions). This is the case we do worst.
 
 **Right answers:** in the run these sessions come from, KVDeck had 802 of 862 right and normal reading 801, over many projects and some stories. On the four projects named above alone it was 256 and 258 of 266. In all of them the needed file was loaded. When we read the misses after an edit, half of them were faults of our own test: right answers refused for their wording, or questions without a sensible answer. Counted again without those it is 808 and 811 of 845.

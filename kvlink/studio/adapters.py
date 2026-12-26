@@ -1509,6 +1509,8 @@ def _reconcile_gpu_and_arena(
 BUSY_PAUSES = (0.25, 0.5, 1.0, 2.0, 4.0)  # seconds; the server frees memory in the meantime but does not say when
 
 
+READ_SO_FAR = "flare_prefill_tokens_total"  # so much text the server has read since its start, without what it had in its cache
+LEAST_READ = 400  # tokens of a compile that say something about the speed; 2,000 characters are about 500
 NO_PLACE = 'flare_checkpoint_skips_total{reason="storage"}'  # so often the server had no place for a state that somebody needed
 
 
@@ -1613,6 +1615,10 @@ class HeliosAdapter:
         self._plans: set[_ReaderPlan] = set()
         self._managed: set[str] = set()
         self.fits_pages: Optional[bool] = None  # whether the server has a tokenizer; None: not known yet
+        self._read_speeds: deque[float] = deque(maxlen=16)  # tokens a second, see `reading_speed`
+        self.measures = False  # whether compiles are measured for `reading_speed`; only the setting `after_edit` wants to know
+        self._measured_at = -math.inf  # when a compile was last measured with the server's own count
+        self._measured_length = 0  # and the longest text of the last minute that was
         self._late_sums: dict[str, str] = {}  # hash of the text of a front -> the short one in the names of bricks
         self._page_fits: dict[tuple[str, Optional[str]], str] = {}  # hash of a text -> what is added at its end, never the text
         self._read_as: dict[str, int] = {}  # hash of a piece of a request -> its tokens (`_tokens_before`)
@@ -2266,6 +2272,7 @@ class HeliosAdapter:
             "flare_free_snapshots",
             "flare_snapshot_backing_pages",
             NO_PLACE,
+            READ_SO_FAR,
             "flare_cached_checkpoints",
             "flare_active_requests",
             "flare_free_request_slots",
@@ -2724,6 +2731,55 @@ class HeliosAdapter:
         if to_evict:
             self._evict_handles(to_evict)
 
+    def reading_speed(self) -> float:
+        """Tokens a second that this server has really read, 0.0 when that is not known yet.
+
+        A short text or a queue makes a measurement slower, so the fastest of the last ones counts. What the server took from its
+        cache is not in it. Under load it is the speed of the whole server and not the share of this KVDeck: the server's counter
+        has what it reads for everybody. With eight questions at once it said 17,570, nearly as much as alone (20,400), while the
+        first word with text came about 2.5 s later and not one (December 26, 1,448 answers).
+        """
+        return max(self._read_speeds, default=0.0)
+
+    def _note_reading(self, tokens: float, seconds: float) -> None:
+        if tokens > 0 and seconds > 0:
+            self._read_speeds.append(tokens / seconds)
+
+    @contextlib.contextmanager
+    def _measured(self, text: str) -> Iterator[None]:
+        """Around one compile. The answer of the server does not say how much of the text it had in its cache, its counter does. Asked
+        at most once a minute, or for a longer text than that one: a project of short files has none that takes much longer than
+        the rest of a request, and without any speed no text would ever go. Of 48 real decks 26 had no file of 8,000 characters.
+        A short text says too little, never too much: 500 tokens about half of the real speed, 2,000 nearly all of it.
+        If the server had nearly all of it, as after a project was opened again, that says nothing, and the next compile is asked."""
+        now, before = time.monotonic(), None
+        late = now - self._measured_at >= 60.0
+        if self.measures and len(text) >= 2_000 and (late or len(text) > self._measured_length):
+            with contextlib.suppress(Exception):
+                before = self.metrics().get(READ_SO_FAR)
+        t0 = time.perf_counter()
+        yield
+        if before is not None:
+            seconds = time.perf_counter() - t0
+            with contextlib.suppress(Exception):
+                read = float(self.metrics()[READ_SO_FAR]) - float(before)
+                if read >= LEAST_READ:
+                    self._measured_at, self._measured_length = now, len(text)
+                    self._note_reading(read, seconds)
+
+    def has_piece(self, brick_id: str, body_text: str, front: str | LateText) -> bool:
+        """Whether the server holds this text behind this front, for any model and system prompt (`extract_brick` gives the name).
+        A coding agent has another prompt than the chat, and both share one record of fronts."""
+        p_hash = self._late_sums.get(front.sha) if isinstance(front, LateText) else None
+        if p_hash is None:
+            p_hash = sha12(_sanitize_brick_body_text(str(front)))
+            if isinstance(front, LateText):
+                self._late_sums[front.sha] = p_hash
+        start = f"{make_delimited_brick_prefix(brick_id, ns=self.brick_ns)}{sha12(_sanitize_brick_body_text(body_text))}_"
+        behind = f"_{p_hash}_"
+        with self._cache_lock:
+            return any(h.startswith(start) and behind in h[len(start) - 1 :] for h in (*self._id_to_key, *self._found))
+
     def extract_brick(
         self,
         brick_id: str,
@@ -2794,7 +2850,8 @@ class HeliosAdapter:
             if safe_front := front() if late is None or p_hash != "root" else None:
                 payload["primer_text"] = safe_front
 
-            st, res = self._post("/v1/kv/extract", payload, timeout=180)
+            with self._measured(safe_body):
+                st, res = self._post("/v1/kv/extract", payload, timeout=180)
             if st == 400 and "core_parameters" in payload and "not declared" in str(res):
                 self._core_parameters_meta = {}
                 payload.pop("core_parameters", None)
@@ -3293,6 +3350,8 @@ class HeliosAdapter:
         gen_s = max(1e-4, (t_end - first_t) if first_t else (t_end - t0))
         comp_toks = int(usage.get("completion_tokens") or (think_toks + content_chunks))
         prompt_toks = int(usage.get("prompt_tokens") or 0)
+        if first_t and (kept := extract_cached_tokens(usage)) is not None:
+            self._note_reading(prompt_toks - kept, first_t - t0)
         total_ms = round((t_end - t0) * 1000.0, 2)
         decode_tps = round(comp_toks / gen_s, 1)
         done_ev: dict[str, Any] = {

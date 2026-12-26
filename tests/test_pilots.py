@@ -271,6 +271,22 @@ def test_ask_goes_to_its_own_conversation(world) -> None:
     assert "What grows?" not in k.adapter.asked[2]
 
 
+def test_an_agent_that_asks_right_after_an_edit_is_told_what_went_along(world) -> None:
+    srv = world.studio()
+    k, c = srv.kernel, world.client()
+    assert c.tool("load", path="a.md")[0]
+    _, text, data = c.tool("ask", question="What grows?")
+    assert "stored before that" not in text
+    turn = next(t for th in k.threads.values() for t in th["turns"] if t["id"] == data["id"])
+    turn["receipt"]["after_edit"] = {"steps": [{"how": "stored", "files": 2, "changed": ["a.md", "docs/b.md"], "tokens": 90_000, "seconds": 4.5}]}
+    said = c.tool("result", id=data["id"])[1]
+    assert "a.md, docs/b.md have changed, and 2 loaded files were stored before that. As plain text they would have taken about 4.5 seconds." in said
+    assert "may mix up old and new lines" in said and "The ash grows. 1" in said
+    hide(k, "docs/b.md")
+    said = c.tool("result", id=data["id"])[1]
+    assert "docs/b.md" not in said and "The ash grows. 1" in said, "the name of a file that is hidden now stays here"
+
+
 def test_progress_cancel_and_leaving(world) -> None:
     model = Model()
     model.slow = True

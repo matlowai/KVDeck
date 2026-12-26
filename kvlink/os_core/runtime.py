@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import queue
 import re
@@ -60,6 +61,7 @@ from kvlink.studio.agent_gateway import (
     WorkspaceCoWTracker,
     incremental_patch_l3_section,
 )
+from kvlink.studio import after_edit
 from kvlink.studio.brick_fronts import RECIPE, RECIPES
 from kvlink.studio.cloud_models import (
     ADDRESS_VARIABLES,
@@ -348,6 +350,7 @@ class KVOSRuntime:
         self._hidden_in_fronts: set[str] = set()  # files that a brick was compiled behind and that are hidden now (`_look_at_slot0`)
         self.compactor.board.files_in_front, self.compactor.board.may_rest_on = self._in_front, self._may_rest_on
         self.repairs = QuietRepair(self)
+        self.asker = after_edit.Asker()  # of the question that is answered now, see `_due_as_text`
         self.room = CardRoom(self)
         self.disk = DiskLook(self)
         self.last_not_loaded: list[str] = []  # after a switch or a fork: one line for each file that could not be compiled
@@ -2602,6 +2605,29 @@ class KVOSRuntime:
         for text in self.room.told():
             yield {"type": "card_full", "text": text}
 
+    def _due_as_text(self) -> dict[str, str]:
+        """Loaded files that were compiled behind an old line and go along as text, name -> text (see `after_edit`). There is no note
+        here, so with "note" they go as they are stored when their text would take too long."""
+        on = self._workspace_config.get(after_edit.SETTING) != "off"
+        if hasattr(self.adapter, "measures"):
+            self.adapter.measures = on
+        if not on:
+            return {}
+        speed = getattr(self.adapter, "reading_speed", float)()
+        due, changed = self.repairs.due()
+        if not due:
+            return {}
+        tokens = sum(map(estimate_tokens, due.values()))
+        made_of = (tuple(sorted(due.items())), tuple(self._active_engine_ids()))
+        seconds = tokens / speed if speed else math.inf
+        as_text = self.asker.takes(seconds, made_of == self.asker.last)
+        if as_text:
+            self.asker.pays(seconds, made_of)
+        info = {"how": "text" if as_text else "stored", "files": len(due), "changed": changed, "tokens": tokens, "seconds": seconds}
+        if self.asker.tell(info):
+            self.room.tell(after_edit.words(info))
+        return due if as_text else {}
+
     def _ask(self, user_prompt: str, max_tokens: int, tools: Optional[list[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
         """Put the request together from what is loaded now, send it and wait for its first event, or for the server's no."""
         cap = self.capability()
@@ -2609,13 +2635,15 @@ class KVOSRuntime:
         self._last_two_plane_prompt = two_plane
 
         if cap.native_kv_bricks:
-            said = self.conversation.in_front()
+            as_text = self._due_as_text()
+            said = "".join(["### LOADED FILES AS PLAIN TEXT\n", *as_text.values(), "\n"] if as_text else []) + self.conversation.in_front()
             tail_text = said + self.build_live_memory_tail(user_prompt)
             msgs: list[dict[str, Any]] = [{"role": "user", "content": tail_text}]
             # for the next question of this conversation, which adds to what was said, for another first one, and for the next round
             question = tail_text.rfind("\n### USER REQUEST\n") + 1  # `AgentLoop` has put its tools before it
             kept_at = kept_start.usable(tail_text, [len(said), question, kept_start.last_line(tail_text)])
-            brick_ids: Optional[list[str]] = self._active_engine_ids()
+            left_out = {self._handles[lid] for lid in as_text}
+            brick_ids: Optional[list[str]] = [h for h in self._active_engine_ids() if h not in left_out]
             eff_compose = self.compose_mode_for(brick_ids)
             eff_tail_only = True
         else:

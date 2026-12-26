@@ -22,6 +22,7 @@ import inspect
 import io
 import itertools
 import json
+import math
 import os
 import sys
 import queue
@@ -110,7 +111,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import agent_runs, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NotNow, OnSave
@@ -727,6 +728,7 @@ class StudioKernel:
         self._front_timer: Optional[threading.Timer] = None
         self._front_lock = threading.RLock()  # one repair at a time
         self._second_reading = threading.Lock()  # one second reader at a time
+        self._due_seconds: dict[after_edit.Due, float] = {}  # how long the text of due bricks takes, as reckoned the first time
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
         self._old_lines_failed = (-1, 0)  # state of the deck, and how often in a row a compile failed there
@@ -8177,8 +8179,21 @@ class StudioKernel:
             slot0 = bf.piece_of({"id": bf.PRIMER_ID, "kind": "anchor"}, primer, texts)
         first = (slot0["id"], slot0["sha"])  # looked at just now
         top = self._slot0_fitter(system_prompt)
+        bodies = {str(b["id"]): self._whole_pages(_format_brick_body(b)) for b in bricks}
+        has = getattr(self.adapter, "has_piece", None)
+        how = self.config_store.get(after_edit.SETTING)
+        if top and remember and (how == "note" or self._fronts.has_notes()):
+            shas = {i: bf.sha(t) for i, t in bodies.items()}
+            edited = any(self._joined_bodies.get(i, s) != s for i, s in shas.items())
+            sizes = {str(b["id"]): (int(b.get("tokens") or 0), len(bodies[str(b["id"])])) for b in bricks}
+            notes: dict[str, Any] = {
+                "fit": self._whole_pages,
+                "note": (lambda due: not self._goes_as_text({i: shas[i] for i in due}, sizes, lambda last: not edited)) if how == "note" else None,
+            }
+        else:
+            notes = {}
         plan = self._fronts.plan(
-            bricks, {str(b["id"]): self._whole_pages(_format_brick_body(b)) for b in bricks}, slot0, texts,
+            bricks, bodies, slot0, texts, **notes, stored=(lambda i, front: has(i, bodies[i], front)) if has else None,
             may_see=lambda p, text: (p["id"], p["sha"]) == first or self._piece_visible(p, text, view), top=top, remember=remember, own_slot0=own_slot0,
             joined_before=joined_before, again=again, waiting=waiting, spare={v[:2] for v in self._spares.values()},
             late_text=late_text,
@@ -8289,6 +8304,7 @@ class StudioKernel:
             with self._chat_scope(tid):
                 done, _ = self._repair_front(behind)
             if done:
+                self._due_seconds.clear()  # fewer files are due now, and by the next edit the server may be a busier one
                 self._old_lines_failed = (-1, 0)
                 self._fronts.tidy()
                 self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": [done], "bus_revision": self.bus_revision})
@@ -8387,13 +8403,74 @@ class StudioKernel:
                 break
             res = again
         out = set(res.get("waiting_ids") or ())
-        if not out or not as_text:
+        if not as_text:
+            return res
+        due, told = self._due_as_text(res, out, sync_args.get("view"))
+        out |= due
+        res = {**res, **told}
+        if not out:
             return res
         meta = [m for m in res["brick_meta"] if m["id"] not in out]
         return {
             **res, "brick_meta": meta, "helios_brick_ids": [m["helios_brick_id"] for m in meta], "as_text_ids": sorted(out),
             "total_tokens": sum(int(m["tokens"]) for m in meta), "total_pages": sum(int(m["pages"]) for m in meta),
         }
+
+    def _due_as_text(self, res: Mapping[str, Any], waiting: Collection[str], view: Optional[CallerView]) -> tuple[set[str], dict[str, Any]]:
+        """The bricks behind an old line that go along as text with this question, and what to tell the person (see `after_edit`).
+
+        They stay stored and joined for everybody else, and their renewal in the quiet time goes on as without this. The text itself is
+        taken where the text of every file is that is not joined, so it is the present one and only of files that the reader may see.
+        """
+        asker = getattr(self._doing, "asker", None)
+        how = self.config_store.get(after_edit.SETTING)
+        if asker is None or how == "off" or view is not None and (view.horizon_rank is not None or view.strip_summaries):
+            return set(), {}
+        with self._lock:
+            joined = {str(m["id"]): m for m in res["brick_meta"]}
+            bodies = {i: h for i, h in self._joined_bodies.items() if i in joined}
+            due = [i for i in self._fronts.due(self._joined_bodies) if i in bodies and i not in waiting]
+            if not due and not asker.fixed:
+                return set(), {}
+            changed = self._fronts.changed_before(due, self._joined_bodies)
+            noted = any(bf.has_note(r) for i in bodies if (r := self._fronts.recs.get(i)))
+            sizes = {str(b["id"]): (int(b.get("tokens") or 0), len(str(b.get("content") or ""))) for b in self.active_bricks if str(b["id"]) in joined}
+        if asker.fixed is not None:
+            return {i for i in asker.fixed if i in joined}, {}
+        now = {i: bodies[i] for i in due}
+        made_of = (frozenset(now.items()), tuple(joined[i]["helios_brick_id"] for i in joined))
+        as_text = self._goes_as_text(now, sizes, lambda last: last == made_of)
+        seconds = self._due_seconds.get(made_of[0], math.inf)
+        if as_text:
+            asker.pays(seconds, made_of)
+        info = {
+            "how": "text" if as_text else "note" if noted else "stored", "files": len(due), "changed": changed,
+            "tokens": sum(sizes.get(i, (0, 0))[0] for i in due), "seconds": seconds if math.isfinite(seconds) else None,
+        }
+        return set(due) if as_text else set(), {"after_edit": info} if asker.tell(info) else {}
+
+    def _goes_as_text(self, due: Mapping[str, str], sizes: Mapping[str, tuple[int, int]], same: Callable[[Any], bool]) -> bool:
+        """Whether the text of these bricks (id -> hash of the text) is read quickly enough. `sizes`: tokens and characters of each.
+        `same`: whether the last request, by what it was made of, had this very text at this very place. Then the server still has it.
+
+        Reckoned once for the same bricks: a speed that changes a little must not move files between text and card from question to question.
+        """
+        asker, key = getattr(self._doing, "asker", None), frozenset(due.items())
+        if asker is not None and asker.fixed is not None:
+            return due.keys() <= asker.fixed
+        tokens = sum(sizes.get(i, (0, 0))[0] for i in due)
+        if key not in self._due_seconds and (speed := getattr(self.adapter, "reading_speed", float)()):
+            said = self._get_engine_metrics()
+            free, page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 64)
+            full = free is not None and int(free) + int(said.get("flare_cached_kv_pages_idle") or 0) < tokens // page + full_card.SPARE_PAGES // full_card.SPARE_SHARE
+            while len(self._due_seconds) >= 64:
+                self._due_seconds.pop(next(iter(self._due_seconds)))
+            self._due_seconds[key] = math.inf if full else tokens / speed  # no file leaves a full card so that others can go as text
+        seconds = self._due_seconds.get(key, math.inf)
+        if asker is None:
+            return seconds <= after_edit.MOST_SECONDS
+        chars = sum(sizes.get(i, (0, 0))[1] for i in due)
+        return asker.takes(seconds, same(asker.last)) and (asker.most_chars is None or chars <= asker.most_chars)
 
     def forget_brick(self, brick_id: str) -> dict[str, Any]:
         """Take a brick out for good: also compile every brick again that was compiled behind it.
@@ -10143,18 +10220,25 @@ class StudioKernel:
         skip_mount: bool = False,
         system_prompt: Optional[str] = None,
         for_question: bool = False,
+        asker: Optional[after_edit.Asker] = None,
     ) -> dict[str, Any]:
         """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans.
 
         `for_question`: a request follows at once, so bricks that lack wording of a file that left are left out of the
         result and the caller sends them as text (see `_settle_fronts`). A coding run always asks this way.
+        `asker`: the caller can also send the text of files that stand behind an old line (see `_due_as_text`).
         """
         if self._not_forgotten:
             self._finish_forgetting()
+        on = self.config_store.get(after_edit.SETTING) != "off"
+        asker = asker if on else None
+        if isinstance(self.adapter, HeliosAdapter):
+            self.adapter.measures = on
         before, told = getattr(self._doing, "stored", None), _Stored()
         self._doing.stored = told
+        self._doing.asker = asker
         try:
-            if override_bricks is None and (for_question or self._active_coding_runners):
+            if override_bricks is None and (for_question or asker is not None or self._active_coding_runners):
                 with without_process_search():
                     res = self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
                 self._asked_model = (self.adapter, model_id)
@@ -10163,6 +10247,7 @@ class StudioKernel:
                 res = self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
         finally:
             self._doing.stored = before
+            self._doing.asker = None
         return told.told(res)
 
     def _sync_kv_once(
@@ -15737,6 +15822,7 @@ class StudioKernel:
         unreadable = unreadable_in_a_row = 0  # answers with a tool call that nobody could read
         final_answer = ""
         last_stats: dict[str, Any] = {}
+        asker = after_edit.Asker()
         second_note: dict[str, Any] = {}  # filled when the second reader is wanted
         last_round_mount_info: dict[str, Any] = {
             "bus_revision": self.bus_revision,
@@ -15802,6 +15888,7 @@ class StudioKernel:
                                     view=chat_view,
                                     skip_mount=adapter_supports_brick_ids,
                                     for_question=True,
+                                    asker=asker,
                                 )
                         with self._looking(looked):
                             files |= self.loaded_files(chat_view, but=files)  # some may have come back
@@ -15845,6 +15932,7 @@ class StudioKernel:
                         "compose_mode": mount_info.get("compose_mode"),
                         "extract_total_ms": mount_info["extract_total_ms"],
                         "began_again": mount_info.get("began_again") or [],
+                        "after_edit": mount_info.get("after_edit"),
                         "total_tokens": mount_info["total_tokens"],
                         "total_pages": mount_info["total_pages"],
                         "brick_meta": mount_info["brick_meta"],
@@ -16471,6 +16559,7 @@ class StudioKernel:
             "persisted": not is_ephemeral,
             **({"files_found": {k: v for k, v in found.items() if k != "next"}} if found else {}),
             **({"second_reader": second_note} if second_note else {}),
+            **asker.receipt(),
             **({"answered_by": cloud_chat.receipt(answerer, ended_rounds, composed, read_files)} if answerer is not None else {}),
             **({"broke_off": str(broke or broken)} if broke or broken else {}),
             **({"last_step": why_last} if why_last else {}),

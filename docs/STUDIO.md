@@ -42,6 +42,8 @@ With 9 and 17 bricks `decay_blend` got 778 and `jepa_gdn_ortho_sym_norm` 763 of 
 **Second reader** (off by default, beside the setting above, Studio's chat only): now and then a model keeps going round in circles over files that are loaded as bricks. If it is on, KVDeck then asks the same question once more with the files as plain text and shows the answer that is ready first. An answer that has begun to appear always stays.
 Replayed on 1,737 saved answers, not yet measured live: it started for 16 of them. The longest wait went from 690 to 14 seconds with 24,000 tokens loaded, but the 690 seconds were one single answer that never ended; the mean wait went from 1.3 to 0.9 seconds. It needs a free place on a server that reports its free places and memory; Flare/Helios does.
 
+**Questions right after a change** (`after_edit`): `text` (default), `note` or `off`. A file is stored behind the files that were loaded before it. If one of those changes, the stored file still remembers the old line until KVDeck has a quiet moment to store it again. A question that comes before that gets such files as plain text, as long as KVDeck expects the server to read them in a second at most. Above that they go along as they are stored, and the answer may mix up old and new lines. In a deck of 120,000 tokens that is so for most places of the changed file. With `note` a few lines in front of the changed file then say which other files still have the old line. The answer says each time what went along. [What we measured](journey/how-a-perfect-law-fell.md#right-after-a-commit).
+
 **Load a file again when it is saved** (`compile_on_save`, off by default). [What we measured](journey/real-codebases.md#everyday-work-timed-fairly).
 
 ## Pictures

@@ -399,7 +399,7 @@ function renderChatMessages({ stay = false } = {}) {
       } else if (t.streaming) {
         metaLine = `<div class="msg-meta-line msg-wait" role="status">${escapeHtml(waitLine(t, Date.now(), questionsOpen()))}</div>`;
       }
-      const readAgain = t.receipt?.second_reader?.note;
+      const readAgain = [t.receipt?.second_reader?.note, t.receipt?.after_edit?.note].filter(Boolean).join(" ");
       const who = t.streaming ? "" : answeredLine(t, mixed);
       const whoLine = who ? `<div class="msg-meta-line msg-who">${escapeHtml(who)}</div>` : "";
       const stopped = stoppedLine(t);

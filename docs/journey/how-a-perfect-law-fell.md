@@ -166,11 +166,31 @@ Eight of the 518 answers per row were still missing. A close version of this rep
 
 On the lists the note was better in 11 of the 21 sets and worse in 1 (sign test p = 0.006). Over all questions it was better in 12 and worse in 4 (p = 0.08). It is rarely needed: among 420 ordinary commits it would apply in 11. It matters when one change runs through many files, such as a renamed import.
 
-**Then we built it into KVDeck, and there it was not enough.** Same sets plus six control sets, 562 answers through KVDeck itself: 530 right without the note, 544 with it, 555 with plain text. Counted by set of files it was better in 9 and worse in 4 (p = 0.27), and the gain could be anywhere from -0.4 to +6.2 points. On 619 other questions, where it should change nothing, it had 592 right against 596. A change has to be better with nothing worse, so **the note stays out** for now.
+**Then we built it into KVDeck, and there it was not enough.** Same sets plus six control sets, 562 answers through KVDeck itself: 530 right without the note, 544 with it, 555 with plain text. Counted by set of files it was better in 9 and worse in 4 (p = 0.27), and the gain could be anywhere from -0.4 to +6.2 points. On 619 other questions, where it should change nothing, it had 592 right against 596. A change has to be better with nothing worse, so **the note stayed out** as a default. Since December 26 it can be chosen in the settings.
 
 For files that share less, only longer shared passages count. In our tests the old line did not come back there, but between a fifth and a third the evidence is thin. In a folder of 40 look-alike settings files one edit can send up to 23 bricks back. The next question takes them along as text, and they are compiled after its answer.
 
 **What it does not cover:** import lines after a removal, and reworded text.
+
+### Right after a commit
+
+*December 26, 2026.* Another way needs no note: until the quiet moment in which KVDeck stores them again, the files behind the changed one go along as plain text. We asked right after real commits that change the same line in several files, with only one or two of the eight loaded files changed yet: 18 sets from 10 projects, ten of them also inside a deck of 120,000 tokens. The bars were written down first. Qwen4, thinking on.
+
+| Right | As stored | As plain text |
+|---|---:|---:|
+| Which files hold the old or the new line, about 10,000 tokens loaded | 232 of 284 | 278 of 284 |
+| The same, about 120,000 tokens loaded | 119 of 156 | 151 of 156 |
+| Copies of lines, both sizes | 275 of 284 | 274 of 284 |
+
+On the lists that is 17.9 points more (95% range 8.7 to 28.2, whole projects drawn again). On copies the range is -3.8 to +3.8, so a small loss is possible. **So this is now the default** ("Questions right after a change").
+
+What it costs and where it ends:
+
+- **One second at most, as KVDeck reckons it.** Asked alone, the first visible word came 0.3 seconds later in the middle of seven decks and 1.4 in the worst. With eight questions at once the first word came 2.5 to 3.2 seconds later in the middle.
+- **Above that second nothing has changed.** The files go along as they are stored, and the answer may still mix up old and new lines. In a deck of 120,000 tokens this is so for 83% of the places at which the changed file can stand (reckoned). In the table the eight files were loaded last, which is the good case.
+- **The files were cut** at about 2,000 tokens each. Longer ones reach the limit sooner.
+- **One set got worse:** near twins, where the old and the new line differ in one capital letter. Right 12 of 12 as stored and 7 of 12 as text: the new spelling was read into files that nobody had changed. It is one set, so it may be chance.
+- Only lists and copies were asked. The coding agent, several edits in a row and other models were not.
 
 ## Files that never met
 
