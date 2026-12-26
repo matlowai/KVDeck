@@ -19,6 +19,7 @@ Unites:
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -41,6 +42,7 @@ from kvlink.studio.adapters import (
     AUTO_COMPOSE_MODE,
     COMPOSE_MODES,
     DEFAULT_THINKING_MAX_TOKENS,
+    HeliosAdapter,
     HOW_NAMES_ARE_READ,
     KVBackendAdapter,
     MIN_THINKING_MAX_TOKENS,
@@ -76,7 +78,7 @@ from kvlink.studio.cloud_models import (
     usual_address,
 )
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
-from kvlink.studio.cuts import WAITS
+from kvlink.studio.cuts import WAITS, state_folder
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.guardrails import GuardrailsEngine, goes_by_name
 from kvlink.studio.hippocampal_index import HippocampalIndex
@@ -93,6 +95,7 @@ from kvlink.studio.memory_core import (
     save_checkpoint,
 )
 from kvlink.studio.hidden_output import HiddenMeanwhile
+from kvlink.studio.kept import Neighbours
 from kvlink.studio.time_machine import StudioTimeMachineDB
 from kvlink.switches import by_command
 from kvlink.talk_place import TalkPlace
@@ -277,6 +280,7 @@ class KVOSRuntime:
         self.prompt_templates: dict[str, PromptTemplate] = {}
         self._hidden_skills: set[Path] = set()
         self.rules = GuardrailsEngine(self.workspace_root)  # what KVDeck Studio hides in this folder is hidden here too
+        self.neighbours = Neighbours((custom_state_dir or state_folder(self.rules.audit_path)) / "on_server", "chat", self.workspace_root)  # as the studio's
 
         # Two-layer compactor (Layer-1 lossless LRU offload + Layer-2 W0 WorkingMemoryBoard)
         self.compactor = KVCompactor(vram_token_budget=vram_token_budget)
@@ -511,6 +515,7 @@ class KVOSRuntime:
             handles.update(self.watcher.compiled_rule_handles())
         except Exception:
             pass
+        handles.update(getattr(self.adapter, "_left_there", ()))
         engine_handles = sorted(h for h in handles if h and not str(h).startswith("text_api:"))
         if not engine_handles:
             return {"ok": True, "evicted": [], "skipped": False}
@@ -552,10 +557,14 @@ class KVOSRuntime:
     def close(self) -> None:
         """Evict mounted KV-native bricks (best-effort) and release internal resources cleanly."""
         self.repairs.close()
+        late = self._tell_neighbours(leaving=True)
         try:
-            self.evict_mounted_bricks()
+            clean = bool(self.evict_mounted_bricks().get("ok"))
         except Exception:
-            pass
+            clean = False
+        if clean and late:  # see `StudioKernel.close`
+            self.neighbours.leaving(self.adapter.base_url, late)
+        self.neighbours.close(clean and not late)
         try:
             self.mcp_experts.close()
         except Exception:
@@ -563,6 +572,41 @@ class KVOSRuntime:
         self.ast_index.close()
         if self.time_machine is not None and self._owns_time_machine:
             self.time_machine.close()
+
+    def _tell_neighbours(self, leaving: bool = False) -> set[str]:
+        """What is loaded here, for the other KVDecks of this person at this server. Returns what the server may still be storing."""
+        adapter = self.adapter
+        if not isinstance(adapter, HeliosAdapter):
+            return set()
+        if adapter.others_need is None:
+            adapter.others_need = self._others_need
+        if not self.no_session:  # such a chat leaves nothing on the disk
+            used = {h for h in (self._t0_handle, *self._vram_handles, *self.watcher.compiled_rule_handles()) if h}
+            self.neighbours.leaving(adapter.base_url, used) if leaving else self.neighbours.write(adapter.base_url, [], sorted(used))
+        return set() if self.no_session else set(adapter._under_way)
+
+    def _others_need(self, handles: Collection[str]) -> set[str]:
+        """As `Kept.others_need`: what another KVDeck has loaded stays on the server, but nothing that was hidden, cut or changed here."""
+        used = self.neighbours.loaded(self.adapter.base_url).intersection(handles)
+        now: dict[str, Optional[str]] = {}
+
+        def same(lid: str, body: str) -> bool:
+            if lid not in now:
+                try:
+                    now[lid] = self.bridge.whole_pages(_brick_body(lid, self._text_now(lid))) if self.tools.may_refresh(lid.partition("::")[0]) else None
+                except Exception:  # it is gone, or a cut does not fit
+                    now[lid] = None
+            return now[lid] == body
+
+        def clean(h: str) -> bool:
+            if h == self._t0_handle:
+                return self._t0_text not in self._old_slot0s
+            made, lid = self._compiled.get(h), self._handle_to_logical.get(h)
+            return made is not None and lid is not None and made.slot0 not in self._old_slot0s and all(same(*f) for f in ((lid, made.body), *made.front))
+
+        if used:
+            self._look_at_slot0()
+        return {h for h in used if clean(h)}
 
     def _record_tm_span(
         self,
@@ -1181,7 +1225,11 @@ class KVOSRuntime:
 
     def _park_whole(self, handles: list[str], *, strip: bool) -> dict[str, Any]:
         """Move files out so that the same bricks come back, with their recurrent states. A server that cannot say how that
-        went gets the old request, with `strip`."""
+        went gets the old request, with `strip`. What another KVDeck uses stays where it is."""
+        if isinstance(self.adapter, HeliosAdapter) and (used := self.neighbours.loaded(self.adapter.base_url).intersection(handles)):
+            handles = [h for h in handles if h not in used]
+            if not handles:
+                return {"ok": True, "whole": True}
         park = getattr(self.adapter, "park_bricks", None)
         if not callable(park):
             return self._park_handles(handles, strip=strip)
@@ -1723,9 +1771,11 @@ class KVOSRuntime:
         mount_res = self._sync_bus_view()
         return {**rel, "mount": mount_res}
 
-    def _evict_exact_handle_safe(self, handle: str) -> None:
+    def _evict_exact_handle_safe(self, handle: str, for_room: bool = False) -> None:
         """Evict an exact engine brick handle without appending a trailing '_' prefix (BUG-01 fix)."""
         evict_exact = getattr(self.adapter, "evict_exact_handle", None)
+        if for_room and isinstance(self.adapter, HeliosAdapter):  # the card is full: also if another KVDeck uses it
+            evict_exact = functools.partial(self.adapter.evict_exact_handle, for_room=True)
         if callable(evict_exact):
             try:
                 evict_exact(handle)
@@ -2644,6 +2694,7 @@ class KVOSRuntime:
             kept_at = kept_start.usable(tail_text, [len(said), question, kept_start.last_line(tail_text)])
             left_out = {self._handles[lid] for lid in as_text}
             brick_ids: Optional[list[str]] = [h for h in self._active_engine_ids() if h not in left_out]
+            self._tell_neighbours()
             eff_compose = self.compose_mode_for(brick_ids)
             eff_tail_only = True
         else:

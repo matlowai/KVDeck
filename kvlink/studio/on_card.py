@@ -59,6 +59,6 @@ class OnCard:
                 if there is not None and not adapter._plans and not adapter._active_extractions:  # else after the next question
                     gone = sorted((self._left & set(there)) - adapter._managed - adapter._pinned())
                     self._left = set()
-            if gone:
+            if gone and (gone := sorted(set(gone) - self.kernel.kept.neighbours.loaded(adapter.base_url))):
                 adapter._evict_handles(gone)
         self.note()

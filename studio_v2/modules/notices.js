@@ -7,7 +7,7 @@
 const MOST = 5;
 
 export const RECORDED_TURNS_STAY =
-  "Forget takes a file out of the deck and off the model server. Recorded chats keep the text of files that were loaded when a question was asked; forgetting those is not possible yet.";
+  "Forget takes a file out of the deck and off the model server, unless another KVDeck has it loaded too; then it says so. Recorded chats keep the text of files that were loaded when a question was asked; forgetting those is not possible yet.";
 
 export function createNotices(doc = globalThis.document) {
   let shown = []; // { text, standing, about }

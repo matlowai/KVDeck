@@ -65,10 +65,10 @@ def test_open_is_the_conversation_of_the_question(world, quick) -> None:
     qs = waiting(srv)
     assert all("Rubbish" in q["asks"]["title"] for q in qs)
     person(srv, "POST", "/api/studio/threads/select", {"thread_id": novel})
-    for q in qs:
+    for q, name in zip(qs, asked, strict=True):  # one after the other: a yes to two at once lets the deletion come before the renaming now and then
         press(srv, q, True)
+        until(lambda: c.tool("result", id=asked[name]["id"])[0])
     assert "My illness" not in c.tool("result", id=asked["read_conversation"]["id"])[1]
-    assert c.tool("result", id=asked["rename_conversation"]["id"])[0] and c.tool("result", id=asked["delete_conversation"]["id"])[0]
     assert "My novel" in titles(k) and novel in k.threads and rubbish not in k.threads
 
 

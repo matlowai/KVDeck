@@ -1625,6 +1625,9 @@ class HeliosAdapter:
         self._reloaded: set[str] = set()
         self._answers: set[str] = set()  # names of the answers of this Studio that are running
         self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
+        self.others_need: Optional[Callable[[Collection[str]], set[str]]] = None  # which of these stay, because another KVDeck of this person uses them
+        self._left_there: set[str] = set()  # these stayed for that reason. They go when nobody needs them any more
+        self._under_way: set[str] = set()  # the server may still be storing these
         self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
         self._extracted_cache: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -2625,7 +2628,8 @@ class HeliosAdapter:
         inventory = self.list_engine_bricks()
         rows = inventory.get("data", inventory).get("bricks")
         found = {
-            str(row.get("brick_id")): row for row in rows if isinstance(row, dict) and row.get("tier", "vram") == "vram" and _size_of(row)[0] > 0
+            str(row.get("brick_id")): row for row in rows
+            if isinstance(row, dict) and row.get("tier", "vram") == "vram" and _size_of(row)[0] > 0 and not row.get("state_stripped")
         } if isinstance(rows, list) else {}
         with self._cache_lock:
             self._found = found
@@ -2646,9 +2650,11 @@ class HeliosAdapter:
                 rows = inventory.get("data", inventory).get("bricks")
                 if isinstance(rows, list):
                     plan.resident = {row["brick_id"] for row in rows}
-                    for row in rows:
-                        if row["brick_id"] in known and row.get("tier", "vram") != "vram":
-                            self._away.setdefault(row["brick_id"], row)
+                    self._left_there &= plan.resident
+                    for row in rows:  # another KVDeck may have moved it, and called it back without its state
+                        if row["brick_id"] in known - self._away.keys() and (row.get("tier", "vram") != "vram" or row.get("state_stripped")):
+                            self._away[row["brick_id"]] = {**row, "unfit": bool(row.get("state_stripped"))}
+                            self.registry_revision += 1  # else the deck counts as joined as it was, and every question is refused
                     missing = known - plan.resident
                     if missing:
                         self.invalidate_cache_ids(list(missing))
@@ -2687,13 +2693,14 @@ class HeliosAdapter:
         with self._reader_lock:
             self._readers[reader] = self._readers.get(reader, set()) - set(instead_of) | set(handles)
 
-    def let_go(self, reader: Any, handles: Collection[str]) -> None:
-        """This reader does not need these bricks any more. Those that nobody else holds leave the card."""
+    def let_go(self, reader: Any, handles: Collection[str], for_room: bool = False) -> None:
+        """This reader does not need these bricks any more. Those that nobody else holds leave the card.
+        `for_room`: the card is full, so they leave it also if another KVDeck uses them."""
         with self._reader_lock:
             self._readers[reader] = self._readers.get(reader, set()) - set(handles)
             to_evict = self._claim_unused_for_eviction()
         if to_evict:
-            self._evict_handles(to_evict)
+            self._evict_handles(to_evict, whoever=set(handles) if for_room else ())
 
     def drop_now(self, reader: Any, handles: Collection[str], but: Collection[str] = ()) -> None:
         """As `let_go`, also in the middle of a compile that needs the room, and for bricks that another program left (`reader`
@@ -2704,6 +2711,7 @@ class HeliosAdapter:
                 self._readers[reader] = self._readers.get(reader, set()) - set(handles)
             gone = sorted(set(handles) - self._pinned())
             self._managed.difference_update(gone)
+            self._left_there.update(set(gone) & set(but))
         gone = [h for h in gone if h not in but]
         if gone:
             self._evict_handles(gone)
@@ -2720,7 +2728,7 @@ class HeliosAdapter:
     def _claim_unused_for_eviction(self) -> list[str]:
         if self._active_extractions > 0:
             return []
-        unused = self._managed - self._pinned()
+        unused = (self._managed | self._left_there) - self._pinned()
         if not unused:
             return []
         self._managed.difference_update(unused)
@@ -2850,8 +2858,14 @@ class HeliosAdapter:
             if safe_front := front() if late is None or p_hash != "root" else None:
                 payload["primer_text"] = safe_front
 
-            with self._measured(safe_body):
-                st, res = self._post("/v1/kv/extract", payload, timeout=180)
+            with self._cache_lock:
+                self._under_way.add(helios_bid)
+            try:
+                with self._measured(safe_body):
+                    st, res = self._post("/v1/kv/extract", payload, timeout=180)
+            except ServerBusyError:
+                self._under_way.discard(helios_bid)
+                raise
             if st == 400 and "core_parameters" in payload and "not declared" in str(res):
                 self._core_parameters_meta = {}
                 payload.pop("core_parameters", None)
@@ -2861,6 +2875,8 @@ class HeliosAdapter:
             if st == 500 and "published only" in str(res) and self._read_as_front(payload):
                 st, res = self._post("/v1/kv/extract", payload, timeout=180)
             wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            if st not in (200, 503):  # 503: no answer came. The server goes on all the same
+                self._under_way.discard(helios_bid)
             if st != 200:
                 raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
 
@@ -2904,6 +2920,7 @@ class HeliosAdapter:
                 self._extracted_cache[cache_key] = info
                 self._id_to_key[helios_bid] = cache_key
                 self._away.pop(helios_bid, None)
+                self._under_way.discard(helios_bid)
             self.brick_health_linter.record_extract(
                 brick_id=brick_id,
                 helios_brick_id=helios_bid,
@@ -3058,7 +3075,15 @@ class HeliosAdapter:
                 self._reloaded.discard(hid)
                 self._away.pop(hid, None)
 
-    def _evict_handles(self, handles: list[str]) -> dict[str, Any]:
+    def _evict_handles(self, handles: list[str], whoever: Collection[str] = ()) -> dict[str, Any]:
+        """What another KVDeck of this person uses stays there (`others_need`), except `whoever`."""
+        stay = self.others_need(set(handles) - set(whoever)) if self.others_need else set()
+        with self._reader_lock:
+            self._managed.difference_update(stay)
+            self._left_there = self._left_there - set(handles) | stay
+        handles = [h for h in handles if h not in stay]
+        if stay and not handles:
+            return {"ok": True, "status": 200, "evicted": 0}
         # Only exact IDs are safe. Prefixes also match siblings such as api_helpers.
         expected_pages = 0
         with self._cache_lock:
@@ -3112,7 +3137,7 @@ class HeliosAdapter:
             "post_evict_leaked_pages": leaked_pages,
         }
 
-    def evict_brick(self, brick_id: str, *, exact: bool = False) -> dict[str, Any]:
+    def evict_brick(self, brick_id: str, *, exact: bool = False, for_room: bool = False) -> dict[str, Any]:
         raw_id = str(brick_id or "").strip()
         with self._reader_lock:
             with self._cache_lock:
@@ -3125,14 +3150,14 @@ class HeliosAdapter:
             if eligible:
                 self._managed.difference_update(eligible)
             targets = sorted(eligible)
-        result = self._evict_handles(targets) if targets else {
+        result = self._evict_handles(targets, whoever=targets if for_room else ()) if targets else {
             "ok": True, "status": 200, "evicted": 0,
         }
         return {**result, "prefix": raw_id if is_handle else make_delimited_brick_prefix(
             raw_id, ns=self.brick_ns), "exact": is_handle, "deferred": deferred}
 
-    def evict_exact_handle(self, handle: str) -> dict[str, Any]:
-        return self.evict_brick(handle, exact=True)
+    def evict_exact_handle(self, handle: str, for_room: bool = False) -> dict[str, Any]:
+        return self.evict_brick(handle, exact=True, for_room=for_room)
 
     def build_completion_payload(
         self,

@@ -220,7 +220,7 @@ class CardRoom:
         whole = {h for h in handles if (r := there.get(h)) and r.get("tier") == "ram" and not r.get("state_stripped")}
         for lid, h in zip(lids, handles):
             if h not in whole:
-                rt._evict_exact_handle_safe(h)
+                rt._evict_exact_handle_safe(h, for_room=True)
                 rt._stripped_handles.add(h)  # compiled again before its next use
             rt._mounted.remove(lid)
             rt._vram_handles.discard(h)

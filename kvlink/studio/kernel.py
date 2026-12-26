@@ -74,6 +74,8 @@ from kvlink.studio.adapters import (
     ServerBusyError,
     _ReaderPlan,
     _sanitize_brick_body_text,
+    make_delimited_brick_prefix,
+    sha12,
     without_process_search,
     KVBackendAdapter,
     OpenAIFallbackAdapter,
@@ -718,6 +720,7 @@ class StudioKernel:
         self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
         self._joined_bodies: dict[str, str] = {}
         self._forgotten_titles: dict[str, str] = {}
+        self._forgotten_as: dict[str, tuple[list[str], str]] = {}  # its names on the model server, and the hash of its text, never the text
         self._hidden_by_agent: dict[str, str] = {}  # file -> the text with a hiding tag that an agent wrote
         self._told_not_forgotten: set[str] = set()  # the person knows that something is left, and hears when it is gone
         self._told_left_out: dict[str, str] = {}  # conversation -> the last line about old answers that no model gets
@@ -8498,6 +8501,9 @@ class StudioKernel:
             self._away.pop(str(rel), None)
             refs = {brick_id, *([rel] if rel else [])}
         before = set(self.adapter._id_to_key) if isinstance(self.adapter, HeliosAdapter) else set()  # what is made later is clean
+        if isinstance(self.adapter, HeliosAdapter):
+            called = [make_delimited_brick_prefix(str(i), ns=self.adapter.brick_ns) for i in (brick_id, rel) if i]  # a chat names it by its path
+            self._forgotten_as[brick_id] = called, sha12(self._whole_pages(_format_brick_body(brick)))
         names = undo_marks.names_of([str(f) for f in (rel, *(brick.get("members") or ())) if f], self._renames())
         now = [d for f in names if (d := second_try._on_disk(self, f))]
         old = [d for e in self.undo_stack if e["revert"] for f, d in self._files_before(e).items() if f in names and d]
@@ -8563,6 +8569,7 @@ class StudioKernel:
         with self._lock:
             here = {b["id"] for b in self.active_bricks} | set(self.vault_bricks)
             in_use = {h for i, h in (*self._active_helios_ids.items(), *self._parked.items()) if i not in hit} | set(self._spares)
+            in_use |= getattr(self.adapter, "_left_there", set())  # without this text, and loaded in another KVDeck
         if isinstance(self.adapter, HeliosAdapter):
             for i in here:  # versions that swarm lanes made: nobody holds them, and the file may stand in their fronts
                 answers[i] = self._drop_on_server(i)
@@ -8618,6 +8625,7 @@ class StudioKernel:
             self.emit("notice", {"text": f"{self._forgotten_titles.get(brick_id, brick_id)} is forgotten on the model server too.", "brick_id": brick_id})
 
     def _forget_result(self, brick_id: str, again: list[str], sync_res: dict[str, Any], left: list[str], busy: bool = False) -> dict[str, Any]:
+        elsewhere = self._still_elsewhere(brick_id)
         with self._lock:
             title = self._forgotten_titles.get(brick_id, brick_id)
             if busy:  # an answer that is being written needs it; it goes with the next question
@@ -8630,13 +8638,31 @@ class StudioKernel:
             "ok": not left, "forgotten": title, "read_again": again, "sync": sync_res, "left": left,
             "stays": "Recorded turns keep the text of files that were loaded when a question was asked.",
             **({"soon": "The model server lets go of the text when the answer that is being written has ended."} if busy else {}),
+            **({"elsewhere": elsewhere} if elsewhere else {}),
         }
+        if elsewhere:  # this event goes to the person only: an agent may not know of the other project
+            self.emit("notice", {"text": elsewhere, "brick_id": brick_id})
         if left:
             res["error"] = f"{title} is out of the deck but not fully forgotten. Its text may still be in: {'; '.join(left)}."
             if brick_id in self.forget_left.left:
                 res["error"] += " What could not be written is tried again with every question."
             self.emit("notice", {"text": res["error"], "brick_id": brick_id, "level": "warning"})
         return res
+
+    def _still_elsewhere(self, brick_id: str) -> str:
+        """For the person: which other KVDecks of theirs have the forgotten file, so that its text comes back to the model server. Or nothing."""
+        if not isinstance(self.adapter, HeliosAdapter) or not (forgotten := self._forgotten_as.get(brick_id)):
+            return ""
+        names, body = forgotten
+        found = self.kept.neighbours.who_has(self.adapter.base_url, names, body)
+        if not found:
+            return ""
+        who = " and ".join(dict.fromkeys(f"{kind}, project “{shown_name(name)}”" if name else "of an older version" for kind, name in found))
+        chat, other = any(kind == "chat" for kind, _ in found), any(kind != "chat" for kind, _ in found)
+        return (
+            f"Another KVDeck of yours ({who}) has {self._forgotten_titles.get(brick_id, brick_id)} loaded too. Its text stays on the model server, "
+            f"or is there again with that one's next question.{' Forget it there too.' if other else ''}{' A chat lets go of it when it ends.' if chat else ''}"
+        )
 
     def about_the_project(self, view: CallerView, tid: str, shown: Collection[str], search: str = "mem.search", read: str = "read_workspace_file") -> tuple[list[str], set[str]]:
         """(lines for the model, the files they name): that there is a project, how much of it the model sees, and what the search for the first question found."""
@@ -10554,7 +10580,7 @@ class StudioKernel:
             self.bus_revision += 1
             self._update_active_lens_membership()
         if gone:
-            adapter.let_go(self, gone)
+            adapter.let_go(self, gone, for_room=True)
         self.tell_aside(ids, text)
 
     def tell_aside(self, ids: Sequence[str], text: str = "") -> None:
@@ -18862,6 +18888,7 @@ class StudioKernel:
 
             previous = self.adapter
             self.adapter = new_adapter
+            self.kept.meet(new_adapter)
             self.default_max_tokens = eff_max_tokens
             self._active_helios_ids.clear()
             self._active_brick_keys.clear()
@@ -19299,6 +19326,9 @@ class StudioKernel:
         managed = getattr(self.adapter, "_managed", None)
         if isinstance(managed, set):
             handles.update(h for h in list(managed) if h)
+        if isinstance(self.adapter, HeliosAdapter):
+            handles |= self.adapter._left_there
+            self.kept.neighbours.leaving(self.adapter.base_url, handles)
         engine_handles = sorted(handles)
         if not engine_handles:
             return {"ok": True, "evicted": [], "count": 0}
@@ -19333,11 +19363,15 @@ class StudioKernel:
         self.kept.close()
         self.on_save.close()
         self._fronts.close()
+        late = set(getattr(self.adapter, "_under_way", ()))
         try:
             clean = bool(self.evict_mounted_bricks().get("ok"))
         except Exception:
             clean = False
-        self.kept.neighbours.close(clean)
+        late.update(getattr(self.adapter, "_under_way", ()), getattr(self.adapter, "_managed", ()) if clean else ())
+        if clean and late:  # the server ends what it has begun to read, also when nobody waits for it any more
+            self.kept.neighbours.leaving(self.adapter.base_url, late)
+        self.kept.neighbours.close(clean and not late)
         self.on_card.note()
         self.record.close()
         for attr in ("time_machine", "mem_search", "catalog"):

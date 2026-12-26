@@ -5,6 +5,9 @@ the file comes back. How many stay is no number of ours, the server's free pages
 the one unused for longest first, before anything that is loaded: a question, an answer, a file that is read, and others at the
 same server. What a file held before it was changed, hidden or deleted is let go as soon as that is seen.
 
+The same text behind the same texts has the same name on the server, whichever KVDeck stored it. So what one lets go of stays there
+while another KVDeck of this person has it loaded (`others_need`), and the last one takes it away.
+
 Others are thought of in two ways. Room for a long answer and for one copy of all text that is loaded there, by whomever, always
 stays free; that is what a question of theirs asks for. And KVDecks of one person on one computer tell each other in a folder what
 nobody uses (`Neighbours`), so that one takes that before it puts away a file of its own person. The same folder says what a killed
@@ -19,10 +22,11 @@ import re
 import secrets
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Optional, Sequence
 
-from kvlink.studio import brick_fronts as bf, full_card
+from kvlink.studio import brick_fronts as bf, cuts, full_card
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, HeliosAdapter, _sanitize_brick_body_text
 
 if TYPE_CHECKING:
@@ -59,7 +63,40 @@ class Kept:
         self._missed: Optional[int] = None  # the server's count at the last look, see `adapters.NO_PLACE`
         self._thread: Optional[threading.Thread] = None
         self._end = threading.Event()
-        self.neighbours = Neighbours(kernel.state_dir / "on_server" if kernel.auto_persist else None)
+        self.neighbours = Neighbours(kernel.state_dir / "on_server" if kernel.auto_persist else None, "Studio", kernel.workspace_root)
+        self.meet(kernel.adapter)
+
+    def meet(self, adapter: Any) -> None:
+        """This adapter asks before it takes something off its server."""
+        if not isinstance(adapter, HeliosAdapter) or adapter.others_need is not None:  # it serves another kernel too, which was first
+            return
+        me = weakref.ref(self)
+
+        def others_need(handles: Collection[str]) -> set[str]:
+            kept = me()
+            return kept.others_need(adapter, handles) if kept else set()
+
+        adapter.others_need = others_need
+
+    def others_need(self, adapter: HeliosAdapter, handles: Collection[str]) -> set[str]:
+        """Those that another KVDeck of this person has loaded. Not a text that was forgotten, hidden, cut or changed here: that one
+        goes, whoever has it, and the other KVDeck reads the file again if it may."""
+        used = self.neighbours.loaded(adapter.base_url).intersection(handles)
+        if not used:
+            return used
+        k, stay = self._k, set()
+        try:
+            opening = self._deck.get(bf.MAP_ID)  # names loaded files, and is made anew when one of them has to go
+            if opening in used and all(self.may_stay(h for i, h in self._deck.items() if i != bf.MAP_ID).values()):
+                stay.add(opening)
+            for h, good in self.may_stay(used).items():
+                m = self.made[h]
+                rec = k._fronts.recs.get(str(m.brick["id"])) if good else None
+                if rec is not None and (rec["front"], rec["body"]) == (m.front, m.body):
+                    stay.add(h)
+        except Exception:  # the rules cannot be read just now
+            return set()
+        return stay
 
     # -- which
 
@@ -110,7 +147,7 @@ class Kept:
     def tidy(self) -> None:
         k = self._k
         with k._lock:
-            alive = {*k._active_helios_ids.values(), *k._parked.values(), *k._spares}
+            alive = {*k._active_helios_ids.values(), *k._parked.values(), *k._spares, *getattr(k.adapter, "_left_there", ())}
             self.made = {h: m for h, m in self.made.items() if h in alive}
             self._since = {h: t for h, t in self._since.items() if h in alive}
 
@@ -260,15 +297,17 @@ class Kept:
         k, gone = self._k, set(handles)
         if not gone:
             return
+        used = self.neighbours.loaded(k.adapter.base_url) if isinstance(k.adapter, HeliosAdapter) else set()
         with k._lock:
             for i in [i for i, h in k._parked.items() if h in gone]:
                 del k._parked[i]
             for h in gone:
                 k._spares.pop(h, None)
-                self.made.pop(h, None)
+                if h not in used:
+                    self.made.pop(h, None)
                 self._since.pop(h, None)
         if isinstance(k.adapter, HeliosAdapter):
-            k.adapter.drop_now(k, gone, but=self.neighbours.loaded(k.adapter.base_url))
+            k.adapter.drop_now(k, gone, but=used)
 
     def clear(self) -> None:
         """Another server: what this one held is not there."""
@@ -342,10 +381,11 @@ class Neighbours:
     """KVDecks of this person on this computer: what each has on which server, one note for each.
 
     A note belongs to a living KVDeck as long as its lock is held; the system lets go of it when the program ends, however it
-    ends. In the notes are names of bricks, never texts. Without file locks (Windows) there are no notes.
+    ends. In the notes are names of bricks and of the project, never texts. Without file locks (Windows) there are no notes.
     """
 
-    def __init__(self, folder: Optional[Path]) -> None:
+    def __init__(self, folder: Optional[Path], kind: str = "", project: Optional[Path] = None) -> None:
+        self._who = [kind, project.name, cuts.project_name(project)] if project is not None else ["", "", ""]
         self._folder, self._name, self._lock, self._said = folder, f"{os.getpid()}_{secrets.token_hex(4)}", None, ""
         self._mutex = threading.Lock()
 
@@ -361,7 +401,7 @@ class Neighbours:
             return None
 
     def write(self, server: str, kept: list[list[Any]], loaded: list[str]) -> None:
-        said = json.dumps({"server": server, "kept": kept, "loaded": loaded})
+        said = json.dumps({"server": server, "who": self._who, "kept": kept, "loaded": loaded})
         with self._mutex:
             if self._folder is None or bf.fcntl is None or said == self._said or not (self._lock or kept or loaded):
                 return
@@ -385,10 +425,11 @@ class Neighbours:
             try:
                 said = json.loads(path.read_text(encoding="utf-8"))
                 kept, loaded = [(str(h), int(n)) for h, n in said["kept"]], [str(h) for h in said["loaded"]]
+                kind, name, project = map(str, said.get("who") or ["", "", ""])  # not in a note of an older KVDeck
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
                 continue
             if said.get("server") == server:
-                found.append((path, {"kept": kept, "loaded": loaded}))
+                found.append((path, {"kept": kept, "loaded": loaded, "who": (kind, name, project)}))
         return found
 
     def loaded(self, server: str) -> set[str]:
@@ -400,6 +441,21 @@ class Neighbours:
             else:
                 os.close(fd)
         return out
+
+    def who_has(self, server: str, names: Collection[str], body: str = "") -> list[tuple[str, str]]:
+        """(kind, name of the project) of the living that have a file on this server: any that has this very text of it (`body`, its
+        hash in the names of bricks), and those on this project with whatever text. `names`: its names there, a chat has another one."""
+        versions = re.compile(rf"(?:{'|'.join(map(re.escape, names))})([0-9a-f]{{12}})_[0-9a-f]{{6}}_(?:root|[0-9a-f]{{12}})_[0-9a-f]{{12}}")
+        found = []
+        for path, said in self._others(server):
+            kind, name, project = said["who"]
+            has = [m for h in (*said["loaded"], *(h for h, _ in said["kept"])) if (m := versions.fullmatch(h))]
+            if any(m[1] == body or project and project == self._who[2] for m in has):
+                if (fd := self._claim(path.with_suffix(".lock"))) is None:
+                    found.append((kind, name))
+                else:
+                    os.close(fd)
+        return sorted(found)
 
     def tokens(self, server: str, but: Collection[str] = ()) -> list[int]:
         """The size of every brick that others keep and nobody has loaded. Two KVDecks on one project may keep the same one."""
@@ -457,8 +513,13 @@ class Neighbours:
             room, at_least = full_card.Room(adapter.metrics()), 0
         return room
 
+    def leaving(self, server: str, handles: Collection[str]) -> None:
+        """Before ours are taken off: nobody uses them from now on. Said first, so that of two KVDecks that end in the same moment
+        at least one takes away what both had."""
+        self.write(server, [[h, 0] for h in sorted(handles)], [])
+
     def close(self, clean: bool) -> None:
-        """`clean`: nothing of ours is on the server any more."""
+        """`clean`: nothing of ours is on the server any more. Else our note stays, and the next KVDeck clears up."""
         with self._mutex:
             if self._lock is not None:
                 if clean:

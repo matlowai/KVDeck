@@ -31,7 +31,7 @@ Everything lies in `~/.local/state/kvlink` (or where `KVLINK_STATE_DIR` points),
 - **Recorded turns.** The text of each file that was loaded when a question was asked. In a git project a copy goes into the project's own `.git` folder, outside any commit.
 - **Stored beginnings.** The start of each stored file's front, until the files are stored again.
 
-**Forget** takes a file out for good: from the deck, the model server, the stored beginnings, the undo steps and the texts that Undo kept under this file's name. It says what it could not remove. It does not touch the recorded turns, past answers, or the file itself. If a password was in a file, change the password.
+**Forget** takes a file out for good: from the deck, the model server, the stored beginnings, the undo steps and the texts that Undo kept under this file's name. It says what it could not remove. If another KVDeck of yours on this computer (a second Studio, or `kvdeck chat`) has the file loaded too, its text stays on the model server or is there again with that one's next question. Forget says so and names the other one: forget the file there too, or end that chat. KVDeck cannot see other people or other computers that use the same server, and on Windows not your other KVDecks either. Forget does not touch the recorded turns, past answers, or the file itself. If a password was in a file, change the password.
 
 ## Settings worth knowing
 
