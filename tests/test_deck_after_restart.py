@@ -391,6 +391,33 @@ def test_old_bricks_that_nobody_uses_leave_the_card(tmp_path: Path, monkeypatch:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the pretended server is Linux only")
+def test_after_an_update_with_another_message_in_front_the_old_bricks_leave(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The message in front is part of every stored file. A Studio that was killed before the update has left all of them on the card,
+    and the new one can use none: they are stored once more, and the old ones do not stay until somebody needs the room."""
+    import test_on_save as t
+
+    from kvlink.studio import kernel as kn
+
+    now = kn.STUDIO_SYS_PROMPT
+    monkeypatch.setattr(kn, "STUDIO_SYS_PROMPT", "You are what stood here before the update.")
+    k, server = _again_with_its_server(tmp_path, monkeypatch, 3)
+    monkeypatch.setattr(kn, "STUDIO_SYS_PROMPT", now)
+
+    def there() -> set[str]:
+        said = server.bricks()
+        return {r["brick_id"] for r in said.get("data", said)["bricks"]}
+
+    before = there()
+    k.deck.start()
+    k.deck._thread.join(20)
+    t.ask(k)
+    files = {b["helios_brick_id"] for b in k.active_bricks if b.get("file")}
+    assert before and files and files <= there() and not before & there()
+    k.close()
+    assert there() == set()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the pretended server is Linux only")
 def test_a_second_studio_takes_nothing_off_that_the_first_uses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import test_on_save as t
 

@@ -103,7 +103,7 @@ def test_the_named_file_gets_its_room_first(k, monkeypatch) -> None:
     load(k, a=2_000, b=2_000, c=2_000)
     monkeypatch.setattr(k, "sync_kv", lambda **kw: {})  # nothing is joined, so all go as text
     text = small_room(k, "repair c.py").compose().messages[1]["content"]
-    assert "END-c.py" in text and "a.py (T1, " in text and "only the beginning" in text and "b.py" in line(text, "NOT_SHOWN")
+    assert "END-c.py" in text and "a.py (" in text and "only the beginning" in text and "b.py" in line(text, "NOT_SHOWN")
     text = small_room(k, "repair it").compose().messages[1]["content"]
     assert "END-a.py" in text and "c.py" in line(text, "NOT_SHOWN")  # as before
 

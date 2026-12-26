@@ -3,6 +3,7 @@ agent stands behind the files, in its own requests only. The real kernel and cli
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -117,6 +118,45 @@ def test_a_comparison_has_a_front_of_its_own_and_leaves_the_chat_alone(k: Studio
     assert "Comparison session first." in request.messages[1]["content"]
     t.ask(k)
     assert k.sent[-1]["bricks"] == joined != request.brick_ids  # type: ignore[attr-defined]
+
+
+HOUSE = re.compile(r"\bT[0-3]\b|&mut|&T\b|virtual.memory|KVB2|KV-GRAPHRAG|\bKV bus\b|Hot Dock", re.I)
+
+
+def test_the_message_says_who_and_where_and_nothing_else() -> None:
+    """With a warning about what is not in the files one model thought more than twice as long before an open answer, and no more
+    answers were right. Another text here stores all files once more for everybody: measure first."""
+    assert not HOUSE.search(STUDIO_SYS_PROMPT) and len(STUDIO_SYS_PROMPT) < 200
+    assert "files below" in STUDIO_SYS_PROMPT and "code" not in STUDIO_SYS_PROMPT  # not everybody writes code
+    assert not re.search(r"\bnever\b|\bnot\b|make up|fabricate", STUDIO_SYS_PROMPT)
+
+
+def test_no_word_of_the_house_is_left_without_its_explanation(k: StudioKernel) -> None:
+    """What T1 meant stood in the old message only."""
+    t.ask(k)
+    chat = k.sent[-1]  # type: ignore[attr-defined]
+    k.evict_brick("birch.py")
+    requests = [chat, *agent(k, ("write_file", {"path": "ash.py", "content": t.text("ash", 7)}), ("read_file", {"path": "ash.py"}), ("read_file", {"path": "cedar.py"}), ("run_command", {"command": "true"}))]
+    table = said(chat, "user")
+    assert "### LIVE MEMORY TABLE: WHAT IS LOADED NOW\nIN FRONT OF YOU: " in table and "ash.py, " in table and " tokens)" in table
+    tools = k._build_tools_prompt_block()
+    assert "cockpit.mount_l0_brick" in tools
+    for text in (tools, *(said(r, "system", "user", "assistant", "tool") for r in requests)):
+        lines = [ln for ln in text.splitlines() if HOUSE.search(ln)]
+        assert not [ln for ln in lines if "cockpit.mount_l0_brick" not in ln], lines[:3]
+        assert all("T1 = among the files, T2 = last" in ln for ln in lines)
+
+
+def test_the_agents_texts_hold_none_of_them_either() -> None:
+    """Some are only sent now and then: a group of files, the outputs of commands after a new start."""
+    import ast
+
+    from kvlink.studio import agent_policy
+
+    tree = ast.parse(Path(agent_policy.__file__).read_text(encoding="utf-8"))
+    said_nowhere = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}  # what describes the code
+    texts = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in said_nowhere]
+    assert not [w for w in texts if HOUSE.search(w) and not re.fullmatch(r"T[0-4]|W0", w)]
 
 
 def test_the_terminal_chat_has_one_message_for_everything() -> None:

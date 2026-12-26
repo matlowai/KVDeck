@@ -84,8 +84,8 @@ def test_prompt_table_matches_residency(tmp_path: Path) -> None:
     k = make_kernel(tmp_path)
     mount_all(k)
     tail = k.compose_chat_context("hi", enable_tools=False)["user_tail"]
-    assert table_line(tail, "VRAM_ACTIVE") == "VRAM_ACTIVE: (none)"
-    assert "pkg/a.py" in table_line(tail, "TEXT_ONLY")
+    assert table_line(tail, "IN FRONT OF YOU") == "IN FRONT OF YOU: (none)"
+    assert "pkg/a.py" in table_line(tail, "LOADED, AS TEXT")
 
 
 def test_coding_agent_table_matches_residency(tmp_path: Path) -> None:
@@ -104,7 +104,7 @@ def test_native_adapter_still_reports_vram(tmp_path: Path) -> None:
     mount_all(k)
     assert {b["residency"] for b in k.get_state()["activeBricks"]} == {"VRAM_ACTIVE"}
     tail = k.compose_chat_context("hi", enable_tools=False)["user_tail"]
-    assert "pkg/a.py" in table_line(tail, "VRAM_ACTIVE")
+    assert "pkg/a.py" in table_line(tail, "IN FRONT OF YOU")
 
 
 # --- Finding 4: revisions -------------------------------------------------------------------------

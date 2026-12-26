@@ -474,8 +474,8 @@ class StudioToolRegistry:
         ) + sum(int(s.get("est_tokens") or 0) for s in sk["skills"])
 
         lines = [
-            "### PROGRESSIVE TOOL, MCP & SKILL DIRECTORY (0-Bloat T0 Index)",
-            "Call `tools.search(query)` / `tools.describe(names)` to hydrate exact JSON schemas into T3 on demand, or `skills.load(name)` to mount a SKILL.md/AGENTS.md brick.",
+            "### PROGRESSIVE TOOL, MCP & SKILL DIRECTORY",
+            "Call `tools.search(query)` / `tools.describe(names)` to get their exact JSON schemas, or `skills.load(name)` to mount a SKILL.md/AGENTS.md brick.",
             "- Coding Core: list_files, grep_code, read_file, edit_file, write_file, run_command, kv_w0_pin, kv_offload, spawn_subagent",
             "- KV-OS & Scouts: mem.search, catalog.query, kv.mount_subdoc, kv.scout_blindspots, docs_kb.search",
         ]

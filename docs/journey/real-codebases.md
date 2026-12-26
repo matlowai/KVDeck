@@ -202,7 +202,7 @@ Seconds until all eight have begun to answer / until all are done, means over th
 Bold: the cache is sooner by our bars. Against all at once KVDeck is sooner in every value. The other differences are not decided. In the third row "done" is the middle round, because one answer of KVDeck went in circles until our limit of 300 seconds.
 
 - **Right answers are level:** 345 of 352 with KVDeck, 340 with the cache by our counting program. Read one by one it is 347 and 349. Nobody gave an old value for a new one.
-- **Why KVDeck begins sooner and is done later:** with it the model thinks longer, 846 tokens in the middle against 116, for an answer of the same length. A first small test points to the text that KVDeck puts in front of the files. We are working on that.
+- **Why KVDeck begins sooner and is done later:** with it the model thinks longer, 846 tokens in the middle against 116, for an answer of the same length. A first small test pointed to the text that KVDeck puts in front of the files. Since December 26 that text is another one, and the model thinks 0.42 times as long before open questions ([what changed](../CHANGES.md)). The eight agents have not been measured again with it.
 - **When nothing changed** each of the eight questions still read 2,600 or 6,300 tokens, mostly KVDeck's lists of files and links, eight times over.
 - **After an edit** KVDeck sends some files along as plain text. In 3 of 12 rounds with an edit near the front this cost the lead: 10 to 11.4 seconds instead of 3.2 to 6.0.
 

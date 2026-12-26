@@ -769,7 +769,7 @@ class KVOSPolicy:
         Static files may carry concise symbol outlines; mutable/edited files carry path-only handles so
         the immutable T0 anchor never contradicts a live hot-swapped v2 brick.
         """
-        lines: list[str] = ["### WORKSPACE MANIFEST (T0 HYGIENE)"]
+        lines: list[str] = ["### WORKSPACE MANIFEST"]
         for rel in files:
             p = str(rel or "").strip()
             if not p:
@@ -1557,7 +1557,7 @@ class KVOSPolicy:
                 self._append_tail_tool_result(tool_call_id, tname, entry)
             elif already_vram_unchanged and (has_t0_already or not self._tools_in_bricks):
                 rev = existing_b.get("rev", 1) if existing_b else 1
-                loc_tag = f"inside {shown_name(existing_b.get('title'))}" if in_crate and existing_b else f"pinned {existing_b.get('tier', 'T1') if existing_b else 'VRAM'}"
+                loc_tag = f"inside {shown_name(existing_b.get('title'))}" if in_crate and existing_b else "loaded"
                 body_out = raw_numbered if len(raw_numbered) <= 12000 else format_head_tail(raw_numbered, max_chars=12000)
                 entry = f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {name} · rev {rev} ({est_tok}t, {loc_tag})]\n{body_out}"
                 self.round_trace.append(f"[ALREADY MOUNTED IN VRAM_ACTIVE KV PREFIX: {name} · rev {rev} ({est_tok}t, {loc_tag})]")
@@ -1741,21 +1741,21 @@ class KVOSPolicy:
                 most = None if as_text.get(b["id"]) in ("nothing", "beginning") else 12
                 mem_list = ", ".join(shown_name(m) for m in (b.get("members") or [])[:most])
                 lbl = f"{shown_name(b.get('title') or b['id'])} [{mem_list}]"
-                tier_lbl = f"{b.get('tier', 'T1')} &T"
+                tier_lbl = "several files, "
             else:
                 lbl = str(b.get("file") or b.get("title") or b["id"])
-                tier_lbl = f"{b.get('tier', 'T1')} &mut" if lbl in self._mut_borrows else str(b.get("tier", "T1"))
+                tier_lbl = "you have edited it, " if lbl in self._mut_borrows else ""
                 lbl = shown_name(lbl) + (f", only {b.get('slice_label')}" if b.get("kind") == "subdoc" else "")
             if not supports_kv:
-                text_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
+                text_entries.append(f"{lbl} ({tier_lbl}{toks_b}t{sl_tag})")
             elif b["id"] in gpu_ids:
-                vram_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag})")
+                vram_entries.append(f"{lbl} ({tier_lbl}{toks_b}t{sl_tag})")
             elif as_text.get(b["id"]) == "nothing":
                 left_entries.append(f"{lbl} ({toks_b}t)")
             elif as_text.get(b["id"]) in ("whole", "beginning"):
-                whole_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t{sl_tag}{', only the beginning' if as_text[b['id']] == 'beginning' else ''})")
+                whole_entries.append(f"{lbl} ({tier_lbl}{toks_b}t{sl_tag}{', only the beginning' if as_text[b['id']] == 'beginning' else ''})")
             else:
-                micro_entries.append(f"{lbl} ({tier_lbl}, {toks_b}t, inline)")
+                micro_entries.append(f"{lbl} ({tier_lbl}{toks_b}t, inline)")
         mem_table_lines.append("VRAM_ACTIVE (hot working set in KV prefix): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
         if text_entries:
             where = "read_file returns the text" if self.room is None else "the whole text is in front of you"
@@ -1852,7 +1852,7 @@ class KVOSPolicy:
         cmd_block = ""
         if self.command_t3_outputs and not self.session_tail:
             recent_cmds = list(self.command_t3_outputs.items())[-4:]
-            cmd_block = "### LATEST COMMAND OUTPUTS (SUPERSEDING T3)\n" + "\n\n".join(out for _, out in recent_cmds)
+            cmd_block = "### LATEST COMMAND OUTPUTS\n" + "\n\n".join(out for _, out in recent_cmds)
 
         # Inline bricks cleanly WITHOUT double-prefilling GPU KV bricks!
         will_tail_only = behind

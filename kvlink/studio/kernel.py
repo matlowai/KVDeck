@@ -213,12 +213,11 @@ VALID_COMMENT_CATEGORIES: tuple[str, ...] = ("continuity", "voice", "pacing", "s
 
 SKIP_DIRS: set[str] = {".git", "__pycache__", "node_modules", ".venv", ".kvstudio", "dist", "build"}
 
-STUDIO_SYS_PROMPT = (
-    "You are an engineering and workspace AI running inside KVDeck Studio on a live virtual-memory KV bus. "
-    "Your active working memory is composed dynamically from modular KVB2-FP8 bricks mounted in GPU VRAM "
-    "(T0 Anchor, T1 Reference, T3 Ephemeral tool outputs, and T2 Hot Dock mounted last). "
-    "Ground every answer strictly in the exact files and bricks currently mounted in your context — never fabricate missing code or files."
-)
+# Stands in front of every stored file, for the chat and the coding agent alike, and is part of what the files are stored behind: with
+# another text all of them are stored once more. Its wording decides how long the model thinks before an open answer: the one before,
+# with a warning never to fabricate, made it 2.4 times as long, with no more right answers (December 26, 2026, Qwen4-35B-A3B, 441 pairs).
+# In a small screen the same words with and without "say so if something is not in them" gave the same picture. Measure before changing it.
+STUDIO_SYS_PROMPT = "You are a helpful assistant for questions about the user's project. Answer from the files below."
 
 def _describe_tool_args(schema: Any) -> str:
     """`door?: a|b, ref` — argument names (`?` = optional), with the allowed values where the schema limits them."""
@@ -8849,24 +8848,24 @@ class StudioKernel:
         return self._found_for[tid]
 
     def _build_live_os_memory_table(self, eff_view: CallerView, active: Sequence[Mapping[str, Any]]) -> str:
-        """Compact live OS residency table prepended to T0 so the agent knows VRAM, RAM Warm & Graph state.
+        """What is loaded, what is not, and the notes, in words that a model knows without being told. Stands behind the stored files.
 
         `active`: the loaded bricks that this view may see, without the map of names."""
         with self._lock:
             vault = self.filter_bricks_for_view(list(self.vault_bricks.values()), eff_view, include_auto_t0=False)
         ram_warm = [b for b in vault if b.get("residency") in ("RAM_WARM", "NVME_COLD")]
-        lines = ["### LIVE KV-GRAPHRAG OS MEMORY TABLE"]
+        lines = ["### LIVE MEMORY TABLE: WHAT IS LOADED NOW"]
         def _items(bricks: Sequence[Mapping[str, Any]]) -> str:
             return "; ".join(
                 f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}{', only ' + str(b.get('slice_label')) if b.get('kind') == 'subdoc' else ''}, "
-                f"{int(b.get('tokens') or 0)}t, {b.get('tier', 'T1')})"
+                f"{int(b.get('tokens') or 0)} tokens)"
                 for b in bricks
             )
 
-        lines.append("VRAM_ACTIVE: " + (_items([b for b in active if b.get("residency") == "VRAM_ACTIVE"]) or "(none)"))
+        lines.append("IN FRONT OF YOU: " + (_items([b for b in active if b.get("residency") == "VRAM_ACTIVE"]) or "(none)"))
         as_text = [b for b in active if b.get("residency") != "VRAM_ACTIVE"]
         if as_text:
-            lines.append("TEXT_ONLY (mounted, sent as prompt text): " + _items(as_text))
+            lines.append("LOADED, AS TEXT IN THIS MESSAGE: " + _items(as_text))
         gone = [
             str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
             for b in vault if b.get("kind") != "tool_output" and not b.get("aside") and not b.get("fetched")
@@ -8883,14 +8882,12 @@ class StudioKernel:
         lines += self.about_the_project(eff_view, str(getattr(self._chat_ctx, "thread_id", None)), {f for b in active for f in _files_of(b)})[0]
         if ram_warm:
             rw_items = [
-                f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}, {int(b.get('tokens') or 0)}t, {b.get('residency')})"
+                f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}, {int(b.get('tokens') or 0)} tokens)"
                 for b in ram_warm
             ]
-            lines.append("RAM_WARM (0 attn tok, ~ms reload): " + "; ".join(rw_items))
-        else:
-            lines.append("RAM_WARM (0 attn tok): (empty)")
+            lines.append("PUT AWAY (not in front of you; read one and it is there at once): " + "; ".join(rw_items))
         lines.append(
-            f"W0_WORKING_MEMORY: rev {self.working_memory.revision} ({self.working_memory.snapshot()['tokens']}t) · "
+            f"NOTES OF THIS CONVERSATION (the W0 board): revision {self.working_memory.revision}, {self.working_memory.snapshot()['tokens']} tokens. "
             "Tools: mem.search | catalog.query | kv.update_memory(ops) | kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)"
         )
         return "\n".join(lines) + "\n\n"

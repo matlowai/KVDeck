@@ -204,7 +204,7 @@ def test_text_that_does_not_fit_says_so(k, monkeypatch) -> None:
     policy._freeze_h_bus_mid_turn = True
     policy.start_request("look")
     text = policy.compose().messages[1]["content"]
-    assert "a.py (T1, " in text and ", only the beginning)" in text and "END-a.py" not in text
+    assert "a.py (" in text and ", only the beginning)" in text and "END-a.py" not in text
     assert re.search(r"\[Cut here: lines (\d+) to \d+ of a\.py are not shown\. Read on with read_file path=a\.py start_line=\1\.\]", text)
 
 

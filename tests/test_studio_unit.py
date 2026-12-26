@@ -5292,11 +5292,11 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
         self.assertLessEqual(res2["result"]["tokens"], 600)
         self.assertIn("Ruled-Out", res2["result"]["snapshot"]["markdown"])
 
-        # 2. Engine Law #10: T0 stays immutable (no dynamic OS table), while query tail carries live VRAM_ACTIVE & W0!
+        # 2. Engine Law #10: T0 stays immutable (no dynamic OS table), while query tail carries the live table & W0!
         t0 = next(b for b in k.active_bricks if b["id"] == "t0_repo_anchor")
-        self.assertNotIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", t0["content"])
+        self.assertNotIn("LIVE MEMORY TABLE", t0["content"])
         composed_os = k.compose_chat_context("status", enable_tools=False)
-        self.assertIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", composed_os["user_tail"])
+        self.assertIn("LIVE MEMORY TABLE", composed_os["user_tail"])
         self.assertIn("w0_working_memory", composed_os["user_tail"])
         self.assertIn("src/core.py", composed_os["user_tail"])
 
@@ -5943,7 +5943,7 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
                 k.mount_file(rel, tier="T1", actor="human")
             res1 = k.sync_kv()
             t0_1 = next(b for b in k.active_bricks if b["id"] == "t0_repo_anchor")
-            self.assertNotIn("LIVE KV-GRAPHRAG OS MEMORY TABLE", t0_1["content"])
+            self.assertNotIn("LIVE MEMORY TABLE", t0_1["content"])
             self.assertGreaterEqual((len(t0_1["content"]) + 3) // 4, 512)
             self.assertEqual(k._stable_calibration_primer(), t0_1["content"])
 
@@ -5982,7 +5982,7 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
             # Act 3: Evict middle.py -> T0 + all 4 remaining bricks untouched; query tail immediately reflects removal!
             ctx_before = k.compose_chat_context("audit", enable_tools=False)
             vram_line_before = next(
-                ln for ln in ctx_before["user_tail"].splitlines() if ln.startswith("VRAM_ACTIVE:")
+                ln for ln in ctx_before["user_tail"].splitlines() if ln.startswith("IN FRONT OF YOU:")
             )
             self.assertIn("pkg/middle.py", vram_line_before)
 
@@ -5998,7 +5998,7 @@ class TestWaveU4ArenaWorkingMemoryAndFlightRecorder(unittest.TestCase):
 
             ctx_after = k.compose_chat_context("audit", enable_tools=False)
             vram_line_after = next(
-                ln for ln in ctx_after["user_tail"].splitlines() if ln.startswith("VRAM_ACTIVE:")
+                ln for ln in ctx_after["user_tail"].splitlines() if ln.startswith("IN FRONT OF YOU:")
             )
             self.assertNotIn("pkg/middle.py", vram_line_after)
             self.assertIn("pkg/front_a.py", vram_line_after)

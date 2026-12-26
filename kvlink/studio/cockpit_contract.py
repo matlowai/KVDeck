@@ -264,7 +264,7 @@ def _build_tool_definitions() -> tuple[dict[str, Any], ...]:
         },
         {
             "name": "cockpit.mount_l0_brick",
-            "description": "Confirm and mount the active Mission Control L0 frontier brick (< 2k tok) into KV-as-RAM.",
+            "description": "Confirm and mount the active Mission Control L0 frontier brick (< 2k tok) into KV-as-RAM. tier: T1 = among the files, T2 = last, right before the question.",
             "risk": "mutate",
             "default_tier": "confirm",
             "inputSchema": _obj({
