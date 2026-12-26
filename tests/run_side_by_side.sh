@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# The whole test suite in N parts at the same time, split by file: tests/run_side_by_side.sh [N]. Ends with 1 if anything failed.
+# The whole test suite in N parts at the same time, split by file: tests/run_side_by_side.sh [N] [K/M]. Ends with 1 if anything failed.
+# K/M: only this share of the files, as 1/2 on one computer and 2/2 on another.
 # Files that hold a time to a few milliseconds run alone, after the others.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-n=${1:-4}; out=$(mktemp -d); pids=(); bad=0
-find tests -name "test_*.py" | sort > "$out/all"
+n=${1:-4}; share=${2:-1/1}; out=$(mktemp -d); pids=(); bad=0
+[[ $share =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) || { echo "K/M, as 1/2, not $share" >&2; exit 2; }
+find tests -name "test_*.py" | sort | awk -v k="${BASH_REMATCH[1]}" -v m="${BASH_REMATCH[2]}" 'NR % m == k % m' > "$out/all"
+echo "share $share: $(wc -l < "$out/all") files"
 xargs grep -lE "assertLess\(.*(_ms|latenc)|assert \w+_ms <|straggler_count|import_ratio\(" < "$out/all" > "$out/alone"
 grep -vxFf "$out/alone" "$out/all" > "$out/together"
 
 show() {
   echo "== $1"; cat "$out/$2"
   # On GitHub the names of failed tests also go on the page of the run, which everybody can read. The log needs a login.
-  [ -z "${GITHUB_ACTIONS:-}" ] || grep -E "^(FAILED|ERROR) |^E  |TEST_SEED" "$out/$2" | cut -c1-300 | head -9 | sed 's/^/::error::/'
+  [ -z "${GITHUB_ACTIONS:-}" ] || { grep -E "^(FAILED|ERROR) |TEST_SEED" "$out/$2"; grep -E "^E  " "$out/$2"; } | cut -c1-300 | head -9 | sed 's/^/::error::/'
 }
 
 for ((i = 0; i < n; i++)); do

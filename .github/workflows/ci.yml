@@ -22,13 +22,14 @@ env:
 
 jobs:
   stdlib-core:
-    name: Pure-Stdlib Core & Hygiene (Py ${{ matrix.python-version }})
+    name: Pure-Stdlib Core & Hygiene (Py ${{ matrix.python-version }}, half ${{ matrix.half }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
+        half: [1, 2]  # of the test files: on a slow day the whole suite did not end in 15 minutes
 
     steps:
       - name: Checkout repository
@@ -101,7 +102,7 @@ jobs:
       - name: Run the test suite (core, Studio, OS kernel, notebook schemas, regressions)
         run: |
           python -m pip install pytest numpy websockets
-          tests/run_side_by_side.sh 4
+          tests/run_side_by_side.sh 4 ${{ matrix.half }}/2
 
       - name: Run standalone KVDeck engine, KVB3 & llama.cpp parity unit tests
         run: |
