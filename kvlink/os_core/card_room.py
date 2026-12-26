@@ -186,6 +186,10 @@ class CardRoom:
             room = full_card.Room(rt.adapter.metrics())
             if room.known and want <= room.free:
                 return True
+        before, room = room, rt.neighbours.take(rt.adapter, want, room, at_least=int(refused > 0), mine=rt.on_server())
+        if room is not before and (want <= room.free or not room.known):
+            return True
+        dropped = dropped or room is not before
         used = rt.compactor.last_used
         newest = max(rt._mounted, key=used, default=None)
         never = {newest, lid} | rt._pinned | self._needed | self._stay
@@ -204,7 +208,7 @@ class CardRoom:
             self._put_aside(leave, full_card.GOES_ON if still else "")
         elif still and not dropped:
             raise full_card.CardFullError("")
-        elif refused and not still:
+        elif refused and not still and not dropped:  # else it is worth another try
             if not loaded:
                 raise  # it is not our files that fill the card
             on_card = {b["id"] for b in loaded}

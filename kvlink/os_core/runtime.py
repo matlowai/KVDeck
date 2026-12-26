@@ -600,6 +600,14 @@ class KVOSRuntime:
                 self.neighbours.write(adapter.base_url, [], sorted(used), self._stored_behind(used, adapter.brick_ns))
         return set() if self.no_session else set(adapter._under_way)
 
+    def on_server(self) -> set[str]:
+        """All that this chat has there since it was started, loaded or not. What another KVDeck has left may have the same name.
+
+        Not what the saved conversation names: that is what this very chat had when it was killed, and it can be stored again."""
+        rules = self.watcher.compiled_rule_handles()
+        mine = {self._t0_handle, *self._vram_handles, *self._ram_handles, *self._handles.values(), *self._handle_to_logical, *rules}
+        return {h for h in mine if h}
+
     def _stored_behind(self, used: Collection[str], ns: str) -> list[str]:
         """What is not loaded, but parked at the server or read before a file that is: the beginnings of the names, as `Neighbours` says."""
         fronts = {f for h in (*used, *self._ram_handles) if (made := self._compiled.get(h)) for f in made.front}

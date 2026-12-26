@@ -500,11 +500,12 @@ class Neighbours:
         loaded = {h for _, said in self._others(server) for h in said["loaded"]}
         return list({h: n for _, said in self._others(server) for h, n in said["kept"] if h not in loaded and h not in but}.values())
 
-    def after_the_dead(self, adapter: HeliosAdapter, all_of_it: bool = False) -> bool:
+    def after_the_dead(self, adapter: HeliosAdapter, all_of_it: bool = False, mine: Collection[str] = ()) -> bool:
         """What a killed KVDeck kept leaves the server, nobody will ask for it. What it had loaded its next start uses again, so
-        that goes only when room is needed. Whether anything went."""
+        that goes only when room is needed. `mine`: what the one who asks has there, which may have the same name (Studio's adapter
+        knows its own). Whether anything went."""
         some = False
-        living = self.loaded(adapter.base_url)
+        living = self.loaded(adapter.base_url).union(mine)
         for path, said in self._others(adapter.base_url):
             lock = path.with_suffix(".lock")
             if (fd := self._claim(lock)) is None:
@@ -528,15 +529,15 @@ class Neighbours:
                 os.close(fd)
         return some
 
-    def take(self, adapter: HeliosAdapter, want: int, room: full_card.Room, at_least: int = 0) -> full_card.Room:
+    def take(self, adapter: HeliosAdapter, want: int, room: full_card.Room, at_least: int = 0, mine: Collection[str] = ()) -> full_card.Room:
         """Room for our person: first what the dead have left, then what the living keep and nobody has loaded, the one unused for
         longest first. A living one sees with its next join that it is gone, and reads the file again when it comes back."""
-        if (want > room.free or at_least) and self.after_the_dead(adapter, all_of_it=True):
+        if (want > room.free or at_least) and self.after_the_dead(adapter, all_of_it=True, mine=mine):
             room = full_card.Room(adapter.metrics())
             at_least = 0
         tried: set[str] = set()  # the server's numbers say what was gained, not what a note promised
         while room.known and want > room.free or at_least:
-            loaded, there = self.loaded(adapter.base_url), adapter.brick_rows() or {}
+            loaded, there = self.loaded(adapter.base_url).union(mine), adapter.brick_rows() or {}
             kept = {h: n for _, said in self._others(adapter.base_url) for h, n in said["kept"] if h in there and h not in loaded and h not in tried}
             gone, short = [], want - room.free if room.known else 0
             for h, n in kept.items():

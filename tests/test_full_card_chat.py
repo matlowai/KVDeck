@@ -16,6 +16,7 @@ from kvlink.os_core.runtime import KVOSRuntime
 from kvlink.os_core.tui import KVDeckTUI
 from kvlink.studio import full_card
 from kvlink.studio.adapters import HeliosAdapter
+from kvlink.studio.kept import Neighbours
 
 from test_cuts import no_graphics_card  # noqa: F401
 from test_full_card import FILE, GIB, NAMES, Server
@@ -266,3 +267,61 @@ def test_all_files_change_on_disk_while_the_card_is_full(rt) -> None:
         assert rt._compiled[rt._handles[n]].content.startswith("changed = 1\n"), n
     for n in rt.room.aside():
         assert rt.handle_slash_command(f"/reload-brick {n}")["ok"] and rt._compiled[rt._handles[n]].content.startswith("changed = 1\n")
+
+
+def another(rt: Any, tmp_path: Path, *, alive: bool, loaded: list[str], kept: tuple[str, ...] = ()) -> Neighbours:
+    """Another chat of this person that has these at the server. A killed one leaves its note, and nobody holds the lock."""
+    one = next(iter(rt.server.held.values()))
+    for h in (*loaded, *kept):
+        rt.server.held.setdefault(h, {**one, "brick_id": h, "tier": "vram"})
+    it = Neighbours(rt.neighbours._folder, "chat", tmp_path / "ws")
+    it.write(rt.adapter.base_url, [[h, 64 * FILE] for h in kept], loaded)
+    if not alive:
+        it.close(False)
+    return it
+
+
+def test_what_a_killed_chat_has_left_goes_before_any_file_of_ours(rt, tmp_path) -> None:
+    ours = handle(rt, "tree01.py")  # the killed one had this file too
+    another(rt, tmp_path, alive=False, loaded=["left_1", "left_2", "left_3", ours])
+    short_of(rt, 2)
+    seen = say(rt, "what does tree00.py do?")
+    assert "kvdeck> ok\n" in seen and "Card full" not in seen and rt.room.aside() == [] and len(rt._mounted) == 8
+    assert not {"left_1", "left_2", "left_3"} & set(rt.server.held) and rt.server.held[ours]["tier"] == "vram"
+    assert rt.server.compiled == [], "a file of ours went with those of the killed one, and was read again"
+
+
+def test_what_another_has_loaded_stays_and_what_it_only_keeps_goes(rt, tmp_path) -> None:
+    ours = handle(rt, "tree03.py")  # the other one keeps this file too, and has not loaded it
+    it = another(rt, tmp_path, alive=True, loaded=["theirs"], kept=(ours, "spare"))
+    short_of(rt, 2)
+    seen = say(rt, "what does tree00.py do?")
+    assert "\nok\n" in seen and "theirs" in rt.server.held and "spare" not in rt.server.held
+    assert rt.room.aside() == ["tree01.py"]  # one file less than without the spare one
+    assert rt.server.compiled == [], "a file of ours went with those that the other one keeps, and was read again"
+    it.close(True)
+
+
+def test_with_room_nothing_of_a_killed_chat_is_touched(rt, tmp_path) -> None:
+    another(rt, tmp_path, alive=False, loaded=["left_1"])
+    say(rt, "hello")
+    assert "left_1" in rt.server.held  # its next start uses it again
+
+
+def test_a_chat_that_was_killed_and_started_again_clears_its_own_leftovers(rt, tmp_path) -> None:
+    say(rt, "hello")  # its conversation names all eight files
+    left = set(rt.server.held)
+    rt.neighbours.close(False)  # killed: the note stays, nobody holds the lock, and nothing leaves the server
+    ad = HeliosAdapter(base_url=rt.adapter.base_url)
+    for name in ("_post", "list_engine_bricks", "stream_completion", "metrics"):
+        setattr(ad, name, getattr(rt.adapter, name))
+    ad._last_model_id = "m"
+    again: Any = KVOSRuntime(tmp_path / "ws", ad, state_dir=tmp_path / "state", tier="kv_native", enable_time_machine=False, no_context_files=True)
+    try:
+        assert again.handle_slash_command("/mount tree00.py")["ok"] and again._mounted == ["tree00.py"]
+        loaded = set(again._handles.values()) | {again._t0_handle}
+        assert loaded < left == set(rt.server.held)
+        full(rt)
+        assert again.room.make_room(refused=1) and set(rt.server.held) == loaded and again.room.aside() == []
+    finally:
+        again.close()
