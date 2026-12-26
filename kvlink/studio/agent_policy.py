@@ -551,9 +551,10 @@ class KVOSPolicy:
     """Composable KV-OS memory policy backed directly by `StudioKernel` (single state owner).
 
     v3.1 Architecture:
-    - Workspace files live in reusable VRAM KV bricks (`[T0, file_1, ...]`) with Qwen4 native
-      `<tools>...</tools>` baked into `T0`'s `chat_prefix_system` so Helios `kvlink_tail_only=True`
-      preserves structured native OpenAI `tool_calls`.
+    - Workspace files live in reusable VRAM KV bricks (`[T0, file_1, ...]`), stored once, behind the chat's own system
+      message. The agent's orders and its list of tools (Qwen4's `<tools>...</tools>`) stand behind the files, at the start of
+      its first message. They stood in front of the files until December 26, 2026: then the chat, too, answered under
+      "immediately emit your first tool call" once the agent had run, and every file was stored again for the agent's first run.
     - Within a turn, maintains a true multi-turn OpenAI `session_tail` (`assistant(tool_calls)` ->
       `tool(compact KV-OS result)`) so the model plans ONCE instead of suffering single-turn
       "Groundhog Day" re-planning, while compacting older `write_file` payloads once mounted in VRAM.
@@ -609,7 +610,7 @@ class KVOSPolicy:
         self.tool_specs: list[dict[str, Any]] = [dict(sp) for sp in tool_specs]
         self.openai_tools: list[dict[str, Any]] = format_openai_tools(self.tool_specs)
         self._use_native_tools: bool = bool(self.openai_tools and adapter_sends_native_tools(kernel.adapter))
-        # Only real KV bricks replace the system message, so only they need the tool list written into T0.
+        # Only real KV bricks replace the system message, so only behind them the orders and the tool list are written out.
         self._tools_in_bricks: bool = bool(
             self._use_native_tools and getattr(kernel.adapter, "supports_kv_bricks", False)
         )
@@ -632,17 +633,16 @@ class KVOSPolicy:
                     self._sys_prompt = f"{self._sys_prompt}\n\n{dir_txt}"
             except Exception:
                 pass
-        self._brick_sys_prompt: str = (
+        self._orders: str = (
             render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
             if self._tools_in_bricks
             else self._sys_prompt
         )
-        # Lock default brick system prompt on StudioKernel to prevent prompt ping-pong re-extractions!
-        if self._tools_in_bricks and hasattr(kernel, "_default_brick_system_prompt"):
-            try:
-                kernel._default_brick_system_prompt = self._brick_sys_prompt
-            except Exception:
-                pass
+        self._own_front: Optional[str] = None  # what stands in front of the stored files. None: the chat's message, for all alike
+        if trial_id and self._tools_in_bricks:  # a comparison stores its files anew, so that none of its sides finds them there
+            from kvlink.studio.kernel import STUDIO_SYS_PROMPT  # here, because that module loads this one
+
+            self._own_front = f"Comparison session {trial_id}. {STUDIO_SYS_PROMPT}"
         from kvlink.os_core.ast_mount import ASTSymbolIndex  # here, because that module loads kvlink.studio
 
         self._ast_index = ASTSymbolIndex(kernel.workspace_root, read=kernel._text_for_search, cut_state=kernel._cut_state, left_out=kernel.left_out_for_models)
@@ -656,6 +656,7 @@ class KVOSPolicy:
         self._folded_step_notes: list[str] = []
         self._tail_call_seq: int = 0
         self._opening_user_text: Optional[str] = None
+        self._orders_behind: Optional[bool] = None  # does the opening message hold the orders, because files are stored in front of it
         # Rust-inspired ownership state:
         # - `_mut_borrows`: last <=2 edited files kept standalone as Hot T2 `&mut` bricks (~150ms recompile)
         # - `_turn_borrows`: files read/edited in the active turn ('turn lifetime pin — un-evictable mid-turn!)
@@ -1353,8 +1354,8 @@ class KVOSPolicy:
             sync_kw: dict[str, Any] = {}
             if "skip_mount" in sig_sync:
                 sync_kw["skip_mount"] = supports_bids
-            if "system_prompt" in sig_sync and self._tools_in_bricks:
-                sync_kw["system_prompt"] = self._brick_sys_prompt
+            if "system_prompt" in sig_sync and self._own_front:
+                sync_kw["system_prompt"] = self._own_front
             self.kernel.sync_kv(**sync_kw)
             self._groups_are_there()
 
@@ -1653,8 +1654,8 @@ class KVOSPolicy:
             sync_kw: dict[str, Any] = {}
             if "skip_mount" in sig_sync:
                 sync_kw["skip_mount"] = supports_bids
-            if "system_prompt" in sig_sync and self._tools_in_bricks:
-                sync_kw["system_prompt"] = self._brick_sys_prompt
+            if "system_prompt" in sig_sync and self._own_front:
+                sync_kw["system_prompt"] = self._own_front
             asks = "asker" in sig_sync and self._freeze_h_bus_mid_turn  # else every step would write the text anew behind the talk
             if asks:
                 if self._opening_user_text is None:
@@ -1708,13 +1709,15 @@ class KVOSPolicy:
         if not gpu_ids and brick_ids:
             gpu_ids = {str(b["id"]) for b in mounted_bricks if b.get("helios_brick_id")}
         eff_checkpoint_id = sync_res.get("checkpoint_id")
-        # Slot 0 (T0) holds the system text and the tools. When it is missing, no brick can be used: `kvlink_tail_only`
-        # would drop both. A server that joins by checkpoint gets no brick without one. Then the files go along as text.
+        # Slot 0 (T0) holds the system text. When it is missing, no brick can be used: `kvlink_tail_only` would drop it. A server that joins by checkpoint gets no brick without one. Then the files go along as text.
         has_t0_gpu = any((b.get("tier") == "T0" or b.get("id") == "t0_repo_anchor") and b["id"] in gpu_ids for b in mounted_bricks)
         if supports_kv and ((self._tools_in_bricks and not has_t0_gpu) or not (supports_bids or eff_checkpoint_id)):
             gpu_ids, brick_ids, eff_checkpoint_id = set(), [], None
         if self._freeze_h_bus_mid_turn and self._opening_joined - gpu_ids:
             self._opening_user_text = None  # it says of a brick that it is joined, and that is no longer so
+        behind = bool(brick_ids or eff_checkpoint_id)
+        if self._orders_behind != behind:  # the first files were stored in the middle of a run, or could not be used any more
+            self._orders_behind, self._opening_user_text = behind, None  # else the agent would not know what it can call, or hear it twice
         mounted_files = [str(b.get("file") or b.get("id")) for b in mounted_bricks]
         brick_tokens = sum(int(b.get("tokens") or 0) for b in mounted_bricks if b["id"] in gpu_ids or not supports_kv and self.room is None)
 
@@ -1852,7 +1855,7 @@ class KVOSPolicy:
             cmd_block = "### LATEST COMMAND OUTPUTS (SUPERSEDING T3)\n" + "\n\n".join(out for _, out in recent_cmds)
 
         # Inline bricks cleanly WITHOUT double-prefilling GPU KV bricks!
-        will_tail_only = bool(brick_ids or eff_checkpoint_id)
+        will_tail_only = behind
         inline_bricks_block = ""
         if snippets:
             small = set(as_text.values()) <= {"small"}
@@ -1882,14 +1885,9 @@ class KVOSPolicy:
             if snippets:
                 inline_bricks_block = "### ACTIVE WORKSPACE BRICKS\n" + "\n\n".join(snippets)
 
-        # When Helios runs `kvlink_tail_only=True`, it mounts `[T0, ...]` bricks as the prefix and skips
-        # `messages[0]` (`role="system"`). With native tools already baked into T0's `chat_prefix_system`,
-        # avoid duplicating the full tool protocol into the user message.
-        tool_proto_block = (
-            f"### CODING AGENT TOOL PROTOCOL\n{self._sys_prompt}"
-            if (will_tail_only and not self._use_native_tools)
-            else ""
-        )
+        # When Helios runs `kvlink_tail_only=True`, it mounts `[T0, ...]` bricks as the prefix and skips `messages[0]`
+        # (`role="system"`) and the list of tools. What the agent is to do and can call is then said here, behind the files.
+        tool_proto_block = f"### CODING AGENT TOOL PROTOCOL\n{self._orders}" if will_tail_only else ""
 
         kept_at: list[int] = []
         if not self.session_tail:

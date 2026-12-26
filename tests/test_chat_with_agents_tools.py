@@ -1,5 +1,5 @@
-"""After a run of the coding agent the chat's model sees the agent's list of tools. Those that read work in the chat too, and show it
-no more than the chat's own. And a stored file that another Studio has taken off the server is stored again. No network, no GPU.
+"""After a run of the coding agent the conversation tells of its tools. Those that read work in the chat too, and show it no more than
+the chat's own. And a stored file that another Studio has taken off the server is stored again. No network, no GPU.
 """
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 
-from kvlink.studio.agent_policy import CodingAgentRunner
 from kvlink.studio.kernel import StudioKernel
 
 from test_hidden_from_models import HIDE, WORD, k, says, text_of  # noqa: F401
@@ -66,21 +65,6 @@ def test_nothing_of_the_agent_that_changes_something_runs(k: StudioKernel) -> No
     )
     assert [r["status"] for r in found] == ["unknown_tool"] * 3 and "changes none and runs no commands" in found[0]["error"]
     assert (k.workspace_root / "one.md").read_text() == was and not k.pending_approvals
-
-
-def test_the_chat_says_whose_tools_stand_at_the_beginning(k: StudioKernel) -> None:  # noqa: F811
-    def listed() -> list[str]:
-        block = k._build_tools_prompt_block()
-        assert ("coding agent's and do not work here" in block) == ("`read_file(path" in block)
-        return [name for name in ("read_file", "list_files", "grep_code") if f"- `{name}(" in block]
-
-    assert listed() == []
-    CodingAgentRunner(k, mode="kv_os")
-    assert bool(listed()) == ("<tools>" in (k._default_brick_system_prompt or ""))
-    k._default_brick_system_prompt = "x <tools> y"
-    assert listed() == ["read_file", "list_files", "grep_code"]
-    with k._chat_scope("t", True):  # a private question has them too
-        assert listed() == ["read_file", "list_files", "grep_code"]
 
 
 def test_a_tool_that_the_person_forbids_stays_forbidden(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811

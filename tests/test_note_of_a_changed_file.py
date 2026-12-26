@@ -77,7 +77,8 @@ def test_undo_in_the_middle_changes_nothing_that_was_sent(k) -> None:
         return LIST
     sent = model(k, READ, sed("s/a, b/a, b, c/"), edit("return a - b", "return a * b"), undo, READ, "Done.")
     go(k)
-    assert all(begins_with(b, a) for a, b in zip(sent, sent[1:])) and [n for _, n in notes(sent[-1])] == [1]
+    # Undo stores the first file: from there on the server has something else in front, and the opening message is written for that.
+    assert all(begins_with(b[2:], a[2:]) for a, b in zip(sent, sent[1:])) and [n for _, n in notes(sent[-1])] == [1]
     assert "return a - b" in sent[-1][-1]["content"]
 
 

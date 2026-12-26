@@ -33,7 +33,7 @@ class MatchedTrialTests(unittest.TestCase):
                 self.assertTrue(runner.toolbox.execute(name, {})["denied"])
             shell.assert_not_called()
         second = CodingAgentRunner(self.kernel, trial_id="second")
-        self.assertNotEqual(runner.policy._brick_sys_prompt, second.policy._brick_sys_prompt)
+        self.assertNotEqual(runner.policy._orders, second.policy._orders)
         self.assertIn("run_command", {s["name"] for s in CodingAgentRunner(self.kernel).policy.tool_specs})
 
     def test_pair_and_pi_tools(self):

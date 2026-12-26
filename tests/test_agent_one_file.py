@@ -12,7 +12,7 @@ import pytest
 
 from kvlink.studio import adapters
 from kvlink.studio import agent_policy as ap
-from kvlink.studio.kernel import StudioKernel
+from kvlink.studio.kernel import STUDIO_SYS_PROMPT, StudioKernel
 
 from test_brick_fronts import FrontAdapter
 
@@ -105,7 +105,8 @@ def check(k: StudioKernel) -> None:
     """The rule, for every request of the turn: what the table calls loaded is in it. Bricks never go without slot 0."""
     for sent in k.adapter.sent:
         bricks = [k.adapter.stored[i] for i in sent["bricks"]]
-        assert not bricks or ("read_file" in bricks[0]["system_prompt"] and "WORKSPACE NAMES" in bricks[0]["body_text"])
+        assert not bricks or ("read_file" in sent["messages"][1]["content"] and "WORKSPACE NAMES" in bricks[0]["body_text"])
+        assert {b["system_prompt"] for b in bricks} <= {STUDIO_SYS_PROMPT}  # the chat's, so that no file is stored twice
         assert bool(sent["bricks"] or sent["checkpoint"]) == sent["tail_only"]
         if not bricks:
             assert sent["messages"][0]["role"] == "system"

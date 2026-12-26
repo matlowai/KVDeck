@@ -237,8 +237,8 @@ _CORE_CHAT_TOOLS = frozenset((
     "book.add_margin_comment", "list_workspace_files", "read_workspace_file", "kv_mount_file",
     "kv_evict_brick", "kv_switch_lens", "kv_excise_range", fetched.PUT_AWAY,
 ))
-# Tools of the coding agent that only read. After one of its runs the stored files still stand behind its list of tools, and a model in
-# the chat asks for these however often it is told that they are not there. So the chat runs them, and sees with them what it sees anyway.
+# Tools of the coding agent that only read. After one of its runs the conversation tells of them, and a model in the chat may ask for
+# one. So the chat runs them, and sees with them what it sees anyway. It is not told of them.
 _AGENTS_READERS = frozenset(("read_file", "list_files", "grep_code"))
 # Their arguments that are always text, also when what stands in them looks like a number or like JSON.
 _CORE_TEXT_ARGUMENTS = frozenset(("path", "prefix", "query", "scope", "text", "tier", "brick_id", "slice_key", "turn_summary", "action", "target", "pattern", "subdir"))
@@ -703,7 +703,6 @@ class StudioKernel:
         self._room_moves = 0  # grows when files leave a full card or come back
         self._stay: set[str] = set()  # brought back by the person with Undo: they do not leave by themselves again
         self.room_told: list[dict[str, Any]] = []  # the lines about a full card, for every chat and agent that is running
-        self._default_brick_system_prompt: Optional[str] = None
         self._coding_files_lru: list[str] = []
         self._defer_kv_sync_depth: int = 0
         self._coding_symbol_anchor = False
@@ -10777,7 +10776,7 @@ class StudioKernel:
             eff_sp_for_key = (
                 str(system_prompt)
                 if (system_prompt is not None and str(system_prompt).strip())
-                else (self._default_brick_system_prompt or STUDIO_SYS_PROMPT)
+                else STUDIO_SYS_PROMPT
             )
             with self._lock:
                 pre_sig = tuple(
@@ -10938,9 +10937,8 @@ class StudioKernel:
             pending_edit_ctx = self._pending_edit_context
             if not ahead:
                 self._pending_edit_context = None
-            if system_prompt is not None and str(system_prompt).strip():
-                self._default_brick_system_prompt = str(system_prompt)
-            eff_sys_prompt = self._default_brick_system_prompt or STUDIO_SYS_PROMPT
+            # The chat, the coding agent and the work ahead share one message in front, so that each file is stored once.
+            eff_sys_prompt = str(system_prompt) if system_prompt is not None and str(system_prompt).strip() else STUDIO_SYS_PROMPT
 
         user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
         no_slot0 = False
@@ -15489,16 +15487,8 @@ class StudioKernel:
             "- `kv_excise_range(brick_id, start_char, end_char, text)` — cut a passage out of a mounted brick; `text` is the passage itself, "
             "so that a place that has moved cuts nothing",
         ]
-        # The stored files stand behind the agent's list then. A tool that is only named there, and not here, confuses the model.
         if self._adapter_holds_kv() and not incognito:
             lines.append(fetched.HOW_TO_PUT_AWAY)
-        after_the_agent = "<tools>" in (self._default_brick_system_prompt or "")
-        if after_the_agent:
-            lines += [
-                "- `read_file(path, start_line?, end_line?)` — read a workspace file, with line numbers",
-                "- `list_files(subdir?, pattern?, limit?)` — list workspace files, by folder or glob pattern",
-                "- `grep_code(pattern, subdir?, max_matches?)` — search the text of all workspace files with a regular expression",
-            ]
         if incognito:
             lines = lines[:2] + [ln for ln in lines[2:] if ln[3:].split("(", 1)[0] in _INCOGNITO_TOOLS]
         with self._lock:
@@ -15517,8 +15507,6 @@ class StudioKernel:
                 for e in extra:
                     lines.append(f"- `{e['name']}({_describe_tool_args(e.get('schema'))})` — {e.get('summary', '')}")
         lines.append("Only the tools of this list exist here; call no others.")
-        if after_the_agent:
-            lines.append("The other functions named at the very beginning are the coding agent's and do not work here.")
         lines.append(
             "A request is also the permission to read what it needs: read files that are not mounted now, several calls in one reply, "
             "and do not ask first. A search finds whole words only, so a search without a hit does not show that something is not there."
@@ -16213,7 +16201,7 @@ class StudioKernel:
                     if hasattr(active_adapter, "has_room_for") and len(joined) == len(gpu_ids) and any(b.get("tier") != "T0" for b in joined.values()):
                         ask_directly = functools.partial(
                             self._read_directly, active_adapter, chat_view, files, gpu_ids, before,
-                            [joined[m["id"]] for m in mount_info["brick_meta"]], self._default_brick_system_prompt or STUDIO_SYS_PROMPT, stream_kwargs,
+                            [joined[m["id"]] for m in mount_info["brick_meta"]], STUDIO_SYS_PROMPT, stream_kwargs,
                         )
                         stream = second_reader.race(stream, ask_directly, second_note)
                 try:

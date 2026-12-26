@@ -142,20 +142,18 @@ class TestWhoGetsNativeTools(AgentCase):
         self.assertTrue(adapter_sends_native_tools(Named()))
         self.assertFalse(adapter_sends_native_tools(CatchAll()))
 
-    def test_text_backend_gets_tools_but_no_brick_prompt(self) -> None:
+    def test_text_backend_gets_tools_but_no_written_list(self) -> None:
         k = self.kernel(OpenAIFallbackAdapter(base_url="http://unused.invalid", max_model_len=1_048_576))
         p = CodingAgentRunner(k, mode="kv_os").policy
         self.assertTrue(p._use_native_tools)
         self.assertFalse(p._tools_in_bricks)
-        self.assertNotIn("<tools>", p._brick_sys_prompt)
-        self.assertIsNone(k._default_brick_system_prompt)
+        self.assertNotIn("<tools>", p._orders)
 
-    def test_brick_backend_still_writes_tools_into_t0(self) -> None:
+    def test_brick_backend_writes_the_tools_out(self) -> None:
         k = self.kernel(HeliosAdapter(base_url="http://unused.invalid"))
         p = CodingAgentRunner(k, mode="kv_os").policy
         self.assertTrue(p._tools_in_bricks)
-        self.assertIn("<tools>", p._brick_sys_prompt)
-        self.assertEqual(k._default_brick_system_prompt, p._brick_sys_prompt)
+        self.assertIn("<tools>", p._orders)
 
 
 class TestRuns(AgentCase):

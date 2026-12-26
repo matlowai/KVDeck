@@ -150,6 +150,6 @@ def test_a_hidden_neighbour_is_not_named(k) -> None:
 def test_chat_and_agent_in_turn(k) -> None:
     load(k, a=1_000)
     assert begins_well(k, ask(k))
-    ask_agent(k)  # asserts that the agent has its own system text and the tools in slot 0
+    ask_agent(k)  # asserts that the agent hears of its tools, behind the files
     sent = ask(k)
     assert len(sent["bricks"]) == 2 and reads(k, sent).startswith("<|im_start|>system\n") and reads(k, sent).count("END-a.py") == 1

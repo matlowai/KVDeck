@@ -992,14 +992,18 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
                 ev_names = [n for n, _ in events]
                 done_ev = [p for n, p in events if n == "done"][-1]
 
-                # 1. Native tools forwarded to adapter AND Qwen4 <tools> baked into extracted T0 system prompt!
+                # 1. Native tools forwarded to adapter AND written out behind the files, not in front of them
                 self.assertEqual(len(adapter.stream_calls), 4)
                 self.assertTrue(adapter.stream_calls[0].get("tools"))
                 for _ in range(500):  # the files are stored after the answer
                     if not kernel._to_store:
                         break
                     time.sleep(0.02)
-                self.assertTrue(any("<tools>" in sp and "write_file" in sp for sp in adapter.extract_sys_prompts))
+                self.assertFalse(any("<tools>" in sp for sp in adapter.extract_sys_prompts))
+                for call in adapter.stream_calls:  # also when the first files are stored in the middle of the run
+                    told = call["messages"][1]["content"]
+                    self.assertEqual("<tools>" in told and "write_file" in told, bool(call.get("tail_only")))
+                self.assertTrue(adapter.extract_sys_prompts)
 
                 # 2. True multi-turn messages preserved across rounds (user -> assistant(tool_calls) -> tool -> ...)
                 r2_msgs = adapter.stream_calls[1]["messages"]
