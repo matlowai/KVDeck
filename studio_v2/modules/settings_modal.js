@@ -122,6 +122,7 @@ export function createSettingsModalController({
 
       <div id="set-agent-commands-row" class="setting-row" hidden></div>
       <div id="set-first-place-row" class="setting-row" hidden></div>
+      <div id="set-loop-breaker-mode-row" class="setting-row" hidden></div>
       <div id="set-sampling" class="subcard" hidden></div>
       <div id="set-switches" class="subcard" hidden></div>
 
@@ -204,6 +205,7 @@ export function createSettingsModalController({
     renderSwitches(host.querySelector("#set-switches"), requestJson, showToast);
     renderChoiceRow(host.querySelector("#set-agent-commands-row"), "agent_commands");
     renderChoiceRow(host.querySelector("#set-first-place-row"), "first_place");
+    renderChoiceRow(host.querySelector("#set-loop-breaker-mode-row"), "loop_breaker_mode");
 
     host.querySelectorAll("[data-pick-layout]").forEach((btn) => {
       btn.addEventListener("click", () => {

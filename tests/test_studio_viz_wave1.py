@@ -266,8 +266,8 @@ class TestWave1AdaptersTelemetry(unittest.TestCase):
         ad = HeliosAdapter("http://127.0.0.1:8010")
         self.assertEqual(ad.loop_breaker_mode, DEFAULT_LOOP_BREAKER_MODE)
         p0 = ad.build_completion_payload("qwen4", [{"role": "user", "content": "hi"}])
-        # Studio `monitor` maps to Helios wire `off` + `include_loop_telemetry=True`
-        self.assertEqual(p0["loop_breaker_mode"], "off")
+        # Nobody has chosen anything: thinking that repeats itself is ended
+        self.assertEqual(p0["loop_breaker_mode"], "nudge_close_think")
         self.assertTrue(p0["include_loop_telemetry"])
 
         expected_wire = {"off": ("off", False), "monitor": ("off", True), "nudge": ("nudge_close_think", True)}

@@ -56,6 +56,7 @@ from kvlink.forgotten_notes import Forgetting, ForgottenNotes, Found, KeptNotes,
 from kvlink.studio import found_files as by_search
 from kvlink.studio import fetched, forgotten_since, last_step, named_sets, too_long, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
+from kvlink.studio.old_defaults import BRAKE_MARK, chosen_brake
 from kvlink.refused_call import MOST_REFUSALS
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
 from kvlink.switches import how
@@ -1097,24 +1098,32 @@ class StudioKernel:
                 if raw.get("loop_detector_profile") is not None:
                     prof = validate_loop_detector_profile(str(raw["loop_detector_profile"]))
                     self.runtime_params["loop_detector_profile"] = prof
-                if raw.get("loop_breaker_mode") is not None:
-                    lbm = validate_loop_breaker_mode(str(raw["loop_breaker_mode"]))
+                if (chosen := chosen_brake(raw)) is not None:
+                    lbm = validate_loop_breaker_mode(str(chosen))
                     self.runtime_params["loop_breaker_mode"] = lbm
                     if hasattr(self.adapter, "set_loop_breaker_mode"):
                         self.adapter.set_loop_breaker_mode(lbm)
                 if raw.get("context_mode") is not None:
                     self.runtime_params["context_mode"] = validate_context_mode(str(raw["context_mode"]))
+                if chosen is not None:
+                    self._share_loop_breaker()  # chosen on the older page, it stood only here
         except Exception:
             pass
+
+    def _share_loop_breaker(self) -> None:
+        """`kvdeck chat` reads the settings file, so the choice has to stand there too."""
+        if self.auto_persist and self.config_store.get("loop_breaker_mode") != (mode := self.runtime_params["loop_breaker_mode"]):
+            self.config_store.update({"loop_breaker_mode": mode})
 
     def _save_runtime_params(self) -> None:
         if not self.auto_persist:
             return
         try:
+            self._share_loop_breaker()
             self.runtime_params_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.runtime_params_path.with_suffix(".json.tmp")
             owner_only(tmp)
-            tmp.write_text(json.dumps(self.runtime_params, indent=2) + "\n", encoding="utf-8")
+            tmp.write_text(json.dumps({**self.runtime_params, BRAKE_MARK: DEFAULT_LOOP_BREAKER_MODE}, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.runtime_params_path)
         except OSError:
             pass
@@ -2875,6 +2884,7 @@ class StudioKernel:
                     "tool_events": final_receipt.get("tool_events", []),
                     "behind": sorted(runner.behind),
                     **({"messages": final_receipt["messages"]} if final_receipt.get("messages") else {}),
+                    **({"repeated": final_receipt["repeated"]} if final_receipt.get("repeated") else {}),
                     **({"second_try": final_receipt["second_try"]} if final_receipt.get("second_try") else {}),
                 },
             }
@@ -16596,6 +16606,7 @@ class StudioKernel:
         if use_native_kv and answerer is None:
             self._same_left_out(tid, left_out, cleaned_msg, named, chat_view)
         second_note: dict[str, Any] = {}  # filled when the second reader is wanted
+        repeated = ""  # what the person was told when thinking was ended because it repeated itself
         last_round_mount_info: dict[str, Any] = {
             "bus_revision": self.bus_revision,
             "checkpoint_id": None,
@@ -16902,6 +16913,9 @@ class StudioKernel:
                             out_loop = {k: v for k, v in ev.items() if k != "type"}
                             out_loop.update(recorded)
                             yield ("loop_telemetry", out_loop)
+                        elif etype == "repeated":
+                            repeated = ev["text"]
+                            yield ("repeated", {"text": repeated})
                         elif etype == "think":
                             stream_tok_chunks += 1
                             round_think_chunks += 1
@@ -16911,6 +16925,7 @@ class StudioKernel:
                             yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
                         elif etype == "second_reader":
                             think_acc, think_from = [ev["thinking"]], 0  # what is kept belongs to the answer that is shown
+                            repeated = ""
                         elif etype == "content":
                             stream_tok_chunks += 1
                             delta_txt = str(ev.get("delta") or "")
@@ -17389,6 +17404,7 @@ class StudioKernel:
             **({"unreadable_calls": unreadable} if unreadable else {}),
             **({"stopped": stopping.mark(_files_changed_by(tool_calls_log))} if cancelled else {}),
             **({"without": without} if without else {}),
+            **({"repeated": repeated} if repeated else {}),
         }
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)

@@ -561,7 +561,7 @@ def _render_text_event(
     elif et == "steer_applied":
         out.write(f"\n[steer] {ev.get('message', '')}\n")
         out.flush()
-    elif et in ("card_full", "last_step", "left_running", "what_happened") or et == "w0_commit" and ev.get("text"):
+    elif et in ("card_full", "repeated", "last_step", "left_running", "what_happened") or et == "w0_commit" and ev.get("text"):
         out.write(f"\n{ev.get('short') or ev.get('text', '')}\n")
         out.flush()
     elif et == "follow_up_started":

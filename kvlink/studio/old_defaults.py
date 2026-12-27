@@ -1,4 +1,6 @@
-"""Rules files from before agents could write in the whole project.
+"""Files that hold a former default as if somebody had chosen it: the rules, and at the end the brake for thinking.
+
+Rules files from before agents could write in the whole project.
 
 KVDeck shipped "read-only" then, with five folders of its own as the exception, and Studio writes all rules into the file as soon
 as the person changes any of them. So such a file says "read-only" although nobody chose it. Two things tell it from a choice:
@@ -45,3 +47,13 @@ def agent_writes(default: str, old: bool) -> str:
         + "Agents write in this project without asking, and Undo takes it back. They ask before files that run by themselves later, "
         "such as .vscode, git hooks and CI. To be asked before each write, choose ro."
     )
+
+
+BRAKE_MARK = "loop_breaker_default"  # in a settings file: the shipped mode of the KVDeck that wrote it
+
+
+def chosen_brake(saved: Mapping[str, Any]) -> Any:
+    """`loop_breaker_mode` from a settings file, None if nobody has chosen one. "monitor" was shipped until December 27, 2026, and was
+    written with every other setting, so without the mark it is no choice."""
+    mode = saved.get("loop_breaker_mode")
+    return None if mode == "monitor" and BRAKE_MARK not in saved else mode

@@ -369,13 +369,13 @@ VALID_LOOP_DETECTOR_PROFILES: tuple[str, ...] = (
 )
 DEFAULT_LOOP_DETECTOR_PROFILE: str = "auto"
 
-# Valid Helios loop-breaker operating modes (`off` | `monitor` | `nudge`)
+# What the server does with thinking that repeats itself: `nudge` ends it, `monitor` only sends figures, `off` neither
 VALID_LOOP_BREAKER_MODES: tuple[str, ...] = (
     "off",
     "monitor",
     "nudge",
 )
-DEFAULT_LOOP_BREAKER_MODE: str = "monitor"
+DEFAULT_LOOP_BREAKER_MODE: str = "nudge"
 
 _HELIOS_LOOP_PROFILE_MAP: dict[str, str] = {
     "auto": "pooled_multilang",
@@ -405,6 +405,11 @@ def helios_loop_breaker_mode(mode: str) -> str:
     """Translate Studio loop mode (`off|monitor|nudge`) to Helios wire `loop_breaker_mode` (`off|soft_nudge|nudge_close_think`)."""
     val = validate_loop_breaker_mode(mode)
     return _HELIOS_LOOP_MODE_MAP.get(val, "off")
+
+
+def repeated_text(tokens: int) -> str:
+    """For the person, when the server has ended thinking that repeated itself."""
+    return f"The model repeated itself, so its thinking was ended after {tokens:,} tokens; the answer rests on what it had until then."
 
 DEFAULT_WEIGHTS_DIR = Path(
     os.environ.get("KVLINK_WEIGHTS_DIR")
@@ -3543,6 +3548,7 @@ class HeliosAdapter:
         last_loop_ev: Optional[dict[str, Any]] = None
         tool_calls_acc: dict[int, dict[str, Any]] = {}
         refused: Optional[str] = None  # what was wrong with a tool call of the model
+        repeated = False
 
         with self._running(name), (line.connect if line else self._open_stream)(req, float(timeout_s)) as resp:
             note_raised_zero(self, resp, payload)
@@ -3582,6 +3588,9 @@ class HeliosAdapter:
                         last_h20 = float(loop_ev["h_top20"])
                     last_loop_ev = loop_ev
                     yield loop_ev
+                    if loop_ev["triggered"] and not repeated and payload["loop_breaker_mode"] != "off":  # the last chunk says it again
+                        repeated = True
+                        yield {"type": "repeated", "text": repeated_text(loop_ev["reasoning_tokens"])}
 
                 choices = ev.get("choices") or []
                 if not choices:

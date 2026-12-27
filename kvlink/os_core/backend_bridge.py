@@ -624,6 +624,7 @@ class BackendBridge:
         self.adapter = adapter
         self.compose_setting: Callable[[], str] = lambda: AUTO_COMPOSE_MODE  # what the workspace has chosen; the runtime sets it
         self.own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None  # the person's temperature, top_p and top_k; likewise
+        self.loop_breaker: Optional[Callable[[], str]] = None  # whether thinking that repeats itself is ended; likewise
         self._is_thinking_override = is_thinking_model
         self._max_parallel_cap = max(1, int(max_parallel_cap))
         self._tier_override = tier
@@ -914,6 +915,8 @@ class BackendBridge:
 
         if self.own_sampling and "own_sampling" in sig:
             stream_kwargs["own_sampling"] = self.own_sampling
+        if self.loop_breaker and "loop_breaker_mode" in sig:
+            stream_kwargs["loop_breaker_mode"] = self.loop_breaker()
 
         if ("enforce_64k_floor" in sig or accepts_var_kw) and not self.is_thinking_model(target):
             if "enforce_64k_floor" in sig:

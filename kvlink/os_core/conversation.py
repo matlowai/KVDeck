@@ -44,6 +44,7 @@ class Conversation:
         self._own_doing: set[str] = set()  # of these, hidden by a text that the model itself has written
         self._begins: str | None = None  # the first question of the talk whose yeses are known, "" for one that begins
         self._left_out = 0  # so many answers rest on a file that is hidden now
+        self._repeated = False  # thinking of the open question was ended because it repeated itself
         self._asked: list[str] | None = None  # the open question, and what the person has added to it
         self.kept_as: dict[str, str] = {}  # a question whose files stand in it as text, and how it is kept
 
@@ -178,6 +179,8 @@ class Conversation:
             self.anew = False
             tree.switch_to(tree.branch_path()[0].node_id)
         added, self._asked = (self._asked or [""])[1:], None
+        if self._repeated:
+            turn["turn_summary"], self._repeated = f"[thinking ended, it repeated itself] {turn.get('turn_summary', '')}", False
         node = tree.append_node(kind="turn", user_text="\n\n".join([self.kept_as.pop(user_text, user_text), *added]), **turn)
         self._rt.room.tell(self.not_kept())
         return node
@@ -188,7 +191,7 @@ class Conversation:
         return f"This conversation cannot be written to {tree.path} ({tree.not_kept}). It goes on, but -c will not find what is missing there." if tree.not_kept else ""
 
     def asks(self, question: str) -> None:
-        self._asked = [question]
+        self._asked, self._repeated = [question], False
 
     def watched(self, events: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         """Passes on the events of a turn. If the person stops it, what was written until then is kept as its answer."""
@@ -200,6 +203,8 @@ class Conversation:
                     said = [*said, ""] if kind == "round_start" else [""]
                 elif kind == "content":
                     said[-1] += str(ev.get("delta") or "")
+                elif kind == "repeated":
+                    self._repeated = True
                 elif kind == "steer_applied" and self._asked:
                     self._asked.append(str(ev.get("message") or ""))
                 elif kind == "tool_result":

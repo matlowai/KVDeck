@@ -412,6 +412,8 @@ function renderChatMessages({ stay = false } = {}) {
         ? `<details class="msg-think" data-of="${escapeHtml(t.id || "")}"${t.thinkByHand !== undefined || readNow.has(String(t.id)) ? " data-by-hand" : ""}${thinkOpen(t) || (t.thinkByHand === undefined && t.id && readNow.has(String(t.id))) ? " open" : ""}><summary>${escapeHtml(thinkTitle(t))}</summary><pre>${escapeHtml(t.think)}</pre></details>`
         : "";
       let metaLine = "";
+      const repeatedText = t.receipt?.repeated || t.repeated;
+      const repeatedLine = repeatedText ? `<div class="msg-meta-line">${escapeHtml(repeatedText)}</div>` : "";
       const cardLine = t.cardFull ? `<div class="msg-meta-line">${escapeHtml(t.cardFull)}</div>` : "";
       if (t.receipt) {
         const r = t.receipt;
@@ -453,7 +455,7 @@ function renderChatMessages({ stay = false } = {}) {
               ${testedHtml(t)}
               ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
-              ${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${withoutHtml(changedByCommand(t.receipt, state.studioState?.activeBricks), t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
+              ${repeatedLine}${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${withoutHtml(changedByCommand(t.receipt, state.studioState?.activeBricks), t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
               ${actionBar}
             </div>
           </div>
@@ -669,6 +671,9 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false, join = 
             if (failed.length) showToast(failed.map((a) => `${a.cmd === "mount" ? "Could not load" : `/${a.cmd} failed:`} ${a.target}${a.error ? ` (${a.error})` : ""}`).join("; "), true);
           } else if (evName === "card_full" || evName === "files_found") {
             assistantTurn.cardFull = payload.text;
+            renderChatMessages({ stay: !atEnd($("chat-messages")) });
+          } else if (evName === "repeated") {
+            assistantTurn.repeated = payload.text;
             renderChatMessages({ stay: !atEnd($("chat-messages")) });
           } else if (evName === "files") {
             agentFiles.wrote(payload.paths);

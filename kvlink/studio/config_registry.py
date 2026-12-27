@@ -37,6 +37,7 @@ from kvlink.studio.agent_policy import (
     VALID_CONTEXT_MODES,
 )
 from kvlink.studio.brick_fronts import STORE_BEHIND
+from kvlink.studio.old_defaults import BRAKE_MARK, chosen_brake
 from kvlink.studio.auto_router import (
     CANDIDATE_FLARE_JEPA_ORTHO_BIN,
     DEFAULT_COMPOSE_MODE_K_THRESHOLD,
@@ -187,11 +188,16 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
     ConfigField(
         key="loop_breaker_mode",
         group="generation",
-        label="Loop Breaker Mode",
+        label="End thinking that repeats itself",
         kind="select",
         default=DEFAULT_LOOP_BREAKER_MODE,
         choices=VALID_LOOP_BREAKER_MODES,
-        description="Action when reasoning loop is detected (off | monitor | nudge).",
+        description=(
+            "Now and then a model writes the same words in its thinking again and again, for minutes, and never comes to an answer. nudge: the model "
+            "server notices it and ends the thinking, and the model answers with what it has until then. A line at the answer says so. Thinking of less "
+            "than 12,000 tokens is never ended. monitor: nothing is ended, only figures about it are shown on the older page. off: neither. It needs our "
+            "Flare. With any other server nothing changes."
+        ),
     ),
     # --- Flare / Helios Engine ---
     ConfigField(
@@ -882,7 +888,7 @@ CONFIG_PRESETS: dict[str, dict[str, Any]] = {
     },
     "diagnostic_entropy": {
         "label": "Diagnostic Entropy Telemetry",
-        "description": "Enables top-20 logprobs entropy telemetry and loop monitor for deep diagnostic captures.",
+        "description": "Enables top-20 logprobs entropy telemetry and loop monitor for deep diagnostic captures. Thinking that repeats itself is not ended with it.",
         "values": {
             "default_max_tokens": 262144,
             "monitor_entropy": True,
@@ -1203,6 +1209,8 @@ class RuntimeConfigStore:
             field = FIELD_BY_KEY.get(str(k))
             if field is None or field.key == "compose_mode":  # see _read_compose_mode
                 continue
+            if field.key == "loop_breaker_mode" and chosen_brake(raw) is None:
+                continue
             try:
                 self._values[field.key] = field.validate(v)
             except ValueError:
@@ -1216,6 +1224,7 @@ class RuntimeConfigStore:
         kept = {k: v for k, v in self._values.items() if k != "compose_mode"}
         kept[self._COMPOSE_KEY] = self._values["compose_mode"]
         kept[self._OWN_KEY], kept[self._NEVER_KEY] = self._own, self._never
+        kept[BRAKE_MARK] = DEFAULT_LOOP_BREAKER_MODE
         tmp.write_text(json.dumps(kept, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(self._path)
         self._compose_stamp = self._file_stamp()

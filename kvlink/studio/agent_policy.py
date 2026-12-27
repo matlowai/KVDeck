@@ -2846,6 +2846,7 @@ class CodingAgentRunner:
         total_ttft_ms = 0.0
         peak_p_loop = 0.0
         loop_triggers = 0
+        repeated = ""  # what the person was told when thinking was ended because it repeated itself
         tool_events: list[dict[str, Any]] = []
         thinking_parts: list[str] = []
         p_loop_series: list[float] = []
@@ -3170,6 +3171,9 @@ class CodingAgentRunner:
                     if ev.get("nudge_close_think") or ev.get("triggered"):
                         loop_triggers += 1
                     yield ("loop_telemetry", {**ev, "round": round_idx})
+                elif etype == "repeated":
+                    repeated = ev["text"]
+                    yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "repeated", "honest_label": repeated, "text": repeated})
                 elif etype == "entropy":
                     h_v = ev.get("h_top20") if ev.get("h_top20") is not None else ev.get("h20")
                     if isinstance(h_v, (int, float)):
@@ -3631,6 +3635,7 @@ class CodingAgentRunner:
             "thinking_text": "".join(thinking_parts),
             "final_text": "" if timed_out else final_text,
             "messages": messages_read,
+            **({"repeated": repeated} if repeated else {}),
         }
         if self._aborted:  # what was written so far stays, but no half tool call
             receipt["final_text"] = _on_the_way(said, final_text)

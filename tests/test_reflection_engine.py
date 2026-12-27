@@ -240,6 +240,7 @@ class TestTrigger2SessionReflectionEngine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             store = RuntimeConfigStore(td_path / "config.json")
+            store.update({"loop_breaker_mode": "monitor"})  # else there is nothing to suggest
             lessons_file = td_path / ".kvbrain" / "lessons.md"
             engine = SessionReflectionEngine(
                 hippocampal_index=idx,

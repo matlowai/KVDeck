@@ -270,6 +270,7 @@ class KVOSRuntime:
         self._workspace_config = RuntimeConfigStore(workspace_config_path(self.workspace_root))
         self.compose_setting = self.bridge.compose_setting = self._workspace_config.compose_setting
         self.bridge.own_sampling = self._workspace_config.own_sampling
+        self.bridge.loop_breaker = lambda: self._workspace_config.on_disk("loop_breaker_mode")  # Studio can change it meanwhile
 
         custom_state_dir = Path(state_dir).resolve() if state_dir is not None else None
         eff_state_dir = custom_state_dir if custom_state_dir is not None else (self.workspace_root / ".kv_os")
