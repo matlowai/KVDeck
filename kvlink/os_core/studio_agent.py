@@ -312,7 +312,6 @@ class StudioAgent:
     def run_agent_loop(self, question: str, *, max_tokens: int) -> Iterator[dict[str, Any]]:
         """One question. Ctrl+C ends it as Stop on the page does: what was done until then is kept and told."""
         k, tid, happens = self.kernel, self._conversation(question), queue.Queue()
-        had = len(k.threads[tid].get("turns") or [])
         self._happens = happens
         while self._untold:
             happens.put(("context_relief", {"text": self._untold.pop(0)}))
@@ -379,19 +378,7 @@ class StudioAgent:
                 seen.stop()
             if stopped is None or over:
                 thread.join()
-            if not thread.is_alive() and seen.runner is not None:
-                self._know_the_run(tid, had, seen.runner.toolbox.run)
             self._happens = None
-
-    def _know_the_run(self, tid: str, had: int, run: Any) -> None:
-        """The turn that was just kept, and the steps of Undo that belong to it."""
-        with self.kernel._lock:
-            turns = (self.kernel.threads.get(tid) or {}).get("turns") or []
-            if len(turns) <= had or run is None or not any(e.get("run") == run.id for e in self.kernel.undo_stack):
-                return
-            turn = turns[-1]
-            turn.setdefault("receipt", {})["run"] = run.id
-        self.kernel.time_machine.set_answer(str(turn["id"]), str(turn.get("assistant") or ""), turn["receipt"])
 
     def _question(self, data: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         """What the kernel asks the person, in words, with the way to answer. None: it is not open any more."""

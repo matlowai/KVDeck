@@ -2821,6 +2821,7 @@ class StudioKernel:
                 "receipt": {
                     "context_mode": eff_mode,
                     "coding_agent": True,
+                    **self.agent_runs.told.of_new(getattr(runner.toolbox.run, "id", None)),
                     "session_id": session_id or self._default_session_id,
                     "aborted": bool(final_receipt.get("aborted")),
                     **({"stopped": stopping.mark([p for e in final_receipt.get("tool_events") or [] for p in e.get("mutated_paths") or []], final_receipt.get("not_read"))} if final_receipt.get("aborted") else {}),
@@ -5096,6 +5097,8 @@ class StudioKernel:
         with self._lock:
             self.agent_runs.step_taken_back(target)
             next(e for e in self.undo_stack if e["id"] == target["id"])["reverted"] = True
+            if target.get("run") and not getattr(self._doing, "by", ""):  # the person did it
+                self.agent_runs.told.back(target["run"], before.keys())
             for e in self.undo_stack:
                 if e["id"] == rev.get("undid"):  # the Undo of an agent is taken back: the step stands again
                     e["reverted"] = False

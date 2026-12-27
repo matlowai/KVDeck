@@ -35,6 +35,7 @@ from kvlink.studio.key_texts import hides_keys, holds_keys
 from kvlink.studio.mcp_connector import agents_folder, notices_folder
 from kvlink.studio.ordinary_harm import harm, only_looks, without_texts
 from kvlink.studio.runs_later import WHY
+from kvlink.studio.told_of_undo import ToldOfUndo
 from kvlink.studio.undo_shelf import NotKept, NotRestored
 
 COMMAND = "term.run_command"
@@ -136,6 +137,7 @@ class AgentRuns:
         self._last: Optional[Run] = None
         self._in_git: dict[str, tuple[Any, bool]] = {}  # see `_is_in_git`
         self._back: Optional[dict[str, Any]] = None  # the steps that `undo` took back last. The texts are on the shelf (`undo_shelf`)
+        self.told = ToldOfUndo(kernel, _files_of)
 
     # --- a run ---
 
@@ -802,9 +804,11 @@ class AgentRuns:
                          keep=lambda was, put: self.stays_hidden(put, moved) or k.shelf.keep(undo, "Undo of a run of the agent", was, put, moved, {f: v[2] for f, v in back.items()}, {f: d.values() for f, d in between.items()}))
             self._set_rights({f: v[2] for f, v in back.items()})
             changed_steps, stays = [], sorted({*stay, *self._left(run_id)})
+            went: dict[str, set[str]] = {}
             for e in self._steps(run_id):
                 own = _files_of(e)
                 here = stay | kept_in.get(e["id"], set())
+                went.setdefault(e["run"], set()).update(own.keys() - here)
                 if own and not own.keys() & here:
                     e["reverted"] = True
                     changed_steps.append((e, None))
@@ -813,6 +817,8 @@ class AgentRuns:
                     e["revert"] = {**e["revert"], "files": [f for f in e["revert"]["files"] if f["path"] in here], "wrote": {f: m for f, m in own.items() if f in here}}
             text = " ".join(filter(None, [f"Taken back: {_some([f for f in back if f not in moved.values()] or list(back), 4)}.", kept]))
             self._back = {"run": undo, "steps": changed_steps}
+            for run, names in went.items():
+                self.told.back(run, names)
             self._offer(undo, text)
         self._show(before, "undo:agent_run")
         return {"ok": True, "text": text, "stays": stays}
@@ -887,6 +893,7 @@ class AgentRuns:
                         e["revert"] = revert
             else:
                 self._as_a_step(todo, res["was"], res["rights"])
+            self.told.again({e["run"] for e, _ in steps if e.get("run")} or undo.partition(" ")[0].split("+"), todo.keys(), bool(steps and not stay))
             self._back = None
             k.shelf.done(undo)
         self._show({f: k.shelf.text(r["sha"]) if r["sha"] else None for f, r in todo.items()}, "again:agent_run")

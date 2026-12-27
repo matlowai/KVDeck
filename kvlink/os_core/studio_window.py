@@ -185,7 +185,6 @@ class StudioWindow(StudioAgent):
             if not res["ok"]:
                 raise ValueError(f"{res['error']} /undo again goes to the step before.{said}")
             self._can_come_back = str((runs._back or {}).get("run") or "")
-            self._mark_turn(run, sorted(files - set(res["stays"])))
             return f"{res['text']} /redo brings it back.{said}"
         res = self.kernel.undo_event()  # a file that was loaded, or a step without an answer
         if not res.get("ok"):
@@ -201,17 +200,7 @@ class StudioWindow(StudioAgent):
             raise ValueError(str(res["error"]))
         run = undo.partition(" ")[0]
         self._refused.discard(run)
-        self._mark_turn(run, [])
         return f"Brought back. {res['text']}".rstrip()
-
-    def _mark_turn(self, run: str, files: list[str]) -> None:
-        """So that the model does not tell of changes that are not there any more (`stopping.as_told`)."""
-        with self.kernel._lock:
-            turn = next((t for thread in self.kernel.threads.values() for t in thread.get("turns") or () if (t.get("receipt") or {}).get("run") == run), None)
-            if turn is not None:
-                turn["receipt"]["taken_back"] = [f for f in files if self.kernel.model_may_see(f)]
-        if turn is not None:
-            self.kernel.time_machine.set_answer(str(turn["id"]), str(turn.get("assistant") or ""), turn["receipt"])
 
     def _do_new(self, _: str) -> str:
         self.tid = ""

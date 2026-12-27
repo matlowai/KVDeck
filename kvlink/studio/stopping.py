@@ -18,7 +18,7 @@ import uuid
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import mailbox
+from kvlink.studio import mailbox, told_of_undo
 from kvlink.untagged_calls import without_made_up
 
 HEADER = "X-KVDeck-Answer"  # the name of an answer, by which the page stops this one and no later one
@@ -233,10 +233,12 @@ def _with_undo(turn: Mapping[str, Any]) -> Mapping[str, Any]:
     """An answer whose changes the person has taken back since: else the model tells of them as if they were there."""
     from kvlink.studio.old_answers import WITHHELD
 
-    files = (turn.get("receipt") or {}).get("taken_back")
-    if not files or turn.get("assistant") == WITHHELD:
+    whole, part = ((turn.get("receipt") or {}).get(key) for key in (told_of_undo.WHOLE, told_of_undo.PART))
+    if not (whole or part) or turn.get("assistant") == WITHHELD:
         return turn
-    note = f"[The person has taken back what this answer changed in: {', '.join(map(shown_name, files))}. These files are as they were before it.]"
+    note = " ".join(filter(None, [
+        f"[The person has taken back what this answer changed in: {', '.join(map(shown_name, whole))}. These files are as they were before it.]" if whole else "",
+        f"[The person has taken back a part of what this answer changed in: {', '.join(map(shown_name, part))}. Read these files before you say what stands there.]" if part else ""]))
     return {**turn, "assistant": f"{str(turn.get('assistant') or '').rstrip()}\n\n{note}".lstrip()}
 
 

@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **After Undo the coding agent knows that its change is gone.** On the page it went on as if the change were still there, because its own answer said so. Now the answer carries what you took back: all of it, single files, one step at a time, and also after a restart. “Bring it back” takes the note away again.
 - **The coding agent notices what you save while it works.** A file that you saved in your own editor in the middle of its work was seen at its next command at the earliest, so it could answer from the old text. Now it looks before every step, hears what changed, and you read that it knows.
   - Its search understands `.` and `./src` as the folder. It said "0 matches" for `.` before, although the project had them.
   - In `kvdeck chat` a pasted text of several lines is one question and waits for Enter. With Python as `uv` installs it, the last line became a question of its own.
