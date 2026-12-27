@@ -63,6 +63,7 @@ import { isPhone, startPhone } from "./modules/phone.js";
 import { answerHtml } from "./modules/answer_text.js";
 import { addStep, addWords, atEnd, createLiveAnswer, fillRow, nowDoes, stepsHtml, thinkOpen, thinkTitle, waitLine } from "./modules/live_answer.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
+import { startLater, troubleOf } from "./modules/trouble.js";
 import { wireWithout, withoutHtml } from "./modules/without_files.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
 import { answeredLine, bindWho, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
@@ -402,11 +403,11 @@ function renderChatMessages({ stay = false } = {}) {
       const readAgain = [t.receipt?.second_reader?.note, t.receipt?.after_edit?.note].filter(Boolean).join(" ");
       const who = t.streaming ? "" : answeredLine(t, mixed);
       const whoLine = who ? `<div class="msg-meta-line msg-who">${escapeHtml(who)}</div>` : "";
-      const stopped = stoppedLine(t);
+      const stopped = stoppedLine(t) || t.trouble?.text || "";
       const askAgain = stopped && !t.content && state.chatTurns[idx - 1]?.role === "user"
         ? `<button type="button" class="msg-act-btn" data-ask-again="edit" data-idx="${idx}">Edit question</button><button type="button" class="msg-act-btn" data-ask-again="send" data-idx="${idx}">Send again</button>`
         : "";
-      const stoppedRow = stopped ? `<div class="msg-meta-line msg-stopped"><span>${escapeHtml(stopped)}</span>${askAgain}</div>` : "";
+      const stoppedRow = stopped ? `<div class="msg-meta-line msg-stopped${t.trouble ? " is-trouble" : ""}"${t.trouble?.raw ? ` title="${escapeHtml(t.trouble.raw)}"` : ""}><span>${escapeHtml(stopped)}</span>${askAgain}</div>` : "";
       const sourceLine = readAgain ? `<div class="msg-meta-line">${escapeHtml(readAgain)}</div>` : "";
       const renderedBody = answerBody(t);
       return `
@@ -575,7 +576,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) 
   $("plus-popover")?.classList.add("is-hidden"); // the menu of the question that has gone
   $("btn-composer-plus")?.setAttribute("aria-expanded", "false");
   const run = stopper.begin();
-  Object.assign(assistantTurn, { askedAt: Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null, answerWith: "" });
+  Object.assign(assistantTurn, { askedAt: Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null, answerWith: "", trouble: null });
   renderChatMessages();
   const clock = setInterval(() => renderLiveAnswer(assistantTurn), 1000); // the time goes on, also when no word comes
 
@@ -696,7 +697,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) 
             }
           } else if (evName === "error") {
             assistantTurn.streaming = false;
-            assistantTurn.content += `\n[Error: ${payload.error || "Unknown stream error"}]`;
+            assistantTurn.trouble = troubleOf(payload.error, { server: serverAddress() });
             renderChatMessages();
           }
         },
@@ -706,7 +707,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) 
     assistantTurn.streaming = false;
     assistantTurn.localOnly = reqIncognito || !run.kept();
     if (run.note() || stopper.ending()) assistantTurn.receipt = { stopped: { note: run.note() } };
-    else assistantTurn.content = `[Request error: ${err.message}]`;
+    else assistantTurn.trouble = troubleOf(err.message, { server: serverAddress() });
     ensureTurnSwipes(assistantTurn);
     assistantTurn.swipes[assistantTurn.activeSwipe] = {
       ...(assistantTurn.swipes[assistantTurn.activeSwipe] || {}),
@@ -721,7 +722,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) 
     if (assistantTurn.localOnly && !isMultiSwipe && aIdx > 0 && state.chatTurns[aIdx - 1]?.role === "user" && !state.chatTurns[aIdx - 1].serverTurnId) {
       state.chatTurns[aIdx - 1].localOnly = true;
     }
-    showToast(run.note() || err.message, true);
+    if (!assistantTurn.trouble) showToast(run.note() || err.message, true);
   } finally {
     clearInterval(clock);
     nowDoes(assistantTurn, "");
@@ -1055,6 +1056,9 @@ function applyTopologyUpdate(topo, caps = null) {
   arenaCompare?.renderAll();
 }
 
+const serverAddress = () => state.topology?.brain?.active?.backend_url || "";
+const serverIsThere = () => Boolean(state.topology?.brain?.active?.status === "live" || state.capabilities?.deployment?.live);
+
 function localModelLine() {
   const active = state.topology?.brain?.active;
   if (active && active.status !== "live") return `No model server answers at ${active.backend_url || "its address"}`;
@@ -1229,14 +1233,18 @@ async function refreshCoreAndEvents() {
   inspector?.renderEventsLog();
 }
 
+let lineWasCut = false;
 function startSse() {
   if (state.sse) state.sse.close();
   state.sse = api.subscribeEvents({
     afterCursor: state.latestCursor,
     onStatus(st) {
       if (st === "open") {
+        if (lineWasCut) refreshLightState().catch(() => {}); // KVDeck was away: what it has now may be something else
+        lineWasCut = false;
         $("conn-dot").className = `status-dot ${state.capabilities?.deployment?.live ? "dot-live" : "dot-warn"}`;
       } else if (st === "error") {
+        lineWasCut = true;
         $("conn-dot").className = "status-dot dot-err";
       }
     },
@@ -1308,7 +1316,7 @@ function startSse() {
   });
 }
 
-async function bootstrap() {
+async function bootstrap(first = true) {
   const prefs = initThemeAndPrefs();
   state.theme = prefs.theme;
   state.devMode = prefs.devMode;
@@ -1367,7 +1375,7 @@ async function bootstrap() {
     webmcp?.loadActions().catch(() => {});
     startSse();
   } catch (err) {
-    showToast(`Failed to connect KVDeck: ${err.message}`, true);
+    startLater(err, () => bootstrap(false), { first, say: (text) => showToast(text, true) });
     return;
   }
 
@@ -1643,6 +1651,7 @@ function wireEvents() {
     state,
     getActiveWorkspaceId: () => skinHost?.getActiveWorkspaceId() || null,
     onToggleEphemeral: toggleEphemeralMode,
+    onLook: () => serverIsThere() || refreshLightState().catch(() => {}), // a model server that has come back does not tell KVDeck
   });
 
   slashComposer = createSlashComposerController({

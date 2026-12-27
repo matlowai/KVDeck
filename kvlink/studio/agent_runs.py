@@ -34,6 +34,7 @@ from kvlink.studio.hidden_output import ONLY_NAMES, CommandFiles, HiddenOutput, 
 from kvlink.studio.key_texts import hides_keys
 from kvlink.studio.mcp_connector import agents_folder, notices_folder
 from kvlink.studio.ordinary_harm import harm, only_looks, without_texts
+from kvlink.studio.runs_later import WHY
 from kvlink.studio.undo_shelf import NotKept, NotRestored
 
 COMMAND = "term.run_command"
@@ -276,7 +277,9 @@ class AgentRuns:
                     if not sign and why.startswith("Default mode") and re.fullmatch(r"['\"]?[\w-]+['\"]?", raw) and not os.path.lexists(root / rel):
                         continue  # `npm test`: a word, and nobody has written a rule about it
                     if mode != "rw" and (sign or not only_reads):
-                        return f"It names {shown_name(rel)}, and there agents have to ask."
+                        pattern = raw.strip("'\"") if re.search(r"[*?\[{]", raw) else ""  # the name of the file stands nowhere then
+                        how = f"{shown_name(pattern)} in it also fits {shown_name(rel)}" if pattern else f"It names {shown_name(rel)}"
+                        return f"{how}, and there agents have to ask{', because it runs by itself later' if why == WHY else ''}."
         return harm(command, root)
 
     def _hidden_unknown_to_git(self, folder: str) -> str:
@@ -722,7 +725,8 @@ class AgentRuns:
                 already = {f for f, (was, mark, _) in files.items() if now[f] == undo_marks.mark(was) != mark} - stay  # an Undo that was broken off did it, or the person
                 more = {f for f in files if now[f] != files[f][1]} - stay - already
                 if not more:
-                    old = {f"{e['id']} {f}": (d, _files_of(e).get(f, "")) for e in own_steps for f, d in k._files_before(e).items() if f in stay | kept_in[e["id"]]}
+                    old = {f"{e['id']} {f}": (d, _files_of(e).get(f, "")) for e in own_steps for f, d in k._files_before(e).items() if f in stay | kept_in[e["id"]]
+                           and undo_marks.mark_now(k, f) != undo_marks.mark(d)}  # it has its old text again (`git checkout`), so nothing of it is gone
                     # What stood in a file before the run may have been packed or copied before the run changed it, not later.
                     changed = max((i for i, e in enumerate(own_steps) for f, d in k._files_before(e).items() if d and f in stay | kept_in[e["id"]]), default=-1)
                     early = any(d is None and f in command for e in own_steps[:changed + 1] for f, d in k._files_before(e).items())

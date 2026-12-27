@@ -9,7 +9,7 @@
 
   /* ---- the page itself ---- */
   html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; } /* no reload by pulling down: unsaved text */
-  .app-layout, .v2-workspace-stage { height: var(--app-h, 100dvh); } /* 100vh hides the last line under the browser's bar */
+  .app-layout, .v2-workspace-stage { height: calc(var(--app-h, 100dvh) - var(--notices, 0px)); } /* 100vh hides the last line under the browser's bar */
   .v2-workspace-stage { height: 100%; }
   button, select, summary, label { touch-action: manipulation; }
 
@@ -73,7 +73,7 @@
   #btn-thread-menu { width: 44px; justify-content: center; font-size: 18px; }
   .thread-context-menu { top: 46px; width: min(270px, calc(100vw - 24px)); max-height: calc(100dvh - 70px); overflow-y: auto; }
   .overview-hud-card { top: var(--bar-h); right: 12px; max-height: calc(100% - var(--bar-h) - 8px); }
-  .chat-messages { margin-top: calc(max(var(--notices, 0px) + 12px, var(--bar-h)) - var(--bar-h)); padding: 8px 2px 16px; gap: 18px; overscroll-behavior: contain; }
+  .chat-messages { margin-top: 0; padding: 8px 2px 16px; gap: 18px; overscroll-behavior: contain; }
   .msg-assistant-mark { display: none; }
   .msg-user-bubble { max-width: 88%; font-size: 15.5px; }
   .msg-body { font-size: 16px; line-height: 1.6; }
@@ -100,7 +100,7 @@
   .slash-menu { max-height: min(340px, calc(var(--app-h, 100dvh) - var(--bar-h) - 124px)); overflow-y: auto; }
 
   /* side pane next to the chat: a page of its own */
-  .split-head { flex-wrap: wrap; min-height: var(--bar-h); }
+  .split-head { flex: none; flex-wrap: wrap; min-height: var(--bar-h); }
   .split-head .split-tabs { flex: 1 1 100%; min-width: 0; min-height: var(--touch); overflow-x: auto; }
   .split-head .split-act-btn { min-width: 40px; padding: 0; }
   .split-head .split-actions { overflow-x: auto; scrollbar-width: none; }
@@ -221,7 +221,9 @@
   /* ---- news: under the bar on top, not over the place where one writes ---- */
   .toast-region { top: calc(var(--bar-h) + 6px); right: 12px; bottom: auto; left: 12px; align-items: center; }
   .toast { font-size: 14px; }
-  #studio-notices { width: calc(100vw - 16px) !important; top: 6px !important; }
+  #studio-notices { width: calc(100vw - 16px) !important; }
+  .notice-quiet { flex-wrap: wrap; }
+  .notice-quiet span { flex: 1 1 100%; padding: 4px 0; } /* the buttons stand below the words */
   #studio-notices button { padding: 0 12px; border: 1px solid #777; border-radius: 8px; background: #333; color: #fff; }
   .v2-tutorial-hud { left: 8px; right: 8px; width: auto; max-height: calc(var(--app-h, 100dvh) - 70px); overflow-y: auto; }
   .tut-hud-actions { flex-wrap: wrap; }

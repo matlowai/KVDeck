@@ -137,6 +137,7 @@ export function createA11yAndWatchdogController({
   getActiveWorkspaceId = () => null,
   describeCockpit,
   onToggleEphemeral = () => {},
+  onLook = () => {}, // every 15 seconds, while the page is in sight
 } = {}) {
   const $ = (id) => document.getElementById(id);
   const sfx = createSfxSynth();
@@ -238,6 +239,7 @@ export function createA11yAndWatchdogController({
       lastWatchdog = data;
       lastWatchdogObservedAt = new Date().toISOString();
       applyView(computeWatchdogDotState(data));
+      onLook();
       return data;
     } catch (err) {
       lastWatchdog = { disconnected: true, error: err?.message || "unreachable", lastObservedAt: lastWatchdogObservedAt };

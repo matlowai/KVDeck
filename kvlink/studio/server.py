@@ -430,6 +430,19 @@ def say_full_disk(error: Any, root: Any) -> Any:
         pass
     return f"Could not write {name} because {why}; reading your files still works, but saving will not until you make room."
 
+_ALL_REQUESTS = os.environ.get("KVDECK_LOG_REQUESTS", "").strip().lower() in ("1", "on", "yes", "true")  # else only those that failed
+
+
+def nobody_answers(health: dict[str, Any], backend: str) -> str:
+    """For the terminal, at the start: what a missing model server means and what to do. Empty if one answers."""
+    if health.get("live"):
+        return ""
+    return (
+        f"No model server answers at {backend}, so nobody will answer your questions yet. KVDeck asks there again with each question. "
+        'How to start one: "Start it" and "Without such a card" at https://github.com/matlowai/KVDeck#start-it'
+    )
+
+
 class StudioRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     _others: Optional[bool] = None  # whether another user of this computer has made this connection
@@ -441,6 +454,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         import re
         if re.search(r"/api/studio/terminals/(type|stream) .* 200", fmt % args):
             return  # one for each key, and many while a program prints much
+        if not _ALL_REQUESTS and re.search(r'" [123]\d\d ', fmt % args):
+            return  # the page asks every few seconds, and that would push away what a person can use
         line = re.sub(r'\?[^\s"]+', '?[redacted]', fmt % args)
         print(f"[kvlink-studio] {self.address_string()} {line}", flush=True)
 
@@ -6126,6 +6141,8 @@ def main() -> None:
         f"chimera={srv.chimera.mode}, tutorial_audio={'on' if tutorial_audio_default else 'muted'})",
         flush=True,
     )
+    if line := nobody_answers(h, args.backend):
+        print(line, flush=True)
     _stop_once = threading.Event()
 
     def _handle_shutdown_signal(_signum: int, _frame: Any) -> None:

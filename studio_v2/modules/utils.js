@@ -60,6 +60,9 @@ export function showToast(message, isError = false) {
 }
 
 export function formatTierDisplay(capabilities) {
+  if (capabilities?.deployment?.live === false) {
+    return { label: "No model server", short: "No model server", hint: "Nobody answers until a model server runs. Your files, the editor and the terminal work.", level: 0 };
+  }
   const tier = String(capabilities?.operational_tier || "tier_0_http");
   if (tier === "tier_2_direct_neural_audio") {
     return { label: "Tier 2 · Direct Neural Audio", short: "Files are stored", hint: "This server stores your files and joins them for each question. It hears speech itself.", level: 2 };

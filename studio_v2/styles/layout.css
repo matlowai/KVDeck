@@ -1,8 +1,9 @@
 /* App Shell, Slim Collapsible Sidebar & Toasts */
 @layer layout {
+  body { box-sizing: border-box; padding-top: var(--notices, 0px); }
   .app-layout {
     display: flex;
-    height: 100vh;
+    height: calc(100vh - var(--notices, 0px)); /* what stands at the top (modules/notices.js) has a place of its own */
     width: 100vw;
     overflow: hidden;
     background: var(--canvas);
@@ -256,7 +257,7 @@
   @media (max-width: 768px), (max-height: 480px) and (pointer: coarse) {
     .sidebar {
       position: fixed;
-      top: 0;
+      top: var(--notices, 0px);
       left: 0;
       bottom: 0;
       width: min(268px, 84vw);

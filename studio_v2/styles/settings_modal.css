@@ -2,7 +2,7 @@
 @layer components {
   .modal-backdrop {
     position: fixed;
-    inset: 0;
+    inset: var(--notices, 0px) 0 0;
     z-index: 55;
     background: rgba(0, 0, 0, 0.56);
     backdrop-filter: blur(10px);
@@ -17,7 +17,7 @@
     width: 860px;
     max-width: 96vw;
     height: 640px;
-    max-height: 90vh;
+    max-height: min(90vh, 100%);
     border-radius: 20px;
     background: var(--rail);
     border: 1px solid var(--border-strong);

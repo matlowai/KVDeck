@@ -4,6 +4,9 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 26, 2026
 
+- **`kvlink-studio` says in the terminal when no model server answers**, with the address it asked and where to read how to start one. It no longer prints a line for each request of the page, only for those that fail (`KVDECK_LOG_REQUESTS=1` lists all).
+- **On the newer page (`/v2/`), nothing lies under the lines at the top any more, and a missing model server is told plainly.** "The agent changed ..." covered buttons of the panels and the menu; now it has a place of its own, on a phone too. Without a model server you read at which address nobody answers and what to do, and your question can be sent again with one click. When the server or KVDeck comes back, the page notices by itself.
+- **Undo of one file works again after `git checkout`.** It refused with "may be the only copy of a text that is gone", although the text was back in its file.
 - **`kvdeck -p` prints the answer and nothing else, so a script can use it.** Steps, what commands print, and errors went to standard output too. They go to standard error now. **If you have a script that reads them from standard output, change it**, or use `--mode json`, which is as before. Ctrl+C ends it with code 130. With a server that takes text only, `kvdeck -p --backend ADDRESS` no longer ends with HTTP 404.
 - **The window of `kvdeck chat` takes pasted text as one question, and the arrow keys work.** Each pasted line used to be a question of its own. You also see now that the model is thinking, `/think` shows what, and what you type after Ctrl+C is asked once and not twice.
 - **`kvdeck` and `kvdeck chat` find the same model servers.** `kvdeck` looked only at port 8010, where the README starts our server, and `kvdeck chat` only elsewhere. Now both look at 8010 first and then at the usual ports of this computer.

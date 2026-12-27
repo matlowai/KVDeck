@@ -113,7 +113,7 @@
   .avatar-chip { font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid rgba(148, 163, 184, 0.35); background: transparent; color: inherit; cursor: pointer; }
   .avatar-chip[aria-pressed="true"] { background: rgba(96, 165, 250, 0.22); border-color: rgba(96, 165, 250, 0.7); }
   .avatar-chip:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
-  .voice-rack { position: fixed; right: 24px; top: 92px; z-index: 5; width: 280px; max-height: calc(100vh - 120px); overflow-y: auto; display: grid; gap: 10px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border-strong); background: var(--surface-1, #16181d); color: var(--text-1); text-align: left; }
+  .voice-rack { position: fixed; right: 24px; top: calc(92px + var(--notices, 0px)); z-index: 5; width: 280px; max-height: calc(100vh - 120px); overflow-y: auto; display: grid; gap: 10px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border-strong); background: var(--surface-1, #16181d); color: var(--text-1); text-align: left; }
   .voice-rack.is-hidden { display: none; }
   .voice-rack select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-1); }
   .rack-head, .rack-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }

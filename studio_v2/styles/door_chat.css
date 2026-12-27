@@ -58,7 +58,7 @@
     max-width: 760px;
     flex: 1 1 auto;
     overflow-y: auto;
-    margin-top: max(52px, calc(var(--notices, 0px) + 20px)); /* below the buttons and what stands at the top */
+    margin-top: 52px; /* below the buttons */
     padding: 12px 6px 24px;
     flex-direction: column;
     gap: 22px;
@@ -66,8 +66,6 @@
 
   .chat-stage.has-messages .chat-messages { display: flex; }
   body:has(#sidebar.is-collapsed) .workspace-topbar { padding-left: 62px; } /* the button that brings the bar back stands there */
-  #door-workspace { padding-top: max(0px, calc(var(--notices, -16px) + 16px)); }
-  .canvas:has(#door-workspace.is-active) .floating-rail-btn { margin-top: max(0px, calc(var(--notices, -16px) + 16px)); }
   .msg-row { display: flex; flex-direction: column; gap: 6px; }
   .msg-row.is-user { align-items: flex-end; }
 
@@ -231,6 +229,7 @@
   .msg-without ul { margin: 6px 0; padding-left: 18px; max-height: 180px; overflow: auto; }
   .msg-without li { overflow-wrap: anywhere; }
   .msg-without button { margin-right: 6px; }
+  .msg-stopped.is-trouble { font-family: inherit; font-size: 14px; color: var(--text-1); }
   .msg-stopped { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 
   .model-chip {

@@ -93,6 +93,7 @@ export function createOverviewHudController({
   const $ = (id) => document.getElementById(id);
   let open = false;
   let refreshing = false;
+  let again = false; // asked for once more while it was being read: the files may have changed since
 
   function renderPreComposerBar() {
     const bar = $("pre-composer-diff-bar");
@@ -108,10 +109,10 @@ export function createOverviewHudController({
         <button type="button" class="btn btn-ghost btn-xs" data-pre-act="review">Review</button>
       </div>
       <div class="pre-bar-right">
-        <button type="button" class="pre-bar-tasks-btn" data-pre-act="tasks" title="Tasks and events of KVDeck">
-          <span class="status-dot ${model.runningTasks > 0 ? "dot-live" : "dot-idle"}"></span>
+        ${model.runningTasks > 0 ? `<button type="button" class="pre-bar-tasks-btn" data-pre-act="tasks" title="Tasks and events of KVDeck">
+          <span class="status-dot dot-live"></span>
           <span>${escapeHtml(model.tasksText)}</span>
-        </button>
+        </button>` : ""}
         <button type="button" class="btn btn-ghost btn-xs" data-pre-act="overview" title="Overview HUD (Ctrl+Alt+O)">Overview</button>
       </div>
     `;
@@ -194,10 +195,17 @@ export function createOverviewHudController({
   }
 
   async function refresh() {
-    if (refreshing) return state.overview;
+    if (refreshing) {
+      again = true;
+      return state.overview;
+    }
     refreshing = true;
     try {
-      const snap = await api.getOverview();
+      let snap;
+      do {
+        again = false;
+        snap = await api.getOverview();
+      } while (again);
       state.overview = snap;
       renderPreComposerBar();
       if (open) renderHudCard();

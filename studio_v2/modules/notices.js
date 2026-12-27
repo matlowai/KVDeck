@@ -13,10 +13,10 @@ export function createNotices(doc = globalThis.document) {
   let shown = []; // { text, standing, about }
   const closed = new Set();
 
-  /** The conversation begins below them, if any is in sight. */
+  /** The page begins below them, if any is in sight, so that they never lie over a button (`--notices` in layout.css). */
   function room() {
     const high = doc.getElementById("studio-notices")?.offsetHeight || 0;
-    if (high) doc.documentElement?.style?.setProperty?.("--notices", `${high}px`);
+    if (high) doc.documentElement?.style?.setProperty?.("--notices", `${high + 16}px`); // 8 above and 8 below
     else doc.documentElement?.style?.removeProperty?.("--notices");
   }
 
@@ -34,7 +34,7 @@ export function createNotices(doc = globalThis.document) {
       box.id = "studio-notices";
       box.setAttribute("role", "status");
       box.style.cssText =
-        "position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:90000;display:grid;gap:8px;" +
+        "position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:90000;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;" +
         "width:min(680px,calc(100vw - 32px));max-height:50vh;overflow:auto;";
       doc.body.prepend(box); // the first stop of the Tab key
       if (globalThis.ResizeObserver) new ResizeObserver(room).observe(box);

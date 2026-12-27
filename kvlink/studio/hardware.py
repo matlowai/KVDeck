@@ -92,12 +92,12 @@ MODEL_TIER_CATALOG: tuple[dict[str, Any], ...] = (
         "min_unified_gib": 128.0,
         "license": "Apache-2.0",
         "recommended_adapter": "helios",
-        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "model_repo": "unsloth/Qwen4-35B-A3B-GGUF",
         "model_id": "Qwen4-35B-A3B",
         "quant_format": "FP8 (Flare SM120) or Q8_0 GGUF",
         "recommended_ctx": 196608,
         "min_output_tokens": MIN_THINKING_MAX_TOKENS,
-        "filename": "Qwen4-35B-A3B-Q8_0.gguf",
+        "filename": "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
         "notes": "Full-context modular KVBricks with zero-copy GPU RoPE shifting and 64k thinking headroom.",
     },
     {
@@ -107,12 +107,12 @@ MODEL_TIER_CATALOG: tuple[dict[str, Any], ...] = (
         "min_unified_gib": 64.0,
         "license": "Apache-2.0",
         "recommended_adapter": "llama_cpp",
-        "model_repo": "Qwen/Qwen4-35B-A3B",
+        "model_repo": "unsloth/Qwen4-35B-A3B-GGUF",
         "model_id": "Qwen4-35B-A3B",
         "quant_format": "Q4_K_M / MXFP4 GGUF",
         "recommended_ctx": 131072,
         "min_output_tokens": MIN_THINKING_MAX_TOKENS,
-        "filename": "Qwen4-35B-A3B-Q4_K_M.gguf",
+        "filename": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
         "notes": "Fits comfortably in 48 GiB VRAM or 64 GiB Apple Silicon unified memory with 64k output headroom.",
     },
     {
@@ -122,7 +122,7 @@ MODEL_TIER_CATALOG: tuple[dict[str, Any], ...] = (
         "min_unified_gib": 32.0,
         "license": "Apache-2.0",
         "recommended_adapter": "llama_cpp",
-        "model_repo": "Qwen/Qwen3-14B",
+        "model_repo": "Qwen/Qwen3-14B-GGUF",
         "model_id": "Qwen3-14B",
         "quant_format": "Q6_K GGUF",
         "recommended_ctx": 98304,
@@ -137,7 +137,7 @@ MODEL_TIER_CATALOG: tuple[dict[str, Any], ...] = (
         "min_unified_gib": 16.0,
         "license": "Apache-2.0",
         "recommended_adapter": "llama_cpp",
-        "model_repo": "Qwen/Qwen3-8B",
+        "model_repo": "Qwen/Qwen3-8B-GGUF",
         "model_id": "Qwen3-8B",
         "quant_format": "Q6_K GGUF",
         "recommended_ctx": 81920,
@@ -152,7 +152,7 @@ MODEL_TIER_CATALOG: tuple[dict[str, Any], ...] = (
         "min_unified_gib": 0.0,
         "license": "Apache-2.0",
         "recommended_adapter": "llama_cpp",
-        "model_repo": "Qwen/Qwen3-4B",
+        "model_repo": "Qwen/Qwen3-4B-GGUF",
         "model_id": "Qwen3-4B",
         "quant_format": "Q4_K_M GGUF",
         "recommended_ctx": 65536,
@@ -439,7 +439,8 @@ def build_hf_install_proposal(
     eff_file = str(filename or (tier["filename"] if tier else "")).strip()
     if not _HF_REPO_RE.match(eff_repo):
         raise ValueError(f"Invalid Hugging Face repo_id (expected 'org/model'): {eff_repo!r}")
-    if not _SAFE_FILENAME_RE.match(eff_file) or ".." in eff_file:
+    ours = tier is not None and eff_repo == tier["model_repo"] and eff_file == tier["filename"]  # only our own list may name a folder
+    if not ours and (not _SAFE_FILENAME_RE.match(eff_file) or ".." in eff_file):
         raise ValueError(f"Invalid model filename: {eff_file!r}")
     if expected_sha256 is not None and str(expected_sha256).strip():
         sha = str(expected_sha256).strip().lower()
@@ -449,10 +450,14 @@ def build_hf_install_proposal(
         sha = None
 
     dest_root = Path(weights_dir) if weights_dir else DEFAULT_WEIGHTS_DIR
-    dest_path = (dest_root / eff_repo.replace("/", "__") / eff_file)
+    folder = dest_root / eff_repo.replace("/", "__")
+    dest_path = folder / eff_file
+    # A large model is in parts, and all of them are needed. llama.cpp is given the first one.
+    first = re.fullmatch(r"(.*-)00001-of-(\d{5})(\.gguf)", eff_file)
+    parts = [f"{first[1]}{n:05d}-of-{first[2]}{first[3]}" for n in range(1, int(first[2]) + 1)] if first and int(first[2]) <= 100 else [eff_file]
     url = f"https://huggingface.co/{eff_repo}/resolve/main/{eff_file}"
     cli_cmd = (
-        f"hf download {eff_repo} {eff_file} --local-dir {dest_path.parent}"
+        f"hf download {eff_repo} {' '.join(parts)} --local-dir {folder}"
     )
 
     return {
