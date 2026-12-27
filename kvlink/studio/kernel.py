@@ -755,6 +755,8 @@ class StudioKernel:
         self._second_reading = threading.Lock()  # one second reader at a time
         self._due_seconds: dict[after_edit.Due, float] = {}  # how long the text of due bricks takes, as reckoned the first time
         self._on_pieces = False  # whether the last join could store files behind pieces (`_stores_behind`)
+        self._tried: tuple[int, dict[Any, set[str]]] = (-1, {})  # state of the deck, and what was compiled again from each state of its fronts
+        self._since_edit: tuple[dict[str, str], Counter[str]] = ({}, Counter())  # texts of the files, and repairs since one of them changed
         self._no_copies = 0  # so often in a row the server had no room to join pieces in the quiet time (`bf.MOST_REFUSALS`)
         self._no_pieces_until = -1  # the server refused to store behind pieces while the deck had this number: behind text until it changes
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
@@ -8657,6 +8659,10 @@ class StudioKernel:
             behind = [i for i in (*self._behind_old_lines(), *self._front_waiting) if i not in no_use and i not in self._fronts.put_off and self._rest_left(i) <= 0]
             # Those that were stored before their turn have it last, also if they stand behind an old line by now (`_stale_fronts` has them too)
             behind = bf.storing_order({i: rec for i in behind if (rec := self._fronts.recs.get(i)) and not rec.get("early")})
+            # One that has had its turn and lacks another file again would lack the next one after every turn. It comes after all others
+            had_turn = self._turns[1] if self._turns[0] == self.bus_revision else {}
+            old = {*self._behind_old_lines()}
+            behind.sort(key=lambda i: i not in old and had_turn.get(i, 0) > 0)
             had = {i: self._fronts.recs[i]["front"] for i in behind}
             todo = dict.fromkeys([*behind, *(i for i in self._front_waiting if self._rest_left(i) <= 0), *self._stale_fronts()])
             from_text = [i for i in self._fronts.too_deep(self._joined_bodies, todo) if i not in no_use]
@@ -8746,14 +8752,17 @@ class StudioKernel:
         try:
             with self._lock:
                 late = getattr(self._doing, "idle", False) and self._asking  # a question came since this quiet moment was looked at
-                bid = None if self._closed or late else next((i for i in waiting if self._rest_left(i) <= 0), None)
+                state = self._fronts_now()
+                tried = self._tried[1].get(state, ())
+                bid = None if self._closed or late else next((i for i in waiting if self._rest_left(i) <= 0 and i not in tried), None)
                 if bid is None:
                     return None, None
                 # else another question had it done while this one waited for the lock, or a save alone has started it, which has a limit of its own
                 # an edited file that was put off is stored for the first time, or was stored before its turn
                 early = bid in self._fronts.put_off or (self._fronts.recs.get(bid) or {}).get("early")
                 if bid in self._front_waiting and not early and not self.on_save.unasked:
-                    self._repairs[bid].append(time.monotonic())
+                    if not self._on_pieces or self._repairs_since_edit(bid) > bf.MAX_REPAIRS:
+                        self._repairs[bid].append(time.monotonic())
                 self._asked_in_a_row = 0
                 self._compile_again = bid
             self._doing.repair = True
@@ -8761,6 +8770,9 @@ class StudioKernel:
             # server makes room for up to all pages of the deck, and drops the text that the next bricks are to be stored behind.
             sync_args.setdefault("skip_mount", bool(getattr(self.adapter, "supports_brick_ids", False)))
             res = self._sync_kv_once(**sync_args)
+            with self._lock:
+                if state is not None and state[0] == self.bus_revision:
+                    self._tried[1].setdefault(state, set()).add(bid)
             if getattr(self._doing, "idle", False):
                 self.idle_work.stored(time.strftime("%H:%M"))
             if (self._fronts.recs.get(bid) or {}).get("joined"):
@@ -8776,6 +8788,29 @@ class StudioKernel:
             self._doing.repair = False
             self._compile_again = None
             self._front_lock.release()
+
+    def _repairs_since_edit(self, brick_id: str) -> int:
+        """How often this brick was compiled again since a loaded file got another text, now included. Behind pieces an edit brings repairs of files
+        that lack another one, too. Only what goes beyond a few of each is counted as if files came and went, so without edits it ends as ever."""
+        bodies, known, n = self._joined_bodies, *self._since_edit
+        if any(known.get(i, h) != h for i, h in bodies.items()):
+            n = Counter()
+        n[brick_id] += 1
+        self._since_edit = ({**known, **bodies}, n)
+        return n[brick_id]
+
+    def _fronts_now(self) -> Optional[tuple[Any, ...]]:
+        """The deck and what every file stands behind, while files are stored behind pieces. From the same state the same file always gets the
+        same front, so it is compiled again once from each (`_tried`). Two files whose turns undo each other had them again and again."""
+        if not self._on_pieces:
+            return None
+        if self._tried[0] != self.bus_revision:
+            self._tried = (self.bus_revision, {})
+        stand = frozenset((i, h, (self._fronts.recs.get(i) or {}).get("front")) for i, h in self._joined_bodies.items())
+        return (
+            self.bus_revision, self.active_thread_id, hash(stand), hash(frozenset(self._fronts.put_off.items())),
+            bool(self._active_coding_runners), getattr(self._doing, "from_text", False),
+        )
 
     def _settle_fronts(self, **sync_args: Any) -> dict[str, Any]:
         """Join for a question, without the files that wait to be compiled again: they go as text, and are compiled when nobody waits.

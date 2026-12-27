@@ -762,6 +762,160 @@ def test_the_one_piece_in_front_came_back_without_its_state(tmp_path: Path, serv
     k.close()
 
 
+@pytest.mark.parametrize("seed", range(5))
+def test_files_do_not_rest_after_quick_rounds_of_an_agent(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
+    """The files have lines in common, so some lack others that still wait for their turn. A repair of those changed nothing, or two of them undid
+    each other, again and again. That was counted as if files came and went, and then they went as text for ten minutes."""
+    monkeypatch.setitem(globals(), "COMMON", 8)
+    k = make(tmp_path, server)
+    fill(k, server)
+    r, rev, real, turns = random.Random(seed), 0, StudioKernel._repair_front, []
+
+    def repair(self: StudioKernel, waiting: Any, **kw: Any) -> Any:
+        state = (self.bus_revision, bool(self._active_coding_runners), frozenset((i, k._fronts.recs[i]["front"]) for i in self._joined_bodies))
+        waits, put_off = [*self._front_waiting], dict(self._fronts.put_off)
+        done, res = real(self, waiting, **kw)
+        if done and not put_off:
+            turns.append((done, state, tuple(sorted(waits))))
+        return done, res
+
+    monkeypatch.setattr(StudioKernel, "_repair_front", repair)
+    for _ in range(6):
+        k._active_coding_runners["run"] = object()  # type: ignore[assignment]
+        for _ in range(3):
+            rev += 1
+            edit(k, *r.sample(NAMES, r.choice([1, 2])), rev=rev), ask(k), ask(k)
+        k._active_coding_runners.clear()
+        quiet(k), ask(k)
+        assert not texts_sent(server) and not k._front_waiting and not k._stale_fronts()
+        assert not [i for i in k._repairs if k._rest_left(i) > 0]
+    assert turns and len(turns) == len({*turns}), "from the same state the same file has its turn once"
+    k.close()
+
+
+@pytest.mark.parametrize("news", [[], ["oak", "pine", "rowan", "sorrel"]])
+def test_nor_after_many_rounds(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch, news: list[str]) -> None:
+    """Every round has a storing or two for some of them that are of use. They come from edits, so they are not counted either."""
+    monkeypatch.setitem(globals(), "COMMON", 8)
+    k = make(tmp_path, server)
+    fill(k, server)
+    r, rev, spare = random.Random(2), 0, [*news]
+    for _ in range(14):
+        k._active_coding_runners["run"] = object()  # type: ignore[assignment]
+        for step in range(3):
+            rev += 1
+            here = [str(b["file"])[:-3] for b in k.active_bricks if b.get("file")]
+            edit(k, *r.sample(here, r.choice([1, 2])), rev=rev), ask(k)
+            if step == 1 and spare:
+                k.mount_file(new_file(k, spare.pop()))
+            ask(k)
+        k._active_coding_runners.clear()
+        quiet(k), ask(k)
+        assert not texts_sent(server)
+    k.close()
+
+
+def test_a_waiting_file_is_not_stored_with_every_turn_of_another_one(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(globals(), "COMMON", 8)
+    k = make(tmp_path, server)
+    fill(k, server)
+    k._active_coding_runners["run"] = object()  # type: ignore[assignment]
+    r, rev, most = random.Random(4), 0, 0
+    for name in ("sorrel", "rowan", "pine"):
+        for step in range(3):
+            rev += 1
+            here = [str(b["file"])[:-3] for b in k.active_bricks if b.get("file")]
+            edit(k, *r.sample(here, r.choice([1, 2])), rev=rev), ask(k)
+            if step == 1:
+                k.mount_file(new_file(k, name))
+            ask(k)
+        k._active_coding_runners.clear()
+        n = len(server.read)
+        quiet(k), ask(k)
+        done = [name_of(h, k) for h, _ in server.read[n:]]
+        most = max(most, *map(done.count, done))
+        k._active_coding_runners["run"] = object()  # type: ignore[assignment]
+    k._active_coding_runners.clear()
+    assert most <= 3, "in one quiet time"
+    k.close()
+
+
+def test_files_that_only_come_and_go_still_rest(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without edits the limit holds as ever, or files that come and go all the time would be stored for ever."""
+    monkeypatch.setitem(globals(), "COMMON", 8)
+    k = make(tmp_path, server)
+    fill(k, server)
+    edit(k, "elm"), ask(k), quiet(k), ask(k)
+    n = len(server.read)
+    rests = 0
+    for turn in range(12):
+        gone = [brick(k, x)["id"] for x in (("ash", "birch"), ("cedar", "fir"))[turn % 2]]
+        for i in gone:
+            k.evict_brick(i)
+        ask(k)
+        with contextlib.suppress(AssertionError):
+            quiet(k)
+        for i in gone:
+            k.mount_entity(i, tier="T1")
+        ask(k)
+        with contextlib.suppress(AssertionError):
+            quiet(k)
+        rests += any(k._rest_left(i) > 0 for i in k._front_waiting)
+    done = [name_of(h, k) for h, _ in server.read[n:]]
+    assert rests and max(map(done.count, done)) <= 2 * bf.MAX_REPAIRS
+    k.close()
+
+
+def test_no_two_pieces_of_a_question_share_a_place_while_an_agent_works(tmp_path: Path, server: Engine) -> None:
+    """Also if nobody waits for a turn any more, and the other one is no new file."""
+    k = make(tmp_path, server)
+    fill(k, server)
+    r, rev = random.Random(5), 0
+    for _ in range(4):
+        k._active_coding_runners["run"] = object()  # type: ignore[assignment]
+        for _ in range(3):
+            rev += 1
+            here = [str(b["file"])[:-3] for b in k.active_bricks if b.get("file")]
+            edit(k, *r.sample(here, r.choice([1, 2])), rev=rev)
+            for _ in range(2):
+                ask(k)
+                used = {*server.in_use()}
+                places = [tuple(p["id"] for p in k._fronts.recs[b["id"]]["files"]) for b in k.active_bricks if b.get("file") and b.get("helios_brick_id") in used]
+                assert len(places) == len({*places})
+        k._active_coding_runners.clear()
+        quiet(k), ask(k)
+    k.close()
+
+
+def test_a_new_file_of_a_person_gets_its_last_place_at_once(k: StudioKernel, server: Engine) -> None:
+    """The one that was stored before its turn goes as text with the question, so nothing is hidden, and the new one is stored only once."""
+    edit(k, "birch", "fir"), ask(k), ask(k)
+    assert record(k, "fir").get("early"), "else this shows nothing"
+    k.mount_file(new_file(k, "oak")), ask(k)
+    assert "fir" in texts_sent(server) and not record(k, "oak").get("early")
+    quiet(k), ask(k)
+    assert not texts_sent(server) and [name_of(h, k) for h, _ in server.read].count("oak") == 1
+
+
+def test_a_new_file_does_not_share_the_place_of_one_that_was_stored_before_its_turn(k: StudioKernel, server: Engine) -> None:
+    """While an agent works, both go as pieces with every question. Behind the same files they would hide each other."""
+    k._active_coding_runners["run"] = object()  # type: ignore[assignment]
+    edit(k, "birch", "fir"), ask(k), ask(k)
+    assert record(k, "fir").get("early"), "else this shows nothing"
+    n = len(server.read)
+    k.mount_file(new_file(k, "oak"))
+    for _ in range(3):
+        ask(k)
+        used = [i for i in k._fronts.recs if any(b["id"] == i and b.get("helios_brick_id") in server.in_use() for b in k.active_bricks)]
+        places = [tuple(p["id"] for p in k._fronts.recs[i]["files"]) for i in used]
+        assert {brick_id_of("fir"), brick_id_of("oak")} <= {*used} and len(places) == len({*places})
+        assert "fir says sentence 1 of its own." in server.seen[brick(k, "oak")["helios_brick_id"]]
+    assert len(server.read) == n + 1, "stored once"
+    k._active_coding_runners.clear()
+    quiet(k), ask(k)
+    assert not texts_sent(server) and not [i for i, rec in k._fronts.recs.items() if rec.get("early")]
+
+
 # --- who may be in front --------------------------------------------------------------------------------
 
 

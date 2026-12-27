@@ -1087,10 +1087,16 @@ class FrontStore:
             bid, recs = str(b["id"]), {i: rec for i, (_, rec) in plan.items()}
             early = bid in edited_now and bid != again and others_wait()  # then it may stand behind others of that kind, or they would share one place
             fits = [
-                i for i in storing_order(recs) if i not in later and i not in broken and (early or not recs[i].get("early")) and not reads_old_lines(i)
+                i for i in storing_order(recs) if i not in later and i not in broken and not reads_old_lines(i)
                 and not any(p["id"] == bid or is_note(p) for p in all_read(recs[i]))  # a note is not true for long, and quotes another file
                 and may_stand_before(pieces[i], b) and all_may_stand(recs[i], b)
             ]
+            if not early:
+                most = [i for i in fits if not recs[i].get("early")]
+                # While an agent works nobody is put off. This one would stand where one stands that was stored before its turn, and they would
+                # hide each other. So it is stored behind that one, before its turn as well
+                early = put_off is None and bid != again and any(recs[i].get("early") and front_ids(recs[i]) == {*most} for i in fits)
+                fits = fits if early else most
             if not fits or behind_pieces is None:
                 return None
             if from_text and bid == again:
@@ -1293,6 +1299,7 @@ class FrontStore:
             settle()
             if REPAIR_SAME_FRONT:
                 was, taken = set(joined_before), set()
+                others_first = bool(behind_pieces) and waiting is not None and any(map(reads_old_lines, plan))
                 # The same files in front are the same place, whether as text or as pieces
                 mixed = any(rec.get("joined") for _, rec in plan.values())
                 place_of = lambda i: tuple(p["sha"] for p in plan[i][1]["files"]) if mixed else plan[i][1]["front"]  # noqa: E731
@@ -1309,11 +1316,14 @@ class FrontStore:
                     # First a brick that is new here, or that took up an older front of its own; of two that are joined already
                     # (a conversation brought the front of one back) the later one.
                     now = (self.recs.get(bid) or {}).get("front")
+                    if bid in broken and others_first:
+                        continue  # it goes as text until its turn, so it hides nothing. It was moved, and stored, with nearly every turn of another one
                     if bid in plan and (place_of(bid) in taken or (bid not in was or plan[bid][1]["front"] != now) and any(
                         o != bid and o in plan and place_of(o) == place_of(bid) for o in shared_ids
                     )):
                         new = fresh(b)
-                        # If the others still wait for their turn, nothing else can stand in front of it now, and storing it again is no use
+                        # If it waits for its turn, or the others do and none was stored before its turn, the same files would stand in front of it
+                        # again, and storing it once more is no use
                         if not behind_pieces or tuple(p["sha"] for p in new[1]["files"]) != tuple(p["sha"] for p in plan[bid][1]["files"]):
                             place(bid, new)
                             late.append(bid)
