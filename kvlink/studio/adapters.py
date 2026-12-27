@@ -44,7 +44,7 @@ from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Proto
 from kvlink import host_memory, kept_start
 from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_takes, least_thinking, sampling_for
 from kvlink.refused_call import refused_call
-from kvlink.studio import at_once, mailbox, stopping
+from kvlink.studio import at_once, mailbox, stopping, too_long
 from kvlink.studio.brick_fronts import LateText
 from kvlink.studio.chat_stream import HELD, LOST, QUIET, SILENT, ChatStream, says_no_room
 from kvlink.studio.cloud_lists import openrouters_limits, takes
@@ -415,7 +415,15 @@ DEFAULT_NVME_ROOT = Path(
 )
 
 
-def small_model_line(holds: Optional[int], margin: int = 1024) -> str:
+SHARES_BELOW: int = MIN_THINKING_MAX_TOKENS + 1024  # a model that takes fewer tokens has no 65,536 for its answer alone
+
+
+def shares_its_window(holds: int) -> bool:
+    """Whether question, files and answer share all that this model takes. Else 65,536 tokens of it are for the answer alone."""
+    return int(holds) < SHARES_BELOW
+
+
+def small_model_line(holds: Optional[int], margin: int = SHARES_BELOW - MIN_THINKING_MAX_TOKENS) -> str:
     """What the person is told about a model that has no room for the usual answer of 65,536 tokens. Empty if it has."""
     if not holds or int(holds) - margin >= MIN_THINKING_MAX_TOKENS:
         return ""
@@ -3535,6 +3543,7 @@ class OpenAIFallbackAdapter:
         self._max_model_len: Optional[int] = int(max_model_len) if max_model_len and int(max_model_len) > 0 else None
         self._max_model_len_probed: bool = self._max_model_len is not None
         self._sizes: Optional[dict[str, Optional[int]]] = None  # of each model that the server lists, None where it says nothing
+        self._refused_at: dict[str, tuple[Optional[int], int]] = {}  # model -> the size in the list, and the one that a refusal named
         self.dpo_scale = validate_dpo_scale(dpo_scale)
         self._refused_sampling: dict[str, tuple[str, ...]] = {}
         self.raised_zero: set[str] = set()  # models for which the server said it did not take a temperature of 0 as it is
@@ -3708,6 +3717,8 @@ class OpenAIFallbackAdapter:
                     "gpu_metrics": {},
                 }
         except Exception as e:
+            if isinstance(getattr(e, "reason", None), ConnectionRefusedError):
+                self._refused_at.clear()  # it has ended; the next one there may take another length
             return {
                 "live": False,
                 "adapter": self.name,
@@ -3975,7 +3986,20 @@ class OpenAIFallbackAdapter:
         for item in items:  # an adapter (LoRA) is as large as its model
             if item.get("parent"):
                 sizes[str(item.get("id") or "")] = sizes[str(item.get("id") or "")] or sizes.get(str(item["parent"]))
+        for model, (listed, takes) in list(self._refused_at.items()):
+            if sizes.get(model) == listed:
+                sizes[model] = takes
+            else:
+                self._refused_at.pop(model, None)  # started again with another size
         self._sizes = sizes
+
+    def _note_refusal(self, model: str, takes: int) -> None:
+        """A server can take less than its list says (SGLang keeps a part for itself). What it said when it refused holds while it runs."""
+        listed = self._refused_at[model][0] if model in self._refused_at else (self._sizes or {}).get(model)
+        self._refused_at[model] = (listed, takes)
+        if self._sizes is not None:
+            self._sizes = {**self._sizes, model: takes}
+        self._max_model_len, self._max_model_len_probed = takes, True
 
     def _resolve_max_model_len(self, model: str = "") -> Optional[int]:
         """How much this model takes (none named: the usual one of this address). None: the server does not say."""
@@ -4014,22 +4038,10 @@ class OpenAIFallbackAdapter:
         return max(128, chars // 4)
 
     @staticmethod
-    def _parse_context_overflow_max_tokens(err_body: str, requested_max: int) -> Optional[int]:
-        """Extract exact server-permitted completion headroom from vLLM/SGLang HTTP 400 messages."""
-        import re as _re
-
-        m_ctx = _re.search(r"maximum context length (?:is|of) (\d+) tokens", err_body, _re.IGNORECASE)
-        m_inp = _re.search(r"(\d+) (?:tokens from the input messages|input tokens|in the messages)", err_body, _re.IGNORECASE)
-        if m_ctx and m_inp:
-            avail = int(m_ctx.group(1)) - int(m_inp.group(1)) - 128
-            if 1 <= avail < requested_max:
-                return avail
-        m_comp = _re.search(r"supports at most (\d+) completion tokens", err_body, _re.IGNORECASE)
-        if m_comp:
-            avail = int(m_comp.group(1)) - 1024
-            if 1 <= avail < requested_max:
-                return avail
-        return None
+    def _most_for_an_answer(refusal: str) -> int:
+        """When a server refuses only the wish for so long an answer and names the most it gives. 0: it is about something else."""
+        said = re.search(r"supports at most (\d+) completion tokens", refusal, re.IGNORECASE)
+        return int(said.group(1)) if said else 0
 
     def stream_completion(
         self,
@@ -4045,7 +4057,9 @@ class OpenAIFallbackAdapter:
         timeout_s: float = 600.0,
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
         quick: bool = False,
+        can_shorten: bool = False,
     ) -> Iterator[dict[str, Any]]:
+        """`can_shorten`: whoever asks can leave files out and ask again. Then a small model is not left with a few words for its answer."""
         payload = self.build_completion_payload(
             model_id=model_id,
             messages=messages,
@@ -4066,7 +4080,7 @@ class OpenAIFallbackAdapter:
         if srv_ctx and srv_ctx > 0:
             est_prompt = self._estimate_payload_prompt_tokens(payload.get("messages") or [], tools=tools)
             avail = srv_ctx - est_prompt - 1024
-            if self.is_thinking_model and srv_ctx - 1024 < MIN_THINKING_MAX_TOKENS:
+            if self.is_thinking_model and shares_its_window(srv_ctx):
                 floor = 1  # the model holds less than the floor, so it gets all the room it has
                 payload["max_tokens"] = min(int(payload["max_tokens"]), max(1024, avail))  # an estimate; the server corrects it
             elif self.is_thinking_model:
@@ -4116,9 +4130,9 @@ class OpenAIFallbackAdapter:
         refused: Optional[str] = None  # what was wrong with a tool call of the model
 
         resp_ctx = None
-        retried_max = False
-        retried_plain = False
-        for _attempt in range(4 if official else 3):
+        retried_most = retried_max = retried_plain = False
+        service = official or self._service == OPENROUTER  # what it says about length goes to the person in its own words
+        for _attempt in range(5):  # once more for each of the four things that a server may refuse
             if self.is_thinking_model and floor > 1:
                 payload["max_tokens"] = enforce_thinking_max_tokens(
                     int(payload.get("max_tokens") or DEFAULT_THINKING_MAX_TOKENS)
@@ -4141,24 +4155,37 @@ class OpenAIFallbackAdapter:
                         continue
                     if exc.code == 404:  # a model that has ended, above all
                         raise CloudRefusal(OPENAI, payload["model"], exc, err_body.encode(), address=self.base_url, key=self.api_key) from None
-                retry_max = (
-                    self._parse_context_overflow_max_tokens(err_body, int(payload["max_tokens"]))
-                    if exc.code == 400 and err_body and not retried_max
-                    else None
-                )
-                if retry_max is not None and retry_max > 0:
-                    holds = re.search(r"maximum context length (?:is|of) (\d+) tokens", err_body, re.IGNORECASE)
-                    if holds and int(holds.group(1)) - 1024 < MIN_THINKING_MAX_TOKENS:
-                        floor = 1
-                    if self.is_thinking_model and retry_max < floor:
+                asked_for = int(payload["max_tokens"])
+                if exc.code == 400 and (most := self._most_for_an_answer(err_body)):
+                    if not srv_ctx and shares_its_window(most):
+                        floor = 1  # it names no window, only this: SGLang and vLLM mean the length of the model
+                    if not retried_most and 1024 < most < asked_for + 1024 and (most - 1024 >= floor or not self.is_thinking_model):
+                        payload["max_tokens"], retried_most = most - 1024, True
+                        continue
+                    if most - 1024 < floor:
                         raise ValueError(
-                            f"Refusing to drop thinking-model max_tokens to {retry_max} "
-                            f"(< {MIN_THINKING_MAX_TOKENS} hard floor) after HTTP 400 context overflow: "
-                            f"{err_body[:300]}"
+                            f"The model server gives answers of at most {most:,} tokens. A thinking model needs up to {floor:,} for one, thinking included, "
+                            "so nothing was asked. Start the server with a higher limit, or choose another model."
                         ) from None
-                    payload["max_tokens"] = retry_max
-                    retried_max = True
-                    continue
+                elif said := too_long.read(exc.code, err_body, count := self._estimate_payload_prompt_tokens(payload["messages"], tools=tools), asked_for, srv_ctx):
+                    window = said.window or srv_ctx
+                    if said.sure and said.window and said.window != srv_ctx and not service:
+                        self._note_refusal(payload["model"], said.window)
+                    if window and shares_its_window(window):
+                        floor = 1
+                    least = floor if self.is_thinking_model and floor > 1 else window // 4 if window and can_shorten else 1
+                    left = window - said.asked if window and said.asked else 0
+                    if least <= left < asked_for and not retried_max:
+                        payload["max_tokens"], retried_max = max(least, left - 128), True  # the floor itself, if just that fits
+                        continue
+                    if said.sure and not said.asked and not retried_max and 1 < least < asked_for and not service:
+                        payload["max_tokens"], retried_max = least, True  # it names no numbers, and may only have less room for the answer
+                        continue
+                    if (said.sure or retried_plain) and not service:
+                        letters = sum(len(str(m.get("content") or "")) for m in payload["messages"]) + (len(json.dumps(tools, default=str)) if tools else 0)
+                        too_much = too_long.TooLongError(said._replace(window=window), least, letters, count)
+                        too_much.server_said = f"{exc.reason}: {err_body[:400]}"
+                        raise too_much from None
                 extras = [k for k in ("stream_options", "top_k", "min_p", "repetition_penalty", "dpo_scale", "chat_template_kwargs", "reasoning_effort") if k in payload]
                 if exc.code in (400, 422) and extras and not retried_plain:
                     # Not every server takes these: ask once more without them.

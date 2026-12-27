@@ -953,7 +953,7 @@ class TestP012ThinkingOutputFloorGuard(unittest.TestCase):
             ad = OpenAIFallbackAdapter(base_url=srv_bad.url, default_model="igor-tight", is_thinking_model=True)
             with self.assertRaises(ValueError) as ctx:
                 list(ad.stream_completion("igor-tight", [{"role": "user", "content": "hi"}]))
-            self.assertIn("65536", str(ctx.exception))
+            self.assertIn("65,536", str(ctx.exception))
             # Only 1 attempt was made; never silently retried with 40,944!
             self.assertEqual(len(attempts_bad), 1)
             self.assertGreaterEqual(attempts_bad[0], MIN_THINKING_MAX_TOKENS)
@@ -976,7 +976,7 @@ class TestP012ThinkingOutputFloorGuard(unittest.TestCase):
             ad = OpenAIFallbackAdapter(base_url=srv_cap.url, default_model="capped", is_thinking_model=True)
             with self.assertRaises(ValueError) as ctx:
                 list(ad.stream_completion("capped", [{"role": "user", "content": "hi"}]))
-            self.assertIn("65536", str(ctx.exception))
+            self.assertIn("65,536", str(ctx.exception))
             self.assertEqual(len(attempts_cap), 1)
         finally:
             srv_cap.stop()

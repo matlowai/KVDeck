@@ -53,7 +53,7 @@ from kvlink.studio import cuts, git_source
 from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
 from kvlink.front_message import FRONT_MESSAGE
 from kvlink.studio import found_files as by_search
-from kvlink.studio import fetched, last_step, whole_or_part
+from kvlink.studio import fetched, last_step, too_long, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.refused_call import MOST_REFUSALS
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
@@ -700,6 +700,7 @@ class StudioKernel:
         self._own_work = at_once.OwnWork()  # what questions that come together have in common is done once
         self._used: dict[str, int] = {}  # brick -> a number that grows: loaded, edited, named in a question, read by the agent
         self._needed_now: dict[Any, set[str]] = {}  # question being asked -> bricks that must not leave meanwhile
+        self._left_out_of: dict[str, tuple[frozenset[tuple[str, str]], too_long.LeftOut]] = {}  # conversation -> what was loaded at its last question, and what stayed out of it
         self._too_much: dict[Any, set[str]] = {}  # question being asked -> bricks that it needs and that do not fit; they do not come back for it
         self._room_moves = 0  # grows when files leave a full card or come back
         self._stay: set[str] = set()  # brought back by the person with Undo: they do not leave by themselves again
@@ -6188,6 +6189,74 @@ class StudioKernel:
         if takes_own_sampling(adapter):
             kwargs.setdefault("own_sampling", self.own_sampling)
         yield from adapter.stream_completion(**kwargs)
+
+    @staticmethod
+    def _may_be_left_out(bricks: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        """Loaded files and results of tools. The map of names and the notes are small, and stay."""
+        return [b for b in bricks if b.get("tier") not in ("T0", "W0")]
+
+    def _least_for_question(
+        self, bricks: Sequence[Mapping[str, Any]], question: str, named: Collection[str], read: Collection[str], view: CallerView, only_best: bool = False,
+    ) -> list[Mapping[str, Any]]:
+        """These bricks, the one that matters least for this question first (`too_long.in_order`). `only_best`: only the one with the file
+        that the search puts first among the loaded ones, if it is one of these."""
+        try:
+            hits = self.mem_search_query(question, top_k=1_000_000, view=view)["hits"]
+        except Exception:  # without the search the last use decides
+            hits = []
+        with self._lock:
+            used = dict(self._used)
+        places = {f: i for i, f in enumerate(dict.fromkeys(str(h["path"]) for h in hits))}
+        if only_best:
+            loaded = self.loaded_files(view)
+            first = next((f for f in places if f in loaded), None)
+            return [b for b in bricks if first in too_long.files_of(b)]
+        return too_long.in_order(bricks, named, read, places, used)
+
+    def _loaded_now(self) -> frozenset[tuple[str, str]]:
+        with self._lock:
+            return frozenset((str(b["id"]), str(b.get("content_hash") or len(str(b.get("content") or "")))) for b in self.active_bricks if _files_of(b))
+
+    def _same_left_out(self, tid: str, left_out: too_long.LeftOut, question: str, named: Collection[str], view: CallerView) -> None:
+        """Begin without the files that stayed out of the last question of this conversation, unless this one needs one of them or others are loaded now."""
+        loaded, before = self._left_out_of.get(tid, (None, None))
+        if before is None or not before.bricks or loaded != self._loaded_now() or set(before.files()) & set(named):
+            return
+        best = self._least_for_question(list(before.bricks.values()), question, (), (), view, only_best=True)
+        if not best:
+            left_out.go_on_from(before)
+
+    @staticmethod
+    def _without_left_out(adapter: Any, mount_info: dict[str, Any], left_out: Collection[str]) -> dict[str, Any]:
+        """For a server that gets the files as text: the same joined bricks without these."""
+        stay = [m for m in mount_info.get("brick_meta") or [] if m["id"] not in left_out]
+        if not left_out or len(stay) == len(mount_info.get("brick_meta") or []):
+            return mount_info
+        ids = [m["helios_brick_id"] for m in stay]
+        said = adapter.mount_bus(ids) if ids else {"checkpoint_id": None, "total_tokens": 0, "total_pages": 0}
+        return {**mount_info, **{k: said[k] for k in ("checkpoint_id", "total_tokens", "total_pages")}, "brick_meta": stay, "helios_brick_ids": ids}
+
+    def _if_it_fits(
+        self, stream: Iterator[dict[str, Any]], left_out: too_long.LeftOut, composed: Mapping[str, Any], question: str, found: str,
+    ) -> Optional[Iterator[dict[str, Any]]]:
+        """The stream once its first event is here. None: the server takes no question this long. Then some files stay out; ask again."""
+        try:
+            first = next(stream, None)
+        except too_long.TooLongError as exc:
+            bricks = self._may_be_left_out(composed["bricks"])
+            if left_out.leave(exc, bricks, lambda b: len(_format_brick_body(b))):
+                return None
+            sent = {too_long.TALK: int(composed.get("talk") or 0), too_long.QUESTION: len(question), too_long.FOUND: len(found)}
+            sent[too_long.OWN] = exc.letters - sum(sent.values())
+            exc.args = (exc.words(sent, without=len(left_out.bricks)),)
+            raise
+
+        def go_on() -> Iterator[dict[str, Any]]:
+            if first is not None:
+                yield first
+                yield from stream
+
+        return go_on()
 
     def _opened(
         self, stream: Iterator[dict[str, Any]], *, last: bool, tries: int, turn: full_card.Turn,
@@ -14411,6 +14480,7 @@ class StudioKernel:
             if tid not in self.threads:
                 raise KeyError(f"Unknown thread: {tid}")
             gone = self.threads.pop(tid)
+            self._left_out_of.pop(tid, None)
             self._fronts.forget_thread(tid)
             if not self.threads:
                 fallback = self.create_thread(title="Main Workbench", select=True, project_id=self.active_lens_id)
@@ -15731,6 +15801,7 @@ class StudioKernel:
         system_prompt_override: Optional[str] = None,
         history: Optional[Sequence[Mapping[str, Any]]] = None,
         text_line: str = "",
+        left_out: Collection[Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
         """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
 
@@ -15739,7 +15810,7 @@ class StudioKernel:
 
         P0.1: When `context_mode="legacy"` (or `"legacy_linear"`), composes a genuine append-only
         linear conversation message array with zero `.kvb` brick wrapping or turn paging.
-        `text_line` stands in front of the files that go as text.
+        `text_line` stands in front of the files that go as text. `left_out`: loaded bricks that have no room in this question.
         """
         tid = thread_id or self.active_thread_id
         eff_view = self._effective_chat_view(tid, view=view)
@@ -15766,7 +15837,7 @@ class StudioKernel:
             with self._lock:
                 thr = self.threads.get(tid) or {}
                 linear_turns = stopping.as_told((thr.get("turns") or []) if history is None else history)
-            linear_turns, behind, left_out = old_answers.without_hidden(self, linear_turns, eff_view)
+            linear_turns, behind, left_out_line = old_answers.without_hidden(self, linear_turns, eff_view)
             tools_section = self._build_tools_prompt_block() if enable_tools else ""
             messages: list[dict[str, Any]] = []
             sys_chunks = [c for c in (ephemeral_system_text, tools_section.strip()) if c]
@@ -15785,7 +15856,8 @@ class StudioKernel:
                 "user_tail": cur_user,
                 "messages": messages,
                 "behind": behind,
-                "left_out_line": left_out,
+                "left_out_line": left_out_line,
+                "talk": sum(len(str(m["content"])) for m in messages[bool(sys_chunks):-1]),
             }
 
         eff_auto_page = self.auto_page_turns if auto_page_turns is None else bool(auto_page_turns)
@@ -15798,11 +15870,13 @@ class StudioKernel:
             else:
                 active_turns = stopping.as_told([t for t in ((thr.get("turns") or []) if history is None else history) if not t.get("paged_out")])
             tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
-        active_turns, behind, left_out = old_answers.without_hidden(self, old_answers.as_told(self, active_turns, eff_view, tid), eff_view)
+        active_turns, behind, left_out_line = old_answers.without_hidden(self, old_answers.as_told(self, active_turns, eff_view, tid), eff_view)
         foreign = [eid for eid, ent in self.graph.entities.items() if (ent.meta or {}).get("thread_id") not in (None, tid)]
         tombstones = [t for t in tombstones if not any(f"({eid})" in t for eid in foreign)]
 
         cur_bricks = self.filter_bricks_for_view(raw_bricks, eff_view, include_auto_t0=True)
+        no_room = [b for b in cur_bricks if any(b["id"] == o["id"] for o in left_out)]
+        cur_bricks = [b for b in cur_bricks if b not in no_room]
         t0_brick = next((b for b in cur_bricks if b.get("tier") == "T0"), None)
         brick0_text = str(t0_brick.get("content") or "") if t0_brick else ""
 
@@ -15823,6 +15897,8 @@ class StudioKernel:
         tools_section = self._build_tools_prompt_block() if enable_tools else ""
 
         os_table = self._build_live_os_memory_table(eff_view, [b for b in cur_bricks if not self._is_auto_anchor(b)])
+        if names := [str(f) for b in no_room for f in too_long.files_of(b)]:
+            os_table = f"{os_table.rstrip()}\n{full_card.put_aside_line(names, 'read_workspace_file')}\n\n"
         # Right before the question: a brick remembers the order it was compiled in, this says the order now.
         names = [
             str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
@@ -15863,7 +15939,8 @@ class StudioKernel:
             "messages": messages,
             "kept_at": kept_start.usable(user_tail, kept_at),
             "behind": behind,
-            "left_out_line": left_out,
+            "left_out_line": left_out_line,
+            "talk": len(hist_section),
         }
 
     def _read_directly(
@@ -16062,6 +16139,9 @@ class StudioKernel:
         final_answer = ""
         last_stats: dict[str, Any] = {}
         asker = after_edit.Asker()
+        left_out = too_long.LeftOut(lambda bricks: self._least_for_question(bricks, cleaned_msg, named, found_files, chat_view))
+        if use_native_kv and answerer is None:
+            self._same_left_out(tid, left_out, cleaned_msg, named, chat_view)
         second_note: dict[str, Any] = {}  # filled when the second reader is wanted
         last_round_mount_info: dict[str, Any] = {
             "bus_revision": self.bus_revision,
@@ -16113,8 +16193,9 @@ class StudioKernel:
                 )
                 told: list[tuple[str, dict[str, Any]]] = []  # in its turn: said when the server has begun
                 early: list[tuple[str, dict[str, Any]]] = []  # else as soon as the question is put together
+                left_out_before = left_out.times  # asking again without some files is no attempt that failed
                 for attempt in itertools.count():
-                    if attempt >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
+                    if attempt - left_out.times + left_out_before >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
                         self.perf.abort_stream(stream_req_id)
                         raise RuntimeError(
                             "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
@@ -16138,6 +16219,7 @@ class StudioKernel:
                                     for_question=True,
                                     asker=asker,
                                 )
+                        mount_info = self._without_left_out(active_adapter, mount_info, left_out.bricks)
                         with self._looking(looked):
                             files |= self.loaded_files(chat_view, but=files)  # some may have come back
                         pinned_bus_rev = int(mount_info.get("bus_revision", self.bus_revision))
@@ -16201,6 +16283,7 @@ class StudioKernel:
                             soul_preset=soul_preset,
                             system_prompt_override=system_prompt_override,
                             text_line=after_edit.SOME_LINE if asker.some and use_native_kv else "",
+                            left_out=left_out.bricks.values(),
                             **so_far,
                         ) if answerer is None else cloud_chat.compose(
                             self, cleaned_msg, answerer, thread_id=tid, view=chat_view, named=named, enable_tools=enable_tools,
@@ -16252,6 +16335,8 @@ class StudioKernel:
                     }
                     try:
                         sig_params = inspect.signature(active_adapter.stream_completion).parameters
+                        if use_native_kv and "can_shorten" in sig_params:
+                            stream_kwargs["can_shorten"] = bool(self._may_be_left_out(cur_bricks))
                         if "loop_detector_profile" in sig_params or any(
                             p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
                         ):
@@ -16279,11 +16364,20 @@ class StudioKernel:
                             stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
                             if stream_kwargs.get("brick_ids"):
                                 stream = self._opened(reader.watch(stream), last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1, turn=turn)
+                            else:
+                                stream = self._if_it_fits(stream, left_out, composed, cleaned_msg, tool_transcript)
                             if stream is not None:
                                 break
                 turn.give_back()
                 if work is not None and most_rounds == 1:  # its only question is on its way
                     work.over()
+                if use_native_kv and answerer is None:
+                    self._left_out_of[tid] = (self._loaded_now(), left_out)
+                if left_out.bricks:
+                    loaded = self.loaded_files(chat_view)
+                    without = left_out.without(loaded, read_files) or without
+                    if line := left_out.line(loaded):
+                        told.append(("card_full", {"text": line}))
                 yield from told
                 rests_on |= {*composed["behind"], *composed.get("files", ()), *read_files, *(f for b in cur_bricks for f in _files_of(b)), *self.files_joined(chat_view, gpu_ids)}
                 round_stats: dict[str, Any] = {}
@@ -16556,6 +16650,7 @@ class StudioKernel:
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         read_now = self.in_the_project(files_read_by(tname, targs, tres.get("result"))) if tres.get("ok") else set()
                         found_files |= read_now
+                        left_out.read_again(read_now if tname in fetched.READERS else ())
                         if not is_ephemeral:
                             self._know_again(read_now)
                         yield ("tool_result", tres)
@@ -16678,7 +16773,7 @@ class StudioKernel:
                 if is_ephemeral or tid not in self.threads or not (tool_calls_log or shown_rounds or "".join(content_acc).strip()):
                     raise
                 broken = exc  # below the turn is kept with what was said and done, and then whoever asked hears of the error
-                end = f"(An error ended this answer: {(' '.join(str(exc).split()) or type(exc).__name__).rstrip('.')}. Ask again, or say \"go on\".)"
+                end = f"(This answer ended here. {exc})" if isinstance(exc, too_long.TooLongError) else f"(An error ended this answer: {(' '.join(str(exc).split()) or type(exc).__name__).rstrip('.')}. Ask again, or say \"go on\".)"
                 final_answer = "\n\n".join(filter(str.strip, [*shown_rounds, "".join(content_acc), end]))
             cancelled = broken is None  # Stop has ended what was waited for
             self.perf.abort_stream(stream_req_id)

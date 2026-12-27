@@ -25,8 +25,8 @@ class CardFullError(ServerBusyError):
         RuntimeError.__init__(self, text)
 
 
-def put_aside_line(names: list[str]) -> str:
-    return PUT_ASIDE + "; ".join(map(shown_name, names[-MOST_NAMES:])) + (f"; and {len(names) - MOST_NAMES} more" if len(names) > MOST_NAMES else "")
+def put_aside_line(names: list[str], reader: str = "read_file") -> str:
+    return PUT_ASIDE.replace("read_file", reader) + "; ".join(map(shown_name, names[-MOST_NAMES:])) + (f"; and {len(names) - MOST_NAMES} more" if len(names) > MOST_NAMES else "")
 
 
 def left_out_text(names: Sequence[str]) -> str:

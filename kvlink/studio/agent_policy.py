@@ -15,6 +15,7 @@ Architecture grounded in Mythos 5.2's 2026-12-10 review:
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import inspect
 import itertools
@@ -56,7 +57,7 @@ from kvlink.studio.coding_tools import (
 )
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio import second_try as second
-from kvlink.studio import at_once, fetched, mailbox, stopping
+from kvlink.studio import at_once, fetched, mailbox, stopping, too_long
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
@@ -2093,6 +2094,34 @@ class KVOSPolicy:
         if left and getattr(self.kernel.adapter, "supports_kv_bricks", False):
             self.kernel.tell_aside(left)
 
+    def takes_less(self, exc: too_long.TooLongError) -> bool:
+        """The server has refused the request for its length. Its numbers hold from now on: files leave and the talk is folded until it
+        fits by them. False: there is nothing more that could leave."""
+        window, before = exc.window or (self.room.context if self.room else 0), self._size_now()
+        if not window:
+            return False
+        room = Room.of(window, thinking=exc.answer >= MIN_THINKING_MAX_TOKENS)
+        if self.room is not None and room.prompt >= self.room.prompt:  # that was known already, and the estimate was too low
+            less = exc.over or self.room.prompt // 4
+            room = dataclasses.replace(self.room, prompt=max(1, self.room.prompt - less), files=max(0, self.room.files - less))
+        self.room, self.n_ctx, self._fold_by_room = room, min(self.n_ctx, room.context), self.compact_scope == "prompt"
+        self.output_floor = min(self.output_floor, room.answer)
+        for _ in self.make_room():
+            pass
+        if self.session_tail:
+            self.fold_talk()
+        self._opening_user_text = None
+        return self._size_now() < before
+
+    def what_fills(self, exc: too_long.TooLongError) -> dict[str, int]:
+        """The parts of a request that does not fit, in letters."""
+        sent = {too_long.TALK: sum(len(str(m.get("content") or "")) for m in self.session_tail), too_long.QUESTION: len(self.user_request)}
+        return {**sent, too_long.OWN: exc.letters - sum(sent.values())}
+
+    def _size_now(self) -> int:
+        """Letters of what could leave."""
+        return sum(len(str(b.get("content") or "")) for b in self._loaded_bricks()) + sum(len(str(m.get("content") or "")) for m in self.session_tail)
+
     def _that_fit(self, in_use: set[str]) -> set[str]:
         """Without the files that were put aside and for which the context has no room, also when files that this run does not need go."""
         with self.kernel._lock:
@@ -2555,7 +2584,7 @@ class CodingAgentRunner:
                 self.behind |= {*req.files, *self.toolbox.read_files, *self.kernel.files_joined(view, req.joined)}
                 return self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, since=since, **kwargs)
 
-            stream = send(req)
+            stream, begun = send(req), []
             try:
                 turn = Turn(getattr(self.kernel, "_room_lock", None))
                 try:
@@ -2579,9 +2608,24 @@ class CodingAgentRunner:
                         now = {"messages": req.messages, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
                         kwargs = {**kwargs, **{key: v for key, v in now.items() if key in kwargs}}
                         stream = send(req)
+                    while not kwargs.get("brick_ids"):  # files as text: the server says how much it takes
+                        try:
+                            first = next(stream, None)
+                            begun = [] if first is None else [first]
+                            break
+                        except too_long.TooLongError as exc:
+                            if not isinstance(self.policy, KVOSPolicy) or expired():
+                                raise
+                            if not self.policy.takes_less(exc):
+                                exc.args = (exc.words(self.policy.what_fills(exc), without=len(self.policy.put_aside)),)
+                                raise
+                            self.policy.cumulative_prompt_tokens -= req.prompt_tokens
+                            req = self.policy.compose()
+                            kwargs = {**kwargs, "messages": req.messages, **({"checkpoint_id": req.checkpoint_id} if "checkpoint_id" in kwargs else {})}
+                            stream = send(req)
                 finally:
                     turn.give_back()
-                for event in stream:
+                for event in itertools.chain(begun, stream):
                     if expired():
                         return
                     yield event
@@ -2870,6 +2914,10 @@ class CodingAgentRunner:
                 for line in getattr(self.kernel, "room_told", [])[room_seen:]:  # the server had no room for this request
                     yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "card_full", "honest_label": line["text"], **line})
                 room_seen = len(getattr(self.kernel, "room_told", []))
+                left_out = getattr(self.policy, "left_out", [])
+                if set(left_out) - told_left_out:  # the server took less than was reckoned
+                    yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": list(left_out), "honest_label": left_out_text(left_out)})
+                    told_left_out |= set(left_out)
                 if self._aborted:
                     yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                     break

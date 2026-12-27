@@ -94,6 +94,14 @@ def compiles(k: StudioKernel, act: Callable[[], Any]) -> int:
     return sum(what == "compile" for what, _ in k.server.log)
 
 
+def sleeps(k: StudioKernel) -> None:
+    """It does not look after its kept files any more. A look that runs already comes to its end first: it can still let files go."""
+    k.kept.look = lambda: None  # type: ignore[method-assign]
+    k.kept._end.set()
+    if k.kept._thread:
+        k.kept._thread.join()
+
+
 def take_out(k: StudioKernel, names: list[str]) -> None:
     for n in names:
         k.evict_brick(k.ids[n], exact_only=True)
@@ -156,7 +164,8 @@ def test_files_that_are_read_find_room_without_a_refusal(k: StudioKernel) -> Non
 def test_no_place_for_a_state_though_pages_are_free(start: Any, who: str) -> None:
     """Seen on the real server with 11,000 of 86,720 pages free: a new file could not be stored."""
     a, k = start("a"), start("b", files=20)
-    a.kept.look = k.kept.look = lambda: None
+    sleeps(a)
+    sleeps(k)
     take_out(k if who == "we" else a, FILES[:12] if who != "nobody" else [])
     k.server.scattered = full_card.Room(k.server.metrics()).free + 2 * FILE
     (k.workspace_root / "new.py").write_text("new_leaf = 1  # it grows by the river\n" * 270, encoding="utf-8")
@@ -273,7 +282,7 @@ def test_a_second_kvdeck_takes_what_nobody_uses_before_it_puts_a_file_away(start
     take_out(a, FILES[:20])
     room = full_card.Room(b.server.metrics())
     leave_free(b, room.for_bricks(b._files_on_card()) + room.for_answer(262_144) - 5 * 2 * FILE)
-    a.kept.look = lambda: None  # it sleeps
+    sleeps(a)
     assert not lines(ask(b)) and loaded(b) == FILES[:10] and not aside(b)
     a_has = [n for n in FILES if any(h in a.server.held for h, key in a.adapter._id_to_key.items() if key[0] == a.ids[n])]
     assert set(FILES[20:]) <= set(a_has) and 10 <= len(a_has) < 40
@@ -287,7 +296,7 @@ def test_doubles_and_lost_ones_in_the_notes_are_not_taken_for_room(start: Any) -
     """Two notes name the same bricks, and most of what they name is gone. What counts is what the server has free afterwards."""
     a, b = start("a"), start("b", files=10)
     take_out(a, FILES[:20])
-    a.kept.look = lambda: None
+    sleeps(a)
     ours = a.kept.handles()
     for h in ours[:15]:
         del a.server.held[h]
@@ -306,7 +315,7 @@ def test_doubles_and_lost_ones_in_the_notes_are_not_taken_for_room(start: Any) -
 def test_pages_are_those_of_the_server(start: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     a, b = start("a", files=12), start("b", files=4)
     take_out(a, FILES[:10])
-    a.kept.look = lambda: None
+    sleeps(a)
     said = {**b.server.metrics(), "flare_kv_page_tokens": 128, "flare_cached_kv_pages_pinned": 1_000}
     room = full_card.Room(said)
     assert b.kept.for_all(room) - room.for_answer(262_144) == 1_000 - 10 * FILE // 2
@@ -364,7 +373,7 @@ def test_switched_off_a_file_leaves_at_once(k: StudioKernel) -> None:
 @pytest.mark.parametrize("by", ["its own reckoning", "a whole turn"])
 def test_the_coding_agent_takes_it_too_before_a_loaded_file(k: StudioKernel, by: str) -> None:
     take_out(k, FILES[:32])
-    k.kept.look = lambda: None
+    sleeps(k)
     list(k.run_coding_agent_turn("hello", auto_approve_writes=True))  # its own opening: other bricks
     n, policy = len(k.kept.handles()), KVOSPolicy(k, [], room_ctx=1_000_000)
     assert n >= 32 and loaded(k) == FILES[32:]

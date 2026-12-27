@@ -117,7 +117,7 @@ def in_words(adapter: Any, exc: Exception) -> str:
 
     from kvlink.studio.cloud_models import redact_secrets
 
-    said = redact_secrets(str(exc), adapter.api_key)
+    said = redact_secrets(str(getattr(exc, "server_said", "") or exc), adapter.api_key)
     if isinstance(exc, (OSError, urllib.error.URLError)) and not isinstance(exc, urllib.error.HTTPError):
         said = f"{adapter.answers_as['name']} could not be reached: {redact_secrets(str(getattr(exc, 'reason', exc)), adapter.api_key)}"
     return f"{said.rstrip().rstrip('.')}. No other model has answered in its place."
