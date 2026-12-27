@@ -85,7 +85,7 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
     lines = [f"{shown_name(name)} is forgotten: it is not loaded or parked any more, and not on the model server. {STAYS}"]
     if left := list(owed_here(rt).values()).count(name):
         lines = [f"{shown_name(name)} is out of this chat: it is not loaded or parked any more. But {left} {'piece' if left == 1 else 'pieces'} with its text may still be on the model server, "
-                 "because it did not answer or an answer is being written. It is tried again with every question, and with /forget {shown_name(name)}. {STAYS}"]
+                 f"because it did not answer or an answer is being written. It is tried again with every question, and with /forget {shown_name(name)}. {STAYS}"]
     why = "" if not_written else rt.talk_place.theirs()
     if why:
         lines.append(not_heard(name, why))

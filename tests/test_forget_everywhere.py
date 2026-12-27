@@ -369,6 +369,7 @@ def test_the_older_chat_does_not_call_it_done_when_the_server_is_away(two: Any) 
         rt.mount_file_text(name, (two.ws / name).read_text())
     said = forget(rt)["output"]
     assert two.stored() and "not on the model server" not in said and "did not answer" in said
+    assert "and with /forget s.txt. The file itself stays on the disk" in said and "{" not in said
     adapter.refuses = False
     two.asks(rt)
     assert not two.stored()
