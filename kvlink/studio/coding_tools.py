@@ -268,6 +268,9 @@ class ChangedSince(Exception):
         super().__init__(f"{shown_name(rel)} was changed after the question, so the yes does not hold for it. Nothing was written. Read it again, then ask again.")
 
 
+ELSEWHERE = "not by you"
+# A model has taken a line that the person had just added for something smuggled in, and left it out when it wrote the file anew.
+SOMEBODY_ELSE = "The person you work for, or a program of theirs, has changed it while you work. Read it again before you write to it, and keep what they have put in or taken out, unless your task says otherwise."
 THE_LOADED_ONE = "The loaded text of it in front of you is the old one."
 
 
@@ -708,7 +711,7 @@ class CodingToolbox:
                         committer=by,
                         new_signature=ast_sig or f"classification={classification} hash={new_hash}",
                         blind_mode=False,
-                        preserved_work_note=f"{THE_LOADED_ONE} read_file gives the new one." if only_loaded else "Your orthogonal work stands. Re-read changed spans if needed.",
+                        preserved_work_note=f"{THE_LOADED_ONE} read_file gives the new one." if only_loaded else SOMEBODY_ELSE if by == ELSEWHERE else "Your orthogonal work stands. Re-read changed spans if needed.",
                     )
                 )
 
@@ -738,7 +741,7 @@ class CodingToolbox:
         new = [f for f, st in now.items() if (f in self._knows if f not in was else st != was[f]) and self._may_see(f, view)]
         changed = [f for f in new if now[f] and (f not in self._knows or self._changed_by_others(f, self._text_now(f)))]
         gone = sorted(f for f in new if now[f] is None and self._knows.get(f) != "" and not (self.workspace_root / f).exists())
-        told = self._sync_external_mutations({f: was.get(f) or (0, 0) for f in changed}, {f: now[f] for f in changed}, loaded, by="not by you")
+        told = self._sync_external_mutations({f: was.get(f) or (0, 0) for f in changed}, {f: now[f] for f in changed}, loaded, by=ELSEWHERE)
         self._knows.update(dict.fromkeys(gone, ""))
         return {**told, "deleted": gone, "notices": [
             *told["notices"], *(f"[file_deleted {shown_name(f)} · not by you]\nIt is not on the disk any more. Its text in front of you is from before.\n" for f in gone)]}
