@@ -10472,6 +10472,7 @@ class StudioKernel:
             if not target:
                 return {"ok": False, "error": f"Brick not found: {brick_id}"}
             target["pinned"] = bool(pinned)
+            target.pop("pinned_by", None)  # an agent says it anew
             if pinned:
                 target.pop("fetched", None)
             if pinned and target.get("tier") == "T3":

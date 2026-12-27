@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **An agent can take out a file that it has pinned itself.** It stayed loaded before, as if it were yours. And an agent that names a folder is told that it is one.
 - **Agents can write empty files, and change several lines at once in files with the line ends of Windows.** Both were refused. The file keeps its line ends.
 - **Agents hear no names of files that you have hidden since.** The list of steps, the answer of Undo and the line about what a command changed named files that were hidden after they had been loaded or changed. Agents now read "A step on a loaded file" there. You see all names as before.
 - When a model could not be loaded, "The server said:" names the reason first, without the steps before it that went well.

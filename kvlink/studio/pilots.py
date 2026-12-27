@@ -577,7 +577,7 @@ class Pilots(Work):
             return self._answer_question(agent, a)
         with self._loading, self.k.steps_of_an_agent(by=agent.name, who=who, aside=False):
             if action == "pin":
-                return self._pin(path, a.get("on") is not False)
+                return self._pin(who, path, a.get("on") is not False)
             if action == "load_part":
                 return self._load(agent, path, (a["from"], a["to"]))
             return self._load(agent, path) if action == "load" else self._unload(agent, path)
@@ -602,6 +602,9 @@ class Pilots(Work):
         except CutUnclear:
             raise No("Something was cut out of this file, and the place of the cut is not clear. The person has to look at it in KVDeck.") from None
         except (AccessDeniedByGuardrail, OSError, ValueError):  # the same words for a hidden file and for one that is not there
+            view = self.view(agent)
+            if path and self.k.list_files(prefix=f"{path.rstrip('/')}/", actor=view.principal, view=view, include_hashes=False) and (self.k.workspace_root / path).is_dir():
+                raise No(f"{shown_name(path)} is a folder. `list` with the name {path.rstrip('/')}/ shows its files; take them one by one.") from None
             raise No(NOT_THERE) from None
 
     def _loaded(self, agent: Party) -> list[dict[str, Any]]:
@@ -726,6 +729,8 @@ class Pilots(Work):
         """This agent lets go. True if the file left with that."""
         bid, alone = str(brick["id"]), self.holders(str(brick["id"]), who) == ["you"]
         if alone:
+            if brick.get("pinned_by") == who:  # its own pin goes with it: else the file would stay for good, as one of the person
+                self.k.pin_brick(bid, pinned=False)
             try:
                 # If the person asked nothing meanwhile, it leaves as if it had never been there: else their model is told of a file that was taken out.
                 came = self._came.pop(bid, 0.0)
@@ -739,12 +744,14 @@ class Pilots(Work):
         self._show()
         return alone
 
-    def _pin(self, path: str, on: bool) -> tuple[str, dict[str, Any]]:
+    def _pin(self, who: str, path: str, on: bool) -> tuple[str, dict[str, Any]]:
         there = self._brick(path)
         if there is None:
             raise No(f"{shown_name(path)} is not loaded.")
-        was = bool(there.get("pinned"))
+        was, by = bool(there.get("pinned")), there.get("pinned_by")
         self.k.pin_brick(str(there["id"]), pinned=on)
+        if on and (not was or by):
+            there["pinned_by"] = who
         if was != on:
             self.k._push_undo("kv_pin", f"{'Pinned' if on else 'Unpinned'} {path}", {"brick_id": str(there["id"]), "pinned": was}, [path])
         return f"{shown_name(path)} {'stays loaded, also when the card is full' if on else 'can leave a full card again'}.", {"path": path, "pinned": on}
