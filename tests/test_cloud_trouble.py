@@ -42,7 +42,7 @@ class Trouble(StudioWay, DaemonWay):
 
     def one_shot(self, rt: KVOSRuntime, mode: str = "text") -> str:
         out = io.StringIO()
-        cli.run_one_shot(rt, "What is 2 + 2?", mode=mode, stdout=out)
+        cli.run_one_shot(rt, "What is 2 + 2?", mode=mode, stdout=out, stderr=out)
         return out.getvalue()
 
 

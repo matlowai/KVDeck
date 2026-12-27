@@ -75,7 +75,7 @@ class TestRedirect(Case):
                 out = io.StringIO()
                 rt = self.start(*AT_HOME)
                 rt.adapter.base_url, rt.adapter.api_key = at, key
-                cli.run_one_shot(rt, "Hi", stdout=out)
+                cli.run_one_shot(rt, "Hi", stdout=out, stderr=out)
                 self.assertEqual("Four." in out.getvalue(), follows, out.getvalue())
                 self.assertEqual(any("there" in path for path, _ in got), follows)
                 self.assertFalse([1 for path, sent in got if path.startswith("localhost") and sent])
@@ -171,7 +171,7 @@ class TestVariable(Case):
 class TestChat(Case):
     def chat(self, *args: str, models: Any = ("at-home",), command: Any = ("chat",)) -> tuple[list[tuple[str, str, str]], str]:
         """`kvdeck chat` beside a server at home that the search finds (`models=None`: it finds none): where the question went, and
-        what was said about it. `--dry-run` must name the same address and the same model."""
+        what was said about it. (That nobody answers there is said too, and left out here.) `--dry-run` must name the same address and the same model."""
         found = DiscoveredBackend(url=HOME, kind="openai_compat", tier="text_api", reachable=models is not None, models=tuple(models or ()),
                                   default_model=models[0] if models else None, source="auto_probe" if models is not None else "fallback")
         real, err = cli.discover_backend, io.StringIO()
@@ -192,7 +192,7 @@ class TestChat(Case):
                     self.assertTrue(told["model"].endswith(out[0][2]), told["model"])
                 if out[0][0] == HOME and any(a.startswith("openai/") for a in args):
                     self.assertEqual(told["model"], out[0][2])
-        return list(dict.fromkeys(out)), err.getvalue()
+        return list(dict.fromkeys(out)), err.getvalue().partition("Tried ")[0]
 
     def test_a_typed_service_wins_over_the_search(self) -> None:
         for args, want in (

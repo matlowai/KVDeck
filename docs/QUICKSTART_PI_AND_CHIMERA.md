@@ -17,7 +17,7 @@ pip install -e .
 
 ## Tier 0 — Works Today on ANY OpenAI-Compatible Backend
 
-**As text only**, KVDeck talks to any server with OpenAI's chat format. `--backend auto` looks for one on the ports 18091, 18820 (SGLang), 8000 (vLLM), 8080 (`llama.cpp`) and 11434 (Ollama, not tested). It does not look on 8010, where our Flare fork runs in the README, so give that address: `--backend http://127.0.0.1:8010`. Even without stored files, `kvdeckd` transparently provides Two-Plane Prefix-Lock, `.kvcore/` Souls, `RetconShear (B10)`, `CrossCheck (B4/B9)`, progressive-disclosure MCP Tool Experts (zero `T0` bloat), `<think>` loop rescue, and blind `/check` red-teaming.
+**As text only**, KVDeck talks to any server with OpenAI's chat format. Without `--backend`, `kvdeck` and `kvdeck chat` look for one on this computer: on the ports 8010 (our Flare fork, as in the README), 18091, 18820 (SGLang), 8000 (vLLM), 8080 (`llama.cpp`), 11434 (Ollama, not tested), 18095 and 8095 (our own `llama.cpp` build), and 1234 (LM Studio, not tested). The first that answers is taken. Even without stored files, `kvdeckd` transparently provides Two-Plane Prefix-Lock, `.kvcore/` Souls, `RetconShear (B10)`, `CrossCheck (B4/B9)`, progressive-disclosure MCP Tool Experts (zero `T0` bloat), `<think>` loop rescue, and blind `/check` red-teaming.
 
 ### 1. Run the 3-Second Boot Canary (Sensor #1)
 

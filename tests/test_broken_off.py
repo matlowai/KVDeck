@@ -166,7 +166,7 @@ def terminal(server: Server, tmp_path: Path) -> Iterator[KVOSRuntime]:
 @pytest.mark.parametrize("end", [FULL, CUT, ""])
 def test_the_terminal(terminal: KVOSRuntime, server: Server, tmp_path: Path, loop: bool, end: str) -> None:
     server.replies, out = [RUN + end], io.StringIO()
-    assert cli.run_one_shot(terminal, "Hi", agent_loop=loop, stdout=out) == 2
+    assert cli.run_one_shot(terminal, "Hi", agent_loop=loop, stdout=out, stderr=out) == 2
     assert out.getvalue().startswith("I write.") and out.getvalue().count(CLOSED) == 1
     assert len(server.asked) == 1 and not (tmp_path / "ran.txt").exists()
     kept = terminal.session_tree.nodes[terminal.session_tree.head_id]
@@ -175,7 +175,7 @@ def test_the_terminal(terminal: KVOSRuntime, server: Server, tmp_path: Path, loo
 
 def test_the_terminal_after_a_tool_has_run(terminal: KVOSRuntime, server: Server, tmp_path: Path) -> None:
     server.replies, out = [RUN + piece("tool_calls") + DONE, HALF + FULL], io.StringIO()
-    assert cli.run_one_shot(terminal, "Hi", mode="json", stdout=out) == 2
+    assert cli.run_one_shot(terminal, "Hi", mode="json", stdout=out, stderr=out) == 2
     events = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [e["ok"] for e in events if e["type"] == "loop_done"] == [False] and events[-1]["type"] == "error" and CLOSED in events[-1]["error"]
     kept = terminal.session_tree.nodes[terminal.session_tree.head_id]
@@ -193,7 +193,7 @@ def test_the_window_shows_all_that_came(terminal: KVOSRuntime, server: Server) -
 def test_half_a_memory_note_is_not_kept(terminal: KVOSRuntime, server: Server) -> None:
     server.replies = [piece(content='<kv_commit>{"upsert": [{"key": "a", "value": "b"}], "resolve": []}</kv_commit>') + CUT]
     before = terminal.compactor.render_w0_markdown()
-    cli.run_one_shot(terminal, "Hi", stdout=io.StringIO())
+    cli.run_one_shot(terminal, "Hi", stdout=io.StringIO(), stderr=io.StringIO())
     assert terminal.compactor.render_w0_markdown() == before
 
 
@@ -209,7 +209,7 @@ def test_claudes_half_answer_is_kept_as_well(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr("kvlink.studio.adapters.open_here", lambda req, timeout: io.BytesIO("".join(data(**r) for r in rows).encode()))
     rt = KVOSRuntime(tmp_path, adapter, offline=True, enable_time_machine=False)
     try:
-        assert cli.run_one_shot(rt, "Hi", stdout=io.StringIO()) == 2
+        assert cli.run_one_shot(rt, "Hi", stdout=io.StringIO(), stderr=io.StringIO()) == 2
         assert rt.session_tree.nodes[rt.session_tree.head_id].assistant_text.startswith("HALF\n\n")
     finally:
         rt.close()

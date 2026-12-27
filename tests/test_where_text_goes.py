@@ -19,7 +19,8 @@ from unittest import mock
 from test_cloud_first_question import CLAUDE, StudioWay
 from test_cloud_tool_calls import CloudCase
 
-from kvlink.os_core import cli, kvdeckd
+from kvlink.os_core import backend_discovery, cli, kvdeckd
+from kvlink.os_core.backend_discovery import DiscoveredBackend
 from kvlink.os_core.runtime import KVOSRuntime
 from kvlink.os_core.tui import KVDeckTUI
 from kvlink.studio.adapters import AnthropicAdapter, GeminiAdapter, OpenAIFallbackAdapter, create_adapter_from_spec
@@ -34,6 +35,10 @@ CLAUDE_AT_COMPANY = ("--model", "anthropic/company-sonnet", "--backend", COMPANY
 class Talk(CloudCase):
     def setUp(self) -> None:
         super().setUp()
+        nobody = lambda url, **_: DiscoveredBackend(url=url, kind="unreachable", tier="text_api", reachable=False)  # noqa: E731
+        search = mock.patch.object(backend_discovery, "probe_backend", nobody)  # not the servers of the computer that runs the tests
+        search.start()
+        self.addCleanup(search.stop)
         patched = mock.patch.dict(os.environ, KEYS)
         patched.start()
         self.addCleanup(patched.stop)
@@ -71,7 +76,7 @@ class Talk(CloudCase):
 
     def asked(self, rt: KVOSRuntime) -> tuple[str, str, str]:
         with self.caught() as out:
-            cli.run_one_shot(rt, "SECRET-TEXT", stdout=io.StringIO())
+            cli.run_one_shot(rt, "SECRET-TEXT", stdout=io.StringIO(), stderr=io.StringIO())
         self.assertEqual(len(set(out)), 1, out)
         return out[0]
 
@@ -314,7 +319,7 @@ class TestRedirect(Talk):
             rt = self.start("--adapter", service, "--backend", at)
             rt.adapter.health()
             out = io.StringIO()
-            cli.run_one_shot(rt, "Hi", stdout=out)
+            cli.run_one_shot(rt, "Hi", stdout=out, stderr=out)
             self.assertIn(f"It sends on to http://localhost:{server.server_address[1]}/elsewhere. KVDeck does not follow", out.getvalue())
         self.assertEqual(got, [])
         m = StudioWay.manager(mock.Mock(config=self.state / "c"))
@@ -334,7 +339,7 @@ class TestEnd(Talk):
             self.service.edit_rows = rows
             self.service.replies = [["Four."]]
             out = io.StringIO()
-            cli.run_one_shot(self.start("--adapter", "anthropic", "--model", CLAUDE, "--backend", self.service.url), "Hi", stdout=out)
+            cli.run_one_shot(self.start("--adapter", "anthropic", "--model", CLAUDE, "--backend", self.service.url), "Hi", stdout=out, stderr=out)
             self.assertIn("Four.", out.getvalue())
             self.assertEqual("broke off" in out.getvalue(), not whole)
 

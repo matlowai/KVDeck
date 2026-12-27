@@ -52,7 +52,7 @@ def test_the_person_reads_a_line_and_the_model_keeps_the_note(terminal: Any, ser
     if window:
         KVDeckTUI(terminal, stdin=io.StringIO(""), stdout=out, ansi=False).run_turn("Which port?")
     else:
-        cli.run_one_shot(terminal, "Which port?", stdout=out)
+        cli.run_one_shot(terminal, "Which port?", stdout=out, stderr=out)
     said = out.getvalue()
     assert "It is 8080." in said and "kv_commit" not in said and "upsert" not in said and said.count(LINE) == 1
     assert "port: 8080" in terminal.compactor.render_w0_markdown()
@@ -60,7 +60,7 @@ def test_the_person_reads_a_line_and_the_model_keeps_the_note(terminal: Any, ser
 
 def test_a_program_that_asks_gets_both(terminal: Any, server: Server) -> None:  # noqa: F811
     server.replies, out = [piece(content="Yes. " + NOTE) + END + DONE], io.StringIO()
-    cli.run_one_shot(terminal, "Hi", mode="json", stdout=out)
+    cli.run_one_shot(terminal, "Hi", mode="json", stdout=out, stderr=out)
     events = [json.loads(line) for line in out.getvalue().splitlines()]
     assert "".join(e["delta"] for e in events if e["type"] == "content") == "Yes. "
     assert [e["text"] for e in events if e["type"] == "w0_commit"] == [LINE]
@@ -68,11 +68,11 @@ def test_a_program_that_asks_gets_both(terminal: Any, server: Server) -> None:  
 
 def test_an_answer_that_breaks_off_says_nothing_about_a_note(terminal: Any, server: Server) -> None:  # noqa: F811
     server.replies, out = [piece(content="Half. " + NOTE) + CUT], io.StringIO()
-    cli.run_one_shot(terminal, "Hi", stdout=out)
+    cli.run_one_shot(terminal, "Hi", stdout=out, stderr=out)
     assert "Noted" not in out.getvalue() and "Half." in out.getvalue()
 
 
 def test_started_as_a_module_it_ends_with_the_code_of_the_program(tmp_path: Any) -> None:
     ran = subprocess.run([sys.executable, "-m", "kvlink.os_core", "--backend", "http://127.0.0.1:9", "--offline", "-p", "@gone.py Why?"],
                          cwd=tmp_path, env={**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(Path(__file__).parents[1])}, input="", capture_output=True, text=True, timeout=60)
-    assert ran.returncode == 2 and ran.stderr.strip().splitlines()[-1] == "Workspace file not found: gone.py Why?"
+    assert ran.returncode == 2 and ran.stderr.strip().splitlines()[-1] == "Workspace file not found: gone.py"

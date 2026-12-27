@@ -273,7 +273,7 @@ def test_the_terminal_runs_it_too_and_shows_no_markup(tmp_path) -> None:
     rt = KVOSRuntime(tmp_path / "ws", model, offline=True, enable_time_machine=False, state_dir=tmp_path / "state")
     out = io.StringIO()
     try:
-        cli.run_one_shot(rt, "Which code?", stdout=out)
+        cli.run_one_shot(rt, "Which code?", stdout=out, stderr=out)
     finally:
         rt.close()
     assert "I look." in out.getvalue() and "It is CODE7." in out.getvalue() and "CODE7" in model.asked[1] and len(model.asked) == 3

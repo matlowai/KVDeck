@@ -27,11 +27,13 @@ import hashlib
 import importlib.util
 import os
 import re
+import select
 import shutil
 import signal
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Generator, Iterable, Iterator, Mapping, Optional, Sequence, TextIO
 
@@ -527,6 +529,8 @@ class KVDeckTUI:
         self.input_buffer: str = ""
         self._turn_active: bool = False
         self._last_tool_args: dict[str, Mapping[str, Any]] = {}
+        self._remember: Optional[Callable[[str], None]] = None  # keeps a question for the arrow keys
+        self._editing = self._pt_session is None and self._with_editing()
         self.block_cache: RenderedBlockCache = RenderedBlockCache()
         self.inline_only: bool = True  # Strictly inline — NEVER alt-screen!
 
@@ -893,6 +897,22 @@ class KVDeckTUI:
         steered_text: Optional[str] = None
         self._turn_active = True
 
+        def _one_line(text: str, code: str = "") -> str:
+            """Over what stands on this line, and never longer than it: a longer one would leave a line behind each time."""
+            if not bool(getattr(self.stdout, "isatty", lambda: False)()):
+                return text + "\n"
+            room = max(shutil.get_terminal_size((100, 24)).columns - 1, 10)
+            while sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text) > room:
+                text = text[: -max(1, (len(text) - room) // 2)]
+            return "\r" + _style(text, ANSI_DIM, ANSI_GRAY, enabled=self.ansi) + ("\x1b[K" if self.ansi else " " * max(0, room - len(text)) + "\r")
+
+        def _begin_round() -> None:
+            _close_think_banner_if_needed()
+            state.saw_think = state.think_banner_closed = False
+            state.thinking_chars = state.thinking_tokens_est = 0
+            if state.thinking_chunks:
+                state.thinking_chunks.append("\n\n")
+
         def _emit_think_chunk(chunk: str) -> None:
             if not chunk:
                 return
@@ -902,7 +922,7 @@ class KVDeckTUI:
                     self._write(_style("\n[think]\n", ANSI_DIM, ANSI_CYAN, enabled=self.ansi))
             state.thinking_chunks.append(chunk)
             state.thinking_chars += len(chunk)
-            state.thinking_tokens_est = _est_tokens_fast("".join(state.thinking_chunks))
+            state.thinking_tokens_est = max(1, (state.thinking_chars + 3) // 4)
 
             if self.show_think:
                 self._write(_style(chunk, ANSI_DIM, ANSI_GRAY, enabled=self.ansi))
@@ -913,19 +933,8 @@ class KVDeckTUI:
                     snippet = " ".join("".join(state.thinking_chunks)[-64:].split())
                     if len(snippet) > 56:
                         snippet = "..." + snippet[-53:]
-                    is_tty = bool(getattr(self.stdout, "isatty", lambda: False)())
-                    prefix = "\r" if is_tty else ""
-                    suffix = "" if is_tty else "\n"
-                    self._write(
-                        prefix
-                        + _style(
-                            f"[think: ~{state.thinking_tokens_est} tok · {snippet}]",
-                            ANSI_DIM,
-                            ANSI_GRAY,
-                            enabled=self.ansi,
-                        )
-                        + suffix
-                    )
+                    if bool(getattr(self.stdout, "isatty", lambda: False)()):  # a line that is written over has no place in a file
+                        self._write(_one_line(f"thinking, about {state.thinking_tokens_est:,} tokens: {snippet}"))
 
         def _close_think_banner_if_needed() -> None:
             if state.saw_think and not state.think_banner_closed:
@@ -933,17 +942,8 @@ class KVDeckTUI:
                 if self.show_think:
                     self._write(_style("\n[/think]\n", ANSI_DIM, ANSI_CYAN, enabled=self.ansi))
                 else:
-                    is_tty = bool(getattr(self.stdout, "isatty", lambda: False)())
-                    lead = "\r" if is_tty else ""
-                    self._write(
-                        lead
-                        + _style(
-                            f"[thought ~{state.thinking_tokens_est} tok — /think to expand]\n",
-                            ANSI_DIM,
-                            ANSI_GRAY,
-                            enabled=self.ansi,
-                        )
-                    )
+                    ended = "\n" if bool(getattr(self.stdout, "isatty", lambda: False)()) else ""
+                    self._write(_one_line(f"(thought, about {state.thinking_tokens_est:,} tokens; /think shows it)") + ended)
 
         def _emit_answer_chunk(chunk: str) -> None:
             if not chunk:
@@ -967,7 +967,9 @@ class KVDeckTUI:
         try:
             for ev in shown:
                 et = str(ev.get("type") or "")
-                if et in ("thinking", "reasoning"):
+                if et == "round_start":
+                    _begin_round()
+                elif et in ("think", "thinking", "reasoning"):
                     _emit_think_chunk(str(ev.get("delta") or ev.get("text") or ""))
                 elif et == "content":
                     delta = str(ev.get("delta") or "")
@@ -1056,7 +1058,6 @@ class KVDeckTUI:
             else:
                 steered_text = self._prompt_steer_correction()
             if steered_text:
-                self.runtime.steer(steered_text)
                 self._pending_steer_prompt = steered_text
         finally:
             self._turn_active = False
@@ -1102,21 +1103,54 @@ class KVDeckTUI:
         return clean or None
 
     def _read_line(self, prompt_str: str) -> Optional[str]:
+        """What the person types until Enter. Text that is pasted comes as a whole, with its line breaks."""
         if self._pt_session is not None:
             try:
                 return str(self._pt_session.prompt(prompt_str))
             except EOFError:
                 return None
         if self.stdin is sys.stdin:
+            lines: list[str] = []
+            typed_before = self._more_waits(0.0)  # while an answer was written: each line is a question of its own
             try:
-                return input(prompt_str)
+                lines.append(input(self._for_input(prompt_str)))
+                while not typed_before and self._more_waits(0.05):  # nobody types the next line so soon: the rest of a pasted text
+                    lines.append(input())
             except EOFError:
-                return None
+                if not lines:
+                    return None
+            return "\n".join(lines)
         self._write(prompt_str)
         raw = self.stdin.readline()
         if not raw:
             return None
         return raw.rstrip("\r\n")
+
+    def _more_waits(self, seconds: float) -> bool:
+        """Whether more has come from the keyboard already. Only GNU readline, in a terminal that takes part, gives a pasted text as a whole;
+        the editing library of macOS, and of Python as `uv` installs it, gives it line by line."""
+        with contextlib.suppress(Exception):  # no terminal, or Windows, where only sockets can be asked
+            return self.stdin.isatty() and bool(select.select([self.stdin], [], [], seconds)[0])
+        return False
+
+    def _for_input(self, prompt: str) -> str:
+        """With `readline`, `input` has the arrow keys, the earlier questions, and pasted text as one. It must be told which characters of the prompt take no room."""
+        if not self._editing:
+            return prompt
+        return _ANSI_STRIP_RE.sub(lambda m: f"\001{m.group()}\002", prompt)
+
+    def _with_editing(self) -> bool:
+        if not (self.stdin is sys.stdin and self.stdin.isatty() and self.stdout is sys.stdout and self.stdout.isatty()):
+            return False
+        try:
+            import readline
+        except ImportError:  # Windows
+            return False
+        readline.set_auto_history(False)  # an answer to "y or n" is no question
+        if "libedit" not in (readline.__doc__ or ""):
+            readline.parse_and_bind("set enable-bracketed-paste on")
+        self._remember = readline.add_history
+        return True
 
     def run_turn(
         self,
@@ -1151,7 +1185,7 @@ class KVDeckTUI:
                 self._write(
                     _style(f"[steer -> next turn] {steer_msg}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
                 )
-                current_prompt = f"[STEER CORRECTION]\n{steer_msg}"
+                current_prompt = steer_msg
                 continue
             break
         return last_res
@@ -1183,10 +1217,12 @@ class KVDeckTUI:
             line = raw_line.strip()
             if not line:
                 continue
+            if self._remember is not None:
+                self._remember(raw_line)
 
             with self.runtime.repairs.working():
-                prompt_to_run = line
-                if line.startswith("/"):
+                prompt_to_run = as_typed(raw_line)
+                if re.match(r"/(?!\S*/)", line):  # `/usr/lib/x.py: error` is a path in a question
                     res = self.dispatch_slash_command(line)
                     if res.get("action") == "quit":
                         self._write(f"{res.get('output', 'Goodbye.')}\n")

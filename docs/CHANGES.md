@@ -4,6 +4,9 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 26, 2026
 
+- **`kvdeck -p` prints the answer and nothing else, so a script can use it.** Steps, what commands print, and errors went to standard output too. They go to standard error now. **If you have a script that reads them from standard output, change it**, or use `--mode json`, which is as before. Ctrl+C ends it with code 130. With a server that takes text only, `kvdeck -p --backend ADDRESS` no longer ends with HTTP 404.
+- **The window of `kvdeck chat` takes pasted text as one question, and the arrow keys work.** Each pasted line used to be a question of its own. You also see now that the model is thinking, `/think` shows what, and what you type after Ctrl+C is asked once and not twice.
+- **`kvdeck` and `kvdeck chat` find the same model servers.** `kvdeck` looked only at port 8010, where the README starts our server, and `kvdeck chat` only elsewhere. Now both look at 8010 first and then at the usual ports of this computer.
 - **`/model NAME` in `kvdeck chat` no longer says that it has changed when it has not.** If the server did not have that model, the window showed the new name and the old model went on answering. Now you read which models the server has, and nothing is changed. The same holds for `--model` at the start. A part of the name is enough if only one model fits.
 - **`/model NAME --base-url ADDRESS` stores your files there if that server can.** Until now they went along as text unless you knew to write `helios/` in front. The files that were stored on the server before are taken off it, so that they no longer hold room on its card.
 - **Changing the model server in Studio leaves the files of your other KVDecks alone.** With two of them open on one project, a change in one took the stored files away from the other. Files that had been put into the old server's memory stayed there for good; now they are taken off too.

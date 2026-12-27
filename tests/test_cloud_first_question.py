@@ -7,6 +7,7 @@ that does not exist, more output than the model allows, empty text. No network, 
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -61,10 +62,14 @@ class OneQuestion(CloudCase):
         return [(b["model"], b["max_tokens"] if "max_tokens" in b else b["generationConfig"]["maxOutputTokens"]) for _, b in self.service.requests]
 
     def terminal(self, *args: str) -> tuple[int, str]:
-        out = io.StringIO()
-        code = cli.main(["--workspace", str(self.ws), "--backend", self.service.url, "--no-session", *args, "-p", "What is 2 + 2?"],
-                        stdin=io.StringIO(""), stdout=out)
-        return code, out.getvalue()
+        """The exit code and what stands on the screen: the answer, and behind it what went to standard error."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["--workspace", str(self.ws), "--backend", self.service.url, "--no-session", *args, "-p", "What is 2 + 2?"],
+                            stdin=io.StringIO(""), stdout=out)
+        if code:
+            self.assertEqual(out.getvalue(), "", "a script would take this for the answer")
+        return code, out.getvalue() + err.getvalue()
 
 
 class TestTerminal(OneQuestion):

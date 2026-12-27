@@ -194,7 +194,7 @@ def chat(folder, *commands):
 def test_the_chat_says_it_in_one_line_with_the_command_that_ends_it(tmp_path):
     ws, out = tmp_path / "ws", io.StringIO()
     rt = chat(ws, server(2011))
-    assert cli.run_one_shot(rt, "Start it", stdout=out) == 0
+    assert cli.run_one_shot(rt, "Start it", stdout=out, stderr=out) == 0
     said = [ln for ln in out.getvalue().splitlines() if "still running" in ln]
     assert len(said) == 1 and "sleep 2011" in said[0] and all(map(alive, pids(ws)))
     subprocess.run(["bash", "-c", said[0].partition("To end it: ")[2]], check=True)

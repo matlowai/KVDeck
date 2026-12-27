@@ -165,7 +165,7 @@ def test_in_the_terminal_a_file_inside_a_sentence_keeps_its_name(typed: list[str
         (["@my plan.md What next?"], ["my plan.md"], "What next?"),
         (["@my plan.md"], ["my plan.md"], ""),
         (["Look at", "@a.py and tell me"], ["a.py"], "Look at a.py and tell me"),
-        (["@gone.py Which port?"], ["gone.py Which port?"], ""),
+        (["@gone.py Which port?"], ["gone.py"], "Which port?"),
     ],
 )
 def test_in_the_terminal_a_file_and_a_question_in_one_argument(typed: list[str], refs: list[str], text: str) -> None:

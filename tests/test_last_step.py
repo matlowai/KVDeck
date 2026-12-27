@@ -127,7 +127,7 @@ def terminal(ws: Path, replies: list[str], **how: Any) -> tuple[Any, Any, str]:
     rt = KVOSRuntime(ws, model, offline=True, enable_time_machine=False, state_dir=ws.parent / "terminal", **how)
     out = io.StringIO()
     try:
-        cli.run_one_shot(rt, "Read all notes", stdout=out)
+        cli.run_one_shot(rt, "Read all notes", stdout=out, stderr=out)
         return model, rt.session_tree.head, out.getvalue()
     finally:
         rt.close()

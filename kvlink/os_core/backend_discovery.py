@@ -50,21 +50,25 @@ VALID_BACKEND_KINDS: tuple[str, ...] = (
     BACKEND_KIND_UNREACHABLE,
 )
 
-# Priority-ordered standard local backend probe table: (port, label, hint_kind)
+# Where a model server on this computer is looked for, first come first: (port, label, hint_kind). The one list for `kvdeck` and `kvdeck chat`.
 STANDARD_LOCAL_BACKEND_PROBES: tuple[tuple[int, str, str], ...] = (
+    (8010, "Flare, as in the README", BACKEND_KIND_FLARE_KVB),
     (18091, "Flare", BACKEND_KIND_FLARE_KVB),
     (18820, "SGLang", BACKEND_KIND_SGLANG_IGOR),
     (8000, "vLLM", BACKEND_KIND_VLLM),
     (8080, "llama.cpp", BACKEND_KIND_LLAMA_CPP),
     (11434, "Ollama", BACKEND_KIND_OLLAMA),
+    (18095, "llama.cpp with our patch", BACKEND_KIND_LLAMA_CPP),
+    (8095, "llama.cpp with our patch", BACKEND_KIND_LLAMA_CPP),
+    (1234, "LM Studio", BACKEND_KIND_OPENAI_COMPAT),
 )
 
-DEFAULT_FALLBACK_BACKEND_URL: str = "http://127.0.0.1:18091"
+DEFAULT_FALLBACK_BACKEND_URL: str = "http://127.0.0.1:8010"
 DEFAULT_SIDECAR_CANDIDATE_URLS: tuple[str, ...] = ("http://127.0.0.1:18820",)
 
 START_A_SERVER_HINT: str = (
-    "Start one first (for example `llama-server -hf <model> --port 8080`, or Ollama), "
-    "or point --backend at the one you have. README.md, Quick Start, has both paths."
+    "Start one first (for example `llama-server -hf <model> --port 8080`, or Ollama), or name the one you have with --backend ADDRESS. "
+    "How: \"Start it\" and \"Without such a card\" at https://github.com/matlowai/KVDeck#start-it"
 )
 
 _HELIOS_FAILURE = re.compile(r"^Helios /v1/\S+ failed \((\d+)\): (.*)", re.S)
@@ -688,8 +692,7 @@ def discover_backend(
     Resolution order:
       1. Explicit non-empty URL (anything other than `None`, `""`, or `"auto"`).
       2. `KVDECK_BACKEND_URL` environment variable (unless `"auto"`).
-      3. Standard local port scan (`18091` Flare -> `18820` SGLang -> `8000` vLLM
-         -> `8080` llama.cpp -> `11434` Ollama).
+      3. The ports of `STANDARD_LOCAL_BACKEND_PROBES` on this computer, in that order.
       4. Graceful Tier-0 fallback (`reachable=False`, `kind="unreachable"`, `tier="text_api"`).
     """
     env_map = os.environ if env is None else env

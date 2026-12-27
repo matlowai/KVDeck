@@ -71,7 +71,7 @@ _OPENAIS_OWN = re.compile(r"(?:ft:)?(?:gpt-\d|chatgpt|codex|o\d+(?![\w.]))", re.
 
 
 class _NotNamed(str):
-    """The address that KVDeck takes when the person names none."""
+    """What KVDeck takes when the person names none: an address, or the language of a server."""
 
 
 class _Typed(int):
@@ -105,11 +105,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--adapter",
         choices=["helios", "llama_cpp", "transformers", "pytorch", "openai", "anthropic", "gemini"],
-        default="helios",
+        default=_NotNamed("helios"),
+        help="How the server is spoken to. Without it KVDeck asks the server",
     )
     ap.add_argument("--tier", choices=["auto", "text_api", "kv_native", "hybrid"], default="auto")
     ap.add_argument("--backend", default=_NO_BACKEND, help=(
-        "Address of the server, or 'auto' to look for one on this computer. Without it: http://127.0.0.1:8010, or for a model of "
+        "Address of the server. Without it KVDeck looks for one on this computer, at the usual ports, 8010 first, or for a model of "
         "OpenAI, Claude or Gemini the address in OPENAI_BASE_URL, ANTHROPIC_BASE_URL or GOOGLE_GEMINI_BASE_URL, or else the official one"
     ))
     ap.add_argument("--sidecar", default=None, help="Optional address of a second model server for loop-rescue & /check")
@@ -219,7 +220,8 @@ def resolve_session_path(
 def _file_and_words(typed: str, is_file: Callable[[str], bool]) -> tuple[str, str]:
     """`a.py Which port?`, all in one argument, as the file and the words after it. A file with blanks in its name is meant first."""
     ends = [len(typed), *reversed([m.start() for m in re.finditer(r"\s", typed)])]
-    end = next((n for n in ends if is_file(typed[:n])), len(typed))
+    first = typed.split(maxsplit=1)[0]
+    end = next((n for n in ends if is_file(typed[:n])), len(first) if "." in first or "/" in first else len(typed))
     return typed[:end], typed[end:].strip()
 
 
@@ -310,6 +312,12 @@ def _others_only(model: str, adapter: Any) -> str:
             "Leave --model out to ask that one, or name the address of the other with --backend.")
 
 
+def _takes_only_text(url: str) -> Optional[DiscoveredBackend]:
+    """The server there, if it lists its models and cannot store files, such as llama.cpp, vLLM or SGLang. Else None: also when nobody answers."""
+    disc = discover_backend(url, timeout_s=1.2)
+    return disc if disc.reachable and not disc.has_kvb and disc.details.get("models_status") == 200 else None
+
+
 def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[Any]]:
     # Support provider/model specs directly via `--model anthropic/...` when adapter left default
     model_str = str(args.model or "").strip()
@@ -325,6 +333,10 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
         """The name to ask for: without the service's own word, but another word in front belongs to the name."""
         typed, name = split_model_spec(model_str) if model_str else ("", "")
         return name if typed == service else model_str
+
+    if isinstance(args.backend, _NotNamed) and isinstance(args.adapter, _NotNamed) and word not in SERVICE_WORDS:
+        if (disc := discover_backend("auto", timeout_s=1.2)).reachable:  # where `kvdeck chat` looks. If nobody is there yet: our server at its usual place
+            args.backend, args.address_found = disc.url, disc.source != "env"
 
     if args.adapter in ("transformers", "pytorch"):
         from kvlink.backends.hf_transformers import create_transformers_adapter
@@ -357,6 +369,12 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
                 default_model=args.model or disc.default_model or "qwen4-thinking",
                 max_model_len=disc.max_model_len,
             )
+    elif isinstance(args.adapter, _NotNamed) and args.tier != "text_api" and (disc := _takes_only_text(args.backend)):
+        adapter = OpenAIFallbackAdapter(
+            base_url=disc.url,
+            default_model=args.model or disc.default_model or "qwen4-thinking",
+            max_model_len=disc.max_model_len,
+        )
     elif args.adapter == "openai" or args.tier == "text_api":
         adapter = OpenAIFallbackAdapter(
             base_url=args.backend,
@@ -510,9 +528,16 @@ def run_one_shot(
     agent_loop: bool = True,
     max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     stdout: Optional[TextIO] = None,
+    stderr: Optional[TextIO] = None,
 ) -> int:
-    """Execute one prompt non-interactively in `text` or `json` (NDJSON) mode."""
+    """Execute one prompt non-interactively in `text` or `json` (NDJSON) mode.
+
+    In `text` mode standard output gets the answer and nothing else, so that a script can use it: what the model says before a tool call,
+    the calls, their output and any trouble go to standard error. In front of a person the answer comes word by word, in a pipe when it is whole."""
     out = stdout if stdout is not None else sys.stdout
+    err = stderr if stderr is not None else sys.stderr
+    live = bool(getattr(out, "isatty", lambda: False)())
+    so_far = ""  # of this round: only its end says whether it is the answer
     os_rt.reset_abort()
     stream = (
         os_rt.run_agent_loop(prompt, max_tokens=max_tokens)
@@ -527,13 +552,22 @@ def run_one_shot(
                 out.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
                 out.flush()
             else:
-                if ev.get("type") == "content":
+                kind = ev.get("type")
+                if kind == "content":
                     saw_content = True
-                _render_text_event(ev, out, last_tool_args=last_tool_args)
+                    if live:
+                        _render_text_event(ev, out, last_tool_args=last_tool_args)
+                    else:
+                        so_far += str(ev.get("delta") or "")
+                    continue
+                if kind in ("round_start", "tool_call", "follow_up_started") and so_far:
+                    err.write(so_far)
+                    so_far = ""
+                _render_text_event(ev, err, last_tool_args=last_tool_args)
     except KeyboardInterrupt:
         if line := os_rt.tools.left_running():
             told = {"type": "left_running", "text": line}
-            out.write(json.dumps(told, ensure_ascii=False) + "\n") if mode == "json" else _render_text_event(told, out, last_tool_args=last_tool_args)
+            out.write(json.dumps(told, ensure_ascii=False) + "\n") if mode == "json" else _render_text_event(told, err, last_tool_args=last_tool_args)
             out.flush()
         raise
     except (OSError, RuntimeError) as exc:
@@ -543,11 +577,12 @@ def run_one_shot(
         if mode == "json":
             out.write(json.dumps({"type": "error", "error": message}, ensure_ascii=False) + "\n")
         else:
-            out.write(("\n" if saw_content else "") + message + "\n")
+            err.write(so_far + ("\n" if saw_content else "") + message + "\n")
+            err.flush()
         out.flush()
         return 2
     if mode == "text" and saw_content:
-        out.write("\n")
+        out.write("\n" if live else as_typed(so_far) + "\n")
         out.flush()
     return 0
 
@@ -1359,14 +1394,18 @@ def _main_legacy(
                 return 0
             if where := os_rt.where_text_goes(only_by_variable=not (say_where or getattr(args, "say_where", False))):
                 print(where, file=sys.stderr)
-            return run_one_shot(
-                os_rt,
-                prompt,
-                mode=args.mode,
-                agent_loop=args.agent_loop,
-                max_tokens=args.max_tokens,
-                stdout=out_s,
-            )
+            try:
+                return run_one_shot(
+                    os_rt,
+                    prompt,
+                    mode=args.mode,
+                    agent_loop=args.agent_loop,
+                    max_tokens=args.max_tokens,
+                    stdout=out_s,
+                )
+            except KeyboardInterrupt:
+                print("Stopped.", file=sys.stderr)
+                return 130
 
         # Interactive lightweight TUI (`kvdeck chat` / interactive REPL)
         from .tui import KVDeckTUI

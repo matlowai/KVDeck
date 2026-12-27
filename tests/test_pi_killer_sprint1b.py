@@ -576,7 +576,7 @@ class TestSprint1BLightweightTUI(unittest.TestCase):
             self.assertEqual(res["answer_text"], "Final answer: 42.")
             rendered = out.getvalue()
             self.assertNotIn("\x1b[?1049h", rendered)  # Strictly inline, NEVER alt-screen!
-            self.assertIn("/think to expand", strip_ansi(rendered))
+            self.assertIn("/think shows it", strip_ansi(rendered))
             self.assertIn("Final answer: 42.", strip_ansi(rendered))
 
             # Finished block cache hits on repeated render

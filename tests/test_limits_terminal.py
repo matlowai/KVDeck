@@ -79,7 +79,7 @@ def test_the_end_of_the_rounds_is_said(notes: Path) -> None:
     rt = KVOSRuntime(notes, model, offline=True, enable_time_machine=False, state_dir=notes.parent / "state", max_loop_rounds=4)
     out = io.StringIO()
     try:
-        cli.run_one_shot(rt, "Read all notes", stdout=out)
+        cli.run_one_shot(rt, "Read all notes", stdout=out, stderr=out)
         kept = rt.session_tree.nodes[rt.session_tree.head_id].assistant_text
     finally:
         rt.close()
