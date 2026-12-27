@@ -535,6 +535,16 @@ def test_the_old_one_comes_back(more: str, says: str, program: Path, two: dict[s
     assert d.host.changes == ["one", "one"] and pid_of(two["one"]) and not pid_of(two["two"]) and d.host.held == 0
 
 
+def test_the_reason_stands_there_without_the_steps_before_it(program: Path, two: dict[str, int]) -> None:
+    d = Deck()
+    d.go("one")
+    lines(program, two, two="--fails '[    OK    ] Prepare model.  0.0s\n[ PENDING  ] Initialize GPU.\nError: memory limit is 5 bytes'")
+    said = d.go("two")["said"]
+    assert "The server said: Error: memory limit is 5 bytes\n" in said and "Prepare model" not in said
+    lines(program, two, two="--fails '[ PENDING  ] Initialize GPU.'")  # all it has said
+    assert "The server said: [ PENDING  ] Initialize GPU." in d.go("two")["said"]
+
+
 def test_cancel_brings_the_old_one_back(program: Path, two: dict[str, int]) -> None:
     d = Deck()
     d.go("one")

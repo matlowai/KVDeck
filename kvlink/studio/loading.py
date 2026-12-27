@@ -185,6 +185,9 @@ def programs_of(one: Running, before: Mapping[int, int] = {}) -> dict[int, int]:
     return {pid: p.start for pid in starts.with_children(found) if (p := _stat(pid)) is not None and not p.over}
 
 
+_STEP = re.compile(r"\[\s*(OK|PENDING)\s*\]")  # how our engine tells its steps: one that went well is no reason why the start failed
+
+
 def _log_lines(address: str, most: int = 1) -> list[str]:
     """The last lines that the server has printed, without colours and without keys."""
     try:
@@ -733,6 +736,7 @@ class Loader:
         if self._given_up.is_set():
             raise _Cancelled
         lines = _log_lines(one.address, 4)
+        lines = [line for line in lines if not _STEP.match(line)] or lines
         if any(starts.APPROVES in line or "publisher" in line and "review" in line for line in lines):
             raise NotNow(_approve_first(one.model, one.start))
         if proc.returncode == 0:
