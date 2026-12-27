@@ -1,26 +1,26 @@
 /**
- * KVDeck Studio v2 — Flow-Style `/` Direct Organ Bypass & `@path` Workspace Autocomplete
+ * The `/` commands of the page, in words for people, and `@path` for files.
  */
 import { escapeHtml } from "./utils.js";
 
 export const SLASH_COMMANDS = [
-  { cmd: "/mount", args: "<path>", desc: "Mount a workspace file into KV-as-RAM (T1)", kind: "kv" },
-  { cmd: "/unmount", args: "<brick_or_path>", desc: "Evict a mounted brick to T4 Vault", kind: "kv" },
-  { cmd: "/kql", args: "<query>", desc: "Run read-only KQL query over derived workspace catalog", kind: "kv" },
-  { cmd: "/lens", args: "<lens_id>", desc: "Activate a semantic workspace lens", kind: "kv" },
-  { cmd: "/soul", args: "<preset>", desc: "Hot-swap 01_soul persona (02_episodic preserved, 0 gen)", kind: "memory" },
-  { cmd: "/retcon", args: "<key>", desc: "RetconShear (B10) tombstone an episodic fact", kind: "memory" },
-  { cmd: "/compare", args: "", desc: "Open Live Compare Arena (Door 3)", kind: "door" },
-  { cmd: "/council", args: "", desc: "Launch Blind CrossCheck / $0.00 Steering Council", kind: "organ" },
-  { cmd: "/voice", args: "", desc: "Launch Direct Neural Audio Voice Orb", kind: "organ" },
-  { cmd: "/sigkv", args: "<nudge>", desc: "Inject live SIGKV mid-thought steering nudge", kind: "organ" },
-  { cmd: "/sleep", args: "", desc: "Run SHY Sleep Consolidation on episodic memory", kind: "memory" },
-  { cmd: "/guardrails", args: "", desc: "Open Layer 1 Guardrails & Security Audit", kind: "door" },
-  { cmd: "/tutorials", args: "", desc: "Launch Guided Voiced Yellow-Orb Tutorials", kind: "help" },
-  { cmd: "/chronicler", args: "", desc: "Open Chronicler Manuscript workspace", kind: "workspace" },
-  { cmd: "/code", args: "", desc: "Open Code IDE Workbench", kind: "workspace" },
-  { cmd: "/graph", args: "", desc: "Open Knowledge Graph sandbox", kind: "workspace" },
-  { cmd: "/3d", args: "", desc: "Open Spatial Lens 3D Bus (0% idle GPU on close)", kind: "workspace" },
+  { cmd: "/mount", args: "<file>", desc: "Load a file, so that the model has it in front of it", kind: "kv" },
+  { cmd: "/unmount", args: "<file>", desc: "Take a loaded file out. The file itself stays as it is", kind: "kv" },
+  { cmd: "/kql", args: "<query>", desc: "Look something up in the project's index, with a line of SQL (reads only)", kind: "kv" },
+  { cmd: "/lens", args: "<lens_id>", desc: "Turn on a saved view of the project", kind: "kv" },
+  { cmd: "/soul", args: "<preset>", desc: "Change how the model speaks. What it remembers stays", kind: "memory" },
+  { cmd: "/retcon", args: "<key>", desc: "Cross out a remembered fact, so that it no longer counts", kind: "memory" },
+  { cmd: "/compare", args: "", desc: "Ask two models or settings side by side", kind: "door" },
+  { cmd: "/council", args: "<question>", desc: "Compare answers without seeing which model wrote them", kind: "organ" },
+  { cmd: "/voice", args: "", desc: "Talk instead of typing", kind: "organ" },
+  { cmd: "/sigkv", args: "<hint>", desc: "Give the answer a hint while it is being written", kind: "organ" },
+  { cmd: "/sleep", args: "", desc: "Tidy up what is remembered", kind: "memory" },
+  { cmd: "/guardrails", args: "", desc: "What models may see and do here", kind: "door" },
+  { cmd: "/tutorials", args: "", desc: "Start the guided tour", kind: "help" },
+  { cmd: "/chronicler", args: "", desc: "Open the workspace for writing", kind: "workspace" },
+  { cmd: "/code", args: "", desc: "Open the code editor", kind: "workspace" },
+  { cmd: "/graph", args: "", desc: "Open the map of the project", kind: "workspace" },
+  { cmd: "/3d", args: "", desc: "Look at the loaded files in 3D", kind: "workspace" },
 ];
 
 export function filterSlashCommands(rawInput = "") {

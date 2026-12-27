@@ -49,6 +49,8 @@ KEY_VARIABLES = {CLAUDE: "ANTHROPIC_API_KEY", GEMINI: "GEMINI_API_KEY", OPENAI: 
 KEY_PAGES = {
     CLAUDE: "https://platform.claude.com/docs/en/get-api-key",
     GEMINI: "https://ai.google.dev/gemini-api/docs/api-key",
+    OPENAI: "https://platform.openai.com/api-keys",
+    OPENROUTER: "https://openrouter.ai/keys",
 }
 # KVDeck once wrote this name into people's settings itself, as its default. It was retired in February 2026.
 OLD_SAVED_CLAUDE_DEFAULT = "claude-3-7-sonnet-latest"
@@ -156,7 +158,7 @@ def is_official(service: str, address: str, path: str = "") -> bool:
 
 def usual_address(service: str) -> str:
     """Where a service is asked when nobody has named an address: as its own SDK would, by its variable, or officially."""
-    address = os.environ.get(ADDRESS_VARIABLES[service], "").strip().rstrip("/")
+    address = os.environ.get(ADDRESS_VARIABLES.get(service, ""), "").strip().rstrip("/")
     if service == OPENAI:
         address = address.removesuffix("/v1")  # there it belongs to the address; KVDeck's adapters add it themselves
     return address or OFFICIAL_ADDRESSES[service]

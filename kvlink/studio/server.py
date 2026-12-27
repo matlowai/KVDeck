@@ -31,7 +31,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.chimera import (
     ChimeraDaemon,
@@ -6121,6 +6121,17 @@ def adapter_for(backend: str, wait_s: float = 2.5) -> str:
     return "openai"
 
 
+def started_text(at: str, project: Any, backend: Any, health: Mapping[str, Any], adapter: Optional[str] = None, voice: str = "off") -> str:
+    """What the person reads in the terminal when Studio is up."""
+    server = f"{backend}, {health.get('model_id') or 'its model has no name'}" if health.get("live") else f"{backend} does not answer yet"
+    lines = [f"KVDeck Studio running at {at}/", f"  Open in your browser: {at}/v2/", f"  Project: {project}", f"  Model server: {server}"]
+    if adapter and adapter != "helios":  # the usual one
+        lines.append(f"  Kind of server (--adapter): {adapter}")
+    if voice not in ("off", "loopback_echo"):  # nothing that speaks is connected
+        lines.append(f"  Voice: {voice}")
+    return "\n".join(lines)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="KVDeck Studio — Virtual-Memory AI Workspace Platform")
     ap.add_argument("--host", default="127.0.0.1")
@@ -6246,13 +6257,7 @@ def main() -> None:
     srv.kernel.terminals.from_elsewhere = args.terminal_from_other_computers
     srv.pilots.leave_note(args.host, args.port or srv.server_address[1])
     h = srv.kernel.adapter.health()
-    print(
-        f"KVDeck Studio running at http://{args.host}:{args.port}/ "
-        f"(workspace={srv.kernel.workspace_root}, adapter={args.adapter}, "
-        f"backend={args.backend}, live={h.get('live')}, model={h.get('model_id')}, "
-        f"chimera={srv.chimera.mode}, tutorial_audio={'on' if tutorial_audio_default else 'muted'})",
-        flush=True,
-    )
+    print(started_text(f"http://{args.host}:{args.port or srv.server_address[1]}", srv.kernel.workspace_root, args.backend, h, args.adapter, srv.chimera.mode), flush=True)
     if h.get("live") and servers.here(args.backend):  # so KVDeck knows how it was started, also if the list is never opened
         srv.kernel.servers.ask(args.backend)
     if line := nobody_answers(h, args.backend, srv.kernel.servers.can_be_loaded()):

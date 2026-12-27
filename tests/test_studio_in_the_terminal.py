@@ -33,8 +33,12 @@ def test_no_server_is_said_and_only_failed_requests_are_listed(tmp_path: Path, a
             line = p.stdout.readline()
             assert line, seen
             seen += line
-        said = p.stdout.readline()
-        assert nobody in said and "nobody will answer" in said
+        said = ""
+        while "nobody will answer" not in said:  # address, project and server stand in front of it, one a line
+            line = p.stdout.readline()
+            assert line, seen
+            seen, said = seen + line, line
+        assert f"http://127.0.0.1:{port}/v2/" in seen and nobody in said
         urllib.request.urlopen(f"http://127.0.0.1:{port}/api/studio/state", timeout=60).read()
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/api/studio/no-such-thing", timeout=60)

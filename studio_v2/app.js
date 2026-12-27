@@ -521,7 +521,7 @@ async function handleSlashDispatch({ cmd, arg }) {
       showToast(`Loaded: ${arg}`);
       await refreshLightState();
     } else if (cmd === "/unmount") {
-      if (!arg) return showToast("Usage: /unmount <brick_id>", true);
+      if (!arg) return showToast("Usage: /unmount <file>", true);
       await api.evictBrick(arg);
       showToast(`Taken out: ${arg}. The file itself stays as it is.`);
       await refreshLightState();
@@ -544,7 +544,7 @@ async function handleSlashDispatch({ cmd, arg }) {
     } else if (cmd === "/retcon") {
       if (!arg) return showToast("Usage: /retcon <fact_key>", true);
       await api.editCoreLayer({ layer: "02_episodic", action: "tombstone_fact", data: { key: arg, reason: "slash_retcon" } });
-      showToast(`RetconShear tombstoned '${arg}'`);
+      showToast(`Crossed out: ${arg}. It no longer counts.`);
       await refreshCoreAndEvents();
     } else if (cmd === "/compare") {
       switchDoor("compare");
@@ -567,10 +567,10 @@ async function handleSlashDispatch({ cmd, arg }) {
     } else if (cmd === "/3d") {
       await openWorkspace("spatial_lens");
     } else if (cmd === "/council") {
-      showToast("Opening Blind Challenge / Steering Council…");
+      showToast("Opening the blind comparison…");
       document.dispatchEvent(new CustomEvent("kvdeck:open_challenge", { detail: { mode: "council", prompt: arg } }));
     } else if (cmd === "/sigkv") {
-      showToast(arg ? `SIGKV nudge queued: ${arg}` : "SIGKV: type during streaming to steer mid-thought");
+      showToast(arg ? `Your hint goes along: ${arg}` : "Type a hint behind /sigkv while an answer is being written");
       document.dispatchEvent(new CustomEvent("kvdeck:sigkv_nudge", { detail: { text: arg } }));
     }
   } catch (err) {

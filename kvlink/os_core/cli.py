@@ -94,15 +94,16 @@ _NO_BACKEND = _NotNamed("http://127.0.0.1:8010")
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="KVDeck CLI — Minimalist Pi-Class Two-Plane Coding Agent",
+        description="KVDeck: a coding agent in the terminal that keeps the files of your project loaded",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Subcommands:\n"
-            "  kvdeck pi       1-command pi-coding-agent launcher through kvdeckd\n"
-            "  kvdeck chat     1-command interactive/one-shot chat with --backend auto\n"
-            "  kvdeck canary   Sensor #1 — 3-second anti-sandbagging boot canary\n"
-            "  kvdeck pack     Manage drop-in modular seam packs (list|enable|disable|doctor)\n\n"
-            "Run 'kvdeck <subcommand> --help' for subcommand options."
+            "  kvdeck chat     chat with the agent here, or one question with -p\n"
+            "  kvdeck mcp      KVDeck's tools for Claude Code, Codex and other agents (MCP)\n"
+            "  kvdeck pi       start the coding agent Pi with KVDeck behind it\n"
+            "  kvdeck canary   a check of a few seconds whether the model server answers as it should\n"
+            "  kvdeck pack     add-ons: list, enable, disable, doctor\n\n"
+            "'kvdeck <subcommand> --help' shows the options of each. The page in the browser starts with 'kvlink-studio'."
         ),
     )
     ap.add_argument("--workspace", default=".")
