@@ -2927,6 +2927,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200 if done else 500, {"ok": done, **self.kernel.record.status()})
             return
 
+        if path == "/api/studio/kv/forget/give_up":
+            ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
+            if not ok:
+                self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            self.send_json(200, {"ok": self.kernel.forget_left.give_up(str(body.get("server") or ""))})
+            return
+
         if path in ("/api/studio/second_try/back", "/api/studio/second_try/forget"):
             ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
             if not ok:

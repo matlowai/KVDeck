@@ -512,9 +512,12 @@ def forget(kernel: Any) -> dict[str, Any]:
     return {"ok": True}
 
 
-def forget_texts(kernel: Any, names: Collection[str]) -> dict[str, str]:
-    """These files leave the record of a second try that was broken off. Returns what could not be cleaned: `second` can be tried again."""
+def forget_texts(kernel: Any, names: Collection[str], before: Optional[float] = None) -> dict[str, str]:
+    """These files leave the record of a second try that was broken off. Returns what could not be cleaned: `second` can be tried again.
+    `before`: only if nothing was written into it after that."""
     if fcntl is None or not kernel.auto_persist or not Note.path(kernel).exists():
+        return {}
+    if before is not None and Note.path(kernel).stat().st_mtime > before:
         return {}
     note = Note.claim(kernel)
     if note is None:

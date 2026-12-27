@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
-from kvlink.studio.forgotten_since import FORGOTTEN, ForgottenSince
+from kvlink.studio.forgotten_since import FORGOTTEN, ForgottenSince, part_names
 from kvlink.studio import cuts
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.studio.on_save import NotNow
@@ -242,7 +242,7 @@ class DeckAgain:
         k, kind, tier = self.kernel, row["kind"], "T1" if row["tier"] == "T0" else row["tier"]
         if kind == "crate":
             return self._load_group(row, now)
-        if k.forgotten_since.any_of((row.get("file"), now.get(row.get("file") or "", "")), 0.0):
+        if k.forgotten_since.any_of((row.get("file"), now.get(row.get("file") or "", "")), 0.0, part_names(row)):
             raise ForgottenSince
         if not row.get("file"):
             brick = k.mount_entity(row["id"], tier=tier, undo=False)["brick"]
@@ -263,8 +263,6 @@ class DeckAgain:
 
     def _load_group(self, row: Mapping[str, Any], now: Mapping[str, str]) -> str:
         """Several files in one brick, as the coding agent packs them. One that does not come is named, the others are loaded."""
-        from kvlink.studio.kernel import _content_hash
-
         k, texts = self.kernel, {}
         for m in row["members"]:
             if k.forgotten_since.any_of((m, now.get(m, "")), 0.0):
@@ -276,18 +274,25 @@ class DeckAgain:
             except (FileNotFoundError, AccessDeniedByGuardrail) as e:
                 self._left.setdefault(GONE if isinstance(e, FileNotFoundError) else HIDDEN, []).append(shown_name(m))
         if texts:
-            body, folder = "\n".join(f"### FILE: {shown_name(m)}\n{t.rstrip()}\n" for m, t in texts.items()) + "\n", str(row.get("crate_dir") or "root")
+            folder = str(row.get("crate_dir") or "root")
             for rel, text in texts.items():
                 k.index_file(rel, text)
             with k._lock:
-                k.active_bricks.append({
-                    "id": row["id"], "entity_id": row["id"], "title": f"crate:{folder} ({len(texts)} files)", "file": None, "crate_dir": folder,
-                    "tier": row["tier"], "kind": "crate", "members": list(texts), "member_contents": texts,
-                    "member_hashes": {m: _content_hash(t) for m, t in texts.items()}, "residency": "TEXT_ONLY",
-                    "rev": k._brick_rev_for(row["id"], body, None), "pinned": False, "tokens": max(64, estimate_tokens(body)), "content": body,
-                    "content_hash": _content_hash(body), "tags": ["crate", "immutable_t1"], "excised_ranges": [],
-                })
+                k.active_bricks.append(self.group(row["id"], folder, row["tier"], texts))
         return row["id"]
+
+    def group(self, brick_id: str, folder: str, tier: str, texts: Mapping[str, str]) -> dict[str, Any]:
+        """A brick of several files, as the coding agent packs them."""
+        from kvlink.studio.kernel import _content_hash
+
+        body = "\n".join(f"### FILE: {shown_name(m)}\n{t.rstrip()}\n" for m, t in texts.items()) + "\n"
+        return {
+            "id": brick_id, "entity_id": brick_id, "title": f"crate:{folder} ({len(texts)} files)", "file": None, "crate_dir": folder,
+            "tier": tier, "kind": "crate", "members": list(texts), "member_contents": dict(texts),
+            "member_hashes": {m: _content_hash(t) for m, t in texts.items()}, "residency": "TEXT_ONLY",
+            "rev": self.kernel._brick_rev_for(brick_id, body, None), "pinned": False, "tokens": max(64, estimate_tokens(body)), "content": body,
+            "content_hash": _content_hash(body), "tags": ["crate", "immutable_t1"], "excised_ranges": [],
+        }
 
     def lines(self, person: bool = True) -> list[str]:
         if self.line and person:

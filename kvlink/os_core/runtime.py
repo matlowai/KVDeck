@@ -134,7 +134,7 @@ from .discovery import (
 )
 from .disk_look import DiskLook
 from .extensions import ExtensionManager, GateDecision
-from .forget import forget, notes_shown
+from .forget import elsewhere, forget, notes_shown, owed_here, settle
 from .load_in_chat import ONLY_A_PERSON
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
@@ -375,6 +375,10 @@ class KVOSRuntime:
         self.compactor.board.files_in_front, self.compactor.board.may_rest_on = self._in_front, self._may_rest_on
         self.program_speaks = False  # a summary that comes with a command is a program's then, not the person's
         self.forgotten_notes = self.compactor.board.forgotten = ForgottenNotes(lambda: self.talk_place)
+        self.read_at: dict[str, float] = {}  # what is loaded -> when it was read, see `forget.elsewhere`
+        self.looked_for_forgotten = time.time()
+        self.forgotten_known: Any = None  # the state of the list that the kept bookmarks were held to
+        self.owed: dict[str, dict[str, str]] = {}  # model server -> pieces that are to be deleted there, and the forgotten file that is in them
         self.repairs = QuietRepair(self)
         self.asker = after_edit.Asker()  # of the question that is answered now, see `_due_as_text`
         self.room = CardRoom(self)
@@ -546,8 +550,10 @@ class KVOSRuntime:
         batch_evict = getattr(self.adapter, "_evict_handles", None)
         if callable(batch_evict):
             try:
-                batch_evict(engine_handles)
+                res = batch_evict(engine_handles)
                 evicted = list(engine_handles)
+                if isinstance(res, dict) and res.get("ok") is False:
+                    error_msg = str(res.get("error") or "the server did not answer")
             except Exception as exc:
                 error_msg = str(exc)
         else:
@@ -579,6 +585,7 @@ class KVOSRuntime:
         """Evict mounted KV-native bricks (best-effort) and release internal resources cleanly."""
         self.repairs.close()
         self.saved.on_save.close()
+        settle(self)
         late = self._tell_neighbours(leaving=True)
         try:
             clean = bool(self.evict_mounted_bricks().get("ok"))
@@ -586,7 +593,7 @@ class KVOSRuntime:
             clean = False
         if clean and late:  # see `StudioKernel.close`
             self.neighbours.leaving(self.adapter.base_url, late)
-        self.neighbours.close(clean and not late)
+        self.neighbours.close(clean and not late and not owed_here(self))  # else the note stays, and the next KVDeck at this server clears up
         try:
             self.mcp_experts.close()
         except Exception:
@@ -605,10 +612,11 @@ class KVOSRuntime:
             adapter.when_it_stands = self.room.answer_stands
         if not self.no_session:  # such a chat leaves nothing on the disk
             used = {h for h in (self._t0_handle, *self._vram_handles, *self.watcher.compiled_rule_handles()) if h}
+            owed = owed_here(self)
             if leaving:
-                self.neighbours.leaving(adapter.base_url, used)
+                self.neighbours.leaving(adapter.base_url, used | owed.keys())
             else:
-                self.neighbours.write(adapter.base_url, [], sorted(used), self._stored_behind(used, adapter.brick_ns))
+                self.neighbours.write(adapter.base_url, [[h, 0] for h in sorted(owed)], sorted(used), self._stored_behind(used, adapter.brick_ns))
         return set() if self.no_session else set(adapter._under_way)
 
     def on_server(self) -> set[str]:
@@ -1649,6 +1657,8 @@ class KVOSRuntime:
         self.ensure_t0_anchor()
         sha = _sha12(content)
         old_handle = self._handles.get(rel_path)
+        if old_handle is None:  # loaded, not only stored anew
+            self.read_at[rel_path] = time.time()
         if rel_path in self.room.aside() and self.disk.has_text(rel_path, content) and not self._before_a_cut(old_handle or ""):
             return self.reload_brick(rel_path)  # the same brick, not another one behind the files of now
 
@@ -1962,26 +1972,26 @@ class KVOSRuntime:
         mount_res = self._sync_bus_view()
         return {**rel, "mount": mount_res}
 
-    def _evict_exact_handle_safe(self, handle: str, for_room: bool = False) -> None:
-        """Evict an exact engine brick handle without appending a trailing '_' prefix (BUG-01 fix)."""
+    def _evict_exact_handle_safe(self, handle: str, for_room: bool = False) -> bool:
+        """Evict an exact engine brick handle without appending a trailing '_' prefix (BUG-01 fix). True: the server has said that it is gone."""
+        gone = lambda res: not isinstance(res, dict) or bool(res.get("ok", True)) and not res.get("deferred")  # noqa: E731
         evict_exact = getattr(self.adapter, "evict_exact_handle", None)
         if for_room and isinstance(self.adapter, HeliosAdapter):  # the card is full: also if another KVDeck uses it
             evict_exact = functools.partial(self.adapter.evict_exact_handle, for_room=True)
         if callable(evict_exact):
             try:
-                evict_exact(handle)
-                return
+                return gone(evict_exact(handle))
             except Exception:
                 pass
         try:
-            self.adapter.evict_brick(handle, exact=True)
+            return gone(self.adapter.evict_brick(handle, exact=True))
         except TypeError:
             try:
-                self.adapter.evict_brick(handle)
+                return gone(self.adapter.evict_brick(handle))
             except Exception:
-                pass
+                return False
         except Exception:
-            pass
+            return False
 
     # ------------------------------------------------------------------
     # True CoW Tree Branching (/fork, /switch, /bookmark, /diff-branch, /gc)
@@ -2996,6 +3006,7 @@ class KVOSRuntime:
         self.ensure_t0_anchor()
         self.follow_cuts()
         self.disk.look()
+        elsewhere(self)
         self.room.before_question()
         self.extensions.emit("on_before_turn", {"prompt": user_prompt, "manifest": self.kv_manifest()})
         yield from self._card_lines()
@@ -3132,6 +3143,7 @@ class KVOSRuntime:
         raw = line.strip()
         if not raw.startswith("/"):
             return {"ok": False, "error": "Not a slash command"}
+        elsewhere(self, asks=False)
         parts = raw[1:].split(None, 1)
         cmd = parts[0].lower() if parts else "help"
         arg = parts[1].strip() if len(parts) > 1 else ""

@@ -196,16 +196,21 @@ class StudioAgent:
         self.person = person
         self._last_call: Mapping[str, Any] = {}  # what the model wanted in its last call
         self._happens: Optional[queue.Queue[Any]] = None  # of the question that is being answered
-        if person:
-            emit = k.emit
+        self._untold: list[str] = []  # came between two questions
+        emit = k.emit
 
-            def and_ask(name: str, data: dict[str, Any], **more: Any) -> dict[str, Any]:
-                if name == "approval_required" and self._happens is not None:
-                    self._happens.put(("question", data))
-                return emit(name, data, **more)
+        def and_ask(name: str, data: dict[str, Any], **more: Any) -> dict[str, Any]:
+            if name == "approval_required" and person and self._happens is not None:
+                self._happens.put(("question", data))
+            if name == "notice" and data.get("left_the_deck"):  # the page shows it by itself
+                if (now := self._happens) is not None:
+                    now.put(("context_relief", {"text": data["text"]}))
+                else:
+                    self._untold.append(data["text"])
+            return emit(name, data, **more)
 
-            k.emit = and_ask  # type: ignore[method-assign]
-        else:
+        k.emit = and_ask  # type: ignore[method-assign]
+        if not person:
             k.request_tool_approval_blocking = lambda *_, **__: False  # type: ignore[method-assign]
             k.was_answered = lambda *_: False  # type: ignore[method-assign]
         self._started: list[Any] = []  # commands, for the line about what they left running
@@ -292,6 +297,8 @@ class StudioAgent:
         """One question. Ctrl+C ends it as Stop on the page does: what was done until then is kept and told."""
         k, tid, happens = self.kernel, self._conversation(question), queue.Queue()
         self._happens = happens
+        while self._untold:
+            happens.put(("context_relief", {"text": self._untold.pop(0)}))
         answer = stopping.Answer(tid)  # Stop also ends the waiting for a yes
         seen = self._look(tid, answer)
         notes = self._notes()

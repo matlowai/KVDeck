@@ -193,7 +193,7 @@ harness_bridge.py:Tail._read
 harness_bridge.py:_read_db
 harness_bridge.py:processes
 kernel.py:StudioKernel._load_persisted_pinned_libraries
-named_sets.py:_alone
+named_sets.py:alone
 named_sets.py:read
 kernel.py:StudioKernel._load_persisted_vault
 kernel.py:StudioKernel._load_runtime_params
@@ -249,6 +249,7 @@ second_try.py:Note.claim
 undo_kept.py:UndoKept._own
 second_try.py:Note.read
 forget_words.py:clean_audit
+forget_words.py:in_audit
 stopping.py:urlopen
 graph.py:_key_in
 graph_place.py:GraphPlace._read_note

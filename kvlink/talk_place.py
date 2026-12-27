@@ -15,6 +15,7 @@ import contextlib
 import filecmp
 import itertools
 import json
+import math
 import os
 import re
 import shlex
@@ -23,7 +24,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Collection, Iterable, Optional
 
 from kvlink import git_safe
 from kvlink.known_folder import KnownFolder
@@ -111,6 +112,8 @@ class TalkPlace(KnownFolder):
         self.begins: dict[Optional[Path], Path] = {}  # a file that is not there yet -> the talk that goes on in it
         self.said: list[str] = []  # for the person
         self.taken: Optional[Talk] = None  # with which `-c` goes on
+        self.seen_first: dict[float, float] = {}  # a time to come in the list of forgotten files -> when that line was seen here first
+        self._own_rows: tuple[Any, list[dict[str, Any]]] = (None, [])
         self.given, self.in_project, self._unasked = given is not None, False, ""  # `_unasked`: why it is the project although nobody has said so
         if given is not None:
             self.folder, self.kvcore = given, given / "kvcore"
@@ -161,10 +164,14 @@ class TalkPlace(KnownFolder):
 
     # --- what was forgotten ---
 
-    def forget_files(self, names: Iterable[str], at: Optional[float] = None, notes: Optional[dict[str, Any]] = None) -> str:
+    def forget_files(self, names: Iterable[str], at: Optional[float] = None, notes: Optional[dict[str, Any]] = None, part: Collection[str] = (), last: bool = False) -> str:
         """Written down for all talks of this project, also those that are not open, and for Studio, which writes here too. Returns why it could not be.
-        `notes`: the line about the notes that go with the file (`forgotten_notes.row_of`)."""
-        rows = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in (*({"name": n, "at": at or time.time()} for n in names), *([notes] if notes else [])))
+        `notes`: the line about the notes that go with the file (`forgotten_notes.row_of`). `part`: only this part of the file was forgotten, under
+        each of these names. Then no list leaves the file out, except when it was the `last` part of it: then those that load the whole file do."""
+        at = at or time.time()
+        said: list[dict[str, Any]] = [{"part": sorted(part), "of": sorted(names), "at": at}] if part else []
+        said += [{"name": n, "at": at, "sure": True, **({"part_only": True} if part else {})} for n in names if last or not part]  # "sure": see `unsure`
+        rows = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in (*said, *([notes] if notes else [])))
         try:
             self.note()
             self.folder.mkdir(parents=True, exist_ok=True)
@@ -175,32 +182,72 @@ class TalkPlace(KnownFolder):
             return exc.strerror or str(exc)
         return ""
 
+    def theirs(self) -> str:
+        """Why the list of forgotten files in the project may be of somebody else, although this person keeps talks there. Or nothing."""
+        if self.given or not self.in_project:
+            return ""
+        return "Git is at work" if self._git_at_work() else self._doubt()(self.folder / FORGOTTEN)
+
+    def own_rows(self) -> list[dict[str, Any]]:
+        """As `forgotten_rows`, without a list that may have come with the project: because of that one no list loads a file, but nothing is deleted."""
+        if (seen := self.forgotten_stamp()) != self._own_rows[0] or any(row["at"] > time.time() + 1 for row in self._own_rows[1]):  # or the clock was put right since
+            foreign = self.project / ".kv_os"
+            self._own_rows = seen, self.forgotten_rows([p for p in self.places() if self.given or p != foreign or self.in_project and not self.theirs()])
+        return self._own_rows[1]
+
     def forgotten_stamp(self) -> list[tuple[str, int, int]]:
         """Another one as soon as somebody has forgotten a file."""
-        seen = []
+        seen = [(".git", 0, 0)] if self.in_project and self._git_at_work() else []  # what it brings is known as its own only when it is through
         for place in self.places():
             with contextlib.suppress(OSError):
                 st = (place / FORGOTTEN).stat()
                 seen.append((str(place), st.st_mtime_ns, st.st_size))
         return seen
 
-    def forgotten_rows(self) -> list[dict[str, Any]]:
+    def forgotten_rows(self, places: Optional[Iterable[Path]] = None) -> list[dict[str, Any]]:
         out = []
-        for place in self.places():
+        for place in self.places() if places is None else places:
             with contextlib.suppress(OSError):
-                for line in (place / FORGOTTEN).read_bytes().split(b"\n"):
+                file = place / FORGOTTEN
+                now, below, rows = min(file.stat().st_mtime, time.time()), math.inf, []
+                for line in reversed(file.read_bytes().split(b"\n")):
                     with contextlib.suppress(ValueError, TypeError, KeyError):  # a line that broke off
                         row = json.loads(line)
-                        out.append({**row, "at": float(row["at"])})
+                        at = said = float(row["at"])
+                        # A folder from elsewhere, or a clock that was ahead, can name a time to come, and the file could not be loaded until then.
+                        # Such a line counts from when it was seen first, and is not younger than those below it. One second: the disk's clock runs a little behind.
+                        if said in self.seen_first or said > now + 1:
+                            at = min(self.seen_first.setdefault(said, now), below)
+                        below = min(below, at)
+                        rows.append({**row, "at": at})
+                out += reversed(rows)
         return out
 
-    def forgotten(self, rows: Optional[list[dict[str, Any]]] = None) -> dict[str, float]:
-        """File -> when /forget, or Forget in Studio, took it out for the last time. What was kept before that must not load it again."""
+    def forgotten(self, rows: Optional[list[dict[str, Any]]] = None, whole: bool = False) -> dict[str, float]:
+        """File -> when /forget, or Forget in Studio, took it out for the last time. What was kept before that must not load it again.
+        `whole`: without files of which only a part was forgotten."""
         out: dict[str, float] = {}
         for row in self.forgotten_rows() if rows is None else rows:
-            if row.get("name"):
+            if row.get("name") and not (whole and row.get("part_only")):
                 out[str(row["name"])] = max(out.get(str(row["name"]), 0.0), row["at"])
         return out
+
+    def unsure(self, rows: list[dict[str, Any]], renames: Collection[tuple[str, str]]) -> set[tuple[str, float]]:
+        """Files, each with the time at which a version of KVDeck until December 27, 2026 forgot it together with others. After a rename it wrote down every name that the
+        file ever had, also one that a new file has now, and nobody can tell which of them was meant, or whose text lies under it. Only the name
+        is sure to which all others lead by known `renames`, and what was written alone."""
+        from kvlink.studio.undo_marks import names_of  # late: `kvlink.studio` loads a lot
+
+        together: dict[float, set[str]] = {}
+        for row in rows:
+            if row.get("name") and not row.get("sure"):
+                together.setdefault(row["at"], set()).add(str(row["name"]))
+        later = lambda n: names_of([n], renames, later=True)  # noqa: E731
+        return {(n, at) for at, names in together.items() if len(names) > 1 for n in names if later(n) & names != {n} or any(n not in later(m) for m in names)}
+
+    def forgotten_parts(self, rows: list[dict[str, Any]]) -> dict[tuple[str, str], float]:
+        """File and name of a part -> when that part was forgotten last. "" is what was loaded as the whole file, while parts of it stayed."""
+        return {(str(n), str(p)): r["at"] for r in sorted(rows, key=lambda r: r["at"]) if isinstance(r.get("part"), list) and isinstance(r.get("of"), list) for n in r["of"] for p in r["part"]}
 
     # --- talks ---
 
@@ -214,6 +261,20 @@ class TalkPlace(KnownFolder):
     def places(self) -> list[Path]:
         return [r / ".kv_os" for r in self._roots()] or [self.folder]
 
+    def _top(self) -> Optional[Path]:
+        return next((p for p in (self.project, *self.project.parents) if (p / ".git").is_file() or (p / ".git" / "HEAD").exists()), None)
+
+    @staticmethod
+    def _git_folder(top: Path) -> Path:
+        git = top / ".git"
+        return top / git.read_text().removeprefix("gitdir:").strip() if git.is_file() else git
+
+    def _git_at_work(self) -> bool:
+        """It writes the files first and its index last, and until then nobody can tell that they are its own."""
+        with contextlib.suppress(OSError, ValueError):
+            return (top := self._top()) is not None and (self._git_folder(top) / "index.lock").exists()
+        return True
+
     def _in_git(self) -> Optional[set[str]]:
         """None: Git gives no answer about this folder."""
         with contextlib.suppress(Exception):
@@ -221,12 +282,11 @@ class TalkPlace(KnownFolder):
             if got.returncode == 0:
                 return {os.fsdecode(n) for n in got.stdout.split(b"\0") if n}
         # Not installed, or it does not trust the folder, as root in a container. The names of the files stand in its index as they are.
-        top = next((p for p in (self.project, *self.project.parents) if (p / ".git").is_file() or (p / ".git" / "HEAD").exists()), None)
+        top = self._top()
         if top is None:
             return set()  # an empty `.git` is no repository
         with contextlib.suppress(OSError, ValueError):
-            git = top / ".git"
-            index = (top / git.read_text().removeprefix("gitdir:").strip() if git.is_file() else git) / "index"
+            index = self._git_folder(top) / "index"
             data = index.read_bytes() if index.exists() else b"DIRC\0\0\0\2"
             if data[4:8] in (b"\0\0\0\2", b"\0\0\0\3") and b"link\0" not in data:  # else names are shortened, or stand in another file
                 here = b"" if top == self.project else os.fsencode(self.project.relative_to(top).as_posix()) + b"/"

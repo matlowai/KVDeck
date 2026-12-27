@@ -35,7 +35,8 @@ class Notices:
     # written, closed, moved out, moved in, created, deleted: both systems use the same numbers
     MASK = 0x2 | 0x8 | 0x40 | 0x80 | 0x100 | 0x200
     LOST, FOLDER = 0x4000, 0x40000000  # too many at once to list; this one is about a folder
-    ODD = LOST | FOLDER | 0x8000  # what may change more than one file; the last one: this folder is not watched any more, as it is gone
+    GONE = 0x8000  # this folder is not watched any more, as it is gone
+    ODD = LOST | FOLDER | GONE  # what may change more than one file
     WRITTEN, WHOLE, HERE = 0x2, 0x8 | 0x40 | 0x80 | 0x200, 0x80  # still open for writing; closed, moved or deleted; moved in
 
     def __init__(self) -> None:

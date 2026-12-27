@@ -362,7 +362,7 @@ def test_what_is_watched(k: Any) -> None:
             except OSError:
                 pass
         return out
-    assert until(lambda: watches() == 3), watches()  # the project's folder, dir_7 and .git
+    assert until(lambda: watches() == 4), watches()  # the project's folder, dir_7, .git, and where another KVDeck writes what it has forgotten
 
 
 def test_without_file_notifications(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

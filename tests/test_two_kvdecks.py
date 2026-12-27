@@ -4,6 +4,7 @@ CPU only. Real kernels, real chats and the real client run against the pretended
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 from pathlib import Path
@@ -94,7 +95,7 @@ def test_what_has_to_go_goes_whoever_has_it(two: Any, how: str) -> None:
     else:
         (b.workspace_root / FILES[2]).write_text("nothing_left = 1  # it grows by the river\n" * 250)
     ask(b), b.sync_kv()
-    assert was in a._active_helios_ids.values() and was not in b.server.held
+    assert (was in a._active_helios_ids.values()) == (how != "forgotten") and was not in b.server.held  # what is forgotten leaves the other too
     if how != "changed":  # there the old lines may stand in fronts until those are made again
         assert not set(behind) & set(b.server.held)
 
@@ -122,7 +123,7 @@ def test_a_file_stored_behind_one_that_has_left_here_and_is_loaded_there(two: An
         b.forget_brick(b.ids[FILES[1]])
         assert not on_server(b, FILES[1]) and new not in b.server.held and handle(b, FILES[6]) != new
         assert b.ids[FILES[1]] not in {p["id"] for r in b._fronts.recs.values() for p in r["files"]}
-    assert compiles(a, lambda: ask(a)) == (5 if how == "forgotten" else 0)
+    assert compiles(a, lambda: ask(a)) <= (5 if how == "forgotten" else 0)  # or it has done it already, when it heard of the Forget
     assert loaded(a) == [n for n in FILES[:7] if n != FILES[1]]
     behind = {p["id"] for i in a._active_helios_ids if i in a._fronts.recs for p in a._fronts.recs[i]["files"]}
     assert (new in a.server.held, a.ids[FILES[1]] in behind) == ((False, False) if how == "forgotten" else (True, True)), "stored anew without that text"
@@ -182,16 +183,24 @@ def said(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return out
 
 
+@contextlib.contextmanager
+def busy(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """It has not looked yet at what was forgotten. Idle it lets go within milliseconds, often before the other one has answered."""
+    with monkeypatch.context() as m:
+        m.setattr(k.elsewhere, "look", lambda sync=True: None)
+        yield
+
+
 def test_forget_says_which_other_window_has_the_file(two: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     a, b = two
     lines_ = said(b, monkeypatch)
-    res = b.forget_brick(b.ids[FILES[2]])
+    with busy(a, monkeypatch):
+        res = b.forget_brick(b.ids[FILES[2]])
     line = res["elsewhere"]
-    assert line in lines_ and FILES[2] in line and "(Studio, project “a”)" in line and line.endswith("Forget it there too.") and "\n" not in line
+    assert line in lines_ and FILES[2] in line and "(the page or another window of it)" in line and line.endswith("leaves it by itself, at the latest with its next question or when it ends. Until then the text can stay on the model server.") and "\n" not in line
     assert "project" not in json.dumps(b.event_for_agents("notice", {"text": line}))
     ask(a)
-    assert on_server(a, FILES[2])  # as it says
-    assert "elsewhere" not in a.forget_brick(a.ids[FILES[2]]) and not on_server(a, FILES[2])
+    assert not on_server(a, FILES[2]) and a.ids[FILES[2]] not in {i["id"] for i in a.active_bricks}  # as it says
 
 
 def test_forget_names_another_project_only_if_it_has_this_text(start: Any) -> None:  # noqa: F811
@@ -199,23 +208,25 @@ def test_forget_names_another_project_only_if_it_has_this_text(start: Any) -> No
     assert "elsewhere" not in a.forget_brick(a.ids[FILES[1]])
     (c.workspace_root / FILES[2]).write_text((a.workspace_root / FILES[2]).read_text())
     ask(c)
-    assert "project “c”" in a.forget_brick(a.ids[FILES[2]])["elsewhere"]
+    line = a.forget_brick(a.ids[FILES[2]])["elsewhere"]
+    assert "(Studio, project “c”)" in line and line.endswith("Forget it there too.")
+    ask(c)
+    assert on_server(c, FILES[2])  # as it says: another project
 
 
 @pytest.mark.parametrize("kept", ["all", "off"])
-def test_forget_names_a_window_that_has_files_stored_behind_the_text(two: Any, kept: str) -> None:
+def test_forget_names_a_window_that_has_files_stored_behind_the_text(two: Any, kept: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """The other one has taken the file out. A file that it stored behind it before, and that changes, keeps its front: then the text is back."""
     a, b = two
     a.update_studio_config({"keep_taken_out": kept})
     take_out(a, FILES[1:2])
     ask(a)
-    line = b.forget_brick(b.ids[FILES[1]])["elsewhere"]
-    assert ("has taken file1.py out" in line.replace(FILES[1], "file1.py")) == (kept == "off") and line.count(FILES[1]) == 1
-    assert "(Studio, project “a”)" in line and line.endswith("Forget it there too.")
+    with busy(a, monkeypatch):
+        line = b.forget_brick(b.ids[FILES[1]])["elsewhere"]
+    assert line.count(FILES[1]) == 1 and line.endswith("leaves it by itself, at the latest with its next question or when it ends. Until then the text can stay on the model server.")
     (a.workspace_root / FILES[4]).write_text((a.workspace_root / FILES[4]).read_text() + "one_more = 1\n")
     ask(a)
-    assert a.ids[FILES[1]] in {p["id"] for i in a._active_helios_ids if i in a._fronts.recs for p in a._fronts.recs[i]["files"]}, "as it says"
-    assert "elsewhere" not in a.forget_brick(a.ids[FILES[1]])
+    assert a.ids[FILES[1]] not in {p["id"] for i in a._active_helios_ids if i in a._fronts.recs for p in a._fronts.recs[i]["files"]}, "as it says"
     ask(a), ask(b)
     assert not [i for k in two for i in k._active_helios_ids if a.ids[FILES[1]] in {p["id"] for p in k._fronts.recs.get(i, {"files": []})["files"]}]
 
@@ -248,13 +259,14 @@ def test_a_kvdeck_that_has_ended_is_not_named(two: Any) -> None:
     assert "elsewhere" not in b.forget_brick(b.ids[FILES[2]])
 
 
-def test_the_note_of_an_older_kvdeck_is_understood(two: Any) -> None:
+def test_the_note_of_an_older_kvdeck_is_understood(two: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     a, b = two
     neighbour = a.kept.neighbours
     note = neighbour._folder / f"{neighbour._name}.json"
-    old = {k: v for k, v in json.loads(note.read_text()).items() if k != "who"}
+    old = {k: v for k, v in json.loads(note.read_text()).items() if k not in ("who", "lets_go")}
     note.write_text(json.dumps(old))
-    assert "of an older version" in b.forget_brick(b.ids[FILES[2]])["elsewhere"]
+    with busy(a, monkeypatch):  # an older one does not look at all
+        assert "of an older version" in b.forget_brick(b.ids[FILES[2]])["elsewhere"]
 
 
 @pytest.fixture()
@@ -322,7 +334,7 @@ def test_lines_that_are_gone_do_not_stay_for_the_other_chat(chat: Any, last: boo
 
 
 def test_forget_names_a_chat_and_what_it_says_of_it_is_true(chat: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chat has other names for the same files. It lets go of them with /forget, or when it ends."""
+    """A chat has other names for the same files. It lets go of them with its next question, or when it ends."""
     rt = chat()
     ad = HeliosAdapter(base_url="http://127.0.0.1:9")
     for name, does in (("_post", rt.server.post), ("list_engine_bricks", rt.server.bricks), ("stream_completion", rt.server.answer), ("metrics", rt.server.metrics)):
@@ -334,12 +346,21 @@ def test_forget_names_a_chat_and_what_it_says_of_it_is_true(chat: Any, tmp_path:
         brick = k.mount_file(FILES[1])["brick"]["id"]
         ask(k)
         line = k.forget_brick(brick)["elsewhere"]
-        assert "(chat, project “ws”)" in line and line.endswith("otherwise it goes when the chat ends.") and f"In a chat that is /forget {FILES[1]};" in line and "Forget it there" not in line
+        assert "(the chat)" in line and FILES[1] in line and line.endswith("leaves it by itself, at the latest with its next question or when it ends. Until then the text can stay on the model server.")
         assert any(FILES[1] in h for h in rt.server.held)
         rt.close()
         assert not any(FILES[1] in h for h in rt.server.held)
     finally:
         k.close()
+
+
+def test_what_forget_says_of_another_project_or_an_older_kvdeck() -> None:
+    from kvlink.studio.kept import still_elsewhere
+
+    assert still_elsewhere([], "f.py") == ""
+    line = still_elsewhere([("chat", "ws", False, False)], "f.py")
+    assert line.startswith("Another KVDeck of yours (chat, project “ws”) has taken f.py out") and line.endswith("In a chat that is /forget f.py; otherwise it goes when the chat ends.")
+    assert "has f.py loaded too" in (line := still_elsewhere([("Studio", "a", True, False)], "f.py")) and line.endswith("Forget it there too.")
 
 
 @pytest.mark.parametrize("which, parked", [(1, True), (1, False), (3, True)], ids=["parked", "gone", "parked, the last one"])
@@ -358,8 +379,8 @@ def test_forget_names_a_chat_that_has_the_file_no_more(chat: Any, tmp_path: Path
         brick = {n: k.mount_file(n)["brick"]["id"] for n in (FILES[0], FILES[which])}
         ask(k)
         line = k.forget_brick(brick[FILES[which]])["elsewhere"]
-        assert "(chat, project “ws”) has taken" in line and line.endswith("otherwise it goes when the chat ends.")
-        assert "loaded too" in k.forget_brick(brick[FILES[0]])["elsewhere"] and rt.adapter.others_need is not None
+        assert "(the chat)" in line and line.endswith("leaves it by itself, at the latest with its next question or when it ends. Until then the text can stay on the model server.")
+        assert "(the chat)" in k.forget_brick(brick[FILES[0]])["elsewhere"] and rt.adapter.others_need is not None
         note = next(p for p in (tmp_path / "home").rglob("on_server/*.json") if '"chat"' in p.read_text())
         assert "it grows by the river" not in note.read_text() and json.loads(note.read_text())["behind"]
     finally:

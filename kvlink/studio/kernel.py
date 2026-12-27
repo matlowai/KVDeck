@@ -133,6 +133,7 @@ from kvlink.studio.guardrails import (
 )
 from kvlink.studio.deck_again import DeckAgain
 from kvlink.studio.record import Record
+from kvlink.studio.forget_elsewhere import Elsewhere
 from kvlink.studio.forget_left import ForgetLeft
 from kvlink.studio.forget_words import about, clean_audit, strings, without
 from kvlink.studio.undo_kept import UndoKept, not_kept
@@ -743,6 +744,7 @@ class StudioKernel:
         self._told_not_forgotten: set[str] = set()  # the person knows that something is left, and hears when it is gone
         self._told_left_out: dict[str, str] = {}  # conversation -> the last line about old answers that no model gets
         self._not_forgotten: dict[str, str] = {}  # brick versions that the model server still holds after a Forget -> title
+        self.elsewhere: Optional[Elsewhere] = None
         self.step_ms: deque[float] = deque(maxlen=50)  # how long the last steps took that ended with a tool call
         self._parked: dict[str, str] = {}  # bricks that left the deck and are still on the model server: id -> handle (kept.py)
         self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
@@ -1013,6 +1015,8 @@ class StudioKernel:
         self._fronts.tidy(keep={*self.vault_bricks, *self.deck.ids(), bf.MAP_ID, "t0_repo_anchor"})
         self.record = Record(self)
         self.forget_left = ForgetLeft(self)
+        self.elsewhere = Elsewhere(self)
+        self.elsewhere.start()
 
     # ------------------------------------------------------------------
     # External Persisted Vault & Runtime Params (Outside Workspace)
@@ -1063,9 +1067,10 @@ class StudioKernel:
         try:
             self.vault_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.vault_path.with_suffix(".json.tmp")
-            owner_only(tmp)
-            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, self.vault_path)
+            with named_sets.alone(self.vault_path):  # another KVDeck of this project writes it too, often in the same moment: both let go of what was forgotten
+                owner_only(tmp)
+                tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                os.replace(tmp, self.vault_path)
             return True
         except OSError:
             return False
@@ -5023,6 +5028,7 @@ class StudioKernel:
 
     def undo_event(self, event_id: Optional[str] = None, actor: str = "human") -> dict[str, Any]:
         """Take one step back. What an agent loaded or took out on its way goes along, so one press is one step that a person knows."""
+        self.elsewhere.look(sync=False)  # another KVDeck may have forgotten a file that a step would bring back
         while True:
             with self._lock:
                 step, left_out, _ = self._next_undo(event_id)
@@ -5059,8 +5065,10 @@ class StudioKernel:
                     self._cuts.drop(rev["cut_ids"])
 
         missed: list[str] = []
+        forgotten = list(target.get("forgotten") or ())
         if "rows" in rev:
-            now, missed = self.undo_kept.deck_of(rev)
+            now, missed, more = self.undo_kept.deck_of(rev)
+            forgotten = list(dict.fromkeys([*forgotten, *more]))
             target = {**target, "revert": {**{a: b for a, b in rev.items() if a not in ("rows", "vault_ids")}, **now}}
         before = self._files_before(target)
         unknown: dict[str, Optional[bytes]] = {}  # what a step takes away that does not know what it wrote
@@ -5103,6 +5111,8 @@ class StudioKernel:
         more = ". The next Undo brings back what stood there" if unknown else f". Not loaded: {', '.join(map(shown_name, missed))}" if missed else ""
         if target.get("left"):
             more += f". Not taken back: {agent_runs._some(target['left'])}"
+        if forgotten := self.elsewhere.once(forgotten):
+            more += f". {forgotten_since.line(forgotten)}"
         return {"ok": True, "undone_id": target["id"], "label": target["label"] + more, "not_loaded": missed, "stays": list(target.get("left") or ()), "brings_back": bool(unknown)}
 
     def _way_back(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]]) -> Optional[tuple[str, dict[str, Any]]]:
@@ -5627,6 +5637,8 @@ class StudioKernel:
         A brick of a file with a cut is made anew from the file on disk unless its text is the one that was made last.
         """
         left: list[str] = []
+        if self.elsewhere is not None:
+            self.elsewhere.hold()
         self._hold_notes()
         with self._lock:
             version, known = self._cuts.look(), self._cuts_seen
@@ -5751,6 +5763,7 @@ class StudioKernel:
             self.bus_revision += 1
         for name in names:
             self.record.cut(name)
+        self.forget_left.here()
         there = {i for i in ids | hit if self._drop_on_server(i)}
         if isinstance(self.adapter, HeliosAdapter):  # those in use now leave with the next sync; `_left_after_cut` looks again
             with self.adapter._cache_lock:
@@ -7581,6 +7594,7 @@ class StudioKernel:
         ahead = saved is not None
         if not ahead and self.forget_left.left:
             self.forget_left.again()
+        self.elsewhere.look(sync=False)
         with self._lock:
             left = any(
                 not (self.workspace_root / f).exists() for b in self.active_bricks
@@ -8774,9 +8788,10 @@ class StudioKernel:
         `ok` is True only if all of that is done. Else `left` says what is not; `_finish_forgetting` tries again for the
         model server with every sync, `forget_left` for the disk with every question, and the same call can be made again.
         """
+        self.forget_left.here()
         with self._lock:
             brick = next((b for b in self.active_bricks if b["id"] == brick_id), None) or self.vault_bricks.get(brick_id)
-            again_only = brick is None and (brick_id in set(self._not_forgotten.values()) or brick_id in self.forget_left.left)
+            again_only = brick is None and (brick_id in set(self._not_forgotten.values()) or brick_id in self.forget_left.left or bool(self.forget_left.away_from(brick_id)))
         if again_only:
             self._finish_forgetting()
             title = (self.forget_left.left.get(brick_id) or {}).get("title")
@@ -8799,7 +8814,8 @@ class StudioKernel:
             except (RuntimeError, OSError):  # the server is away and cannot count it. This is only to find it in other KVDecks, and its names do that too
                 pass
             self._forgotten_as[brick_id] = called, sha12(body)
-        names = undo_marks.names_of([str(f) for f in (rel, *(brick.get("members") or ())) if f], self._renames())
+        files = [str(f) for f in (rel, *(brick.get("members") or ())) if f]
+        names = undo_marks.same_file(files, self._renames(), lambda n: (self.workspace_root / n).exists())
         now = [d for f in names if (d := second_try._on_disk(self, f))]
         old = [d for e in self.undo_stack if e["revert"] for f, d in self._files_before(e).items() if f in names and d]
         old += [d for r in self.shelf.all() if (r["path"] in names or r["came"] in names) and (d := self.shelf.text(r["sha"]))]
@@ -8809,13 +8825,7 @@ class StudioKernel:
         with self._lock:
             self.vault_bricks.pop(brick_id, None)
             out_at = time.time()  # not `how.at`: a snapshot that was saved while this ran has the file
-            for ev in self.undo_stack:
-                for key in ("active_bricks", "vault_bricks"):
-                    kept = (ev.get("revert") or {}).get(key)
-                    if isinstance(kept, list):
-                        ev["revert"][key] = [b for b in kept if b.get("id") != brick_id]
-                    elif isinstance(kept, dict):
-                        kept.pop(brick_id, None)
+            self.elsewhere.out_of_steps(lambda b, _: ([str(f) for f in _files_itself(b)] or [title]) if b.get("id") == brick_id else [])
             steps, not_clean = self.undo_kept.forget(names)
             hit = self._fronts.forget(brick_id, [rel] if rel else [])
             for f in names:
@@ -8842,13 +8852,25 @@ class StudioKernel:
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
         left = {**not_clean, **second_try.forget_texts(self, names)}
+        part = forgotten_since.part_names(brick)
+        if part and "other" in left:
+            left["other"] = "the Undo list of another KVDeck that is open on this project. It keeps whole files, and you forgot a part, so this one stays there until you forget the file"
         with self._lock:  # a part was forgotten, and the file itself is still loaded: then the file is not forgotten
-            whole = any(set(_files_itself(b)) & set(names) for b in (*self.active_bricks, *self.vault_bricks.values()))
+            still = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_itself(b)} & names
         row = row_of(names, notes.texts, how.at)
-        if whole or not names:
+        if still or not names:
             notes = row = None
-        elif why := self.forgotten_since.write(names, out_at, row):
+            rest = names - still if brick.get("members") else names  # of a group: the files that are loaded in no other way
+            if rest and (why := self.forgotten_since.write(rest, out_at, None, () if brick.get("members") else part or [""])):
+                self.emit("notice", {"text": f"{shown_name(title)}: that it is forgotten could not be written down ({why}). Another KVDeck that has it loaded keeps it.", "brick_id": brick_id})
+        elif why := self.forgotten_since.write(names, out_at, row, part, last=True):
             left["talks"] = f"kept conversations of `kvdeck chat` and snapshots, which could load it and its notes again ({why})"
+        self.elsewhere.mine(() if part else names, out_at, title)
+        if names and (why := self.forgotten_since.talks().theirs()):
+            self.emit("notice", {"text": forgotten_since.not_heard(title, why), "brick_id": brick_id})
+        if under := sorted(self._under_an_old_name(files, names)):
+            one = len(under) == 1
+            self.emit("notice", {"text": f"Undo keeps texts under the name{'' if one else 's'} {_some(under)}. {shown_name(title)} had {'that name' if one else 'those names'} before, and another file can have it now, so they stay. If they have to go too, forget {_some(under)}."})
         if notes:
             if self.working_memory.let_go(how.goes):
                 self._sync_w0_brick(drop_empty=True)
@@ -8931,6 +8953,13 @@ class StudioKernel:
         live = [Found(note, where, listed) for where, board in boards for note, listed in notes_of(board)]
         return how, sort_out(how, live, KeptNotes(self.forgotten_since.talks(anew=True), self.state_dir if self.auto_persist else None, self.state_name))
 
+    def _under_an_old_name(self, files: Collection[str], names: Collection[str]) -> set[str]:
+        """Earlier names of these files that did not go with them (`undo_marks.same_file`), and under which Undo has texts: of which file, nobody can tell."""
+        renames = self._renames()
+        old = {n for n in undo_marks.names_of(files, renames) - set(names) if undo_marks.names_of([n], renames, later=True) & set(files)}
+        with self._lock:
+            return old and old & {f for e in self.undo_stack for f, d in self._files_before(e).items() if d}
+
     def _renames(self) -> list[tuple[str, str]]:
         """(old name, new name) of files: renames that Studio followed, and moves by commands in the undo list."""
         return [*self.graph.renames(), *(pair for e in self.undo_stack for pair in (e["revert"].get("moved") or {}).items())]
@@ -8948,7 +8977,8 @@ class StudioKernel:
         return "in use" if res.get("deferred") else ""
 
     def _finish_forgetting(self) -> None:
-        """Try again what the model server still held after a Forget, and say so when it is gone."""
+        """Try again what the model server still held after a Forget, and say so when it is gone. Only the server that has it can say so."""
+        self.forget_left.here()
         with self._lock:
             waiting = dict(self._not_forgotten)
         for handle in waiting:
@@ -8961,7 +8991,7 @@ class StudioKernel:
                     self._told_not_forgotten.add(waiting[handle])
                 break  # the server does not answer: do not wait for it once per version
         with self._lock:
-            done = (set(waiting.values()) - set(self._not_forgotten.values())) & self._told_not_forgotten
+            done = {i for i in set(waiting.values()) - set(self._not_forgotten.values()) if not self.forget_left.away_from(i)} & self._told_not_forgotten
             self._told_not_forgotten -= done
         self.forget_left.write()
         for brick_id in done:
@@ -8977,6 +9007,8 @@ class StudioKernel:
                 self._told_not_forgotten.add(brick_id)
                 self.forget_left.write()
                 left = [*left, f"{versions} version(s) on the model server, which are tried again with every question"]
+        if away := self.forget_left.away_from(brick_id):
+            left = [*left, f"the model server that KVDeck used before ({', '.join(away)}); it is deleted there when KVDeck uses that server again"]
         res = {
             "ok": not left, "forgotten": title, "read_again": again, "sync": sync_res, "left": left,
             "stays": forgotten_since.STAYS,
@@ -8999,7 +9031,7 @@ class StudioKernel:
             return ""
         names, body = forgotten
         found = self.kept.neighbours.who_has(self.adapter.base_url, names, body)
-        return still_elsewhere(found, self._forgotten_titles.get(brick_id, brick_id))
+        return still_elsewhere(found, self._forgotten_titles.get(brick_id, brick_id), not self.forgotten_since.talks().theirs())
 
     def about_the_project(self, view: CallerView, tid: str, shown: Collection[str], search: str = "mem.search", read: str = "read_workspace_file") -> tuple[list[str], set[str]]:
         """(lines for the model, the files they name): that there is a project, how much of it the model sees, and what the search for the first question found."""
@@ -9265,6 +9297,7 @@ class StudioKernel:
         by: str = "",
     ) -> dict[str, Any]:
         """`by`: who loads it, if not the person (see `fetched.py`): such a file leaves a full card first."""
+        read_at = time.time()  # see `forget_elsewhere.py`
         eff_view = self.resolve_view(view, actor=actor)
         try:
             resolved, rel_posix, _ = self.guardrails.check_file_access(rel_path, op="mount", actor=eff_view.principal)
@@ -9376,6 +9409,7 @@ class StudioKernel:
                     self.active_bricks.append(brick)
                 self.vault_bricks.pop(brick["id"], None)
             self._touch([brick["id"]])
+            self.elsewhere.read(brick["id"], read_at)
             brick.pop("file_range", None)
             if is_sliced and text.count(brick_text) == 1:
                 after = self._cuts.apply(name, self._whole_text(name))
@@ -9814,6 +9848,9 @@ class StudioKernel:
                 brick["fetched"], brick["why"] = by, whole_or_part.because(self, source_size // 4, False)
             self.active_bricks = [b for b in self.active_bricks if b["id"] != sub_id] + [brick]
             self.vault_bricks.pop(sub_id, None)
+            self.elsewhere.read(sub_id, time.time())
+            if not self.deck._still:
+                self.forgotten_since.loaded_again(rel_posix)
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
             self.bus_revision += 1
             self._update_active_lens_membership()
@@ -9897,6 +9934,7 @@ class StudioKernel:
                     for b in self.active_bricks:
                         if b.get("tier") == "T2":
                             b["tier"] = "T1"
+                self.elsewhere.read(recalled["id"], time.time())
                 self.active_bricks.append(recalled)
                 self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
                 self.bus_revision += 1
@@ -10600,7 +10638,8 @@ class StudioKernel:
         result and the caller sends them as text (see `_settle_fronts`). A coding run always asks this way.
         `asker`: the caller can also send the text of files that stand behind an old line (see `_due_as_text`).
         """
-        if self._not_forgotten:
+        self.elsewhere.look(sync=False)
+        if self._not_forgotten or self.forget_left.away:
             self._finish_forgetting()
         on = self.config_store.get(after_edit.SETTING) != "off"
         if asker is not None:
@@ -12077,7 +12116,8 @@ class StudioKernel:
                 )
                 continue
 
-            if out := self.forgotten_since.out_of((rel_file, now.get(bid), *((pool.get(bid) or {}).get("members") or ())), saved_at):
+            part = forgotten_since.part_names({**((ent or {}).get("meta") or {}), **(pool.get(bid) or {}), "id": bid, "kind": d.get("kind")})
+            if out := self.forgotten_since.out_of((rel_file, now.get(bid), *((pool.get(bid) or {}).get("members") or ())), saved_at, part):
                 forgotten = list(dict.fromkeys([*forgotten, *(str(now.get(bid) or f) for f in out)]))
                 continue
 
@@ -19145,7 +19185,7 @@ class StudioKernel:
         text = self.guardrails.looser_on_disk()
         rules = [{"text": text, "button": "Use the file as it is", "call": "/api/studio/guardrails/use_file"}] if text else []
         broken_off = second_try.notice(self)
-        return [*rules, *([broken_off] if broken_off else self.agent_runs.notices()), *self.terminals.notices(), *self.guardrails.followed_notices(), *self.graph.place.notices()]
+        return [*rules, *self.forget_left.notices(), *([broken_off] if broken_off else self.agent_runs.notices()), *self.terminals.notices(), *self.guardrails.followed_notices(), *self.graph.place.notices()]
 
     def standing_notices(self) -> list[str]:
         """What the person has to know as long as it holds. Not for models: it can name hidden files."""
@@ -19154,7 +19194,7 @@ class StudioKernel:
         return [text for text in (
             self.guardrails.damage(), self.guardrails.odd_words(), self.guardrails.not_followed(),
             f"The model server still holds the text of {', '.join(waiting)}. Studio tries again with every question." if waiting else "",
-            *self.forget_left.lines(), *self.deck.lines(),
+            *self.forget_left.lines(), *self.elsewhere.lines(), *self.deck.lines(),
         ) if text]
 
     def get_state(
@@ -19963,6 +20003,7 @@ class StudioKernel:
         self.terminals.close_all()
         if self.auto_persist:
             known_folder.claim(self.workspace_root, self.state_dir)  # as it is now
+        self.elsewhere.close()
         self.deck.note()
         self.undo_kept.close()
         self.shelf.close()

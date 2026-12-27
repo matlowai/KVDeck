@@ -166,6 +166,25 @@ def names_of(files: Iterable[str], renames: Collection[tuple[str, str]], later: 
     return names
 
 
+def same_file(files: Iterable[str], renames: Collection[tuple[str, str]], there: Callable[[str], bool]) -> set[str]:
+    """These files under every name that they had, as far as that is sure. `there`: whether a file has this name on the disk now.
+
+    After a rename the old name can be given to a new file: two names that are both on the disk are two files, and an old name can be one that both had."""
+    out: set[str] = set()
+    for f in files:
+        out.add(f)
+        if not (names := names_of([f], renames) - {f}):
+            continue
+        on, later = {n for n in names if there(n)}, names_of([f], renames, later=True)
+        now = set() if there(f) else on & later  # what it is called now
+        if there(f):  # the file that got another name left this one, so what is here now is a new one, unless it came back
+            names = {n for n in names if n not in later or f in names_of([n], renames, later=True)}
+        if len(now) > 1:
+            now = set()
+        out |= now | {n for n in names - on if not names_of([n], renames, later=True) & (on - now)}
+    return out
+
+
 LOADED = ("kv_mount", "kv_evict", "kv_reorder", "kv_pin", "thread_open")  # steps on what is loaded, not on a text
 
 

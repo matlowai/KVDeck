@@ -19,6 +19,7 @@ from kvlink.talk_place import TalkPlace
 from test_os_brick_fronts import serve  # noqa: F401
 
 SECRET = "The code is BIRCH."
+LEFT = "Forgotten in another KVDeck, so no longer loaded here: s.txt. Load it by name if you want it."
 
 
 @pytest.fixture()
@@ -155,7 +156,7 @@ def test_what_the_chat_forgot_does_not_come_back_with_a_conversation_of_studio(b
     k.sync_kv()
     k.emit = said  # type: ignore[method-assign]
     assert loaded(k) == {"a.txt"} and SECRET not in json.dumps(engine.requests[n:])
-    assert res["forgotten"] == ["s.txt"] and told == [res["forgotten_line"]]
+    assert res["forgotten"] == ["s.txt"] and told in ([res["forgotten_line"]], [LEFT, res["forgotten_line"]])  # it leaves the deck that is open too, by itself or now
     k.select_thread(other)
     assert "forgotten" not in k.select_thread(first)  # said once
 

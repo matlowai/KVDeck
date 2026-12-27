@@ -330,6 +330,7 @@ class Kept:
         k = self._k
         if not isinstance(k.adapter, HeliosAdapter):
             return
+        k.elsewhere.look(sync=False)  # forgotten in another KVDeck: what is kept of it goes too
         handles = self.handles()
         self.drop(handles if not self.on() else [h for h, good in self.may_stay(handles).items() if not good])
         if self.handles() and not k._syncs and k._room_lock.acquire(blocking=False):  # else somebody is making room just now
@@ -388,11 +389,14 @@ def _names(brick: Mapping[str, Any]) -> list[str]:
     return [str(f) for f in named if f]
 
 
-def still_elsewhere(found: Collection[tuple[str, str, bool]], title: str) -> str:
-    """For the person who has forgotten a file: which other KVDecks of theirs still have its text (`Neighbours.who_has`), and what helps. Or nothing."""
-    lines = []
+def still_elsewhere(found: Collection[tuple[str, str, bool, bool]], title: str, they_hear: bool = True) -> str:
+    """For the person who has forgotten a file: which other KVDecks of theirs still have its text (`Neighbours.who_has`), and what helps. Or nothing.
+    `they_hear`: the others of this project believe the list of forgotten files (`TalkPlace.theirs`)."""
+    lines, found = [], [(kind, name, there, goes and they_hear) for kind, name, there, goes in found]
+    if own := " and ".join(dict.fromkeys("the chat" if kind == "chat" else "the page or another window of it" for kind, _, _, goes in found if goes)):
+        lines.append(f"This project is open in another KVDeck too ({own}). {title} leaves it by itself, at the latest with its next question or when it ends. Until then the text can stay on the model server.")
     for loaded in (True, False):
-        some = [(kind, name) for kind, name, there in found if there == loaded]
+        some = [(kind, name) for kind, name, there, goes in found if there == loaded and not goes]
         if not some:
             continue
         who = " and ".join(dict.fromkeys(f"{kind}, project “{shown_name(name)}”" if name else "of an older version" for kind, name in some))
@@ -437,7 +441,7 @@ class Neighbours:
 
     def write(self, server: str, kept: list[list[Any]], loaded: list[str], behind: Collection[str] = ()) -> None:
         here = {text_part(h) for h in (*loaded, *(h for h, _ in kept))}
-        said = json.dumps({"server": server, "who": self._who, "kept": kept, "loaded": loaded, "behind": sorted(set(behind) - here)})
+        said = json.dumps({"server": server, "who": self._who, "lets_go": True, "kept": kept, "loaded": loaded, "behind": sorted(set(behind) - here)})
         with self._mutex:
             if self._folder is None or bf.fcntl is None or said == self._said or not (self._lock or kept or loaded):
                 return
@@ -466,7 +470,7 @@ class Neighbours:
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
                 continue
             if said.get("server") == server:
-                found.append((path, {"kept": kept, "loaded": loaded, "behind": behind, "who": (kind, name, project)}))
+                found.append((path, {"kept": kept, "loaded": loaded, "behind": behind, "who": (kind, name, project), "lets_go": said.get("lets_go") is True}))
         return found
 
     def users(self, address: str) -> dict[str, bool]:
@@ -500,8 +504,8 @@ class Neighbours:
                 os.close(fd)
         return out
 
-    def who_has(self, server: str, names: Collection[str], body: str = "") -> list[tuple[str, str, bool]]:
-        """(kind, name of the project, whether it is loaded or kept there) of the living that have a file on this server, or other files
+    def who_has(self, server: str, names: Collection[str], body: str = "") -> list[tuple[str, str, bool, bool]]:
+        """(kind, name of the project, whether it is loaded or kept there, whether that one lets go of it by itself, see `forget_elsewhere`) of the living that have a file on this server, or other files
         that were stored behind its text: any that has this very text of it (`body`, its hash in the names of bricks), and those on this
         project with whatever text. `names`: its names there, a chat has another one."""
         versions = re.compile(rf"(?:{'|'.join(map(re.escape, names))})([0-9a-f]{{12}})")
@@ -513,7 +517,7 @@ class Neighbours:
             there = this(map(text_part, (*said["loaded"], *(h for h, _ in said["kept"]))))
             if there or this(said["behind"]):
                 if (fd := self._claim(path.with_suffix(".lock"))) is None:
-                    found.append((kind, name, there))
+                    found.append((kind, name, there, said["lets_go"] and bool(project) and project == self._who[2]))
                 else:
                     os.close(fd)
         return sorted(found)

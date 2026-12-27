@@ -143,5 +143,5 @@ def talk(agent: StudioWindow, args: argparse.Namespace, in_s: TextIO, out_s: Tex
 
     if agent.keep and not agent.kernel.undo_kept.alone:
         print("KVDeck is open for this project a second time, its page or another window. Each has its own files loaded, a file that you forget in one "
-              "stays loaded in the other until that is started again, and only the first keeps the steps for Undo.", file=sys.stderr)
+              "leaves the other too, and only the first keeps the steps for Undo.", file=sys.stderr)
     return KVDeckTUI(agent, stdin=in_s, stdout=out_s, max_tokens=int(args.max_tokens), ansi=False if args.no_tui else None, show_think=bool(args.show_think)).run_repl()

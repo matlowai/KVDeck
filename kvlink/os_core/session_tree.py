@@ -49,9 +49,10 @@ def _normalize_manifest(raw: Optional[dict[str, Any]]) -> dict[str, Any]:
     return m
 
 
-def leave_out(manifest: dict[str, Any], name: str, behind: Collection[str] = ()) -> None:
-    """`/forget` took this file out: a list of loaded files does not have it any more, nor the bricks that were compiled `behind` it."""
-    mine = lambda lid: str(lid).partition("::")[0] == name  # noqa: E731
+def leave_out(manifest: dict[str, Any], name: str, behind: Collection[str] = (), parts: bool = True) -> None:
+    """`/forget` took this file out: a list of loaded files does not have it any more, nor the bricks that were compiled `behind` it.
+    `parts`: nor its parts."""
+    mine = lambda lid: name == str(lid) or parts and name == str(lid).partition("::")[0]  # noqa: E731
     for key in ("mounted_bricks", "ram_warm_bricks", "put_aside"):
         if key in manifest:
             manifest[key] = [lid for lid in manifest[key] if not mine(lid)]
@@ -121,10 +122,13 @@ class SessionTree:
             self._begun = place.begins[self.path].read_bytes() + b"\n"
             self._load(self._begun)
         if self.nodes and place is not None:
-            for name, at in place.forgotten().items():
+            rows = place.forgotten_rows()
+            some = [(name, at, False) for name, at in place.forgotten(rows).items()] + [(name, at, True) for name, at in place.forgotten(rows, whole=True).items()]
+            some += [("::".join(filter(None, part)), at, False) for part, at in place.forgotten_parts(rows).items()]
+            for name, at, parts in some:
                 for node in self.nodes.values():
                     if node.timestamp <= at:  # one that is younger has it because the person has loaded it again
-                        leave_out(node.kv_manifest, name)
+                        leave_out(node.kv_manifest, name, parts=parts)
         if not self.nodes:
             root = self.append_node(
                 kind="root",

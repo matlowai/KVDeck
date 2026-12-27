@@ -43,7 +43,8 @@ def read(path: Path) -> Optional[tuple[Sets, bool]]:
 
 
 @contextlib.contextmanager
-def _alone(path: Path) -> Iterator[None]:
+def alone(path: Path) -> Iterator[None]:
+    """Only one KVDeck at a time changes this file."""
     fd = None
     try:
         if fcntl is not None:
@@ -59,7 +60,7 @@ def change(path: Path, workspace: Path, known: tuple[Sets, bool], alter: Callabl
     """Read, alter and write as one step. `known`: what this KVDeck knows, for a file that is not there or not readable. Raises OSError
     if it could not be written; the file is then as it was."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _alone(path):
+    with alone(path):
         sets, cuts_made = alter(*(read(path) or known))
         payload = {
             "version": 1, "workspace": str(workspace), "updated_at": round(time.time(), 3), "snapshots": sets,

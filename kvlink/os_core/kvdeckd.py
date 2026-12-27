@@ -59,6 +59,7 @@ from kvlink.os_core.boot_canary import (
     run_boot_canary,
 )
 from kvlink.os_core.footprint_memoizer import parse_memoizable_pytest_command
+from kvlink.os_core.forget import elsewhere
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.os_core.pattern_buffer import TransporterPatternBuffer
 from kvlink.os_core.red_teamer import run_blind_red_team_check
@@ -590,6 +591,7 @@ class KVDeckDaemon:
             rt.ensure_t0_anchor()
             rt.follow_cuts()
             rt.disk.look()
+            elsewhere(rt)
             rt.room.told()  # lines for the person of `kvdeck chat`; Pi has no place for them
             incoming_messages = body.get("messages")
             messages_in: list[dict[str, Any]] = (

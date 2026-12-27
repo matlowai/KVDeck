@@ -9,15 +9,24 @@ Only the person has this. There is no tool for it, and a program that speaks to 
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Mapping
+import contextlib
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names
 from kvlink.forgotten_notes import Forgetting, Found, Gone, KeptNotes, Note, in_other_files, names_one, notes_of, of_capsule, row_of, sort_out, text_on_disk
 from kvlink.shown_name import name_behind, shown_name
 from kvlink.studio.adapters import HeliosAdapter, _sanitize_brick_body_text, make_delimited_brick_prefix, sha12
 from kvlink.studio.cuts import project_name, state_folder
+from kvlink.studio.forget_elsewhere import line
+from kvlink.studio.forgotten_since import not_heard
 from kvlink.studio.graph import slugify_id
 from kvlink.studio.kept import still_elsewhere
+from kvlink.studio.servers import place
+from kvlink.studio.undo_marks import same_file
 
 from .session_tree import NotThere, leave_out
 from .tools import _BASH_SCAN_SKIP_DIRS, FileNotLoaded
@@ -33,17 +42,22 @@ def _base(lid: str) -> str:
     return lid.partition("::")[0]
 
 
+def _of(lid: Any, name: str) -> bool:
+    """`name`: a file, then its parts too, or one part (`file::name`), or with nothing behind the colons the whole file without its parts."""
+    return str(lid) == name[:-2] if name.endswith("::") else name in (str(lid), _base(str(lid)))
+
+
 def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
     """Take this file out for good, with its parts (`file::name`) and all that was compiled behind it."""
     if not typed:
         raise NotThere("Usage: /forget <file>")
     name = _base(name_behind(typed).removeprefix("./"))
-    owner = {h: lid for lid, h in rt._handles.items()} | rt._handle_to_logical
-    own = {h for h, lid in owner.items() if _base(lid) == name}
-    behind = {h for h, made in rt._compiled.items() if h not in own and any(_base(lid) == name for lid, _ in made.front)}
-    names = [name, *(old for old in rt.renamed if name in _names_after(rt, old))]  # an older list has it under its old name
+    own, behind = _pieces(rt, name)
+    older, sure = [old for old in rt.renamed if name in _names_after(rt, old)], _same_file(rt, name)
+    names, apart = [name, *(n for n in older if n in sure)], [n for n in older if n not in sure]  # an older list has it under its old name, and there can be a new file of that name
     how, gone = _notes_that_go(rt, names)
-    if not own and not behind and name not in map(_base, rt._file_sources) and not gone.count and not gone.stay and not _kept_with(rt, name):
+    again_only = name in owed_here(rt).values()
+    if not again_only and not own and not behind and name not in map(_base, rt._file_sources) and not gone.count and not gone.stay and not _kept_with(rt, name):
         raise NotThere(f"{shown_name(name)} is not known in this chat. Loaded: {', '.join(map(shown_name, rt._mounted)) or 'nothing'}.")
 
     bodies = [rt._compiled[h].body for h in own if h in rt._compiled]
@@ -61,13 +75,24 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
             kept["w0_capsules"] = [c for c in kept["w0_capsules"] if not how.goes(of_capsule(c))]
     rt.compactor.board.let_go(how.goes)
     rt._w0_capsules = [c for c in rt._w0_capsules if not how.goes(of_capsule(c))]
-    rt._pending_notices, rt._dirty_diffs = ([line for line in lines if not names_one(Note(line), names)] for lines in (rt._pending_notices, rt._dirty_diffs))
+    _no_word_of(rt, names)
     again, not_loaded = _compile_again(rt, name, own, behind)
+    settle(rt)
     rt._last_join_table = ""
     rt._sync_bus_view()
     rt._tell_neighbours()
 
     lines = [f"{shown_name(name)} is forgotten: it is not loaded or parked any more, and not on the model server. {STAYS}"]
+    if left := list(owed_here(rt).values()).count(name):
+        lines = [f"{shown_name(name)} is out of this chat: it is not loaded or parked any more. But {left} {'piece' if left == 1 else 'pieces'} with its text may still be on the model server, "
+                 "because it did not answer or an answer is being written. It is tried again with every question, and with /forget {shown_name(name)}. {STAYS}"]
+    why = "" if not_written else rt.talk_place.theirs()
+    if why:
+        lines.append(not_heard(name, why))
+    if _undo_has(rt, names):
+        lines.append(f"KVDeck's page keeps earlier texts of {shown_name(name)} for Undo." + ("" if why else " They leave at its next start, or, if it is open now, with its next question."))
+    if apart and _undo_has(rt, apart):
+        lines.append(f"KVDeck's page keeps texts under {', '.join(map(shown_name, apart))} for Undo. {shown_name(name)} was called so before, and another file can have that name now, so they stay.")
     if again:
         lines.append(f"{len(again)} {'file that was' if len(again) == 1 else 'files that were'} stored behind it {'is' if len(again) == 1 else 'are'} stored anew.")
     if not_written:
@@ -79,11 +104,108 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
         ns = rt.adapter.brick_ns
         names = [make_delimited_brick_prefix(i, ns=ns) for i in (name, slugify_id("ent", name))]
         body = sha12(_sanitize_brick_body_text(bodies[0])) if bodies else ""
-        lines.append(still_elsewhere(rt.neighbours.who_has(rt.adapter.base_url, names, body), shown_name(name)))
-        rows = rt.adapter.brick_rows()
-        if left := sum(h in rows for h in own | behind) if rows else 0:
-            lines.append(f"The model server still has {left} {'piece' if left == 1 else 'pieces'} with its text, perhaps because an answer is being written. /forget {shown_name(name)} tries again.")
+        lines.append(still_elsewhere(rt.neighbours.who_has(rt.adapter.base_url, names, body), shown_name(name), not why))
     return {"ok": True, "forgotten": name, "read_again": again, "not_loaded": not_loaded, "output": "\n".join([*filter(None, lines), *not_loaded])}
+
+
+def _pieces(rt: "KVOSRuntime", name: str) -> tuple[set[str], set[str]]:
+    """The handles of this file and its parts, and of what was compiled behind it."""
+    owner = {h: lid for lid, h in rt._handles.items()} | rt._handle_to_logical
+    own = {h for h, lid in owner.items() if _of(lid, name)}
+    return own, {h for h, made in rt._compiled.items() if h not in own and any(_of(lid, name) for lid, _ in made.front)}
+
+
+def _no_word_of(rt: "KVOSRuntime", names: list[str]) -> None:
+    rt._pending_notices, rt._dirty_diffs = ([line for line in lines if not names_one(Note(line), names)] for lines in (rt._pending_notices, rt._dirty_diffs))
+
+
+# --- forgotten in another KVDeck of this project ---
+
+
+def elsewhere(rt: "KVOSRuntime", asks: bool = True) -> None:
+    """Before each request and each command: what was forgotten in another KVDeck after it was read here leaves this chat too, with one line.
+    Notes need nothing: `ForgottenNotes` asks the same list. `asks`: a question follows, so the model server is asked again about what it still has.
+    A command does not wait for that: a server that takes a connection and says nothing holds it for half a minute."""
+    since, rt.looked_for_forgotten = rt.looked_for_forgotten, time.time()  # before the list is read
+    here = {*rt._handles, *rt._mounted, *rt._ram_warm, *rt._file_sources}
+    rt.read_at = {lid: rt.read_at.get(lid, since) for lid in here}  # it was not here at the last look, so it was loaded after that
+    rows = rt.talk_place.own_rows()
+    files, parts = rt.talk_place.forgotten(rows, whole=True), rt.talk_place.forgotten_parts(rows)
+    loaded = {_base(lid) for lid in here}
+    out: set[str] = set()
+    for lid in here if files or parts else ():
+        name, _, part = lid.partition("::")
+        for n in _same_file(rt, name):
+            if files.get(n, 0.0) > rt.read_at[lid]:
+                out.add(name)
+            elif parts.get((n, part), 0.0) > rt.read_at[lid]:  # a part that was forgotten by itself, or the whole file while parts of it stayed
+                out.add(f"{name}::{part}")
+    line_of = sorted({name.removesuffix("::") for name in out})
+    if rt.forgotten_known != (known := {**files, **{f"{n}::{p}": at for (n, p), at in parts.items()}}):  # out already, but others were compiled behind it, or it is parked
+        was = rt.forgotten_known or {}
+        out |= {n for n, at in known.items() if at > was.get(n, 0.0) and (n.removesuffix("::") not in here if "::" in n else n not in loaded) and any(_pieces(rt, n))}
+        rt.forgotten_known = known
+        for name, at in known.items():
+            for node in rt.session_tree.nodes.values():
+                if node.timestamp <= at:
+                    leave_out(node.kv_manifest, name.removesuffix("::"), parts=not name.endswith("::"))
+    for name in sorted(out):
+        own, behind = _pieces(rt, name)
+        _out_of_the_books(rt, name, own, behind)
+        _no_word_of(rt, [name.removesuffix("::")])
+        _, not_loaded = _compile_again(rt, name, own, behind)
+        for said in not_loaded:
+            rt.room.tell(said)
+    if out:
+        rt._last_join_table = ""
+        rt._sync_bus_view()
+        if line_of:
+            rt.room.tell(line(line_of))
+    if asks:
+        settle(rt)
+    if out:
+        rt._tell_neighbours()
+
+
+# --- what the model server still has ---
+
+
+def owed_here(rt: "KVOSRuntime") -> dict[str, str]:
+    """Pieces with forgotten text that the server in use has not confirmed as gone, and whose text it is. What another server owes stays with that one's address."""
+    address = str(getattr(rt.adapter, "base_url", "") or "")
+    return rt.owed.get(place(address), {}) if address else {}
+
+
+def settle(rt: "KVOSRuntime") -> None:
+    """Try again. A server that does not answer is asked once."""
+    owed = owed_here(rt)
+    if not owed or not isinstance(rt.adapter, HeliosAdapter):
+        return
+    before = set(owed.values())
+    for h in list(owed):
+        if rt._evict_exact_handle_safe(h):
+            owed.pop(h)
+        elif rt.adapter.brick_rows() is None:
+            break
+    for name in sorted(before - set(owed.values())):
+        rt.room.tell(f"{shown_name(name)} is gone from the model server too.")
+
+
+def _undo_has(rt: "KVOSRuntime", names: Collection[str]) -> bool:
+    """Whether the Undo list of KVDeck's page keeps a text of these files. It is only read; the page takes it out itself (`Elsewhere.start`)."""
+    state = state_folder(rt.rules.audit_path)
+    project = project_name(rt.workspace_root, state)
+    for path, ask in ((state / f"undo_{project}.db", "SELECT said FROM steps WHERE texts != '[]'"), (state / "secrets" / f"kept_by_undo_{project}.db", "SELECT path || char(10) || COALESCE(came, '') FROM files")):
+        if not Path(path).is_file():
+            continue
+        try:
+            with contextlib.closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)) as db:
+                said = [str(row) for (row,) in db.execute(ask)]
+        except sqlite3.Error:
+            return True  # nobody can tell
+        if any(n in s.split("\n") or json.dumps(n) in s for n in names for s in said):
+            return True
+    return False
 
 
 def _here(rt: "KVOSRuntime") -> list[Found]:
@@ -136,6 +258,10 @@ def notes_shown(rt: "KVOSRuntime", typed: str) -> str:
     return "\n".join([*lines, *(f"Could not be read: {path}" for path in kept.not_read)])
 
 
+def _same_file(rt: "KVOSRuntime", name: str) -> set[str]:
+    return same_file([name], list(rt.renamed.items()), lambda n: (rt.workspace_root / n).exists())
+
+
 def _names_after(rt: "KVOSRuntime", old: str) -> list[str]:
     """The names that a file had after this one."""
     out: list[str] = []
@@ -146,14 +272,14 @@ def _names_after(rt: "KVOSRuntime", old: str) -> list[str]:
 
 def _out_of_the_books(rt: "KVOSRuntime", name: str, own: set[str], behind: set[str]) -> None:
     """What the chat knows of the file besides its bricks. Bookmarks keep their other files."""
-    mine = lambda lid: _base(str(lid)) == name  # noqa: E731
+    mine = lambda lid: _of(lid, name)  # noqa: E731
     for node in rt.session_tree.nodes.values():
-        leave_out(node.kv_manifest, name, behind)
+        leave_out(node.kv_manifest, name.removesuffix("::"), behind, parts=not name.endswith("::"))
     lids = {lid for lid in (*rt._handles, *rt._file_sources, *rt._mounted, *rt._ram_warm) if mine(lid)}
     rt._mounted[:] = [lid for lid in rt._mounted if not mine(lid)]
     for lid in lids:
         for books in (rt._handles, rt._content_shas, rt._file_sources, rt._file_revs, rt.memory_core.world.ast_hashes, rt.disk._seen,
-                      rt.disk._looked, rt.disk._kept, rt.disk._away, rt.tools.known):
+                      rt.disk._looked, rt.disk._kept, rt.disk._away, rt.tools.known, rt.read_at):
             books.pop(lid, None)  # type: ignore[attr-defined]
         rt._ram_warm.discard(lid)
         rt._pinned.discard(lid)
@@ -169,8 +295,12 @@ def _compile_again(rt: "KVOSRuntime", name: str, own: set[str], behind: set[str]
     """Take all bricks with the text off the server, and compile those that are loaded without it. A parked one follows when it is needed.
     Returns the loaded files that were compiled anew, and why others were not."""
     made = {h: rt._compiled.pop(h) for h in own | behind if h in rt._compiled}  # first, so that nobody takes them for clean (`_others_need`)
-    for h in own | behind:
-        rt._evict_exact_handle_safe(h)
+    address = str(getattr(rt.adapter, "base_url", "") or "")
+    silent = False  # it is not waited for once per piece; `settle` asks for all of them again
+    for h in sorted(own | behind):
+        if (silent or not rt._evict_exact_handle_safe(h)) and address and not h.startswith("text_api:"):
+            rt.owed.setdefault(place(address), {})[h] = name.removesuffix("::")
+            silent = silent or isinstance(rt.adapter, HeliosAdapter) and rt.adapter.brick_rows() is None
         rt._vram_handles.discard(h)
     for h in own:
         for books in (rt._handle_to_logical, rt._handle_tokens):
@@ -179,7 +309,7 @@ def _compile_again(rt: "KVOSRuntime", name: str, own: set[str], behind: set[str]
         rt._stripped_handles.discard(h)
     in_use: Mapping[str, str] = {h: lid for lid, h in rt._handles.items()}
     for h in behind & in_use.keys():
-        rt._compiled[h] = made[h]._replace(front=tuple(f for f in made[h].front if _base(f[0]) != name))
+        rt._compiled[h] = made[h]._replace(front=tuple(f for f in made[h].front if not _of(f[0], name)))
         if in_use[h] not in rt._mounted:
             rt._stripped_handles.add(h)
             rt._ram_handles.add(h)

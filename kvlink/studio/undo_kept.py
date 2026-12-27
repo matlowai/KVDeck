@@ -24,12 +24,13 @@ from kvlink.paths import owner_only
 from kvlink.shown_name import shown_name
 from kvlink.studio import undo_marks
 from kvlink.studio.deck_again import _is_row, row_of
+from kvlink.studio.forgotten_since import FORGOTTEN as SINCE, ForgottenSince
 
 if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 SHARE = 100
-KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen", "run_kept", "who", "head", "files")
+KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "forgotten", "run", "run_seen", "run_kept", "who", "head", "files")
 FILES = ("file_write", "multi_file_commit", "file_split")
 DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
 PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete", "thread_delete", "thread_rename", "thread_open", "kv_pin")
@@ -169,7 +170,7 @@ class UndoKept:
             for name in names:
                 k._file_marks.pop(name, None)
             if self._elsewhere:
-                left["other"] = "the undo list of another Studio that is open on this project"
+                left["other"] = "the Undo list of another KVDeck that is open on this project, which takes it out by itself, at the latest at its next start"
             elif self._path is not None and not self.keep_all():
                 left["undo"] = "the undo list in the state folder"
         return held, left
@@ -215,7 +216,7 @@ class UndoKept:
     def _sign(e: Mapping[str, Any]) -> tuple[Any, ...]:
         """What of a step can change."""
         rev = e["revert"]
-        return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(e.get("run_kept")), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps(e.get("left")), e.get("head"), e["label"],
+        return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(e.get("run_kept")), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps([e.get("left"), e.get("forgotten")]), e.get("head"), e["label"],
                 len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
 
     def keep(self, look: bool = False) -> bool:
@@ -327,8 +328,8 @@ class UndoKept:
             raise ValueError("not a step")
         return e
 
-    def deck_of(self, rev: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-        """The deck of a step from before the restart, with the files as they are now, and the names of what did not come."""
+    def deck_of(self, rev: Mapping[str, Any]) -> tuple[dict[str, Any], list[str], list[str]]:
+        """The deck of a step from before the restart, with the files as they are now, the names of what did not come, and of what was forgotten."""
         import copy
 
         k, missed = self.kernel, []
@@ -343,6 +344,8 @@ class UndoKept:
                 here = next((b for b in k.active_bricks if b["id"] == row["id"]), None)
                 try:
                     order.append((row["id"] if here is not None else k.deck._load(row, now), row))
+                except ForgottenSince:
+                    k.deck._left.setdefault(SINCE, []).append(k.deck._name(row))
                 except Exception:
                     missed.append(k.deck._name(row))
             with k._lock:
@@ -351,7 +354,8 @@ class UndoKept:
                 active = [b for b in k.active_bricks if b.get("auto_generated")] + active
                 own = {str(b["id"]) for b in active}
                 vault = {i: dict(copy.deepcopy(b), tier="T4") for i, b in pool.items() if i not in own and not b.get("auto_generated") and b.get("ttl_turns") is None}
-        return {"active_bricks": active, "vault_bricks": vault}, missed + [n for rows_ in k.deck._left.values() for n in rows_]
+        forgotten = k.deck._left.pop(SINCE, [])
+        return {"active_bricks": active, "vault_bricks": vault}, missed + [n for rows_ in k.deck._left.values() for n in rows_], forgotten
 
     def close(self) -> None:
         self.keep()

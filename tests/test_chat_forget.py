@@ -99,13 +99,13 @@ def test_what_the_chat_began_with_is_named(start: Any) -> None:  # noqa: F811
     assert "began with" not in rt.handle_slash_command("/forget oak.md")["output"]
 
 
-def test_another_chat_that_has_it_is_named_and_can_forget_it_too(chat: Any) -> None:  # noqa: F811
+def test_another_chat_that_has_it_is_named_and_lets_go_of_it_too(chat: Any) -> None:  # noqa: F811
     a, b = chat(), chat()
     said = b.handle_slash_command(f"/forget {FILES[1]}")["output"]
-    assert "Another KVDeck of yours (chat, project “ws”) has" in said and said.endswith(f"In a chat that is /forget {FILES[1]}; otherwise it goes when the chat ends.")
+    assert "open in another KVDeck too (the chat). " in said and said.endswith("leaves it by itself, at the latest with its next question or when it ends. Until then the text can stay on the model server.")
     assert not [h for h in a.server.held if FILES[1] in h], "it goes, whoever has it"
-    assert turns(a) and [h for h in a.server.held if FILES[1] in h], "as it says"
-    assert "Another KVDeck" not in a.handle_slash_command(f"/forget {FILES[1]}")["output"]
+    turns(a)
+    assert not [h for h in a.server.held if FILES[1] in h] and FILES[1] not in a._mounted, "as it says"
     assert turns(a) == turns(b) == 0 and not [h for h in a.server.held if FILES[1] in h]
 
 

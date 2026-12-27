@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import time
-from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
 from kvlink.talk_place import TalkPlace
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 FORGOTTEN = "forgotten since then; load it by name if you want it"
 KEY = "loaded_after_forgetting"
+AHEAD = "forgotten_seen_first"  # `TalkPlace.seen_first`
 STAYS = (
     "The file itself stays on the disk. The conversation stays too, and its record on this computer, with what the model read, printed or noted. "
     "Answers that quote the file go to the model again with your next questions; a new conversation begins without them."
@@ -34,29 +35,77 @@ def line(names: Sequence[str]) -> str:
     return f"Forgotten since then, not loaded: {', '.join(map(shown_name, names))}. Load {'it' if len(names) == 1 else 'one'} by name if you want it." if names else ""
 
 
+def not_heard(name: str, why: str) -> str:
+    """For the person. `why`: `TalkPlace.theirs`."""
+    return f"KVDeck's list of forgotten files is in this project (.kv_os), and {why}. It could be somebody else's, so your other KVDecks take nothing out because of it. Forget {shown_name(name)} there too."
+
+
+def part_names(brick: Mapping[str, Any]) -> list[str]:
+    """Under which a loaded part of a file is written down when it is forgotten, and found by others. None: it is the whole file.
+
+    What was asked for, and the id of the brick, but not one that was cut short: other parts of a file with a long path have that one too."""
+    if brick.get("kind") != "subdoc":
+        return []
+    asked, brick_id = brick.get("asked") or {}, str(brick.get("id") or "")
+    key = brick.get("slice_key") or asked.get("slice_key") or brick.get("slice_label") or f"chars:{asked.get('start_char')}..{asked.get('end_char')}"
+    return [str(key), *([brick_id] if len(brick_id) < len("subdoc_") + 40 else [])]
+
+
 class Since:
     def __init__(self, kernel: "StudioKernel") -> None:
         self._k = kernel
-        self._read: tuple[Any, dict[str, float]] = (None, {})
+        self._seen: Any = None
+        self._all: dict[str, float] = {}  # whoever wrote it: no list loads these files
+        self._whole: dict[str, float] = {}  # without those of which only a part was forgotten
+        self._parts: dict[tuple[str, str], float] = {}
+        self._own: tuple[dict[str, float], dict[tuple[str, str], float]] = {}, {}  # what is surely this person's: only because of this something is deleted
+        self.unsure: dict[str, float] = {}  # `TalkPlace.unsure`, the last time of each: nothing is deleted because of these, and the person hears of it
+        self._older = -1  # so many renames were known when that was decided. -1: no line is that old
         self._place: Optional[TalkPlace] = None
+        self._ahead: dict[float, float] = {}
+        with contextlib.suppress(Exception):  # there is none
+            self._ahead.update((float(said), float(at)) for said, at in json.loads(kernel.time_machine.get_meta(AHEAD) or "{}").items())
 
-    def write(self, names: Iterable[str], at: Optional[float] = None, notes: Optional[dict[str, Any]] = None) -> str:
+    def write(self, names: Iterable[str], at: Optional[float] = None, notes: Optional[dict[str, Any]] = None, part: Collection[str] = (), last: bool = False) -> str:
         """Why it could not be written down, or nothing."""
         try:
-            return self.talks(anew=True).forget_files(sorted(names), at, notes)
+            return self.talks(anew=True).forget_files(sorted(names), at, notes, part, last)
         except Exception as e:
             return str(e) or type(e).__name__
 
     def talks(self, anew: bool = False) -> TalkPlace:
         if anew or self._place is None:  # the first `kvdeck chat` of this project may have made its folder since
             self._place = TalkPlace(self._k.workspace_root)
+            self._place.seen_first = self._ahead
         return self._place
 
-    def _forgotten(self) -> dict[str, float]:
+    def _look(self) -> None:
         with contextlib.suppress(Exception):  # a folder that cannot be read: nothing is known then
-            if (seen := self.talks().forgotten_stamp()) != self._read[0]:
-                self._read = seen, self.talks().forgotten()
-        return self._read[1]
+            place, n = self.talks(), len(self._ahead)
+            if (seen := place.forgotten_stamp()) != self._seen or self._older >= 0 and self._older != len(self._k._renames()) or max((*self._all.values(), *self._parts.values()), default=0.0) > time.time() + 1:  # or the clock was put right since
+                rows, own = place.forgotten_rows(), place.own_rows()
+                self._all, self._whole, self._parts = place.forgotten(rows), place.forgotten(rows, whole=True), place.forgotten_parts(rows)
+                renames = self._k._renames() if any(r.get("name") and not r.get("sure") for r in own) else None
+                unsure = place.unsure(own, renames) if renames is not None else set()
+                own = [r for r in own if r.get("sure") or (str(r.get("name")), r["at"]) not in unsure]
+                self._own = place.forgotten(own, whole=True), place.forgotten_parts(own)
+                self.unsure = {n: at for n, at in sorted(unsure) if at > self._own[0].get(n, 0.0)}
+                self._older = -1 if renames is None else len(renames)
+                self._seen = seen
+            if len(self._ahead) != n and self._k.auto_persist:
+                self._k.time_machine.set_meta(AHEAD, json.dumps(self._ahead))
+
+    def known(self) -> tuple[dict[str, float], dict[tuple[str, str], float], Any]:
+        """File -> when this person forgot it last. File and part -> the same for a part. The third: another one as soon as that changes."""
+        self._look()
+        return *self._own, self._seen
+
+    def _forgotten(self) -> dict[str, float]:
+        self._look()
+        return self._all
+
+    def when_loaded(self, name: str) -> float:
+        return self._loaded().get(name, 0.0) if name in self._forgotten() else time.time()
 
     def _loaded(self) -> dict[str, float]:
         with contextlib.suppress(ValueError, TypeError):
@@ -72,12 +121,15 @@ class Since:
         with contextlib.suppress(Exception):  # the disk is full: an older list leaves it out, and says so
             self._k.time_machine.set_meta(KEY, json.dumps({**loaded, name: time.time()}, ensure_ascii=False))
 
-    def out_of(self, names: Iterable[Optional[str]], at: float) -> list[str]:
-        """Which of these files were forgotten after `at`, when the list was made, and not loaded again since. `at` 0: the list keeps no time."""
-        forgotten = self._forgotten()
+    def out_of(self, names: Iterable[Optional[str]], at: float, part: Collection[str] = ()) -> list[str]:
+        """Which of these files were forgotten after `at`, when the list was made, and not loaded again since. `at` 0: the list keeps no time.
+        `part`: the list has only this part of the file (`part_names`). Then it does not matter that another part was forgotten."""
+        forgotten, names = self._forgotten(), list(names)
+        if part:
+            forgotten = {n: when for n in map(str, names) if (when := max(self._whole.get(n, 0.0), *(self._parts.get((n, p), 0.0) for p in part)))}
         named = [n for n in dict.fromkeys(str(n) for n in names if n) if n in forgotten]
         loaded = self._loaded() if named else {}
         return [n for n in named if forgotten[n] > max(at, loaded.get(n, 0.0))]
 
-    def any_of(self, names: Iterable[Optional[str]], at: float) -> bool:
-        return bool(self.out_of(names, at))
+    def any_of(self, names: Iterable[Optional[str]], at: float, part: Collection[str] = ()) -> bool:
+        return bool(self.out_of(names, at, part))
