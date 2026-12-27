@@ -1965,6 +1965,24 @@ class KVOSRuntime:
     # True CoW Tree Branching (/fork, /switch, /bookmark, /diff-branch, /gc)
     # ------------------------------------------------------------------
 
+    def take_notes_of(self, manifest: Mapping[str, Any]) -> None:
+        """The notes of a conversation, as its last answer left them, take the place of those that are there."""
+        self.compactor.restore_w0_snapshot(manifest.get("w0_snapshot"))
+        self._w0_capsules = list(manifest.get("w0_capsules") or [])
+
+    def goes_on_from(self) -> str:
+        """`kvdeck chat -c`: its notes are there again. Its files are not, and this line names them for the person."""
+        node = self.session_tree.nodes.get(self.session_tree.head_id or "")
+        kept = (node.kv_manifest if node else None) or {}
+        self.take_notes_of(kept)
+        lids = {lid.partition("::")[0] for lid in kept.get("mounted_bricks") or ()}
+        self.disk.follow_what_was_told(lids)
+        names = sorted({self.renamed.get(lid, lid) for lid in lids})
+        names = [shown_name(n) for n in names if self.tools.may_load(n) and (self.workspace_root / n).is_file()]
+        if not names:
+            return ""
+        return f"Loaded at its last answer, and not now: {', '.join(names)}. /mount FILE loads {'it' if len(names) == 1 else 'one'} again."
+
     def fork_session(self, from_node_id: Optional[str] = None, *, label: str = "") -> SessionNode:
         """Fork the session tree at `from_node_id` (default: head) preserving & reconciling the CoW KV manifest."""
         prev_head = self.session_tree.head_id
@@ -2558,12 +2576,14 @@ class KVOSRuntime:
         }
 
     def estimate_context_tokens(self, extra_text: str = "") -> int:
-        """Estimate active context window occupancy across T0, mounted bricks, L3 ledger, W0, the conversation, and current prompt."""
+        """Estimate active context window occupancy across T0, mounted bricks, L3 ledger, W0, the conversation, and current prompt.
+
+        Loaded files count only where a server holds them: one that takes text gets their names, and their text when the model reads them."""
         t0_toks = self._handle_tokens.get(self._t0_handle or "", estimate_tokens(self._t0_text))
         mounted_toks = sum(
             self._handle_tokens.get(self._handles.get(lid, ""), estimate_tokens(self._file_sources.get(lid, "")))
             for lid in self._mounted
-        )
+        ) if self.capability().native_kv_bricks else 0
         l3_toks = estimate_tokens(self.memory_core.history.render_ledger(include_superseded=False)) + estimate_tokens(self._l3_concept_map)
         w0_toks = estimate_tokens(self.notes_to_tell())
         extra_toks = estimate_tokens(extra_text) + sum(estimate_tokens(n) for n in self._pending_notices)

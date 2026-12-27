@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink import written_calls
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.too_long import TooLongError
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.studio import last_step
 from kvlink.studio.cloud_models import BrokeOff
@@ -41,6 +42,7 @@ from .tool_repair import (
     repair_with_sidecar,
 )
 from .tools import FileNotLoaded, normalize_cosmetic_aliases
+from .what_happened import WhatHappened
 
 _TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
 _PATCH_TAG_RE = re.compile(r"<patch>\s*(.*?)\s*</patch>", re.S | re.I)
@@ -278,9 +280,19 @@ def _bash_for_model(result: Mapping[str, Any]) -> str:
     return json.dumps(short, ensure_ascii=False)
 
 
+NO_ROOM = "(The model has no room left for an answer to this. What was done so far stays. /new begins a new conversation, and a question with less in it may fit.)"
+
+
+NO_ANSWER = "(The model has only thought and given no answer. What was done so far stays. Ask again, or in other words.)"
+
+
 def _said_last(why: str) -> str:
     """For the person."""
     return f"No more tool calls: {last_step.WHY[why]}. The model answers now with what it has."
+
+
+_MOST_TOKENS = re.compile(r"maximum context length (?:is|of) (\d+) tokens", re.I)
+_SENT_TOKENS = re.compile(r"(\d+) (?:tokens from the input messages|in the messages)", re.I)
 
 
 class AgentLoop:
@@ -326,6 +338,7 @@ class AgentLoop:
         self.repair_sidecar_model: Optional[str] = repair_sidecar_model
         self._repair_http_post_fn = repair_http_post_fn
         self.batch_evictor: Optional[ConservativeBatchEvictor] = batch_evictor
+        self._heavier = 1.0  # tokens of a request, as the server counts them, for one that is reckoned
         self.person_answers = False  # somebody reads the events and answers those of type "question"
         self.last_tool_repair: Optional[dict[str, Any]] = None
         self.last_eviction_plan: Optional[dict[str, Any]] = None
@@ -967,17 +980,41 @@ class AgentLoop:
     def _window(self) -> int:
         return int(getattr(self.runtime, "context_window_tokens", 0) or 131_072)
 
+    def _estimated(self, prompt: str) -> int:
+        """Tokens of a request with this prompt, reckoned from its length."""
+        count = getattr(self.runtime, "estimate_context_tokens", None)
+        return int(count(prompt)) if callable(count) else len(prompt) // 4
+
+    def _weighed(self, prompt: str, tokens: Any) -> None:
+        """The server has said how many tokens a request with this prompt had. Code has more than the reckoning says.
+
+        The last request counts, as the next one is about as long. A short one looks heavier than it is: the names of the tools are in it too."""
+        if (reckoned := self._estimated(prompt)) and isinstance(tokens, int):
+            self._heavier = max(1.0, tokens / reckoned)
+
+    def _too_long(self, exc: Exception, prompt: str) -> bool:
+        """Whether the server has no room for an answer behind this request. What it says about its room is kept: it can be less than its list of models says."""
+        if isinstance(exc, TooLongError):
+            if exc.window:
+                self.runtime.context_window_tokens = min(self._window(), exc.window)
+            if exc.asked:
+                self._weighed(prompt, exc.asked)
+            return True
+        said = str(exc)
+        if not (most := _MOST_TOKENS.search(said)):
+            return False
+        self.runtime.context_window_tokens = min(self._window(), int(most[1]))
+        if sent := _SENT_TOKENS.search(said):
+            self._weighed(prompt, int(sent[1]))
+        return True
+
     def _read_room(self) -> int:
         """Characters of one `read` that the model gets: a fiftieth of its window, and never less than of other tools."""
         return max(4800, self._window() * 4 // 50)
 
     def _observed(self, rounds: Sequence[str], prompt: str) -> str:
-        """What the rounds so far have found. The oldest leave only when half of the window is full, and the model is told."""
-        count = getattr(self.runtime, "estimate_context_tokens", None)
-        used = int(count(prompt)) if callable(count) else len(prompt) // 4
-        before = self.runtime.conversation  # it is in `used`, but does not count for the half that belongs to the rounds
-        half = self._window() // 2 - used + before.tokens
-        room = 4 * max(self._window() // 8, min(half, self._window() - before.answer - used) if before.tokens else half)
+        """What the rounds so far have found. The oldest leave only when they and the answer do not both fit into the window, and the model is told."""
+        room = int(4 * max(self._window() // 8, (self._window() - self.runtime.conversation.answer) / self._heavier - self._estimated(prompt)))
         first = len(rounds) - 1
         size = len(rounds[-1])
         while first > 0 and size + len(rounds[first - 1]) + 2 <= room:
@@ -990,12 +1027,21 @@ class AgentLoop:
         return gone + "\n\n".join(rounds[first:])
 
     def run(self, user_prompt: str, **how: Any) -> Iterator[dict[str, Any]]:
-        """`_run`. If the person stops the answer, what was written until then stays in the conversation. At the end a line about what its commands left running."""
+        """`_run`. If the person stops the answer, what was written until then stays in the conversation. At the end a line about what was really done, and one about what its commands left running."""
         broke: Optional[Exception] = None
+        done, told = WhatHappened(), False
         try:
-            yield from self.runtime.conversation.watched(self._run(user_prompt, **how))
+            for ev in self.runtime.conversation.watched(self._run(user_prompt, **how)):
+                done.takes(ev)
+                if ev.get("type") == "loop_done":
+                    told = True
+                    if done.tools or ev.get("ok"):  # else KVDeck has just said that there is no answer
+                        yield done.event()
+                yield ev
         except Exception as exc:
             broke = exc
+        if not told and done.tools:  # stopped, or the server is gone
+            yield done.event()
         if line := self.runtime.tools.left_running():
             yield {"type": "left_running", "text": line}
         if broke is not None:
@@ -1032,8 +1078,11 @@ class AgentLoop:
             gave_up = False  # the model wrote calls that the server could not read, again and again
             broke: Optional[BrokeOff] = None
             hidden: Optional[HiddenMeanwhile] = None  # a file that the answer rests on
-            repeats, unreadable_in_a_row, own_form = last_step.Repeats(), 0, False
+            repeats, unreadable_in_a_row, own_form, only_said = last_step.Repeats(), 0, False, False
+            empties = 0  # replies with nothing but thoughts
             why_last = ""  # why this is the last request, without tools
+            no_room: Optional[Exception] = None
+            made_shorter = False
 
             for round_idx in itertools.count(1):
                 may_go_on = cap_rounds is None or round_idx < cap_rounds
@@ -1106,6 +1155,7 @@ class AgentLoop:
                                 continue
                         elif ev_type == "done":
                             last_done_ev = dict(ev)
+                            self._weighed(current_prompt, ev.get("prompt_tokens"))
                             if rest := notes.feed(for_person.flush()) + notes.flush():
                                 shown_parts.append(rest)
                                 yield {"type": "content", "delta": rest}
@@ -1130,6 +1180,10 @@ class AgentLoop:
                     broke = exc
                 except HiddenMeanwhile as exc:
                     hidden = exc
+                except (ValueError, RuntimeError) as exc:
+                    if content_parts or not self._too_long(exc, current_prompt):
+                        raise
+                    no_room = exc
                 finally:
                     close_fn = getattr(turn_stream, "close", None)
                     if callable(close_fn):
@@ -1144,6 +1198,21 @@ class AgentLoop:
                 if self.is_aborted():
                     yield {"type": "aborted", "round": round_idx, "stage": "after_model"}
                     return
+
+                if no_room is not None:
+                    rest = current_prompt.rpartition("\n\n")[2]
+                    if round_history and not made_shorter:  # once more with fewer of the oldest rounds, now that the room is known
+                        history_block, made_shorter, no_room = self._observed(round_history, f"{schema_block}{active_prompt}"), True, None
+                        prefix = f"{schema_block}\n\n" if schema_block and not why_last else ""
+                        current_prompt = (
+                            f"{prefix}### USER REQUEST\n{active_prompt}\n\n### TOOL OBSERVATIONS (ROUNDS 1..{round_idx - 1})\n{history_block}\n\n{rest}"
+                        )
+                        continue
+                    final_text = f"{without_calls(final_text)}\n\n{NO_ROOM}".lstrip()
+                    yield {"type": "content", "delta": f"\n\n{NO_ROOM}"}
+                    gave_up = True
+                    break
+                made_shorter = False
 
                 if hidden:  # nothing of this request was sent, and the answer ends with what it was before
                     line = f"\n\n{hidden}" if final_text else str(hidden)
@@ -1195,6 +1264,25 @@ class AgentLoop:
                     )
                     continue
 
+                empty = not raw_reply.strip() and not calls and not r4_errors
+                again = empty and empties < MOST_REFUSALS or not (empty or calls or r4_errors or only_said) and written_calls.only_said(raw_reply)
+                if again and may_go_on and not why_last and self.openai_tool_schemas():
+                    empties += empty
+                    only_said = only_said or not empty  # asked for once in an answer: it may be meant as it stands
+                    said_so = [written_calls.EMPTY if empty else written_calls.ONLY_SAID]
+                    yield {"type": "parse_error_r4", "round": round_idx, "errors": said_so}
+                    yield {"type": "content", "delta": "\n"}
+                    round_history.append(f"#### Round {round_idx}\nAssistant draft:\n{raw_reply.strip()}\n\n[{written_calls.for_the_model(said_so)}]")
+                    history_block = self._observed(round_history, f"{schema_block}{active_prompt}")
+                    prefix = f"{schema_block}\n\n" if schema_block else ""
+                    current_prompt = f"{prefix}### USER REQUEST\n{active_prompt}\n\n### TOOL OBSERVATIONS (ROUNDS 1..{round_idx})\n{history_block}"
+                    continue
+
+                if empty and not why_last:
+                    final_text = "\n\n".join(filter(None, (without_calls(final_text), NO_ANSWER)))
+                    yield {"type": "content", "delta": NO_ANSWER}
+                    gave_up = True
+                    break
                 if why_last and (calls or r4_errors or not raw_reply.strip()):  # no answer even now
                     final_text = without_calls(raw_reply)
                     break

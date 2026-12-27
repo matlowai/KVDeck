@@ -36,6 +36,7 @@ BROKEN_OFF = "it breaks off before its end"
 OWN_FORM = "it is in a form that is not known here"
 MADE_UP = "it is in a form that is not known here, and what stood behind it as a result was written by you: nothing was run and nothing was read"
 ONLY_SAID = "you wrote that you will look something up, and then ended without a tool call"
+EMPTY = "your last reply held nothing but thoughts"
 IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
 TOOLS_OFF = "(The model asked for a tool. Tools are off for this question, so nothing was run.)"
 NOT_SHOWN = "(A tool call came through malformed and was not run.)"
@@ -812,17 +813,26 @@ def declared_types(specs: Sequence[Mapping[str, Any]], schema: str = "parameters
     return lambda tool, key: types.get((tool, key))
 
 
+_TO_THE_END = r"(?:[^.:!?\n]|\.(?=\w))*"  # the dot of `core.py` does not end a sentence
 _WILL_LOOK = re.compile(
-    r"\b(?:let me|let's|I'll|I will|I need to|I'm going to|I am going to|ich (?:werde|muss)|lass mich)\b[^.:!?\n]*"
-    r"\b(?:search|look|find|check|read|load|open|dig|grep|query|inspect|trace|locate|suche|suchen|schau|schauen|lese|lesen|pr\u00fcfen|laden|\u00f6ffnen)\b[^.:!?\n]*[.:!\u2026\s]*$",
+    r"\b(?:let me|let's|I'll|I will|I need to|I'm going to|I am going to|ich (?:werde|muss)|lass mich)\b" + _TO_THE_END
+    + r"\b(?:search|look|find|check|read|load|open|dig|grep|query|inspect|introspect|trace|locate|suche|suchen|schau|schauen|lese|lesen|pr\u00fcfen|laden|\u00f6ffnen)\b"
+    + _TO_THE_END + r"[.:!\u2026\s]*$"
+    # Muse: "Found two of them in `exceptions.py` \u2014 now locating the third."
+    + r"|(?:\A|[.:!?\u2026]\s+|\s[\u2014\u2013-]\s)(?:now\s+)?(?:searching|looking|checking|reading|loading|opening|inspecting|tracing|locating|verifying|confirming|reproducing|isolating|running|adding|writing|editing|fixing|testing)\b"
+    + _TO_THE_END + r"[.:!\u2026\s]*$",
     re.I,
 )
 SHORT_ANSWER = 60  # words. The real ones had 15 and 22 (Dec 25); an answer that says so at the end of a long text has answered something
 
 
+_BLOCK_AT_THE_END = re.compile(r"(?:\s|<br>)*```\w*[ \t]*\n(?:(?!```).)*\n[ \t]*```(?:\s|<br>)*\Z", re.S)
+
+
 def only_said(text: str) -> bool:
-    """Whether an answer without a tool call only announces one."""
-    return len(text.split()) <= SHORT_ANSWER and bool(_WILL_LOOK.search(text.strip()))
+    """Whether an answer without a tool call only announces one, perhaps with the command in a code block behind it."""
+    said = _BLOCK_AT_THE_END.sub("", text).strip()
+    return len(said.split()) <= SHORT_ANSWER and bool(_WILL_LOOK.search(said))
 
 
 def for_the_model(errors: Sequence[str], ran: int = 0) -> str:
@@ -830,6 +840,8 @@ def for_the_model(errors: Sequence[str], ran: int = 0) -> str:
     why = "; ".join(dict.fromkeys(errors))
     if list(errors) == [ONLY_SAID]:
         return f"Your last reply was no answer: {why}. Make the call now, or answer the question with what you have. {FORM}"
+    if list(errors) == [EMPTY]:
+        return f"There is no answer yet: {why}. Make the next tool call, or answer with what you have. {FORM}"
     if ran:
         return f"{len(errors)} more tool call(s) of that reply could not be read and did not run: {why}. {FORM}"
     return f"Your last reply had a tool call that could not be read, so nothing in it ran: {why}. If you still need it, write it again. {FORM}"

@@ -62,6 +62,7 @@ class Conversation:
 
     def begin_anew(self) -> None:
         self.anew, self._begins = True, None
+        self._rt.take_notes_of({})  # what was noted belongs to the conversation before; /switch brings it back
         self._rt.tools.other_talk()
 
     def goes_on(self) -> None:
@@ -80,12 +81,12 @@ class Conversation:
             kept = nodes[-1].kv_manifest or {}
             self._rt.tools.other_talk(kept.get("given") or (), kept.get("by_yes") or ())
         self._begins = begins
-        if not nodes:
-            self._from, self._told = "", 0
-            return
         window = self._rt.context_window_tokens
         half, least = window // 2, MIN_THINKING_MAX_TOKENS + 1024
         self.answer = min(max_tokens, least if half < least <= window * 3 // 4 else half)
+        if not nodes:
+            self._from, self._told = "", 0
+            return
         # An eighth stays for what tools find. And an eighth is for the conversation, however much the files take.
         room = max(window - self.answer - window // 8 - self._beside(text), window // 8)
         hidden = self._behind_hidden(nodes)

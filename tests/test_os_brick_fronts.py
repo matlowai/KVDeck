@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterator
 
 import pytest
 
+from kvlink.os_core.what_happened import NOTHING
 from kvlink.os_core import KVDeckDaemon, KVOSRuntime
 from kvlink.os_core.cli import main
 from kvlink.studio import brick_fronts as bf
@@ -546,7 +547,7 @@ def test_mounting_too_much_leaves_the_chat_alive(ws: Path, small: Any) -> None:
 def test_attaching_too_much_leaves_the_chat_alive(ws: Path, small: Any, capsys: Any) -> None:
     engine, url = small
     chat(ws, url, "-p", *[f"@{n}" for n in NAMES], "What is hidden_size?")
-    assert capsys.readouterr().err.strip() == FULL
+    assert capsys.readouterr().err.replace(NOTHING, "").strip() == FULL
     assert engine.fronts() == {A: [], B: [A]} and "hidden_size = 27" in engine.chats[-1]["messages"][-1]["content"]
 
 

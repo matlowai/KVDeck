@@ -634,6 +634,7 @@ class WorkspaceKVTools:
             "tool": "write",
             "path": rel_str,
             "bytes": size,
+            **({"created": True} if old is None else {}),
             "kv_patched": bool(sync_kv),
             "kv": kv_info,
         }

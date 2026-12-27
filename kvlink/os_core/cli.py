@@ -538,8 +538,8 @@ def _render_text_event(
     elif et == "steer_applied":
         out.write(f"\n[steer] {ev.get('message', '')}\n")
         out.flush()
-    elif et in ("card_full", "last_step", "left_running") or et == "w0_commit" and ev.get("text"):
-        out.write(f"\n{ev.get('text', '')}\n")
+    elif et in ("card_full", "last_step", "left_running", "what_happened") or et == "w0_commit" and ev.get("text"):
+        out.write(f"\n{ev.get('short') or ev.get('text', '')}\n")
         out.flush()
     elif et == "follow_up_started":
         out.write(f"\n[follow-up] {ev.get('message', '')}\n")
@@ -572,6 +572,7 @@ def run_one_shot(
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr
     live = bool(getattr(out, "isatty", lambda: False)())
+    ok = True  # whether the model has come to an answer
     so_far = ""  # of this round: only its end says whether it is the answer
     os_rt.reset_abort()
     stream = (
@@ -583,6 +584,7 @@ def run_one_shot(
     saw_content = False
     try:
         for ev in stream:
+            ok = ok and (ev.get("type") != "loop_done" or ev.get("ok") is not False)
             if mode == "json":
                 out.write(json.dumps(ev, ensure_ascii=False, default=str) + "\n")
                 out.flush()
@@ -598,7 +600,7 @@ def run_one_shot(
                 if kind in ("round_start", "tool_call", "follow_up_started") and so_far:
                     err.write(so_far)
                     so_far = ""
-                _render_text_event(ev, err, last_tool_args=last_tool_args)
+                _render_text_event({**ev, "short": ""}, err, last_tool_args=last_tool_args)
     except KeyboardInterrupt:
         if line := os_rt.tools.left_running():
             told = {"type": "left_running", "text": line}
@@ -617,9 +619,9 @@ def run_one_shot(
         out.flush()
         return 2
     if mode == "text" and saw_content:
-        out.write("\n" if live else as_typed(so_far) + "\n")
+        (out if ok or live else err).write("\n" if live else as_typed(so_far) + "\n")
         out.flush()
-    return 0
+    return 0 if ok else 1
 
 
 def run_rpc_loop(
@@ -1391,6 +1393,8 @@ def _main_legacy(
     for line in (*os_rt.tools.damage(), *place.at_start()):
         print(line, file=sys.stderr)
     try:
+        if (args.continue_session and place.taken or args.session) and (line := os_rt.goes_on_from()):
+            print(line, file=sys.stderr)
         if args.mode == "rpc":
             return run_rpc_loop(
                 os_rt,

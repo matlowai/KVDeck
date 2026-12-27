@@ -10736,7 +10736,7 @@ class StudioKernel:
         with self._room_lock:
             for again in (True, False):
                 room = full_card.Room(adapter.metrics())
-                want = room.for_bricks([*self._files_on_card(), {"tokens": tokens}]) + room.for_answer(self.default_max_tokens) if room.known else 0
+                want = room.for_bricks([*self._files_on_card(), {"tokens": tokens}]) + room.for_answer(getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)) if room.known else 0
                 if not room.known or want <= room.free:
                     return True
                 if not again or not self.kept.handles():

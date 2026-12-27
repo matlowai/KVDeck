@@ -1,0 +1,84 @@
+"""What an answer really did, in one line at its end: counted from the results of the tools, never from the words of the model.
+
+A model sometimes writes that it has changed a file or that all tests pass, and nothing of it has run."""
+from __future__ import annotations
+
+import re
+from typing import Any, Mapping
+
+from kvlink.shown_name import shown_name
+
+NOTHING = "No tool ran for this answer: no file was read or changed, and no command was run."
+NAMED = 6  # files; the rest is a number
+_PARTS = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'|(\|\||&&|\|&?|;|\n)", re.S)
+
+
+def _short(command: str) -> str:
+    """The end of a command, where the test run stands; text for a program (`<<'EOF'`) is left out."""
+    line = next((p for p in reversed(re.split(r"\n", command.strip())) if p.strip()), "").strip()
+    return shown_name(line if len(line) <= 90 else "..." + line[-87:])
+
+
+def _piped(command: str) -> bool:
+    """Whether the code at the end is that of `tail` in `pytest | tail`."""
+    last = [m[1] for m in _PARTS.finditer(command) if m[1]]
+    return bool(last) and last[-1] in ("|", "|&")
+
+
+def _names(files: list[str]) -> str:
+    more = f" and {len(files) - NAMED} more" if len(files) > NAMED else ""
+    return ", ".join(map(shown_name, files[:NAMED])) + more
+
+
+class WhatHappened:
+    """Takes the events of an answer and says at its end what they come to."""
+
+    def __init__(self) -> None:
+        self.tools = 0
+        self.changed: dict[str, str] = {}  # file -> "changed", "new" or "deleted"
+        self.commands: list[tuple[str, Any, bool]] = []  # command, exit code, stopped before its end
+
+    def _is(self, path: str, what: str) -> None:
+        before = self.changed.get(path)
+        if what == "deleted" and before == "new":
+            del self.changed[path]
+        else:
+            self.changed[path] = "new" if what == "changed" and before == "new" else "changed" if what == "new" and before == "deleted" else what
+
+    def takes(self, ev: Mapping[str, Any]) -> None:
+        if ev.get("type") != "tool_result":
+            return
+        self.tools += 1
+        res = ev.get("result") if isinstance(ev.get("result"), Mapping) else {}
+        for key, what in (("created_files", "new"), ("refreshed_files", "changed"), ("deleted_files", "deleted")):
+            for path in res.get(key) or ():
+                self._is(str(path), what)
+        if ev.get("tool") == "bash":
+            if "exit_code" in res:  # without one it was refused and did not run
+                self.commands.append((str(res.get("command") or ""), res["exit_code"], bool(res.get("aborted"))))
+        elif res.get("ok") and res.get("path") and (ev.get("tool") == "write" or ev.get("tool") == "edit" and res.get("replaced")):
+            self._is(str(res["path"]), "new" if res.get("created") else "changed")
+
+    def line(self) -> str:
+        if not self.tools:
+            return NOTHING
+        files = [
+            f"{len(names)} {'file' if len(names) == 1 else 'files'} {what} ({_names(names)})"
+            for what in ("changed", "new", "deleted") if (names := sorted(p for p, w in self.changed.items() if w == what))
+        ]
+        said = ", ".join(files) or "no file changed"
+        if not self.commands:
+            return f"What was really done: {said}; no command was run."
+        command, code, stopped = self.commands[-1]
+        failed = sum(c != 0 for _, c, _ in self.commands)
+        n = len(self.commands)
+        end = "was stopped" if stopped else f"ended with exit code {code}{' (that of its last part)' if _piped(command) else ''}"
+        runs = "1 command run" if n == 1 else f"{n} commands run, {failed or 'none'} of them with an error; the last"
+        return f"What was really done: {said}; {runs}: `{_short(command)}` {end}."
+
+    def event(self) -> dict[str, Any]:
+        """`short`: for the window, where a plain question should not carry a whole sentence."""
+        return {
+            "type": "what_happened", "text": self.line(), **({} if self.tools else {"short": "no tool ran"}), "files": dict(sorted(self.changed.items())),
+            "commands": [{"command": c, "exit_code": code, "aborted": stopped} for c, code, stopped in self.commands],
+        }

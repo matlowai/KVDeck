@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from kvlink import git_safe, talk_place
+from kvlink.os_core.what_happened import NOTHING
 from kvlink.os_core.kvdeckd import build_daemon_from_args, build_kvdeckd_arg_parser
 from kvlink.os_core.runtime import KVOSRuntime
 from kvlink.os_core.session_tree import SessionTree
@@ -101,9 +102,9 @@ def test_an_old_talk_stays_byte_for_byte_and_c_goes_on_with_a_copy(ws: Path, tex
     before = files(ws)
     assert go_on(ws, texts) == FIRST
     told = capsys.readouterr().err
-    assert str(ws / ".kv_os") in told and "/talks move" in told and told.count("\n") == 1
+    assert str(ws / ".kv_os") in told and "/talks move" in told and told.replace(f"\n{NOTHING}\n", "").count("\n") == 1
     assert go_on(ws, texts) == FIRST and len(said(texts.asked[-1])) == 5
-    assert files(ws) == before and capsys.readouterr().err == ""  # said once
+    assert files(ws) == before and capsys.readouterr().err.strip() == NOTHING  # said once
 
 
 def test_1_the_newest_is_the_one_with_the_newest_entry(ws: Path, texts: Texts, capsys: Any) -> None:
