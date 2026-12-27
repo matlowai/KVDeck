@@ -161,9 +161,10 @@ class TalkPlace(KnownFolder):
 
     # --- what was forgotten ---
 
-    def forget_files(self, names: Iterable[str], at: Optional[float] = None) -> str:
-        """Written down for all talks of this project, also those that are not open, and for Studio, which writes here too. Returns why it could not be."""
-        rows = "".join(json.dumps({"name": n, "at": at or time.time()}, ensure_ascii=False) + "\n" for n in names)
+    def forget_files(self, names: Iterable[str], at: Optional[float] = None, notes: Optional[dict[str, Any]] = None) -> str:
+        """Written down for all talks of this project, also those that are not open, and for Studio, which writes here too. Returns why it could not be.
+        `notes`: the line about the notes that go with the file (`forgotten_notes.row_of`)."""
+        rows = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in (*({"name": n, "at": at or time.time()} for n in names), *([notes] if notes else [])))
         try:
             self.note()
             self.folder.mkdir(parents=True, exist_ok=True)
@@ -174,15 +175,31 @@ class TalkPlace(KnownFolder):
             return exc.strerror or str(exc)
         return ""
 
-    def forgotten(self) -> dict[str, float]:
-        """File -> when /forget, or Forget in Studio, took it out for the last time. What was kept before that must not load it again."""
-        out: dict[str, float] = {}
+    def forgotten_stamp(self) -> list[tuple[str, int, int]]:
+        """Another one as soon as somebody has forgotten a file."""
+        seen = []
+        for place in self.places():
+            with contextlib.suppress(OSError):
+                st = (place / FORGOTTEN).stat()
+                seen.append((str(place), st.st_mtime_ns, st.st_size))
+        return seen
+
+    def forgotten_rows(self) -> list[dict[str, Any]]:
+        out = []
         for place in self.places():
             with contextlib.suppress(OSError):
                 for line in (place / FORGOTTEN).read_bytes().split(b"\n"):
-                    with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError):  # a line that broke off
+                    with contextlib.suppress(ValueError, TypeError, KeyError):  # a line that broke off
                         row = json.loads(line)
-                        out[str(row["name"])] = max(out.get(str(row["name"]), 0.0), float(row["at"]))
+                        out.append({**row, "at": float(row["at"])})
+        return out
+
+    def forgotten(self, rows: Optional[list[dict[str, Any]]] = None) -> dict[str, float]:
+        """File -> when /forget, or Forget in Studio, took it out for the last time. What was kept before that must not load it again."""
+        out: dict[str, float] = {}
+        for row in self.forgotten_rows() if rows is None else rows:
+            if row.get("name"):
+                out[str(row["name"])] = max(out.get(str(row["name"]), 0.0), row["at"])
         return out
 
     # --- talks ---
@@ -190,6 +207,9 @@ class TalkPlace(KnownFolder):
     def _roots(self) -> list[Path]:
         """Folders with `.kv_os` and `.kvcore`. New things go into the first."""
         return [] if self.given else list(dict.fromkeys([self.folder.parent, self._home, *sorted(self._home.glob("moved*")), self.project]))
+
+    def talk_files(self) -> list[Path]:
+        return [f for place in self.places() for f in _files(place)]
 
     def places(self) -> list[Path]:
         return [r / ".kv_os" for r in self._roots()] or [self.folder]

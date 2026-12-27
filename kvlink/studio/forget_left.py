@@ -1,7 +1,7 @@
 """What a Forget could not do yet: a disk was full, a file locked, a second try still running, the model server did not answer. It is
 tried again with every question, also after a restart, until it is done.
 
-Written down are the names of the file, the places that are left and the names of bricks on the server, never a text. So one thing is weaker in the second attempt: a
+Written down are the names of the file, the places that are left, the names of bricks on the server and hashes of notes, never a text. So one thing is weaker in the second attempt: a
 command in the record of what was allowed that holds old lines of the file, but not its name, is found only if the file still has them.
 """
 from __future__ import annotations
@@ -39,12 +39,14 @@ class ForgetLeft:
             self._take_out_again()
             self.again()
 
-    def note(self, brick_id: str, title: str, names: Collection[str], files: Collection[str], threads: Collection[str], what: Mapping[str, str]) -> None:
-        """`what`: of the places in `_do` those that are left. Empty: nothing is, also of an earlier Forget."""
+    def note(self, brick_id: str, title: str, names: Collection[str], files: Collection[str], threads: Collection[str], what: Mapping[str, str],
+             at: Optional[float] = None, notes: Optional[dict[str, Any]] = None) -> None:
+        """`notes`: the line about the notes that go with it, if it could not be written. `what`: of the places in `_do` those that are left. Empty: nothing is, also of an earlier Forget."""
         self.left.pop(brick_id, None)
         if what:
             self.left[brick_id] = {
-                "title": title, "names": sorted(names), "files": sorted(files), "at": time.time(), "threads": sorted(threads), "what": dict(what),
+                "title": title, "names": sorted(names), "files": sorted(files), "at": at or time.time(), "threads": sorted(threads), "what": dict(what),
+                **({"notes": notes} if notes else {}),
             }
         self.write()
 
@@ -85,7 +87,7 @@ class ForgetLeft:
         if place == "vault":
             return k._save_persisted_vault()
         if place == "talks":
-            return not k.forgotten_since.write(row["names"], row["at"])
+            return not k.forgotten_since.write(row["names"], row["at"], row.get("notes"))
         if place == "record":
             return k.record.forget_files(row["files"])
         return k._fronts.tidy()  # "fronts"

@@ -757,6 +757,7 @@ class KVDeckTUI:
             "  /yoink FILE               put a loaded file away; /reload-brick FILE brings it back",
             "  /back [all|list]          bring back the files that left a full card last, or all of them, or show them",
             "  /forget FILE              take a loaded file out for good, with all that was stored behind it",
+            "  /notes [FILE]             show the notes of this conversation, or all that were written while FILE was in front of the model",
             "  /bus                      show what is loaded",
             _style("Conversation", ANSI_BOLD, enabled=self.ansi),
             "  /new                      begin a new conversation; loaded files stay",
@@ -1223,6 +1224,8 @@ class KVDeckTUI:
             with self.runtime.repairs.working():
                 prompt_to_run = as_typed(raw_line)
                 if re.match(r"/(?!\S*/)", line):  # `/usr/lib/x.py: error` is a path in a question
+                    if line.split()[0] == "/forget" and line.split()[1:]:
+                        self._write("Looking through the notes of all conversations ...\n")
                     res = self.dispatch_slash_command(line)
                     if res.get("action") == "quit":
                         self._write(f"{res.get('output', 'Goodbye.')}\n")

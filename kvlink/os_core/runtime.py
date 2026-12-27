@@ -103,6 +103,7 @@ from kvlink.studio.hidden_output import HiddenMeanwhile
 from kvlink.studio.kept import Neighbours, text_part
 from kvlink.studio.time_machine import StudioTimeMachineDB
 from kvlink.switches import by_command
+from kvlink.forgotten_notes import ForgottenNotes, of_capsule
 from kvlink.talk_place import TalkPlace
 
 from .agent_loop import AgentLoop
@@ -132,12 +133,12 @@ from .discovery import (
 )
 from .disk_look import DiskLook
 from .extensions import ExtensionManager, GateDecision
-from .forget import forget
+from .forget import forget, notes_shown
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
 from .saved_files import SavedFiles
 from .session_tree import NotThere, SessionNode, SessionTree
-from .told import lines_to_tell, may_be_told
+from .told import lines_to_tell, may_be_told, without_forgotten
 from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError, text_sha as _sha12
 from .watcher import ConstitutionalWatcher, WatchReport
 
@@ -368,6 +369,8 @@ class KVOSRuntime:
         self.renamed: dict[str, str] = {}  # file -> the name that another program gave it, as far as this conversation knows
         self._hidden_in_fronts: set[str] = set()  # files that a brick was compiled behind and that are hidden now (`_look_at_slot0`)
         self.compactor.board.files_in_front, self.compactor.board.may_rest_on = self._in_front, self._may_rest_on
+        self.program_speaks = False  # a summary that comes with a command is a program's then, not the person's
+        self.forgotten_notes = self.compactor.board.forgotten = ForgottenNotes(lambda: self.talk_place)
         self.repairs = QuietRepair(self)
         self.asker = after_edit.Asker()  # of the question that is answered now, see `_due_as_text`
         self.room = CardRoom(self)
@@ -2187,7 +2190,7 @@ class KVOSRuntime:
         for cap in existing_capsules:
             if cap not in merged_capsules:
                 merged_capsules.append(cap)
-        self._w0_capsules = merged_capsules[-24:]
+        self._w0_capsules = [c for c in merged_capsules if not self.forgotten_notes(of_capsule(c))][-24:]
         w0_snap = self.compactor.restore_w0_snapshot(manifest.get("w0_snapshot"))
 
         self._last_join_table = ""
@@ -2268,14 +2271,16 @@ class KVOSRuntime:
         ruled_out: Optional[list[str]] = None,
         open_questions: Optional[list[str]] = None,
         call_graph_links: Optional[list[str]] = None,
+        own: bool = False,
     ) -> SessionNode:
-        """Append a Layer-2 `W0` Micro-Compact capsule and record a `compact` node in the SessionTree."""
+        """Append a Layer-2 `W0` Micro-Compact capsule and record a `compact` node in the SessionTree. `own`: in the person's words."""
         cap = {
             "capsule_id": f"C{len(self._w0_capsules) + 1}",
             "summary": str(summary).strip(),
             "keep_facts": list(keep_facts or []),
             "behind": self._in_front(),
             "ts": round(time.time(), 2),
+            "own": own,
         }
         self._w0_capsules.append(cap)
         diff = self.compactor.commit_capsule(
@@ -2284,6 +2289,7 @@ class KVOSRuntime:
             ruled_out=ruled_out or (),
             open_questions=open_questions or (),
             call_graph_links=call_graph_links or (),
+            own=own,
         )
         node = self.session_tree.append_node(
             kind="compact",
@@ -2376,14 +2382,14 @@ class KVOSRuntime:
             lines.append(
                 f"- Attempt: {s['attempt']} -> Obstruction: {s['obstruction']} -> Pivot: {s['pivot']}{wit}"
             )
-        if self.memory_core.history.lessons_md.strip():
-            lines.append(self.memory_core.history.lessons_md.strip())
+        if lessons := without_forgotten(self, self.memory_core.history).lessons_md.strip():
+            lines.append(lessons)
         return may_be_told(self, "\n".join(lines).strip())
 
     # What KVDeck itself tells a model about earlier edits, see `told`. A file can have been hidden or cut since.
 
     def ledger_to_tell(self, max_events: Optional[int] = None) -> str:
-        return may_be_told(self, self.memory_core.history.render_ledger(max_events, include_superseded=False))
+        return may_be_told(self, without_forgotten(self, self.memory_core.history).render_ledger(max_events, include_superseded=False))
 
     def notices_to_tell(self) -> list[str]:
         return lines_to_tell(self, (n for n in self._pending_notices if str(n or "").strip()))
@@ -2616,9 +2622,11 @@ class KVOSRuntime:
         delta_goodies: Optional[str] = None,
         current_tokens: Optional[int] = None,
         window_tokens: Optional[int] = None,
+        own: bool = False,
     ) -> dict[str, Any]:
         """Execute deliberate 75%-fill wrap (`L3_chrono_ledger` + `Δ_goodies`) and persist `.kvcore` checkpoint."""
         decision = self.check_context_lifecycle(current_tokens=current_tokens, window_tokens=window_tokens)
+        own = own and bool(summary and str(summary).strip())
         eff_summary = (
             str(summary).strip()
             if summary and str(summary).strip()
@@ -2637,7 +2645,7 @@ class KVOSRuntime:
             source_tag="wrap_75",
             event_id=f"wrap:{len(self._wrap_deltas) + 1}",
             verification_tier="observed_test",
-            metadata={"fill_ratio": round(decision.fill_ratio, 4), "reason": reason},
+            metadata={"fill_ratio": round(decision.fill_ratio, 4), "reason": reason, **({"own": True} if own else {})},
         )
         wrap_rec = {
             "ts": round(time.time(), 6),
@@ -2649,7 +2657,7 @@ class KVOSRuntime:
             "max_tokens": decision.max_tokens,
         }
         self._wrap_deltas.append(wrap_rec)
-        node = self.commit_turn_capsule(eff_summary, keep_facts=[eff_delta] if eff_delta else None)
+        node = self.commit_turn_capsule(eff_summary, keep_facts=[eff_delta] if eff_delta else None, own=own)
         ckpt = self.checkpoint_core(tag=f"wrap_{len(self._wrap_deltas)}")
         self._dirty_diffs.clear()
         self._record_tm_span(
@@ -2689,7 +2697,7 @@ class KVOSRuntime:
             question,
             oracle_adapter=self.oracle_adapter,
             oracle_fn=self.oracle_fn,
-            l3_concept_map=self.concept_map_to_tell() or may_be_told(self, self.memory_core.history.lessons_md),
+            l3_concept_map=self.concept_map_to_tell() or may_be_told(self, without_forgotten(self, self.memory_core.history).lessons_md),
             l3_events=self.ledger_to_tell(24),
             scars=self._render_scars_text(),
             ast_diffs=[*self.diffs_to_tell(), *self.notices_to_tell()],
@@ -2774,7 +2782,7 @@ class KVOSRuntime:
         if w0_md or self.compactor.board.left_out():
             parts.append(w0_md.rstrip())
         elif self._w0_capsules:
-            w0_lines = [f"- [{c['capsule_id']}] {c['summary']}" for c in self._w0_capsules if self._may_rest_on(c.get("behind") or ())]
+            w0_lines = [f"- [{c['capsule_id']}] {c['summary']}" for c in self._w0_capsules if self._may_rest_on(c.get("behind") or ()) and not self.forgotten_notes(of_capsule(c))]
             parts += ["### W0 MICRO-COMPACT CAPSULES\n" + "\n".join(w0_lines)] * bool(w0_lines)
         if notices := self.notices_to_tell():
             parts.append("### DECLARATIVE FILE NOTICES\n" + "\n".join(n.rstrip() for n in notices))
@@ -3174,7 +3182,7 @@ class KVOSRuntime:
                 ),
             }
         if cmd == "wrap":
-            res = self.perform_context_wrap(reason="manual_wrap", summary=arg or None)
+            res = self.perform_context_wrap(reason="manual_wrap", summary=arg or None, own=not self.program_speaks)
             return {
                 **res,
                 "output": f"Wrapped context -> node={res['node_id']} core_sha={res['core_sha256'][:12]} events={res['event_count']}",
@@ -3207,7 +3215,7 @@ class KVOSRuntime:
                 "Core commands: /model [NUMBER or [SERVICE/]NAME] [--base-url ADDRESS] | /soul [name] | /core | /wrap [summary] | /check [path] | "
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /settings [NAME on|off] | /think | /reload | /help | /quit\n"
-                "KV / Session commands: /mount /ast-mount /yoink /forget /reload-brick /back /bus [join <mode>] "
+                "KV / Session commands: /mount /ast-mount /yoink /forget /notes [FILE] /reload-brick /back /bus [join <mode>] "
                 "/new /talks [move] /fork /switch /bookmark /diff-branch /gc /compact /compact-auto /watch\n"
                 f"{HOW_NAMES_ARE_READ}. {OTHER_SERVICES}"
             )
@@ -3477,6 +3485,8 @@ class KVOSRuntime:
             return {**res, "output": f"Put {shown_name(arg)} away. /reload-brick {shown_name(arg)} brings it back"}
         if cmd == "forget":
             return forget(self, arg)
+        if cmd == "notes":
+            return {"ok": True, "output": notes_shown(self, arg)}
         if cmd == "reload-brick":
             self.disk.take_the_disk(arg)
             res = self.reload_brick(arg)
@@ -3503,7 +3513,7 @@ class KVOSRuntime:
                 ),
             }
         if cmd == "compact":
-            node = self.commit_turn_capsule(arg or "Manual turn compaction")
+            node = self.commit_turn_capsule(arg or "Manual turn compaction", own=bool(arg) and not self.program_speaks)
             return {"ok": True, "node_id": node.node_id, "output": f"Committed W0 capsule {node.label}: {node.turn_summary}"}
         if cmd == "compact-auto":
             budget = int(arg) if arg.isdigit() else self.compactor.vram_token_budget

@@ -817,6 +817,10 @@ def run_rpc_loop(
             if words[:1] == ["forget"]:  # it cannot be taken back
                 respond("slash", req_id=req_id, success=False, error="Only the person makes KVDeck forget a file, in KVDeck Studio or in `kvdeck chat`.")
                 continue
+            if words[:1] == ["notes"]:  # they may rest on files that are hidden from programs
+                respond("slash", req_id=req_id, success=False, error="Only the person sees all notes, in KVDeck Studio or in `kvdeck chat`.")
+                continue
+            os_rt.program_speaks = True
             res = os_rt.handle_slash_command(slash_cmd)
             respond("slash", req_id=req_id, success=bool(res.get("ok")), data=res, error=res.get("error"))
 

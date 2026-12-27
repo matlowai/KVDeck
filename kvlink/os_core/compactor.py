@@ -150,6 +150,7 @@ class KVCompactor:
         raw_turn_tokens: int = 0,
         authored_by: str = "model",
         source: str = "",
+        own: bool = False,
     ) -> dict[str, Any]:
         """Commit a structured turn micro-compact capsule into `W0`."""
         with self._lock:
@@ -169,6 +170,7 @@ class KVCompactor:
             raw_turn_tokens=raw_turn_tokens,
             authored_by=authored_by,
             source=source,
+            own=own,
         )
 
     def ingest_assistant_output(
@@ -258,6 +260,7 @@ class KVCompactor:
             if not snapshot or not isinstance(snapshot, Mapping) or "sections" not in snapshot:
                 self._turn_counter = 0
                 return self.board.reset()
+            snapshot = self.board.without_forgotten(snapshot)
             raw_sections = snapshot.get("sections") or {}
             raw_counters = snapshot.get("counters") or {}
             with self.board._lock:
@@ -269,9 +272,10 @@ class KVCompactor:
                     sec: int(raw_counters.get(sec, len(self.board._sections[sec])) or 0)
                     for sec in SECTIONS
                 }
-                self.board._behind = {str(i): [str(f) for f in files] for i, files in (snapshot.get("behind") or {}).items()}
+                self.board._recent_events = copy.deepcopy(list(snapshot.get("recent_events") or []))  # those that were there quote the conversation before
                 self.board.revision = int(snapshot.get("revision", 0) or 0)
                 self.board.updated_at = float(snapshot.get("updated_at") or round(time.time(), 3))
+                self.board.take_origins(snapshot)
                 self._turn_counter = int(
                     snapshot.get("turn_counter", len(self.board._sections.get("turn_capsules", ()))) or 0
                 )

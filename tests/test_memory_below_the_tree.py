@@ -39,7 +39,7 @@ def test_a_file_can_be_forgotten_from_the_list_loaded_or_taken_out() -> None:
 
 WINDOW = """
       const made = (tagName) => { const el = { tagName, style: {}, kids: [], attrs: {}, listeners: {}, append(...k) { this.kids.push(...k); }, setAttribute(k, v) { this.attrs[k] = v; },
-        addEventListener(k, f) { this.listeners[k] = f; }, showModal() { this.open = true; }, close() { this.open = false; this.listeners.close?.(); }, remove() { this.gone = true; } }; return el; };
+        addEventListener(k, f) { this.listeners[k] = f; }, showModal() { this.open = true; }, show() { this.open = "beside"; }, close() { this.open = false; this.listeners.close?.(); }, remove() { this.gone = true; } }; return el; };
       const boxes = []; const doc = { createElement: made, getElementById: () => null, body: { append: (b) => boxes.push(b) } };
       const every = (el) => [el, ...(el.kids || []).flatMap(every)]; const button = (box, text) => every(box).find((e) => e.tagName === "button" && e.textContent === text);
       const fs = await import("node:fs"); const url = (code) => "data:text/javascript," + encodeURIComponent(code); globalThis.setTimeout = () => 0;
@@ -62,7 +62,20 @@ def test_the_window_says_what_goes_and_what_stays_and_forgets_with_the_second_pr
     assert got["first"] == [] and got["now"] == "Forget for good" and got["second"] == ["forget ent_a", "drawn"] and got["closed"]
     assert got["taken"] == ["out ent_a", "drawn"] and got["only"] == ["Close", "Forget"]
     assert got["said"] == [["a.js is forgotten. 2 files that were stored behind it are stored anew.", False], ["a.js is taken out", False], ["The disk is full", True]]
-    assert "Undo" in got["same"][0] and "recorded turns and past answers stay" in got["same"][0]
+    assert "Undo" in got["same"][0] and "its record on this computer" in got["same"][0]
+
+
+def test_the_page_says_that_it_looks_and_then_which_notes_stay() -> None:
+    got = node(WINDOW + """
+      let end; const notes = { lines: ["3 notes go", "1 other note stays"], stay: [{ text: "<b>short", where: "Studio, 'Main'" }] };
+      let box = open({ forget: () => new Promise((r) => { end = () => r({ forgotten: "a.js", notes }); }) });
+      const n = boxes.length; button(box, "Forget").onclick(); button(box, "Forget for good").onclick(); await wait();
+      const now = boxes[n]; out.now = [now.open, Boolean(now.gone), every(now).map((e) => e.textContent)]; end(); await wait(); await wait();
+      out.later = [Boolean(now.gone), boxes[n + 1].open, every(boxes[n + 1]).map((e) => e.textContent).filter(Boolean)];
+      box = open({ forget: async () => { throw new Error("no"); } }); button(box, "Forget").onclick(); button(box, "Forget for good").onclick(); await wait(); await wait(); out.last = [Boolean(boxes.at(-1).gone), boxes.at(-1).id];""")
+    assert got["now"][:2] == ["beside", False] and any("You can go on meanwhile" in t for t in got["now"][2] if t)  # not in front of the page
+    assert got["later"] == [True, True, ["Notes about a.js", "Close", "3 notes go", "1 other note stays", "<b>short", "Studio, 'Main'"]]
+    assert got["last"] == [True, "forget-now"]
 
 
 def test_both_pages_have_it_and_skins_do_not() -> None:

@@ -24,7 +24,7 @@ def test_all_is_done(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
     said = notices(k, monkeypatch)
     assert held(k)
     res = k.forget_brick(k.ids["ash"])
-    assert res["ok"] and res["left"] == [] and "error" not in res and "Recorded turns" in res["stays"]
+    assert res["ok"] and res["left"] == [] and "error" not in res and "its record on this computer" in res["stays"]
     assert not held(k) and not k._not_forgotten and not said
     k.sync_kv()
     assert k.forget_brick(k.ids["ash"]) == {"ok": False, "error": "That brick is not here"}

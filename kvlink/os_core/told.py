@@ -8,14 +8,19 @@ are there again.
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import TYPE_CHECKING, Iterable
 
 from kvlink.shown_name import name_behind, shown_name
 from kvlink.studio.line_ends import text_of
 
+from kvlink.forgotten_notes import Note, names_one
+
 from .tools import CutWaits
 
 if TYPE_CHECKING:
+    from kvlink.studio.memory_core import EpisodicHistory
+
     from .runtime import KVOSRuntime
 
 _NAME = re.compile(r"[^\s`'\"\[\](){}<>,;=]*[./][^\s`'\"\[\](){}<>,;=]*[^\s`'\"\[\](){}<>,;=.:]")  # what may be the path of a file
@@ -68,6 +73,29 @@ def may_be_told(rt: "KVOSRuntime", text: str) -> str:
             continue
         out += [first, *(line for line in more if not quiet(line, whole))]
     return "\n".join(out)
+
+
+def without_forgotten(rt: "KVOSRuntime", history: "EpisodicHistory") -> "EpisodicHistory":
+    """The events and lessons that do not name a file which was forgotten after they were written. A lesson has no time: it is told again
+    once the file is loaded again. Of an event with the person's own words only what KVDeck has added goes."""
+    rt.forgotten_notes.look()
+    names = rt.forgotten_notes.names
+    if not names:
+        return history
+    loaded = {lid.partition("::")[0] for lid in (*rt._mounted, *rt._ram_warm)}
+
+    def named(at: float, *texts: str) -> bool:
+        return any(at <= names[f] for f in names_one(Note("\n".join(texts)), names))
+
+    events = []
+    for ev in history.events:
+        more = (ev.brick_id or "", ev.target, ev.why, *ev.do_not_revert, *ev.dead_ends_rejected, *ev.pinned_anchors)
+        if not named(ev.timestamp, ev.change_summary, *more):
+            events.append(ev)
+        elif ev.metadata.get("own"):
+            events.append(replace(ev, why="" if named(ev.timestamp, ev.why) else ev.why))
+    lessons = [line for line in history.lessons_md.split("\n") if loaded.issuperset(names_one(Note(line), names))]
+    return replace(history, events=events, lessons_md="\n".join(lessons))
 
 
 def lines_to_tell(rt: "KVOSRuntime", lines: Iterable[str]) -> list[str]:

@@ -12,13 +12,17 @@ import time
 from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence
 
 from kvlink.shown_name import shown_name
-from kvlink.talk_place import FORGOTTEN as FILE, TalkPlace
+from kvlink.talk_place import TalkPlace
 
 if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 FORGOTTEN = "forgotten since then; load it by name if you want it"
 KEY = "loaded_after_forgetting"
+STAYS = (
+    "The file itself stays on the disk. The conversation stays too, and its record on this computer, with what the model read, printed or noted. "
+    "Answers that quote the file go to the model again with your next questions; a new conversation begins without them."
+)
 
 
 class ForgottenSince(LookupError):
@@ -36,27 +40,22 @@ class Since:
         self._read: tuple[Any, dict[str, float]] = (None, {})
         self._place: Optional[TalkPlace] = None
 
-    def write(self, names: Iterable[str], at: Optional[float] = None) -> str:
+    def write(self, names: Iterable[str], at: Optional[float] = None, notes: Optional[dict[str, Any]] = None) -> str:
         """Why it could not be written down, or nothing."""
         try:
-            return self._talks(anew=True).forget_files(sorted(names), at)
+            return self.talks(anew=True).forget_files(sorted(names), at, notes)
         except Exception as e:
             return str(e) or type(e).__name__
 
-    def _talks(self, anew: bool = False) -> TalkPlace:
+    def talks(self, anew: bool = False) -> TalkPlace:
         if anew or self._place is None:  # the first `kvdeck chat` of this project may have made its folder since
             self._place = TalkPlace(self._k.workspace_root)
         return self._place
 
     def _forgotten(self) -> dict[str, float]:
         with contextlib.suppress(Exception):  # a folder that cannot be read: nothing is known then
-            seen = []
-            for place in self._talks().places():
-                with contextlib.suppress(OSError):
-                    st = (place / FILE).stat()
-                    seen.append((str(place), st.st_mtime_ns, st.st_size))
-            if seen != self._read[0]:
-                self._read = seen, self._talks().forgotten()
+            if (seen := self.talks().forgotten_stamp()) != self._read[0]:
+                self._read = seen, self.talks().forgotten()
         return self._read[1]
 
     def _loaded(self) -> dict[str, float]:

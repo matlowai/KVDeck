@@ -46,6 +46,7 @@ might more most much must my need neither never no nor not now of off often on o
 same say see seem seems shall she should shouldn since so some something still such than that the their them then there these they thing things this those
 though through thus to too under until up upon us use used using ve very want was wasn way we well were weren what when where whether which while who whom
 whose why will with within without won would wouldn yes yet you your"""
+SMALL_WORDS = frozenset(_SMALL_WORDS.split())
 _ADDRESS_RE = re.compile(r"https?://\S+|\b(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b|\bv?\d+(?:\.\d+)+\S*")  # addresses, hashes and versions say nothing about the place in the code
 
 EDGE_WEIGHTS: Dict[str, float] = {

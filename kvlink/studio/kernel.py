@@ -52,6 +52,7 @@ from kvlink.studio import conversation
 from kvlink.studio import cuts, git_source
 from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
 from kvlink.front_message import FRONT_MESSAGE
+from kvlink.forgotten_notes import Forgetting, ForgottenNotes, Found, KeptNotes, boards_in, in_other_files, notes_of, row_of, sort_out, text_on_disk
 from kvlink.studio import found_files as by_search
 from kvlink.studio import fetched, forgotten_since, last_step, too_long, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
@@ -986,6 +987,8 @@ class StudioKernel:
         self.tool_registry = StudioToolRegistry(self, mcp_client=self.mcp_client)
         self._hydrate_persisted_threads()
         self.forgotten_since = forgotten_since.Since(self)
+        self.working_memory.forgotten = ForgottenNotes(self.forgotten_since.talks)
+        self.working_memory.restore_snapshot(self.working_memory.snapshot())  # the open conversation was read in before this was known
         self.deck = DeckAgain(self)
         self.undo_kept = UndoKept(self, self.state_dir / f"undo_{ws_sha}.db" if self.auto_persist else None)
         # "secrets": the rules close every folder of that name to models, also if somebody opens the home folder as a project
@@ -8754,6 +8757,7 @@ class StudioKernel:
         now = [d for f in names if (d := second_try._on_disk(self, f))]
         old = [d for e in self.undo_stack if e["revert"] for f, d in self._files_before(e).items() if f in names and d]
         old += [d for r in self.shelf.all() if (r["path"] in names or r["came"] in names) and (d := self.shelf.text(r["sha"]))]
+        how, notes = self._notes_that_go(names, [str(brick.get("content") or ""), *now, *old])
         with self.defer_kv_sync():
             self.evict_brick(brick_id, exact_only=True)
         with self._lock:
@@ -8793,8 +8797,20 @@ class StudioKernel:
         left = {**not_clean, **second_try.forget_texts(self, names)}
         with self._lock:  # a part was forgotten, and the file itself is still loaded: then the file is not forgotten
             whole = any(set(_files_itself(b)) & set(names) for b in (*self.active_bricks, *self.vault_bricks.values()))
-        if names and not whole and (why := self.forgotten_since.write(names)):
-            left["talks"] = f"kept conversations of `kvdeck chat` and snapshots, which could load it again ({why})"
+        row = row_of(names, notes.texts, how.at)
+        if whole or not names:
+            notes = row = None
+        elif why := self.forgotten_since.write(names, how.at, row):
+            left["talks"] = f"kept conversations of `kvdeck chat` and snapshots, which could load it and its notes again ({why})"
+        if notes:
+            if self.working_memory.let_go(how.goes):
+                self._sync_w0_brick(drop_empty=True)
+            with self._lock:
+                for tid, thr in self.threads.items():
+                    was = thr.get("w0_snapshot") or {}
+                    if (left_over := self.working_memory.without_forgotten(was, how.goes)) != was:
+                        thr["w0_snapshot"] = left_over
+                        changed_threads = [t for t in changed_threads if t["id"] != tid] + [copy.deepcopy(thr)]
         if not clean_audit(self.guardrails.audit_path, str(self.workspace_root), names, [*now, *old]):
             left["audit"] = f"commands in the record of what was allowed ({self.guardrails.audit_path})"
         asked = [a for a in self.pending_approvals.values() if a["status"] != "pending"]
@@ -8836,9 +8852,35 @@ class StudioKernel:
             self._forgotten_titles[brick_id] = title
             self._not_forgotten.update(dict.fromkeys(refused, brick_id))
         self.forget_left.note(brick_id, title, names, refs - {brick_id} | set(_files_of(brick)), [str(t["id"]) for t in changed_threads],
-                              {place: words for place, words in left.items() if place not in ("aside", "other", "damaged")})
+                              {place: words for place, words in left.items() if place not in ("aside", "other", "damaged")}, how.at, row)
         busy = bool(refused) and not left and set(answers.values()) <= {"", "in use"}
-        return self._forget_result(brick_id, again, sync_res, [*left.values()], busy=busy)
+        res = self._forget_result(brick_id, again, sync_res, [*left.values()], busy=busy)
+        if notes:
+            res["notes"] = {
+                "gone": notes.count, "stay": [{"text": text, "where": where} for text, where in notes.stay.items()],
+                "lines": notes.lines(title, "They are in this list." if len(notes.stay) != 1 else "It is in this list."),
+            }
+            if "error" in res:
+                res["error"] = " ".join([res["error"], *res["notes"]["lines"]])
+        return res
+
+    def _notes_that_go(self, names: Collection[str], texts: Sequence[str | bytes]) -> tuple[Forgetting, Any]:
+        """Which notes go with this file, in all kept conversations of the project, also those of `kvdeck chat`."""
+        def elsewhere(wanted: set[str]) -> set[str]:
+            files, cut = self._files_on_disk(), set(self._cuts.ids().values())
+            return in_other_files(wanted, self.workspace_root, (f for f in files if f not in names), lambda f: f not in cut and self.model_may_see(f))
+
+        with self._lock:
+            loaded: dict[str, list[str]] = {}
+            for b in (*self.active_bricks, *self.vault_bricks.values()):
+                for f in _files_itself(b):
+                    loaded.setdefault(f, []).append(str(b.get("content") or ""))
+        how = Forgetting(names, [t if isinstance(t, str) else t.decode("utf-8", errors="replace") for t in texts], lambda f: "\n".join(loaded.get(f) or [text_on_disk(self.workspace_root / (self.graph.path_now(f) or f))]), elsewhere=elsewhere)
+        with self._lock:
+            boards = [(f"Studio, {t.get('title')!r}", self.working_memory.snapshot() if i == self.active_thread_id else t.get("w0_snapshot") or {}) for i, t in self.threads.items()]
+            boards += [("Studio, a step of Undo", b) for b in boards_in([e["revert"] for e in self.undo_stack if e["kind"] == "thread_rewind"])]
+        live = [Found(note, where, listed) for where, board in boards for note, listed in notes_of(board)]
+        return how, sort_out(how, live, KeptNotes(self.forgotten_since.talks(anew=True), self.state_dir if self.auto_persist else None, cuts.project_name(self.workspace_root)))
 
     def _renames(self) -> list[tuple[str, str]]:
         """(old name, new name) of files: renames that Studio followed, and moves by commands in the undo list."""
@@ -8888,7 +8930,7 @@ class StudioKernel:
                 left = [*left, f"{versions} version(s) on the model server, which are tried again with every question"]
         res = {
             "ok": not left, "forgotten": title, "read_again": again, "sync": sync_res, "left": left,
-            "stays": "Recorded turns keep the text of files that were loaded when a question was asked.",
+            "stays": forgotten_since.STAYS,
             **({"soon": "The model server lets go of the text when the answer that is being written has ended."} if busy else {}),
             **({"elsewhere": elsewhere} if elsewhere else {}),
         }
@@ -9046,7 +9088,7 @@ class StudioKernel:
     ) -> dict[str, Any]:
         """Atomically edit the `W0` self-editing working-memory KV brick and invalidate ONLY `w0_working_memory`."""
         t0 = time.perf_counter()
-        diff = self.working_memory.apply_ops(ops, () if actor == "human" else None)
+        diff = self.working_memory.apply_ops(ops, () if actor == "human" else None, own=actor == "human")
         if actor != "human":
             diff["snapshot"] = self.working_memory.for_model(diff["snapshot"])
         self._sync_w0_brick()
@@ -14795,7 +14837,7 @@ class StudioKernel:
         if overrides.get("w0_note"):
             self.working_memory.apply_ops([
                 {"op": "add", "section": "verified_facts", "text": f"[Harness Override] {overrides['w0_note']}"}
-            ], ())
+            ], (), own=True)
             child["w0_snapshot"] = self.working_memory.snapshot()
         self._apply_thread_harness_overrides(overrides)
 

@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
+from kvlink.forgotten_notes import Note, note_of
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
 
@@ -151,12 +152,56 @@ class WorkingMemoryBoard:
         self._behind: dict[str, list[str]] = {}  # id of a note -> files
         self.files_in_front: Callable[[], Collection[str]] = lambda: ()
         self.may_rest_on: Callable[[Collection[str]], bool] = lambda files: True
+        # A note about a file that was forgotten since, here or in the other program, goes. What the person wrote does not (`forgotten_notes`).
+        self._written: dict[str, tuple[float, Optional[bool]]] = {}  # id of a note -> when, and whether the person wrote it
+        self.forgotten: Callable[[Note], bool] = lambda note: False
 
     def left_out(self) -> frozenset[str]:
         """The notes that no model may read now."""
         with self._lock:
             behind = dict(self._behind)
-        return frozenset(i for i, files in behind.items() if not self.may_rest_on(files))  # it may take locks of its own
+            items = [it for its in self._sections.values() for it in its]
+            notes = {str(it["id"]): note_of(it, behind, self._written, self.updated_at) for it in items}
+        return frozenset(i for i, files in behind.items() if not self.may_rest_on(files)) | {i for i, n in notes.items() if self.forgotten(n)}  # they may take locks of their own
+
+    def without_forgotten(self, snap: Mapping[str, Any], forgotten: Optional[Callable[[Note], bool]] = None) -> dict[str, Any]:
+        """A kept board without the notes about files that were forgotten since."""
+        behind, written, last = snap.get("behind") or {}, snap.get("written") or {}, float(snap.get("updated_at") or 0.0)
+        goes = forgotten or self.forgotten
+        out = {str(it.get("id")) for items in (snap.get("sections") or {}).values() if isinstance(items, list) for it in items if it.get("text") and goes(note_of(it, behind, written, last))}
+        stays = lambda it: it.get("id") not in out and not (it.get("text") and goes(note_of(it, behind, written, last)))  # noqa: E731
+        lists = {key: [it for it in snap[key] if stays(it)] for key in ("pinned_items", "recent_events") if isinstance(snap.get(key), list)}
+        if not out and all(len(lists[key]) == len(snap[key]) for key in lists):
+            return dict(snap)
+        sections = {sec: [it for it in items if stays(it)] for sec, items in (snap.get("sections") or {}).items() if isinstance(items, list)}
+        text = self._in_words(sections, int(snap.get("revision") or 0))
+        some = sum(map(len, sections.values()))
+        return {**snap, **lists, "sections": sections, "markdown": text, "item_count": some, "tokens": estimate_tokens(text) if some else 0}
+
+    def let_go(self, goes: Callable[[Note], bool]) -> bool:
+        """These notes leave the open board now. Whether there were any."""
+        with self._lock:
+            now = {"sections": self._sections, "recent_events": self._recent_events, "behind": self._behind, "written": self._written, "updated_at": self.updated_at}
+            left = self.without_forgotten(now, goes)
+            if "markdown" not in left:
+                return False
+            self._sections, self._recent_events = {sec: left["sections"].get(sec, []) for sec in SECTIONS}, left["recent_events"]
+            self.revision += 1
+            self._tidy()
+            return True
+
+    def _tidy(self) -> None:
+        there = {it["id"] for items in self._sections.values() for it in items} | {ev["id"] for ev in self._recent_events}  # those quote it
+        self._behind = {i: files for i, files in self._behind.items() if files and i in there}
+        self._written = {i: w for i, w in self._written.items() if i in there}
+
+    def _taken(self) -> set[str]:
+        return {*self._behind, *self._written, *(it["id"] for items in self._sections.values() for it in items), *(ev["id"] for ev in self._recent_events)}
+
+    def _own_id(self, wish: str) -> str:
+        """An id that no other note has or had: a model gives each of its summaries the number 1."""
+        taken = self._taken()
+        return next(i for i in (wish, *(f"{wish}_{n}" for n in range(2, len(taken) + 3))) if i not in taken)
 
     def files_behind(self, without: Collection[str] = ()) -> list[str]:
         with self._lock:
@@ -165,6 +210,7 @@ class WorkingMemoryBoard:
 
     def for_model(self, snap: Mapping[str, Any]) -> dict[str, Any]:
         """A snapshot as a model may read it, also one that was kept with another conversation."""
+        snap = {k: v for k, v in self.without_forgotten(snap).items() if k != "written"}
         out = frozenset(i for i, files in (snap.get("behind") or {}).items() if not self.may_rest_on(files))
         kept = lambda items: [it for it in items if it.get("id") not in out]  # noqa: E731
         return {
@@ -186,7 +232,7 @@ class WorkingMemoryBoard:
             self.revision = 0
             self.updated_at = round(time.time(), 3)
             self._recent_events = []
-            self._behind = {}
+            self._behind, self._written = {}, {}
         return self.snapshot()
 
     def is_empty(self) -> bool:
@@ -216,11 +262,15 @@ class WorkingMemoryBoard:
                 "sections": copy.deepcopy(self._sections),
                 "markdown": text,
                 "behind": copy.deepcopy(self._behind),
+                "written": {i: list(w) for i, w in self._written.items()},
             }
 
     def _next_id(self, section: str) -> str:
-        self._counters[section] = self._counters.get(section, 0) + 1
-        return f"{_PREFIX_BY_SECTION[section]}{self._counters[section]}"
+        taken = self._taken()
+        while True:  # a kept board with fewer notes than were written counts from its length
+            self._counters[section] = self._counters.get(section, 0) + 1
+            if (made := f"{_PREFIX_BY_SECTION[section]}{self._counters[section]}") not in taken:
+                return made
 
     def _find_item(self, item_id: str) -> tuple[Optional[str], int]:
         iid = str(item_id or "").strip()
@@ -230,10 +280,11 @@ class WorkingMemoryBoard:
                     return sec, idx
         return None, -1
 
-    def apply_ops(self, ops: Sequence[Mapping[str, Any]], behind: Optional[Collection[str]] = None) -> dict[str, Any]:
+    def apply_ops(self, ops: Sequence[Mapping[str, Any]], behind: Optional[Collection[str]] = None, own: bool | int = False) -> dict[str, Any]:
         """Apply atomic ops (`add`, `update`, `resolve`, `remove`, `compact`) and return exact `memory_diff`.
 
-        `behind`: the files that these notes rest on. None: those that the model has in front of it. The person's own rest on none."""
+        `behind`: the files that these notes rest on. None: those that the model has in front of it. The person's own rest on none.
+        `own`: the person has written them, or, as a number, so many of the first."""
         behind = set(self.files_in_front() if behind is None else behind)
         added: list[dict[str, Any]] = []
         updated: list[dict[str, Any]] = []
@@ -241,7 +292,11 @@ class WorkingMemoryBoard:
         removed: list[dict[str, Any]] = []
 
         with self._lock:
-            for raw_op in ops or ():
+            made_now = lambda: [*added, *(p["after"] for p in updated), *(p["to"] for p in resolved)]  # noqa: E731
+            first: Optional[list[dict[str, Any]]] = None  # the person's part, once it has ended
+            for n, raw_op in enumerate(ops or ()):
+                if own is not True and n == own:
+                    first = made_now()
                 if not isinstance(raw_op, Mapping):
                     continue
                 kind = str(raw_op.get("op") or raw_op.get("action") or "add").strip().lower()
@@ -254,7 +309,7 @@ class WorkingMemoryBoard:
                     if not txt:
                         continue
                     item: dict[str, Any] = {
-                        "id": str(raw_op.get("id") or "").strip() or self._next_id(sec),
+                        "id": self._own_id(str(raw_op.get("id") or "").strip() or self._next_id(sec)),
                         "section": sec,
                         "text": txt,
                     }
@@ -340,6 +395,7 @@ class WorkingMemoryBoard:
                         self._sections[sec].append(ni)
                         added.append(copy.deepcopy(ni))
 
+            by_person = made_now() if first is None else first
             self.revision += 1
             self.updated_at = round(time.time(), 3)
             ev_ts = self.updated_at
@@ -388,8 +444,9 @@ class WorkingMemoryBoard:
                 *((it, [it, *removed]) for it in added), *((p["after"], [p["before"]]) for p in updated), *((p["to"], [p["from"]]) for p in resolved),
             ):  # `removed`: a shorter list was made from the old one
                 self._behind[made["id"]] = sorted(behind.union(*(before.get(it["id"], ()) for it in of)))
-            there = {it["id"] for items in self._sections.values() for it in items} | {ev["id"] for ev in self._recent_events}  # those quote it
-            self._behind = {i: files for i, files in self._behind.items() if files and i in there}
+                same = next((self._written.get(it["id"]) for it in of if it.get("text") == made.get("text")), None)  # only moved, or another state
+                self._written[made["id"]] = same or (ev_ts, any(made is it for it in by_person))
+            self._tidy()
         snap = self.snapshot()
 
         return {
@@ -415,8 +472,9 @@ class WorkingMemoryBoard:
         raw_turn_tokens: int = 0,
         authored_by: str = "model",
         source: str = "",
+        own: bool = False,
     ) -> dict[str, Any]:
-        """Atomically commit a model-authored Turn Micro-Compact capsule into `W0`."""
+        """Atomically commit a model-authored Turn Micro-Compact capsule into `W0`. `own`: the summary is in the person's words."""
         ops: list[dict[str, Any]] = []
         summary_clean = self._clip_item_text(turn_summary)
         t_idx = max(1, int(turn_index or 1))
@@ -471,7 +529,7 @@ class WorkingMemoryBoard:
                     "text": str(txt),
                 })
 
-        diff = self.apply_ops(ops)
+        diff = self.apply_ops(ops, own=int(own and bool(summary_clean)))
         toks = max(1, int(diff.get("tokens") or 1))
         raw_t = max(0, int(raw_turn_tokens or 0))
         comp_x = round(raw_t / float(toks), 1) if raw_t > 0 else 1.0
@@ -489,6 +547,7 @@ class WorkingMemoryBoard:
         """Restore `W0` board state from a saved TurnFrame/thread snapshot cleanly."""
         if not isinstance(snap, Mapping) or not snap:
             return self.reset()
+        snap = self.without_forgotten(snap)
         with self._lock:
             raw_sections = snap.get("sections") if isinstance(snap.get("sections"), Mapping) else {}
             restored: dict[str, list[dict[str, Any]]] = {s: [] for s in SECTIONS}
@@ -502,12 +561,27 @@ class WorkingMemoryBoard:
                     counters[sec] = len(restored[sec])
             self._sections = restored
             self._counters = counters
-            self._behind = {str(i): [str(f) for f in files] for i, files in (snap.get("behind") or {}).items()}
             self.revision = int(snap.get("revision") or 0)
             self.updated_at = float(snap.get("updated_at") or round(time.time(), 3))
             ev = snap.get("recent_events")
             self._recent_events = copy.deepcopy(list(ev))[-12:] if isinstance(ev, list) else []
+            self.take_origins(snap)
         return self.snapshot()
+
+    def take_origins(self, snap: Mapping[str, Any]) -> None:
+        """Of notes that were just taken from a kept board: what each rests on, when and by whom it was written."""
+        self._behind = {str(i): [str(f) for f in files] for i, files in (snap.get("behind") or {}).items()}
+        self._written = {str(i): (float(w[0]), w[1]) for i, w in (snap.get("written") or {}).items()}
+        rows, seen = [it for items in self._sections.values() for it in items], set()
+        for it in rows:
+            if (i := str(it.get("id"))) in seen:  # older versions gave the same id twice
+                it["id"] = self._own_id(i)
+                self._behind[it["id"]] = self._behind.get(i, [])
+            seen.add(it["id"])
+            # Without a time it is from an older version: no later than the board, and nobody knows whose it is.
+            self._written.setdefault(it["id"], self._written.get(i) or (self.updated_at, None))
+        for ev in self._recent_events:
+            self._written.setdefault(str(ev.get("id")), (self.updated_at, None))
 
     def render_markdown(self) -> str:
         """Render a compact, <= 600-token Markdown brick for live GPU KV extraction."""
