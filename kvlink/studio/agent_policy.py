@@ -45,7 +45,7 @@ from kvlink.studio.adapters import (
 )
 from kvlink.studio import after_edit
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
-from kvlink.studio.cloud_models import BrokeOff
+from kvlink.studio.cloud_models import BrokeOff, shown_address
 from kvlink.studio.cut_note import cut_at_line, read_window
 from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, Turn, left_out_text, named_in, put_aside_line
 from kvlink.studio.coding_tools import (
@@ -2399,6 +2399,16 @@ class ShadowLedger:
         }
 
 
+def _without_calls(reply: str) -> str:
+    return reply.split("<tool_call", 1)[0].strip()
+
+
+def _on_the_way(said: Sequence[str], last: str) -> str:
+    """What a run that did not come to its end has told: before the tools of each round, and what it was writing when it ended."""
+    last = _without_calls(last)
+    return "\n\n".join([*said, *([last] if last and last not in said[-1:] else [])])
+
+
 class CodingAgentRunner:
     """Multi-round coding agent driver executing `LegacyLinearPolicy` or `KVOSPolicy` on `StudioKernel`."""
 
@@ -2541,10 +2551,13 @@ class CodingAgentRunner:
     def broken_receipt(self, exc: Exception) -> dict[str, Any]:
         """The end of a run that an error of KVDeck itself has ended: what was said and done until then, and the error in one sentence."""
         so_far, words = self.so_far, " ".join(str(exc).split()) or type(exc).__name__
+        if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError):
+            where = getattr(self.kernel.adapter, "base_url", "")
+            words = f"the model server{f' at {shown_address(where)}' if where else ''} could not be reached ({getattr(exc.reason, 'strerror', None) or exc.reason})"
         files = sorted({str(p) for e in so_far.get("tool_events") or () for p in e.get("mutated_paths") or ()})
         stay = f" The files that it had changed stay as they are: {', '.join(map(shown_name, files))}." if files else " It had changed no file."
         end = f"(An error ended this run: {words.rstrip('.')}.{stay} Say \"go on\" and it goes on from here.)"
-        said = "".join(so_far.get("content") or ()).split("<tool_call", 1)[0].rstrip()
+        said = _on_the_way(so_far.get("said") or (), "".join(so_far.get("content") or ()))
         rounds, gen = list(so_far.get("round_timings") or ()), list(so_far.get("gen") or ())
         return {
             "ok": False, "broke_off": words, "final_text": "\n\n".join(filter(None, [*(so_far.get("answered") or ()), said, end])),
@@ -2681,13 +2694,14 @@ class CodingAgentRunner:
         h_top20_series: list[float] = []
         final_text = ""
         answered: list[str] = []  # whole answers, after which a message was still there
+        said: list[str] = []  # what stood before the tools of each round. A whole answer needs none of it; it is what is left of a run that was stopped
         to_do: list[mailbox.Message] = []  # messages for the next request
         in_request = list(asked_by)  # messages in a request that the model has not begun to answer
         messages_read: list[dict[str, Any]] = []
         rounds_executed = 0
         self.so_far = {
             "tool_events": tool_events, "thinking": thinking_parts, "round_timings": round_timings, "gen": round_gen_tokens,
-            "answered": answered, "messages": messages_read, "began": t_wall0,
+            "answered": answered, "said": said, "messages": messages_read, "began": t_wall0,
         }
 
         def _rel_ms() -> float:
@@ -3172,6 +3186,7 @@ class CodingAgentRunner:
                     to_do = self.mailbox.take_or_close(close=not self.second_try)
                     if to_do:
                         answered.append(reply)
+                        said.clear()
                         final_text = ""
                         continue
                 completed_reply = bool(reply.strip())
@@ -3181,6 +3196,8 @@ class CodingAgentRunner:
             if parse_errors:
                 self.policy.record_parse_errors(parse_errors)
                 yield ("tool_parse_error", {"round": round_idx, "errors": parse_errors})
+            if words := _without_calls(reply):
+                said.append(words)
 
             t_t0 = time.perf_counter()
             defer_ctx = (
@@ -3440,7 +3457,7 @@ class CodingAgentRunner:
             "messages": messages_read,
         }
         if self._aborted:  # what was written so far stays, but no half tool call
-            receipt["final_text"] = final_text.split("<tool_call", 1)[0].rstrip()
+            receipt["final_text"] = _on_the_way(said, final_text)
         if answered:
             receipt["final_text"] = "\n\n".join(filter(str.strip, [*answered, receipt["final_text"]]))
         yield ("done", receipt)

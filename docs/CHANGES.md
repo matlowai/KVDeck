@@ -4,6 +4,8 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 26, 2026
 
+- **What the coding agent has told stays when you stop it.** Until now only "Stopped before the first word" was left, or nothing but the error. Its words from every step stay now, also when an error ends the run, and the list of its steps is still there after you load the page again.
+- **A model server that is gone is named in plain words** when the coding agent works, instead of `<urlopen error [Errno 111] Connection refused>`.
 - **What the model notes is really noted.** Models often write a note with another word for its text than KVDeck expected (`content`, `fact`, or a key with a value). Such a note was dropped, the call said ok, and the answer told you "noted": in 69 of 96 recorded calls nothing was kept. Now these forms are taken, and a call that brings nothing to note tells the model so and how to write it. In the same way, a search of the coding agent that names one file as `path` looks in that file, and not in the whole project. The list after Forget calls a conversation as the page does.
 - **The page shows how many files the model has in front of it.** "12 files loaded" stands beside Chat and Voice, on the phone behind +. A press shows the list: open a file, take it out, or keep it. When the files take three quarters of the model's room, a line says so in plain words.
 - **What an agent wrote stays in Changes and in Undo.** Loading many files, or going back in a conversation with many loaded files, pushed all but the last run of the agent out of the last 80 steps, and with it the way to take it back. Steps on what is loaded are counted apart now, and going back is one step.

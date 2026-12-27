@@ -8,7 +8,7 @@
  *   - Muted:     Off / Local Mic Preview
  */
 import { api } from "./api_client.js";
-import { escapeHtml, fmtCtx, showToast } from "./utils.js";
+import { escapeHtml, showToast } from "./utils.js";
 
 export function classifyLinkBadge(linkType) {
   const lt = String(linkType || "off").toLowerCase();
@@ -124,15 +124,15 @@ export function renderBackbonePopover(
   const at = [popoverEl.scrollTop, typing && document.activeElement.selectionStart];
   popoverEl.innerHTML = `${whoHtml}
     <div class="popover-section">
-      <div class="popover-label">Context Policy</div>
+      <div class="popover-label">What goes along with a question</div>
       <div class="popover-row">
         <button type="button" class="chip-btn${policyMode === "kv_os" ? " is-active" : ""}" data-pop-policy="kv_os">Your loaded files</button>
         <button type="button" class="chip-btn${policyMode === "legacy" ? " is-active" : ""}" data-pop-policy="legacy">Only the conversation</button>
       </div>
     </div>
     <div class="popover-row" style="justify-content:space-between;">
-      <span class="muted-xs mono">${escapeHtml(active.model_known === false ? "" : fmtCtx(active.context_window))}</span>
-      <button type="button" class="btn btn-ghost btn-xs" data-pop-open-pipeline="1">Full Pipeline Settings…</button>
+      <span class="muted-xs">${escapeHtml(active.model_known === false || !active.context_window ? "" : `Takes ${Number(active.context_window).toLocaleString("en-US")} tokens`)}</span>
+      <button type="button" class="btn btn-ghost btn-xs" data-pop-open-pipeline="1">More about models and voice…</button>
     </div>
   `;
 

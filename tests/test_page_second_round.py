@@ -1,6 +1,8 @@
 """What the second round of real work on the page of version 2 found. CPU only, no network."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from kvlink.studio import too_long
@@ -240,3 +242,10 @@ def test_the_page_has_no_inner_words_at_the_full_line() -> None:
         assert gone not in html
     for there in ('id="btn-loaded"', 'id="btn-loaded-plus"', 'id="loaded-list"', 'id="btn-context-wrap-show"'):
         assert html.count(there) == 1
+
+
+def test_the_menu_at_the_models_name_speaks_plainly() -> None:
+    page, menu = (Path(__file__).resolve().parents[1] / "studio_v2" / n for n in ("index.html", "modules/pipeline_topology.js"))
+    menu = menu.read_text(encoding="utf-8").split("export function renderPipelineManager", 1)[0]
+    assert "What goes along with a question" in menu and "More about models and voice" in menu
+    assert not [w for w in ("Context Policy", "Full Pipeline") if w in menu + page.read_text(encoding="utf-8")]

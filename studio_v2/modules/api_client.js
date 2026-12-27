@@ -5,13 +5,14 @@
  * and deletes it from `window` so third-party skins/scripts cannot inspect it.
  */
 
+import { stepWords } from "./live_answer.js";
 import { RELOAD_TEXT, createSessionRecovery } from "./session_recovery.js";
 
 /** What the coding agent sends, as the events of an ordinary answer. `step`: what it does now. */
 export function agentEvent(name, payload) {
   if (name === "token") return [["content", payload]];
   if (name === "reasoning") return [["think", payload]];
-  if (name === "tool_call") return [["step", { text: [payload.tool, payload.arguments?.command || payload.arguments?.path].filter(Boolean).join(" · ").slice(0, 160) }]];
+  if (name === "tool_call") return [["step", { text: stepWords(payload.tool, payload.arguments) }]];
   if (name === "tool_result" && payload.mutated_paths?.length) return [["files", { paths: payload.mutated_paths }]];
   if (name === "context_relief") return ["card_full", "left_out", "after_edit"].includes(payload.action) ? [["card_full", { text: payload.honest_label }]] : [];
   if (name === "timeout") return [["card_full", { text: `The coding agent stopped here: ${Math.round(payload.timeout_s / 60)} minutes are the longest that it may work on one request.` }]];

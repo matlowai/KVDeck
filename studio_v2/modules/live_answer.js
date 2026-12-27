@@ -49,9 +49,15 @@ export function addStep(turn, text) {
   turn.afterStep = { think: true, content: true };
 }
 
+/** A step in words: the tool, and what for. */
+export const stepWords = (tool, args) => [tool, args?.command || args?.path].filter(Boolean).join(" · ").slice(0, 160);
+
+/** The steps of an answer that this page has seen, or of one that was there before the page was opened. */
+const stepsOf = (turn) => (turn.steps?.length || turn.streaming || !turn.receipt?.coding_agent ? turn.steps || [] : (turn.receipt.tool_events || []).map((e) => stepWords(e.tool, e.arguments)));
+
 /** What it has done so far: the last step, and all of them for who opens the list. */
 export function stepsHtml(turn, esc) {
-  const steps = turn.steps || [];
+  const steps = stepsOf(turn);
   if (!steps.length) return "";
   const title = turn.streaming ? `Step ${steps.length}: ${steps[steps.length - 1]}` : `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
   return `<details class="msg-steps"${turn.stepsOpen ? " open" : ""}><summary>${esc(title)}</summary><ol>${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`;
