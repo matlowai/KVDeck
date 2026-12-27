@@ -122,6 +122,8 @@ KVDeck can start most model servers that it has once seen running on this comput
 }]}
 ```
 
+A server that already runs, on this computer or in your network, needs no file: "Add a server…" in the menu at the model's name takes its address.
+
 With llama.cpp's own server your files go along as plain text. A server that you have started yourself is not ended by KVDeck: it says so, and goes on when you have ended it.
 
 *Tried on December 27, 2026, on one card, three times from our engine to llama.cpp and back, with 11 files of 37,000 tokens loaded. From the yes until the new model was there: 25 to 27 seconds to llama.cpp, 11 seconds to our engine. Then the files were read again, and the first answers took up to 28 seconds more. All 188 questions about the files were answered right.*

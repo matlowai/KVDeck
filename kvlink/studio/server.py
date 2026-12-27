@@ -4050,6 +4050,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     loader.seen()
                 elif row := str(body.get("forget") or ""):
                     self.kernel.servers.forget(row)
+                elif typed := str(body.get("add") or ""):
+                    self.send_json(200, {"ok": True, "added": self.kernel.servers.add(typed), "state": loader.state()})
+                    return
                 self.send_json(200, {"ok": True, "question": question, "state": loader.state()})
             except ValueError as e:
                 self.send_json(409, {"ok": False, "error": str(e), "code": "NOT_NOW"})

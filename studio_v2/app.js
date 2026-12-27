@@ -69,6 +69,7 @@ import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { startLater, troubleOf } from "./modules/trouble.js";
 import { testedLine } from "./modules/what_was_tested.js";
 import { changedByCommand, wireWithout, withoutHtml } from "./modules/without_files.js";
+import { createAddServer } from "./modules/add_server.js";
 import { canLoad, createLoadModel, progressHtml } from "./modules/load_model.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
 import { answeredLine, bindWho, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
@@ -1136,6 +1137,7 @@ function localModelLine() {
 
 /** The menu shows at once what is kept, and again when the services and this computer have answered. */
 function lookForModels() {
+  addServer.told();
   cloudProvidersUi.askForModels().then(renderBackboneMenu);
   loadModel.look();
   whatRunsHere();
@@ -1163,6 +1165,8 @@ const loadModel = createLoadModel({
     line.classList.toggle("is-hidden", !html);
   },
 });
+
+const addServer = createAddServer({ state, send: (body) => api.localModel(body), models: whatRunsHere, render: () => renderBackboneMenu() });
 
 function renderBackboneMenu() {
   renderBackbonePopover($("backbone-popover"), state.topology, {
@@ -1871,6 +1875,7 @@ function wireEvents() {
   cloudProvidersUi.wire();
   cloudProvidersUi.refreshCloudState();
   loadModel.wire();
+  addServer.wire();
   $("cloud-note")?.addEventListener("click", async (ev) => {
     if (ev.target.closest("[data-answer-with]")) await answerWith("");
     if (!ev.target.closest("[data-cloud-told]")) return;

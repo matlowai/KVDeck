@@ -338,7 +338,8 @@ def start_of(pid: int) -> Optional[Start]:
 
 
 class Starts:
-    """`starts.json`: the commands that were seen, which of them the person has confirmed, and what each took last time. For all KVDecks of this person."""
+    """`starts.json`: the commands that were seen, which of them the person has confirmed, and what each took last time. Also the servers that the
+    person has added on the page (`added`): their own `servers.json` is never written. For all KVDecks of this person."""
 
     def __init__(self, file: Path) -> None:
         self.file = file
@@ -394,6 +395,33 @@ class Starts:
     def forget(self, address: str, model: str) -> None:
         with self._changed() as said:
             said["seen"] = [s for s in said["seen"] if isinstance(s, dict) and (s.get("address"), s.get("model")) != (address, model)]
+
+    def added(self) -> list[tuple[str, str, list[str]]]:
+        """Address, how files go there, and the models it had when it was asked last."""
+        from kvlink.studio.hardware import validate_backend_url
+
+        out = []
+        said = self._load().get("added")
+        for one in said if isinstance(said, list) else []:
+            with contextlib.suppress(KeyError, TypeError, ValueError, AttributeError):
+                if validate_backend_url(str(one["address"])) and one["adapter"] in ("openai", "helios", "llama_cpp") and isinstance(one["models"], list):
+                    out.append((str(one["address"]), str(one["adapter"]), [str(m) for m in one["models"]]))
+        return out
+
+    def add(self, address: str, adapter: str, models: Sequence[str]) -> None:
+        if (address, adapter, list(models)) in self.added():
+            return
+        with self._changed() as said:
+            before = said.get("added")
+            rest = [s for s in before if isinstance(s, dict)] if isinstance(before, list) else []
+            now = {"address": address, "adapter": adapter, "models": list(models)}
+            known = [s.get("address") for s in rest]
+            said["added"] = [now if s.get("address") == address else s for s in rest] + ([] if address in known else [now])
+
+    def take_off(self, address: str) -> None:
+        with self._changed() as said:
+            before = said.get("added")
+            said["added"] = [s for s in before if isinstance(s, dict) and s.get("address") != address] if isinstance(before, list) else []
 
     def confirmed(self, start: Start) -> bool:
         return bool(self.last(start).get("confirmed"))

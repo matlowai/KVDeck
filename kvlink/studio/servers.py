@@ -10,11 +10,13 @@ along as text, and how much it takes.
 `model`: without it the server is asked for its first one when it is chosen. `adapter`: `openai` (the usual one), `helios` or `llama_cpp`.
 `start`: the command that starts the server, if KVDeck shall be able to load the model, and `folder` if it must run in one (`starts.py`).
 `id`: a name of your own for scripts. `audio_address`: where the model hears speech directly, if it can. `sidecar`: a second model for small jobs beside the conversation.
-KVDeck contacts an address on another computer only when the person chooses the server or presses Look again, never by itself.
+A server that the person adds on the page stands in KVDeck's own `starts.json` beside it.
+KVDeck contacts an address on another computer only when the person adds or chooses the server or presses Look again, never by itself.
 A server on this computer is also asked when the list is opened. Only the list of its models is asked for.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -118,8 +120,33 @@ def here(address: str) -> bool:
     return classify_url_network_scope(address)[0] == "loopback"
 
 
+def address_of(typed: str) -> str:
+    """The address of a server as people write it: without `http://`, or with the end that belongs to a client (`/v1`)."""
+    from urllib.parse import urlsplit
+
+    from kvlink.os_core.backend_discovery import normalize_backend_url
+    from kvlink.studio.pipeline_topology import validate_lan_url
+
+    text = normalize_backend_url(typed)
+    try:
+        parts = urlsplit(text)
+        good = parts.scheme in ("http", "https") and parts.hostname and not re.search(r"\s", text) and (parts.port is None or parts.port > 0)
+    except ValueError:
+        good = False
+    if not good:
+        raise ValueError("This is not an address. It looks like 127.0.0.1:8000 or http://192.168.1.20:8000.")
+    if parts.username is not None or parts.query or parts.fragment:
+        raise ValueError("Write only the computer and the port, for example http://192.168.1.20:8000, without a name, a password or a key.")
+    address = f"{parts.scheme}://{parts.netloc}{re.sub(r'(/v1)?(/(models|chat/completions|completions))?/*$', '', parts.path)}"
+    try:
+        return validate_lan_url(address, field_name="address")
+    except ValueError:
+        raise ValueError(f"{parts.hostname} is not on this computer or in your own network, and KVDeck asks model servers only there. "
+                         "A service on the internet is connected as a cloud account.") from None
+
+
 class Known:
-    """What the servers have said when they were asked last. Nobody is asked but in `look` and `ask`."""
+    """What the servers have said when they were asked last. Nobody is asked but in `look`, `ask` and `add`."""
 
     def __init__(self) -> None:
         self._said: dict[str, tuple[str, AtHome]] = {}  # place -> address and answer
@@ -139,16 +166,43 @@ class Known:
 
         self._said[place(address)] = address, AtHome(False)
 
+    def add(self, typed: str) -> list[str]:
+        """The person names a server. It is asked now, and kept if it has a model to chat with. The names of its models."""
+        from kvlink.os_core.backend_discovery import model_at_home
+
+        address = address_of(typed)
+        said = model_at_home(address)
+        port = "" if re.search(r":\d+(/|$)", address) else " Most model servers need their port in the address, for example :8000."
+        if not said.answers:
+            way = "Start it and add it again." if here(address) else "Does it run, and does it let other computers in?"
+            raise ValueError(f"No model server answers at {address}, so it was not added. {way}{port}")
+        if not (models := [m for m in said.names if not NO_CHAT.search(m)]):
+            raise ValueError(f"Something answers at {address}, but it names no model to chat with, so it was not added.{port}")
+        same = next((a for a, *_ in self.starts.added() if place(a) == place(address)), address)
+        self._said[place(address)] = same, said
+        self._see(same, said)
+        always = {place(s["backend_url"]) for s in named()["servers"]} | {place(f"http://127.0.0.1:{p}") for p in ports_here()}
+        if place(address) not in always:  # those are in the list anyway
+            try:
+                self.starts.add(same, said.stores or "openai", models)
+            except OSError as exc:
+                raise ValueError(f"{address} is in the list until KVDeck ends. It could not be kept: {exc}") from None
+        return models
+
     def _see(self, address: str, said: AtHome) -> None:
-        """While a server runs, KVDeck can see how it is started."""
+        """While a server runs, KVDeck can see how it is started. Of a server that was added it keeps the names, for when it is off."""
+        models = [m for m in said.names if not NO_CHAT.search(m)]
+        if added := next((a for a, *_ in self.starts.added() if place(a) == place(address)), "") if models else "":
+            with contextlib.suppress(OSError):
+                self.starts.add(added, said.stores or "openai", models)
         if said.names and (said.stores or len(said.names) == 1) and here(address):
             self.starts.notice(address, said.names[0], said.stores or "openai")
 
     def look(self, in_use: str = "", *, others: bool = False) -> None:
-        """Asks the usual ports of this computer, the servers of the settings file on this computer, and the one in use. `others`: also those on other computers."""
+        """Asks the usual ports of this computer, the servers on this computer that the person has named, and the one in use. `others`: also those on other computers."""
         from kvlink.os_core.backend_discovery import model_at_home
 
-        listed = [*(s["backend_url"] for s in named()["servers"]), *(address for address, *_ in self.starts.seen())]
+        listed = [*(s["backend_url"] for s in named()["servers"]), *(address for address, *_ in (*self.starts.added(), *self.starts.seen()))]
         asked = {place(a): a for a in (*(f"http://127.0.0.1:{p}" for p in ports_here()), *filter(None, [in_use]), *(a for a in listed if others or here(a)))}
         with ThreadPoolExecutor(len(asked) or 1) as pool:
             answers = dict(zip(asked, pool.map(lambda a: model_at_home(a, timeout_s=1.0 if here(a) else 2.5), asked.values())))
@@ -204,6 +258,15 @@ class Known:
                 if model not in taken and not NO_CHAT.search(model):
                     out.append(self.filled(_entry(own.get("backend_url") or address, model, own.get("adapter") or said.stores or "openai",
                                                   name=own.get("name", ""), adapter_named=own.get("adapter_named"))))
+        in_file = {place(s["backend_url"]) for s in file["servers"]}
+        for address, adapter, models in self.starts.added():
+            if place(address) in in_file:
+                continue
+            if not any(place(s["backend_url"]) == place(address) for s in out):
+                out.extend(self.filled(_entry(address, m, adapter)) for m in (models[:1] if adapter != "openai" else models) or [""])
+            for s in out:
+                if place(s["backend_url"]) == place(address):
+                    s["added"] = True
         for address, model, adapter, start in self.starts.seen():
             same = [s for s in out if place(s["backend_url"]) == place(address) and fitting([model], s["model_id"])]
             if not same:
@@ -235,9 +298,14 @@ class Known:
         return [str(r["model_id"] or r["name"]).rsplit("/", 1)[-1] for r in self.rows()[0] if r.get("can_load") and r["state"] in (OFF, NOT_ASKED)]
 
     def forget(self, row_id: str) -> None:
-        """The person takes a model off the list that KVDeck has only seen. What stands in their own file stays."""
-        if row := next((r for r in self.rows()[0] if r["id"] == row_id and r.get("seen")), None):
-            self.starts.forget(row["backend_url"], row["model_id"])
+        """The person takes a model off the list that KVDeck has only seen, or a server that was added on the page. What stands in their own file stays."""
+        if row := next((r for r in self.rows()[0] if r["id"] == row_id), None):
+            if row.get("added"):
+                for address in [a for a, *_ in self.starts.added() if place(a) == place(row["backend_url"])]:
+                    self.starts.take_off(address)
+                self._said.pop(place(row["backend_url"]), None)
+            if row.get("seen") or row.get("added"):
+                self.starts.forget(row["backend_url"], row["model_id"])
 
     def start_of(self, row_id: str) -> Optional[starts.Start]:
         """The command for a row of the list that was made last."""

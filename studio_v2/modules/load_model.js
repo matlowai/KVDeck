@@ -78,7 +78,13 @@ export function progressHtml(state) {
 export function keepingFocus(el, draw) {
   const at = el.contains?.(el.ownerDocument?.activeElement) ? el.ownerDocument.activeElement : null;
   const what = at?.dataset?.load, value = at?.dataset?.loadValue, row = at?.dataset?.localModel || at?.dataset?.pmBackbone;
+  const caret = at?.dataset?.addServerAddress && [at.selectionStart, at.selectionEnd];
   draw();
+  if (caret) {
+    const field = el.querySelector("[data-add-server-address]");
+    field?.focus({ preventScroll: true });
+    field?.setSelectionRange(...caret);
+  }
   if (!what && !row) return;
   const same = [...el.querySelectorAll("[data-load], [data-local-model], [data-pm-backbone]")];
   same.find((b) => (what ? b.dataset.load === what && b.dataset.loadValue === value : (b.dataset.localModel || b.dataset.pmBackbone) === row))?.focus({ preventScroll: true });
