@@ -1334,12 +1334,16 @@ class KVDeckTUI:
             with self.runtime.repairs.working():
                 prompt_to_run = as_typed(raw_line)
                 if re.match(r"/(?!\S*/)", line):  # `/usr/lib/x.py: error` is a path in a question
-                    if (said := self._loads_a_model(line)) is not None:
-                        self._write_sync_frame(f"{said}\n{self.render_status_strip()}\n")
+                    try:
+                        if (said := self._loads_a_model(line)) is not None:
+                            self._write_sync_frame(f"{said}\n{self.render_status_strip()}\n")
+                            continue
+                        if line.split()[0] == "/forget" and line.split()[1:]:
+                            self._write("Looking through the notes of all conversations ...\n")
+                        res = self.dispatch_slash_command(line)
+                    except KeyboardInterrupt:  # the command, and not the chat
+                        self._write("\nStopped. What the command had done until then stays.\n")
                         continue
-                    if line.split()[0] == "/forget" and line.split()[1:]:
-                        self._write("Looking through the notes of all conversations ...\n")
-                    res = self.dispatch_slash_command(line)
                     if res.get("action") == "quit":
                         self._write(f"{res.get('output', 'Goodbye.')}\n")
                         break

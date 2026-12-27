@@ -4,6 +4,8 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **A model whose loading you cancel is always ended.** If you pressed Ctrl+C or Cancel in the first moment of its start, KVDeck could say “Cancelled” while that server ran on and held the card. If that has happened to you, end it with `systemctl --user stop 'kvdeck-model-*.scope'`; that also ends a model that you use now.
+  - In `kvdeck chat` Ctrl+C while a command such as `/model` or `/mount` works stops that command. It ended the chat before.
 - **If you show a hidden file again, the model hears of it.** In the same conversation it went on saying that there is no such file, because its own earlier answer said so. Now that answer carries the news, in every conversation from before.
 - **You are not asked any more when `git diff` or `git log -p` shows a change in a hidden file.** That change is left out, with one line that says so, and the model gets the rest. Before, the whole output waited for your yes. This holds for Studio and for `kvdeck chat`.
 - **What the chat or the coding agent of the page has read of a file does not go along any more once you cut it out, also in the middle of an answer.** Until now it was sent again with every step of the same answer. Now one sentence stands in its place, the model can read the file again, and the answer goes on. The page says so once. What the model has written itself, in this answer or an earlier one, still goes along, and so does the output of a program that does not name the file. The usual `kvdeck chat` window keeps what it has read until its answer ends. The right side of a comparison works in a copy and gets the cut with your next question. If no model should get the text, hide the file.

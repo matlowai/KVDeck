@@ -468,6 +468,8 @@ def test_the_coding_agent_is_waiting(studio: Studio, model: Model, before: list[
     model.scripts = [[*before, HOLD]]
     q = run_agent(studio, "First?")
     assert model.holding.wait(10)
+    if before:  # the model has sent it, KVDeck still has to read it
+        until(lambda: "I will" in json.dumps(q.events[1:]))
     assert studio.post("/api/studio/agent/amend", {"new_request": "Rather B"})["ok"]
     assert studio.post("/api/studio/agent/followup", {"message": "Then C"})["ok"]
     t0 = time.monotonic()

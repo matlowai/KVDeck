@@ -94,7 +94,7 @@ class Running(NamedTuple):
         note can name no other program. The group counts also when the first program has ended and its workers have not."""
         if not self.unit:
             return self.lives and not _scopes()
-        return bool(self.in_its_group()) or self.on_the_way()
+        return self.on_the_way() or bool(self.in_its_group())  # in this order, see `programs_of`
 
     def on_the_way(self) -> bool:
         """In its first moment the program is not in its group yet, but it has the name of the group among its words."""
@@ -177,9 +177,10 @@ def _write(one: Running) -> None:
 def programs_of(one: Running, before: Mapping[int, int] = {}) -> dict[int, int]:
     """All that belongs to it, with start times: its scope, its session, and what these have started, also with a session of its own.
     `before`: what was found at an earlier look. It counts as long as it is the same program."""
+    on_the_way = one.on_the_way()  # before the group is read: it goes into it between two looks, and the other way round neither would see it
     group = one.in_its_group()
     found = {pid for pid, began in before.items() if (p := _stat(pid)) is not None and p.start == began} | group
-    if one.lives and (not one.unit or one.pid in group or one.on_the_way()):  # else the note names a program that is none of ours
+    if one.lives and (not one.unit or one.pid in group or on_the_way):  # else the note names a program that is none of ours
         found.add(one.pid)
         found |= {int(n) for n in os.listdir("/proc") if n.isdigit() and (p := _stat(int(n))) is not None and p.session == one.pid}
     return {pid: p.start for pid in starts.with_children(found) if (p := _stat(pid)) is not None and not p.over}

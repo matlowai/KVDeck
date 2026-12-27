@@ -779,3 +779,27 @@ def test_a_kvdeck_that_is_ended_between_the_two(program: Path, two: dict[str, in
     until(lambda: not loading.running())
     assert loading.left_half()
     assert Deck().list() == {"one": "can be loaded", "two": "can be loaded"}
+
+
+def test_a_server_that_goes_into_its_group_between_two_looks_is_ended(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl+C in the first moment of a start: "Cancelled" was said, and the server ran on and held the card."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    try:
+        stat = loading._stat(proc.pid)
+        assert stat is not None
+        one = loading.Running("http://127.0.0.1:1", "m", "a", loading.Start((), "", (), True, ()), proc.pid, stat.start, loading._boot(), "kvdeck-model-000000000000.scope")
+        for look in (lambda: loading.programs_of(one), lambda: one.ours):
+            moved: list[bool] = []
+
+            def seen(there: bool) -> bool:
+                """It moves right after the first look."""
+                found = bool(moved) is there
+                moved.append(True)
+                return found
+
+            monkeypatch.setattr(loading.Running, "on_the_way", lambda self: seen(False))
+            monkeypatch.setattr(loading.Running, "in_its_group", lambda self: {self.pid} if seen(True) else set())
+            assert look()
+    finally:
+        proc.kill()
+        proc.wait()
