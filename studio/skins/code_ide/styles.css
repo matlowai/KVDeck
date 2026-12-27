@@ -308,6 +308,8 @@
 
 .ram-engram { background: #818cf8; }
 .ram-host-cache { background: #38bdf8; }
+.ram-states { background: #f59e0b; }
+.vram-where { white-space: normal; margin-top: 4px; }
 .ram-os { background: #64748b; }
 .ram-offload { background: #22c55e; }
 .ram-floor { background: rgba(181, 61, 56, 0.26); }

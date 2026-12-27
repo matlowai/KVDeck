@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Optional, TypeVar
 from kvlink.shown_name import shown_name
 from kvlink.studio import full_card
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, KV_BYTES_PER_PAGE, ServerBusyError
+from kvlink.studio.asked import OWN_TOKENS
 from kvlink.studio.cloud_models import BrokeOff
 
 from .tools import FileNotLoaded
@@ -35,6 +36,7 @@ class CardRoom:
         self._said_without: list[str] = []  # the files that the person knows are missing in this answer
         self._in_a_line: set[str] = set()  # those that another line for this question is about
         self.answer = DEFAULT_THINKING_MAX_TOKENS
+        self.joined: frozenset[str] = frozenset()  # the stored files of the last question that was let in
 
     # What is aside
 
@@ -162,10 +164,11 @@ class CardRoom:
                 raise BrokeOff(full_card.ended_text(len(loaded & self._rt._pinned), len(loaded & self._stay))) from None
         return len(self._untold) > lines
 
-    def make_room(self, *, refused: int = 0, lid: str = "", tokens: int = 0, still: int = 0) -> bool:
+    def make_room(self, *, refused: int = 0, lid: str = "", tokens: int = 0, still: int = 0, again: int = 0) -> bool:
         """Put the longest unused files aside until the question fits. `refused`: so often the server has just said no; then
         something has to leave, whatever the numbers say. Called while it handles that error, which goes on if nothing is loaded.
         `still`: so often in a row a running answer stood still; it has its files, so only the rest of its text needs room.
+        `again`: so many rounds of files have just left, as in `StudioKernel.make_room`.
         Whether anything left the card."""
         rt = self._rt
         if not callable(getattr(rt.adapter, "park_bricks", None)):
@@ -173,21 +176,33 @@ class CardRoom:
                 raise
             return False
         refused = still - 1 if still else refused
-        room = full_card.Room(rt.adapter.metrics())
+        loaded = [{"id": i, "tokens": rt._handle_tokens.get(h, 0), "helios_brick_id": h} for i in rt._mounted if (h := rt._handles.get(i))]
+        files = [b for b in loaded if b["id"] != lid] + ([{"tokens": tokens}] if lid else [])
+
+        def needs(room: full_card.Room, others: bool = True) -> tuple[int, int]:
+            """Pages that have to be there, and those that are wanted. `others`: the files are not those of the last question."""
+            must = room.for_bricks(files) if room.known and not still else 0
+            must += room.shared * others
+            want = must + room.for_answer(self.answer) if room.known else 0
+            if room.guessed and not still:
+                must = room.to_begin(must, OWN_TOKENS)
+                want = must if again and room.others else want
+            return must, want
+
+        room = full_card.settled(rt.adapter.metrics, lambda room: room.short(needs(room)[1])) if again or refused else full_card.Room(rt.adapter.metrics())
         if not room.known and not refused:
             return False
-        loaded = [{"id": i, "tokens": rt._handle_tokens.get(h, 0), "helios_brick_id": h} for i in rt._mounted if (h := rt._handles.get(i))]
-        coming = [{"tokens": tokens}] if lid else []
-        must = room.for_bricks([b for b in loaded if b["id"] != lid] + coming) if room.known and not still else 0
-        want = must + room.for_answer(self.answer) if room.known else 0
-        if want <= room.free and not refused:
+        must, want = needs(room, others := bool(refused or still or again or lid) or self.joined != frozenset(b["helios_brick_id"] for b in loaded))
+        if not others and room.short(want) > 0:
+            must, want = needs(room)  # some will leave
+        if room.short(want) <= 0 and not refused:
             return False
         if (dropped := self._drop_old_versions()) and room.known:
             room = full_card.Room(rt.adapter.metrics())
-            if room.known and want <= room.free:
+            if room.known and room.short(want) <= 0:
                 return True
         before, room = room, rt.neighbours.take(rt.adapter, want, room, at_least=int(refused > 0), mine=rt.on_server())
-        if room is not before and (want <= room.free or not room.known):
+        if room is not before and (room.short(want) <= 0 or not room.known):
             return True
         dropped = dropped or room is not before
         used = rt.compactor.last_used
@@ -196,16 +211,20 @@ class CardRoom:
         may_go = sorted((b for b in loaded if b["id"] not in never), key=lambda b: used(b["id"]))
         lines = {b["id"]: {i for i, _ in made.front} for b in loaded if (made := rt._compiled.get(b["helios_brick_id"]))}
         gain = room.freed_by(may_go, lines) if room.known else 0
-        goal = want if still or gain >= want - room.free else must  # the answer's room only if it can be had
+        goal = want if still or room.short(want, gain) <= 0 else must  # the answer's room only if it can be had
         leave: list[str] = []
         freed = 0
         for b in may_go:
-            if freed >= goal - room.free and len(leave) >= 2 ** (refused - 1) * bool(refused):
+            if room.short(goal, freed) <= 0 and (again and not leave or len(leave) >= 2 ** (max(refused, again) - 1) * bool(refused or again)):
                 break
             leave.append(b["id"])
             freed = room.freed_by([b for b in may_go if b["id"] in leave], lines) if room.known else 0
         if leave:
             self._put_aside(leave, full_card.GOES_ON if still else "")
+            if room.guessed:
+                self.make_room(lid=lid, tokens=tokens, still=min(still, 1), again=again + 1)
+        elif again:
+            pass  # enough has left, or nothing more may
         elif still and not dropped:
             raise full_card.CardFullError("")
         elif refused and not still and not dropped:  # else it is worth another try
@@ -213,7 +232,7 @@ class CardRoom:
                 raise  # it is not our files that fill the card
             on_card = {b["id"] for b in loaded}
             text = full_card.full_text(
-                room, must, len(on_card | {lid} - {""}), len(on_card & rt._pinned), len(on_card & self._stay), KV_BYTES_PER_PAGE,
+                room, room.for_bricks(files) if room.known else 0, len(on_card | {lid} - {""}), len(on_card & rt._pinned), len(on_card & self._stay), KV_BYTES_PER_PAGE,
             )
             raise full_card.CardFullError(f"{text.replace('Undo', '/back')} /bus shows what is loaded, /yoink FILE takes a file out.")
         return bool(leave) or dropped

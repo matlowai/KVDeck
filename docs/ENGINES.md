@@ -27,6 +27,10 @@
 
 **Needs.** About 23 GB on the card for the model. A lookup table of 20.5 GB, in memory with `--embedding-table-storage ram`, or mostly on disk with `--embedding-table-storage hybrid --embedding-table-cache-size 4G`. Then new text is read more slowly. The build takes 18 minutes of processor time (1 minute 47 seconds with 128 threads) and 1.5 GB of disk.
 
+**A card of 32 GB, as far as we can tell.** We have none. We limited the server on our 96 GB card to 29.5 GiB (December 26, 2026). What fills the card there is not the text of the files: every stored file also keeps a model state of 71 MiB, as much as 6,800 tokens. Few large files fit better than many small ones. More files can be loaded; KVDeck then moves the longest unused ones to the computer's memory and says so.
+
+**`--kv-cache-extend`: leave it `off`.** With it those states lie in the computer's memory. The answers stay the same (the same tokens in 4 of 4, the stored files equal byte for byte in 6 of 6), and 48 questions over 45 files took 14 seconds in the one run with it, against 33 to 48 in three without. But two things speak against it. Until December 26, 2026 the server could end by itself: a page that a stored file shared with another text was moved and then given to somebody else. That happened in 2 of 2 runs, at the first question after an edit; it is repaired in our Flare since commit b3e165be. And with more files than the card holds it is slow at times: storing one file took up to 9.6, 21.2 and 36.3 seconds in one run and 109.7 in another, instead of about one, and a question then waited up to 148 seconds for its first word. Flare's own default, `auto`, does nothing while the card has room for one full conversation, so on such a card it is as good as off.
+
 ## PyTorch
 
 `--adapter transformers` loads a Hugging Face model inside KVDeck itself. Files are stored and joined in PyTorch, one request at a time.

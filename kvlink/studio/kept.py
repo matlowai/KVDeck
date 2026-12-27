@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Optional, 
 
 from kvlink.shown_name import shown_name
 from kvlink.studio import brick_fronts as bf, cuts, full_card
+from kvlink.studio.card_pages import Pages, most
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, HeliosAdapter, _sanitize_brick_body_text, make_delimited_brick_prefix
 
 if TYPE_CHECKING:
@@ -241,7 +242,7 @@ class Kept:
         """Let go until so many pages are free, but not more than that takes. Returns the server's numbers of afterwards."""
         k = self._k
         while order := self.handles():
-            short, states = want - room.free if room.known else 0, self._states_short(room)
+            short, states, gain = room.short(want) if room.known else 0, self._states_short(room), Pages()
             if short <= 0 and states <= 0 and at_least <= 0:
                 break
             gone: list[str] = []
@@ -250,15 +251,16 @@ class Kept:
                     break
                 gone.append(h)
                 m = self.made.get(h)
-                short -= room.state + (full_card.pages_of(m.brick, room.page) if m and room.page else 0)
+                gain += room.with_state(full_card.pages_of(m.brick, room.page) if m and room.page else 0)
+                short = room.short(want, gain) if room.known else 0
             self.drop(gone)
             at_least -= len(gone)
             room = full_card.Room(k.adapter.metrics())
         return room
 
-    def gives(self, room: full_card.Room) -> int:
+    def gives(self, room: full_card.Room) -> Pages:
         """Pages that come free if all of it leaves, for one who asks how much can still be loaded."""
-        return sum(room.state + (full_card.pages_of(m.brick, room.page) if (m := self.made.get(h)) else 0) for h in self.handles())
+        return sum((room.with_state(full_card.pages_of(m.brick, room.page) if (m := self.made.get(h)) else 0) for h in self.handles()), Pages())
 
     def _states_short(self, room: full_card.Room) -> int:
         """Every brick takes one of the server's places for states too, and a request needs some."""
@@ -276,7 +278,7 @@ class Kept:
         kept = sum(full_card.pages_of(m.brick, room.page) for h in self.handles() if (m := self.made.get(h)))
         spare = self.neighbours.tokens(getattr(k.adapter, "base_url", ""), but=self.handles())
         everybody = 0 if room.held is None else room.held - kept - sum(-(-n // room.page) for n in spare)
-        return room.for_answer(getattr(k, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)) + max(own, everybody)
+        return room.for_answer(getattr(k, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)) + most(own, everybody)
 
     def before_compile(self, brick_id: str) -> None:
         """A file is about to be read by the server. To be refused costs eight seconds, so room is made first."""
@@ -553,19 +555,20 @@ class Neighbours:
     def take(self, adapter: HeliosAdapter, want: int, room: full_card.Room, at_least: int = 0, mine: Collection[str] = ()) -> full_card.Room:
         """Room for our person: first what the dead have left, then what the living keep and nobody has loaded, the one unused for
         longest first. A living one sees with its next join that it is gone, and reads the file again when it comes back."""
-        if (want > room.free or at_least) and self.after_the_dead(adapter, all_of_it=True, mine=mine):
+        if (room.short(want) > 0 or at_least) and self.after_the_dead(adapter, all_of_it=True, mine=mine):
             room = full_card.Room(adapter.metrics())
             at_least = 0
         tried: set[str] = set()  # the server's numbers say what was gained, not what a note promised
-        while room.known and want > room.free or at_least:
+        while room.known and room.short(want) > 0 or at_least:
             loaded, there = self.loaded(adapter.base_url).union(mine), adapter.brick_rows() or {}
             kept = {h: n for _, said in self._others(adapter.base_url) for h, n in said["kept"] if h in there and h not in loaded and h not in tried}
-            gone, short = [], want - room.free if room.known else 0
+            gone, short, gain = [], room.short(want) if room.known else 0, Pages()
             for h, n in kept.items():
                 if short <= 0 and gone:
                     break
                 gone.append(h)
-                short -= room.state + (-(-n // room.page) if room.page else 0)
+                gain += room.with_state(-(-n // room.page) if room.page else 0)
+                short = room.short(want, gain) if room.known else 0
             if not gone:
                 break
             tried.update(gone)

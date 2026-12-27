@@ -258,12 +258,16 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
     ConfigField(
         key="kv_cache_extend",
         group="engine",
-        label="KV Cache Host Extension",
+        label="Model States of Files in the Computer's Memory",
         kind="select",
         default="off",
         choices=("off", "auto", "ram"),
         requires_restart=True,
-        description="Online KV cache extension beyond VRAM via host-backed CUDA VMM (off recommended alongside RAM-PLE).",
+        description=(
+            "Flare's --kv-cache-extend: stored files then keep their model states in the computer's memory, and a small card has room for "
+            "more of them. Leave it off for now: while you load more and more files, text gets there too, and storing one file has taken "
+            "about a minute. KVDeck does not start the model server; what counts is what Flare was started with."
+        ),
     ),
     ConfigField(
         key="prefix_cache_memory_gb",

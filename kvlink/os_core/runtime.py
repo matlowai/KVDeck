@@ -67,7 +67,7 @@ from kvlink.studio.agent_gateway import (
     WorkspaceCoWTracker,
     incremental_patch_l3_section,
 )
-from kvlink.studio import after_edit
+from kvlink.studio import after_edit, full_card
 from kvlink.studio.brick_fronts import RECIPE, RECIPES
 from kvlink.studio.cloud_models import (
     ADDRESS_VARIABLES,
@@ -2944,12 +2944,13 @@ class KVOSRuntime:
             tools=tools,
             kept_at=kept_at,
         )
-        first = next(stream, None)
+        begun = full_card.until_it_speaks(stream)
+        self.room.joined = frozenset(h for lid in self._mounted if (h := self._handles.get(lid)))
 
         def whole() -> Iterator[dict[str, Any]]:
             with closing(stream):
-                if first is not None:
-                    yield first
+                if begun:
+                    yield from begun
                     yield from stream
 
         return whole()

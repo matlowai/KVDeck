@@ -46,7 +46,7 @@ class IdleWork:
         need = room.for_bricks(bricks) if room.known else 0
         with self._lock:
             self._free, self._need = (room.free if room.known else None), need
-            self.full = room.known and room.free < need
+            self.full = room.known and room.short(need) > 0
             if self._refused and not self.full:
                 free, wanted, then = self._refused
                 self.full = (room.free < free + max(need, wanted)) if room.known and free is not None else revision == then

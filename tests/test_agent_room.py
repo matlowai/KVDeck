@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from kvlink.studio import adapters
+from kvlink.studio import adapters, full_card
 from kvlink.studio import agent_policy as ap
 from kvlink.studio.coding_tools import CodingToolbox
 from kvlink.studio.kernel import StudioKernel
@@ -133,7 +133,7 @@ def test_only_as_many_leave_as_must_and_the_longest_unused_first(k) -> None:
     names = load(k, 12, 12_800)  # each 200 pages, 92 for its state, and 200 for the copy in line
     ask(k, ("read_file", {"path": "f00.py"}))
     server = k.adapter
-    server.others = server.pages - sum(server.held.values()) - (4_096 + ap.SPARE_PAGES + 12 * 201 - 900)  # about 900 pages too few
+    server.others = server.pages - sum(server.held.values()) - (4_096 + full_card.SPARE_PAGES + 12 * 201 - 900)  # about 900 pages too few
     assert ask(k) == ["f01.py", "f02.py"]
     assert loaded(k) == [n for n in names if n not in ("f01.py", "f02.py")]
     assert "PUT ASIDE" in opening(k) and "f01.py; f02.py\n" in opening(k)

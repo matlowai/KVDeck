@@ -77,6 +77,10 @@ class ChatStream:
         e = self._error
         return isinstance(e, Mapping) and e.get("type") == e.get("code") == "server_error" and not (self._wrote or self._ended)
 
+    def refused_for_room(self) -> bool:
+        """The server had let the question in and then found no room to read it. It has not said a word, so it is a refusal like any other."""
+        return isinstance(self._error, Mapping) and self._error.get("code") in NO_ROOM and not self._wrote
+
     def _events(self) -> Iterator[dict[str, Any]]:
         kind = ""
         for raw in self._lines():

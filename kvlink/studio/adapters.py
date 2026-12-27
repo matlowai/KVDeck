@@ -46,6 +46,7 @@ from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_tak
 from kvlink.refused_call import refused_call
 from kvlink.studio import at_once, mailbox, stopping, too_long
 from kvlink.studio.brick_fronts import LateText
+from kvlink.studio.card_pages import ON_ITS_WAY, ROOM, STORED_STATES, STORED_TEXT, where_text
 from kvlink.studio.chat_stream import HELD, LOST, QUIET, SILENT, ChatStream, says_no_room
 from kvlink.studio.cloud_lists import openrouters_limits, takes
 from kvlink.studio.cloud_models import (
@@ -1641,6 +1642,8 @@ class HeliosAdapter:
         self._standing: dict[str, None] = {}  # names of the answers that the server has set aside, the last one at the end
         self._stood_until_now = 0  # so many have gone on or ended: each gave room or took some, so the others count anew
         self._left_there: set[str] = set()  # these stayed for that reason. They go when nobody needs them any more
+        self._given_up = -math.inf  # when a question was last taken back because it waited in vain
+        self._server_waits = False  # the server can let a question wait until there is room (`kvlink_wait_seconds`)
         self._under_way: set[str] = set()  # the server may still be storing these
         self.registry_revision = 0
         # Cache keyed on (brick_id, content_sha, model_id, primer_sha, sys_tag)
@@ -1891,8 +1894,17 @@ class HeliosAdapter:
         raise AssertionError("unreachable")
 
     def _open_stream(self, req: urllib.request.Request, timeout_s: float) -> Any:
-        """Open a chat stream. Nothing has been shown before it opens, so a busy server can be asked again."""
+        """Open a chat stream. Nothing has been shown before it opens, so a busy server can be asked again.
+
+        A server that can waits itself for the room that the stored files of a question need, as long as the pauses here are together,
+        and goes on as soon as there is some. Then it says no only when waiting helps no more, and files have to leave.
+        """
         end = time.monotonic() + timeout_s
+        waits = self._server_waits and isinstance(req.data, bytes) and b'"kvlink_brick_ids": [' in req.data and req.data.endswith(b"}")
+        if waits:
+            # One that has waited for another question has had a part of its time: that one waited for the same room.
+            left = max(0.0, min(self.one_reads.asked_at() + sum(BUSY_PAUSES), end) - time.monotonic())
+            req = urllib.request.Request(req.full_url, req.data[:-1] + b', "kvlink_wait_seconds": %.3f}' % left, dict(req.headers), method="POST")
         for pause in (*BUSY_PAUSES, None):
             try:
                 return stopping.urlopen(req, max(1.0, end - time.monotonic()))
@@ -1900,6 +1912,9 @@ class HeliosAdapter:
                 raw = e.read()
                 if not says_no_room(e.code, raw.decode("utf-8", errors="replace")):
                     raise urllib.error.HTTPError(req.full_url, e.code, e.reason, e.headers, io.BytesIO(raw)) from None
+            if waits:  # those that wait for this question go on when files have made room, else each would move more of them
+                self.one_reads.refused()
+                raise ServerBusyError()
             self.one_reads.goes_slowly()
             if pause is None or time.monotonic() + pause >= end:
                 raise ServerBusyError()
@@ -1944,10 +1959,13 @@ class HeliosAdapter:
             return {"supported": False, "status": 404, "reason": self._offload_status_reason}
         return {"supported": False, "status": st, "error": data.get("error", f"HTTP {st}")}
 
+    def _said_of_bricks(self) -> dict[str, Any]:
+        said = self.list_engine_bricks()
+        return said.get("data", said)
+
     def brick_rows(self) -> Optional[dict[str, dict[str, Any]]]:
         """The server's list of bricks by handle. None: no list."""
-        said = self.list_engine_bricks()
-        rows = said.get("data", said).get("bricks")
+        rows = self._said_of_bricks().get("bricks")
         return {str(r["brick_id"]): r for r in rows} if isinstance(rows, list) else None
 
     def server_room(self) -> Optional[int]:
@@ -2218,6 +2236,24 @@ class HeliosAdapter:
             first_others = next(reversed(self._standing)) != name  # if one has to end, it is the last; its room may do for the rest
         return self.when_it_stands(times, bool(running["active"]) or first_others)
 
+    def _waits_in_vain(self) -> bool:
+        """This question has had no word yet, and none will come: the server lets it wait for room, but answers nobody whose end could
+        give some, and nothing is on its way. An older one does that without end when stored files hold the card. Of several
+        that wait only one is given up, and no other for a while: its room, or that of the files that leave for it, may do for the rest."""
+        if self._server_waits:  # it says no by itself
+            return False
+        for pause in (BUSY_PAUSES[0], 0.0):  # two looks: between two answers there is a moment in which nobody is answered either
+            said = self.metrics()
+            if ROOM in said or said.get("flare_active_requests") != 0 or not said.get("flare_pending_requests") or said.get(ON_ITS_WAY):
+                return False
+            stopping.sleep(pause)
+            stopping.check()
+        with self._cache_lock:
+            if time.monotonic() - self._given_up < sum(BUSY_PAUSES):  # as long as a question that was refused waits for room
+                return False
+            self._given_up = time.monotonic()
+        return True
+
     def own_answers(self) -> set[str]:
         """Names that this Studio's running answers have at the server, which may be answering others as well."""
         with self._cache_lock:
@@ -2313,6 +2349,14 @@ class HeliosAdapter:
         wanted = {
             "flare_total_kv_pages",
             "flare_free_kv_pages",
+            "flare_kvlink_held_front_pages",
+            "flare_device_kv_pages",
+            "flare_host_kv_pages",
+            "flare_free_device_kv_pages",
+            "flare_free_host_kv_pages",
+            "flare_obtainable_kv_pages",
+            "flare_request_kv_pages",
+            "flare_reserved_kv_pages",
             "flare_cached_kv_pages",
             "flare_cached_kv_pages_idle",
             "flare_cached_kv_pages_pinned",
@@ -2324,6 +2368,7 @@ class HeliosAdapter:
             "flare_free_snapshots",
             "flare_snapshot_backing_pages",
             NO_PLACE,
+            ON_ITS_WAY,
             READ_SO_FAR,
             "flare_cached_checkpoints",
             "flare_active_requests",
@@ -2351,6 +2396,16 @@ class HeliosAdapter:
                             pass
         except Exception:
             pass
+        if out.get("flare_total_kv_pages") and isinstance(rows := (said := self._said_of_bricks()).get("bricks"), list):
+            rows = {str(r["brick_id"]): r for r in rows}
+            room = (said.get("arena") or {}).get("room_pages")
+            self._server_waits = room is not None
+            if room is not None:
+                out[ROOM] = int(room)
+            elif (now := (said.get("arena") or {}).get("obtainable_pages")) is not None:
+                out["flare_obtainable_kv_pages"] = int(now)  # as of this moment; in the metrics it can be one look old
+            there = [r for r in rows.values() if r.get("tier", "vram") == "vram"]
+            out[STORED_TEXT], out[STORED_STATES] = sum(int(r.get("n_pages") or 0) for r in there), sum(not r.get("state_stripped") for r in there)
         return out
 
     def has_room_for(self, tokens: int) -> bool:
@@ -2358,8 +2413,9 @@ class HeliosAdapter:
         m = self.metrics()
         if not {"flare_free_request_slots", "flare_pending_requests", "flare_free_kv_pages", "flare_kv_page_tokens"} <= m.keys():
             return False
-        free = m["flare_free_kv_pages"] * m["flare_kv_page_tokens"]
-        return m["flare_free_request_slots"] > 0 and m["flare_pending_requests"] == 0 and free >= tokens
+        # not what the server would have to free first, and with files in the computer's memory only what is free on the card
+        free = m.get("flare_free_device_kv_pages", m["flare_free_kv_pages"]) if m.get("flare_host_kv_pages") else m["flare_free_kv_pages"]
+        return m["flare_free_request_slots"] > 0 and m["flare_pending_requests"] == 0 and free * m["flare_kv_page_tokens"] >= tokens
 
     def _inspect_models_dpo_capability(self, models_payload: dict[str, Any]) -> None:
         """Inspect `/v1/models` for `flare.core_parameters` (baked core vs live dpo_scale)."""
@@ -2461,6 +2517,12 @@ class HeliosAdapter:
         kvlink_brick_count = int(arena_api["kvlink_brick_count"]) if (isinstance(arena_api, dict) and arena_api.get("kvlink_brick_count") is not None) else None
         kv_page_tokens = int(gm["flare_kv_page_tokens"]) if "flare_kv_page_tokens" in gm else 64
         arena_prov = "measured" if (total_pages is not None) else "unavailable"
+        # The bar of the card shows what is on the card. Pages in the computer's memory stand in the bar below.
+        in_memory, in_memory_free = int(gm.get("flare_host_kv_pages") or 0), int(gm.get("flare_free_host_kv_pages") or 0)
+        card_total, card_free, card_states = total_pages, free_pages, snapshot_backing_pages
+        if in_memory and total_pages is not None:
+            card_total, card_free = total_pages - in_memory, int(gm.get("flare_free_device_kv_pages") or 0)
+            card_states = None if card_states is None else max(0, card_states - (in_memory - in_memory_free))
 
         weights_mib: Optional[float] = (
             round(self.resident_weight_bytes / (1024.0 * 1024.0), 1)
@@ -2480,10 +2542,10 @@ class HeliosAdapter:
             nv=nv,
             weights_mib=weights_mib,
             weights_prov=self._weights_provenance,
-            total_pages=total_pages,
-            free_pages=free_pages,
+            total_pages=card_total,
+            free_pages=card_free,
             cached_pages=cached_pages,
-            snapshot_backing_pages=snapshot_backing_pages,
+            snapshot_backing_pages=card_states,
             kvlink_brick_pages=kvlink_brick_pages,
             active_bus_pages=int(alloc.get("pages", 0) or 0),
             active_bus_tokens=int(alloc.get("tokens", 0) or 0),
@@ -2518,7 +2580,8 @@ class HeliosAdapter:
             h_avail = float(host_ram["available_mib"] or 0.0)
             h_eng = min(h_used, engram_ram_mib or 0.0)
             h_hc = min(max(0.0, h_used - h_eng), host_cache_mib or 0.0)
-            h_os = max(0.0, h_used - h_eng - h_hc)
+            h_kv = min(max(0.0, h_used - h_eng - h_hc), in_memory * KV_BYTES_PER_PAGE / 2**20)  # the server took it at its start
+            h_os = max(0.0, h_used - h_eng - h_hc - h_kv)
             floor_mib = float(host_ram["safety_floor_mib"])
             floor_text = f"{round(floor_mib / 1024.0, 1):g} GiB"
             h_floor = min(h_avail, floor_mib)
@@ -2542,6 +2605,15 @@ class HeliosAdapter:
                     "provenance": "measured" if host_cache_mib is not None else "unavailable",
                     "note": "flare_host_cache_memory_bytes",
                 },
+                *([{
+                    "id": "states_in_memory",
+                    "label": "Model States of Files",
+                    "mib": round(h_kv, 1),
+                    "gib": round(h_kv / 1024.0, 2),
+                    "pct": round((h_kv / h_tot) * 100.0, 2),
+                    "provenance": "measured",
+                    "note": f"{in_memory - in_memory_free} of {in_memory} pages used (--kv-cache-extend)",
+                }] if in_memory else []),
                 {
                     "id": "os_other",
                     "label": "OS / Other Processes",
@@ -2630,6 +2702,11 @@ class HeliosAdapter:
             "free_kv_pages": free_pages,
             "cached_kv_pages": cached_pages,
             "snapshot_backing_pages": snapshot_backing_pages,
+            "kv_pages_on_card": card_total,
+            "kv_pages_in_memory": in_memory,
+            "free_kv_pages_on_card": card_free,
+            "free_kv_pages_in_memory": in_memory_free,
+            "where": where_text(gm, KV_BYTES_PER_PAGE),
             "kvlink_brick_pages": kvlink_brick_pages,
             "kvlink_brick_count": kvlink_brick_count,
             "active_inflight_pages": rec["active_inflight_pages"],
@@ -3346,9 +3423,12 @@ class HeliosAdapter:
             stood, not_before, others = 0, 0.0, 0
             for ev in told:
                 if ev is QUIET:
-                    self.one_reads.goes_slowly()
                     if over is not None and over():
                         raise TimeoutError(SILENT)
+                    if first_t is None and self._waits_in_vain():  # looked at before the others go on: they would be answered, and it would wait again
+                        self.one_reads.refused()
+                        raise ServerBusyError()  # as if it had been refused: files leave, and it is asked again
+                    self.one_reads.goes_slowly()
                     if (now := time.monotonic()) < not_before:
                         continue  # perhaps written while room was being made, so it says nothing about the time after
                     if others != self._stood_until_now:
@@ -3428,6 +3508,8 @@ class HeliosAdapter:
                         slot["arguments_raw"] += str(fn["arguments"])
 
         if refused is None:
+            if brick_ids and told.refused_for_room():  # files can make room
+                raise ServerBusyError()
             told.must_be_whole(who_answers(OPENAI, self.base_url))
         if tool_calls_acc and refused is None:  # nothing of a reply with a broken call runs
             parsed_tcs: list[dict[str, Any]] = []

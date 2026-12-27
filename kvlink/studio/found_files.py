@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 from kvlink.shown_name import shown_name
 from kvlink.studio import agent_room, full_card
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS
+from kvlink.studio.card_pages import Pages
 from kvlink.text_files import is_program
 
 SETTING = "load_found_files"
@@ -63,8 +64,9 @@ def pick(hits: Iterable[Mapping[str, Any]], loaded: Collection[str], tokens: int
         path, size = str(h["path"]), max(64, int(h.get("est_tokens") or 0))
         if path in loaded:
             continue
-        need = 2 * -(-size // page) + state  # as `full_card.Room.for_bricks` counts a file that is still to be stored
-        if used + size > tokens or need > pages:
+        text = 2 * -(-size // page)
+        need = Pages(text + state, text)  # as `full_card.Room.for_bricks` counts a file that is still to be stored
+        if used + size > tokens or need > pages or need.card > Pages(pages).card:
             no_room.append(path)
             continue
         chosen.append(Wanted(path, size, *((h["start"], h["end"], (h["line_start"], h["line_end"])) if "sections" in h else ())))

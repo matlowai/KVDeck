@@ -6,13 +6,15 @@ needed. A server that does not say how much room it has is left alone.
 from __future__ import annotations
 
 import re
-from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
+from kvlink.studio import stopping
+from kvlink.studio.card_pages import ON_ITS_WAY, ROOM, STORED_TEXT, Pages, free_pages, shared_pages, state_pages
 from kvlink.studio.adapters import NO_PLACE, ServerBusyError
 
-STATE_PAGES = 92  # what a brick takes beside its text on Qwen4-35B, asked from the server where it can say
 SPARE_PAGES = 5_000  # stay free for compiling and for others at the same server
+COMES_BACK = (0.25, 0.5)  # seconds for pages that are on their way: of 25 recorded cases 18 had them after the first and 24 after both
 SPARE_SHARE = 6  # a small card keeps this part of its pages free for the answer and others, not more
 MOST_NAMES = 200
 PUT_ASIDE = "PUT ASIDE (no room left, you cannot see these files now; read_file shows one again): "
@@ -51,6 +53,33 @@ def back_text(back: int, asked: int) -> str:
     return f"{back} of {asked} files are loaded now. The others were taken out or cannot be loaded."
 
 
+def settled(look: Callable[[], Mapping[str, Any]], short: Callable[[Room], int]) -> Room:
+    """The server's numbers once files have left or a question was refused. If an older one is still short and pages are on their way
+    back, or it still holds a question that was taken back, they are waited for a moment: else more files would leave for room that
+    comes by itself. Nothing leaves after Stop."""
+    stopping.check()
+    room = Room(look())
+    for pause in COMES_BACK:
+        if not room.guessed or not room.comes_back or short(room) <= 0:
+            break
+        stopping.sleep(pause)
+        stopping.check()
+        room = Room(look())
+    return room
+
+
+def until_it_speaks(stream: Iterator[dict[str, Any]], runs: Callable[[], None] = lambda: None) -> list[dict[str, Any]]:
+    """The first events of an answer, up to the first that is not only `told` (room was made for it). A question can be taken back
+    after that too, and is then asked again like one that was refused at once. `runs`: called when the server has let it in."""
+    begun: list[dict[str, Any]] = []
+    for event in stream:
+        runs()
+        begun.append(event)
+        if event.get("type") != "told":
+            break
+    return begun
+
+
 def pages_of(brick: Mapping[str, Any], page: int) -> int:
     return -(-int(brick.get("tokens") or 0) // page)
 
@@ -80,13 +109,23 @@ class Room:
     """What the server says of its pages. `known` is False if it does not say."""
 
     def __init__(self, said: Mapping[str, Any]) -> None:
-        free, self.page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 0)
+        free, self.page = free_pages(said), int(said.get("flare_kv_page_tokens") or 0)
         self.known = free is not None and self.page > 0
-        # what others have loaded or are being answered is taken off already; idle pages the server frees by itself
-        self.free = int(free or 0) + int(said.get("flare_cached_kv_pages_idle") or 0)
-        states = int(said.get("flare_snapshot_capacity") or 0) - int(said.get("flare_free_snapshots") or 0)
-        self.state = (-(-int(said.get("flare_snapshot_backing_pages") or 0) // states) if states > 0 else 0) or STATE_PAGES
-        self.total = int(said.get("flare_total_kv_pages") or 0)
+        # what others have loaded or are being answered is taken off already; what nobody holds the server frees by itself
+        self.free = Pages(free.every, free.card) if free else Pages()
+        self.on_card, self.in_memory = (free.on_card, free.in_memory) if free else (0, 0)
+        # So much less the server itself says that it can give at this moment. It leaves out joined copies that it would give up; but
+        # answers that run hold more states than one each, and that only the server knows. Beside them its own number counts.
+        now = said.get("flare_obtainable_kv_pages")
+        self.held_now = 0 if now is None or self.in_memory or ROOM in said else max(0, int(self.free) - int(now))
+        # An older server: what a file gives back when it leaves is only guessed, and its number tells afterwards. Besides, a question
+        # that is joined there and finds no room for its own text waits without end, where a newer one says no.
+        self.guessed = now is not None and STORED_TEXT in said and ROOM not in said and not self.in_memory
+        self.shared = shared_pages(said) if self.guessed else 0  # to be added to what other files than those of the last question need
+        self.others = int(said.get("flare_active_requests") or 0)  # answers that run, whoever asked. They give room back when they end
+        # pages that are on their way, or a question that waits although nobody is answered: the server may not have let go of it yet
+        self.comes_back = bool(said.get(ON_ITS_WAY) or said.get("flare_pending_requests") and not self.others)
+        self.state = state_pages(said)
         self.held = None if (held := said.get("flare_cached_kv_pages_pinned")) is None else int(held)  # text of bricks, by whomever
         self.no_place = int(said.get(NO_PLACE) or 0)
         self.slots = int(said.get("flare_snapshot_capacity") or 0)  # places for states
@@ -94,17 +133,32 @@ class Room:
 
     def for_answer(self, tokens: int) -> int:
         spare = -(-tokens // self.page) + SPARE_PAGES
-        return min(spare, self.total // SPARE_SHARE) if self.total else spare
+        return min(spare, self.on_card // SPARE_SHARE) if self.on_card else spare
 
-    def for_bricks(self, bricks: Iterable[Mapping[str, Any]]) -> int:
-        need = 0
+    def short(self, want: int, gain: int = 0) -> int:
+        """So many pages are missing for `want`, after `gain` has come free; 0 or less: it fits. The text has to fit the card, all
+        together the card and the computer's memory."""
+        left = self.free + gain - want
+        return -min(int(left), left.card)
+
+    def with_state(self, text: int) -> Pages:
+        """Text and one state. The state may lie in the computer's memory, if the server uses it."""
+        return Pages(text + self.state, text if self.in_memory else None)
+
+    def for_bricks(self, bricks: Iterable[Mapping[str, Any]]) -> Pages:
+        need = Pages()
         for b in bricks:
             need += pages_of(b, self.page)  # the server may lay a copy of every file in line for the request
             if not b.get("helios_brick_id") or b.get("residency") == "TEXT_ONLY":
-                need += pages_of(b, self.page) + self.state  # still to be compiled or brought back
+                need += self.with_state(pages_of(b, self.page))  # still to be compiled or brought back
         return need
 
-    def freed_by(self, leave: Iterable[Mapping[str, Any]], lines: Mapping[str, Collection[str]]) -> int:
+    def to_begin(self, joined: int, own: int) -> Pages:
+        """Pages that a question needs to get its first word from an older server: `joined` for its files, and beside them its own
+        text of `own` tokens and a state."""
+        return joined + self.with_state(-(-own // self.page))
+
+    def freed_by(self, leave: Iterable[Mapping[str, Any]], lines: Mapping[str, Collection[str]]) -> Pages:
         """Pages that are free once all of these have left. `lines`: for every loaded brick, the files in front of it.
 
         The server keeps the text of a brick while another brick stands behind it: then only its state and its copy go.
@@ -112,7 +166,7 @@ class Room:
         leave = list(leave)
         gone = {str(b["id"]) for b in leave}
         held = {i for b, front in lines.items() if b not in gone for i in front}
-        return sum((1 if str(b["id"]) in held else 2) * pages_of(b, self.page) + self.state for b in leave)
+        return sum((self.with_state((1 if str(b["id"]) in held else 2) * pages_of(b, self.page)) for b in leave), Pages())
 
 
 def named_in(text: str, files: Collection[str]) -> list[str]:
@@ -167,7 +221,16 @@ def full_text(room: Room, need: int, files: int, pinned: int, kept: int, page_by
         return f"{max(0, pages) * page_bytes / 2**30:.1f} GiB"
 
     held = [w for w in (f"{pinned} pinned" if pinned else "", f"{kept} that you brought back with Undo" if kept else "") if w]
-    numbers = f" The {'file that has to stay needs' if files == 1 else f'{files} files that have to stay need'} about {gib(need)}, and {gib(room.free)} are free." if room.known else ""
+    who = "file that has to stay needs" if files == 1 else f"{files} files that have to stay need"
+    text, has = Pages(need).card, room.free.card
+    if not room.known:
+        numbers = ""
+    elif not room.in_memory:
+        numbers = f" The {who} about {gib(need)}, and {gib(room.free)} are free."
+    elif text > has:
+        numbers = f" The {who} about {gib(text)} on the card, and {gib(has)} are free there."
+    else:
+        numbers = f" With their model states the {who} about {gib(need)}, and card and computer's memory have {gib(room.free)} free together."
     return (
         f"The graphics card is full and nothing more can be moved out of the way. Nothing is lost.{numbers}"
         + (f" Among them are {' and '.join(held)}." if held else "")

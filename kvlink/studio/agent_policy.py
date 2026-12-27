@@ -48,7 +48,8 @@ from kvlink.studio import after_edit
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff, shown_address
 from kvlink.studio.cut_note import cut_at_line, read_window
-from kvlink.studio.full_card import SPARE_PAGES, STATE_PAGES, Turn, left_out_text, named_in, put_aside_line
+from kvlink.studio.card_pages import Pages
+from kvlink.studio.full_card import Room as CardRoom, Turn, left_out_text, named_in, pages_of, put_aside_line
 from kvlink.studio.coding_tools import (
     COMMAND_MAX_CHARS,
     MATCHED_FILE_TOOLS,
@@ -2060,26 +2061,23 @@ class KVOSPolicy:
         if not getattr(self.kernel.adapter, "supports_kv_bricks", False):
             return tokens, 0, 0, 1
         said = self.kernel._get_engine_metrics()
-        free, page = said.get("flare_free_kv_pages"), int(said.get("flare_kv_page_tokens") or 0)
-        if free is None or page <= 0:
+        room = CardRoom(said)
+        if not room.known:
             return None
-        states = int(said.get("flare_snapshot_capacity") or 0) - int(said.get("flare_free_snapshots") or 0)
-        state = -(-int(said.get("flare_snapshot_backing_pages") or 0) // states) if states > 0 else 0
-        state = state or STATE_PAGES
-        need = -(-self.output_floor // page) + SPARE_PAGES
+        need = room.for_answer(self.output_floor) + Pages()
         for b in bricks:
-            pages = -(-int(b.get("tokens") or 0) // page)
+            pages = pages_of(b, room.page)
             need += pages  # the server may lay a copy of every file in line for the request
             if not b.get("helios_brick_id"):
-                need += pages + state  # still to be compiled
+                need += room.with_state(pages)  # still to be compiled
         for b in self._replaced:  # the server holds them until the groups are compiled, and lets go of them then
-            need -= -(-int(b.get("tokens") or 0) // page) + state
-        free = int(free) + int(said.get("flare_cached_kv_pages_idle") or 0)
-        if need > free and hasattr(self.kernel, "free_for"):  # what nobody has loaded goes first
+            need -= room.with_state(pages_of(b, room.page))
+        if room.short(need) > 0 and hasattr(self.kernel, "free_for"):  # what nobody has loaded goes first
             self.kernel.free_for(need)
-            said = self.kernel._get_engine_metrics()
-            free = int(said.get("flare_free_kv_pages") or 0) + int(said.get("flare_cached_kv_pages_idle") or 0)
-        return tokens, need - free, state, page
+            room = CardRoom(self.kernel._get_engine_metrics())
+        left = room.free - need
+        # where the card alone is short, a state that leaves the computer's memory gives nothing
+        return tokens, room.short(need), room.state if left <= left.card else 0, room.page
 
     def make_room(self) -> Iterator[dict[str, Any]]:
         """Put files aside, one at a time, until the rest fits. Yields what was done."""
@@ -2634,7 +2632,7 @@ class CodingAgentRunner:
                                 if "timeout_s" in kwargs:
                                     kwargs = {**kwargs, "timeout_s": max(0.001, left())}
                                     stream = send(req)
-                            opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn)
+                            opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn, key=self.policy)
                         if opened is not None:
                             stream = opened
                             break

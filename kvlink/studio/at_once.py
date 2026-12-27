@@ -11,13 +11,15 @@ import contextlib
 import hashlib
 import itertools
 import threading
+import time
 from typing import Any, Callable, ContextManager, Iterator, Mapping, Optional, Sequence
 
 from kvlink import kept_start
 from kvlink.studio import stopping
 
 
-SILENT_S = 15.0  # so long Flare is silent before it writes an empty line. Older versions write none, so the others look at the clock too
+SILENT_S = 16.0  # Flare writes an empty line after 15 seconds of silence, and then it takes up to a second to see whether the question waits
+# in vain. Older versions write none, so the others look at the clock too
 
 
 class OwnWork:
@@ -76,20 +78,22 @@ class Reader:
     def __init__(self, reads: Optional[OneReads] = None, text: str = "", keys: Optional[dict[int, str]] = None) -> None:
         self._reads, self.text, self.keys = reads, text, keys or {}
         self.over = threading.Event()  # nobody waits for it any more
-        self.waiting: list[threading.Event] = []  # one for each that waits: Stop sets the event of the one it ends, and only that
+        self.waiting: dict[threading.Event, Reader] = {}  # one for each that waits: Stop sets the event of the one it ends, and only that
         self.stopped = False
         self.shared = 0  # so many characters another question had read before this one left
         self.waited = False
+        self.asked_at = time.monotonic()  # or when files have left the card for it
+        self.refused = False  # the server has waited for room for it, in vain
 
     def __enter__(self) -> Reader:
         if self._reads is not None:
             self._reads.here.reader = self
         return self
 
-    def __exit__(self, *_: Any) -> None:
+    def __exit__(self, wrong: Any, *_: Any) -> None:
         if self._reads is not None:
             self._reads.here.reader = None
-            self._reads.ended(self, False)
+            self._reads.ended(self, False, made_room=self.refused and wrong is None)
 
     def watch(self, stream: Iterator[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         """The first word shows that the server has read the question, and kept the places in it."""
@@ -148,7 +152,7 @@ class OneReads:
                         if key not in self._read:
                             self._reading.setdefault(key, me)
                     return me
-                ahead.waiting.append(go_on := threading.Event())
+                ahead.waiting[go_on := threading.Event()] = me
             me.waited = True
             with meanwhile():
                 stopping.wait(go_on, SILENT_S if seconds_left is None else max(0.0, min(SILENT_S, seconds_left())))
@@ -171,7 +175,9 @@ class OneReads:
         if len(self._read) > self.LAST:
             del self._read[next(iter(self._read))]
 
-    def ended(self, reader: Reader, read: bool) -> None:
+    def ended(self, reader: Reader, read: bool, made_room: bool = False) -> None:
+        """`made_room`: files have just left the card for it. Those that wait want the same room. Their time begins anew, as that of the
+        first one does when it asks again: the pages may still be on their way, and one without time would be refused and move more files."""
         with self._lock:
             if reader.over.is_set():
                 return
@@ -182,8 +188,21 @@ class OneReads:
                     self._note_read(key)
             reader.stopped = stopping.stopped()
             reader.over.set()
-            for go_on in reader.waiting:
+            for go_on, other in reader.waiting.items():
+                if made_room:
+                    other.asked_at = time.monotonic()
                 go_on.set()
+
+    def asked_at(self) -> float:
+        """From when on the time of this thread's question counts: since it came here, before it waited for another one, or since files made
+        room for that one. Now, if it did not come here."""
+        reader = getattr(self.here, "reader", None)
+        return time.monotonic() if reader is None else reader.asked_at
+
+    def refused(self) -> None:
+        """The server has waited for room for the question of this thread, in vain. The others go on when files have made room for it."""
+        if (reader := getattr(self.here, "reader", None)) is not None:
+            reader.refused = True
 
     def goes_slowly(self) -> None:
         """The server has no place for the question of this thread now, or has said nothing for a while. The others go on without it."""

@@ -166,7 +166,7 @@ class DiskLook:
             raise NotNow
         with contextlib.suppress(OSError):
             tokens = estimate_tokens(self._text(lid.partition("::")[0]))
-            if room.for_bricks([{"tokens": tokens}]) + room.for_answer(rt.room.answer) > room.free:
+            if room.short(room.for_bricks([{"tokens": tokens}]) + room.for_answer(rt.room.answer)) > 0:
                 raise NotNow
 
     def _compare(self, only: Optional[Collection[str]] = None) -> tuple[list[str], list[str], list[str], bool]:

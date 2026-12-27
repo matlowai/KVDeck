@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Optional
 
 import pytest
 
@@ -49,6 +49,9 @@ class Flare(Engine):
         self.quiet: set[str] = set()  # of those: an empty line comes meanwhile
         self.busy: set[str] = set()  # refused as long as they stand here
         self.left: list[str] = []  # the client has gone before the first word
+        self.joins: Optional[Callable[[str, dict], int]] = None  # answers when the files of a question are joined, with the status
+        self.arena: dict[str, int] = {}
+        self.numbers = ""
         flare = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -66,7 +69,13 @@ class Flare(Engine):
                 if self.path == "/v1/models":
                     return self.answer(200, {"data": [{"id": "qwen4", "flare": {"core_parameters": {"steering_scale": 0.0}}}]})
                 if self.path == "/v1/kv/bricks":
-                    return self.answer(200, {"bricks": [{"brick_id": h, "tier": "vram", "vram_bytes": 1, "n_tokens": 1, "n_pages": 1} for h in list(flare.held)]})
+                    rows = [{"brick_id": h, "tier": "ram" if h in flare.parked else "vram", "vram_bytes": 1, "n_tokens": 1, "n_pages": 1} for h in list(flare.held)]
+                    return self.answer(200, {"bricks": rows, "arena": flare.arena})
+                if self.path == "/metrics" and flare.numbers:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(flare.numbers.encode())
+                    return None
                 return self.answer(404, {"error": "unknown"})
 
             def do_POST(self) -> None:
@@ -85,9 +94,11 @@ class Flare(Engine):
                 with flare.lock:
                     flare.came.append(question)
                     flare.chats.append(body)
-                    if question in flare.busy:
+                code = 200 if flare.joins is None else flare.joins(question, body)
+                with flare.lock:
+                    if question in flare.busy or code == 503:
                         return self.answer(503, {"error": {"code": "capacity_exhausted", "message": "capacity_exhausted"}})
-                    if gone := [i for i in root if i not in flare.held]:
+                    if gone := [i for i in root if i not in flare.held or i in flare.parked]:
                         return self.answer(400, {"error": f"unknown brick_id {gone[0]}"})
                     found = max((len(k[1]) for k in flare.kept if k[0] == root and k[1] == tuple(ids[: len(k[1])])), default=0)
                     flare.read[question] = len(ids) - found

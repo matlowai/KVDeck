@@ -184,6 +184,7 @@ export function createLazyMemoryVizBridge({ state, timeline } = {}) {
       host.innerHTML = "";
       try {
         rulerFn(host, state.studioState || vram, { vramMap: vram });
+        if (vram?.where) host.insertAdjacentHTML("beforeend", `<div class="muted-xs">${escapeHtml(vram.where)}</div>`);
         return;
       } catch {
         // fallback cleanly below

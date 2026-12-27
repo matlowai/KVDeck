@@ -1169,6 +1169,7 @@ export async function mount(sdk, container, ctx) {
       runtime_unaccounted: "vram-runtime",
       engram_ple: "ram-engram",
       helios_host_cache: "ram-host-cache",
+      states_in_memory: "ram-states",
       os_other: "ram-os",
       available_offload: "ram-offload",
       safety_floor: "ram-floor",
@@ -1287,6 +1288,7 @@ export async function mount(sdk, container, ctx) {
         </div>
         <div class="vram-bar">${gpuBarHtml}</div>
         <div class="bar-legend">${gpuLegendHtml}</div>
+        ${vm.where ? `<div class="muted-label vram-where">${escHtml(vm.where)}</div>` : ""}
         <div class="vram-stats-grid">
           <div class="vram-stat"><div class="vram-stat-label">Active Bus Subset</div><div class="vram-stat-val">${fmtGiB(vm.active_mounted_bus_mib)}</div></div>
           <div class="vram-stat"><div class="vram-stat-label">KV Arena</div><div class="vram-stat-val">${vm.kv_arena_mib != null ? `${fmtGiB(vm.kv_arena_mib)} ${provBadge(prov.arena)}` : "—"}</div></div>
