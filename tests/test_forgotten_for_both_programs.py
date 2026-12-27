@@ -193,3 +193,32 @@ def test_without_the_file_nothing_is_left_out(both: Any) -> None:
     snap = with_both(k)
     k.evict_brick(brick(k, "s.txt"))  # taken out is not forgotten
     assert k.restore_snapshot(snap)["forgotten"] == [] and loaded(k) == {"a.txt", "s.txt"}
+
+
+def test_a_note_that_rests_on_the_file_does_not_count_as_the_file(both: Any) -> None:
+    """The piece with the notes was taken for the file: still loaded, so nothing was written down, and every older list loaded it again."""
+    ws, studio, chat, _ = both
+    chat("/mount a.txt\n/mount s.txt\nWhich river?\n")
+    rows = [json.loads(line) for line in (TalkPlace(ws).folder / "session.jsonl").read_text().splitlines()]
+    node = next(r["node_id"] for r in rows if r.get("user_text"))
+    k = studio()
+    snap = with_both(k)
+    noted = k.dispatch_tool_call("kv.update_memory", {"ops": [{"op": "add", "section": "verified_facts", "text": "They like short answers"}]})
+    assert noted["ok"] and "s.txt" in next(b for b in k.active_bricks if b["id"] == "w0_working_memory")["from_files"]
+    k.forget_brick(brick(k, "s.txt"))
+    assert "s.txt" in TalkPlace(ws).forgotten()
+    assert k.restore_snapshot(snap)["forgotten"] == ["s.txt"] and loaded(k) == {"a.txt"}
+    k = studio()
+    assert loaded(k) == {"a.txt"} and k.restore_snapshot(snap)["forgotten"] == ["s.txt"]
+    shown, sent = chat(f"/switch {node}\n/bus\nAnd now?\n")
+    assert SECRET not in sent and "s.txt  " not in shown and "a.txt  " in shown
+
+
+def test_what_a_tool_said_of_it_does_not_count_as_the_file_either(both: Any) -> None:
+    ws, studio, _, _ = both
+    k = studio()
+    with_both(k)
+    k.mount_ephemeral_t3(brick_id="said", title="What a tool said", content="It has 61 lines")
+    next(b for b in k.active_bricks if b["id"] == "said")["from_files"] = ["s.txt"]
+    k.forget_brick(brick(k, "s.txt"))
+    assert "s.txt" in TalkPlace(ws).forgotten()

@@ -477,8 +477,12 @@ def _stamp(st: os.stat_result) -> tuple[int, int, int, int]:
 
 def _files_of(brick: Mapping[str, Any]) -> list[str]:
     """The files whose text is in a brick, or in a piece of a front. `from_files`: those that a tool read for it."""
-    named = (brick.get("file") or brick.get("source_file"), *(brick.get("members") or ()), *(brick.get("from_files") or ()))
-    return [str(f) for f in named if f]
+    return [*_files_itself(brick), *(str(f) for f in brick.get("from_files") or () if f)]
+
+
+def _files_itself(brick: Mapping[str, Any]) -> list[str]:
+    """The files that are loaded with this brick. The piece with the notes, or what a tool has said, only rests on some."""
+    return [str(f) for f in (brick.get("file") or brick.get("source_file"), *(brick.get("members") or ())) if f]
 
 
 # Our tools whose answer holds text of files of the project. Another tool (MCP, extension) can use `path` for anything,
@@ -8788,7 +8792,7 @@ class StudioKernel:
             self.bus_revision += 1
         left = {**not_clean, **second_try.forget_texts(self, names)}
         with self._lock:  # a part was forgotten, and the file itself is still loaded: then the file is not forgotten
-            whole = any(set(_files_of(b)) & set(names) for b in (*self.active_bricks, *self.vault_bricks.values()))
+            whole = any(set(_files_itself(b)) & set(names) for b in (*self.active_bricks, *self.vault_bricks.values()))
         if names and not whole and (why := self.forgotten_since.write(names)):
             left["talks"] = f"kept conversations of `kvdeck chat` and snapshots, which could load it again ({why})"
         if not clean_audit(self.guardrails.audit_path, str(self.workspace_root), names, [*now, *old]):
