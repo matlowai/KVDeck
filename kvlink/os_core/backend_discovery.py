@@ -363,6 +363,20 @@ class AtHome(NamedTuple):
     names: tuple[str, ...] = ()  # empty: it does not say, or not without a key
     name: str = ""  # its own name for the model that was meant; without a wish its first one. Empty: it has none of that name
     stores: str = ""  # the adapter for a server that can store files: `helios` or `llama_cpp`
+    windows: Mapping[str, int] = {}  # how many tokens each of them takes, where the server says it
+
+
+def fitting(names: Sequence[str], meant: str) -> list[str]:
+    """Which of these names a person means: the name itself, else the name without the maker or `:latest`, else every name in which
+    a word begins like that, from two letters on."""
+    low = str(meant or "").strip().lower()
+
+    def forms(name: str) -> set[str]:
+        whole = name.lower()
+        return {f for w in (whole, whole.rsplit("/", 1)[-1]) for f in (w, w.removesuffix(":latest"))}
+
+    ways = ([n for n in names if n.lower() == low], [n for n in names if low in forms(n)], [n for n in names if len(low) > 1 and re.search(rf"(?<![a-z0-9]){re.escape(low)}", n.lower())])
+    return next((some for some in ways if some), []) if low else []
 
 
 def model_at_home(url: str, meant: str = "", *, timeout_s: float = 2.5) -> AtHome:
@@ -370,22 +384,19 @@ def model_at_home(url: str, meant: str = "", *, timeout_s: float = 2.5) -> AtHom
     status, _, body, _ = _http_get_probe(normalize_backend_url(url), "/v1/models", timeout_s=timeout_s)
     if status is None:
         return AtHome(False)
-    names, stores = _extract_models_from_v1_models(body if status == 200 else None)[0], ""
+    names, _, windows = _extract_models_from_v1_models(body if status == 200 else None)
+    stores = ""
     if status == 200:
         found = probe_backend(url, timeout_s=timeout_s)
         llama = found.details.get("llama_cpp_model")
         stores = "" if not found.has_kvb else "llama_cpp" if llama else "helios"
-        names = [llama] if llama else names
+        windows = {**windows, **found.model_max_lens}
+        if llama:
+            names, windows = [llama], {llama: found.max_model_len} if found.max_model_len else {}
     names = list(dict.fromkeys(names))
-    low = str(meant or "").strip().lower()
-
-    def forms(name: str) -> set[str]:
-        whole = name.lower()
-        return {f for w in (whole, whole.rsplit("/", 1)[-1]) for f in (w, w.removesuffix(":latest"))}
-
-    fits = ([n for n in names if n.lower() == low], [n for n in names if low in forms(n)], [n for n in names if low in n.lower()])
-    name = next((some[0] for some in fits if len(some) == 1), "") if low else next(iter(names), "")
-    return AtHome(True, tuple(names), name, stores)
+    fits = fitting(names, meant)
+    name = (fits[0] if len(fits) == 1 else "") if str(meant or "").strip() else next(iter(names), "")
+    return AtHome(True, tuple(names), name, stores, windows)
 
 
 def _is_html_response(body: Any, headers: Mapping[str, str]) -> bool:

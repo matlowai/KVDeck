@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from kvlink.studio.local_work import LocalWork
 from kvlink.studio.coding_ab import CodingABCoordinator
 from kvlink.studio.pi_bridge import PiRpcSession, installed_pi
 
@@ -30,7 +31,8 @@ class PiSelectionTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, KVLINK_PI_ROOTS=str(self.pkg)))
         self.enterContext(patch("kvlink.studio.coding_ab.detect_pi_binary", return_value={"available": False}))
         self.kernel = SimpleNamespace(workspace_root=self.root, state_dir=self.root / "state",
-                                      adapter=SimpleNamespace(base_url="http://127.0.0.1:8010"))
+                                      adapter=SimpleNamespace(base_url="http://127.0.0.1:8010"),
+                                      on_other_server=[], local_work=LocalWork(lambda: None))
 
     def test_custom_path_and_reload(self):
         ab = CodingABCoordinator(self.kernel)

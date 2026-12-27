@@ -765,7 +765,7 @@ class KVDeckTUI:
             "  /wrap [SUMMARY]           write a summary into the notes and keep a copy of where you are",
             "  /think                    show or hide what the model thinks",
             _style("Model and tools", ANSI_BOLD, enabled=self.ansi),
-            "  /model [[SERVICE/]NAME] [--base-url ADDRESS]",
+            "  /model [NUMBER or [SERVICE/]NAME] [--base-url ADDRESS]",
             "                            show or change the model, and say where questions go",
             "  /check [PATH]             have your changes looked at by a second reader",
             "  /canary                   a test of three seconds whether the model answers and calls tools as it should",

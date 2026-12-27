@@ -1078,7 +1078,7 @@ function lookForModels() {
 function renderBackboneMenu() {
   renderBackbonePopover($("backbone-popover"), state.topology, {
     policyMode: state.policyMode,
-    probeMap: state.probeMap,
+    cloudAnswers: Boolean(choiceOf(state)),
     whoHtml: whoSectionHtml(state, localModelLine()),
     onAnswerWith: answerWith,
     bindWho: (el) => bindWho(el, state, async (body) => {
@@ -1311,6 +1311,7 @@ function startSse() {
         return;
       }
       skinHost?.dispatchSseEvent(evName, payload);
+      if (payload?.reason === "adapter_reconfigured") api.getPipelineTopology().then((topo) => applyTopologyUpdate(topo)).catch(() => {}); // a change that has waited
       if (payload?.reason === "guardrails_updated" && skinHost?.getActiveWorkspaceId() === "code_ide") skinHost.loadFiles(); // signs at hidden files
     },
   });

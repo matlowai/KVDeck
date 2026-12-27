@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import http.client
 import json
 import os
@@ -56,7 +57,9 @@ from .backend_discovery import (
     compute_effective_max_tokens,
     discover_backend,
     is_loopback_or_private_lan,
+    fitting,
     model_at_home,
+    probe_backend,
     query_max_model_len,
     discover_sidecar,
 )
@@ -298,6 +301,38 @@ def _window_of(adapter: Any) -> int:
     return int(known or 131_072)
 
 
+def _its_name(model: Optional[str], disc: DiscoveredBackend) -> str:
+    """The server's own name for the model that a person has typed a part of."""
+    typed = str(model or "").strip()
+    fits = fitting(disc.models, typed)
+    return fits[0] if len(fits) == 1 else typed
+
+
+def _server_here(model: Optional[str], workspace: Any) -> DiscoveredBackend:
+    """The server when no address is named: the one that was chosen last in this project, else the first at the usual ports. If it does
+    not have the model that is named, the one on this computer that has it."""
+    if str(os.environ.get("KVDECK_BACKEND_URL") or "").strip().lower() not in ("", "auto"):
+        return discover_backend("auto", timeout_s=1.2)  # an address that the person has named
+    from kvlink.studio import servers
+
+    def at(address: str, name: str) -> DiscoveredBackend:
+        disc = probe_backend(address, timeout_s=1.2, source="auto_probe")
+        return dataclasses.replace(disc, default_model=name, max_model_len=disc.model_max_lens.get(name, disc.max_model_len))
+
+    typed = str(model or "").strip()
+    kept, said = servers.remembered(Path(workspace))
+    disc = at(kept["address"], kept["model"]) if kept else discover_backend("auto", timeout_s=1.2)
+    if typed and not typed.isdigit() and disc.reachable and disc.models and not fitting(disc.models, typed):
+        known = servers.Known()
+        known.look()
+        have = [r for r in servers.find(known.rows()[0], typed) if r["state"] == servers.RUNS and not r.get("missing") and servers.here(r["backend_url"])]
+        if len(have) == 1:
+            return at(have[0]["backend_url"], have[0]["model_id"])
+    elif said and not typed:
+        print(said, file=sys.stderr)
+    return disc
+
+
 def _others_only(model: str, adapter: Any) -> str:
     """For a person who has named a model that the server at home does not have. It would answer all the same, as another one."""
     body = body_of(adapter)
@@ -324,7 +359,7 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
     word = model_str.split("/", 1)[0].strip().lower() if "/" in model_str else ""
     named_address = None if isinstance(args.backend, _NotNamed) else args.backend
     if str(named_address).strip().lower() == "auto" and (args.adapter in (CLAUDE, GEMINI) or args.adapter == "helios" and word in SERVICE_WORDS):
-        service, disc = _service_or_home(_typed_service(args.adapter, model_str), model_str)
+        service, disc = _service_or_home(_typed_service(args.adapter, model_str), model_str, args.workspace)
         named_address, args.address_found, args.say_where = None if service else disc.url, disc.source != "env", bool(service)
         if not service:
             model_str = _asked_at_home(model_str, args.adapter, disc) or disc.default_model or ""
@@ -360,13 +395,13 @@ def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[A
     elif args.adapter == "llama_cpp":
         adapter = LlamaCppAdapter(base_url=args.backend)
     elif str(args.backend or "").strip().lower() == "auto":
-        disc = discover_backend("auto", timeout_s=1.2)
+        disc = _server_here(model_str, args.workspace)
         if disc.reachable and disc.has_kvb and args.tier != "text_api":
             adapter = HeliosAdapter(base_url=disc.url)
         else:
             adapter = OpenAIFallbackAdapter(
                 base_url=disc.url,
-                default_model=args.model or disc.default_model or "qwen4-thinking",
+                default_model=_its_name(args.model, disc) or disc.default_model or "qwen4-thinking",
                 max_model_len=disc.max_model_len,
             )
     elif isinstance(args.adapter, _NotNamed) and args.tier != "text_api" and (disc := _takes_only_text(args.backend)):
@@ -755,7 +790,7 @@ def run_rpc_loop(
                 respond("switch_model", req_id=req_id, success=False, error="switch_model requires 'model' or 'spec'")
                 continue
             try:
-                res = os_rt.switch_model(
+                res = os_rt.choose_model(
                     spec,
                     base_url=cmd_obj.get("base_url"),
                     api_key=cmd_obj.get("api_key"),
@@ -1077,7 +1112,7 @@ def _typed_service(adapter: str, model: Optional[str]) -> str:
     return adapter if adapter in (CLAUDE, GEMINI) else outside_service(model or "") if adapter == "helios" else ""
 
 
-def _service_or_home(service: str, model: Optional[str]) -> tuple[str, DiscoveredBackend]:
+def _service_or_home(service: str, model: Optional[str], workspace: Any) -> tuple[str, DiscoveredBackend]:
     """The service and its address, or no service and the server at home.
 
     `anthropic/` and `gemini/` name a service, and nothing is searched. `openai/` in front of a name often means only "a server that
@@ -1089,7 +1124,7 @@ def _service_or_home(service: str, model: Optional[str]) -> tuple[str, Discovere
         return "", discover_backend("auto", timeout_s=1.2)  # an address that the person has named
     if service and not of_openai and typed and split_model_spec(typed)[0] == service:
         return service, _service_as_backend(service)
-    disc = discover_backend("auto", timeout_s=1.2)
+    disc = _server_here(typed, workspace)
     name = typed.partition("/")[2].strip() if of_openai else typed
     if service and not disc.reachable:
         if not name or of_openai and (_OPENAIS_OWN.match(name) or os.environ.get(ADDRESS_VARIABLES[OPENAI])):
@@ -1162,9 +1197,9 @@ def run_chat_launcher(
     more.add_argument("--adapter", default="helios")
     spoken = more.parse_known_args(remainder)[0].adapter
     named = str(args.backend or "").strip().lower() not in ("", "auto")
-    service, disc = ("", discover_backend(args.backend, timeout_s=1.2)) if named else _service_or_home(_typed_service(spoken, args.model), args.model)
+    service, disc = ("", discover_backend(args.backend, timeout_s=1.2)) if named else _service_or_home(_typed_service(spoken, args.model), args.model, args.workspace)
     if args.model and not service:
-        args.model = _asked_at_home(str(args.model).strip(), spoken, disc)
+        args.model = _asked_at_home(_its_name(args.model, disc), spoken, disc)
         word, _, name = args.model.partition("/")
         asked = name if spoken == "helios" and word.lower() == OPENAI else ""
     else:

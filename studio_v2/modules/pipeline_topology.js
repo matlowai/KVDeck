@@ -105,7 +105,7 @@ export function renderBackbonePopover(
   topology,
   {
     policyMode = "kv_os",
-    probeMap = {},
+    cloudAnswers = false,
     onSelectPolicy = () => {},
     onBackboneSelected = () => {},
     onProbeUpdated = () => {},
@@ -120,42 +120,9 @@ export function renderBackbonePopover(
   const active = brain.active || {};
   const backbones = Array.isArray(brain.available_backbones) ? brain.available_backbones : [];
 
-  const listHtml = backbones
-    .map((b) => {
-      const isAct = b.id === active.id;
-      const key = String(b.backend_url || "").replace(/\/+$/, "");
-      const probe = probeMap[key];
-      const dotClass =
-        probe?.live === true || (isAct && active.status === "live")
-          ? "dot-live"
-          : probe?.live === false
-            ? "dot-idle"
-            : "dot-warn";
-      return `
-        <button type="button" class="backbone-row${isAct ? " is-active" : ""}" data-select-backbone="${escapeHtml(b.id)}">
-          <span class="status-dot ${dotClass}" title="${probe ? (probe.live ? `Live (${probe.latency_ms}ms)` : "Offline") : "Not asked"}"></span>
-          <div class="backbone-row-main">
-            <div class="backbone-row-title">${escapeHtml(isAct && active.model_known === false ? "No answer" : String(b.label || b.id).replace(/ \([^()]*\)$/, ""))}</div>
-            <div class="backbone-row-sub">${escapeHtml(b.backend_url)}</div>
-          </div>
-          ${isAct ? `<span class="status-pill st-applied">Active</span>` : ""}
-        </button>
-      `;
-    })
-    .join("");
-
   const typing = popoverEl.contains(document.activeElement) && document.activeElement.dataset.whoFind;
   const at = [popoverEl.scrollTop, typing && document.activeElement.selectionStart];
   popoverEl.innerHTML = `${whoHtml}
-    <div class="popover-section">
-      <div class="popover-label-row">
-        <span class="popover-label">Local model servers</span>
-        <button type="button" class="btn btn-ghost btn-xs" data-pop-probe="1">Look again</button>
-      </div>
-      <div class="backbone-list">${listHtml}</div>
-      ${active.status !== "live" && backbones.length < 2 ? `<div class="muted-xs">No model server answers. Start one on this computer, for example Ollama or llama-server, and look again.</div>` : ""}
-      ${brain.servers_trouble ? `<div class="muted-xs" role="alert">${escapeHtml(brain.servers_trouble)}</div>` : ""}
-    </div>
     <div class="popover-section">
       <div class="popover-label">Context Policy</div>
       <div class="popover-row">
@@ -209,27 +176,20 @@ export function renderBackbonePopover(
     }
   });
 
-  popoverEl.querySelectorAll("[data-select-backbone]").forEach((btn) => {
+  popoverEl.querySelectorAll("[data-local-model]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const bid = btn.dataset.selectBackbone;
-      const preset = backbones.find((b) => b.id === bid);
-      if (!preset) return;
+      const row = backbones.find((b) => b.id === btn.dataset.localModel);
+      if (!row) return;
+      const now = row.id === active.id && !brain.change;
       btn.disabled = true;
       try {
-        const res = await api.swapBackbone({
-          backbone_id: preset.id,
-          adapter: preset.adapter,
-          backend_url: preset.backend_url,
-          model_id: preset.model_id,
-          direct_audio_protocol: preset.direct_audio_protocol,
-          igor_audio_url: preset.direct_audio_protocol === "sglang_precomputed_embeddings" ? preset.direct_audio_url : undefined,
-          qwen4_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
-          flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
-        });
+        if (!now) {
+          const res = await changeLocalModel(row);
+          onBackboneSelected(res);
+          if (res.waiting) return; // the menu stays open: it says what is waited for
+        }
         popoverEl.classList.add("is-hidden");
-        const earNote = res?.auto_synced_ear?.ear_version ? ` · Ear → PlatoEar ${res.auto_synced_ear.ear_version}` : "";
-        showToast(`Local model: ${res.model_id}${earNote}`);
-        onBackboneSelected(res);
+        if (cloudAnswers) await onAnswerWith("");
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -237,6 +197,30 @@ export function renderBackbonePopover(
       }
     });
   });
+  popoverEl.querySelectorAll("[data-local-change]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      onBackboneSelected(await api.swapBackbone({ waiting: btn.dataset.localChange }));
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }));
+}
+
+/** To another local model. The server answers at once; the files are read afterwards, and a line says when that is done. */
+async function changeLocalModel(row) {
+  const speech = row.direct_audio_url;
+  const res = await api.swapBackbone({
+    backbone_id: row.id,
+    backend_url: row.backend_url,
+    model_id: row.model_id,
+    direct_audio_protocol: row.direct_audio_protocol,
+    igor_audio_url: row.direct_audio_protocol === "sglang_precomputed_embeddings" ? speech : undefined,
+    qwen4_audio_url: row.direct_audio_protocol === "flare_audio_embeds" ? speech : undefined,
+  });
+  const model = String(res.model_id || "").split("/").pop();
+  const ear = res.topology?.audio_in?.endpoint_url && res.auto_synced_ear?.ear_version ? ` It hears with PlatoEar ${res.auto_synced_ear.ear_version}.` : "";
+  showToast(res.waiting ? `${model} answers as soon as this has ended: ${res.waits_for}.` : `${model} answers from now on.${ear}`);
+  return res;
 }
 
 export function renderPipelineManager(
@@ -292,8 +276,7 @@ export function renderPipelineManager(
         ${backbones
           .map((b) => {
             const isAct = b.id === activeBrain.id;
-            const p = probeMap[String(b.backend_url || "").replace(/\/+$/, "")];
-            const dot = p?.live === true || (isAct && activeBrain.status === "live") ? "dot-live" : p?.live === false ? "dot-idle" : "dot-warn";
+            const dot = b.state === "runs" ? "dot-live" : b.state === "off" ? "dot-idle" : "dot-warn";
             return `
               <button type="button" class="backbone-row${isAct ? " is-active" : ""}" data-pm-backbone="${escapeHtml(b.id)}">
                 <span class="status-dot ${dot}"></span>
@@ -405,18 +388,7 @@ export function renderPipelineManager(
       const preset = backbones.find((b) => b.id === btn.dataset.pmBackbone);
       if (!preset) return;
       try {
-        const res = await api.swapBackbone({
-          backbone_id: preset.id,
-          adapter: preset.adapter,
-          backend_url: preset.backend_url,
-          model_id: preset.model_id,
-          direct_audio_protocol: preset.direct_audio_protocol,
-          igor_audio_url: preset.direct_audio_protocol === "sglang_precomputed_embeddings" ? preset.direct_audio_url : undefined,
-          qwen4_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
-          flare_audio_url: preset.direct_audio_protocol === "flare_audio_embeds" ? preset.direct_audio_url : undefined,
-        });
-        const earNote = res?.auto_synced_ear?.ear_version ? ` · Ear → PlatoEar ${res.auto_synced_ear.ear_version}` : "";
-        showToast(`Backbone → ${res.model_id}${earNote}`);
+        const res = await changeLocalModel(preset);
         onTopologyChanged(res.topology, res.capabilities);
       } catch (err) {
         showToast(err.message, true);

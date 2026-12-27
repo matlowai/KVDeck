@@ -51,6 +51,13 @@ class Home:
                     named = ["kvlink-resident", "kvlink-ecs"] if home.kind == "llama" else home.models
                     more = {"flare": {"owned_by": "flare", "flare": {"core_parameters": {}}}, "llama": {"owned_by": "kvlink"}}.get(home.kind, {})
                     return self.say(200, {"data": [{"id": m, "max_model_len": 262_144, **more} for m in named]})
+                if self.path == "/metrics" and home.kind == "flare":  # a card with room
+                    raw = b"flare_total_kv_pages 200000\nflare_free_kv_pages 190000\nflare_kv_page_tokens 64\nflare_active_requests 0\nflare_pending_requests 0\n"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return None
                 if self.path == "/health" and home.kind == "llama":
                     return self.say(200, {"ok": True, "backend": "llama_cpp", "model": home.models[0], "started": home.started})
                 if self.path == "/v1/kv/bricks" and home.kind != "text":
@@ -224,7 +231,9 @@ def test_other_weights_under_the_same_name_at_the_same_address_use_nothing_of_th
 def test_our_llama_cpp_server_is_not_taken_for_flare(home: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     a, b = home("llama", "qwen.gguf"), home("flare", INKLING)
     monkeypatch.setattr(servers, "ports_here", lambda: [a.port, b.port])
-    assert [(s["adapter"], s["model_id"]) for s in servers.on_this_computer()] == [("llama_cpp", "qwen.gguf"), ("helios", INKLING)]
+    known = servers.Known()
+    known.look()
+    assert [(s["adapter"], s["model_id"]) for s in known.rows()[0]] == [("llama_cpp", "qwen.gguf"), ("helios", INKLING)]
 
 
 # --- the terminal ---
@@ -241,7 +250,7 @@ def test_a_part_of_the_name_is_enough(home: Any, ws: Path) -> None:
     a = home("text", "qwen4:latest", "gemma4:12b", "gemma4:4b")
     _, out = chat(ws, a, "/model gemma4:4b", QUESTION, "/model qwen4", QUESTION, "/model gemma4", args=("--model", "gemma4:12b"))
     assert [c["model"] for c in a.engine.chats] == ["gemma4:4b", "qwen4:latest"]
-    assert "does not have gemma4. It has: qwen4:latest, gemma4:12b, gemma4:4b." in out
+    assert "gemma4 fits several: 2 (gemma4:12b, " in out
 
 
 @pytest.mark.parametrize("word", ["", "helios/"])

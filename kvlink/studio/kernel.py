@@ -114,7 +114,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, at_once, full_card, idle_work, line_ends, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, at_once, full_card, idle_work, line_ends, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
@@ -638,7 +638,11 @@ class StudioKernel:
 
         self.arena_elo = ArenaEloLedger(self.workspace_root, self.state_dir / f"arena_elo_{ws_sha}.json")
         self._custom_backbones: list[dict[str, Any]] = []
-        self._servers_here: list[dict[str, Any]] = []  # found on this computer, when somebody has looked
+        self.servers = servers.Known()  # what the local model servers have said when somebody has looked
+        self.local_work = local_work.LocalWork(self._change_now)  # who needs the local model as it is
+        self.on_other_server: list[Callable[[], None]] = []  # called after a change of the server
+        self._speeds: dict[tuple[str, str], Any] = {}  # server and model -> how fast it has read
+        self._change_told: Optional[float] = None  # when the server was changed, until its files are read
         self._backbone_audio_url_overrides: dict[str, str] = {}
         self.adapter_manifest_dirs: list[Path] = []
         self._active_backbone_id: Optional[str] = None
@@ -2697,6 +2701,7 @@ class StudioKernel:
             runner.toolbox.keys, runner.toolbox.may_show = self.pilots.keys, ()
         with self._lock:
             self._active_coding_runners[tid] = runner
+            work = self.local_work.begin("the coding agent is working", runner.abort)
 
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         noted = self.record.begins("agent", str(tid), message)
@@ -2743,6 +2748,7 @@ class StudioKernel:
                 if self._active_coding_runners.get(tid) is runner:
                     self._active_coding_runners.pop(tid, None)
                     self._arm_front_refresh()
+            work.over()
             self.on_save.ring()
 
         if final_receipt:
@@ -7443,7 +7449,7 @@ class StudioKernel:
                 self._sync_kv(None, model, view, True, None, plan)
             finally:
                 with self._lock:
-                    keep = self._fronts.forgotten == forgotten and not self._closed
+                    keep = self._fronts.forgotten == forgotten and not self._closed and self.adapter is adapter
                     here = {b["id"]: b for b in self.active_bricks if keep and b.get("content_hash") == texts.get(b["id"])}
                     for i, handle in plan.made.items():
                         if (b := here.get(i)) is None:
@@ -8341,7 +8347,7 @@ class StudioKernel:
         seconds = sum(int(b.get("tokens") or 0) for b in left) / speed if speed else 0.0
         tell, self._tell_storing = self._tell_storing, False
         if tell and seconds > after_edit.MOST_SECONDS:  # less than that nobody notices
-            self.emit("notice", {"text": idle_work.storing(len(left), seconds), "quiet": True})
+            self.emit("notice", {"text": (idle_work.reading if self._change_told else idle_work.storing)(len(left), seconds), "quiet": True})
         self._doing.idle = True
         try:
             self.read_saved_files({f for b in left for f in _files_of(b)})  # what a command wrote was not looked at yet, and somebody may have saved since
@@ -8352,6 +8358,9 @@ class StudioKernel:
                 self.sync_kv(skip_mount=getattr(self.adapter, "supports_brick_ids", False))
             if self._to_store is owed:  # else another run has ended meanwhile
                 self._to_store = None
+                since, self._change_told = self._change_told, None
+                if since and left and not self._not_stored():
+                    self.emit("notice", {"text": idle_work.have_read(len(left), time.monotonic() - since), "quiet": True})
             self._arm_front_refresh()  # the join has set the timer for one more round of this
             self.emit("state_sync", {"reason": "kv_front_refresh", "bus_revision": self.bus_revision})
         except NoRoom:
@@ -14962,6 +14971,7 @@ class StudioKernel:
         its currently mounted bricks) would want to know to avoid bugs or inform this task?'
         A model reads the files, so it gets what a model of this conversation may see, also when a person pressed the button.
         """
+        _until_the_end = self.local_work.begin("a helper is reading")
         t0 = time.perf_counter()
         # A name that never was a conversation is the caller's own. One that was deleted is refused.
         tid = str(thread_id if thread_id in self.threads or self._is_gone(thread_id) else self.active_thread_id)
@@ -15240,6 +15250,7 @@ class StudioKernel:
         view: Optional[CallerView] = None,
     ) -> dict[str, Any]:
         """Run a bounded transient subagent sharing 1x VRAM bricks and log it onto the DAW `subagents` track."""
+        _until_the_end = self.local_work.begin("a helper is working")
         t0 = time.perf_counter()
         # A name that never was a conversation is the caller's own. One that was deleted is refused.
         tid = str(thread_id if thread_id in self.threads or self._is_gone(thread_id) else self.active_thread_id)
@@ -15979,7 +15990,9 @@ class StudioKernel:
             yield ("done", {"ok": True, "inline_only": True, "actions": inline_actions, "context_mode": eff_mode})
             return
 
-        active_adapter = self.adapter
+        with self._lock:
+            active_adapter = self.adapter
+            work = self.local_work.begin("an answer is being written") if answerer is None else None
         ephemeral_backend_url: Optional[str] = None
         if backend_url_override and str(backend_url_override).strip():
             from kvlink.studio.pipeline_topology import validate_lan_url
@@ -16269,6 +16282,8 @@ class StudioKernel:
                             if stream is not None:
                                 break
                 turn.give_back()
+                if work is not None and most_rounds == 1:  # its only question is on its way
+                    work.over()
                 yield from told
                 rests_on |= {*composed["behind"], *composed.get("files", ()), *read_files, *(f for b in cur_bricks for f in _files_of(b)), *self.files_joined(chat_view, gpu_ids)}
                 round_stats: dict[str, Any] = {}
@@ -16677,6 +16692,8 @@ class StudioKernel:
                 self._asking.discard(gen_id)
                 self._needed_now.pop(gen_id, None)
                 self._too_much.pop(gen_id, None)
+            if work is not None:
+                work.over()
             self.on_save.ring()
             if use_native_kv:
                 self._arm_front_refresh()
@@ -17326,6 +17343,7 @@ class StudioKernel:
         model: Optional[str] = None,
     ) -> dict[str, Any]:
         """Run up to 4 KV View lanes concurrently with per-lane `CallerView` isolation and hard 64k max_tokens floor."""
+        _until_the_end = self.local_work.begin("several answers are being written")
         since = self.texts_so_far()
         clean_prompt = as_typed(prompt)
         if not clean_prompt:
@@ -19068,6 +19086,8 @@ class StudioKernel:
         clamped_from_floor = max_tokens is not None and int(max_tokens) < MIN_THINKING_MAX_TOKENS
 
         with self._lock:
+            if doing := self.local_work.now():  # under the lock in which work begins, so nobody begins with the old server and goes on with the new one
+                raise local_work.AtWork(doing)
             dpo_scale = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
             loop_prof = str(self.runtime_params.get("loop_detector_profile", DEFAULT_LOOP_DETECTOR_PROFILE))
             loop_mode = str(self.runtime_params.get("loop_breaker_mode", DEFAULT_LOOP_BREAKER_MODE))
@@ -19108,6 +19128,10 @@ class StudioKernel:
                     pass
 
             previous = self.adapter
+            if hasattr(previous, "_read_speeds"):
+                self._speeds[prev_url, str(getattr(previous, "_last_model_id", ""))] = previous._read_speeds
+            if hasattr(new_adapter, "_read_speeds"):
+                new_adapter._read_speeds = self._speeds.get((clean_url, str(default_model or "")), new_adapter._read_speeds)
             self.adapter = new_adapter
             self.kept.meet(new_adapter)
             self.default_max_tokens = eff_max_tokens
@@ -19127,9 +19151,18 @@ class StudioKernel:
             if in_memory:
                 previous.drop_now(None, in_memory)
         self.kept.clear()
+        # The text in front of which each file was read belongs to that server too. Kept, all of it would be read again for every single
+        # file, because it differs a little from what the new server read last: 61,888 tokens took 36.6 instead of about 4 seconds.
+        with self._lock:
+            self._fronts.drop([str(b["id"]) for b in (*self.active_bricks, *self.vault_bricks.values())])
+            self._joined_bodies = {}
+        self.kept.neighbours.write(clean_url, [], [])  # what this one had loaded at the server before holds nothing there any more
+        for tell in self.on_other_server:
+            tell()
         health = self.adapter.health()
-        if health.get("live"):
-            self._try_sync_kv_nonfatal()
+        if health.get("live") and self._adapter_holds_kv() and self._files_on_card():  # one after the other, and a question goes first
+            self._change_told = time.monotonic()
+            self.store_when_quiet()
         self.guardrails.record_audit(
             event="adapter.reconfigure",
             actor=actor,
@@ -19159,12 +19192,29 @@ class StudioKernel:
         }
 
     def known_servers(self) -> tuple[list[dict[str, Any]], str]:
-        """The servers of the person's settings file and those found on this computer; and what is wrong with that file. Nobody is asked."""
-        said = servers.named()
-        return [dict(s) for s in (*said["servers"], *self._servers_here)], said["trouble"]
+        """All local models that can be chosen, with what is known of them; and what is wrong with the person's settings file. Nobody is asked."""
+        return self.servers.rows()
 
-    def look_for_servers(self) -> None:
-        self._servers_here = servers.on_this_computer()
+    def look_for_servers(self, others: bool = False) -> None:
+        self.servers.look(str(getattr(self.adapter, "base_url", "") or ""), others=others)
+
+    def _change_now(self) -> None:
+        """What the change waited for has ended."""
+        if not (wish := self.local_work.wish(take=True)) or self._closed:
+            return
+        try:
+            done = self.select_backend(wish["payload"], chimera=wish["chimera"], chimera_mode=wish["chimera_mode"])
+        except Exception as exc:
+            self.emit("notice", {"text": str(exc) if isinstance(exc, ValueError) else f"The local model was not changed. {exc}"})
+        else:
+            if not done.get("waiting"):
+                self.emit("notice", {"text": f"{str(done['model_id']).rsplit('/', 1)[-1]} answers from now on.", "quiet": True})
+        self.emit("state_sync", {"reason": "adapter_reconfigured"})
+
+    def give_up_change(self) -> None:
+        """The person wants to keep the model that answers now."""
+        self.local_work.wish(take=True)
+        self.emit("state_sync", {"reason": "adapter_reconfigured"})
 
     def register_backbone_audio_url_overrides(
         self,
@@ -19204,7 +19254,7 @@ class StudioKernel:
             select_best_platoear_adapter,
             validate_lan_url,
         )
-        from kvlink.os_core.backend_discovery import model_at_home
+        from kvlink.os_core.backend_discovery import fitting
 
         if actor != "human":
             raise PermissionError("Backend selection requires human principal")
@@ -19222,12 +19272,6 @@ class StudioKernel:
             all_known.append(dict(self._boot_backbone))
         preset = next((p for p in all_known if p.get("id") == backbone_id), None) if backbone_id else None
 
-        adapter_type = str(
-            data.get("adapter")
-            or data.get("adapter_type")
-            or (preset.get("adapter") if preset else "")
-            or "openai"
-        ).strip().lower()
         raw_backend_url = str(
             data.get("backend_url")
             or data.get("base_url")
@@ -19236,9 +19280,12 @@ class StudioKernel:
         ).strip()
         clean_backend_url = validate_lan_url(raw_backend_url, field_name="backend_url")
 
-        there = model_at_home(clean_backend_url)
+        there = self.servers.ask(clean_backend_url)
         if not there.answers:  # a choice that cannot answer would take the place of one that can
             raise ValueError(f"No model server answers at {clean_backend_url}. Start it and choose it again. Nothing was changed.")
+        # What the person has named holds. Else a server that can store files is used that way.
+        named_adapter = preset.get("adapter") if preset and (preset.get("adapter_named") or "stores" not in preset) else ""
+        adapter_type = str(data.get("adapter") or data.get("adapter_type") or named_adapter or there.stores or "openai").strip().lower()
         model_id = str(
             data.get("model_id")
             or data.get("default_model")
@@ -19249,6 +19296,10 @@ class StudioKernel:
             raise ValueError(f"{clean_backend_url} does not say which model it has. Name the model.")
         if adapter_type not in ("openai", "openai_fallback", "ollama", "lmstudio") and there.name:  # such a server has one model, whatever the settings file calls it
             model_id = there.name
+        elif fits := fitting(there.names, model_id):
+            model_id = fits[0] if len(fits) == 1 else model_id
+        elif there.names:  # many answer all the same, as another model
+            raise ValueError(f"The model server at {clean_backend_url} does not have {model_id}. It has: {', '.join(there.names)}. Nothing was changed.")
         hidden_size = infer_hidden_size_for_model(
             model_id,
             backbone_id,
@@ -19296,14 +19347,21 @@ class StudioKernel:
         req_max = data.get("max_tokens")
         eff_max = None if req_max is None else enforce_thinking_max_tokens(int(req_max))
 
-        reconf = self.reconfigure_adapter(
-            adapter_type=adapter_type,
-            base_url=clean_backend_url,
-            default_model=model_id,
-            max_tokens=eff_max,
-            api_key=data.get("api_key"),
-            actor=actor,
-        )
+        self.local_work.wish(take=True)  # the last choice counts
+        try:
+            reconf = self.reconfigure_adapter(
+                adapter_type=adapter_type,
+                base_url=clean_backend_url,
+                default_model=model_id,
+                max_tokens=eff_max,
+                api_key=data.get("api_key"),
+                actor=actor,
+            )
+        except local_work.AtWork as at_work:
+            self.local_work.wait_with({"payload": data, "chimera": chimera, "chimera_mode": chimera_mode, "id": backbone_id, "model": model_id})
+            return {"ok": True, "waiting": True, "waits_for": at_work.what, "model_id": model_id, "backend_url": clean_backend_url}
+        if self.auto_persist:
+            servers.remember(self.workspace_root, clean_backend_url, adapter_type, model_id, self.state_dir)
 
         eff_id = backbone_id or f"custom_{hashlib.sha256(f'{adapter_type}:{clean_backend_url}:{model_id}'.encode()).hexdigest()[:8]}"
         eff_label = str(

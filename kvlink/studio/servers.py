@@ -1,4 +1,6 @@
-"""The model servers in the menu that nobody has typed there: those in the person's own settings file, and those that run on this computer.
+"""The local models that a person can choose, one list for the page and for the terminal: those of the servers in the person's own
+settings file, and those that run on this computer. For each what is known: whether it runs, whether files are stored there or go
+along as text, and how much it takes.
 
 `~/.config/kvdeck/servers.json` is written by the person, never by KVDeck, for example:
 
@@ -7,17 +9,25 @@
 
 `model`: without it the server is asked for its first one when it is chosen. `adapter`: `openai` (the usual one), `helios` or `llama_cpp`.
 `id`: a name of your own for scripts. `audio_address`: where the model hears speech directly, if it can. `sidecar`: a second model for small jobs beside the conversation.
-KVDeck contacts such an address only when the person chooses the server or presses Look again, never by itself.
+KVDeck contacts an address on another computer only when the person chooses the server or presses Look again, never by itself.
+A server on this computer is also asked when the list is opened. Only the list of its models is asked for.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Collection, Mapping, Optional
+
+if TYPE_CHECKING:  # that module comes to this one through the kernel
+    from kvlink.os_core.backend_discovery import AtHome
 
 ADAPTERS = ("openai", "helios", "llama_cpp")
+RUNS, OFF, NOT_ASKED = "runs", "off", "not_asked"
+NO_CHAT = re.compile(r"embed|rerank", re.I)  # models that write no answers, which Ollama and LM Studio list with the others
 
 
 def settings_file() -> Path:
@@ -32,9 +42,9 @@ def _entry(address: str, model: str, adapter: str, *, name: str = "", audio: str
     return {
         "id": f"server_{hashlib.sha256(f'{address} {model}'.encode()).hexdigest()[:10]}",
         "label": f"{name} ({pt._display_host_port(address)})" if name else pt._format_active_backbone_label(model, address, adapter),
-        "adapter": adapter, "backend_url": address, "model_id": model, "context_window": 262_144, "hidden_size": size,
+        "adapter": adapter, "backend_url": address, "model_id": model, "context_window": None, "hidden_size": size,
         "target_backbone_family": family, "kv_native_supported": adapter != "openai", "direct_audio_protocol": pt._protocol_for_family(family, size),
-        "direct_audio_url": audio or address, "builtin": False, **{k: v for k, v in more.items() if v},
+        "direct_audio_url": audio or address, "builtin": False, "name": name, "state": NOT_ASKED, "stores": None, **{k: v for k, v in more.items() if v},
     }
 
 
@@ -57,11 +67,13 @@ def named() -> dict[str, Any]:
         try:
             if not isinstance(s, Mapping):
                 raise ValueError("it must have an address")
+            said_so = bool(s.get("adapter"))
             if (adapter := str(s.get("adapter") or "openai")) not in ADAPTERS:
                 raise ValueError(f"adapter {adapter!r} is not one of {', '.join(ADAPTERS)}")
             address = validate_lan_url(str(s.get("address") or ""), field_name="address")
             audio = validate_lan_url(str(s.get("audio_address") or ""), allow_empty=True, field_name="audio_address")
-            out["servers"].append(_entry(address, str(s.get("model") or "").strip(), adapter, name=str(s.get("name") or "").strip(), audio=audio, id=str(s.get("id") or "")))
+            out["servers"].append(_entry(address, str(s.get("model") or "").strip(), adapter, name=str(s.get("name") or "").strip(), audio=audio,
+                                         id=str(s.get("id") or ""), adapter_named=said_so))
         except ValueError as exc:
             trouble.append(f"server {i}: {exc}")
     if side := said.get("sidecar"):
@@ -81,18 +93,151 @@ def ports_here() -> list[int]:
     return list(dict.fromkeys([*(int(p["port"]) for p in LOCAL_BACKEND_PROBES), *(port for port, _, _ in STANDARD_LOCAL_BACKEND_PROBES)]))
 
 
-def on_this_computer() -> list[dict[str, Any]]:
-    """The model servers that answer on 127.0.0.1 now. Only their lists of models are asked for."""
-    from kvlink.os_core.backend_discovery import probe_backend
+def place(address: str) -> str:
+    """One name for an address, however it is written."""
+    from kvlink.studio.pipeline_topology import _canonical_host_port
 
-    def look(port: int) -> dict[str, Any] | None:
-        found = probe_backend(f"http://127.0.0.1:{port}", timeout_s=1.0, source="auto_probe")
-        if not found.reachable or not found.models:  # something else may well stand at such a port
-            return None
-        llama = found.details.get("llama_cpp_model")
-        adapter = "openai" if not found.has_kvb else "llama_cpp" if llama else "helios"
-        return _entry(found.url, llama or found.models[0], adapter, context_window=found.max_model_len)
+    host, port = _canonical_host_port(address)
+    return f"{host}:{port}"
 
-    ports = ports_here()
-    with ThreadPoolExecutor(len(ports) or 1) as pool:
-        return [s for s in pool.map(look, ports) if s]
+
+def here(address: str) -> bool:
+    from kvlink.os_core.backend_discovery import classify_url_network_scope
+
+    return classify_url_network_scope(address)[0] == "loopback"
+
+
+class Known:
+    """What the servers have said when they were asked last. Nobody is asked but in `look` and `ask`."""
+
+    def __init__(self) -> None:
+        self._said: dict[str, tuple[str, AtHome]] = {}  # place -> address and answer
+
+    def ask(self, address: str, *, timeout_s: float = 2.5) -> AtHome:
+        from kvlink.os_core.backend_discovery import model_at_home
+
+        self._said[place(address)] = address, (said := model_at_home(address, timeout_s=timeout_s))
+        return said
+
+    def look(self, in_use: str = "", *, others: bool = False) -> None:
+        """Asks the usual ports of this computer, the servers of the settings file on this computer, and the one in use. `others`: also those on other computers."""
+        from kvlink.os_core.backend_discovery import model_at_home
+
+        listed = [s["backend_url"] for s in named()["servers"]]
+        asked = {place(a): a for a in (*(f"http://127.0.0.1:{p}" for p in ports_here()), *filter(None, [in_use]), *(a for a in listed if others or here(a)))}
+        with ThreadPoolExecutor(len(asked) or 1) as pool:
+            answers = dict(zip(asked, pool.map(lambda a: model_at_home(a, timeout_s=1.0 if here(a) else 2.5), asked.values())))
+        meant = {place(a) for a in (*listed, in_use) if a}
+        for at, said in answers.items():
+            if said.names or at in meant:
+                self._said[at] = asked[at], said
+            else:  # nothing, or something else that stands at such a port
+                self._said.pop(at, None)
+
+    def state(self, address: str) -> str:
+        _, said = self._said.get(place(address), ("", None))
+        return NOT_ASKED if said is None else RUNS if said.answers else OFF
+
+    def filled(self, row: dict[str, Any]) -> dict[str, Any]:
+        """The row with what its server has said."""
+        from kvlink.os_core.backend_discovery import fitting
+
+        _, said = self._said.get(place(row["backend_url"]), ("", None))
+        if said is None:
+            return row
+        row["state"] = RUNS if said.answers else OFF
+        if said.names:
+            fits = fitting(said.names, row["model_id"])
+            model = fits[0] if len(fits) == 1 else said.names[0] if said.stores or not row["model_id"] else ""
+            if model and model != row["model_id"]:  # the server's own name for it
+                row = {**_entry(row["backend_url"], model, row["adapter"], name=row.get("name", ""), audio=row["direct_audio_url"]),
+                       **{k: row[k] for k in ("id", "adapter_named", "state") if k in row}}
+            if not model:
+                row["missing"] = True  # it runs, but does not have this one
+            row["context_window"] = said.windows.get(model)
+            if not row.get("adapter_named"):
+                row["adapter"] = said.stores or "openai"
+            row["stores"] = row["kv_native_supported"] = row["adapter"] != "openai"
+        return row
+
+    def rows(self) -> tuple[list[dict[str, Any]], str]:
+        """All models, the servers of the settings file first; and what is wrong with that file."""
+        file = named()
+        out = [self.filled(s) for s in file["servers"]]
+        first = {place(s["backend_url"]): s for s in reversed(out)}  # the first entry of each address
+        for at, (address, said) in list(self._said.items()):
+            own = first.get(at, {})
+            taken = {s["model_id"] for s in out if place(s["backend_url"]) == at}
+            for model in said.names[:1] if said.stores else said.names:
+                if model not in taken and not NO_CHAT.search(model):
+                    out.append(self.filled(_entry(own.get("backend_url") or address, model, own.get("adapter") or said.stores or "openai",
+                                                  name=own.get("name", ""), adapter_named=own.get("adapter_named"))))
+        order = {at: i for i, at in enumerate(dict.fromkeys(place(s["backend_url"]) for s in out))}
+        return sorted(out, key=lambda s: order[place(s["backend_url"])]), file["trouble"]
+
+
+def find(rows: Collection[Mapping[str, Any]], typed: str) -> list[Mapping[str, Any]]:
+    """The rows that a person means: by the number in the list, by the model or by the name that the settings file gives the server."""
+    from kvlink.os_core.backend_discovery import fitting
+
+    typed, rows = typed.strip(), list(rows)
+    if typed.isdigit() and 0 < int(typed) <= len(rows):
+        return [rows[int(typed) - 1]]
+    fits = set(fitting([r["model_id"] for r in rows if r["model_id"]], typed))
+    return [r for r in rows if r["model_id"] in fits] or [r for r in rows if typed and typed.lower() == str(r.get("name") or "").lower()]
+
+
+def about(row: Mapping[str, Any]) -> str:
+    """What the list says of one, in plain words. The page says the same (`who_answers.js`)."""
+    if row["state"] == OFF:
+        return "off"
+    size = f"takes {row['context_window']:,} tokens" if row.get("context_window") else ""
+    files = {True: "files are stored", False: "files go along as text"}.get(row.get("stores"), "")
+    runs = "not asked yet" if row["state"] == NOT_ASKED else "runs, but does not have this model" if row.get("missing") else "runs"
+    return ", ".join(filter(None, [runs, files, size]))
+
+
+# --- the choice, remembered for each project ---
+
+
+def _memory(workspace: Path, folder: Optional[Path]) -> Path:
+    from kvlink.studio.cuts import project_name
+
+    usual = Path(os.environ.get("KVLINK_STATE_DIR") or Path.home() / ".local" / "state" / "kvlink")
+    return (folder or usual) / f"local_model_{project_name(Path(workspace).resolve(strict=False))}.json"
+
+
+def remember(workspace: Path, address: str, adapter: str, model: str, folder: Optional[Path] = None) -> None:
+    """Page and terminal begin with it next time. Only a server on this computer: at another address somebody else may answer by then,
+    and the text of the files would go there with the start. So a choice elsewhere only ends what was remembered."""
+    file = _memory(workspace, folder)
+    try:
+        if here(address):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            half = file.with_suffix(f".{os.getpid()}.new")
+            half.write_text(json.dumps({"address": address, "adapter": adapter, "model": model}), encoding="utf-8")
+            half.replace(file)
+        else:
+            file.unlink(missing_ok=True)
+    except OSError:
+        pass  # then the next start takes the usual address
+
+
+def remembered(workspace: Path, folder: Optional[Path] = None) -> tuple[dict[str, str], str]:
+    """The server that was chosen last in this project, if it answers; else {} and one line for the person."""
+    from kvlink.os_core.backend_discovery import model_at_home
+
+    try:
+        kept = json.loads(_memory(workspace, folder).read_text(encoding="utf-8"))
+        address, adapter, model = str(kept["address"]), str(kept["adapter"]), str(kept["model"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}, ""
+    if not here(address) or adapter not in ADAPTERS:
+        return {}, ""
+    short = model.rsplit("/", 1)[-1]
+    there = model_at_home(address, model, timeout_s=1.0)
+    if not there.answers:
+        return {}, f"{short}, which you chose last, does not answer at {address}. KVDeck asks at the usual address now."
+    if there.names and not there.name:
+        return {}, f"{short}, which you chose last, is not at {address} any more. KVDeck asks at the usual address now."
+    return {"address": address, "adapter": adapter if adapter == "openai" else there.stores or "openai", "model": there.name or model}, ""

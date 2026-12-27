@@ -37,6 +37,12 @@ def graphs_of_the_tests(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytes
 
 
 @pytest.fixture(autouse=True)
+def no_model_server_of_this_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The list of local models looks at the usual ports, and a real Ollama may stand there. A test that wants one names its port."""
+    monkeypatch.setattr("kvlink.studio.servers.ports_here", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def no_list_from_outside(monkeypatch: pytest.MonkeyPatch) -> None:
     real = cloud_lists._pages
 

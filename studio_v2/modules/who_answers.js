@@ -99,17 +99,64 @@ function serviceHtml(state, a, choice, few) {
     </div>`;
 }
 
+const short = (model) => String(model || "").split("/").pop();
+
+/** What is known of a local model, in plain words. The terminal says the same (`servers.about`). */
+function aboutLocal(b) {
+  if (b.state === "off") return "Off";
+  const size = b.context_window ? `takes ${fmtNum(b.context_window)} tokens` : "";
+  const files = b.stores ? "files are stored" : b.stores === false ? "files go along as text" : "";
+  return [b.state === "not_asked" ? "Not asked yet" : b.missing ? "Runs, but does not have this model" : "Runs", files, size].filter(Boolean).join(", ");
+}
+
+/** The local models: those of the servers on this computer and of the person's own list. One press changes to it. */
+function localSectionHtml(state, choice) {
+  const { available_backbones: all = [], active = {}, change, servers_trouble: trouble } = state.topology.brain;
+  const rows = all.map((b) => {
+    const now = b.id === active.id, answers = now && !choice, off = b.state === "off";
+    const title = now && active.model_known === false ? "No answer" : short(b.model_id) || b.name || "Model not known yet";
+    const where = [title === b.name ? "" : b.name, String(b.backend_url || "").replace(/^https?:\/\//, "")].filter(Boolean).join(", ");
+    const pill = change && change.id === b.id ? "Next" : answers ? (off ? "Chosen" : "Answers") : "";
+    return `
+  <button type="button" class="backbone-row${answers ? " is-active" : ""}" title="${escapeHtml(b.model_id || "")}" data-local-model="${escapeHtml(b.id)}" aria-pressed="${answers}">
+    <span class="status-dot ${off ? "dot-idle" : b.state === "runs" ? "dot-live" : "dot-warn"}" aria-hidden="true"></span>
+    <div class="backbone-row-main">
+      <div class="backbone-row-title">${escapeHtml(title)}</div>
+      <div class="backbone-row-sub">${escapeHtml(where)}</div>
+      <div class="backbone-row-sub">${escapeHtml(aboutLocal(b))}</div>
+    </div>
+    ${pill ? `<span class="status-pill st-applied">${pill}</span>` : ""}
+  </button>`;
+  });
+  const waits = change ? `
+      <div class="muted-xs who-said" role="status">${escapeHtml(short(change.model_id))} answers as soon as this has ended: ${escapeHtml(change.waits_for || "the work of now")}.</div>
+      <div class="popover-row">
+        <button type="button" class="btn btn-secondary btn-xs" data-local-change="stop">Stop it now</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-local-change="keep">Keep ${escapeHtml(short(active.model_id))}</button>
+      </div>` : "";
+  const none = all.some((b) => b.state === "runs") ? "" : `<div class="muted-xs">No model server answers. Start one on this computer, for example Ollama or llama-server, and look again.</div>`;
+  return `
+    <div class="popover-section">
+      <div class="popover-label-row"><span class="popover-label">Local models</span><button type="button" class="btn btn-ghost btn-xs" data-pop-probe="1">Look again</button></div>
+      <div class="backbone-list">${rows.join("")}</div>${waits}
+      ${none}
+      ${trouble ? `<div class="muted-xs" role="alert">${escapeHtml(trouble)}</div>` : ""}
+    </div>`;
+}
+
 /** The first part of the menu at the model's name. */
 export function whoSectionHtml(state, localModel) {
   const choice = choiceOf(state), chosen = chosenModel(state), isIts = (a) => a.choice.split(":")[0] === choice.split(":")[0];
   const services = [...connected(state)].sort((x, y) => isIts(y) - isIts(x)); // the one that answers here is in sight at once
   const lost = chosen && !services.some(isIts);
   const off = state.topology?.brain?.active?.status === "offline";
+  const listed = state.topology?.brain?.available_backbones?.length;
   return `
     <div class="popover-section">
       <div class="popover-label">Who answers in this conversation</div>
-      <div class="backbone-list">${row("", "Local model", localModel, !choice, off ? "Chosen" : "Answers")}${lost ? row(choice, chosen.model, "Not connected", true) : ""}</div>
+      <div class="backbone-list">${listed ? "" : row("", "Local model", localModel, !choice, off ? "Chosen" : "Answers")}${lost ? row(choice, chosen.model, "Not connected", true) : ""}</div>
     </div>
+    ${listed ? localSectionHtml(state, choice) : ""}
     ${services.map((a) => serviceHtml(state, a, choice, services.length === 1 ? 5 : 3)).join("")}
     <button type="button" class="btn btn-ghost btn-xs" data-connect-cloud="1">${services.length ? "Accounts…" : "Connect a cloud account…"}</button>`;
 }
@@ -189,7 +236,7 @@ export function noteHtml(state) {
     </div>`;
 }
 
-/** Who gave an answer, and what it took. `mixed`: a cloud model answers here or has done so; else there is nothing to tell apart. */
+/** Who gave an answer, and what it took. `mixed`: see `isMixed`; else there is nothing to tell apart. */
 export function answeredLine(turn, mixed) {
   const look = turn.receipt?.second_look;
   const r = (look?.shown ? look.receipt : turn.receipt) || {};
@@ -205,4 +252,5 @@ export function answeredLine(turn, mixed) {
   return parts.join(" · ");
 }
 
-export const isMixed = (state) => Boolean(choiceOf(state)) || state.chatTurns.some((t) => t.receipt?.answered_by || t.receipt?.second_look?.receipt?.answered_by || t.swipes?.some((s) => s.receipt?.answered_by));
+/** Whether it has to be said who gave an answer: a cloud model answers here or has done so, or two local ones have. */
+export const isMixed = (state) => Boolean(choiceOf(state)) || new Set(state.chatTurns.map((t) => !t.receipt?.answered_by && t.receipt?.model_id).filter(Boolean)).size > 1 || state.chatTurns.some((t) => t.receipt?.answered_by || t.receipt?.second_look?.receipt?.answered_by || t.swipes?.some((s) => s.receipt?.answered_by));

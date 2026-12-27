@@ -167,18 +167,20 @@ def _normalize_model_key(model_id: str) -> str:
 
 
 def _backbones_refer_to_same_target(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """Return True when two backbone catalog entries describe the same live host/model."""
+    """Return True when two backbone catalog entries describe the same live host/model.
+
+    At one address there may be several models, so there the names decide. Only a server that stores files has one alone, and `stand_in`
+    marks a name that KVDeck has put in while the server had not answered."""
     a_url = str(a.get("backend_url") or "").strip().rstrip("/")
     b_url = str(b.get("backend_url") or "").strip().rstrip("/")
     a_hp = _canonical_host_port(a_url)
     b_hp = _canonical_host_port(b_url)
     a_model = _normalize_model_key(str(a.get("model_id") or ""))
     b_model = _normalize_model_key(str(b.get("model_id") or ""))
-    a_fam = _infer_backbone_family(a_model, str(a.get("id") or ""), a.get("hidden_size"))
-    b_fam = _infer_backbone_family(b_model, str(b.get("id") or ""), b.get("hidden_size"))
 
     if a_hp[0] and a_hp == b_hp:
-        if not a_model or not b_model or a_model == b_model or a_fam == b_fam:
+        one = any(x.get("stand_in") or x.get("adapter") in ("helios", "llama_cpp") for x in (a, b))
+        if not a_model or not b_model or a_model == b_model or one:
             return True
     if a_model and b_model and a_model == b_model:
         a_dir_hp = _canonical_host_port(str(a.get("direct_audio_url") or ""))
@@ -1122,6 +1124,7 @@ def build_pipeline_topology(
     if isinstance(boot_backbone, Mapping) and boot_backbone.get("backend_url"):
         boot_entry = dict(boot_backbone)
         boot_url_clean = str(boot_entry.get("backend_url") or "").rstrip("/")
+        boot_entry["stand_in"] = not (brain_live and boot_url_clean == backend_url)
         # If live health discovered a real model replacing a placeholder, refresh boot_entry honestly
         if boot_url_clean == backend_url and model_id and str(boot_entry.get("model_id") or "") != model_id:
             boot_entry["model_id"] = model_id
@@ -1157,6 +1160,8 @@ def build_pipeline_topology(
         "backend_url": backend_url,
         "model_id": model_id,
         "hidden_size": 6656 if is_muse_live else infer_hidden_size_for_model(model_id),
+        "adapter": adapter_name,
+        "stand_in": not brain_live and getattr(kernel, "_model_seen", None) != model_id,
     }
     matched_preset = None
     matched_exact_model = False
@@ -1282,6 +1287,17 @@ def build_pipeline_topology(
             active_label = str(dup.get("label") or active_label)
         else:
             available_backbones.insert(0, active_row)
+
+    # What the menu says of each: whether it runs, whether files are stored there, and how much it takes
+    known_of = getattr(kernel, "servers", None)
+    for i, b in enumerate(available_backbones):
+        if b.get("id") == active_id:
+            b.update(state="runs" if brain_live else "off", stores=kv_native_live if brain_live else b.get("stores"), context_window=context_window)
+        elif "state" not in b:
+            b = {**b, "state": "not_asked", "stores": None, "context_window": None}
+            available_backbones[i] = known_of.filled(b) if known_of is not None else b
+    waits = kernel.local_work.wish() if hasattr(kernel, "local_work") else {}
+    change = {"id": waits.get("id"), "model_id": waits["model"], "waits_for": kernel.local_work.now()} if waits else None
 
     # 1. Audio IN (Ear) — self-describing adapter discovery + live sidecar health
     ear_live = bool(per_organ.get("ear") == "live_neural")
@@ -1554,6 +1570,7 @@ def build_pipeline_topology(
             },
             "available_backbones": available_backbones,
             "servers_trouble": trouble,
+            "change": change,
         },
         "audio_out": {
             "link_type": mouth_link_type,

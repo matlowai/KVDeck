@@ -16,6 +16,16 @@ def storing(files: int, seconds: float) -> str:
             "You can go on: a question that comes earlier waits until the rest is stored, and gets the new text.")
 
 
+def reading(files: int, seconds: float) -> str:
+    """For the person, after the change to another local model."""
+    return (f"The model reads your {files} file{'s' if files != 1 else ''} now, which takes about {seconds:.0f} seconds. "
+            "You can ask at once: your question goes first.")
+
+
+def have_read(files: int, seconds: float) -> str:
+    return f"The model has read your {files} file{'s' if files != 1 else ''}, in {seconds:.1f} seconds."
+
+
 class IdleWork:
     def __init__(self) -> None:
         self._lock = threading.Lock()

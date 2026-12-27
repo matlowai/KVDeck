@@ -218,6 +218,7 @@ pipeline_topology.py:read_platoear_adapter_metadata
 reflection_engine.py:SessionReflectionEngine.run_session_reflection
 server.py:StudioRequestHandler._serve_static
 servers.py:named
+servers.py:remembered
 server.py:_page_build_stamp
 second_reader.py:SecondReader.connect
 second_try.py:Note.claim
@@ -291,7 +292,6 @@ TO_THIS_COMPUTER = """
 hardware.py:probe_local_port
 mcp_connector.py:Connector._open
 mcp_connector.py:_notes
-servers.py:on_this_computer.look
 stopping.py:urlopen
 """
 

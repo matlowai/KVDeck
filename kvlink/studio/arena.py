@@ -619,6 +619,7 @@ class ArenaEngine:
         counterbalance: bool = False,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Run both lanes (Left: Classic Flat Chat, Right: KVDeck KV-as-RAM) with isolated sessions & honest execution order."""
+        _until_the_end = self.kernel.local_work.begin("a comparison is running")
         eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
         eff_exec = "parallel" if str(execution_mode or "sequential").strip().lower() == "parallel" else "sequential"
         msg = as_typed(message)
@@ -1091,6 +1092,7 @@ class ArenaEngine:
         emitting `race_finish` (`rank: 1 | 2`, `total_wall_s`) the instant each lane crosses
         its finish line on the real wall-clock.
         """
+        _until_the_end = self.kernel.local_work.begin("a comparison is running")
         eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
         eff_turns: list[dict[str, Any]] = []
         if turns:

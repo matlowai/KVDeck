@@ -3892,12 +3892,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             try:
                 from kvlink.studio.pipeline_topology import build_pipeline_topology
 
-                res = self.kernel.select_backend(
-                    body,
-                    chimera=self.server.chimera,
-                    chimera_mode=self.server.chimera_mode,
-                    actor=view.principal,
-                )
+                if body.get("waiting") == "stop":  # the change waits, and the person does not want to
+                    self.kernel.local_work.stop()
+                    res = {"ok": True}
+                elif body.get("waiting") == "keep":
+                    self.kernel.give_up_change()
+                    res = {"ok": True}
+                else:
+                    res = self.kernel.select_backend(
+                        body,
+                        chimera=self.server.chimera,
+                        chimera_mode=self.server.chimera_mode,
+                        actor=view.principal,
+                    )
                 topo = build_pipeline_topology(
                     self.kernel,
                     self.server.chimera,
@@ -3967,7 +3974,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     return
                 urls = body.get("urls")
                 if not isinstance(urls, list) or not urls:
-                    self.kernel.look_for_servers()
+                    self.kernel.look_for_servers(others=not body.get("here"))
                     topo = build_pipeline_topology(
                         self.kernel,
                         self.server.chimera,
@@ -3976,7 +3983,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         active_backbone_id=getattr(self.kernel, "_active_backbone_id", None),
                     )
                     if body.get("here"):  # the menu was opened: only this computer is looked at
-                        self.send_json(200, {"ok": True, "probes": {s["backend_url"]: {"live": True} for s in self.kernel._servers_here}, "topology": topo})
+                        self.send_json(200, {"ok": True, "probes": {b["backend_url"]: {"live": True} for b in topo["brain"]["available_backbones"] if b["state"] == "runs"}, "topology": topo})
                         return
                     urls = [
                         b.get("backend_url")
@@ -5908,6 +5915,7 @@ def create_server(
     extra_receipts_dirs: Optional[list[str | Path]] = None,
     arena_traces_dir: Optional[str | Path] = None,
     default_max_tokens: int = 262144,
+    local_model: str = "",
     hf_model: Optional[str] = None,
     hf_arch: Optional[str] = None,
     hf_device: str = "auto",
@@ -5933,7 +5941,7 @@ def create_server(
     if adapter_override is not None:
         adapter = adapter_override
     elif adapter_type == "openai":
-        adapter = OpenAIFallbackAdapter(base_url=backend)
+        adapter = OpenAIFallbackAdapter(base_url=backend, **({"default_model": local_model} if local_model else {}))
     elif adapter_type == "llama_cpp":
         adapter = LlamaCppAdapter(base_url=backend, weights_dir=weights_dir)
     elif adapter_type in ("transformers", "pytorch"):
@@ -6023,7 +6031,7 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--workspace", default=".")
-    ap.add_argument("--backend", default="http://127.0.0.1:8010")
+    ap.add_argument("--backend", default=None, help="Default: the server that was chosen last in this project, if it runs on this computer and answers; else http://127.0.0.1:8010")
     ap.add_argument("--adapter", choices=["helios", "llama_cpp", "openai", "transformers", "pytorch"], default=None, help="Default: asked of the server at --backend")
     ap.add_argument("--model", default=None, help="HF model repo/path when --adapter transformers")
     ap.add_argument("--arch", default="auto", help="KVArchAdapter ID (auto|olmicro_nope_gdn|inkling2_local_relpos|rope_standard|qwen4_gdn_mrope|qwen35_gdn_imrope|gemma4_hybrid_prop_rope)")
@@ -6091,6 +6099,16 @@ def main() -> None:
         help="Optional 0600 JSONL path for epistemic-time-machine HITL preference seeds (env: KVDECK_MISSION_CONTROL_ETM_SEED)",
     )
     args = ap.parse_args()
+    chosen: dict[str, str] = {}
+    if args.backend is None and args.adapter is None:  # what is typed wins
+        from kvlink.studio import servers
+
+        chosen, said = servers.remembered(Path(args.workspace))
+        if said:
+            print(f"[kvlink-studio] {said}", flush=True)
+        if chosen:
+            args.backend, args.adapter = chosen["address"], chosen["adapter"]
+    args.backend = args.backend or "http://127.0.0.1:8010"
     if args.adapter is None:
         args.adapter = adapter_for(args.backend)
 
@@ -6113,6 +6131,7 @@ def main() -> None:
         weights_dir=args.weights_dir,
         extra_receipts_dirs=args.extra_receipts_dir,
         default_max_tokens=args.max_tokens,
+        local_model=chosen.get("model", ""),
         hf_model=args.model,
         hf_arch=args.arch,
         hf_device=args.device,

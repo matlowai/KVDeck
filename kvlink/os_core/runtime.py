@@ -83,6 +83,7 @@ from kvlink.studio.cloud_models import (
 )
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
 from kvlink.studio.cuts import WAITS, state_folder
+from kvlink.studio.servers import ADAPTERS, NOT_ASKED, RUNS, Known, about, find, place, remember
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.guardrails import GuardrailsEngine, goes_by_name
 from kvlink.studio.hippocampal_index import HippocampalIndex
@@ -347,6 +348,9 @@ class KVOSRuntime:
         self._slot0s: dict[str, _Slot0] = {}  # each text that has stood before the files -> what it says of them
         self._old_slot0s: set[str] = set()  # those with something that was cut out or hidden since: nothing made behind them is used again
         self._handles: dict[str, str] = {}  # logical_id -> active engine brick handle
+        self._names_of_before = False  # whether these are names at a server that is not asked any more
+        self.servers = Known()  # what the local model servers have said
+        self._models_shown: list[dict[str, Any]] = []  # the list that the person has seen last, for its numbers
         self._content_shas: dict[str, str] = {}  # logical_id -> sha12(content)
         self._file_sources: dict[str, str] = {}  # logical_id -> latest disk text (for AST-CoW & TEXT_API)
         self._file_revs: dict[str, int] = {}  # logical_id -> monotonic semantic revision
@@ -881,6 +885,14 @@ class KVOSRuntime:
         where = self.questions_go_to()
         return f"\nQuestions{now} go to {where['questions_go_to']}{', on this computer' if where['on_this_computer'] else ''}." if where else ""
 
+    def _files_in_words(self) -> str:
+        """What becomes of the loaded files after a change of the model."""
+        if not self._mounted:
+            return ""
+        if self.capability().native_kv_bricks:
+            return " It reads the loaded files with your next question." if self._names_of_before else ""
+        return " Files cannot be stored there: the model reads them itself when it needs them."
+
     def where_text_goes(self, *, only_by_variable: bool = False) -> str:
         """For the start: where questions and `/ask` go, if not to this computer or not to the service's official address."""
         lines = []
@@ -935,8 +947,74 @@ class KVOSRuntime:
             now = self.bridge.resolve_model_id(self.adapter) or self.capability().adapter_name
             raise ValueError(
                 f"The model server at {shown_address(at)} does not have {meant}. It has: {', '.join(there.names)}. "
-                f"Nothing was changed, {now} goes on answering. If {meant} runs at another address: /model {meant} --base-url ADDRESS"
+                f"Nothing was changed, {now} goes on answering. /model alone lists the models that run on this computer; "
+                f"for one at another address: /model {meant} --base-url ADDRESS"
             )
+
+    def local_models(self, others: bool = False) -> tuple[list[dict[str, Any]], str]:
+        """The local models that can be chosen, as they are now; and what is wrong with the person's settings file."""
+        here = body_of(self.adapter)
+        at = "" if service_of(here) in (CLAUDE, GEMINI) else str(getattr(here, "base_url", "") or "")
+        self.servers.look(at if at and is_loopback_or_private_lan(at) else "", others=others)
+        self._models_shown, trouble = self.servers.rows()
+        return self._models_shown, trouble
+
+    def _models_in_words(self, others: bool = False) -> str:
+        rows, trouble = self.local_models(others)
+        here = body_of(self.adapter)
+        at, now = str(getattr(here, "base_url", "") or ""), self.bridge.resolve_model_id(self.adapter) or self.capability().adapter_name
+        lines, answers = [], False
+        for n, row in enumerate(rows, 1):
+            its = bool(at) and place(at) == place(row["backend_url"]) and (row["model_id"] == now or bool(row["stores"]) or not row["model_id"])
+            answers |= its
+            who = f"{row['name']}, " if row["name"] else ""
+            lines.append(f"{'>' if its else ' '} {n}  {row['model_id'] or 'model not known yet'}  ({who}{shown_address(row['backend_url'])}): {about(row)}")
+        first = "Local models (> answers now):" if answers else f"{now} answers now.{self._where_in_words()}\nLocal models:"
+        how = "/model 2, or a part of the name, chooses one. " if rows else "No model server was found on this computer. "
+        if any(r["state"] == NOT_ASKED for r in rows):
+            how += "/model look also asks the servers on other computers. "
+        return "\n".join([first, *lines, how.rstrip(), *([trouble] if trouble else [])])
+
+    def _one_of_the_list(self, typed: str) -> Optional[dict[str, Any]]:
+        """The local model that a person means by a number or a part of its name. None: `switch_model` finds out what is meant."""
+        here = body_of(self.adapter)
+        at = str(getattr(here, "base_url", "") or "")
+        if typed.isdigit():
+            rows = self._models_shown or self.local_models()[0]
+            if not (found := find(rows, typed)):
+                raise ValueError(f"There is no number {typed} in the list. Nothing was changed. /model shows it.")
+        else:
+            if split_model_spec(typed)[0] or not typed or at and is_loopback_or_private_lan(at) and model_at_home(at, typed).name:
+                return None  # a service is named, or the server in use has it
+            found = find(self.local_models()[0], typed)
+            found = [r for r in found if r["state"] == RUNS and not r.get("missing")] or found
+            if len(found) > 1:
+                many = ", ".join(f"{self._models_shown.index(r) + 1} ({r['model_id']}, {shown_address(r['backend_url'])})" for r in found)
+                raise ValueError(f"{typed} fits several: {many}. Nothing was changed. Choose one by its number, as in /model {self._models_shown.index(found[0]) + 1}")
+            if not found:
+                return None
+        there, row = self.servers.ask(found[0]["backend_url"]), dict(found[0])
+        if not there.answers:
+            raise ValueError(f"No model server answers at {shown_address(row['backend_url'])}. Start it and choose it again. Nothing was changed.")
+        row = self.servers.filled(row)
+        if row.get("missing"):
+            raise ValueError(f"The model server at {shown_address(row['backend_url'])} does not have {row['model_id']}. It has: {', '.join(there.names)}. Nothing was changed.")
+        if not row["model_id"]:
+            raise ValueError(f"The model server at {shown_address(row['backend_url'])} does not say which model it has. Nothing was changed.")
+        return row
+
+    def choose_model(self, typed: str, *, base_url: Optional[str] = None, api_key: Optional[str] = None) -> dict[str, Any]:
+        """What a person types behind `/model`. A local model is found with its address and with whether files can be stored there."""
+        row = None if base_url or api_key else self._one_of_the_list(typed.strip())
+        if row:
+            res = self.switch_model(f"{row['adapter']}/{row['model_id']}", base_url=row["backend_url"])
+        else:
+            res = self.switch_model(typed, base_url=base_url, api_key=api_key)
+        here = body_of(self.adapter)
+        at = str(getattr(here, "base_url", "") or "")
+        if at and is_loopback_or_private_lan(at) and (kind := service_of(here)) in ADAPTERS:
+            remember(self.workspace_root, at, kind, res["new_model"], state_folder(self.rules.audit_path))
+        return res
 
     def _leave_server(self, new: Any) -> None:
         """Another server is asked from now on. What this chat has at the one before is taken off there, or it would hold room on the
@@ -944,6 +1022,7 @@ class KVOSRuntime:
         old = body_of(self.adapter)
         if not isinstance(old, HeliosAdapter) or getattr(body_of(new), "base_url", "") == old.base_url:
             return
+        self._names_of_before = True  # the loaded files still have the names that the old server gave them
         try:
             self._tell_neighbours(leaving=True)
             if mine := sorted(h for h in self.on_server() | old._left_there if not h.startswith("text_api:")):
@@ -2833,6 +2912,9 @@ class KVOSRuntime:
 
     def _ask_with_all(self, *question: Any) -> Iterator[dict[str, Any]]:
         """`_ask`, and once more if the server has said no because it did not have all that is loaded."""
+        if self._names_of_before and hasattr(self.adapter, "brick_rows"):  # after a change: read them now, and not after a refusal
+            self._load_what_the_server_lost()
+            self._names_of_before = False
         try:
             return self._ask(*question)
         except urllib.error.HTTPError as exc:
@@ -3007,16 +3089,17 @@ class KVOSRuntime:
         arg = parts[1].strip() if len(parts) > 1 else ""
 
         if cmd == "model":
-            if not arg:
+            if arg in ("", "look"):
                 cap = self.capability()
-                mid = self.bridge.resolve_model_id(self.adapter) or cap.adapter_name
+                output = self._models_in_words(others=arg == "look")
                 return {
                     "ok": True,
-                    "model": mid,
+                    "model": self.bridge.resolve_model_id(self.adapter) or cap.adapter_name,
                     "adapter": cap.adapter_name,
                     "tier": cap.tier.value,
+                    "models": [dict(r) for r in self._models_shown],
                     **self.questions_go_to(),
-                    "output": f"Active model: {mid} (adapter={cap.adapter_name}, tier={cap.tier.value}){self._where_in_words()}",
+                    "output": output,
                 }
             try:
                 toks = shlex.split(arg)
@@ -3035,7 +3118,7 @@ class KVOSRuntime:
                 else:
                     idx += 1
             try:
-                res = self.switch_model(spec, base_url=base_url)
+                res = self.choose_model(spec, base_url=base_url)
             except ValueError as exc:
                 return {"ok": False, "error": f"{exc}{self._other_service(spec) if not base_url else ''}"}
             from .cli import _window_of  # here, because that module imports this one
@@ -3044,9 +3127,7 @@ class KVOSRuntime:
             return {
                 **res,
                 "output": (
-                    f"Switched model {res['old_model']} ({res['old_tier']}) -> "
-                    f"{res['new_model']} ({res['new_tier']}; "
-                    f".kvcore preserved={res['core_preserved']}, session preserved={res['session_preserved']})"
+                    f"{res['new_model']} answers from now on.{self._files_in_words()}"
                     f"{self._where_in_words(' now')}{self._other_service(spec) if not base_url else ''}"
                     f"{res['preset_said'] and ' ' + res['preset_said']}"
                 ),
@@ -3103,7 +3184,7 @@ class KVOSRuntime:
             return {"ok": True, "status": s, "output": self.format_status_line()}
         if cmd == "help":
             help_txt = (
-                "Core commands: /model [[SERVICE/]NAME] [--base-url ADDRESS] | /soul [name] | /core | /wrap [summary] | /check [path] | "
+                "Core commands: /model [NUMBER or [SERVICE/]NAME] [--base-url ADDRESS] | /soul [name] | /core | /wrap [summary] | /check [path] | "
                 "/canary | /mcp [list|experts|discover <q>|reload|savings] | /tree [id] | /rewind [ref] | "
                 "/ask <question> | /status | /settings [NAME on|off] | /think | /reload | /help | /quit\n"
                 "KV / Session commands: /mount /ast-mount /yoink /forget /reload-brick /back /bus [join <mode>] "

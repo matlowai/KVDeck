@@ -229,6 +229,7 @@ class CodingABCoordinator:
         self._pi_session: Optional[PiRpcSession] = None
         self._pi_session_key: Optional[tuple[str, ...]] = None
         self._aux_kernels: dict[str, Any] = {}
+        primary_kernel.on_other_server.append(self._release_aux_kernels)  # they ask the server from which they were begun
         self._active_left_runner: Optional[CodingAgentRunner] = None
         self._active_right_runner: Optional[CodingAgentRunner] = None
 
@@ -775,6 +776,7 @@ class CodingABCoordinator:
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Keep both lanes on the same settings for the entire streamed turn."""
+        _until_the_end = self.primary_kernel.local_work.begin("a comparison is running")
         with self._lock:
             if self._turn_active:
                 raise ValueError("A comparison turn is already running.")
