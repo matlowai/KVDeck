@@ -191,7 +191,7 @@ class LeftOut:
         n, large = len(files), sorted(set(files) & self._large)
         said = (
             f"The model has no room for all loaded files in this question. {self._why.room()} This answer is made without {n} of {len(set(loaded))}: "
-            f"{', '.join(map(shown_name, files))}. {'It stays' if n == 1 else 'They stay'} loaded."
+            f"{', '.join(map(shown_name, files if n < 5 else files[:3]))}{f' and {n - 3} more' if n > 4 else ''}. {'It stays' if n == 1 else 'They stay'} loaded."
         )
         if large:
             said += f" {', '.join(map(shown_name, large))} {'is' if len(large) == 1 else 'are, each alone,'} longer than the model takes; ask about a part."

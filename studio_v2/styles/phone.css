@@ -92,6 +92,7 @@
   .pill-icon-btn, .pill-send-btn { width: var(--touch); height: var(--touch); }
   .model-chip { min-width: 0; max-width: none; margin-right: auto; padding: 0 8px; font-size: 13.5px; }
   #composer-model-label { overflow: hidden; text-overflow: ellipsis; }
+  .loaded-count { display: none; } /* it stands behind + */
   .mode-toggle { display: none; } /* the microphone in the row above starts Voice, its cross ends it */
   .composer-hairline-strip { flex-wrap: nowrap; justify-content: flex-start; width: 100%; overflow-x: auto; scrollbar-width: none; }
   .hairline-chip { flex: none; padding: 0 12px; font-size: 13px; min-height: 40px !important; height: auto; }

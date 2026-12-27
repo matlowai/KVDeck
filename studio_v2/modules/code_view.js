@@ -3,7 +3,7 @@
  * is the skin `code_ide` (skin_host.js).
  */
 import { ask } from "./ask.js";
-import { changes, changesHtml, createDiffPane, wireChanges } from "./changes.js";
+import { changes, changesHtml, createDiffPane, drawList, wireChanges } from "./changes.js";
 import { createEditorTabs } from "./editor_tabs.js";
 import { createMemoryList } from "./memory_list.js";
 import { isPhone } from "./phone.js";
@@ -54,7 +54,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     onKeep: (path) => tabs.keep(path),
     onLoad: (path, on) => (on ? reload(() => sdk.kv.mountFile(path, "T1"), "Not loaded") : reload(() => sdk.kv.evict(sdk.getState()?.activeBricks?.find((b) => b.file === path)?.id), "Not taken out")),
   });
-  const memory = createMemoryList({
+  const memoryActs = {
     onOpenFile: openFile,
     onTakeOut: (id) => reload(() => sdk.kv.evict(id), "Not taken out"),
     onKeep: (id, on) => reload(() => sdk.kv.pin(id, on), "Not changed"),
@@ -67,7 +67,8 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
         id, name, takeOut: loaded && ((i) => sdk.kv.evict(i)), forget: api.forgetBrick, say: showToast, changed: () => reload(() => {}, ""),
       })).catch((err) => showToast(err.message, true));
     },
-  });
+  };
+  const memory = createMemoryList(memoryActs);
 
   const tabs = createEditorTabs({
     host: () => $("workspace-stage-tabs"),
@@ -135,7 +136,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   function drawChanges() {
     const n = changes.files().length;
     if ($("btn-side-changes")) $("btn-side-changes").textContent = n ? `Changes (${n})` : "Changes";
-    if ($("changes-list")) $("changes-list").innerHTML = changesHtml(changes, tabs.active()?.view === "changes" ? `${compared[1]} ${compared[0]}` : "", { git: true });
+    if ($("changes-list")) drawList($("changes-list"), changesHtml(changes, tabs.active()?.view === "changes" ? `${compared[1]} ${compared[0]}` : "", { git: true }));
   }
   changes.on(() => {
     markNews();
@@ -147,7 +148,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
       if (!there) tabs.close("/view/changes");
     } else {
       if (there) diff.show(...compared);
-      else if (changes.files().length) return compare(changes.files()[0].path, "agent"); // this one is decided, so the next
+      else if (changes.files().length) return compare(changes.first(), "agent"); // this one is decided, so the next
       else tabs.close("/view/changes");
     }
     drawChanges();
@@ -296,6 +297,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   }
 
   return {
+    memoryActs,
     /** The editor is made here, so that its marks can be drawn and pressed. */
     async box(create, field, told) {
       box = await create(field, { ...told, look: (path) => compare(path, marked.from), go });

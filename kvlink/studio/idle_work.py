@@ -10,15 +10,20 @@ from typing import Any, Iterable, Mapping, Optional
 from kvlink.studio.full_card import Room
 
 
+def _seconds(seconds: float) -> str:
+    n = max(1, round(seconds))
+    return f"{n} second{'s' if n != 1 else ''}"
+
+
 def storing(files: int, seconds: float) -> str:
     """For the person, after a run of the agent that has changed a lot."""
-    return (f"The answer is done. The model server stores {files} changed file{'s' if files != 1 else ''} now, which takes about {seconds:.0f} seconds. "
+    return (f"The answer is done. The model server stores {files} changed file{'s' if files != 1 else ''} now, which takes about {_seconds(seconds)}. "
             "You can go on: a question that comes earlier waits until the rest is stored, and gets the new text.")
 
 
 def reading(files: int, seconds: float) -> str:
     """For the person, after the change to another local model."""
-    return (f"The model reads your {files} file{'s' if files != 1 else ''} now, which takes about {seconds:.0f} seconds. "
+    return (f"The model reads your {files} file{'s' if files != 1 else ''} now, which takes about {_seconds(seconds)}. "
             "You can ask at once: your question goes first.")
 
 

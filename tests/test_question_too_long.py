@@ -114,7 +114,7 @@ def test_every_question_is_answered_with_as_many_files_as_fit(studio, server, wo
     if words != SILENT:  # it named its numbers: not one file more than needed
         assert server.taken[-1]["tokens"] + FLOOR + 11_000 / LETTERS > server.window - 1_500
         assert len(server.refused) <= 3
-    assert out["why"] == "length" and len([line for line in first["lines"] if all(f in line for f in out["files"])]) == 1
+    assert out["why"] == "length" and len([line for line in first["lines"] if f" without {len(out['files'])} of 24: " in line and all(f in line for f in out["files"][:3])]) == 1
     assert len(k.loaded_files(k.model_view())) == 24  # they stay loaded
     for n in range(3):
         assert ask(k, f"And the next one, {n}?")["text"] == "Fine."

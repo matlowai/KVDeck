@@ -2,7 +2,7 @@
  * What the coding agent does to the files, beside the conversation: a tab of the side pane with the list, and below it one file with before
  * and after. It follows the agent from file to file until the person picks one.
  */
-import { changesHtml, createDiffPane, wireChanges } from "./changes.js";
+import { changesHtml, createDiffPane, drawList, wireChanges } from "./changes.js";
 
 /** `pane`: {show(tab), close(id), shown(id)} of the side pane. `edit(path, place)`: open it in the editor. */
 export function createAgentFiles({ pane, changes, edit, onChange = () => {}, diffIn = createDiffPane }) {
@@ -19,9 +19,7 @@ export function createAgentFiles({ pane, changes, edit, onChange = () => {}, dif
     if (!inSight()) return;
     const list = body.querySelector(".change-list");
     const at = list.scrollTop;
-    const open = list.querySelector?.("details")?.open;
-    list.innerHTML = changesHtml(changes, `${from} ${shown}`, { git: true });
-    if (open) list.querySelector("details")?.setAttribute("open", "");
+    drawList(list, changesHtml(changes, `${from} ${shown}`, { git: true }));
     list.scrollTop = at;
   }
   function look(path, source = "agent") {
@@ -35,7 +33,7 @@ export function createAgentFiles({ pane, changes, edit, onChange = () => {}, dif
   function next() {
     if (!picked && changes.row(latest)) return look(latest);
     if (from === "git" && changes.git().some((f) => f.path === shown)) return look(shown, from);
-    look(changes.row(shown) ? shown : changes.files()[0]?.path);
+    look(changes.row(shown) ? shown : changes.first());
   }
   changes.on(next);
 

@@ -336,6 +336,18 @@ def broke_off(who: str, error: Any, key: str, *, has_answer: bool) -> BrokeOff:
     return BrokeOff(f"{who} broke off: {redact_secrets(message, key)[:600].strip().rstrip('.') or 'no reason given'}. {rest}")
 
 
+def beneath(text: str, note: str) -> str:
+    """A sentence of KVDeck under what was written. A code block that is still open is closed first, or the sentence would stand inside it."""
+    mark = ""
+    for line in text.splitlines():
+        m = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if m and not mark:
+            mark = m[1]
+        elif m and m[1].startswith(mark) and not m[2].strip():
+            mark = ""
+    return "\n\n".join(part for part in (text + (f"\n{mark}" if mark else ""), note) if part)
+
+
 # What to do about a refusal of OpenRouter, by its code. Read on December 24, 2026:
 # https://openrouter.ai/docs/api/reference/errors-and-debugging and https://openrouter.ai/docs/api/reference/limits
 _OPENROUTER_HELP = {

@@ -166,7 +166,13 @@ def names_of(files: Iterable[str], renames: Collection[tuple[str, str]], later: 
     return names
 
 
+LOADED = ("kv_mount", "kv_evict", "kv_reorder", "kv_pin", "thread_open")  # steps on what is loaded, not on a text
+
+
 def last_steps(steps: list[dict[str, Any]], most: int = 80) -> list[dict[str, Any]]:
-    """The last steps of the undo list. A run is there whole or not at all, and the last run is there: half of one would be taken back without a word."""
-    runs = {e["run"] for e in steps[-most:] if e.get("run")} | {next((e["run"] for e in reversed(steps) if e.get("run")), "")}
-    return [e for e in steps[:-most] if e.get("run") and e["run"] in runs] + steps[-most:]
+    """The last steps of the undo list: so many on what is loaded, and so many others. Files that are loaded one after the other would else push out
+    what an agent has written, and with it the only way to take that back. A run is there whole or not at all, and the last run is there: half of one
+    would be taken back without a word."""
+    last = {id(e) for some in ([e for e in steps if e.get("kind") in LOADED], [e for e in steps if e.get("kind") not in LOADED]) for e in some[-most:]}
+    runs = {e["run"] for e in steps if id(e) in last and e.get("run")} | {next((e["run"] for e in reversed(steps) if e.get("run")), "")}
+    return [e for e in steps if id(e) in last or e.get("run") and e["run"] in runs]

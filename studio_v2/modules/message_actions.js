@@ -9,6 +9,7 @@
 import { copyCodeOf, copyText } from "./copy_text.js";
 import { api } from "./api_client.js";
 import { lookButton } from "./look_again.js";
+import { questionInBox } from "./question_back.js";
 import { downloadJson, escapeHtml, showToast } from "./utils.js";
 
 const EXPORTS = { markdown: "Markdown (.md)", jsonl: "JSONL (.jsonl)", html: "Self-Contained HTML", kvcore: ".kvcore/ Bundle" };
@@ -302,21 +303,18 @@ export function createMessageActionsController({
           showToast("Rewind blocked: turn has no resolved server identity", true);
           return;
         }
-        const res = await api.rewindThread({ thread_id: activeThread?.id || undefined, turn_index: turnCount });
-        if (!res || res.ok === false) throw new Error(res?.error || "Server rejected rewind");
-        const inp = $("chat-input");
-        if (state.studioState?.activeThreadId !== activeId) return;
-        if (inp) {
-          inp.value = turn.content || "";
-          inp.dispatchEvent(new Event("input", { bubbles: true }));
-          inp.focus();
-        }
+        const here = await questionInBox($("chat-input"), turn.content || "", async () => {
+          const res = await api.rewindThread({ thread_id: activeThread?.id || undefined, turn_index: turnCount });
+          if (!res || res.ok === false) throw new Error(res?.error || "Server rejected rewind");
+          return state.studioState?.activeThreadId === activeId;
+        });
+        if (!here) return;
         state.chatTurns = state.chatTurns.slice(0, idx);
         onRenderChat?.();
-        showToast(`Rewound conversation to exchange ${turnCount}`);
+        showToast("Back to before this question. It stands in the box.");
         await onRefreshLight?.();
       } catch (err) {
-        showToast(`Rewind failed: ${err.message}`, true);
+        showToast(`Not taken back: ${err.message}`, true);
       }
       return;
     }

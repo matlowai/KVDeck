@@ -1380,10 +1380,10 @@ class KVOSPolicy:
             "offloaded": offloaded_now,
         }
 
-    def tell_not_loaded(self, tool_events: Sequence[dict[str, Any]]) -> None:
-        """At the end of a run, at its last command: the page shows it under the answer."""
+    def tell_not_loaded(self, tool_events: Sequence[dict[str, Any]], put_back: Collection[str] = ()) -> None:
+        """At the end of a run, at its last command: the page shows it under the answer. `put_back`: files that are as before the run."""
         last = next((e for e in reversed(tool_events) if e.get("tool") == "run_command"), None)
-        if last is not None and (files := self.left_unloaded()):
+        if last is not None and (files := [f for f in self.left_unloaded() if f not in put_back]):
             last["not_loaded"] = files
 
     def left_unloaded(self) -> list[str]:
@@ -3365,7 +3365,7 @@ class CodingAgentRunner:
             except Exception:
                 cfg_receipt = None
         if isinstance(self.policy, KVOSPolicy):
-            self.policy.tell_not_loaded(tool_events)
+            self.policy.tell_not_loaded(tool_events, self.kernel.agent_runs.put_back(getattr(self.toolbox, "run", None)))
         receipt = {
             "ok": completed_reply and not timed_out and not self._aborted and not incomplete_cutoff,
             "timed_out": timed_out,

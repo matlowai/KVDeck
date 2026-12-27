@@ -252,7 +252,11 @@
   .model-chip:hover { background: var(--hover-bg); color: var(--text-1); }
   .model-chip-sub { color: var(--text-3); font-size: 11.5px; }
 
+  .under-box { display: flex; align-items: center; justify-content: center; gap: 4px; }
   .mode-toggle { display: inline-flex; align-items: center; gap: 4px; }
+  .loaded-popover { width: 400px; max-width: calc(100% - 24px); padding: 0; }
+  .loaded-popover .memory-list { max-height: none; border-top: 0; }
+  .loaded-popover .memory-rows { max-height: 46vh; }
 
   .mode-pill {
     height: 30px;

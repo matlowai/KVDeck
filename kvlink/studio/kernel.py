@@ -110,7 +110,7 @@ from kvlink.studio.brick_mount_guard import (
     compute_keyed_2r_mac,
     is_zero_filled_qsa_payload,
 )
-from kvlink.studio.cloud_models import BrokeOff
+from kvlink.studio.cloud_models import BrokeOff, beneath
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
@@ -784,6 +784,7 @@ class StudioKernel:
         self._stale_bleed_eval: Optional[dict[str, Any]] = None
         self._looked_at: dict[str, Any] = {}  # loaded file -> its time, size and number at the last look, and the bricks of then
         self._away: dict[str, list[tuple[dict[str, Any], list[str]]]] = {}  # file that is not on disk now -> its bricks, each with what stood behind it
+        self._whose_text: list[str] = []  # files that got another text while an agent was at work (`_not_by_an_agent`)
         self._read_ahead: dict[str, str] = {}  # file that was read when it was saved -> what came of it; told with the next question
         self._syncs = 0  # so many joins are under way
         self._asking: set[str] = set()  # questions between reading the files and the end of their answer
@@ -7624,7 +7625,7 @@ class StudioKernel:
                 if (name in self._away if what == "gone" else name in loaded) and name not in (*again, *gone, *cut, *back):
                     {"again": again, "gone": gone, "cut": cut, "back": back}[what].append(name)
         lines = [f"{_some(names)} {words}" for names, words in (
-            (again, "changed on disk, read again"), (gone, "not on disk now. It comes back by itself when it is there again"), (back, "on disk again, back on the deck"),
+            (again if ahead else self._not_by_an_agent(again), "changed on disk, read again"), (gone, "not on disk now. It comes back by itself when it is there again"), (back, "on disk again, back on the deck"),
             (cut, "changed on disk, and the place of a cut cannot be found any more. The model does not get it until you decide"),
         ) if names and not ahead]
         if deck:
@@ -7633,6 +7634,14 @@ class StudioKernel:
         for line in lines:
             self.emit("notice", {"text": line, "quiet": True})
         return lines
+
+    def _not_by_an_agent(self, changed: Collection[str]) -> list[str]:
+        """Of the files that are different on disk now those that somebody else changed. What the agent writes stands in its steps and under
+        Changes. While it works nobody can tell whose text it is, so that waits until its run is over."""
+        with self._lock:
+            names = list(dict.fromkeys([*self._whose_text, *changed]))
+            self._whose_text = names if self.agent_runs.works() else []
+            return [] if self._whose_text else [n for n in names if not self.agent_runs.left_it_so(n)]
 
     def _put_away(self, name: str) -> bool:
         """The file is not on disk, perhaps only because another Git branch is open. Remember its bricks and their places."""
@@ -14239,20 +14248,29 @@ class StudioKernel:
                     b for b in self.active_bricks
                     if b.get("tier") in ("T0", "W0") or b.get("id") == "t0_repo_anchor"
                 ]
-            with self.defer_kv_sync():  # one join at the end instead of one per brick
-                for clean in refs:
-                    if now.get(clean) == "":
-                        continue
-                    tier = "T2" if (hot_target and clean == str(hot_target)) else "T1"
-                    try:
-                        self.mount_file(now.get(clean, clean), tier=tier, actor="human", by=by.get(str(ids.get(clean, "")), ""))
-                        mounted_count += 1
-                    except Exception:
+            # Not a step for each file: fifty of them would push what the agent has written out of Undo and out of Changes. Whoever goes back
+            # or opens a conversation has one step for all of it, and the page hears of it once.
+            quiet, self._doing.quiet = getattr(self._doing, "quiet", False), True
+            try:
+                with self.defer_kv_sync(), self.graph.many_files():  # one join at the end instead of one per brick
+                    for clean in refs:
+                        if now.get(clean) == "":
+                            continue
+                        tier = "T2" if (hot_target and clean == str(hot_target)) else "T1"
                         try:
-                            self.mount_entity(clean, tier=tier)
+                            self.mount_file(now.get(clean, clean), tier=tier, actor="human", by=by.get(str(ids.get(clean, "")), ""))
                             mounted_count += 1
                         except Exception:
-                            pass
+                            try:
+                                self.mount_entity(clean, tier=tier)
+                                mounted_count += 1
+                            except Exception:
+                                pass
+            finally:
+                self._doing.quiet = quiet
+                self._save_persisted_vault()
+                self._note_deck()
+                self.emit("state_sync", {"reason": "files_loaded", "bus_revision": self.bus_revision})
         else:
             with self._lock:
                 mounted_count = len([b for b in self.active_bricks if b.get("tier") not in ("T0", "W0")])
@@ -16643,7 +16661,8 @@ class StudioKernel:
 
                 if broke:  # what was written stays, with the reason; no tool call of half an answer runs
                     rest = call_filter.flush()
-                    tail = f"{rest}\n\n{broke}" if content_acc or rest else str(broke)
+                    written = "".join(content_acc) + rest
+                    tail = rest + beneath(written, str(broke))[len(written):]
                     if not content_acc and shown_rounds:
                         yield ("content", {"delta": "\n\n"})
                     content_acc.append(tail)

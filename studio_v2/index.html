@@ -195,6 +195,7 @@
                   <button type="button" class="chip-btn is-active" data-policy="kv_os" title="The files that are loaded, and the conversation">Your loaded files</button>
                   <button type="button" class="chip-btn" data-policy="legacy" title="The loaded files stay out of it">Only the conversation</button>
                 </div>
+                <button type="button" id="btn-loaded-plus" class="btn btn-secondary btn-sm" aria-haspopup="dialog">No files loaded</button>
               </div>
               <div class="popover-section">
                 <div class="popover-label">Load a file</div>
@@ -212,6 +213,9 @@
               </div>
             </div>
 
+            <!-- What the model has in front of it, where the question is typed -->
+            <div id="loaded-popover" class="floating-popover loaded-popover is-hidden" role="dialog" aria-label="Files that are loaded"><details id="loaded-list" class="memory-list" open></details></div>
+
             <!-- Live Backbone Switcher Popover (anchored to Composer Model Pill) -->
             <div id="backbone-popover" class="floating-popover floating-popover-right is-hidden" role="dialog" aria-label="Switch LLM Backbone"></div>
 
@@ -219,12 +223,12 @@
             <div id="slash-menu" class="slash-menu is-hidden" role="listbox" aria-label="Direct slash commands"></div>
             <div id="at-path-menu" class="slash-menu is-hidden" role="listbox" aria-label="Workspace file autocomplete"></div>
 
-            <!-- Calm 75% Context Wrap & Reflect Hairline Banner (Hidden unless occupancy >= 75%) -->
+            <!-- From three quarters of the model's room on (loaded_line.js) -->
             <div id="context-wrap-banner" class="context-wrap-banner is-hidden" role="status">
-              <span id="context-wrap-msg">Context occupancy high — Wrap &amp; Reflect preserves hot .kvb bricks.</span>
+              <span id="context-wrap-msg"></span>
               <div class="popover-row">
-                <button type="button" id="btn-context-wrap-reflect" class="btn btn-secondary btn-xs">Wrap &amp; Reflect (SHY)</button>
-                <button type="button" id="btn-context-wrap-dismiss" class="btn btn-ghost btn-xs">Dismiss</button>
+                <button type="button" id="btn-context-wrap-show" class="btn btn-secondary btn-xs">Show them</button>
+                <button type="button" id="btn-context-wrap-dismiss" class="btn btn-ghost btn-xs">Close</button>
               </div>
             </div>
 
@@ -268,9 +272,12 @@
               </div>
             </form>
 
+            <div class="under-box">
             <div class="mode-toggle" role="tablist" aria-label="Interaction Mode">
               <button type="button" id="mode-btn-chat" class="mode-pill is-active" role="tab" aria-selected="true">Chat</button>
               <button type="button" id="mode-btn-voice" class="mode-pill" role="tab" aria-selected="false">Voice</button>
+            </div>
+            <button type="button" id="btn-loaded" class="mode-pill loaded-count" aria-haspopup="dialog" aria-expanded="false" title="What the model has in front of it with each question. KVDeck loads by itself what a question needs">No files loaded</button>
             </div>
             <div id="model-note" class="muted-xs is-hidden" role="status" style="text-align:center;padding:2px 8px;"></div>
             <div id="composer-hairline-strip" class="composer-hairline-strip" aria-label="Quick Context Controls">

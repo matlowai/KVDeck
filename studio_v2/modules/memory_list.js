@@ -35,8 +35,10 @@ export function memoryHtml(rows, room, gone = []) {
         <span class="memory-name">${escapeHtml(r.name)}</span><button type="button" class="memory-act" data-memory-back="${escapeHtml(r.id)}" aria-label="Load ${escapeHtml(r.name)} again" title="Load it again">+</button>${more(r, "Forget")}</li>`).join("")}` : ""}</ul>`;
 }
 
-export function createMemoryList({ onOpenFile, onTakeOut, onKeep, onMore, onBack }) {
-  const host = () => document.getElementById("memory-list");
+/** `id`: where it is drawn. Only the one under the tree remembers whether it was folded; the other one is a window that is opened to be read. */
+export function createMemoryList({ onOpenFile, onTakeOut, onKeep, onMore, onBack }, id = "memory-list") {
+  const host = () => document.getElementById(id);
+  const folds = id === "memory-list";
   let drawn = "";
   return {
     set(bricks, room, vault = []) {
@@ -48,8 +50,8 @@ export function createMemoryList({ onOpenFile, onTakeOut, onKeep, onMore, onBack
     },
     wire() {
       if (!host()) return;
-      host().open = globalThis.localStorage?.getItem(SHUT) !== "1";
-      host().addEventListener("toggle", () => globalThis.localStorage?.setItem(SHUT, host().open ? "0" : "1"));
+      host().open = !folds || globalThis.localStorage?.getItem(SHUT) !== "1";
+      if (folds) host().addEventListener("toggle", () => globalThis.localStorage?.setItem(SHUT, host().open ? "0" : "1"));
       host().addEventListener("click", (ev) => {
         const d = ev.target.closest("button")?.dataset || {};
         if (d.memoryOpen) onOpenFile(d.memoryOpen);

@@ -531,7 +531,7 @@ class AgentRuns:
                     old, new = Counter((before or "").splitlines()), Counter((now or "").splitlines())
                     held = "It may be the only copy of a text that is gone." if mark == undo_marks.STAYS else "Somebody changed it since." if there != mark or f in broken else ""
                     rows.append({"path": f, "was": moved.get(f, ""), "new": was is None and f not in moved, "gone": not there, "held": held,
-                                 "added": (new - old).total(), "removed": (old - new).total(), "ts": max(e["ts"] for e in steps if f in _files_of(e))})
+                                 "command": all(f in (e["revert"].get("command") or ()) for e in steps if f in _files_of(e)), "added": (new - old).total(), "removed": (old - new).total(), "ts": max(e["ts"] for e in steps if f in _files_of(e))})
             read = sorted(self._last.read - {r["path"] for r in rows}) if self._last is not None else []
             return {"ok": True, "files": sorted(rows, key=lambda r: -r["ts"]), "read": read, "works": bool(self._now)}
 
@@ -548,6 +548,15 @@ class AgentRuns:
             return _as_text(self.kernel.guardrails.check_file_access(name, op="read", actor="human")[0].read_bytes())
         except (OSError, PermissionError):
             return None
+
+    def left_it_so(self, name: str) -> bool:
+        """What stands on the disk is what the last step of an agent left there, or what taking that step back has put there."""
+        with self.kernel._lock:
+            step = next((e for e in reversed(self.kernel.undo_stack) if e.get("run") and name in _files_of(e)), None)
+            if step is None:
+                return False
+            left = undo_marks.mark(self.kernel._files_before(step).get(name)) if step["reverted"] else _files_of(step)[name]
+            return left == undo_marks.mark_now(self.kernel, name)
 
     def keep_files(self, names: Collection[str]) -> dict[str, Any]:
         """The person has looked at these changes and keeps them. They can still be taken back step by step."""
@@ -582,12 +591,23 @@ class AgentRuns:
         pairs = [pair for e in self.kernel.undo_stack if e.get("run") for pair in (e["revert"].get("moved") or {}).items()]
         return {*names, *(f for pair in pairs if {*pair} & {*names} for f in pair)}
 
+    def _as_before(self, files: Mapping[str, tuple[Optional[bytes], str, Optional[int]]], rights: Mapping[str, Optional[int]]) -> set[str]:
+        """Files that stand again as they were before the run: a build wrote them, and the agent, Git or the person put them back."""
+        return {f for f, (was, _, mode) in files.items()
+                if undo_marks.mark(was) == undo_marks.mark_now(self.kernel, f) and (mode is None or rights.get(f, mode) == mode)}
+
+    def put_back(self, run: Optional[Run]) -> set[str]:
+        with self.kernel._lock:
+            files = self._changes(run.id)[0] if run is not None else {}
+            return self._as_before(files, self._rights(files))
+
     def what_changed(self, run_id: str) -> str:
         """One line for the person. Empty if the run changed nothing."""
         with self.kernel._lock:
             files, _ = self._changes(run_id)
             run = self._ended.get(run_id) or self._now.get(run_id)
             left, now = self._left(run_id), self._rights(files)
+            files = {f: row for f, row in files.items() if f not in self._as_before(files, now)}
         new = [f for f, (was, mark, _) in files.items() if was is None and mark]
         gone = [f for f, (was, mark, _) in files.items() if was is not None and not mark]
         changed = [f for f, (was, mark, mode) in files.items() if was is not None and mark and (second_try._mark(was) != mark or mode is not None and now.get(f, mode) != mode)]

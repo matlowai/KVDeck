@@ -1,5 +1,5 @@
 /**
- * KVDeck Studio v2 — 60-Second .kvcore/ Setup Wizard, SHY Sleep & 75% Context Wrap & Reflect Banner
+ * KVDeck Studio v2 — 60-Second .kvcore/ Setup Wizard & SHY Sleep
  */
 import { api } from "./api_client.js";
 import { escapeHtml, shortHash, showToast } from "./utils.js";
@@ -21,26 +21,6 @@ export function parseCastLinesForWizard(rawText) {
     });
 }
 
-/**
- * Pure helper: evaluate calm 75% Context Wrap & Reflect hairline banner.
- * Appears ONLY when context occupancy crosses >= 75%.
- */
-export function evaluateContextWrapBanner({ usedTokens = 0, contextLimit = 262144 } = {}) {
-  const limit = Math.max(1, Number(contextLimit) || 262144);
-  const used = Math.max(0, Number(usedTokens) || 0);
-  const pct = Math.round((used / limit) * 100);
-  const show = pct >= 75;
-  return {
-    show,
-    pct,
-    usedTokens: used,
-    contextLimit: limit,
-    message: show
-      ? `Context at ${pct}% (${used.toLocaleString()} / ${limit.toLocaleString()} tok) — Wrap & Reflect keeps hot .kvb bricks in VRAM.`
-      : "",
-  };
-}
-
 export function createKvCoreWizardController({ state, onRefreshCore, onRefreshLight } = {}) {
   const $ = (id) => document.getElementById(id);
   let open = false;
@@ -52,23 +32,6 @@ export function createKvCoreWizardController({ state, onRefreshCore, onRefreshLi
     bd.classList.toggle("is-hidden", !open);
     bd.setAttribute("aria-hidden", String(!open));
     if (open) $("v2-wiz-name")?.focus();
-  }
-
-  function updateContextWrapBanner() {
-    const banner = $("context-wrap-banner");
-    if (!banner) return;
-    const used = Number(state.studioState?.busSlotRibbon?.total_tokens || 0);
-    const limit = Number(
-      state.topology?.brain?.active?.context_window ||
-        state.capabilities?.limits?.context_tokens ||
-        262144,
-    );
-    const info = evaluateContextWrapBanner({ usedTokens: used, contextLimit: limit });
-    banner.classList.toggle("is-hidden", !info.show);
-    if (info.show) {
-      const msgEl = $("context-wrap-msg");
-      if (msgEl) msgEl.textContent = info.message;
-    }
   }
 
   async function runShySleep() {
@@ -90,10 +53,6 @@ export function createKvCoreWizardController({ state, onRefreshCore, onRefreshLi
       if (ev.target.id === "kvcore-wizard-backdrop") setOpen(false);
     });
     $("btn-memory-shy-sleep")?.addEventListener("click", () => runShySleep());
-    $("btn-context-wrap-reflect")?.addEventListener("click", () => runShySleep());
-    $("btn-context-wrap-dismiss")?.addEventListener("click", () => {
-      $("context-wrap-banner")?.classList.add("is-hidden");
-    });
 
     $("v2-kvcore-wizard-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -127,7 +86,6 @@ export function createKvCoreWizardController({ state, onRefreshCore, onRefreshLi
   return {
     open: () => setOpen(true),
     close: () => setOpen(false),
-    updateContextWrapBanner,
     runShySleep,
     wire,
   };

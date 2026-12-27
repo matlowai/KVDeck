@@ -33,6 +33,7 @@ export function createChanges({ call = requestJson, say = showToast } = {}) {
     load, tell,
     on: (fn) => listeners.push(fn),
     files: () => now.files,
+    first: () => (now.files.find((f) => !f.command) || now.files[0])?.path, // what was edited, before what a command wrote
     read: () => now.read,
     works: () => now.works,
     git: () => git.files,
@@ -64,23 +65,44 @@ function rowHtml(row, from, chosen, works) {
     ${from === "agent" ? button("undo", row.path, "Undo what the agent did here", "↶", heldBack(row, works)) + button("keep", row.path, "Keep it", "✓") : ""}</div>`;
 }
 
+/**
+ * What was edited stands first. What a command wrote, a build for example, can be hundreds of files: it stands below, folded while there is
+ * anything else to look at, and open if the file in sight is one of them.
+ */
+function rowsHtml(rows, from, chosen, works, command) {
+  const [own, made] = [rows.filter((f) => !command.has(f.path)), rows.filter((f) => command.has(f.path))];
+  const html = (some) => some.map((f) => rowHtml(f, from, chosen, works)).join("");
+  if (!own.length || !made.length) return html(rows);
+  const open = made.some((f) => chosen === `${from} ${f.path}`);
+  return `${html(own)}<details class="change-read" data-fold="${from} command"${open ? " open" : ""}><summary>Written by a command (${made.length})</summary>${html(made)}</details>`;
+}
+
 /** `chosen`: "agent src/a.js" or "git src/a.js". `git`: also what is new since the last commit. */
 export function changesHtml(list, chosen = "", { git = false } = {}) {
   const files = list.files();
   const works = list.works();
   const back = files.filter((f) => !f.held);
+  const command = new Set(files.filter((f) => f.command).map((f) => f.path));
   const all = files.length ? `<button type="button" class="change-all" data-undo-all${works || !back.length ? " disabled" : ""}>Undo all</button><button type="button" class="change-all" data-keep-all>Keep all</button>` : "";
   const parts = [`<div class="change-head"><span>By the agent${files.length ? ` (${files.length})` : ""}</span>${all}</div>`,
-    files.length ? files.map((f) => rowHtml(f, "agent", chosen, works)).join("") : '<div class="change-none">Nothing waits for you. What an agent changes stands here until you keep it or take it back.</div>'];
+    files.length ? rowsHtml(files, "agent", chosen, works, command) : '<div class="change-none">Nothing waits for you. What an agent changes stands here until you keep it or take it back.</div>'];
   if (list.read().length) {
-    parts.push(`<details class="change-read"><summary>Read by the agent (${list.read().length})</summary>${list.read()
+    parts.push(`<details class="change-read" data-fold="read"><summary>Read by the agent (${list.read().length})</summary>${list.read()
       .map((p) => `<button type="button" class="change-open" data-look="${escapeHtml(p)}" title="${escapeHtml(p)}"><span class="change-name">${escapeHtml(p)}</span></button>`).join("")}</details>`);
   }
   if (git && list.git().length) {
     parts.push(`<div class="change-head"><span>Since the last commit (${list.git().length})</span></div>`,
-      ...list.git().map((f) => rowHtml({ path: f.path, added: f.added, removed: f.deleted, new: /A|\?/.test(f.status), gone: /D/.test(f.status) }, "git", chosen, false)));
+      rowsHtml(list.git().map((f) => ({ path: f.path, added: f.added, removed: f.deleted, new: /A|\?/.test(f.status), gone: /D/.test(f.status) })), "git", chosen, false, command));
   }
   return parts.join("");
+}
+
+/** Draws the list anew. What the person has opened or folded stays so. */
+export function drawList(host, html) {
+  const folds = () => [...(host.querySelectorAll?.("details[data-fold]") || [])];
+  const open = new Set(folds().filter((d) => d.open).map((d) => d.dataset.fold));
+  host.innerHTML = html;
+  for (const d of folds()) if (open.has(d.dataset.fold)) d.open = true;
 }
 
 /** The buttons of the list and of the pane with one file. `choose(path, from)`, `look(path)`. */

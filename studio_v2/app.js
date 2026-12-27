@@ -10,6 +10,8 @@ import { createCloudProvidersUiController } from "./modules/cloud_providers_ui.j
 import { createCommandPaletteController } from "./modules/command_palette.js";
 import { createMemoryLabController } from "./modules/door_memory.js";
 import { createVoiceStageController } from "./modules/door_voice.js";
+import { createLoadedLine } from "./modules/loaded_line.js";
+import { oneAtATime } from "./modules/one_at_a_time.js";
 import { createComeBack } from "./modules/come_back.js";
 import { createFirstPlace } from "./modules/first_place.js";
 import { createGuardrailsController } from "./modules/guardrails_panel.js";
@@ -167,6 +169,7 @@ let skinHost = null;
 let webmcp = null;
 let agentsLine = null;
 let firstPlace = null;
+let loadedLine = null;
 let agentFiles = null;
 let guardrailsCtrl = null;
 let missionControlCtrl = null;
@@ -279,6 +282,7 @@ function renderChrome() {
     $("hero-subtitle").textContent = cloud ? [cloud.name, cloud.model].filter(Boolean).join(" · ") : `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
   }
   agentsLine?.render();
+  loadedLine?.render();
   firstPlace?.sync();
   const cloudNote = $("cloud-note");
   if (cloudNote) {
@@ -1229,6 +1233,7 @@ function takeNotices(studioState) {
   return studioState;
 }
 
+const lookAfterNews = oneAtATime(() => refreshLightState());
 let latestRead = 0, appliedRead = 0;
 async function refreshLightState() {
   const request = ++latestRead;
@@ -1258,7 +1263,6 @@ async function refreshLightState() {
   inspector?.renderAudioDiagnostics();
   voiceStage?.renderVoiceStage();
   skinHost?.notifyState(state.studioState);
-  kvCoreWizard?.updateContextWrapBanner();
   layoutModes?.renderProjectRail();
   overviewHud?.refresh().catch(() => {});
   comeBack.look({ changed });
@@ -1345,7 +1349,7 @@ function startSse() {
         } else if (evName === "approval_resolved" && state.activeAgentRun) {
           state.activeAgentRun = { ...state.activeAgentRun, event: evName, status: "resumed" };
         }
-        refreshLightState().catch(() => {});
+        lookAfterNews().catch(() => {});
       }
       if (evName === "timeline_span_start" && payload?.span_id) {
         state.activeAgentRun = { runId: payload.span_id, event: evName, status: "running" };
@@ -1766,6 +1770,13 @@ function wireEvents() {
   });
 
   skinHost.codeView.usePalette(cmdPalette);
+  loadedLine = createLoadedLine({
+    state, acts: skinHost.codeView.memoryActs, edit: openInEditor, stores: () => formatTierDisplay(state.capabilities).short === "Files are stored",
+    opens() {
+      for (const id of ["plus-popover", "backbone-popover"]) $(id)?.classList.add("is-hidden");
+    },
+  });
+  loadedLine.wire();
 
   webmcp = createWebMCPController({
     cockpit: missionControlCtrl,

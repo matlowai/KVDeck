@@ -112,12 +112,12 @@ def test_wave_d_swipes_fieldlocks_display_filters_and_exports():
     assert out["expHtmlHasDoctype"] is True
 
 
-def test_wave_d_blind_challenge_sigkv_worldinfo_and_75pct_banner():
+def test_wave_d_blind_challenge_sigkv_and_worldinfo():
     out = _run_node_module(
         """
         import { buildBlindChallengePayload } from "./studio_v2/modules/challenge_drawer.js";
         import { buildSigkvHotswapPayload } from "./studio_v2/modules/sigkv_steer.js";
-        import { parseCastLinesForWizard, evaluateContextWrapBanner } from "./studio_v2/modules/kvcore_wizard.js";
+        import { parseCastLinesForWizard } from "./studio_v2/modules/kvcore_wizard.js";
         import { evaluateWorldInfoActivations } from "./studio_v2/modules/memory_viz_bridge.js";
 
         const ch = buildBlindChallengePayload({
@@ -129,8 +129,6 @@ def test_wave_d_blind_challenge_sigkv_worldinfo_and_75pct_banner():
         const sigOk = buildSigkvHotswapPayload({ confirmToken: "tok_abc123", text: "focus on tests" });
 
         const cast = parseCastLinesForWizard("Archmage | mentor | public\\nQuartermaster | logistics | private");
-        const wrapLow = evaluateContextWrapBanner({ usedTokens: 60000, contextLimit: 262144 });
-        const wrapHigh = evaluateContextWrapBanner({ usedTokens: 205000, contextLimit: 262144 });
 
         const wi = evaluateWorldInfoActivations(
           {
@@ -140,7 +138,7 @@ def test_wave_d_blind_challenge_sigkv_worldinfo_and_75pct_banner():
           { lastPrompt: "How does PlatoEar avoid ASR?", mountedBricks: [{ id: "world_lore.kvb" }] },
         );
 
-        console.log(JSON.stringify({ ch, sigBad, sigOk, cast, wrapLow, wrapHigh, wi }));
+        console.log(JSON.stringify({ ch, sigBad, sigOk, cast, wi }));
         """
     )
 
@@ -150,8 +148,6 @@ def test_wave_d_blind_challenge_sigkv_worldinfo_and_75pct_banner():
     assert out["sigBad"]["ok"] is False
     assert out["sigOk"]["ok"] is True and out["sigOk"]["payload"]["confirm_token"] == "tok_abc123"
     assert len(out["cast"]) == 2 and out["cast"][1]["epistemic_visibility"] == "private"
-    assert out["wrapLow"]["show"] is False
-    assert out["wrapHigh"]["show"] is True and out["wrapHigh"]["pct"] >= 75
 
     by_label = {e["label"]: e for e in out["wi"]}
     assert by_label["PlatoEar"]["status"] == "Active this turn"
