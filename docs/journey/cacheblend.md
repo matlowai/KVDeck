@@ -50,7 +50,7 @@ In the test above, all files were stored in one read. CacheBlend's paper is abou
 
 **The idea of CacheBlend works:** reading 15% again was better in all 20 sets. **On these files it is not enough:** it stayed about 44 points behind bricks that had read their neighbours. On look-alike settings files it got 47 of 224, on ordinary files 216 of 336.
 
-Storing files alone keeps one real advantage: each file is stored once, and it does not matter which others come with it. Our bricks need an order, and repairs when it changes. We tested only 15%, on one small model, with thinking off, in one run.
+Storing files alone keeps one real advantage: each file is stored once, and it does not matter which others come with it. Our bricks are stored in an order, and need repairs when a file that they have read leaves or changes. A new order alone cost 12 points on this model ([below](#what-this-does-not-show)) and nothing on Qwen4-35B-A3B ([120 questions](README.md#5-not-only-one-model)). We tested only 15%, on one small model, with thinking off, in one run.
 
 ## What goes wrong, and who found it first
 

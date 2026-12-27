@@ -37,8 +37,8 @@ Everything lies in `~/.local/state/kvlink` (or where `KVLINK_STATE_DIR` points),
 ## Settings worth knowing
 
 **How loaded files are joined** can be set for each workspace: in Studio under Settings (Memory tab; in Studio v1 the engine settings), or with `/bus join decay_blend` in `kvdeck chat`. It counts from 3 bricks on (the opening text is one of them).
-`auto`, the default, uses `decay_blend` and in chats changes to `jepa_gdn_ortho_sym_norm` at 8 bricks; Studio's coding agent always uses `decay_blend`.
-With 9 and 17 bricks `decay_blend` got 778 and `jepa_gdn_ortho_sym_norm` 763 of 1,120 answers right (+1.3 points, 95% range -0.5 to +3.3), with 9 alone +3.4 (+1.1 to +6.1). One seed set, one model.
+`auto`, the default, uses `decay_blend` and in chats changes to `jepa_gdn_ortho_sym_norm` at 8 bricks and back at 34, because the server needs seconds for it from there on. Studio's coding agent always uses `decay_blend`.
+With 9 and 17 bricks `decay_blend` got 778 and `jepa_gdn_ortho_sym_norm` 763 of 1,120 answers right (+1.3 points, 95% range -0.5 to +3.3), with 9 alone +3.4 (+1.1 to +6.1). With 33 to 92 bricks it was 581 and 585 of 625, too close to call. One seed set, one model.
 
 **Second reader** (off by default, beside the setting above, Studio's chat only): now and then a model keeps going round in circles over files that are loaded as bricks. If it is on, KVDeck then asks the same question once more with the files as plain text and shows the answer that is ready first. An answer that has begun to appear always stays.
 Replayed on 1,737 saved answers, not yet measured live: it started for 16 of them. The longest wait went from 690 to 14 seconds with 24,000 tokens loaded, but the 690 seconds were one single answer that never ended; the mean wait went from 1.3 to 0.9 seconds. It needs a free place on a server that reports its free places and memory; Flare/Helios does.

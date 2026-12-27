@@ -4,7 +4,7 @@
 
 The numbers on this page come from Studio's way of loading files. The terminal program `kvdeck chat` used the old rule until December 23; [now it loads files as Studio does](#the-terminal-chat). In Pi, KVDeck works with text and joins no stored files.
 
-**With seven or more files loaded, our runs mixed the files' recurrent states in another way than most of KVDeck does.** This model keeps a small running memory for each file, and KVDeck blends them into one. Our test program always used one mix, `decay_blend`, as Studio's agent does. Studio's ordinary chat and `kvdeck chat` switch to another one, `jepa_gdn_ortho_sym_norm`, from eight bricks on: seven files and the opening text. All KVDeck versions on these pages were tested with the same mix, so comparing them with each other is fair. On December 23 we asked the same questions with both mixes, on the same stored files:
+**With seven or more files loaded, our runs mixed the files' recurrent states in another way than most of KVDeck does.** This model keeps a small running memory for each file, and KVDeck blends them into one. Our test program always used one mix, `decay_blend`, as Studio's agent does. Studio's ordinary chat and `kvdeck chat` switch to another one, `jepa_gdn_ortho_sym_norm`, from eight bricks on: seven files and the opening text. (Since December 25 `auto` goes back to `decay_blend` from 34 bricks on, because the server needs seconds for the other mix there.) All KVDeck versions on these pages were tested with the same mix, so comparing them with each other is fair. On December 23 we asked the same questions with both mixes, on the same stored files:
 
 | Files loaded | `decay_blend`, as in our runs | The other mix |
 |---|---|---|
@@ -46,7 +46,7 @@ Seven projects, 120 questions each, and Isaac Lab three times with other random 
 - **Most of the gap is copied passages.** Of 120, KVDeck now copied 111 without a mistake, normal reading 118. Mostly one line was missing, or there were one or two too many. Seven of the nine mistakes came from files that nobody had edited, but that had been read again behind a file that looks much like them. On all other questions it is 885 against 890 of 960.
 - KVDeck now also thinks less than before: 322 tokens per answer on average, against 651. Normal reading needs 301.
 
-*In progress:* a repaired file that sees only the similar lines of the earlier files, and not the whole files. It may help with both the copies and [the waiting time](how-a-perfect-law-fell.md). We are testing it now.
+*Tested since:* files that see only the similar lines of the earlier files, and not the whole files. After swaps the answers were as right and the first word came sooner. After edits it was probably a little worse, so KVDeck keeps its rule. [Lines instead of whole files](lines-instead-of-files.md).
 
 ## The terminal chat
 
@@ -161,7 +161,7 @@ Seconds to the end of the answer:
 
 **Preparing**, not in these seconds: KVDeck stored 60,000 tokens in 4.3 seconds and 150,000 in 11.5. Against reading anew that pays after two questions. Against a prompt cache it never pays while the files stay as they are. With 5,000 tokens it pays after five questions, and to the end of the answer KVDeck was not faster than reading anew.
 
-**So:** if the same files stay unchanged and in the same order, use an ordinary prompt cache. This test says nothing about files that come, go and change. For those see [everyday work](#everyday-work-timed-fairly) and [eight agents](#and-the-speed), both without the rest of the program. The raw answers are not in this repository yet.
+**So:** if the same files stay unchanged and in the same order, use an ordinary prompt cache. This test says nothing about files that come, go and change. For those see [eight agents](#eight-agents-through-the-whole-program), also through the whole program, and [everyday work](#everyday-work-timed-fairly), without the rest of it. The raw answers are not in this repository yet.
 
 ### The same test a day earlier
 
@@ -213,6 +213,24 @@ Bold: sooner by our bars than every other way in the row. If "begun" or "done" i
 - **The computer was not idle.** 8 of 24 rounds began with a load average above 10 (of 128 threads). The others alone give the same picture (3.4 / 10.5 against 8.9 / 13.4 and 52.3 / 57.3 for the early edit with 150,000 tokens).
 
 Agents that use tools were not measured, nor a KVDeck that has had a quiet moment since the edit. For the round over ten seconds five of the twelve decks (six projects, two sizes) had no fitting next commit for a second early file; there we took a commit back instead. The raw answers are not in this repository yet.
+
+## Large projects and large files
+
+*December 24, 2026. Qwen4-35B-A3B on our Flare fork, asked at the model server itself, not through KVDeck.*
+
+**Stored files are read as well as plain text, up to 767,000 tokens.** The same files, order, questions and seeds both ways, 60 questions at each size, one answer each way. Short questions with an answer that a program can check:
+
+| Loaded | Right with stored files, of 60 | Right with plain text, of 60 |
+|---|---:|---:|
+| 102,000 tokens | 58 | 59 |
+| 304,000 | 60 | 60 |
+| 617,000 | 55 | 56 |
+| 767,000 | 53 | 52 |
+| **Together, of 240** | **226** | **227** |
+
+What gets lost at great depth is lost by the model, not by storing. The model's first token came after 0.1 seconds at every size with stored files, and after 0.2 to 0.6 with the same text in the server's prompt cache. Storing 793,000 tokens took 69 seconds. A loss of less than about 4 points would not have been seen, and nothing was edited here.
+
+**Large files, stored whole:** 38 files of 24,000 to 141,000 tokens from 12 projects, with four other files beside each. 404 of 421 answers were right with stored files, 402 with plain text. With the files above 85,000 tokens it was 76 of 79, and 93 of 98 with plain text.
 
 ## Everyday work, timed fairly
 

@@ -6,7 +6,7 @@
 
 | Engine | Files stored and joined | Last tested by us |
 |---|---|---|
-| [Flare, our fork](#flare) | **Yes** | December 26, 2026, real model, RTX PRO 6000 Blackwell Max-Q. Version: `1e61ea8d` |
+| [Flare, our fork](#flare) | **Yes** | December 26, 2026, real model, RTX PRO 6000 Blackwell Max-Q. Version: `1e61ea8d`. The newest, `c25de09c`, in shorter runs on December 27 |
 | [PyTorch](#pytorch) | Yes | early December, small models. On December 25, 2026 only whether it runs, with `transformers` 5.19 |
 | [llama.cpp, our patch](#llamacpp) | Yes, tested with the old rule only | early December, real models, RTX PRO 6000 Blackwell. Version: the patch fits release `b13642` |
 | [vLLM](#vllm) | Not public | December 23, small model with random weights, RTX 5090. Version: 0.36.0rc1, unpatched |
@@ -27,9 +27,9 @@
 
 **Needs.** About 23 GB on the card for the model. A lookup table of 20.5 GB, in memory with `--embedding-table-storage ram`, or mostly on disk with `--embedding-table-storage hybrid --embedding-table-cache-size 4G`. Then new text is read more slowly. The build takes 18 minutes of processor time (1 minute 47 seconds with 128 threads) and 1.5 GB of disk.
 
-**A card of 32 GB, as far as we can tell.** We have none. We limited the server on our 96 GB card to 29.5 GiB (December 26, 2026). What fills the card there is not the text of the files: every stored file also keeps a model state of 71 MiB, as much as 6,800 tokens. Few large files fit better than many small ones. More files can be loaded; KVDeck then moves the longest unused ones to the computer's memory and says so.
+**A card of 32 GB, as far as we can tell.** We have not run Flare on one. We limited the server on our 96 GB card to 29.5 GiB (December 26, 2026). What fills the card there is not the text of the files: every stored file also keeps a model state of 71 MiB, as much as 6,800 tokens. Few large files fit better than many small ones. More files can be loaded; KVDeck then moves the longest unused ones to the computer's memory and says so.
 
-**`--kv-cache-extend`: leave it `off`.** With it those states lie in the computer's memory. The answers stay the same (the same tokens in 4 of 4, the stored files equal byte for byte in 6 of 6), and 48 questions over 45 files took 14 seconds in the one run with it, against 33 to 48 in three without. But two things speak against it. Until December 26, 2026 the server could end by itself: a page that a stored file shared with another text was moved and then given to somebody else. That happened in 2 of 2 runs, at the first question after an edit; it is repaired in our Flare since commit b3e165be. And with more files than the card holds it is slow at times: storing one file took up to 9.6, 21.2 and 36.3 seconds in one run and 109.7 in another, instead of about one, and a question then waited up to 148 seconds for its first word. Flare's own default, `auto`, does nothing while the card has room for one full conversation, so on such a card it is as good as off.
+**`--kv-cache-extend`: leave it `off`.** With it those states lie in the computer's memory. In a small check the answers were the same (token for token in 4 of 4, the stored files equal byte for byte in 6 of 6), and 48 questions over 45 files took 14 seconds in the one run with it, against 33 to 48 in three without. With 80 files in the computer's memory 104 of 106 answers were right, and 103 with all on the card (December 27, two runs each). But two things speak against it. Until December 26, 2026 the server could end by itself: a page that a stored file shared with another text was moved and then given to somebody else. That happened in 2 of 2 runs, at the first question after an edit; it is repaired in our Flare since commit b3e165be. And with more files than the card holds it is slow at times: with 130 files, storing one took up to 110 seconds on December 26 and 158 on December 27, instead of about one, because the server read all the text in front again, and a question then waited up to 148 seconds for its first word. With 80 files, the first word right after five new files came after 15 seconds in the middle instead of 4. Flare's own default, `auto`, does nothing while the card has room for one full conversation, so on such a card it is as good as off.
 
 ## PyTorch
 
@@ -57,7 +57,7 @@ Our patch adds storing and joining to llama.cpp, and [`backends/llama_cpp/`](../
 
 **Tested** in early December with Qwen4-35B-A3B and Qwen3.8-27B on an RTX PRO 6000 Blackwell: [15 of 15 checks](LLAMA_CPP_FLARE_PARITY_PLAN.md), and the coding benchmarks in the [record of December](EARLY_DECEMBER.md#external-codebench-suites).
 
-**Behind.** On December 22 we [changed how files are stored](journey/how-a-perfect-law-fell.md). KVDeck uses the new rule with this server too, but that is covered by unit tests only. No model has been asked. Its speed was never compared fairly either: older tables put it beside Flare with other weights, and Flare wrote with draft tokens.
+**Behind.** On December 22 we [changed how files are stored](journey/how-a-perfect-law-fell.md). KVDeck uses the new rule with this server too, but no full model has been asked with it. There are unit tests, and one try with a tiny model (below). Its speed was never compared fairly either: older tables put it beside Flare with other weights, and Flare wrote with draft tokens.
 
 **To build it** you patch llama.cpp yourself: [steps](../backends/llama_cpp/README.md#build). On December 25 the build worked for the processor. With the same tiny model a file was stored and joined, and an answer came back, again a wrong one. The large model was not run.
 

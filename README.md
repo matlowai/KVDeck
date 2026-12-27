@@ -1,6 +1,6 @@
 # KVDeck
 
-**KVDeck keeps the files of your project loaded in a model's KV cache, each as a piece of its own.** Edit a file, and that file is read again, not everything behind it. Files can come and go.
+**KVDeck keeps the files of your project loaded in a model's KV cache, each as a piece of its own.** Edit a file, and that file is read again. In a large project you do not wait until everything behind it has been read too. Files can come and go.
 
 An ordinary prompt cache (prefix cache) is one long strip. A change near the start costs a new reading of all that follows. KVDeck stores each file as a piece and joins the pieces for every question. A piece can be replaced, moved, parked in the computer's memory and brought back. Several agents in the same project can use the same pieces.
 
@@ -18,7 +18,7 @@ It does this for a chat and a coding agent, in the browser and in the terminal.
 
 *Asked through KVDeck itself, without the browser, on our Flare server with Qwen4-35B-A3B and an RTX PRO 6000 Max-Q, December 26, 2026. Middle values, one seed. The prompt cache had read exactly these files before. In the slowest repository KVDeck needed 0.65 seconds with 150,000 tokens. [The whole test](docs/journey/real-codebases.md#prepared-files-through-the-whole-program).*
 
-**If the same files stay unchanged and in the same order, an ordinary prompt cache is the better choice. KVDeck is for files that come, go and change.** Loading 150,000 tokens takes 11.5 seconds. That pays after two questions against reading anew, and never against a cache whose files do not change.
+**If the same files stay unchanged and in the same order, an ordinary prompt cache is the better choice. KVDeck is for files that come, go and change.** Loading 150,000 tokens takes 11.5 seconds. In this test that paid after two questions against reading anew, and never against the cache.
 
 **When a file does change:** eight agents share a project of about 150,000 tokens. Seconds until all eight have begun to answer / until all are done:
 
@@ -32,11 +32,11 @@ It does this for a chat and a coding agent, in the browser and in the terminal.
 
 *Bold: sooner than every other way in the row, by bars that were set before the test. Mean of six public projects, through KVDeck itself, Qwen4-35B-A3B, RTX PRO 6000 Max-Q, December 26, 2026. In the second row it is the longest of the eight waits. Right answers were level. [The test, also with 60,000 tokens](docs/journey/real-codebases.md#eight-agents-through-the-whole-program).*
 
-**So the earlier in the project an edited file stands, the more KVDeck gains. If only the last file changes, or none, the prompt cache is sooner.**
+**So in this test the earlier in the project the edited file stood, the more KVDeck gained. When only the last file changed, or none, the prompt cache was sooner.**
 
-**Are the answers as good?** As far as we can see, nearly. In the test above 178 of 180 were right with KVDeck, 176 with the prompt cache, 177 read anew: no difference to be seen. On seven whole projects with edits and swapped files it was 996 of 1,080, and 1,008 with plain text. [How we tested](docs/journey/real-codebases.md), and [where it goes wrong](#what-can-go-wrong).
+**Are the answers as good?** As far as we can see, nearly. With prepared files (the first table) 178 of 180 were right with KVDeck, 176 with the prompt cache, 177 read anew. With eight agents it was 559 of 576, and 552 with the prompt cache. Asked at the model server itself, with 102,000 to 767,000 tokens loaded, 226 of 240 with stored files and [227 with plain text](docs/journey/real-codebases.md#large-projects-and-large-files). On seven whole projects with edits and swapped files it was 996 of 1,080, and 1,008 with plain text. [How we tested](docs/journey/real-codebases.md), and [where it goes wrong](#what-can-go-wrong).
 
-**Compared with CacheBlend, we are level.** In our first test it looked worse: 413 of 560 right, against our 508 and 529 with plain text. The cause was a mask in LMCache 0.3.10 that let tokens being read again see the text after them. Others had reported it before us. With our repair CacheBlend gets 508 too (Qwen3-8B, one run). When every file is stored alone and joined later, the repaired one got 263. Our pieces are stored behind their neighbours instead, so they need an order, and repairs when it changes. [The comparison](docs/journey/cacheblend.md).
+**Compared with CacheBlend, we are level.** In our first test it looked worse: 413 of 560 right, against our 508 and 529 with plain text. The cause was a mask in LMCache 0.3.10 that let tokens being read again see the text after them. Others had reported it before us. With our repair CacheBlend gets 508 too (Qwen3-8B, one run). When every file is stored alone and joined later, the repaired one got 263. Our pieces are stored behind their neighbours instead. On Qwen4-35B-A3B they can then be put in a new order without reading anything again: 92.1% right, as with plain text. On Qwen3-8B a new order cost 12 points. A file that leaves or changes can make a repair necessary. [The comparison](docs/journey/cacheblend.md).
 
 ## Which engine
 

@@ -7,7 +7,7 @@
 | Date | December 22, 2026 |
 | Models | Mostly Qwen4-35B-A3B. Inkling 2 Mini and Muse Glimmer 1.5 30B in one test each |
 | Engines | Flare, and PyTorch for the looks inside |
-| Sizes | Up to 6,528 tokens per file for the new rule |
+| Sizes | Up to 6,528 tokens per file for the new rule. Larger ones since: [December 24](real-codebases.md#large-projects-and-large-files) |
 | Runs | See the page behind each link |
 
 [Back to the short story](README.md)
@@ -27,17 +27,17 @@ Compiling each file behind other files of the project, the loaded ones above all
 
 - **On four whole projects, with files swapped in from ordinary RAM, edited and removed, bricks answered 439 of 480 questions and normal reading 441.** Questions that compare several files, like "which of these four has the most functions?", are among them. One run per project, thinking on. [The scores](real-codebases.md)
 - The conditions: each file is compiled behind the ones before it (since December 26 [some that have left](how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again) may be among them), and the first page [says nothing misleading about the files](how-a-perfect-law-fell.md#the-second-fault-our-own-map).
-- After an edit, only the changed file is compiled.
+- After an edit, the changed file is compiled at once. Since December 26 those behind it [go along as text or wait](how-a-perfect-law-fell.md#right-after-a-commit).
 - Law 10, "the same text in front of every brick", is wrong on three models.
 
 ## What we cannot say
 
 | Question | State |
 |---|---|
-| Can a brick be compiled alone and used with any neighbours? | **Probably not fully.** Our best try gets facts nearly perfect, but [fails at quoting](what-did-not-work.md#still-running-made-up-files-that-are-taken-away) and at questions through all files. A little knowledge of the neighbours [may be enough](echo-chain.md) |
-| Does a workspace larger than what is loaded work, with bricks swapped in from ordinary RAM? | **Yes, in a first test.** 171 of 173 answers were right when a needed file had been swapped out and came back, the same as normal reading. [Details](real-codebases.md). Speed, and the Studio page itself, are still open |
-| What happens with larger files? | **Open.** The new rule was tried up to 6,528 tokens per file, most other tests used 1,024 or fewer |
-| What happens when the *first* file of a workspace is removed? | **A fault that Studio now repairs.** Values were right after removals. But a brick cannot quote wording that it shared with the removed file. Studio now compiles such bricks again, or sends them as text while it does. [Before and after](how-a-perfect-law-fell.md#when-a-file-leaves) |
+| Can a brick be compiled alone and used with any neighbours? | **Probably not fully.** Our best try gets facts nearly perfect, but [fails at quoting](what-did-not-work.md#still-running-made-up-files-that-are-taken-away) and at questions through all files. A little knowledge of the neighbours [may be enough](echo-chain.md). The danger is a name that another loaded file sets too: there, files stored alone lost 34 points, with names of their own 1 (81 questions each, December 25). A [trained add-on](what-did-not-work.md#a-trained-add-on-good-in-small-sets-not-yet-in-large-ones) closes the gap in small sets, not yet in large ones |
+| Does a workspace larger than what is loaded work, with bricks swapped in from ordinary RAM? | **Yes, in a first test.** 171 of 173 answers were right when a needed file had been swapped out and came back, the same as normal reading. [Details](real-codebases.md). Through KVDeck itself, on December 23: 58 of 60 right with room for about ten of 16 files, 59 when nothing had to move. Every question named another file, so files moved all the time, and a question took 15.9 seconds in the middle instead of 4.7 |
+| What happens with larger files? | **As good as normal reading,** since December 24: 404 against 402 of 421 with files of 24,000 to 141,000 tokens, each stored whole. [Details](real-codebases.md#large-projects-and-large-files) |
+| What happens when the *first* file of a workspace is removed? | **A fault that Studio now repairs.** Values were right after removals. But where files look alike, a brick often could not quote wording that it shared with the removed file. Studio now compiles such bricks again, or sends them as text while it does. [Before and after](how-a-perfect-law-fell.md#when-a-file-leaves) |
 | How good are bricks on ordinary codebases, taken as they are? | **As good as normal reading in a first test** of [four projects](real-codebases.md), one run each |
 | And without thinking? | **Weaker.** "Which file has the largest value?", after the largest was taken out: 35 of 83, normal reading 49 of 83 |
 | Other models? | **The same fault in all four that got hard questions,** also in Qwen3-8B, which has attention only. [The numbers](other-models.md). **Open** for Gemma 4, Qwen2.5 and Llama 3. Muse still mixes up file order |

@@ -60,7 +60,7 @@ With thinking off and only the first answer word counted, the old bricks went fr
 
 On questions like "which file holds this value?" it made things worse, 4 of 8 against 8 of 8. Those questions name no file, so the gate picked a wrong one. (Each arm had about three minutes. Answers that ran out of time count as wrong.)
 
-A cousin of the gate turns down the stored keys of the files that are not asked for. It was perfect in four kinds of test with thinking off. We have not tried it on old bricks with thinking on, and it has the same weak spot: somebody must know which file is meant. **Open.**
+A cousin of the gate turns down the stored keys of the files that are not asked for. It was perfect in four kinds of test with thinking off. With thinking on, old bricks went from 24 to 52 of 64 (two sets of 32 questions, in PyTorch), and normal reading got 64. Each arm had about 80 seconds, and answers cut off by that count as wrong. So it helps a lot and is no full cure. It has the same weak spot: somebody must know which file is meant. **Open.**
 
 ## Made-up twins that make the model brood
 
@@ -114,7 +114,7 @@ The first run decides, and the limit was written down before it: the main way ma
 
 There is little time to win as well. After an edit the next question can start after 0.18 seconds already, because KVDeck reads the rest quietly. The patch alone took 0.06.
 
-A fair second try needs a server that can join the pieces into one brick again. Ours cannot do that yet.
+A fair second try needs a server that can join the pieces into one brick again. Ours cannot do that yet. It can swap pages in files that are already joined, but that does not give one stored file with a state of its own.
 
 ## The filler that spoiled a morning
 
@@ -147,3 +147,19 @@ The facts are there and the wording is gone. The model gives the gist and makes 
 Our guess: when a brick has already seen the same words in front of it, it stores something like "same as before". Take "before" away, and the note points at nothing. The new rule has the same problem. We compiled four look-alike sheets one behind the other and then left out the first two: 0 of 12 paragraphs were copied right, against 14 of 14 with normal reading. With all four in place it copied 20 of 20. Real library files kept their wording, 24 of 24.
 
 These are small numbers from a test that is still running. We give no verdict yet.
+
+## A trained add-on: good in small sets, not yet in large ones
+
+*December 23 and 24, 2026. Qwen4-35B-A3B in PyTorch, one training each. Not public and not in KVDeck.*
+
+A model can learn to store a file alone. We trained a small add-on (a LoRA) that is switched on only while a file is stored. The unchanged model then answers. [SemPIC](https://arxiv.org/abs/2607.28069) described this way before us.
+
+| Right | Questions | Normal reading | Stored alone | Stored alone, with the add-on |
+|---|---:|---:|---:|---:|
+| First add-on, four files at a time, two projects it was not trained on | 161 | 140 | 75 | **142** |
+| The same, files in another order | 161 | 138 | 81 | **139** |
+| Second add-on, a broad mix | 469 | 376 | 246 | 324 |
+| Of these, ordinary code with one to five files | 62 | 54 | 42 | 55 |
+| Of these, six to twelve files | 90 | 58 | 22 | 29 |
+
+So in small sets it closes the gap, and over the broad mix 60% of it. With many files, and with lists and counts above all, it stays far behind. The questions of the first two rows are of the kinds that it was trained on. It has not been tried in our engine yet.

@@ -95,7 +95,7 @@ These are two different faults. A neutral first page does not save the old law: 
 
 ## What we do now
 
-KVDeck Studio compiles each new file behind the files that are already loaded. Since December 26 [some that have left](#one-new-file-and-everything-was-read-again) may stand there too. After an edit, only that file is compiled again. The price:
+KVDeck Studio compiles each new file behind the files that are already loaded. Since December 26 [some that have left](#one-new-file-and-everything-was-read-again) may stand there too. After an edit, that file is compiled again at once. Those stored behind it go along as text or wait for a quiet moment ([right after a commit](#right-after-a-commit)). The price:
 
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - Files are compiled one after another. Since December 22 the files in front are read once, and not again for every brick: 45,820 tokens instead of 232,929 for eight real files.
@@ -108,7 +108,7 @@ The terminal program and the file watcher followed on December 23. The `kvdeckd`
 
 ## When a file leaves
 
-A brick stores wording that also stood in front of it as "the same as before". Take the file in front away, and the wording cannot be quoted any more. Facts are not hit.
+A brick stores wording that also stood in front of it as "the same as before". Take the file in front away, and the wording often cannot be quoted exactly any more, above all where files look alike. Facts are not hit.
 
 Since the afternoon of December 22, Studio looks for this. When a file leaves, or an edit removes the wording, every brick that shared at least 16 words in a row with it is compiled again. Until December 24 a question waited two seconds for that, and what was not ready went along as plain text. Now it waits only for a compile that is already running. The rest goes along as text and is compiled after the answer. After five questions without a pause, the next one waits up to two seconds, as before. If the file comes back, the old version of the brick is still there.
 
@@ -324,7 +324,7 @@ Right answers in these sessions, of 210: 195, 196 and 195 on December 22, and 19
 **What we tried:**
 
 - **New files last.** The same loaded files in front, but the newest at the end. The 20 questions then took 794 seconds of storing. We had asked for a third of the time, so we dropped it. A file that came back still wanted its old text in front, and the server no longer had it.
-- **Behind the stored pieces themselves,** without any text. It read nothing again, but it needs a change in the model server, and right after a commit its answers were not surely as good. It stays in the drawer.
+- **Behind the stored pieces themselves,** without any text. In our trial version of the model server, with 440,000 tokens loaded, six files stored one at a time took 0.09 to 0.77 seconds each. Nothing in front was read again. In the ordinary way they took about 20 seconds. Behind text that the server had read last it was 0.2 seconds for three of the six and 20 for the other three, because the full card had dropped that text. KVDeck cannot do this yet: we are bringing it into the engine now. [What we know of the answers](#behind-the-pieces-the-answers).
 - **Behind the text that the server read last.** 292 and 281 seconds in two runs. In KVDeck as it is released, where files stay loaded, 150 seconds in place of 395 (19 questions, one run each). This is what KVDeck does now.
 
 **How it works.** KVDeck knows what the server read last, and puts the new file behind it, even if some of those files have left since. It cuts that text before the first file that has changed, that you have hidden or forgotten, or that has left and has wording in common with the new file. Loaded files that are missing in it are put behind it. Text of files that have left may be about a third as long as that of the loaded files. Above that the text is cut too, and the rest is read once more.
@@ -341,13 +341,25 @@ The seconds are the middle of 28 rounds each. In one session through Studio with
 
 **What it costs, and what we do not know:**
 
-- **Now and then everything is still read once.** In 3 of the 56 rounds a new file had wording in common with one that had left, and storing took 9 to 31 seconds. The server may also drop that text when it needs the room, and KVDeck does not hear of it.
+- **Now and then everything is still read once.** In 3 of the 56 rounds a new file had wording in common with one that had left, and storing took 9 to 31 seconds. The server may also drop that text when it needs the room, and KVDeck does not hear of it. Storing behind the pieces themselves would not depend on that text.
 - **The limit of a third came after the test,** because above it we had tested next to nothing. Reckoned on the same rounds it would have cut three times, all with 150,000 tokens loaded, at about five seconds each.
 - **The weakest place** were new files in the smaller decks after 20 files had left: 6 points fewer right than before. With so few questions that can be chance. It is also the place nearest to the limit.
 - **Only facts asked by name were counted.** In the 20 questions about the game, free answers held 1.4 false side statements each, before 1.05. That can be chance too, and we did not ask again.
 - **Right answers were not counted** with several people at once, with a changed file in front, with files that come back, or in long conversations. That the program does the right thing there is tested without a model, and in a few short sessions with one.
 - **A new file can remember something of files that had left before it came.** Hide or forget such a file, and all that was read behind it is stored again with the next question. In that session the question waited 26 seconds for it.
 - **`kvdeck chat` in the terminal does the same,** by the same code, since later that day. In one session with 400,000 tokens loaded, the first new file after two had left took 1.6 seconds instead of 19.5. Two things are stricter there: the text of a file that has left stands in front of a new one only while the file on your disk still has every line of it, and a file taken out of the project leaves no text behind for the next new one. Right answers were not counted there again.
+
+### Behind the pieces: the answers
+
+*December 25, 2026. Asked at the trial server directly, not through KVDeck. Small decks of about 9,000 tokens, Qwen4, thinking on, two seeds.*
+
+| Right | Plain text | Stored as KVDeck did then | Behind the pieces |
+|---|---:|---:|---:|
+| A name that another loaded file sets too | 182 of 200 | 173 | 178 |
+| A value from a file that has left (right: "not loaded") | 120 of 120 | 120 | 120 |
+| Which files hold the old or the new line, after a commit | 157 of 168 | 158 | 153 |
+
+The first two rows met the bars that we had set before. Behind the text read last, as KVDeck does it now, they had 181 and 119 right. The last one is open: 2.4 points behind plain text, and the range goes from 8.7 fewer to 5.6 more. The seconds above come from a large deck and these answers from small ones, so right answers in large decks are the next thing to test.
 
 ## After a branch switch: a way that we put back
 
