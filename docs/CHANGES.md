@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **An agent in the browser uses the tools of a workspace with its own rights.** It could open a hidden file on the page and write comments in your name. Now hidden files are not there for it, and what changes something asks you first, also in a workspace that somebody else has made.
 - **Long commands of Pi are not broken off any more.** Pi gives up on a call after 60 seconds without a word, and that ended the command that you had allowed. KVDeck now gives a sign of life every 15 seconds.
 - **An agent can take out a file that it has pinned itself.** It stayed loaded before, as if it were yours. And an agent that names a folder is told that it is one.
 - **Agents can write empty files, and change several lines at once in files with the line ends of Windows.** Both were refused. The file keeps its line ends.

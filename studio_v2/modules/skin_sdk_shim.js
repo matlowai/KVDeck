@@ -168,7 +168,7 @@ export function createSkinSdkShim({
       return;
     }
     try {
-      const result = await entry.handler(args || {});
+      const result = await entry.handler(args || {}, "The model");
       emitLocal("webmcp_executed", { call_id, name, arguments: args, result });
       await requestJson("/api/studio/webmcp/result", {
         method: "POST",

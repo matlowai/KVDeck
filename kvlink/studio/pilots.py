@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_meant, shown_name
@@ -30,11 +30,12 @@ from kvlink.studio.key_texts import KeyTexts, hides_keys
 from kvlink.studio.mcp_connector import AGAIN, BY_AGENT, CALL, EVERY, KEY, NAME, OUTSIDE, PASS, PROGRAM, RETURNS, WHO, notices_folder
 from kvlink.studio.coding_tools import _sha256_text
 from kvlink.studio.pilot_actions import ASK, NO, NOT_THERE, PERSON, YES, Party, look
-from kvlink.studio.pilot_rights import ASKS, ME, PAGE, Rights
-from kvlink.studio.pilot_work import Helper, No, Question, Running, Wish, Work
+from kvlink.studio.pilot_rights import ASKS, ME, PAGE, SESSION, Rights
+from kvlink.studio.pilot_work import Helper, No, Question, Running, Wish, Work, plain
 
 ONE_PIECE = 40_000  # characters of one result: Claude Code puts results of more than 50,000 into a file instead of showing them
 ALIVE_S = 15.0  # so often a call that says nothing gives a sign of life
+MAY_USE = "kvdeck/may_use"  # the page asks this for an agent, before a tool of the open workspace runs with the person's token
 PASS_S = 3600.0  # a pass older than this is renewed at its next use; the connector looks at the note again by itself
 NAMES = {"claude-code": "Claude Code", "codex-mcp-client": "Codex", "antigravity": "agy", "pi": "Pi"}  # what programs call themselves
 SKINS = next(a for a in pilot_actions.ACTIONS if a["name"] == "kvlink_switch_workspace")["arguments"]["workspace"]["enum"]
@@ -271,6 +272,9 @@ class Pilots(Work):
         out: dict[str, Any] = {"jsonrpc": "2.0", "id": body.get("id")}
         if method == "tools/list":
             return {**out, "result": {"tools": pilot_actions.tools()}}
+        if method == MAY_USE and agent.kind == "page agent":
+            why = self._may_use(agent, str(params.get("name") or ""), str(params.get("risk") or ""), params.get("arguments") or {})
+            return {**out, "error": {"code": -32000, "message": why}} if why else {**out, "result": {"name": agent.name}}
         if method != "tools/call":
             return {**out, "error": {"code": -32601, "message": f"Method not found: {method}"}}
         token, n, last, one, over = (params.get("_meta") or {}).get("progressToken"), 0, "", threading.Lock(), threading.Event()
@@ -306,6 +310,49 @@ class Pilots(Work):
             with self._lock:
                 self._calls.pop(call, None)
         return {**out, "result": {"content": [{"type": "text", "text": why}], "isError": True}}
+
+    def _may_use(self, agent: Party, name: str, risk: str, arguments: Mapping[str, Any]) -> str:
+        """Why an agent in the browser may not use this tool of the open workspace. Empty: it may. This one place decides for every workspace, also for one
+        that somebody else has made: a tool asks the person if it changes something (`risk`, as it says itself), or if the rules do not know it as harmless.
+        A hidden file is not there, whatever the argument is called."""
+        k, tier = self.k, self.k.guardrails.get_webmcp_tier(name)
+
+        def words(value: Any) -> Iterator[str]:
+            if isinstance(value, (Mapping, list)):
+                for v in value.values() if isinstance(value, Mapping) else value:
+                    yield from words(v)
+            elif isinstance(value, str) and 0 < len(value) < 4096:
+                yield value.strip().removeprefix("file://")
+
+        def no() -> str:
+            if tier == "deny":
+                return f"The person has switched off `{name}` for agents."
+            if agent.trust == ME:
+                return ""
+            view = self.view(agent)
+            hidden = any(w and os.path.exists(k.workspace_root / w) and not k.model_may_see(self._name(w), view) for w in words(arguments))  # not Path.exists: it fails at a long text
+            return NOT_THERE if hidden or k._check_tool_arguments_under_view(name, arguments, view) else ""
+
+        why, said, over = no(), [False], threading.Event()
+        if not why and agent.trust == ASKS and (tier == "confirm" or not risk.startswith(("read", "kv"))):
+            def answered(yes: bool, for_all: bool, by: str) -> None:
+                said[0] = yes
+                if yes and for_all:
+                    self.choose(agent.id, SESSION)
+                over.set()
+
+            self._pilot(agent)["at"] = round(time.time(), 3)
+            self._show()
+            body = json.dumps(arguments, ensure_ascii=False, indent=1)
+            asked = k.ask_the_person(f"agent.{name}"[:80], {"by": agent.id, "action": name, "text": body}, {
+                "title": f"{agent.name} wants to use {plain(name)}", "body": plain(body), "note": "It is a tool of the open workspace.", "all": "Yes for this session", "from": agent.id}, answered)
+            while not over.wait(1.0):  # a page has no line that ends with it, so it is looked at
+                if self._closing or not self._page_is_here(agent.id):
+                    k.take_question_back(asked)
+                    break
+            why = no() if said[0] else f"{PERSON.name.capitalize()} said no. It was not done."
+        self._record(name, "", NO if why else YES, why, agent)
+        return why
 
     def cancel(self, who: str, call: str) -> None:
         with self._lock:

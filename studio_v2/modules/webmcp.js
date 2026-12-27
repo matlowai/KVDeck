@@ -5,6 +5,7 @@
  * `ui.*`, `kv.*`) tools onto native `document.modelContext ?? navigator.modelContext`.
  */
 import { clientId, createCockpitTools } from "./cockpit_tools.js";
+import { createAgent } from "./agent_pass.js";
 import { api } from "./api_client.js";
 import { escapeHtml, showToast } from "./utils.js";
 
@@ -112,31 +113,10 @@ export function createWebMCPController({ cockpit } = {}) {
 
   const core = createCockpitTools({ cockpit, normalize: normalizeToolResultForMCP });
   let actions = []; // the table of Studio, the same as for `kvdeck mcp` (`pilot_actions.py`)
-  let agentPass = null;
+  const agent = createAgent(clientId);
 
-  /** An agent that calls a tool of the page is an agent for Studio too: it goes with a pass of its own, never with the person's token. */
-  async function askStudio(method, params) {
-    for (const again of [true, false]) {
-      agentPass ||= api.agentPass(clientId);
-      try {
-        const said = await api.asAgent((await agentPass).pass, clientId, { jsonrpc: "2.0", id: 1, method, params });
-        if (said.error) throw new Error(said.error.message);
-        return said.result;
-      } catch (err) {
-        if (err.status !== 403 || !again) throw err;
-        agentPass = null; // it lasts an hour, and ends with Studio
-      }
-    }
-  }
-  async function callAsAgent(name, args) {
-    try {
-      return await askStudio("tools/call", { name, arguments: args });
-    } catch (err) {
-      return { content: [{ type: "text", text: `KVDeck did not answer: ${err.message}` }], isError: true };
-    }
-  }
   async function loadActions() {
-    actions = (await askStudio("tools/list", {})).tools;
+    actions = (await agent.ask("tools/list", {})).tools;
     return mirrorToNativeWebMCP();
   }
 
@@ -147,7 +127,7 @@ export function createWebMCPController({ cockpit } = {}) {
         ...t,
         risk: t.annotations.readOnlyHint ? "read_ui" : "mutate",
         annotations: { ...t.annotations, untrustedContentHint: true },
-        execute: (args) => callAsAgent(t.name, args || {}),
+        execute: (args) => agent.call(t.name, args || {}),
       })),
     ];
   }
@@ -162,7 +142,8 @@ export function createWebMCPController({ cockpit } = {}) {
       annotations: { readOnlyHint: String(t.risk || "read_ui").startsWith("read"), consequentialHint: !String(t.risk || "read_ui").startsWith("read"), untrustedContentHint: false },
       async execute(args) {
         const check = checkArgs(this.inputSchema, args);
-        return normalizeToolResultForMCP(check.ok ? await t.handler(args || {}) : check);
+        if (!check.ok) return normalizeToolResultForMCP(check);
+        return agent.use(t.name, t.risk || "", args || {}, async (by) => normalizeToolResultForMCP(await t.handler(args || {}, by)));
       },
     }));
     return [...buildCanonicalTools(), ...mappedSkin];

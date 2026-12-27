@@ -67,6 +67,9 @@ async function apiFetch(url, { method = "GET", body = undefined, privileged = fa
   return data;
 }
 
+/** For the tools that `webmcp_bridge.js` offers to an agent in the browser. */
+export const agentPass = (tab) => apiFetch("/api/studio/agent_pass", { method: "POST", body: { tab } });
+
 /** For the page itself, not for skins (`kept_by_undo.js`, `forget_file.js`): the list can name files that are hidden from models, and
  *  what is forgotten does not come back. */
 export const keptCalls = {
@@ -177,7 +180,7 @@ export function createStudioSDK() {
       return;
     }
     try {
-      const result = await entry.handler(args || {});
+      const result = await entry.handler(args || {}, "The model");
       emitLocal("webmcp_executed", { call_id, name, arguments: args, result });
       await apiFetch("/api/studio/webmcp/result", {
         method: "POST",

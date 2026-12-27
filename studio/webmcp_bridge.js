@@ -109,6 +109,16 @@ export function initWebMCPAndCompanionKB({
   let guidePrevFocus = null;
   let kbPinnedReceipt = null;
 
+  let agent = null;
+  /** What names or loads files goes through the way in for agents, as on the page /v2/. */
+  async function asAgent(name, args) {
+    if (!agent) {
+      const [{ createAgent }, { agentPass }] = await Promise.all([import("/v2/modules/agent_pass.js"), import("/studio-sdk.js")]);
+      agent = createAgent(globalThis.crypto?.randomUUID?.() || "old-page", agentPass);
+    }
+    return agent.call(name, args);
+  }
+
   function buildUnifiedTools() {
     return [
       {
@@ -136,8 +146,7 @@ export function initWebMCPAndCompanionKB({
         inputSchema: { type: "object", properties: {} },
         annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
         async execute() {
-          const pkt = voiceWizardCtrl ? voiceWizardCtrl.describeCurrentView() : { summary: "KVDeck Studio active." };
-          return normalizeToolResultForMCP({ ok: true, packet: pkt });
+          return asAgent("kvlink_describe_view", {});
         },
       },
       {
@@ -146,17 +155,7 @@ export function initWebMCPAndCompanionKB({
         inputSchema: { type: "object", properties: {} },
         annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false },
         async execute() {
-          const st = (typeof getState === "function" ? getState() : null) || {};
-          return normalizeToolResultForMCP({
-            ok: true,
-            busRevision: st.busRevision || 1,
-            activeBricks: (st.activeBricks || []).map((b) => ({
-              id: b.id,
-              file: b.file,
-              tier: b.tier,
-              tokens: b.tokens,
-            })),
-          });
+          return asAgent("list", {});
         },
       },
       {
@@ -197,8 +196,7 @@ export function initWebMCPAndCompanionKB({
               busRevision: curRev,
             });
           }
-          const res = await sdk.kv.mountFile(args.path, args.tier || "T1");
-          return normalizeToolResultForMCP({ ok: true, mounted: res });
+          return asAgent("load", { path: args.path });
         },
       },
       {

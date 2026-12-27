@@ -252,6 +252,8 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
             "kv.commit_turn",
             "book.open_scene",
             "book.highlight_passage",
+            "graph.focus_node",
+            "graph.filter_kind",
             "book.toggle_corkboard",
             "book.focus_scene",
             "book.open_character_card",

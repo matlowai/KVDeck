@@ -4153,8 +4153,8 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
         },
         required: ["path", "text"],
       },
-      risk: "read_ui",
-      async handler({ path, text, start_line, end_line, quote, category, author }) {
+      risk: "write_ui",
+      async handler({ path, text, start_line, end_line, quote, category, author }, by) { // `by`: the agent that calls it
         const targetPath = String(path || currentScene?.path || "").trim();
         if (!targetPath) return { ok: false, error: "path is required" };
         const res = await sdk.comments.add({
@@ -4164,7 +4164,7 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
           endLine: end_line ?? null,
           quote: quote || "",
           category: category || "continuity",
-          author: author || null,
+          author: by || author || null,
         });
         await refreshAllCommentCounts();
         if (currentScene && currentScene.path === targetPath) {
