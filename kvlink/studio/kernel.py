@@ -10851,7 +10851,7 @@ class StudioKernel:
                 pre_rev = self.bus_revision
                 fast_key_prefix = (
                     id(self.adapter),
-                    plan.adapter.registry_revision if plan else None,
+                    getattr(plan.adapter if plan else self.adapter, "registry_revision", None),
                     model_id or getattr(self.adapter, "_last_model_id", ""),
                     _content_hash(eff_sp_for_key),
                     eff_view.principal,
@@ -19062,6 +19062,8 @@ class StudioKernel:
 
         norm_type = str(adapter_type or "").strip().lower()
         clean_url = validate_backend_url(base_url)
+        if max_tokens is None:  # another model is no reason to change what the person has set
+            max_tokens = getattr(self, "default_max_tokens", None)
         eff_max_tokens = enforce_thinking_max_tokens(max_tokens)
         clamped_from_floor = max_tokens is not None and int(max_tokens) < MIN_THINKING_MAX_TOKENS
 
@@ -19111,6 +19113,8 @@ class StudioKernel:
             self.default_max_tokens = eff_max_tokens
             self._active_helios_ids.clear()
             self._active_brick_keys.clear()
+            in_memory = set(self._in_memory)
+            self._in_memory.clear()
             # Stored KV belongs to the server that made it. The bricks stay; the new server reads their text.
             for b in (*self.active_bricks, *self.vault_bricks.values()):
                 b["residency"] = "TEXT_ONLY"
@@ -19118,9 +19122,11 @@ class StudioKernel:
                     b.pop(key, None)
             self.bus_revision += 1
 
-        self.kept.clear()
-        if isinstance(previous, HeliosAdapter):
+        if isinstance(previous, HeliosAdapter):  # before the books are cleared: they say what another KVDeck of this person still uses there
             previous.release_reader(self)
+            if in_memory:
+                previous.drop_now(None, in_memory)
+        self.kept.clear()
         health = self.adapter.health()
         if health.get("live"):
             self._try_sync_kv_nonfatal()
@@ -19195,10 +19201,10 @@ class StudioKernel:
             _protocol_for_family,
             build_available_platoear_adapters,
             infer_hidden_size_for_model,
-            probe_backend_endpoint,
             select_best_platoear_adapter,
             validate_lan_url,
         )
+        from kvlink.os_core.backend_discovery import model_at_home
 
         if actor != "human":
             raise PermissionError("Backend selection requires human principal")
@@ -19230,14 +19236,19 @@ class StudioKernel:
         ).strip()
         clean_backend_url = validate_lan_url(raw_backend_url, field_name="backend_url")
 
+        there = model_at_home(clean_backend_url)
+        if not there.answers:  # a choice that cannot answer would take the place of one that can
+            raise ValueError(f"No model server answers at {clean_backend_url}. Start it and choose it again. Nothing was changed.")
         model_id = str(
             data.get("model_id")
             or data.get("default_model")
             or (preset.get("model_id") if preset else "")
-            or next(iter(probe_backend_endpoint(clean_backend_url)["models"]), "")
+            or there.name
         ).strip()
         if not model_id:
-            raise ValueError(f"{clean_backend_url} does not say which model it has. Start it, or name the model.")
+            raise ValueError(f"{clean_backend_url} does not say which model it has. Name the model.")
+        if adapter_type not in ("openai", "openai_fallback", "ollama", "lmstudio") and there.name:  # such a server has one model, whatever the settings file calls it
+            model_id = there.name
         hidden_size = infer_hidden_size_for_model(
             model_id,
             backbone_id,
@@ -19283,9 +19294,7 @@ class StudioKernel:
 
         # Enforce standing 256k default / >= 64k floor (never silent cap)
         req_max = data.get("max_tokens")
-        eff_max = enforce_thinking_max_tokens(
-            int(req_max) if req_max is not None else DEFAULT_THINKING_MAX_TOKENS
-        )
+        eff_max = None if req_max is None else enforce_thinking_max_tokens(int(req_max))
 
         reconf = self.reconfigure_adapter(
             adapter_type=adapter_type,

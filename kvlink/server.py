@@ -64,6 +64,8 @@ from kvlink.shown_name import shown_name
 from kvlink.systems import IN_DOMAIN_WARM_FLOOR_PROTOCOL
 from kvlink.web_server import WebServer
 
+STARTED = uuid.uuid4().hex  # this run of the server
+
 DEFAULT_SYSTEM_PROMPT = (
     "You are an engineering assistant running on the KVDeck Split-Plane Workspace Engine. "
     "Mounted [T1_REFERENCE], [T2_LIVE_CODE], [T3_WORKING_MEM], and [T4_TRAJECTORY] tables "
@@ -558,6 +560,7 @@ def make_handler(state: KVLinkServerState):
                     "backend": "llama_cpp",
                     "version": __version__,
                     "model": state.client.ready_info["model"],
+                    "started": STARTED,  # KVDeck sees by it that the stored files of the run before are gone
                     "hard_min_max_new": HARD_MIN_MAX_NEW,
                     "rev": w.rev,
                     "entities": len(w.entities),

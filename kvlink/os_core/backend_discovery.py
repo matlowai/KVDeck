@@ -27,7 +27,7 @@ import re
 import time
 import urllib.error
 import urllib.parse
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS, ServerBusyError
 from kvlink.studio.cloud_models import CloudRefusal, CloudTrouble
@@ -352,6 +352,38 @@ def query_max_model_len(
     return next(iter(max_lens.values()), None)
 
 
+class AtHome(NamedTuple):
+    """What a model server in this house says about its models."""
+
+    answers: bool  # something is there, even if it only refuses
+    names: tuple[str, ...] = ()  # empty: it does not say, or not without a key
+    name: str = ""  # its own name for the model that was meant; without a wish its first one. Empty: it has none of that name
+    stores: str = ""  # the adapter for a server that can store files: `helios` or `llama_cpp`
+
+
+def model_at_home(url: str, meant: str = "", *, timeout_s: float = 2.5) -> AtHome:
+    """Asks a server for its list. A name fits if it is the server's own, also without the maker or `:latest`, or a part of only one of them."""
+    status, _, body, _ = _http_get_probe(normalize_backend_url(url), "/v1/models", timeout_s=timeout_s)
+    if status is None:
+        return AtHome(False)
+    names, stores = _extract_models_from_v1_models(body if status == 200 else None)[0], ""
+    if status == 200:
+        found = probe_backend(url, timeout_s=timeout_s)
+        llama = found.details.get("llama_cpp_model")
+        stores = "" if not found.has_kvb else "llama_cpp" if llama else "helios"
+        names = [llama] if llama else names
+    names = list(dict.fromkeys(names))
+    low = str(meant or "").strip().lower()
+
+    def forms(name: str) -> set[str]:
+        whole = name.lower()
+        return {f for w in (whole, whole.rsplit("/", 1)[-1]) for f in (w, w.removesuffix(":latest"))}
+
+    fits = ([n for n in names if n.lower() == low], [n for n in names if low in forms(n)], [n for n in names if low in n.lower()])
+    name = next((some[0] for some in fits if len(some) == 1), "") if low else next(iter(names), "")
+    return AtHome(True, tuple(names), name, stores)
+
+
 def _is_html_response(body: Any, headers: Mapping[str, str]) -> bool:
     """Return True when an HTTP response looks like an HTML web page / SPA fallback rather than an LLM API."""
     ctype = str(headers.get("content-type") or "").lower()
@@ -510,6 +542,8 @@ def probe_backend(
         supports_lightning_5m = bool(l5m_from_health or l5m_from_models or True)
         kind = BACKEND_KIND_FLARE_KVB
         details["flare_detected_via"] = "health_or_models"
+        if isinstance(h_body, Mapping) and h_body.get("backend") == "llama_cpp":  # our own llama.cpp server; its list calls every model the same
+            details["llama_cpp_model"] = str(h_body.get("model") or "") or next(iter(models), "")
 
     # Explicit Flare KVB capability probe (/v1/kv/status) when not yet classified and budget permits
     if not has_kvb and time.monotonic() < deadline and (port == 18091 or hint_kind == BACKEND_KIND_FLARE_KVB or m_status == 200):

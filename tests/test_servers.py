@@ -129,7 +129,7 @@ def test_servers_of_this_computer_are_found_when_somebody_looks(studio: Studio, 
 def test_a_server_without_a_named_model_is_asked_when_it_is_chosen(studio: Studio, file: Path, here: Any) -> None:
     file.write_text(json.dumps({"servers": [{"id": "a", "address": f"http://127.0.0.1:{here.server_address[1]}"}, {"id": "b", "address": "http://127.0.0.1:9"}]}))
     assert studio.post("/api/studio/backend/select", {"backbone_id": "a"})["model_id"] == "org/found-here"
-    assert "does not say which model it has" in studio.post("/api/studio/backend/select", {"backbone_id": "b"})["error"]
+    assert "No model server answers at http://127.0.0.1:9. " in studio.post("/api/studio/backend/select", {"backbone_id": "b"})["error"]
 
 
 def test_the_sidecar(file: Path, monkeypatch: pytest.MonkeyPatch) -> None:

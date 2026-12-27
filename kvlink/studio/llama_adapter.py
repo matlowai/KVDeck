@@ -81,6 +81,8 @@ class LlamaCppAdapter:
         self._id_to_key: dict[str, tuple[str, str, str, str]] = {}
         self._logical_to_handle: dict[str, str] = {}
         self._last_alloc: dict[str, Any] = {"tokens": 0, "pages": 0, "brick_ids": []}
+        self._server_started: Any = None
+        self.registry_revision = 0  # rises when the server has lost what it was told
 
     def _resolve_bid(self, bid: str) -> str:
         """Accept either exact engine handles (`llama_...`) or logical brick IDs."""
@@ -176,6 +178,13 @@ class LlamaCppAdapter:
         if code == 200 and data.get("ok"):
             cfg = data.get("config") or {}
             self._ssd_offload_enabled = bool(cfg.get("use_nvme_kvb_cache", False))
+            if (started := data.get("started")) != self._server_started:  # another run of the server has nothing of what the one before was told
+                with self._cache_lock:
+                    if self._server_started is not None:
+                        for books in (self._brick_cache, self._extracted_cache, self._id_to_key, self._logical_to_handle):
+                            books.clear()
+                        self.registry_revision += 1
+                    self._server_started = started
             return {
                 "live": True,
                 "adapter": self.name,

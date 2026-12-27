@@ -113,7 +113,7 @@ from .backend_bridge import (
     TwoPlanePromptBuilder,
     consult_oracle as _consult_oracle_helper,
 )
-from .backend_discovery import backend_error_message, classify_url_network_scope, is_loopback_or_private_lan
+from .backend_discovery import backend_error_message, classify_url_network_scope, is_loopback_or_private_lan, model_at_home
 from .card_room import CardRoom
 from .compactor import KVCompactor
 from .conversation import Conversation
@@ -920,6 +920,37 @@ class KVOSRuntime:
         if (service := service_of(here)) and not getattr(here, "address_found", False):
             self._places[service] = here
 
+    def _takes_its_own_name(self, new: Any, spec: str) -> None:
+        """A server at home is asked for the model by the name that it has for it. One that has others only is not asked at all:
+        many answer all the same, and the person would take the answer for that of the model that they named."""
+        at, meant = str(getattr(new, "base_url", "") or ""), spec.partition("/")[2].strip()
+        if not at or not meant or not is_loopback_or_private_lan(at) or service_of(new) in (CLAUDE, GEMINI):
+            return
+        there = model_at_home(at, meant)
+        if there.name:
+            new.default_model = there.name
+            if hasattr(new, "_last_model_id"):
+                new._last_model_id = there.name
+        elif there.names:
+            now = self.bridge.resolve_model_id(self.adapter) or self.capability().adapter_name
+            raise ValueError(
+                f"The model server at {shown_address(at)} does not have {meant}. It has: {', '.join(there.names)}. "
+                f"Nothing was changed, {now} goes on answering. If {meant} runs at another address: /model {meant} --base-url ADDRESS"
+            )
+
+    def _leave_server(self, new: Any) -> None:
+        """Another server is asked from now on. What this chat has at the one before is taken off there, or it would hold room on the
+        card for nobody. The files stay loaded: the new server reads them with the next question."""
+        old = body_of(self.adapter)
+        if not isinstance(old, HeliosAdapter) or getattr(body_of(new), "base_url", "") == old.base_url:
+            return
+        try:
+            self._tell_neighbours(leaving=True)
+            if mine := sorted(h for h in self.on_server() | old._left_there if not h.startswith("text_api:")):
+                old._evict_handles(mine)
+        except Exception:  # it is away, and what it had with it
+            pass
+
     def switch_model(
         self,
         model_spec: str,
@@ -944,7 +975,9 @@ class KVOSRuntime:
                 if at == base_url.rstrip("/") and in_use:
                     service, before = in_use, here
                 elif not service:
-                    service = in_use if in_use in (CLAUDE, GEMINI) else OPENAI
+                    service = in_use if in_use in (CLAUDE, GEMINI) else ""
+                    if not service:  # a server at home may be able to store files, and nobody has to know the word for that
+                        service = not api_key and is_loopback_or_private_lan(base_url) and model_at_home(base_url).stores or OPENAI
             elif not base_url:
                 before = here if service == in_use and name == spec else self._places.get(service)
                 if api_key and (service in OFFICIAL_ADDRESSES or name == spec):
@@ -974,6 +1007,9 @@ class KVOSRuntime:
         )
         if isinstance(before, OpenAIFallbackAdapter):
             new_adapter.goes_on_at(before)
+        if adapter is None:
+            self._takes_its_own_name(new_adapter, spec)
+        self._leave_server(new_adapter)
         self.adapter = new_adapter
         new_cap = self.bridge.set_adapter(new_adapter, tier=tier)
         self._auto_compose_mode = self.bridge.select_compose_mode(new_adapter)
@@ -3001,7 +3037,7 @@ class KVOSRuntime:
             try:
                 res = self.switch_model(spec, base_url=base_url)
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "error": f"{exc}{self._other_service(spec) if not base_url else ''}"}
             from .cli import _window_of  # here, because that module imports this one
 
             self.context_window_tokens = max(4096, _window_of(body_of(self.adapter)))  # how much of the conversation goes along

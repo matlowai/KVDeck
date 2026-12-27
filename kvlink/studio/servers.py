@@ -83,14 +83,15 @@ def ports_here() -> list[int]:
 
 def on_this_computer() -> list[dict[str, Any]]:
     """The model servers that answer on 127.0.0.1 now. Only their lists of models are asked for."""
-    from kvlink.os_core.backend_discovery import BACKEND_KIND_LLAMA_CPP, probe_backend
+    from kvlink.os_core.backend_discovery import probe_backend
 
     def look(port: int) -> dict[str, Any] | None:
         found = probe_backend(f"http://127.0.0.1:{port}", timeout_s=1.0, source="auto_probe")
         if not found.reachable or not found.models:  # something else may well stand at such a port
             return None
-        adapter = "openai" if not found.has_kvb else "llama_cpp" if found.kind == BACKEND_KIND_LLAMA_CPP else "helios"
-        return _entry(found.url, found.models[0], adapter, context_window=found.max_model_len)
+        llama = found.details.get("llama_cpp_model")
+        adapter = "openai" if not found.has_kvb else "llama_cpp" if llama else "helios"
+        return _entry(found.url, llama or found.models[0], adapter, context_window=found.max_model_len)
 
     ports = ports_here()
     with ThreadPoolExecutor(len(ports) or 1) as pool:

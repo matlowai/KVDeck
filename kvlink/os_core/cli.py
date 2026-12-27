@@ -26,6 +26,7 @@ from kvlink.studio.adapters import (
     HeliosAdapter,
     HybridOracleAdapter,
     OpenAIFallbackAdapter,
+    body_of,
     create_adapter_from_spec,
     outside_service,
     split_model_spec,
@@ -54,6 +55,8 @@ from .backend_discovery import (
     classify_url_network_scope,
     compute_effective_max_tokens,
     discover_backend,
+    is_loopback_or_private_lan,
+    model_at_home,
     query_max_model_len,
     discover_sidecar,
 )
@@ -291,6 +294,20 @@ def _window_of(adapter: Any) -> int:
     if not known and url and not isinstance(adapter, CloudAdapter) and not is_official(OPENAI, url):
         known = query_max_model_len(url, model=getattr(adapter, "default_model", None))
     return int(known or 131_072)
+
+
+def _others_only(model: str, adapter: Any) -> str:
+    """For a person who has named a model that the server at home does not have. It would answer all the same, as another one."""
+    body = body_of(adapter)
+    at = str(getattr(body, "base_url", "") or "")
+    if not at or isinstance(body, CloudAdapter) or not is_loopback_or_private_lan(at):
+        return ""
+    service, name = split_model_spec(str(model))
+    there = model_at_home(at, name if service else model)
+    if there.name or not there.names or model_at_home(at, model).name:  # `openai/NAME` may be its own name for it
+        return ""
+    return (f"The model server at {at} does not have {name if service else model}. It has: {', '.join(there.names)}. Nothing was asked. "
+            "Leave --model out to ask that one, or name the address of the other with --backend.")
 
 
 def _build_adapters_from_args(args: argparse.Namespace) -> tuple[Any, Optional[Any]]:
@@ -1261,6 +1278,9 @@ def _main_legacy(
 
     if adapter is None:
         eff_adapter, eff_oracle = _build_adapters_from_args(args)
+        if args.model and (said := _others_only(args.model, eff_adapter)):
+            print(said, file=sys.stderr)
+            return 2
     else:
         eff_adapter = adapter
         eff_oracle = oracle_adapter
