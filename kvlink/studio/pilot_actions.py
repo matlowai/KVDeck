@@ -193,7 +193,7 @@ ACTIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "write",
         "description": "Write a whole file of the project. The person can take it back with Undo in KVDeck.",
-        "arguments": {"path": _PATH, "text": {"type": "string", "description": "The whole new text of the file."}, "wait": _WAIT},
+        "arguments": {"path": _PATH, "text": {"type": "string", "description": "The whole new text of the file. May be empty."}, "wait": _WAIT},
         "needs": ["path", "text"], "kind": "undoable", "who": "asks",
     },
     {
@@ -329,6 +329,9 @@ def tools() -> list[dict[str, Any]]:
     ]
 
 
+MAY_BE_EMPTY = (("edit", "new"), ("write", "text"))
+
+
 def wrong(name: str, arguments: Any) -> str:
     """What is wrong with the arguments of a known action, in words that help to repair them. Empty if they are in order."""
     action = next(a for a in ACTIONS if a["name"] == name)
@@ -336,7 +339,7 @@ def wrong(name: str, arguments: Any) -> str:
         return "The arguments must be a JSON object."
     takes, kinds = action["arguments"], {"string": str, "integer": int, "boolean": bool}
     for key in action["needs"]:
-        if not str(arguments.get(key) if arguments.get(key) is not None else "").strip() and (key != "new" or arguments.get(key) is None):
+        if not str(arguments.get(key) if arguments.get(key) is not None else "").strip() and ((name, key) not in MAY_BE_EMPTY or arguments.get(key) is None):
             return f"`{name}` needs `{key}`."
     for key, value in arguments.items():
         if key not in takes:

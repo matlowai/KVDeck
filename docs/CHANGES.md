@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **Agents can write empty files, and change several lines at once in files with the line ends of Windows.** Both were refused. The file keeps its line ends.
 - **Agents hear no names of files that you have hidden since.** The list of steps, the answer of Undo and the line about what a command changed named files that were hidden after they had been loaded or changed. Agents now read "A step on a loaded file" there. You see all names as before.
 - When a model could not be loaded, "The server said:" names the reason first, without the steps before it that went well.
 - **Add a server in the menu.** "Add a server…" under the local models takes an address on this computer or in your network, asks it for its models and keeps it in the list, also after a restart. "Remove" takes it off again. Your own `servers.json` is not touched, and a server on another computer is only asked when you add it, choose it or press "Look again".

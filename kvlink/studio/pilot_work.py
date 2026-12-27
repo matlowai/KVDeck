@@ -15,7 +15,7 @@ import unicodedata
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import agent_runs, agent_shell, cloud_chat, old_answers, pilot_actions, stopping, undo_marks
+from kvlink.studio import agent_runs, agent_shell, cloud_chat, line_ends, old_answers, pilot_actions, stopping, undo_marks
 from kvlink.studio.cloud_models import redact_secrets
 from kvlink.studio.coding_tools import CodingToolbox, _sha256_text
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
@@ -653,7 +653,7 @@ class Work:
         what, body = "", ""
         if action in ("write", "edit"):
             self._fits(agent, action, a, path)
-            body = a["text"] if action == "write" else f"Instead of:\n{a['old']}\n\nThis:\n{a['new']}"
+            body = (a["text"] or "(an empty file)") if action == "write" else f"Instead of:\n{a['old']}\n\nThis:\n{a['new']}"
         elif action == "run_command":
             body = a["command"]
         elif action == "terminal":
@@ -696,13 +696,17 @@ class Work:
             return
         if text is None:
             raise No(NOT_THERE)
-        n = text.count(a["old"])
+        if a["old"] == a["new"]:
+            raise No("`old` and `new` are the same, so nothing would change.")
+        n = line_ends.plain(text).count(line_ends.plain(a["old"]))  # an agent writes plain line ends, also where the file has those of Windows; writing keeps the file's
         if n != 1:
             raise No(f"The text in `old` stands {'nowhere' if not n else f'{n} times'} in {shown_name(path)}. `read` it, and give the place exactly{'' if not n else ', with more around it'}.")
 
     def _write(self, agent: Party, action: str, a: Mapping[str, Any], path: str, mark: Optional[str] = None) -> tuple[str, dict[str, Any]]:
         """`mark`: what must stand there, if a yes was given for exactly that."""
         box = self._box(agent.id)
+        if action == "edit":
+            a = {**a, "old": line_ends.plain(a["old"]), "new": line_ends.plain(a["new"])}
         if NOT_SHOWN in str(a.get("text") or a.get("new") or ""):
             raise No(f"In this text stands {NOT_SHOWN} in the place of a key that you were not shown. Writing it would lose the key. Change other places with `edit`.")
         with box.one_write:
@@ -716,11 +720,11 @@ class Work:
                 there = k.guardrails.check_file_access(path, op="write", actor="human")[0]
                 old = k.read_file(path, actor="human")["content"] if there.exists() else None
                 if action == "edit":
-                    if old is None or old.count(a["old"]) != 1:
+                    if old is None or line_ends.plain(old).count(a["old"]) != 1:
                         raise No(f"The text in `old` does not stand exactly once in {name}." if old is not None else NOT_THERE)
                 elif old is not None and box._knows.get(path) != _sha256_text(old):
                     raise No(UNREAD.format(name))
-                k.write_file(path, a["text"] if action == "write" else old.replace(a["old"], a["new"]), actor="human", auto_mount_hot=False,
+                k.write_file(path, a["text"] if action == "write" else line_ends.plain(old).replace(a["old"], a["new"]), actor="human", auto_mount_hot=False,
                              expected_hash="" if old is None else _sha256_text(old), before_write=box._before_write())
                 if action == "write" or box._knows.get(path) == _sha256_text(old):
                     box._knows[path] = _sha256_text(k.read_file(path, actor="human")["content"])
