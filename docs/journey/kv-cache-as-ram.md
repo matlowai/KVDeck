@@ -28,7 +28,7 @@ Compiling each file behind other files of the project, the loaded ones above all
 - **On four whole projects, with files swapped in from ordinary RAM, edited and removed, bricks answered 439 of 480 questions and normal reading 441.** Questions that compare several files, like "which of these four has the most functions?", are among them. One run per project, thinking on. [The scores](real-codebases.md)
 - The conditions: each file is compiled behind the ones before it (since December 26 [some that have left](how-a-perfect-law-fell.md#one-new-file-and-everything-was-read-again) may be among them), and the first page [says nothing misleading about the files](how-a-perfect-law-fell.md#the-second-fault-our-own-map).
 - After an edit, the changed file is compiled at once. Since December 26 those behind it [go along as text or wait](how-a-perfect-law-fell.md#right-after-a-commit).
-- Law 10, "the same text in front of every brick", is wrong on three models.
+- Law 10, "the same text in front of every brick", is wrong on [all five models](other-models.md) that we asked hard questions.
 
 ## What we cannot say
 
@@ -40,7 +40,7 @@ Compiling each file behind other files of the project, the loaded ones above all
 | What happens when the *first* file of a workspace is removed? | **A fault that Studio now repairs.** Values were right after removals. But where files look alike, a brick often could not quote wording that it shared with the removed file. Studio now compiles such bricks again, or sends them as text while it does. [Before and after](how-a-perfect-law-fell.md#when-a-file-leaves) |
 | How good are bricks on ordinary codebases, taken as they are? | **As good as normal reading in a first test** of [four projects](real-codebases.md), one run each |
 | And without thinking? | **Weaker.** "Which file has the largest value?", after the largest was taken out: 35 of 83, normal reading 49 of 83 |
-| Other models? | **The same fault in all four that got hard questions,** also in Qwen3-8B, which has attention only. [The numbers](other-models.md). **Open** for Gemma 4, Qwen2.5 and Llama 3. Muse still mixes up file order |
+| Other models? | **The same fault in all five that got hard questions, Qwen4 among them,** also in Qwen3-8B, which has attention only. [The numbers](other-models.md). **Open** for Gemma 4, Qwen2.5 and Llama 3. Muse still mixes up file order |
 | The other nine laws? | **Open.** [None has been tested again](../ENGINE_LAWS_STATUS.md) with look-alike files |
 
 ## Earlier work by others
@@ -78,5 +78,7 @@ Compiling each file behind other files of the project, the loaded ones above all
 | "Only one file is loaded" | We did not find it | | Dec 22 |
 | Facts return, exact quoting is lost | We did not find it | | Dec 22 |
 | A file list makes a loaded file look absent | We did not find it | | Dec 22 |
+
+Two rows are weaker than they were. *An unchanged file with new wording:* 7 of 58 answers on files that we had picked, later none of 104 on real commits and 3 of 58 on edits made by a script. It can happen, above all [right after a commit](how-a-perfect-law-fell.md#right-after-a-commit). *Exact quoting is lost:* it shows on nearly identical files that we had picked. On fresh files we could not show it clearly.
 
 "Ours" is the day it first stood in our public repository in 2026. "We did not find it" does not mean that nobody did it. If you know a paper that belongs here, please [open an issue](https://github.com/matlowai/KVDeck/issues).

@@ -2,6 +2,8 @@
 
 Every chart, token count, latency bar, and pass rate in the **`2:14` KVDeck Flagship Composable Memory video** (`docs/assets/kvlink_flagship_composable_memory_1080p.mp4`) comes straight from real hardware JSON receipts committed in `experiments/results/`.
 
+> **The video is from December 10 and 11, 2026.** The numbers are those of the saved results, but the files were stored in a way that [we have since replaced](../docs/journey/how-a-perfect-law-fell.md). The comparison with CacheBlend uses our own rebuild. When we tested its public code, it was behind at first (413 of 560, KVDeck 508). We repaired a fault in its attention mask, which others had reported before us, and since then [both are level at 508](../docs/journey/cacheblend.md).
+
 This guide is written so **either a human developer OR an AI coding agent** (Claude Code, Codex, Cursor, Antigravity, etc.) can:
 1. **Audit every number in the video** directly against the committed JSON receipts in seconds.
 2. **Re-run the experiments locally** on whatever hardware is available (from **0 GPU / Linux NVMe**, to a **free Colab T4 / 16 GB GPU**, up to a **local Helios SM120 / `llama.cpp` server**).

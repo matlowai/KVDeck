@@ -91,6 +91,8 @@ Inspect exact `Read → Verify (CRC32C) → PCIe Upload (GB/s) → RoPE Shift �
 
 ### Interactive Studio Tutorials & Helper Agent
 
+*This part describes the older page. On the new one at `/v2/` the tours are in Settings, or type `/tutorials`.*
+
 Click **🎓 Tutorials** in the top bar (or press `Ctrl+K`) to run any of the **5 built-in Penguin walkthroughs** directly inside KVDeck Studio (`0` files touched on disk, automatic pre-tutorial session snapshot & clean restore):
 
 - **Two Modes on Every Track (Switchable Anytime):**

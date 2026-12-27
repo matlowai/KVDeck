@@ -1,5 +1,7 @@
 # Pilot KVDeck Studio with Codex or Astra
 
+*Written in the middle of December 2026, for the older page and the settings of that time. Today your own agents use the open page through [`kvdeck mcp`](../README.md#start-it).*
+
 The experiment is to build a game **through Studio**. The pilot can set goals, report failures and verify results. Only the model in the KV-OS lane writes game files and tests. Start with an empty directory and a new Studio state. Never point the agent at a finished solution or let the pilot fix the source.
 
 The [Amberwatch source history](https://github.com/matlowai/amberwatch) preserves the local model's work turn by turn. An earlier prototype took about ten minutes of recorded agent time and then received direct graphics and engine edits. That mixed result is excluded. Do not use its time or images as a claim about Amberwatch.

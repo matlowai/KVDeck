@@ -1,29 +1,47 @@
-# KVDeck — Complete Companion Knowledge Base (`llms-full.txt`)
+# KVDeck in one file
 
-URL: ./studio_help_kb.md
-Primer: canon:docs_md:v1
-Min Thinking Output Floor: 65536 tokens (64k)
-MCP Endpoint (Localhost): POST /api/studio/mcp (read-only kvlink-kb-mcp default)
-WebMCP Flag: chrome://flags/#enable-webmcp-testing
+State: December 27, 2026. Source: README.md, docs/ENGINES.md and docs/STUDIO.md of https://github.com/matlowai/KVDeck. Where they differ from this file, they are right.
 
----
+## What it is
+KVDeck keeps the files of a project loaded in a model's KV cache, each as a piece of its own. An ordinary prompt cache is one long strip: a change near the start costs a new reading of all that follows. KVDeck joins the pieces for every question. A piece can be replaced, moved, parked in the computer's memory and brought back. Several agents in one project can use the same pieces. In code and older pages a piece is a "brick", and "Helios" is the server inside Flare. The Python package is called kvlink, KVDeck's first name.
 
-## Summary
-KVDeck Studio provides a 3-pane virtual-memory IDE for modular KV-Cache Bricks (T0-T4), mid-bus hot-swap editing, Layer-1 security guardrails, Hardware Quick-Setup Wizard (SNAP-R301 human-press-only proposals), blind-friendly local voice stack (mic OFF by default, Alt+D Describe View, Alt+Shift+S Screen-Reader Pass-Through, Alt+V Push-to-Talk draft, Web Audio earcons, smart <think> filtering), and a unified single-table WebMCP + MCP bridge.
+## How fast (Qwen4-35B-A3B, RTX PRO 6000, December 26, 2026, through KVDeck)
+- Nothing changed, 150,000 tokens loaded, seconds to the first word: read anew 6.74, prompt cache 0.17, KVDeck 0.50. The prompt cache is the better choice here.
+- Eight agents, 150,000 tokens, a file near the beginning is edited: all have begun after 3.3 s and are done after 10.0 s. Prompt cache: 8.8 and 13.5 if one asks first and the others wait, 52.1 and 57.1 if nobody waits.
+- The last file is edited: KVDeck 2.8 and 11.7, prompt cache 1.9 and 8.3.
+- Loading 150,000 tokens the first time takes 11.5 s.
 
-## Shortcuts
-- Ctrl+K / Cmd+K: Command Palette
-- Alt+D: Describe Current View (blind-friendly canonical narrator)
-- Alt+Shift+S: Toggle Screen-Reader Pass-Through (mutes browser TTS for Orca/NVDA/JAWS)
-- Alt+V: Half-Duplex Push-to-Talk draft into editable composer (never auto-sends)
-- Ctrl+S / Cmd+S: Save file and Hot T2 GPU KV patch
+## How good the answers are
+- Seven whole projects with edits and swapped files: 996 of 1,080 right, 1,008 with plain text.
+- Eight files in a new order: 92.1% right both ways (120 questions, two runs).
+- Since December 27 the server reads less again after an edit (setting "Read only what has changed", store_behind, on at first). 689 of 768 right, 696 with the setting off, 689 as plain text. That may be chance or a small real loss.
+- CacheBlend: its public code was behind in our first test (413 of 560, KVDeck 508). With our repair of a fault in its attention mask, which others had reported before us, both are level at 508.
+- Nearly all tests used one model, Qwen4-35B-A3B.
 
-## Native Browser WebMCP Setup
-1. Open chrome://flags/#enable-webmcp-testing
-2. Enable WebMCP for testing and relaunch Chrome/Chromium.
-3. Open KVDeck Studio on http://127.0.0.1:8770/ (secure loopback context).
-4. Verify "Native WebMCP Active" in the Left Rail MCP tab.
+## Which engine
+- Files stored and joined: our Flare fork (https://github.com/matlowai/hyperflare-inference), Linux, RTX PRO 6000 Blackwell. The newest version is needed for "Read only what has changed".
+- Stored and joined, for trying out or behind: PyTorch (small models, slow), llama.cpp with our patch (last tested in early December).
+- Plain text only, without the speed: vLLM, SGLang, Ollama (not tested), NVIDIA's own Flare, and the services of Anthropic, Google, OpenAI and OpenRouter.
 
-## Split-Authority MCP
-- kvlink-kb-mcp (read-only default): kb_search, kb_get_section, kb_webmcp_guide, kb_instruction_stack, studio_status_summary, studio_ui_inspector_card (ui://kvlink/inspector).
-- kvlink-workspace-mcp (opt-in): enforces Layer-1 Guardrails, if_revision, propose/dry_run, Idempotency-Key deduplication, and single-driver tab leases (use_page).
+## Start it
+1. Build the Flare fork and start it on port 8010: README, "Start it".
+2. pip install "git+https://github.com/matlowai/KVDeck.git"
+3. kvlink-studio --workspace .   then open http://127.0.0.1:8770/v2/
+4. In the terminal: kvdeck chat --backend http://127.0.0.1:8010
+5. For another agent, here Claude Code: claude mcp add --scope user kvdeck -- ~/kvdeck/bin/kvdeck mcp
+
+http://127.0.0.1:8770/ without /v2/ is the older page.
+
+## What can go wrong
+- The card fills up. Files are then moved to the computer's memory or left out, and KVDeck says which.
+- Right after an edit the first word can come later than with a prompt cache, and files stored behind the edited one can mix up old and new lines until they are stored again.
+- A file that is only taken out can leave traces. "Forget" removes its text from Undo and the engine, not from recorded chats.
+- Hidden files are hidden from the model's file tools and searches, but a script that an agent starts can read them.
+
+## MCP
+- kvdeck mcp gives an agent the open page: ask the local model, read, search, load files, start helpers. Before it writes a file or runs a command it asks the person, unless the person has allowed more.
+- POST /api/studio/mcp on the same address (kvlink-kb-mcp, read only).
+- WebMCP in Chrome: chrome://flags/#enable-webmcp-testing
+
+## What is out of date elsewhere
+Numbers, films and notebooks from before December 22, 2026 mostly stored every file behind the same opening text ("law 10"). That rule was wrong. They are kept as a record: docs/EARLY_DECEMBER.md.

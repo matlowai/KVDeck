@@ -95,7 +95,7 @@ These are two different faults. A neutral first page does not save the old law: 
 
 ## What we do now
 
-KVDeck Studio compiles each new file behind the files that are already loaded. Since December 26 [some that have left](#one-new-file-and-everything-was-read-again) may stand there too. After an edit, that file is compiled again at once. Those stored behind it go along as text or wait for a quiet moment ([right after a commit](#right-after-a-commit)). The price:
+KVDeck Studio compiles each new file behind the files that are already loaded. Since December 26 [some that have left](#one-new-file-and-everything-was-read-again) may stand there too. After an edit, that file is compiled again at once. Those stored behind it go along as text or wait for a quiet moment ([right after a commit](#right-after-a-commit)). Since December 27 they are then stored behind the other files as those are stored ([the setting](../STUDIO.md#settings-worth-knowing)). The price:
 
 - A brick belongs to its workspace. It cannot simply be reused in another project.
 - Files are compiled one after another. Since December 22 the files in front are read once, and not again for every brick: 45,820 tokens instead of 232,929 for eight real files.
@@ -324,7 +324,7 @@ Right answers in these sessions, of 210: 195, 196 and 195 on December 22, and 19
 **What we tried:**
 
 - **New files last.** The same loaded files in front, but the newest at the end. The 20 questions then took 794 seconds of storing. We had asked for a third of the time, so we dropped it. A file that came back still wanted its old text in front, and the server no longer had it.
-- **Behind the stored pieces themselves,** without any text. In our trial version of the model server, with 440,000 tokens loaded, six files stored one at a time took 0.09 to 0.77 seconds each. Nothing in front was read again. In the ordinary way they took about 20 seconds. Behind text that the server had read last it was 0.2 seconds for three of the six and 20 for the other three, because the full card had dropped that text. KVDeck cannot do this yet: we are bringing it into the engine now. [What we know of the answers](#behind-the-pieces-the-answers).
+- **Behind the stored pieces themselves,** without any text. In our trial version of the model server, with 440,000 tokens loaded, six files stored one at a time took 0.09 to 0.77 seconds each. Nothing in front was read again. In the ordinary way they took about 20 seconds. Behind text that the server had read last it was 0.2 seconds for three of the six and 20 for the other three, because the full card had dropped that text. Since December 27 KVDeck does this after an edit, with our newest Flare ([the setting](../STUDIO.md#settings-worth-knowing)). A new file still goes behind the text that was read last. [What we know of the answers](#behind-the-pieces-the-answers).
 - **Behind the text that the server read last.** 292 and 281 seconds in two runs. In KVDeck as it is released, where files stay loaded, 150 seconds in place of 395 (19 questions, one run each). This is what KVDeck does now.
 
 **How it works.** KVDeck knows what the server read last, and puts the new file behind it, even if some of those files have left since. It cuts that text before the first file that has changed, that you have hidden or forgotten, or that has left and has wording in common with the new file. Loaded files that are missing in it are put behind it. Text of files that have left may be about a third as long as that of the loaded files. Above that the text is cut too, and the rest is read once more.
@@ -359,7 +359,9 @@ The seconds are the middle of 28 rounds each. In one session through Studio with
 | A value from a file that has left (right: "not loaded") | 120 of 120 | 120 | 120 |
 | Which files hold the old or the new line, after a commit | 157 of 168 | 158 | 153 |
 
-The first two rows met the bars that we had set before. Behind the text read last, as KVDeck does it now, they had 181 and 119 right. The last one is open: 2.4 points behind plain text, and the range goes from 8.7 fewer to 5.6 more. The seconds above come from a large deck and these answers from small ones, so right answers in large decks are the next thing to test.
+The first two rows met the bars that we had set before. Behind the text read last, as KVDeck does it now, they had 181 and 119 right. The last one is open: 2.4 points behind plain text, and the range goes from 8.7 fewer to 5.6 more. The seconds above come from a large deck and these answers from small ones, so we tested right answers in large decks next.
+
+**Large decks, tested on December 27, 2026.** 384 questions about eight large projects, asked twice at the engine, after 1, 5, 10 and 20 commits: 689 of 768 right behind the pieces, 696 behind the text, 689 with everything as plain text. That may be chance or a small real loss. One of five points would have been seen in most cases. The first of the two runs was made with a build of the engine that had one more change, the second with the public one.
 
 ## After a branch switch: a way that we put back
 

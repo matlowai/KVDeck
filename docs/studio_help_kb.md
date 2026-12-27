@@ -1,12 +1,14 @@
 # KVDeck Studio Companion Knowledge Base (`studio_help_kb.md`)
 
-> Canonical Primer: `canon:docs_md:v1` · Read-Only `.kvb3` Pin Target (`0 B` SSD wear, `<50 ms` mount contract) · Updated `2026-12-10`
+> Canonical Primer: `canon:docs_md:v1` · Read-Only `.kvb3` Pin Target (`0 B` SSD wear, `<50 ms` mount contract) · Updated `2026-12-27`
 
 ---
 
 ## 1. Quick Start & Standing Orders
 
 KVDeck Studio (formerly KVLink Studio; internal package `kvlink`) is a 3-pane local-first virtual-memory workbench for modular KV-Cache Bricks (`T0–T4`), live mid-bus edits, Layer-1 security guardrails, and dual WebMCP/MCP agent orchestration.
+
+- **Two Pages:** The new page is `http://127.0.0.1:8770/v2/`, the older one `http://127.0.0.1:8770/`. Where this text speaks of the Left Rail, the KV Bus, the top bar or the `♿` button, it means the older page.
 
 - **Hard `64k` (`65,536`) Thinking Output Floor:** Every thinking/reasoning inference request and live adapter hot-swap enforces `max_tokens >= 65536`. A smaller number is raised to it. If the model itself has less room than that, KVDeck uses the room there is.
 - **How Long Undo Keeps Text:** The last 80 steps and their old texts lie in `~/.local/state/kvlink`, in at most 1% of the free disk space, also after KVDeck is closed. "Kept by Undo" lists every text that Undo took away; you can delete them there. "Forget", under `⋯` beside a loaded or taken-out file, removes a file from the deck, the model server and Undo, and removes notes about it from all conversations, but not recorded turns or answers that quote it. It needs a second press and cannot be taken back. In `kvdeck chat` it is `/forget FILE`. If another KVDeck of yours still has the file, or files that were stored behind it, it says so: forget it there too, or end that chat.
@@ -41,7 +43,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 2. Set **WebMCP for testing** (`#enable-webmcp-testing`) to **Enabled**.
 3. Click **Relaunch** to restart the browser.
 4. Open KVDeck Studio on loopback **`http://127.0.0.1:8770/`** (loopback qualifies as a `window.isSecureContext === true` origin).
-5. Open the Left Rail **MCP** tab — the **WebMCP Status Pill** will display **`● Native WebMCP Active`** with the exact mirrored tool count.
+5. On the older page, open the Left Rail **MCP** tab — the **WebMCP Status Pill** will display **`● Native WebMCP Active`** with the exact mirrored tool count.
 
 ### Fallback & External MCP Clients
 - When the Chrome flag is off, Studio stays 100% functional via its built-in **Local Bridge Mode** and offers the same tools to agents outside the browser: Claude Code, Codex, agy or Pi use the open Studio through **`kvdeck mcp`**, for example `claude mcp add --scope user kvdeck -- kvdeck mcp`. It can ask the local model, read, search, load files and start helpers by itself. Such an agent has its own conversation, does not see hidden files, and lets go only of files that it loaded itself. Before it writes a file, runs a command, uses one of your accounts or touches your conversations, it asks you: the question stands on the page with **No**, **Yes for this session** and **Yes**.
@@ -82,7 +84,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 ## 5. The 7 Thought Arcs of KVDeck Studio
 
 1. **Virtual-Memory Attention Bus (`T0–T4`):** Treat context as addressable, immutable-or-hot GPU KV pages (`T0` anchor, `T1` cached bricks, `T2` live-editable hot slot, `T3` ephemeral outputs, `T4` paged RAM/NVMe vault).
-2. **Mid-Bus Hot-Swap & Zero-Recompute RoPE Shift:** Editing a file in the middle of the bus re-extracts ONLY the dirty slot (`FRONT 0ms` untouched, `BACK 0ms` RoPE-shifted in place).
+2. **Mid-Bus Hot-Swap & Zero-Recompute RoPE Shift:** Editing a file in the middle of the bus reads that file again (`FRONT 0ms` untouched) and moves the files behind it in place without reading them. Those behind it still remember its old lines until they are stored again in a quiet moment; see `after_edit` and `store_behind` in section 4.
 3. **Over-Thinking Detection & Anti-Spiral DPO:** Lightweight `5.25 KiB` loop sensors + Gate-1 DPO scale detect reasoning spirals early while sparing healthy high-confidence derivations.
 4. **SIGKV Mid-Decode Sterile Cockpit:** Inspect live decoding agents, honor `<think>` Sterile Cockpit locks, and inject verified mid-decode patches cleanly without corrupting shared prefix pages.
 5. **Layer-1 Guardrails & Two-View Noninterference:** Denied or spoiler-locked paths never enter agent SQLite indexes, file listings, or graphs (uniform 404 eliminates existence oracles).
@@ -105,6 +107,7 @@ When assisting inside KVDeck Studio, agents compose context in strict precedence
 
 ## Interactive Studio Tutorials, Watch-Me Yellow Orb, Glow Beacons & Built-In Helper Agent
 
+- **On the new page (`/v2/`)** the tours are in Settings and in `Ctrl+K`, or type `/tutorials`. The rest of this section describes the older page.
 - Launch via **🎓 Tutorials** in the top bar, **🐧 Start Penguin Demo Tutorial** / **🤖 Ask Studio Helper** on the welcome card, or **Ctrl+K → Open Interactive Penguin Studio Tutorials / Ask Studio Helper Agent**.
 - **Two Modes on Every Track (`▶ Watch Me` & `🖱 Interactive`, Switchable Anytime):**
   - **▶ Watch Me (Auto-Play Chill Path):** Hit **▶ Watch Me** (or **▶ Auto / ⏸ Auto** in the Coach Box) to sit back while the glowing yellow orb glides across Studio, visibly types prompts, clicks real buttons, and runs live GPU inference alongside baked `48 kHz` MiniMax-H3 `CSTR VCTK p302` (CC BY 4.0) voice narration — with dedicated **▶ Voice / ⏸ Voice** play/pause, **🔊/🔇** mute, a launch-time audio toggle inside the Tutorial Picker, CLI flags (`--tutorial-audio` / `--no-tutorial-audio` / `--mute-tutorial-audio`), and URL query flags (`?audio=off` / `?tutorial_audio=0`).

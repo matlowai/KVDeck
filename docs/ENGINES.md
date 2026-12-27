@@ -1,12 +1,12 @@
 # Engines: what works where
 
-*December 25, 2026.* KVDeck needs a model server. To store files as pieces of KV cache and to join them, that server must be able to cut its cache at the borders of a file, put pieces together in any order, and drop one. Ordinary servers offer a prefix cache, and that is not enough: it only holds the beginning of a text. You cannot take a file out of the middle.
+*December 27, 2026.* KVDeck needs a model server. To store files as pieces of KV cache and to join them, that server must be able to cut its cache at the borders of a file, put pieces together in any order, and drop one. Ordinary servers offer a prefix cache, and that is not enough: it only holds the beginning of a text. You cannot take a file out of the middle.
 
 "Text only" below means: KVDeck runs, sends the loaded files along as plain text, and leaves reuse to the server's own prefix cache. The page, the coding agent, Undo, search and the rules for hidden files are the same. The speed that the front page talks about is not there.
 
 | Engine | Files stored and joined | Last tested by us |
 |---|---|---|
-| [Flare, our fork](#flare) | **Yes** | December 26, 2026, real model, RTX PRO 6000 Blackwell Max-Q. Version: `1e61ea8d`. The newest, `7880517e`, on December 27. KVDeck's setting “Read only what has changed” needs it |
+| [Flare, our fork](#flare) | **Yes** | December 27, 2026, real model, RTX PRO 6000 Blackwell Max-Q. Version: `7880517e`. Most speed tests on our pages used `1e61ea8d`. KVDeck's setting “Read only what has changed” needs it |
 | [PyTorch](#pytorch) | Yes | early December, small models. On December 25, 2026 only whether it runs, with `transformers` 5.19 |
 | [llama.cpp, our patch](#llamacpp) | Yes, tested with the old rule only | early December, real models, RTX PRO 6000 Blackwell. Version: the patch fits release `b13642` |
 | [vLLM](#vllm) | Not public | December 23, small model with random weights, RTX 5090. Version: 0.36.0rc1, unpatched |
