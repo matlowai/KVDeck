@@ -14,7 +14,7 @@ from kvlink.studio import brick_fronts as bf
 from kvlink.studio.adapters import HeliosAdapter
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
-from test_after_an_edit import Server, ask, front_of, quiet, server, setting, text_of  # noqa: F401 (fixture)
+from test_after_an_edit import Server, as_the_server_can, ask, front_of, quiet, server, setting, text_of  # noqa: F401 (fixture)
 from test_brick_fronts import deny
 
 FIRST = ["ash", "birch", "cedar", "elm", "fir", "hazel", "larch", "maple"]
@@ -35,7 +35,7 @@ def start(tmp_path: Path, server: Server, monkeypatch: pytest.MonkeyPatch) -> It
         ad = HeliosAdapter(server.url)
         ad._last_model_id = "qwen4"
         k = StudioKernel(ws, adapter=ad, guardrails=GuardrailsEngine(ws, audit_path=tmp_path / "a.jsonl"), state_dir=tmp_path / "state")
-        all_of_them.append(k)
+        all_of_them.append(as_the_server_can(k, server) if names else k)  # a restart finds the setting as it was
         if not names:
             k.deck.start()
             k.deck._thread.join(20)
@@ -52,13 +52,34 @@ def start(tmp_path: Path, server: Server, monkeypatch: pytest.MonkeyPatch) -> It
 
 
 @pytest.fixture
-def k(start: Callable[..., StudioKernel]) -> StudioKernel:
-    """Eight files, then birch has left and oak has come: oak stands behind the text of birch."""
+def k(start: Callable[..., StudioKernel], server: Server) -> StudioKernel:  # noqa: F811
+    """Eight files, then birch has left and oak has come: oak stands behind the text of birch. Or behind the stored pieces of the others,
+    and those have read birch."""
     k = start(*FIRST)
     out(k, "birch")
     k.mount_file("oak.md")
-    assert OWN.format("birch") in front_of(k, "oak"), "else these tests show nothing"
+    assert OWN.format("birch") in read_before(k, server, "oak"), "else these tests show nothing"
+    assert bool(record(k, "oak").get("joined")) == server.knows
     return k
+
+
+def record(k: StudioKernel, name: str) -> dict:
+    return k._fronts.recs[next(b["id"] for b in k.active_bricks if b.get("file") == f"{name}.md")]
+
+
+def front_ids(k: StudioKernel, name: str) -> list[str]:
+    return [p["id"] for p in record(k, name)["files"]]
+
+
+def read_before(k: StudioKernel, server: Server, name: str) -> str:  # noqa: F811
+    """All that this file was read behind, also what the pieces in front of it had read themselves. The server and the record say the same."""
+    if not record(k, name).get("joined"):
+        return front_of(k, name)
+    handle = next(b["helios_brick_id"] for b in k.active_bricks if b.get("file") == f"{name}.md")
+    text = "\n".join(sorted(server.seen[handle]))
+    kept = "".join(k._fronts.text(p["sha"]) or "" for p in bf.all_read(record(k, name)))
+    assert all(OWN.format(n) in kept for n in FIRST if n != name and OWN.format(n) in text)
+    return text
 
 
 def out(k: StudioKernel, *names: str) -> None:
@@ -76,6 +97,8 @@ def stored(server: Server) -> list[str]:  # noqa: F811
 def pieces_with(server: Server, words: str) -> list[str]:  # noqa: F811
     """The files whose stored pieces hold these words or were read behind them."""
     found = {h for h, pages in server.bricks.items() if words in "".join("".join(t) for t in (pages[-1][1], pages[-1][0]))}
+    if server.knows:
+        found |= {h for h in server.bricks if words in server.seen[h]}  # also through a piece in front
     return sorted(h.split("_md_")[0].rsplit("_", 1)[-1] for h in found)
 
 
@@ -89,6 +112,9 @@ def change(k: StudioKernel, name: str, line: str) -> None:
 
 def test_only_the_new_file_is_read(k: StudioKernel, server: Server) -> None:  # noqa: F811
     assert stored(server) == ["oak"]
+    if server.knows:
+        assert server.behind and not server.front_read
+        return
     fronts = {h: "".join(p[0][1]) for h, p in server.bricks.items()}
     ends = {fronts[h] + "".join("".join(own) for own, _ in p) for h, p in server.bricks.items()}
     oak = next(f for h, f in fronts.items() if "oak" in h)
@@ -106,7 +132,9 @@ def test_a_loaded_file_in_front_changes(k: StudioKernel, server: Server) -> None
     stored(server)
     ask(k)
     assert "### FILE: oak.md" not in server.said[-1] and stored(server) == []
-    assert "shared" in text_of("oak", "shared") and "Then cedar goes on" in front_of(k, "oak")
+    assert "shared" in text_of("oak", "shared")
+    # Behind pieces the edited one comes last, if a file in its own front has left. One of the two has read the other
+    assert "Then cedar goes on" in read_before(k, server, "oak") or server.knows and "Then oak goes on" in read_before(k, server, "cedar")
     assert not k._fronts.due(k._joined_bodies) and not k._fronts.stale(k._joined_bodies)
 
 
@@ -162,7 +190,10 @@ def test_files_that_come_back(k: StudioKernel, server: Server, kept: str) -> Non
     k.mount_file("pine.md")  # takes the place that oak had
     k.mount_file("oak.md")
     ask(k)
-    assert stored(server) == ["oak", "pine"] and OWN.format("pine") in front_of(k, "oak"), "as ever: never two with one front"
+    if server.knows and kept == "all":  # oak has the place that it had, and pine another one: birch is there again, and in front of it
+        assert stored(server) == ["pine"] and front_ids(k, "oak") != front_ids(k, "pine")
+    else:
+        assert stored(server) == ["oak", "pine"] and OWN.format("pine") in read_before(k, server, "oak"), "as ever: never two with one front"
     quiet(k)
     assert stored(server) == []
 
@@ -200,19 +231,19 @@ def test_no_trace_of_a_file_that_left_and_is_taken_away(k: StudioKernel, server:
 
 @pytest.mark.parametrize("ended", ["closed", "killed"])
 def test_a_restart(start: Any, k: StudioKernel, server: Server, ended: str) -> None:  # noqa: F811
+    was = record(k, "oak")["front"], read_before(k, server, "oak")
     if ended == "closed":
         k.close()
         assert not server.bricks
     else:
         k._fronts.close()  # the lock goes with the program; nothing is told to the server
-    was = front_of(k, "oak")
     server.read.clear()
     again = start(look=(first := []))
     assert again.loaded_files(again.resolve_view(None, actor="human")) >= {"ash.md", "oak.md"}
     if ended == "killed":  # its pieces are still there
-        assert front_of(again, "oak") == was and first == []
+        assert (record(again, "oak")["front"], read_before(again, server, "oak")) == was and first == []
     else:  # all is read anew, and then nothing of a file that has left is read along
-        assert "oak" in first and OWN.format("birch") not in front_of(again, "oak")
+        assert "oak" in first and OWN.format("birch") not in read_before(again, server, "oak")
     ask(again)
     quiet(again)
     assert stored(server) == [] and not again._fronts.stale(again._joined_bodies)

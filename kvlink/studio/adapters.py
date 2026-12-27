@@ -45,7 +45,7 @@ from kvlink import host_memory, kept_start
 from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_takes, least_thinking, sampling_for
 from kvlink.refused_call import refused_call
 from kvlink.studio import at_once, mailbox, stopping, too_long
-from kvlink.studio.brick_fronts import LateText
+from kvlink.studio.brick_fronts import JoinedFront, LateText
 from kvlink.studio.card_pages import ON_ITS_WAY, ROOM, STORED_STATES, STORED_TEXT, where_text
 from kvlink.studio.chat_stream import HELD, LOST, QUIET, SILENT, ChatStream, says_no_room
 from kvlink.studio.cloud_lists import openrouters_limits, takes
@@ -1530,6 +1530,18 @@ def was_no_place(error: BaseException) -> bool:
     return "terminal checkpoint" in str(error)
 
 
+ASK_BEHIND_SECONDS = 5.0  # nobody waits for this answer (`HeliosAdapter._ask_behind`), so it only bounds how long a thread stays
+
+
+class BehindRefused(RuntimeError):
+    """The server did not store a brick behind stored pieces: one of them has left meanwhile, say, or there is no room to join them.
+    Then the brick is stored behind text."""
+
+    def __init__(self, brick_id: str, why: str) -> None:
+        super().__init__(why)
+        self.brick_id = brick_id
+
+
 class ServerBusyError(RuntimeError):
     """The model server had no free page memory, also after waiting."""
 
@@ -1636,6 +1648,10 @@ class HeliosAdapter:
         self._read_as: dict[str, int] = {}  # hash of a piece of a request -> its tokens (`_tokens_before`)
         self._reloaded: set[str] = set()
         self._answers: set[str] = set()  # names of the answers of this Studio that are running
+        self._behind: Optional[bool] = None  # whether the server can store a brick behind pieces; None: not known yet
+        self._behind_wanted = self._works = False  # see `_ask_behind`
+        self._behind_tries = 0
+        self._behind_asked: Optional[threading.Thread] = None
         self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
         self.others_need: Optional[Callable[[Collection[str]], set[str]]] = None  # which of these stay, because another KVDeck of this person uses them
         self.when_it_stands: Optional[Callable[[int, bool], bool]] = None  # makes room for an answer that stands still (`_stands`)
@@ -2018,7 +2034,11 @@ class HeliosAdapter:
         """False: it is gone, has no state or is not the brick that left. Then it has to be compiled."""
         if self._away[handle].get("unfit"):
             return False
-        return self.reload_bricks([handle])["ok"] and handle not in self._away
+        if self.reload_bricks([handle])["ok"] and handle not in self._away:
+            return True
+        if away := self._away.get(handle):
+            away["stays"] = True  # until it is stored again, so that `holds` does not promise it once more
+        return False
 
     def bring_back(self, handle: str) -> bool:
         """Whether a brick from the computer's memory is on the card again, the same and, if `park_bricks` moved it, with its state."""
@@ -2760,6 +2780,8 @@ class HeliosAdapter:
         } if isinstance(rows, list) else {}
         with self._cache_lock:
             self._found = found
+        if isinstance(rows, list):
+            self._ask_behind(it_works=True)
 
     def begin_plan(self) -> _ReaderPlan:
         """Check the remote registry before reusing any locally cached handles, or those that an earlier Studio left."""
@@ -2777,6 +2799,7 @@ class HeliosAdapter:
                 rows = inventory.get("data", inventory).get("bricks")
                 if isinstance(rows, list):
                     plan.resident = {row["brick_id"] for row in rows}
+                    self._ask_behind(it_works=True)
                     self._left_there &= plan.resident
                     for row in rows:  # another KVDeck may have moved it, and called it back without its state
                         if row["brick_id"] in known - self._away.keys() and (row.get("tier", "vram") != "vram" or row.get("state_stripped")):
@@ -2785,6 +2808,7 @@ class HeliosAdapter:
                     missing = known - plan.resident
                     if missing:
                         self.invalidate_cache_ids(list(missing))
+                        self._behind, self._behind_tries = self._behind or None, 0  # perhaps it was started again, and is a newer one
                     here = {row["brick_id"] for row in rows if row.get("tier", "vram") == "vram"}
                     with self._cache_lock:
                         self._found = {h: row for h, row in self._found.items() if h in here}
@@ -2904,14 +2928,81 @@ class HeliosAdapter:
                     self._measured_at, self._measured_length = now, len(text)
                     self._note_reading(read, seconds)
 
-    def has_piece(self, brick_id: str, body_text: str, front: str | LateText) -> bool:
+    def stores_behind(self) -> bool:
+        """Whether this server can store a brick behind stored pieces, as far as it is known by now. Nobody waits for the answer: it is asked
+        for in the background, and only once the server has shown that it works."""
+        self._behind_wanted = True
+        self._ask_behind()
+        return bool(self._behind)
+
+    def _ask_behind(self, it_works: bool = False) -> None:
+        """`it_works`: the server has just stored something or listed what it holds. A server that hangs, is just starting or sits behind a
+        proxy that answers in its place may give no clear answer. Then it is asked again after the next such sign, three times at most."""
+        with self._cache_lock:
+            self._works = self._works or it_works
+            if self._behind is not None or not (self._behind_wanted and self._works) or self._behind_tries >= 3:
+                return
+            if self._behind_asked is not None and self._behind_asked.is_alive():
+                return
+            self._works = False
+            self._behind_tries += 1
+            self._behind_asked = threading.Thread(target=self._ask_behind_now, name="can-you-store-behind", daemon=True)
+            self._behind_asked.start()
+
+    def _ask_behind_now(self) -> None:
+        """A request that stores nothing on any server: one that can do it says that a brick cannot stand behind itself, and an older one,
+        which overlooks the new field, that the text is missing."""
+        name = make_delimited_brick_prefix("can_you_store_behind", ns=self.brick_ns)
+        body = json.dumps({"brick_id": name, "behind_brick_ids": [name]}).encode()
+        end, said, status = time.monotonic() + ASK_BEHIND_SECONDS, b"", 503
+        try:
+            try:
+                answer = urllib.request.urlopen(urllib.request.Request(f"{self.base_url}/v1/kv/extract", body, {"Content-Type": "application/json"}), timeout=ASK_BEHIND_SECONDS)
+            except urllib.error.HTTPError as e:
+                answer = e
+            with answer:
+                while piece := answer.read1(65536):
+                    said += piece
+                    if time.monotonic() > end or len(said) > 65536:  # it sends signs of life without end
+                        return
+                status = int(answer.status or 503)
+        except Exception:
+            return
+        if 400 <= status < 500:
+            self._behind = b"behind itself" in said
+        elif status < 400:  # not a server that we know
+            self._behind = False
+            self._post_once("/v1/kv/evict", {"brick_ids": [name]}, 10)
+
+    def _front_name(self, front: str | LateText | JoinedFront) -> str:
+        """The part of a handle that says what a brick was stored behind."""
+        if isinstance(front, JoinedFront):
+            return sha12(front.sha)
+        name = self._late_sums.get(front.sha) if isinstance(front, LateText) else None
+        if name is None:
+            name = sha12(_sanitize_brick_body_text(str(front)))
+            if isinstance(front, LateText):
+                if len(self._late_sums) >= 8192:
+                    self._late_sums.clear()
+                self._late_sums[front.sha] = name
+        return name
+
+    def holds(self, brick_id: str, body_text: str, front: str | LateText | JoinedFront, system_prompt: str, model_id: str = "") -> bool:
+        """Whether `extract_brick` would find this brick on the server."""
+        model = sha12(model_id or self._last_model_id or "default")[:6]
+        handle = (
+            f"{make_delimited_brick_prefix(brick_id, ns=self.brick_ns)}{sha12(_sanitize_brick_body_text(body_text))}_{model}_"
+            f"{self._front_name(front) if not isinstance(front, str) or front else 'root'}_{sha12(system_prompt or '')}"
+        )
+        with self._cache_lock:
+            if (away := self._away.get(handle)) and (away.get("unfit") or away.get("stays")):
+                return False  # it cannot be joined, and does not come back: it has to be stored again
+            return handle in self._id_to_key or handle in self._found
+
+    def has_piece(self, brick_id: str, body_text: str, front: str | LateText | JoinedFront) -> bool:
         """Whether the server holds this text behind this front, for any model and system prompt (`extract_brick` gives the name).
         A coding agent has another prompt than the chat, and both share one record of fronts."""
-        p_hash = self._late_sums.get(front.sha) if isinstance(front, LateText) else None
-        if p_hash is None:
-            p_hash = sha12(_sanitize_brick_body_text(str(front)))
-            if isinstance(front, LateText):
-                self._late_sums[front.sha] = p_hash
+        p_hash = self._front_name(front)
         start = f"{make_delimited_brick_prefix(brick_id, ns=self.brick_ns)}{sha12(_sanitize_brick_body_text(body_text))}_"
         behind = f"_{p_hash}_"
         with self._cache_lock:
@@ -2922,11 +3013,12 @@ class HeliosAdapter:
         brick_id: str,
         body_text: str,
         system_prompt: str,
-        primer_text: Optional[str] = None,
+        primer_text: Optional[str | LateText | JoinedFront] = None,
         model_id: str = "",
         before: Optional[Callable[[str], None]] = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        behind = primer_text if isinstance(primer_text, JoinedFront) else None
         promoter_present = has_promoter_header(body_text)
         safe_body, neutralized_count = _sanitize_brick_body_text_with_count(body_text)
         late, p_hash = (primer_text, self._late_sums.get(primer_text.sha)) if isinstance(primer_text, LateText) else (None, None)
@@ -2935,6 +3027,8 @@ class HeliosAdapter:
             text = primer_text if late is None else str(late)
             return _sanitize_brick_body_text(text) if text else text  # holds file text too
 
+        if behind is not None:
+            p_hash = self._front_name(behind)
         if p_hash is None:
             safe_front = front()
             p_hash = "root" if not safe_front else sha12(safe_front)
@@ -2984,31 +3078,49 @@ class HeliosAdapter:
             cp = self._default_core_parameters()
             if cp is not None:
                 payload["core_parameters"] = cp
-            if safe_front := front() if late is None or p_hash != "root" else None:
+            if behind is not None:
+                if not behind.handles:
+                    raise BehindRefused(brick_id, "a stored file in front is not there any more, or not as it was")
+                # slot 0 is one of the pieces, and the opening of the chat is in it. Joined as for a question, which names no gamma either
+                del payload["chat_prefix_system"]
+                payload.update(behind_brick_ids=list(behind.handles), behind_compose_mode=behind.mode)
+            elif safe_front := front() if late is None or p_hash != "root" else None:
                 payload["primer_text"] = safe_front
 
             with self._cache_lock:
                 self._under_way.add(helios_bid)
             try:
                 with self._measured(safe_body):
-                    st, res = self._post("/v1/kv/extract", payload, timeout=180)
+                    # Joined pieces can need room for copies. The server waits for it as long as something runs that may give some back. If it
+                    # then says no, nobody asks again: behind text no copy is needed
+                    st, res = self._post("/v1/kv/extract", payload, timeout=180) if behind is None else self._post_once("/v1/kv/extract", payload, 180)
             except ServerBusyError:
                 self._under_way.discard(helios_bid)
                 raise
             if st == 400 and "core_parameters" in payload and "not declared" in str(res):
                 self._core_parameters_meta = {}
                 payload.pop("core_parameters", None)
-                st, res = self._post("/v1/kv/extract", payload, timeout=180)
+                st, res = self._post("/v1/kv/extract", payload, timeout=180) if behind is None else self._post_once("/v1/kv/extract", payload, 180)
+            if behind is not None:
+                if st == 200 and not res.get("orig_pos_offset"):  # it did not look at the field, and stored the text behind nothing
+                    self._behind = False
+                    self._post_once("/v1/kv/evict", {"brick_ids": [helios_bid]}, 30)
+                    st = 400
+                if st != 200:  # also if no answer came: whatever goes wrong with pieces, behind text it may work
+                    if st != 503 or says_no_room(st, str(res)):
+                        self._under_way.discard(helios_bid)
+                    raise BehindRefused(brick_id, f"{st}: {res}")
             if st == 500 and "was not published in cache" in str(res):  # the server lost a race with other requests
                 st, res = self._post("/v1/kv/extract", payload, timeout=180)
             if st == 500 and "published only" in str(res) and self._read_as_front(payload):
                 st, res = self._post("/v1/kv/extract", payload, timeout=180)
             wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-            if st not in (200, 503):  # 503: no answer came. The server goes on all the same
+            if st not in (200, 503):  # 503: no answer came. What the server has begun to read it reads to the end; a storing that still waited for room has ended
                 self._under_way.discard(helios_bid)
             if st != 200:
                 raise RuntimeError(f"Helios /v1/kv/extract failed ({st}): {res}")
 
+            self._ask_behind(it_works=True)
             # Read Helios's actual `n_tokens` and `n_pages` fields FIRST, with honest provenance!
             raw_toks = res.get("n_tokens")
             if raw_toks is None:

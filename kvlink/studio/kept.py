@@ -48,7 +48,7 @@ class Made:
     __slots__ = ("brick", "front", "body", "pieces", "seen", "good", "same")
 
     def __init__(self, brick: Mapping[str, Any], rec: Mapping[str, Any]) -> None:
-        self.brick, self.front, self.body, self.pieces = dict(brick), str(rec["front"]), str(rec["body"]), [rec["slot0"], *rec["files"]]
+        self.brick, self.front, self.body, self.pieces = dict(brick), str(rec["front"]), str(rec["body"]), [*bf.all_read(rec)]
         self.seen: Any = None  # the rules and files at the last look, and what was found
         self.good, self.same = True, None
 

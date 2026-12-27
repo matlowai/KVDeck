@@ -54,6 +54,8 @@ def test_a_change_of_the_deck_is_joined_as_before(k: StudioKernel, server: Serve
     assert joins(server) > n
 
 
+# behind pieces the second row would not begin where the first one did: `test_store_behind.test_a_join_in_the_quiet_time_changes_nothing`
+@pytest.mark.parametrize("server", ["behind text"], indirect=True)
 def test_the_same_files_are_stored_behind_the_same_text(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     def row() -> tuple[Any, ...]:
         for step in range(3):

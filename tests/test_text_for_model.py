@@ -287,6 +287,7 @@ TWICE = {
 CONNECTS = {"urlopen", "open_here", "HTTPConnection", "HTTPSConnection", "create_connection", "_http_get_probe", "probe_backend", "discover_backend", "discover_sidecar"}
 # To the model server that is in use, or one that the person has named or chosen.
 TO_A_SERVER = """
+adapters.py:HeliosAdapter._ask_behind_now
 adapters.py:HeliosAdapter._get_json
 adapters.py:HeliosAdapter._open_stream
 adapters.py:HeliosAdapter._post_once

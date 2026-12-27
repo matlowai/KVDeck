@@ -36,6 +36,7 @@ from kvlink.studio.agent_policy import (
     DEFAULT_TURN_TIMEOUT_S,
     VALID_CONTEXT_MODES,
 )
+from kvlink.studio.brick_fronts import STORE_BEHIND
 from kvlink.studio.auto_router import (
     CANDIDATE_FLARE_JEPA_ORTHO_BIN,
     DEFAULT_COMPOSE_MODE_K_THRESHOLD,
@@ -654,6 +655,23 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "once by some seconds. text: all of these files or none. note: like text, and when they are too many, a few lines in front of the "
             "changed file say which other files still have the old lines. off: no text and no waiting for it, but the answer mixes up old and new "
             "lines more often. The answer says what went along."
+        ),
+    ),
+    ConfigField(
+        key=STORE_BEHIND,
+        group="keystone",
+        label="Read only what has changed",
+        kind="select",
+        default="on",
+        choices=("on", "off"),
+        description=(
+            "When a loaded file changes, the files that KVDeck had stored after it are stored again in a quiet moment. on: the model server reads only "
+            "these files, and mostly none of the text in front of them again, so that they are ready within seconds. In projects of more than about 100,000 "
+            "tokens one of them is read with all text in front now and then. Answers "
+            "may be right a little less often: 345 of 384 in our test with large projects, against 351 with off. A changed file that can no longer stay "
+            "in its place is stored last, and a question that comes right after the change gets it as plain text. off: the files are stored behind "
+            "the text itself. If the server does not have that any more, it reads all of it again, which can take over a minute in a large project. Choose off if every "
+            "last answer counts. It needs a Flare that can do this. With any other server nothing changes."
         ),
     ),
     ConfigField(

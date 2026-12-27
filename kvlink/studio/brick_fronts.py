@@ -59,6 +59,21 @@ READ_FRONTS = True
 MOST_LEFT = 0.35
 MOST_CHAINS = 64  # so many earlier texts are looked at, the longest ones
 
+# With `store_behind` on, a file goes behind the stored pieces of the others as soon as a file in its front has changed or left. The
+# server joins these pieces as for a question, and reads the new file only. As long as its front is whole, the file goes behind that text.
+# - Only pieces that have not read an old line, nor through others: it would come along. So the files behind an old line are stored
+#   again from the front of the chain to its end.
+# - An edited file that has lost its front is stored last, or it would stand behind a few files only: lists over many files were less
+#   often right with such short fronts. The first question gets it as text. If the next one comes before all is done, the file is stored
+#   behind what is good by then (`rec["early"]`), so that its text is not sent again and again. For an agent at work, which has no quiet
+#   time and whose opening message must stay as it is, that is done at once.
+# - A piece that has read files which this reader may not see is never used, however far back it read them (`rec["read"]`).
+# - A piece behind pieces, which were stored behind pieces themselves, gets no deeper than MOST_DEEP (`too_deep`).
+STORE_BEHIND = "store_behind"  # the setting
+# Asked of the model: 384 questions in eight real projects, about files up to a little more than 20 deep. Right answers did not get fewer
+# with the depth. So this is how far it was looked at, not where it begins to do harm. A file behind text has the depth 0.
+MOST_DEEP = 20
+
 MAP_ID = "t0_repo_anchor"
 PRIMER_ID = "primer"  # a fixed public text, holds nothing of the workspace
 
@@ -108,6 +123,24 @@ class LateText:
     def __str__(self) -> str:
         return self._make()
 
+
+class JoinedFront:
+    """Stored pieces that a brick is compiled behind. `sha` names them and everything that they were compiled behind themselves, so
+    the same files as text have another one. `handles` are their names on the server, filled in right before the brick is stored."""
+
+    __slots__ = ("sha", "ids", "fronts", "mode", "handles")
+
+    def __init__(self, rec: Mapping[str, Any]) -> None:
+        self.sha, self.mode, self.handles = str(rec["front"]), str(rec["mode"]), None  # type: Optional[list[str]]
+        self.ids, self.fronts = [str(p["id"]) for p in rec["files"]], [str(f) for f in rec["joined"]]
+
+
+def joined_name(rec: Mapping[str, Any]) -> str:
+    pieces = [[p["id"], p["sha"], front] for p, front in zip(rec["files"], rec["joined"])]
+    return sha(json.dumps(["joined", rec["mode"], rec["slot0"]["sha"], pieces]))
+
+
+Front = str | LateText | JoinedFront
 
 _FILLER = re.compile(r"\n#(?: x)*\n\Z")  # written by HeliosAdapter.whole_pages
 _COMMENT = re.compile(r"\s*(?:#|//|/\*|<!--)")
@@ -187,6 +220,33 @@ def front_ids(rec: Mapping[str, Any]) -> set[str]:
     return {str(p["id"]) for p in rec["files"]}
 
 
+def all_read(rec: Mapping[str, Any]) -> Iterable[Mapping[str, Any]]:
+    """What stands in this front, and what the pieces in it had read when they were stored."""
+    return (rec["slot0"], *rec["files"], *(rec.get("read") or ()))
+
+
+def depth(rec: Optional[Mapping[str, Any]]) -> int:
+    """How many pieces, each stored behind the next one, stand between this brick and text. Behind text: 0."""
+    return int((rec or {}).get("generation") or 0)
+
+
+def storing_order(recs: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """These bricks, each after those in its front. Else the one with fewer files in front comes first, then the first one named."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for first in sorted(recs, key=lambda i: len(recs[i]["files"])):
+        todo = [(first, False)]
+        while todo:
+            i, ready = todo.pop()
+            if ready:
+                out.append(i)
+            elif i not in seen:
+                seen.add(i)
+                todo.append((i, True))
+                todo += [(str(p["id"]), False) for p in reversed(recs[i]["files"]) if p["id"] in recs and p["id"] not in seen]
+    return out
+
+
 def copy_of(rec: Mapping[str, Any]) -> dict[str, Any]:
     """A record of its own. Records are plain dicts and lists; copy.deepcopy took a tenth of every sync here."""
     own = lambda v: {k: own(x) for k, x in v.items()} if isinstance(v, dict) else [own(x) for x in v] if isinstance(v, list) else v
@@ -211,7 +271,7 @@ def holds(rec: Mapping[str, Any], brick_id: str, files: Iterable[str] = ()) -> b
     wanted = set(files)
     return any(
         p["id"] in (brick_id, NOTE + brick_id) or bool(wanted & {p.get("file"), *(p.get("members") or [])})
-        for p in (rec["slot0"], *rec["files"])
+        for p in all_read(rec)
     )
 
 
@@ -272,6 +332,8 @@ class FrontStore:
         self._sums: dict[tuple[str, ...], str] = {}  # hashes of pieces -> hash of the text they make
         self._pieces: dict[str, dict[str, Any]] = {}  # see `_shared`
         self._others: dict[str, str] = {}  # the same of bricks that were taken out
+        self.put_off: dict[str, str] = {}  # edited files that go as text until all others are stored again, with the hash of the text
+        self.had: dict[str, str] = {}  # the same, once a question has gone out with this text; see `STORE_BEHIND`
         self.forgotten = 0  # how often something was forgotten; fronts planned before the last time may not be published
         # Second versions, in memory only: after a restart a file that comes back costs one compile.
         self.older: dict[str, list[dict[str, Any]]] = {}
@@ -290,6 +352,8 @@ class FrontStore:
                 }
                 for rec in (*self.recs.values(), *(r for rows in self.threads.values() for r in rows.values())):
                     rec["slot0"], rec["files"] = self._shared(rec["slot0"]), [self._shared(p) for p in rec["files"]]
+                    if rec.get("read"):
+                        rec["read"] = [self._shared(p) for p in rec["read"]]
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 self.recs, self.threads = {}, {}
 
@@ -329,7 +393,9 @@ class FrontStore:
     @staticmethod
     def _well_formed(rec: Any) -> bool:
         try:
-            pieces = [rec["slot0"], *rec["files"]]
+            pieces = [*all_read(rec)]
+            if rec.get("joined") and not (rec["mode"] and len(rec["joined"]) == len(rec["files"]) and all(isinstance(f, str) for f in rec["joined"])):
+                return False
             return all(isinstance(p["sha"], str) and re.fullmatch(r"[0-9a-f]{64}", p["sha"]) and p["id"] for p in pieces) and all(
                 isinstance(rec[k], str) for k in ("recipe", "front", "body")
             )
@@ -352,6 +418,7 @@ class FrontStore:
                 if slot0:
                     found[id(rec["slot0"])] = rec["slot0"]
                 found.update(zip(map(id, rec["files"]), rec["files"]))
+                found.update((id(p), p) for p in rec.get("read") or ())
             return list(found.values())
 
     # --- text pieces ---
@@ -497,7 +564,9 @@ class FrontStore:
 
     def _set(self, brick_id: str, rec: Mapping[str, Any]) -> None:
         """Use this front from now on and keep the one it replaces."""
-        same = lambda r: r["files"] == rec["files"] and r["slot0"] == rec["slot0"] or [p["sha"] for p in (r["slot0"], *r["files"])] == [p["sha"] for p in (rec["slot0"], *rec["files"])]
+        same = lambda r: r.get("joined") == rec.get("joined") and (
+            r["files"] == rec["files"] and r["slot0"] == rec["slot0"] or [p["sha"] for p in (r["slot0"], *r["files"])] == [p["sha"] for p in (rec["slot0"], *rec["files"])]
+        )
         rest = [r for r in self.versions(brick_id) if not same(r) and not has_note(r)] if REPAIR_SHARED else []
         self.recs[brick_id] = same_pieces(rec)
         self.older[brick_id] = rest[: KEEP_VERSIONS - 1]
@@ -513,17 +582,26 @@ class FrontStore:
             if kept:
                 self.older[brick_id] = kept
 
+    def without_pieces(self, brick_id: str) -> None:
+        """The server did not store this brick behind pieces: it gets another front, and not one of pieces that it had before."""
+        with self._lock:
+            for rec in self.versions(brick_id):
+                if rec.get("joined"):
+                    self.drop_version(brick_id, str(rec["front"]))
+
     # --- fronts ---
 
     def rebuild(
         self, rec: Mapping[str, Any], body: str, top: Optional[Callable[[str], str]] = None
-    ) -> Optional[tuple[LateText, dict[str, Any]]]:
+    ) -> Optional[tuple[LateText | JoinedFront, dict[str, Any]]]:
         """The exact front again, for the same or an edited body.
 
         None when a piece is gone, the recipe is another one, or the pieces were not made to fill whole pages as now.
         """
         if rec["recipe"] != RECIPE or bool(rec.get("pages")) != (top is not None):
             return None
+        if rec.get("joined"):
+            return (JoinedFront(rec), {**same_pieces(rec), "body": sha(body)}) if joined_name(rec) == rec["front"] else None
         names = (rec["slot0"]["sha"], *[p["sha"] for p in rec["files"]])
         with self._lock:
             texts = [self._texts.get(n) for n in names]
@@ -543,7 +621,7 @@ class FrontStore:
 
     def has_old_lines(self, rec: Mapping[str, Any], now: Mapping[str, str], texts: Mapping[str, str]) -> bool:
         """Whether this front holds a line that its file does not have any more. `now`: the present text of files, by hash."""
-        for p in rec["files"]:
+        for p in (*rec["files"], *(rec.get("read") or ())):
             new = now.get(str(p["id"]).removeprefix(NOTE))
             if new is not None and new != p["sha"] and self._has_lost(p["sha"], new, texts):
                 return True
@@ -564,7 +642,7 @@ class FrontStore:
         """Earlier texts of this brick, by hash, that still stand in the fronts of joined bricks and have a line it has lost."""
         now = bodies[brick_id]
         return {
-            p["sha"] for i in bodies if i != brick_id for p in (self.recs.get(i) or {"files": ()})["files"]
+            p["sha"] for i in bodies if i != brick_id and i in self.recs for p in all_read(self.recs[i])
             if p["id"] == brick_id and p["sha"] != now and self._has_lost(p["sha"], now, texts)
         }
 
@@ -641,7 +719,7 @@ class FrontStore:
             for i in due:
                 if i not in self.recs:
                     continue  # a file of its front is hidden by now: it gets another one in any case
-                changed = [(p["sha"], new) for p in self.recs[i]["files"] if not is_note(p) and (new := now.get(p["id"], p["sha"])) != p["sha"]]
+                changed = [(p["sha"], new) for p in all_read(self.recs[i]) if not is_note(p) and (new := now.get(p["id"], p["sha"])) != p["sha"]]
                 lost = frozenset().union(*((self.lines(old) or frozenset()) - (self.lines(new) or frozenset()) for old, new in changed))
                 if not lost:
                     continue
@@ -657,7 +735,7 @@ class FrontStore:
         with self._lock:
             now = self.present(bodies)
             return sorted({
-                str(p.get("file") or p.get("title") or p["id"]) for i in due if i in self.recs for p in self.recs[i]["files"]
+                str(p.get("file") or p.get("title") or p["id"]) for i in due if i in self.recs for p in all_read(self.recs[i])
                 if not is_note(p) and now.get(p["id"], p["sha"]) != p["sha"] and self._has_lost(p["sha"], now[p["id"]], {})
             })
 
@@ -695,14 +773,16 @@ class FrontStore:
 
     def publish(
         self, recs: Mapping[str, Mapping[str, Any]], texts: Mapping[str, str], bodies: Mapping[str, str], others: Mapping[str, str] = {},
+        put_off: Mapping[str, str] = {},
     ) -> list[str]:
         """Remember the fronts of the bricks that were just joined, and count edits to files that stand in a front.
 
-        `bodies` are the hashes of all shared bricks joined now, `others` those of bricks that were taken out. Returns the
+        `bodies` are the hashes of all shared bricks joined now, `others` those of bricks that were taken out, `put_off` the
+        edited ones that wait to be stored last (`plan` says which). Returns the
         bricks that are not joined and lost their front, because it held a deleted line.
         """
         self._store(self._unwritten)
-        for name in {p["sha"] for rec in recs.values() for p in (rec["slot0"], *rec["files"])}:
+        for name in {p["sha"] for rec in recs.values() for p in all_read(rec)}:
             if name in texts and name not in self._texts:
                 self.put(texts[name])
         with self._lock:
@@ -716,6 +796,8 @@ class FrontStore:
                 )
             self._bodies.update(bodies)
             self._others = dict(others)
+            self.put_off = dict(put_off)
+            self.had = {i: h for i, h in self.had.items() if i in put_off}
             gone = self._drop_old_lines(bodies, texts)
             dirty = before != self.recs
         if dirty:
@@ -723,7 +805,7 @@ class FrontStore:
         return gone
 
     def stale(self, bodies: Mapping[str, str]) -> list[str]:
-        """Joined bricks whose front has seen too many edits and removals since it was made."""
+        """Joined bricks whose front has seen too many edits and removals since it was made, or that were stored before their turn, or too deep."""
         out = []
         with self._lock:
             for i in bodies:
@@ -733,9 +815,25 @@ class FrontStore:
                 absent = rec.get("left") or ()  # had left before this front was made, so nothing has changed since
                 gone = sum(1 for p in rec["files"] if p["id"] not in bodies and p["id"] not in absent and not is_note(p))
                 differs = sum(1 for p in rec["files"] if bodies.get(p["id"], p["sha"]) != p["sha"])
-                if gone + max(differs, int(rec.get("changes") or 0)) >= MAX_FRONT_CHANGES:
+                if rec.get("early") or depth(rec) > MOST_DEEP or gone + max(differs, int(rec.get("changes") or 0)) >= MAX_FRONT_CHANGES:
                     out.append(i)
         return out
+
+    def too_deep(self, bodies: Mapping[str, str], todo: Collection[str]) -> list[str]:
+        """What has to be stored behind text first, before the bricks `todo` are stored again one behind the other, because the last of them
+        would get deeper than MOST_DEEP: the pieces in front that are stored behind pieces, from the front of the chain to its end, and then
+        `todo`, until so few are left that they can stand behind pieces. For the first one the server may have to read the text in front.
+        Then it has read it, and each of the others goes on there."""
+        with self._lock:
+            front = {i: self.recs[i] for i in bodies if i in self.recs and i not in todo}
+            if not todo or max(map(depth, front.values()), default=0) + len(todo) <= MOST_DEEP:
+                return []
+            return [*(i for i in storing_order(front) if depth(front[i])), *todo]
+
+    def deep_or_old(self, bodies: Mapping[str, str]) -> list[str]:
+        """Those that stand behind pieces, or behind an old line."""
+        with self._lock:
+            return [i for i in bodies if depth(self.recs.get(i))] + self.behind_old_lines(bodies)
 
     def traces(self, brick_id: str, file: Optional[str], among: Iterable[str]) -> list[str]:
         """Which of these bricks were compiled behind that one."""
@@ -782,7 +880,13 @@ class FrontStore:
         stored: Optional[Callable[[str, str | LateText], bool]] = None,
         fit: Optional[Callable[[str], str]] = None,
         note: Optional[Callable[[Collection[str]], bool]] = None,
-    ) -> dict[str, tuple[str | LateText, dict[str, Any]]]:
+        join: Optional[Callable[[int], str]] = None,
+        held: Optional[Callable[[str, Front], bool]] = None,
+        put_off: Optional[dict[str, str]] = None,
+        asked: bool = False,
+        from_text: bool = False,
+        only_text: bool = False,
+    ) -> dict[str, tuple[Front, dict[str, Any]]]:
         """Front text and record for every one of these bricks. The rule of the studio and of `kvdeck chat`.
 
         `bricks` are in the order they are joined, without slot 0, `body` their texts by id. `slot0` is the piece that stands
@@ -797,6 +901,12 @@ class FrontStore:
         With `late_text`, the text of a front that was there before is a `LateText`.
         `stored`: whether the server holds this brick behind this front. With READ_FRONTS, an unchanged one that has to be stored
         again anyway gets the front that costs least, not the one it had.
+        `join`: how the server joins so many pieces, given when it can store a brick behind them and the person wants it (`STORE_BEHIND`).
+        `held`: whether the server has this brick behind this front for the very request that is made now. `put_off` gets the edited
+        files that are not stored now and go as text, with the hash of it; they are in `waiting` too, at its end, and not in the plan.
+        None: nobody waits, they are stored before their turn. `asked`: a question follows, which is not to get such a text a second time.
+        `from_text`: `again` is stored behind the text of the pieces it would stand behind (`too_deep`).
+        `only_text`: no brick stands behind pieces, not even one that did before. The last way out after refusals of the server.
         `note` is asked with the bricks behind a deleted line whether an edited brick shall say so in its front (`_noted`). `fit` ends
         the text of a note on a whole page; without `note` it only takes away notes that are not true any more.
         """
@@ -824,7 +934,7 @@ class FrontStore:
             return visible(p)
 
         def all_may_stand(rec: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-            pieces = (rec["slot0"], *rec["files"])
+            pieces = [*all_read(rec)]
             if is_private(b):
                 return all(may_stand_before(p, b) for p in pieces)
             new = [p for p in pieces if id(p) not in stands]  # every file stands before all later ones: one answer is enough
@@ -835,14 +945,32 @@ class FrontStore:
 
         shared = [b for b in bricks if not is_private(b)]
         shared_ids = {str(b["id"]) for b in shared}
-        plan: dict[str, tuple[str, dict[str, Any]]] = {}
+        plan: dict[str, tuple[Front, dict[str, Any]]] = {}
 
         joined = {i: str(p["sha"]) for i, p in pieces.items()}
         repair = remember and REPAIR_SHARED
+        behind_pieces = join if repair and READ_FRONTS else None
+        later_on: set[str] = set()  # edited files that are put off
+        shaky: dict[str, tuple[str, bool]] = {}
+
+        def reads_old_lines(i: str) -> bool:
+            """Whether this brick of the plan has read a line that is gone, itself or through a piece in its front."""
+            front = plan[i][1]["front"]
+            if shaky.get(i, ("",))[0] != front:
+                shaky[i] = front, self.has_old_lines(plan[i][1], self.present(joined), texts)
+            return shaky[i][1]
+
+        def is_whole(rec: Mapping[str, Any]) -> bool:
+            """Whether everything in this front is loaded as it was, so that the server need not read it again, or has the same pieces."""
+            if rec["slot0"]["sha"] != slot0["sha"] or any(joined.get(p["id"]) != p["sha"] for p in rec["files"] if not is_note(p)):
+                return False
+            return not rec.get("joined") or all(
+                p["id"] in plan and plan[p["id"]][1]["front"] == front and not reads_old_lines(p["id"]) for p, front in zip(rec["files"], rec["joined"])
+            )
 
         def usable(b: Mapping[str, Any], rec: Mapping[str, Any]) -> Optional[tuple[str, dict[str, Any]]]:
             bid = str(b["id"])
-            if bid in front_ids(rec) or bid == rec["slot0"]["id"]:
+            if bid in front_ids(rec) or bid == rec["slot0"]["id"] or only_text and rec.get("joined"):
                 return None
             if rec["body"] != sha(body[bid]) and not EDIT_KEEPS_FRONT:
                 return None
@@ -854,9 +982,11 @@ class FrontStore:
                 hidden.append((bid, str(rec["front"])))
                 return None
             again = self.rebuild(rec, body[bid], top)
-            return again if again is None or late_text else (str(again[0]), again[1])
+            if again and (behind_pieces or rec.get("joined")) and held and not held(bid, again[0]) and not (behind_pieces and is_whole(rec)):
+                return None  # it has to be stored, and not behind this any more
+            return again if again is None or late_text or rec.get("joined") else (str(again[0]), again[1])
 
-        def place(bid: str, version: tuple[str, dict[str, Any]]) -> None:
+        def place(bid: str, version: tuple[Front, dict[str, Any]]) -> None:
             plan[bid] = version
             if REPAIR_SHARED:
                 lean[bid] = leans_on(bid, version[1])
@@ -940,13 +1070,50 @@ class FrontStore:
                     if {one, two} & {*broken, *found} or not {one, two} <= knows.keys() or two in knows[one]:
                         continue
                     if self.alike(joined[one], joined[two], texts):
-                        if one not in behind(two) and may_stand_before(pieces[one], b):
+                        if before_its_turn := [i for i in (two, one) if plan[i][1].get("early")]:
+                            found.append(before_its_turn[0])  # it is stored once more anyway, and then behind the other one
+                        elif one not in behind(two) and may_stand_before(pieces[one], b):
                             found.append(two)
                         elif two not in behind(one) and may_stand_before(pieces[two], a):
                             found.append(one)
             return found
 
-        def fresh(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        def behind_their_text(b: Mapping[str, Any], ids: Sequence[str]) -> tuple[Front, dict[str, Any]]:
+            """The text of these files, in the order in which they were stored. It begins with the longest text of theirs that the server has read."""
+            known = [
+                [*(str(p["id"]) for p in plan[i][1]["files"]), i] for i in ids if plan[i][1]["slot0"]["sha"] == slot0["sha"] and not plan[i][1].get("joined")
+                and all(p["id"] in ids and joined[str(p["id"])] == p["sha"] for p in plan[i][1]["files"])
+            ]
+            first = max(known, key=lambda c: sum(size(pieces[i]) for i in c), default=[])
+            return make_front(slot0, [pieces[i] for i in dict.fromkeys([*first, *ids])], body[str(b["id"])], texts, top)
+
+        def on_pieces(b: Mapping[str, Any], later: Collection[str]) -> Optional[tuple[Front, dict[str, Any]]]:
+            """Behind the stored pieces of the loaded files, in the order in which they were stored. None: there is no such piece."""
+            bid, recs = str(b["id"]), {i: rec for i, (_, rec) in plan.items()}
+            early = bid in edited_now and bid != again and others_wait()  # then it may stand behind others of that kind, or they would share one place
+            fits = [
+                i for i in storing_order(recs) if i not in later and i not in broken and (early or not recs[i].get("early")) and not reads_old_lines(i)
+                and not any(p["id"] == bid or is_note(p) for p in all_read(recs[i]))  # a note is not true for long, and quotes another file
+                and may_stand_before(pieces[i], b) and all_may_stand(recs[i], b)
+            ]
+            if not fits or behind_pieces is None:
+                return None
+            if from_text and bid == again:
+                return behind_their_text(b, fits)
+            files = [pieces[i] for i in fits]
+            deep = 1 + max(depth(recs[i]) for i in fits)
+            there = {id(slot0), *map(id, files)}
+            read = {id(p): p for i in fits for p in all_read(recs[i]) if id(p) not in there}
+            rec = {
+                "recipe": RECIPE, "slot0": slot0, "files": files, "body": joined[bid], "changes": 0, "pages": top is not None,
+                "joined": [recs[i]["front"] for i in fits], "mode": behind_pieces(len(fits) + 1), "read": list(read.values()),
+                **({"early": True} if early else {}),
+                "generation": deep,  # may be too deep: a question does not wait while a long text is read. Its turn comes in the quiet time (`stale`)
+            }
+            rec["front"] = joined_name(rec)
+            return JoinedFront(rec), rec
+
+        def fresh(b: Mapping[str, Any]) -> tuple[Front, dict[str, Any]]:
             """Behind all joined bricks that have a front, but never two bricks each behind the wording of the other."""
             bid = str(b["id"])
             later = behind(bid) if REPAIR_SHARED else {bid}
@@ -955,7 +1122,9 @@ class FrontStore:
                 before = [i for i in before if i not in late] + [i for i in late if i in before]
             files = [pieces[i] for i in before if may_stand_before(pieces[i], b)]
             if READ_FRONTS and remember:
-                files = read_before(b, files, later)
+                files, unread_text = read_before(b, files, later)
+                if behind_pieces and (unread_text or bid in edited_now) and (made := on_pieces(b, later)):
+                    return made
             front, rec = make_front(slot0, files, body[bid], texts, top)
             if left := [p["id"] for p in files if p["id"] not in joined]:
                 rec["left"] = left
@@ -965,6 +1134,8 @@ class FrontStore:
         ends: set[int] = set()  # where the server has kept a state, so that it can go on
 
         def was_read(rec: Mapping[str, Any], own: Mapping[str, Any]) -> None:
+            if rec.get("joined"):
+                return  # as pieces, so there is no such text
             if rec["slot0"]["sha"] != slot0["sha"] or bool(rec.get("pages")) != (top is not None):
                 return
             files, at, marks = [*rec["files"], own], 0, []
@@ -977,8 +1148,9 @@ class FrontStore:
         def size(p: Mapping[str, Any]) -> int:
             return len(texts[p["sha"]] if p["sha"] in texts else self.text(p["sha"]) or "")
 
-        def read_before(b: Mapping[str, Any], files: list[Mapping[str, Any]], later: Collection[str]) -> list[Mapping[str, Any]]:
-            """The text the server has read that leaves least to read before this brick, and what is missing in it of `files`."""
+        def read_before(b: Mapping[str, Any], files: list[Mapping[str, Any]], later: Collection[str]) -> tuple[list[Mapping[str, Any]], bool]:
+            """The text the server has read that leaves least to read before this brick, and what is missing in it of `files`. And
+            whether something is missing, or has left."""
             bid = str(b["id"])
             if not chains:
                 for i, rec in self.recs.items():
@@ -1024,9 +1196,9 @@ class FrontStore:
             for p in best:
                 if p["sha"] not in texts:  # of a file that has left
                     texts[p["sha"]] = str(self.text(p["sha"]))
-            return best
+            return best, least != (0, 0)
 
-        def repaired(b: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+        def repaired(b: Mapping[str, Any]) -> tuple[Front, dict[str, Any]]:
             """Behind the bricks that were compiled without knowing this one, or two of them could hide each other.
 
             The front goes on where another brick ended, if it can: the server has read that text already. Bricks that
@@ -1034,10 +1206,12 @@ class FrontStore:
             """
             bid = str(b["id"])
             later = behind(bid)
+            if behind_pieces and (made := on_pieces(b, later)):
+                return made
             may = {i: p for i, p in pieces.items() if i in plan and i not in later and may_stand_before(p, b)}
             chains = [
                 [pieces[str(p["id"])] for p in plan[i][1]["files"]] + [may[i]] for i in may
-                if plan[i][1]["slot0"]["sha"] == slot0["sha"]
+                if plan[i][1]["slot0"]["sha"] == slot0["sha"] and not plan[i][1].get("joined")
                 and all(p["id"] in may and joined[str(p["id"])] == p["sha"] for p in plan[i][1]["files"])
             ]
             files = max(chains, key=lambda c: sum(len(texts[p["sha"]]) for p in c), default=[])
@@ -1060,12 +1234,44 @@ class FrontStore:
 
         broken: list[str] = []
         late: list[str] = []
-        if remember:
-            for b in bricks:
+        # also one that still has its turn to come, and has just lost what it was stored behind until then
+        edited_now = {i for i in joined if i in self.put_off or i in self.recs and (self.recs[i]["body"] != joined[i] or self.recs[i].get("early"))} if behind_pieces else set()
+
+        def keep_all(some: Sequence[Mapping[str, Any]]) -> None:
+            for b in some:
                 keep(b)
-            for b in bricks:  # those with a choice of versions, once the others have their places
+            for b in some:  # those with a choice of versions, once the others have their places
                 if str(b["id"]) not in plan:
                     keep(b, choose=True)
+
+        def others_wait() -> bool:
+            return bool(broken) or any(map(reads_old_lines, plan))
+
+        def put_them_off() -> None:
+            """Edited files without their front wait while others have to be stored again, so that they come behind all of these. In the quiet
+            time one file is stored at a time, so that a question that comes waits for one at most."""
+            def twice(i: str) -> bool:
+                """A question has had its text, and it can be stored now: no file that is much like it has to be left out of its front."""
+                return asked and self.had.get(i) == joined[i] and not any(
+                    self.alike(joined[o], joined[i], texts) and (o in broken or plan[o][1].get("early") or reads_old_lines(o)) for o in plan
+                )
+
+            some = [i for b in shared if (i := str(b["id"])) in edited_now and i not in plan and i != again and not twice(i)]
+            if put_off is not None and waiting is not None and some and (again is not None or others_wait()):
+                put_off.update((i, joined[i]) for i in some)
+                later_on.update(some)
+                shared_ids.difference_update(some)
+
+        if remember:
+            if behind_pieces:  # those that others stand behind come first, and private ones follow all others
+                nth = {i: n for n, i in enumerate(storing_order({i: self.recs[i] for i in joined if i in self.recs}))}
+                keep_all(sorted(shared, key=lambda b: nth.get(str(b["id"]), len(nth))))
+                if REPAIR_STRANGERS:
+                    broken += strangers()
+                put_them_off()
+                keep_all([b for b in bricks if is_private(b)])
+            else:
+                keep_all(bricks)
             if repair and REPAIR_STRANGERS:
                 broken += strangers()
             if fit:
@@ -1077,7 +1283,7 @@ class FrontStore:
                 } if wanted else set()
                 for b in shared:
                     bid = str(b["id"])
-                    if bid not in plan or bid in broken:
+                    if bid not in plan or bid in broken or plan[bid][1].get("joined"):
                         continue
                     again_edited = (self.recs.get(bid) or {}).get("body") != joined[bid]
                     if self.note_is_untrue(plan[bid][1], joined, texts) or bid in edited and (again_edited or not has_note(plan[bid][1])):
@@ -1085,35 +1291,56 @@ class FrontStore:
                         if rec["files"] != plan[bid][1]["files"] and (made := self.rebuild({**rec, "body": ""}, body[bid], top)):
                             place(bid, made if late_text else (str(made[0]), made[1]))
             if again in plan and again not in broken and (
-                self.has_old_lines(plan[str(again)][1], self.present(joined), texts) or again in self.stale(joined)
+                from_text or self.has_old_lines(plan[str(again)][1], self.present(joined), texts) or again in self.stale(joined)
                 or self.note_is_over(str(again), joined)
             ):
                 broken.append(str(again))  # its turn, see repair_old_lines; until then the front it has is good enough
             settle()
             if REPAIR_SAME_FRONT:
-                was, held = set(joined_before), set()
+                was, taken = set(joined_before), set()
+                # The same files in front are the same place, whether as text or as pieces
+                mixed = any(rec.get("joined") for _, rec in plan.values())
+                place_of = lambda i: tuple(p["sha"] for p in plan[i][1]["files"]) if mixed else plan[i][1]["front"]  # noqa: E731
+                # One that was stored before its turn stands where the first one that is renewed belongs. It goes as text again until its turn
+                for bid in [i for i in plan if plan[i][1].get("early") and i != again] if put_off is not None else ():
+                    if any(o != bid and o in plan and place_of(o) == place_of(bid) for o in shared_ids):
+                        del plan[bid]
+                        lean.pop(bid, None)
+                        put_off[bid] = joined[bid]
+                        later_on.add(bid)
+                        shared_ids.discard(bid)
                 for b in shared:
                     bid = str(b["id"])
                     # First a brick that is new here, or that took up an older front of its own; of two that are joined already
                     # (a conversation brought the front of one back) the later one.
                     now = (self.recs.get(bid) or {}).get("front")
-                    if bid in plan and (plan[bid][1]["front"] in held or (bid not in was or plan[bid][1]["front"] != now) and any(
-                        o != bid and o in plan and plan[o][1]["front"] == plan[bid][1]["front"] for o in shared_ids
+                    if bid in plan and (place_of(bid) in taken or (bid not in was or plan[bid][1]["front"] != now) and any(
+                        o != bid and o in plan and place_of(o) == place_of(bid) for o in shared_ids
                     )):
-                        place(bid, fresh(b))
-                        late.append(bid)
+                        new = fresh(b)
+                        # If the others still wait for their turn, nothing else can stand in front of it now, and storing it again is no use
+                        if not behind_pieces or tuple(p["sha"] for p in new[1]["files"]) != tuple(p["sha"] for p in plan[bid][1]["files"]):
+                            place(bid, new)
+                            late.append(bid)
                     if bid in plan:
-                        held.add(plan[bid][1]["front"])
+                        taken.add(place_of(bid))
             for bid, front in hidden:
                 self.drop_version(bid, front)
         for b in (*shared, *(b for b in bricks if is_private(b))):
-            if str(b["id"]) not in plan:
+            if str(b["id"]) not in plan and str(b["id"]) not in later_on:
                 place(str(b["id"]), fresh(b))
                 late.append(str(b["id"]))
         if repair and REPAIR_STRANGERS and late:
             settle()  # a brick placed last leaves out those that lean on it, and they may never have read it
+        if behind_pieces and held:
+            by_id = {str(b["id"]): b for b in bricks}
+            for bid in storing_order({i: rec for i, (_, rec) in plan.items()}):
+                if plan[bid][1].get("joined") and not held(bid, plan[bid][0]) and any(
+                    p["id"] not in plan or plan[p["id"]][1]["front"] != front for p, front in zip(plan[bid][1]["files"], plan[bid][1]["joined"])
+                ):
+                    place(bid, fresh(by_id[bid]))  # a piece in its front has just got another one itself
         if waiting is not None:
-            waiting[:] = broken
+            waiting[:] = dict.fromkeys([*broken, *(put_off or ())])
         return plan
 
     # --- conversations ---
@@ -1190,7 +1417,7 @@ class FrontStore:
                 self.recs = {i: r for i, r in self.recs.items() if i in alive}
                 self.older = {i: r for i, r in self.older.items() if i in alive}
             every = [*self.recs.values(), *(r for rows in self.older.values() for r in rows), *(r for rows in self.threads.values() for r in rows.values())]
-            used = {p["sha"] for r in every for p in (r["slot0"], *r["files"])}
+            used = {p["sha"] for r in every for p in all_read(r)}
             self._texts = {k: v for k, v in self._texts.items() if k in used}
             self._unwritten &= used
             self._pieces = {k: p for k, p in self._pieces.items() if p["sha"] in used}

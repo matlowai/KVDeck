@@ -164,10 +164,10 @@ class DeckAgain:
             if not k.in_the_way():
                 k._try_sync_kv_nonfatal()
 
-    @staticmethod
-    def _old_bricks(adapter: Any) -> None:
+    def _old_bricks(self, adapter: Any) -> None:
         with contextlib.suppress(Exception):
             adapter.look_for_old_bricks()
+            self.kernel._stores_behind()  # asks the server now, so that its answer is there before the first question
 
     def bring_back(self) -> bool:
         k = self.kernel

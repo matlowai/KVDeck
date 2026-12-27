@@ -17,13 +17,18 @@ from kvlink.studio import brick_fronts as bf
 from kvlink.studio.adapters import HeliosAdapter
 from kvlink.studio.guardrails import GuardrailsEngine
 from kvlink.studio.kernel import StudioKernel
-from test_after_an_edit import Server, ask, quiet, server, text_of, told, events_of  # noqa: F401 (fixture)
+from test_after_an_edit import Server, as_the_server_can, ask, quiet, server, text_of, told, events_of  # noqa: F401 (fixture)
 from test_os_brick_fronts import runtime, serve, source, ws  # noqa: F401 (fixtures)
 
 SHARED = "All of us walk down to the river before the sun is up and count the boats that came in at night.\n"
 OLD, NEW = "from store import read_all", "from store.fast import read_all"
 # deck: ash is edited; "lacks" shares its long sentence and waits for it; "same" has the line that ash loses; the others only stand behind it
 DECK = {"ash": SHARED, "tiny": "", "lacks": SHARED, "large": "It grows by the river. \n" * 200, "middle": "It grows by the lake. \n" * 80, "same": ""}
+
+
+# Behind stored pieces they are renewed from the front of the chain to its end, whatever they hold: one that has read an old line itself
+# cannot stand before the others, and the one that lacks wording would have to be stored once more
+CHAIN = ["tiny", "lacks", "large", "middle", "same"]
 
 
 def body(name: str) -> str:
@@ -65,6 +70,7 @@ def k(tmp_path: Path, server: Server, monkeypatch: pytest.MonkeyPatch) -> Iterat
     for n in DECK:
         (folder / f"{n}.md").write_text(body(n), encoding="utf-8")
     kernel = StudioKernel(folder, adapter=HeliosAdapter(server.url), guardrails=GuardrailsEngine(folder, audit_path=tmp_path / "a.jsonl"), state_dir=tmp_path / "state")
+    as_the_server_can(kernel, server)
     for n in DECK:
         kernel.mount_file(f"{n}.md")
     ask(kernel)
@@ -110,31 +116,38 @@ def order(k: StudioKernel) -> list[str]:
     return done
 
 
-def test_the_fewest_behind_old_lines_come_before_the_ones_that_go_as_text(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_fewest_behind_old_lines_come_before_the_ones_that_go_as_text(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     speed(monkeypatch, sizes(k)["tiny"])
     edit(k)
-    assert order(k) == ["same", "large", "middle", "lacks", "tiny"]
+    assert order(k) == (CHAIN if server.knows else ["same", "large", "middle", "lacks", "tiny"])
 
 
-def test_as_soon_as_the_rest_fits_a_question_gets_it_as_text(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_as_soon_as_the_rest_fits_a_question_gets_it_as_text(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     n = sizes(k)
-    speed(monkeypatch, n["middle"] + n["tiny"])
+    speed(monkeypatch, n["middle"] + (n["same"] if server.knows else n["tiny"]))
     k.update_studio_config({"after_edit": "text"})  # with "some" the one with the line goes at once
     edit(k)
     assert told(events_of(k))["steps"][0]["how"] == "stored"
-    assert [tick(k), tick(k)] == ["same", "large"]
+    if server.knows:
+        assert [tick(k), tick(k)] == ["tiny", "lacks"] and told(events_of(k))["steps"][0]["how"] == "stored"
+        assert tick(k) == "large"
+    else:
+        assert [tick(k), tick(k)] == ["same", "large"]
     step = told(events_of(k))["steps"][0]
     assert (step["how"], step["files"]) == ("text", 2)
-    assert order(k)[0] == "lacks", "what goes as text anyway may wait for the one that lacks wording"
+    if server.knows:
+        assert order(k) == ["middle", "same"]
+    else:
+        assert order(k)[0] == "lacks", "what goes as text anyway may wait for the one that lacks wording"
 
 
-def test_when_they_go_as_text_the_order_is_as_before(k: StudioKernel) -> None:
+def test_when_they_go_as_text_the_order_is_as_before(k: StudioKernel, server: Server) -> None:  # noqa: F811
     edit(k)
-    assert order(k) == ["lacks", "tiny", "large", "middle", "same"]
+    assert order(k) == (CHAIN if server.knows else ["lacks", "tiny", "large", "middle", "same"])
 
 
 @pytest.mark.parametrize("why", ["off", "no speed", "full card"])
-def test_when_no_text_goes_all_behind_old_lines_come_first(k: StudioKernel, monkeypatch: pytest.MonkeyPatch, why: str) -> None:
+def test_when_no_text_goes_all_behind_old_lines_come_first(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch, why: str) -> None:  # noqa: F811
     if why == "off":
         k.update_studio_config({"after_edit": "off"})
     elif why == "no speed":
@@ -142,13 +155,17 @@ def test_when_no_text_goes_all_behind_old_lines_come_first(k: StudioKernel, monk
     else:
         monkeypatch.setattr(k, "_get_engine_metrics", lambda: {"flare_free_kv_pages": 1, "flare_cached_kv_pages_idle": 0})
     edit(k)
-    assert order(k) == ["same", "tiny", "large", "middle", "lacks"]
+    assert order(k) == (CHAIN if server.knows else ["same", "tiny", "large", "middle", "lacks"])
 
 
-def test_before_the_quiet_time_is_over_the_others_are_renewed(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_before_the_quiet_time_is_over_the_others_are_renewed(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Saving again and again must not renew what stands behind the file each time. What lacks wording needs less quiet."""
     speed(monkeypatch, 1)
     edit(k)
+    if server.knows:  # the one that lacks wording comes in its place in the chain, so nothing is renewed before the longer quiet time is over
+        assert k._front_timer.interval == bf.OLD_LINES_SECONDS
+        assert tick(k) == "tiny" and k._front_timer.interval == bf.REPAIR_SECONDS
+        return
     assert k._front_timer.interval == bf.REPAIR_SECONDS
     assert tick(k, quiet_for=1.0) == "lacks"
     assert 3.0 < k._front_timer.interval <= bf.OLD_LINES_SECONDS - 1.0, "the rest of the quiet time, not all of it again"
@@ -164,14 +181,17 @@ def test_a_change_starts_the_quiet_time_again(k: StudioKernel, monkeypatch: pyte
     assert time.monotonic() - k._quiet_since < 5.0
 
 
-def test_a_file_that_rests_holds_nobody_up(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_file_that_rests_holds_nobody_up(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """It was renewed too often and rests for minutes. The files behind old lines did not have their turn before that was over."""
     speed(monkeypatch, 1)
     edit(k)
     k._repairs[k._front_waiting[0]] = [time.monotonic()] * bf.MAX_REPAIRS
     k._arm_front_refresh()
     assert k._front_timer.interval == bf.OLD_LINES_SECONDS
-    assert tick(k) == "same"
+    if server.knows:
+        assert [tick(k) for _ in range(4)] == [n for n in CHAIN if n != "lacks"]
+    else:
+        assert tick(k) == "same"
 
 
 def test_what_a_question_reckoned_holds_for_the_order_too(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -193,12 +213,12 @@ def test_files_that_cannot_be_renewed_count_too(k: StudioKernel, monkeypatch: py
     assert names(k, k._too_long_for_text()) == ["same", "middle"], "with the large one still there only the tiny one fits"
 
 
-def test_a_file_whose_lines_were_let_go_is_looked_at_again(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_file_whose_lines_were_let_go_is_looked_at_again(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """After Forget, or in a very large deck. The last file stands in no front, so only the deck has its text."""
     speed(monkeypatch, 1)
     edit(k)
     k._fronts._lines.clear()
-    assert tick(k) == "same"
+    assert order(k) == CHAIN if server.knows else tick(k) == "same"
 
 
 def test_a_checkpoint_keeps_the_order_as_before(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:

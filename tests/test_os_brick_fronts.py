@@ -160,7 +160,8 @@ def serve(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., tuple[Engin
 
 
 @pytest.fixture
-def ws(tmp_path: Path) -> Path:
+def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))  # rules in the folders above are read up to here, and not those of this computer
     root = tmp_path / "ws"
     root.mkdir()
     for n, name in enumerate(NAMES):

@@ -10,7 +10,7 @@ Includes Mythos 5.2 production hardening:
 """
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 import concurrent.futures
 import contextlib
 import copy
@@ -73,6 +73,7 @@ from kvlink.studio.adapters import (
     VALID_LOOP_DETECTOR_PROFILES,
     VALID_SIGKV_EXCISE_MODES,
     HeliosAdapter,
+    BehindRefused,
     ServerBusyError,
     _ReaderPlan,
     _sanitize_brick_body_text,
@@ -752,6 +753,8 @@ class StudioKernel:
         self._front_lock = threading.RLock()  # one repair at a time
         self._second_reading = threading.Lock()  # one second reader at a time
         self._due_seconds: dict[after_edit.Due, float] = {}  # how long the text of due bricks takes, as reckoned the first time
+        self._on_pieces = False  # whether the last join could store files behind pieces (`_stores_behind`)
+        self._no_pieces_until = -1  # the server refused to store behind pieces while the deck had this number: behind text until it changes
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
         self._to_store: Optional[object] = None  # a run of the agent is over, and what it has changed is not stored yet (`store_when_quiet`). A new one for each run
@@ -759,6 +762,7 @@ class StudioKernel:
         self._ahead_lock = threading.Lock()  # one compiles ahead at a time
         self._quiet_since = 0.0  # when the last change or answer was over, by the running clock
         self._old_lines_failed = (-1, 0)  # state of the deck, and how often in a row a compile failed there
+        self._turns: tuple[int, Counter[str]] = (-1, Counter())  # state of the deck, and how often each brick had its turn there
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
         self.idle_work = idle_work.IdleWork()  # what was stored again while nobody asked, and whether there was room for it
@@ -5735,7 +5739,7 @@ class StudioKernel:
             ids = {str(b["id"]) for b in mine}
             files = {str(f) for b in mine for f in (b.get("file"), b.get("source_file"), *(b.get("members") or [])) if f}
             files |= {str(p["file"]) for recs in (self._fronts.recs, *self._fronts.threads.values()) for rec in recs.values()
-                      for p in rec["files"] if p.get("file") and self._cut_path(str(p["file"])) in names}
+                      for p in bf.all_read(rec) if p.get("file") and self._cut_path(str(p["file"])) in names}
             hit = set(self._fronts.forget("", sorted(names | files)))
             for i in ids:
                 hit |= set(self._fronts.forget(i))
@@ -7580,6 +7584,11 @@ class StudioKernel:
             plan.before, plan.made = before, {}
             try:
                 self._sync_kv(None, model, view, True, None, plan)
+            except BehindRefused as e:
+                with self._lock:
+                    self._no_pieces_until = self.bus_revision
+                self._fronts.without_pieces(e.brick_id)
+                raise NotNow from None
             finally:
                 with self._lock:
                     keep = self._fronts.forgotten == forgotten and not self._closed and self.adapter is adapter
@@ -8369,7 +8378,10 @@ class StudioKernel:
         again: Optional[str] = None,
         waiting: Optional[list[str]] = None,
         late_text: bool = False,
-    ) -> tuple[dict[str, tuple[str | bf.LateText, dict[str, Any]]], dict[str, str]]:
+        put_off: Optional[dict[str, str]] = None,
+        asked: bool = False,
+        model_id: str = "",
+    ) -> tuple[dict[str, tuple[bf.Front, dict[str, Any]]], dict[str, str]]:
         """Front text and record for every brick that is joined for this caller, plus the texts of the pieces.
 
         `bricks` are the caller's visible bricks in bus order, without slot 0. The rule itself is `FrontStore.plan`.
@@ -8389,6 +8401,15 @@ class StudioKernel:
         top = self._slot0_fitter(system_prompt)
         bodies = {str(b["id"]): self._whole_pages(_format_brick_body(b)) for b in bricks}
         has = getattr(self.adapter, "has_piece", None)
+        # Slot 0 goes as a piece too, so it has to be one, and the very text that stands in front of the files
+        slot0_there = t0_brick is not None and slot0["sha"] == bf.sha(_sanitize_brick_body_text(_format_brick_body(t0_brick)))
+        pieces: dict[str, Any] = {
+            "join": self._mode_for if late_text and slot0_there and self._stores_behind() else None, "put_off": put_off, "asked": asked,
+            "from_text": bool(again) and getattr(self._doing, "from_text", False),
+            "held": lambda i, front: self.adapter.holds(i, bodies[i], front, system_prompt, model_id),
+        } if late_text else {}
+        if remember:
+            self._on_pieces = bool(pieces.get("join"))
         how = self.config_store.get(after_edit.SETTING)
         if top and remember and (how == "note" or self._fronts.has_notes()):
             shas = {i: bf.sha(t) for i, t in bodies.items()}
@@ -8404,9 +8425,26 @@ class StudioKernel:
             bricks, bodies, slot0, texts, **notes, stored=(lambda i, front: has(i, bodies[i], front)) if has else None,
             may_see=lambda p, text: (p["id"], p["sha"]) == first or self._piece_visible(p, text, view), top=top, remember=remember, own_slot0=own_slot0,
             joined_before=joined_before, again=again, waiting=waiting, spare={v[:2] for v in self._spares.values()},
-            late_text=late_text,
+            late_text=late_text, only_text=getattr(self._doing, "only_text", False), **pieces,
         )
         return plan, texts
+
+    def _stores_behind(self) -> bool:
+        """Whether a file whose front is not whole any more is stored behind the pieces of the others (`bf.STORE_BEHIND`): the person wants
+        it, the server can, and has not just refused. A mounted checkpoint cannot leave out the edited files that wait for their turn."""
+        if self.config_store.get(bf.STORE_BEHIND) != "on" or self._no_pieces_until == self.bus_revision or getattr(self._doing, "only_text", False):
+            return False
+        return bool(getattr(self.adapter, "supports_brick_ids", False)) and hasattr(self.adapter, "stores_behind") and self.adapter.stores_behind()
+
+    def _mode_for(self, pieces: int, stripped: bool = False) -> str:
+        """How the server joins so many pieces, slot 0 included. One rule for a question and for a file that is stored behind them.
+
+        Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2); 3..7 bricks (or RAM/NVMe-reloaded STRIPPED
+        bricks) use decay_blend; K >= compose_mode_k_threshold (default 8) switches automatically to jepa_gdn_ortho_sym_norm, all while
+        the workspace has not chosen a mode."""
+        return select_compose_mode_for_k(
+            pieces, k_threshold=int(self.config_store.get("compose_mode_k_threshold")), setting=self.compose_setting(), stripped=stripped,
+        )
 
     def _joined_still_visible(self, view: CallerView, joined: Sequence[str]) -> bool:
         """The shortcut for an unchanged bus skips the plan, so it asks again whether this caller may see all of it."""
@@ -8436,8 +8474,11 @@ class StudioKernel:
             if not getattr(self._doing, "idle", False):
                 self._quiet_since = time.monotonic()
             if delay is None:
-                delays = [max(self.on_save.quiet(bf.REPAIR_SECONDS, bf.REPAIR_SECONDS), min(map(self._rest_left, self._front_waiting)))] if self._front_waiting else []
-                if self._behind_old_lines():  # also when others wait: those may rest for minutes
+                behind = self._behind_old_lines()
+                # Behind pieces those that wait come after these, see `repair_from_the_front`
+                waiting = [] if behind and self._on_pieces else self._front_waiting
+                delays = [max(self.on_save.quiet(bf.REPAIR_SECONDS, bf.REPAIR_SECONDS), min(map(self._rest_left, waiting)))] if waiting else []
+                if behind:  # also when others wait: those may rest for minutes
                     delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else max(bf.REPAIR_SECONDS, self._old_lines_rest()), bf.REPAIR_SECONDS))
                 elif not delays and self._stale_fronts():
                     delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS, bf.IDLE_SECONDS))
@@ -8463,7 +8504,10 @@ class StudioKernel:
         elif self._room_when_idle():  # else the next change or answer looks whether there is room by then
             self._doing.idle = True
             try:
-                done = self.repair_too_long_for_text() or self.repair_next_front() or self.repair_old_lines() or self.refresh_stale_fronts()
+                if self._stores_behind():
+                    done = self.repair_from_the_front() or self.refresh_stale_fronts()
+                else:
+                    done = self.repair_too_long_for_text() or self.repair_next_front() or self.repair_old_lines() or self.refresh_stale_fronts()
             finally:
                 self._doing.idle = False
             if not done and not self.idle_work.full:
@@ -8594,6 +8638,31 @@ class StudioKernel:
             behind = self._behind_old_lines()
         return self._repair_when_idle(behind, lambda: self._fronts.behind_old_lines(self._joined_bodies))
 
+    def repair_from_the_front(self) -> Optional[str]:
+        """The next one while files are stored behind pieces: first those behind an old line, from the front of the chain to its end, since a
+        piece that has read an old line cannot stand before the others. The edited ones come last."""
+        with self._lock:
+            # Those that lack another file take their place in the chain too: one that is stored without them would have to be stored once more
+            no_use = self._no_use[1] if self._no_use[0] == self.bus_revision else ()
+            behind = [i for i in (*self._behind_old_lines(), *self._front_waiting) if i not in no_use and i not in self._fronts.put_off and self._rest_left(i) <= 0]
+            # Those that were stored before their turn have it last, also if they stand behind an old line by now (`_stale_fronts` has them too)
+            behind = bf.storing_order({i: rec for i in behind if (rec := self._fronts.recs.get(i)) and not rec.get("early")})
+            had = {i: self._fronts.recs[i]["front"] for i in behind}
+            todo = dict.fromkeys([*behind, *(i for i in self._front_waiting if self._rest_left(i) <= 0), *self._stale_fronts()])
+            from_text = [i for i in self._fronts.too_deep(self._joined_bodies, todo) if i not in no_use]
+        if from_text:  # the chain begins with text again
+            self._doing.from_text = True
+            try:
+                return self._repair_when_idle(from_text, lambda: self._fronts.deep_or_old(self._joined_bodies))
+            finally:
+                self._doing.from_text = False
+        if not behind:
+            return self.repair_next_front()
+        # Also no use: it stands where it stood, because those that it lacks have not had their turn. It gets one after them (`repair_next_front`)
+        return self._repair_when_idle(behind, lambda: [
+            *self._fronts.behind_old_lines(self._joined_bodies), *(i for i, front in had.items() if (self._fronts.recs.get(i) or {}).get("front") == front)
+        ])
+
     def _repair_when_idle(self, behind: Sequence[str], still: Callable[[], list[str]]) -> Optional[str]:
         with self._lock:
             tid = self.active_thread_id
@@ -8609,7 +8678,11 @@ class StudioKernel:
                 self._fronts.tidy()
                 self.emit("state_sync", {"reason": "kv_front_refresh", "brick_ids": [done], "bus_revision": self.bus_revision})
                 with self._lock:
-                    if done in still():  # it was no use: not again until something changes
+                    if self._turns[0] != self.bus_revision:
+                        self._turns = (self.bus_revision, Counter())
+                    self._turns[1][done] += 1
+                    # It was no use, or it has had its turn again and again while the deck stayed the same: not again until something changes
+                    if done in still() or self._turns[1][done] >= bf.MAX_REPAIRS:
                         self._no_use = (self.bus_revision, {done, *(self._no_use[1] if self._no_use[0] == self.bus_revision else ())})
                         self._arm_front_refresh()
             return done
@@ -8667,7 +8740,9 @@ class StudioKernel:
                 if bid is None:
                     return None, None
                 # else another question had it done while this one waited for the lock, or a save alone has started it, which has a limit of its own
-                if bid in self._front_waiting and not self.on_save.unasked:
+                # an edited file that was put off is stored for the first time, or was stored before its turn
+                early = bid in self._fronts.put_off or (self._fronts.recs.get(bid) or {}).get("early")
+                if bid in self._front_waiting and not early and not self.on_save.unasked:
                     self._repairs[bid].append(time.monotonic())
                 self._asked_in_a_row = 0
                 self._compile_again = bid
@@ -8697,7 +8772,11 @@ class StudioKernel:
         and for a mounted checkpoint, which cannot leave a brick out.
         """
         end = time.monotonic() + bf.WAIT_SECONDS
-        res = self._sync_kv_once(**sync_args)
+        self._doing.question = True
+        try:
+            res = self._sync_kv_once(**sync_args)
+        finally:
+            self._doing.question = False
         as_text = getattr(self.adapter, "supports_brick_ids", False)
         with self._lock:
             if all(self._rest_left(i) > 0 for i in res.get("waiting_ids") or ()):
@@ -8713,6 +8792,10 @@ class StudioKernel:
         out = set(res.get("waiting_ids") or ())
         if not as_text:
             return res
+        with self._lock:
+            if again_not := {i: h for i, h in self._fronts.put_off.items() if i in out}:
+                self._fronts.had.update(again_not)
+                self._last_sync_fast_key = None  # the next question is to find them stored
         due, told = self._due_as_text(res, out, sync_args.get("view"))
         out |= due
         res = {**res, **told}
@@ -10682,6 +10765,7 @@ class StudioKernel:
         system_prompt: Optional[str] = None,
         tries: int = 4,  # so often it starts again because a file was forgotten or put aside while it ran
         refused: int = 0,  # so often the server had no room
+        not_behind: int = 0,  # so often it did not store a file behind pieces
     ) -> dict[str, Any]:
         self._hold_cuts()
         adapter, moved = self.adapter, self._room_moves
@@ -10716,6 +10800,14 @@ class StudioKernel:
             tries -= 1
             override_bricks = None  # they are on the bus by now, without what was forgotten
             why = "a file was forgotten"
+        except BehindRefused as e:  # not one of the `tries`: it ends by itself, as after some of these nothing goes behind pieces any more
+            not_behind += 1
+            with self._lock:
+                self._no_pieces_until = self.bus_revision
+            self._fronts.without_pieces(e.brick_id)
+            if not narrowed:
+                override_bricks = None  # they are on the bus by now
+            why = "the server did not store a file behind the others"
         except ServerBusyError:
             why = "the server had no room"
             if getattr(self._doing, "repair", False):  # the old brick is still good: for a better place no file leaves the card
@@ -10756,7 +10848,11 @@ class StudioKernel:
         quiet = getattr(self._doing, "repair", False) or getattr(self._doing, "idle", False)
         # Before it is given up, it is the turn of this one: other questions move no files while it runs. Quiet work holds up nobody.
         with self._room_lock if why == "the deck changed" and tries <= 1 and not quiet else contextlib.nullcontext():
-            return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused)
+            self._doing.only_text = not_behind >= 3  # whatever is wrong with pieces: a question is answered
+            try:
+                return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused, not_behind)
+            finally:
+                self._doing.only_text = False
 
     def _follow_saves(self) -> None:
         """Tell the watcher which files are loaded now, and that something has ended."""
@@ -11312,16 +11408,26 @@ class StudioKernel:
 
         user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
         no_slot0 = False
-        fronts: dict[str, tuple[str | bf.LateText, dict[str, Any]]] = {}
+        fronts: dict[str, tuple[bf.Front, dict[str, Any]]] = {}
         front_texts: dict[str, str] = {}
         waiting: list[str] = []
+        put_off: dict[str, str] = {}
         if holds_kv:
             fronts, front_texts = self._plan_fronts(
                 user_bricks, stable_primer, t0_gpu_brick, eff_view,
                 remember=not is_narrowed_view, joined_before=prev_mounted_ids, system_prompt=eff_sys_prompt,
                 again=self._compile_again, waiting=waiting,
                 late_text=getattr(self.adapter.extract_brick, "__func__", None) is HeliosAdapter.extract_brick,  # which can do with the hash
+                put_off=None if self._active_coding_runners else put_off, asked=getattr(self._doing, "question", False), model_id=model_id,
             )
+        if put_off:  # edited files whose turn comes last: they go as text like a short one
+            inline_bricks += [b for b in gpu_bricks if b["id"] in put_off]
+            gpu_bricks = [b for b in gpu_bricks if b["id"] not in put_off]
+            user_bricks = [b for b in user_bricks if b["id"] not in put_off]
+        to_store = list(enumerate(gpu_bricks))
+        if fronts and self._stores_behind():  # each after those in its front, or their text would be read twice, and pieces must be there first
+            nth = {i: n for n, i in enumerate(bf.storing_order({i: rec for i, (_, rec) in fronts.items()}))}
+            to_store.sort(key=lambda row: nth.get(str(row[1]["id"]), -1))
 
         def _do_extract_and_mount(retry: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
             nonlocal no_slot0
@@ -11331,14 +11437,20 @@ class StudioKernel:
             meta_list: list[dict[str, Any]] = []
             mutated_indices: list[int] = []
             uncached_indices: list[int] = []
-            page_cursor = 0
-            for slot_idx, b in enumerate(gpu_bricks):
+            on_server: dict[str, str] = {}  # brick -> its handle
+            for slot_idx, b in to_store:
                 body = self._whole_pages(_format_brick_body(b), eff_sys_prompt if b.get("tier") == "T0" else None)
                 with self._lock:
                     is_patch_pending = b["id"] in self._pending_patch_ids
                     if is_patch_pending and not ahead:
                         self._pending_patch_ids.discard(b["id"])
                 eff_primer = None if b.get("tier") == "T0" else fronts[str(b["id"])][0] if fronts else stable_primer
+                if isinstance(eff_primer, bf.JoinedFront):
+                    first = on_server.get(str(t0_gpu_brick["id"])) if t0_gpu_brick else None
+                    # Only behind the very pieces that its record names. With another front one of them has read something else by now
+                    same = [str(fronts[i][1]["front"]) if i in fronts else "" for i in eff_primer.ids] == eff_primer.fronts
+                    there = [first, *map(on_server.get, eff_primer.ids)] if same else [None]
+                    eff_primer.handles = [str(h) for h in there] if all(there) else None
                 cur_key = (
                     _content_hash(body),
                     "root" if not eff_primer else _content_hash(eff_primer) if isinstance(eff_primer, str) else eff_primer.sha[:16],
@@ -11409,6 +11521,7 @@ class StudioKernel:
                     ex_kind = "patch" if (is_patch_pending or text_changed) else "extract"
                     if isinstance(self.adapter, HeliosAdapter) and b.pop("last_mount_source", None):
                         b.pop("state_kind", None)  # whole again
+                on_server[str(b["id"])] = new_hid
                 if ahead:
                     continue
                 with self._lock:
@@ -11432,14 +11545,10 @@ class StudioKernel:
                     cached=bool(info.get("cached", False)),
                     provenance=str(info.get("tokens_provenance") or "measured"),
                 )
-                helios_ids.append(new_hid)
                 if not info.get("cached"):
                     extract_total_ms += float(info.get("extract_ms", 0.0))
                     if stored := getattr(self._doing, "stored", None):
                         stored.ms[new_hid] = stored.ms.get(new_hid, 0.0) + float(info.get("extract_ms", 0.0))
-                p_start = page_cursor
-                p_end = page_cursor + int(info["pages"])
-                page_cursor = p_end
                 meta_list.append({
                     "id": b["id"],
                     "title": b.get("title", b["id"]),
@@ -11451,28 +11560,27 @@ class StudioKernel:
                     "pages": int(info["pages"]),
                     "tokens_provenance": info.get("tokens_provenance", "derived"),
                     "pages_provenance": info.get("pages_provenance", "derived"),
-                    "page_start": p_start,
-                    "page_end": p_end,
                     "cached": bool(info.get("cached", False)),
                     "extract_ms": round(float(info.get("extract_ms", 0.0)), 2),
                     "wall_ms": round(ex_wall_ms, 2),
                     "page_spans_authoritative": False,
                     "page_spans_kind": "proportional_char_estimate",
-                    "page_spans": _compute_line_page_spans(str(b.get("content") or ""), p_start, int(info["pages"])),
                 })
+            # A question joins them in the order of the deck, however they were stored
+            by_id, page_cursor = {m["id"]: m for m in meta_list}, 0
+            meta_list = [by_id[b["id"]] for b in gpu_bricks if b["id"] in by_id]
+            contents = {b["id"]: str(b.get("content") or "") for b in gpu_bricks}
+            for m in meta_list:
+                m["page_start"], m["page_end"] = page_cursor, page_cursor + m["pages"]
+                m["page_spans"] = _compute_line_page_spans(contents[m["id"]], page_cursor, m["pages"])
+                page_cursor = m["page_end"]
+            helios_ids += [m["helios_brick_id"] for m in meta_list]
+            mutated_indices.sort()
+            uncached_indices.sort()
             try:
                 t_mb = time.perf_counter()
                 has_stripped = any(came_without_state(b) for b in gpu_bricks)
-                # Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2);
-                # 3..7 bricks (or RAM/NVMe-reloaded STRIPPED bricks) use decay_blend;
-                # K >= compose_mode_k_threshold (default 8) switches automatically to jepa_gdn_ortho_sym_norm,
-                # all while the workspace has not chosen a mode.
-                eff_compose_mode = select_compose_mode_for_k(
-                    len(helios_ids),
-                    k_threshold=int(self.config_store.get("compose_mode_k_threshold")),
-                    setting=self.compose_setting(),
-                    stripped=has_stripped,
-                )
+                eff_compose_mode = self._mode_for(len(helios_ids), stripped=has_stripped)
                 if skip_mount:
                     tot_toks = sum(int(m["tokens"]) for m in meta_list)
                     tot_pages = sum(int(m["pages"]) for m in meta_list)
@@ -11622,7 +11730,7 @@ class StudioKernel:
                     }
                     others = {i: bf.sha(t) for i, t in taken_out.items() if i not in self._joined_bodies}
                     front_texts = {**front_texts, **{others[i]: taken_out[i] for i in others}}
-                    for i in self._fronts.publish({i: rec for i, (_, rec) in fronts.items()}, front_texts, self._joined_bodies, others):
+                    for i in self._fronts.publish({i: rec for i, (_, rec) in fronts.items()}, front_texts, self._joined_bodies, others, put_off):
                         self._parked.pop(i, None)  # compiled behind a line that is deleted now
                         if i in self.vault_bricks:
                             self.vault_bricks[i]["residency"] = "TEXT_ONLY"

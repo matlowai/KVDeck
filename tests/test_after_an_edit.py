@@ -39,6 +39,8 @@ def text_of(name: str, line: str = OLD, more: str = "") -> str:
 class Server(PageServer):
     """Extract, mount and chat as Flare does them: a page is (its tokens, all tokens read before it)."""
 
+    knows = False  # `test_store_behind.Engine` can store files behind stored pieces
+
     def __init__(self) -> None:
         super().__init__()
         self.bricks: dict[str, list[tuple[tuple[str, ...], tuple[str, ...]]]] = {}
@@ -89,10 +91,16 @@ class Server(PageServer):
         return n, n - self.tail_read[-1]
 
 
-@pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
+@pytest.fixture(params=["behind text", "behind pieces"])
+def server(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
+    """The second one can store files behind stored pieces. See `as_the_server_can`."""
+    from test_store_behind import Engine
+
+    yield from serve(Engine() if request.param == "behind pieces" else Server(), monkeypatch)
+
+
+def serve(s: Server, monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
     monkeypatch.setattr("kvlink.host_memory.room_above_floor", lambda need: True)
-    s = Server()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a: Any) -> None:
@@ -143,6 +151,7 @@ def k(request: pytest.FixtureRequest, tmp_path: Path, server: Server, monkeypatc
     for n in NAMES:
         (ws / f"{n}.md").write_text(text_of(n), encoding="utf-8")
     kernel = StudioKernel(ws, adapter=HeliosAdapter(server.url), guardrails=GuardrailsEngine(ws, audit_path=tmp_path / "a.jsonl"), state_dir=tmp_path / "state")
+    as_the_server_can(kernel, server)
     for n in NAMES:
         kernel.mount_file(f"{n}.md")
     ask(kernel)  # the first question names the model, and bricks are kept by model
@@ -150,6 +159,15 @@ def k(request: pytest.FixtureRequest, tmp_path: Path, server: Server, monkeypatc
     server.read.clear()
     yield kernel
     kernel.close()
+
+
+def as_the_server_can(k: StudioKernel, server: Server) -> StudioKernel:
+    """With the setting `store_behind` off for the server that reads text in front, and on, as shipped, for the other."""
+    if server.knows:
+        assert k.config_store.get(bf.STORE_BEHIND) == "on"
+    else:
+        k.update_studio_config({bf.STORE_BEHIND: "off"})
+    return k
 
 
 def setting(k: StudioKernel, how: str) -> None:
@@ -163,6 +181,8 @@ def slow(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def quiet(k: StudioKernel) -> None:
+    if asked := getattr(k.adapter, "_behind_asked", None):
+        asked.join(20)  # whether the server can store behind pieces: nobody waits for that but a test
     for _ in range(50):
         if k._front_timer is None:
             return
@@ -367,7 +387,9 @@ def test_several_edits_in_a_row(k: StudioKernel, server: Server) -> None:
     assert "from store.fast" in server.said[-1].split("### FILE: birch.md")[1].split("### FILE:")[0], "the present text"
     edit(k, line="from store.third import read_all")
     ask(k)
-    assert as_text(server) == ["birch", "cedar", "elm"]
+    # behind pieces: birch, which was edited itself, is not sent a second time. It is stored before its turn
+    early = ["birch"] if server.knows and bf.READ_FRONTS else []
+    assert as_text(server) == [n for n in ("birch", "cedar", "elm") if n not in early] and as_pieces(server) == ["ash", *early]
     quiet(k)
     ask(k)
     assert not as_text(server) and as_pieces(server) == NAMES
@@ -644,7 +666,12 @@ def test_the_note_goes_when_the_others_are_compiled_again(k: StudioKernel, serve
     assert "note:" in json.dumps(k._fronts.recs[brick(k, "ash")])
     server.read.clear()
     quiet(k)
-    assert {n: front_of(k, n) for n in NAMES} == want, "after the quiet time everything stands as without the note"
+    if server.knows and bf.READ_FRONTS:  # while ash had its note nothing was stored behind its piece, so now it comes after most of them
+        behind = {n: {p["id"] for p in k._fronts.recs[brick(k, n)]["files"]} for n in NAMES}
+        assert all((brick(k, a) in behind[b]) != (brick(k, b) in behind[a]) for a in NAMES for b in NAMES if a < b), "of every two one has read the other"
+        assert not k._front_waiting
+    else:
+        assert {n: front_of(k, n) for n in NAMES} == want, "after the quiet time everything stands as without the note"
     assert "note:" not in json.dumps([k._fronts.recs, k._fronts.older, k._fronts.threads])
     assert len(server.read) == len(NAMES), "each other file once, and the edited one last"
     assert "ash" in server.read[-1][0] or brick(k, "ash") in server.read[-1][0]
@@ -731,6 +758,8 @@ def test_a_note_that_is_not_true_any_more_is_made_anew_for_the_next_question(k: 
         k.evict_brick(brick(k, "cedar"))
     ask(k)
     assert "cedar.md" not in front_of(k, "ash") and "birch.md" in front_of(k, "ash") and "elm.md" in front_of(k, "ash")
+    if server.knows and bf.READ_FRONTS and how == "edited":
+        ask(k)  # cedar went as text with the last one, and is stored now, before its turn
     server.read.clear()
     ask(k)
     assert not server.read, "once, not with every question"

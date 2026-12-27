@@ -320,7 +320,7 @@ def test_the_result_of_a_tool_that_comes_back_with_its_conversation(tmp_path: Pa
         k.select_thread(first)
         at = len(engine.requests)
         list(k.stream_chat("Well?", enable_tools=False, context_mode="kv_os"))
-        held = {b["brick_id"]: b["body_text"] for path, b in engine.requests if path == "/v1/kv/extract"}
+        held = {b["brick_id"]: b["body_text"] for path, b in engine.requests if path == "/v1/kv/extract" and "body_text" in b}
         sent = [json.dumps(b) + "".join(held.get(i, "") for i in b.get("kvlink_brick_ids") or ()) for path, b in engine.requests[at:]]
         assert sent and not [s for s in sent if "of_cedar" in s]
     finally:
