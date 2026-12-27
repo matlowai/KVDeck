@@ -3504,6 +3504,7 @@ def _named(tokens_in: int, from_cache: int, tokens_out: int) -> dict[str, Any]:
 
 # Servers, as they call themselves in `/v1/models`, that still have a conversation ready after another question came in between.
 # Ollama keeps one text for each place that it answers at, and has one place unless it is told otherwise.
+_LLAMA_SERVER = ("llamacpp", "llama.cpp", "llama-server")  # how llama.cpp's server calls itself in its list
 _KEEP_OTHER_PROMPTS = ("sglang", "vllm", "llamacpp")
 
 
@@ -3514,6 +3515,7 @@ class OpenAIFallbackAdapter:
     address_found: bool = False  # KVDeck took this address itself (a default, or a search); no person has named it
     address_by_variable: bool = False  # OPENAI_BASE_URL decided it
     keeps_other_prompts: bool = False  # known once the server has listed its models
+    looks_only_at_the_question: bool = False  # it takes a question that leaves no room for the answer, and ends the answer when it is full
     _service: str = OPENAI  # whose words and address count when it refuses
 
     def __init__(
@@ -3963,7 +3965,7 @@ class OpenAIFallbackAdapter:
         for key in ("max_model_len", "context_window", "max_context_length", "n_ctx"):
             if isinstance(item.get(key), (int, float)) and int(item[key]) > 0:
                 return int(item[key])
-        if str(item.get("owned_by") or "").lower() not in ("llamacpp", "llama.cpp", "llama-server"):
+        if str(item.get("owned_by") or "").lower() not in _LLAMA_SERVER:
             return None
         return props()
 
@@ -3979,6 +3981,7 @@ class OpenAIFallbackAdapter:
         """How much each model takes, from the list of a server. One address can serve several."""
         items = [i for i in (listed.get("data") or [] if isinstance(listed, dict) else []) if isinstance(i, dict)]
         self.keeps_other_prompts = any(str(i.get("owned_by") or "").lower() in _KEEP_OTHER_PROMPTS for i in items)
+        self.looks_only_at_the_question = any(str(i.get("owned_by") or "").lower() in _LLAMA_SERVER for i in items)
         sizes: dict[str, Optional[int]] = {}
         props = functools.lru_cache(self._size_in_props)  # one question for a look, however many models there are
         for item in items:
@@ -4037,6 +4040,36 @@ class OpenAIFallbackAdapter:
         # About 4 letters to a token. If a text has more, the server refuses and names the number, and that one is taken.
         return max(128, chars // 4)
 
+    def _tokens_of(self, payload: Mapping[str, Any]) -> Optional[int]:
+        """How long this question is, counted by llama.cpp's server as it will read it. None: it cannot say (an older one)."""
+        headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {})}
+
+        def ask(path: str, body: Mapping[str, Any]) -> Any:
+            req = urllib.request.Request(f"{self.base_url}{path}", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+            with self._open(req, timeout=30) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            text = ask("/apply-template", {**payload, "stream": False})["prompt"]
+            return len(ask("/tokenize", {"model": payload.get("model"), "content": text, "add_special": True, "parse_special": True})["tokens"]) or None
+        except Exception:
+            return None
+
+    def _room_for_the_answer(self, payload: dict[str, Any], window: int, least: int, tools: Optional[list[dict[str, Any]]]) -> None:
+        """For a server that does not look whether the answer has room: seen with llama.cpp, a question of 90,001 tokens in a window of 90,112
+        was taken with 65,536 wanted, and the model was cut off after 111, while it was still thinking. So it is counted here before it is asked, and
+        what a refusal would say is said by KVDeck: then files stay out, as with any other server, or the person hears why."""
+        count = self._estimate_payload_prompt_tokens(payload["messages"], tools=tools)
+        if 4 * count + least <= window:  # so many letters it has; a token has at least about one
+            return
+        asked = self._tokens_of(payload)
+        left = window - (asked or count)
+        if left < least:
+            letters = sum(len(str(m.get("content") or "")) for m in payload["messages"]) + (len(json.dumps(tools, default=str)) if tools else 0)
+            raise too_long.TooLongError(too_long.Said(window, asked), least, letters, count)
+        if asked and left < int(payload["max_tokens"]):
+            payload["max_tokens"] = left
+
     @staticmethod
     def _most_for_an_answer(refusal: str) -> int:
         """When a server refuses only the wish for so long an answer and names the most it gives. 0: it is about something else."""
@@ -4092,6 +4125,9 @@ class OpenAIFallbackAdapter:
                     payload["max_tokens"] = MIN_THINKING_MAX_TOKENS
             elif avail > 0 and int(payload["max_tokens"]) > avail:
                 payload["max_tokens"] = avail
+
+            if self.looks_only_at_the_question:
+                self._room_for_the_answer(payload, srv_ctx, floor if self.is_thinking_model and floor > 1 else srv_ctx // 4 if can_shorten else 1, tools)
 
         headers = {"Content-Type": "application/json"}
         if self.api_key:

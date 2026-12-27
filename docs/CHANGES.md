@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 26, 2026
 
+- **llama.cpp: a thinking model has room for its answer.** llama.cpp's server looks only whether the question fits. With many files loaded a model could be cut off while it was still thinking, and the answer was empty or stopped in the middle. Now KVDeck has the question counted there first. If less room would be left than an answer needs, some files stay out of this question, and you read which, as with other servers.
 - **Forget also works while the model server is away.** A file that had just been renamed or changed was not forgotten then: an error came, and it stayed loaded. Now everything on your computer is forgotten at once, and KVDeck says that the text may still be on the model server and that it tries again. It had said that an answer was still being written.
 - **A forgotten file does not come back through a snapshot that was saved in the same moment.** A snapshot saved less than a millisecond before Forget, or while Forget was at work, loaded the file again.
 - **A note that you write yourself is kept at once.** It was written to the disk only with the next answer, so it was gone if KVDeck was started again before that.
