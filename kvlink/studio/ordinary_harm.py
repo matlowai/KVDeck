@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 from typing import Iterator, NamedTuple, Optional
 
+from kvlink.project_python import surroundings
+
 _ODD = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")  # a \ that joins two lines, not the second one of `\\`
 _OPENS = re.compile(r"<<(-?)[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|<>()'\"\\])+)")  # `<<EOF`, `<<-'EOF'`
 _QUOTED = re.compile(r"\$'(?:[^'\\]|\\.)*'|'[^']*'", re.S)
@@ -210,7 +212,7 @@ def _look(text: str, root: Path, folder: Optional[Path], known: dict[str, Option
                     "tar": r"\s-?[a-zA-Z]*x.*\s(?:-C|--directory)[\s=]*(\S+)", "unzip": r"\s-d\s*(\S+)", "git": r"\sclone\s.*\s([~/.]\S*)$", "dd": r"\sof=(\S+)"}[first]
             if (m := re.search(goal, said)) and m[1] != "-" and (place := _outside(m[1], root, folder, known)):
                 yield f"It writes {place}, which is outside of the project."
-        if _FOR_EVERYBODY.match(said) or _pip(words[0], said, text):
+        if _FOR_EVERYBODY.match(said) or _pip(words[0], said, text, root):
             yield "It installs for your whole account or computer, not only in this project, and Undo does not reach that."
         if _GIT_LOSES.match(said):
             yield "It throws away work that only Git still has, and Undo does not reach that."
@@ -264,11 +266,11 @@ def _deletes(first: str, args: list[str], names: list[str], root: Path, folder: 
             yield "It deletes everything in the project."
 
 
-def _pip(word: str, said: str, text: str) -> bool:
+def _pip(word: str, said: str, text: str, root: Path) -> bool:
     """`pip install` into the Python of the computer: none of a project is named or active here."""
     if not re.match(r"pip[\d.]*\s+(?:\S+\s+)*?(?:install|uninstall)\b|python[\d.]*\s+-m\s+pip\s+(?:\S+\s+)*?(?:install|uninstall)\b", said):
         return False
-    inside = "/" in word or os.environ.get("VIRTUAL_ENV") or re.search(r"\bactivate\b|\bVIRTUAL_ENV=", text)
+    inside = "/" in word or surroundings(root).get("VIRTUAL_ENV") or re.search(r"\bactivate\b|\bVIRTUAL_ENV=", text)
     return not (inside or re.search(r"\s(?:--target|-t|--prefix|--root|--dry-run|--help)\b", said))
 
 

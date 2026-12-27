@@ -13,6 +13,7 @@ back into the next round for 1-step self-correction.
 """
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import queue
@@ -20,7 +21,7 @@ import re
 import threading
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
-from kvlink import written_calls
+from kvlink import project_python, written_calls
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.too_long import TooLongError
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
@@ -895,6 +896,11 @@ class AgentLoop:
 
         return look([(c["name"], plain_edit(c["arguments"]) if c["name"] == "edit" else {}) for c in calls])
 
+    @functools.cached_property
+    def _own_python(self) -> str:
+        """The line about the project's own Python, as Studio's agent has it. Looked up once: what stands in front of a question stays the same."""
+        return project_python.line(self.runtime.workspace_root)
+
     def format_tool_schema_prompt(self) -> str:
         """Render concise tool & <kv_commit> protocol schemas for injection into agent prompts (BUG-06 fix)."""
         avail_tools = self.list_tools()
@@ -916,6 +922,8 @@ class AgentLoop:
                     ptype = pspec.get("type", "any") if isinstance(pspec, dict) else "any"
                     sig_parts.append(f"{pname}{'*' if pname in req else ''}: {ptype}")
             lines.append(f"- `{name}({', '.join(sig_parts)})`: {desc}")
+        if self._own_python and any(tool.get("name") == "bash" for tool in avail_tools):
+            lines.append(self._own_python)
         lines.append(
             "When finished, emit your concise final answer and optional "
             "<kv_commit>{\"upsert\": [{\"key\": \"...\", \"value\": \"...\"}], \"resolve\": []}</kv_commit> "

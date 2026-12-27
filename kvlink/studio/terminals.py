@@ -22,6 +22,7 @@ import time
 import weakref
 from typing import Any, Iterator, Mapping, Optional
 
+from kvlink import project_python
 from kvlink.studio import ordinary_harm
 from kvlink.studio.ordinary_harm import Program
 
@@ -333,7 +334,7 @@ class Terminals:
         if not possible():
             raise NoTerminal(NOT_HERE)
         if env is None:
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("KVDECK_", "KVLINK_"))}  # an agent that the person starts here acts as the person
+            env = {k: v for k, v in project_python.surroundings(self.kernel.workspace_root).items() if not k.startswith(("KVDECK_", "KVLINK_"))}  # an agent that the person starts here acts as the person
         env = {**env, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
         with self._lock:
             self._made += 1

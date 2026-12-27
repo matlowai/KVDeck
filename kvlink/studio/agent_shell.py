@@ -260,7 +260,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
     if t is None and not line:
         raise No("You have no terminal yet. Type a line, then you get one.")
     if t is None:
-        t = k.terminals.open(by=who, owner=me, env=_scrubbed_shell_env(), cols=120, rows=30)
+        t = k.terminals.open(by=who, owner=me, env=_scrubbed_shell_env(k.workspace_root), cols=120, rows=30)
         ordinary_harm.started(t.proc.pid)
         k.emit("state_sync", {"reason": "agent_terminal", "name": t.name, "by": who})
         t.run = box.run.id if box.run is not None and not box.run.on_right_of else ""

@@ -32,6 +32,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
+from kvlink import project_python
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
 from kvlink.studio import agent_shell
@@ -192,7 +193,7 @@ def _build_outline(rel_path: str, content: str, digest: FileDigest) -> str:
     return f"{name} ({len(lines)} lines, {len(content)} chars)"
 
 
-def _scrubbed_shell_env() -> dict[str, str]:
+def _scrubbed_shell_env(root: Path) -> dict[str, str]:
     """Build deterministic thread-capped env (`OMP=8`, `PYTEST_XDIST_AUTO_NUM_WORKERS=8`)."""
     env: dict[str, str] = {}
     safe_keys = (
@@ -209,9 +210,10 @@ def _scrubbed_shell_env() -> dict[str, str]:
         "CONDA_PREFIX",
         "PYTHONDONTWRITEBYTECODE",
     )
+    ours = project_python.surroundings(root)  # without the Python that KVDeck itself runs in
     for k in safe_keys:
-        if k in os.environ:
-            env[k] = os.environ[k]
+        if k in ours:
+            env[k] = ours[k]
     for tk in (
         "OMP_NUM_THREADS",
         "OPENBLAS_NUM_THREADS",
@@ -1342,7 +1344,7 @@ class CodingToolbox:
             return {"ok": False, "tool": "run_command", "denied": True, "error": f"It was not run. {TAKEN_BACK}", "mutated_paths": []}
         before = self.look_before(cmd_str)
         before_snap = before.snap
-        env = _scrubbed_shell_env()
+        env = _scrubbed_shell_env(self.workspace_root)
         t0 = time.perf_counter()
         wait_s = max(1, int(timeout))
         left = self.time_for_commands()

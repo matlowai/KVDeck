@@ -682,7 +682,7 @@ def test_files_that_a_test_run_used_are_named_only_if_they_are_not_hidden(ws: Pa
     for hit in (used, None):
         monkeypatch.setattr(memo, "try_lookup", lambda parsed, hit=hit: hit)
         monkeypatch.setattr(memo, "run_and_record", lambda *a, **k: used)
-        call = {"command": "python -m pytest open.py"}
+        call = {"command": "python3 -m pytest open.py"}
         assert rt.agent_loop.dispatch_tool("bash", call)["footprint_files"] == ["open.py"]
         assert d.handle_tool_before({"tool_name": "bash", "input": call, "execute_on_miss": True})["result"]["footprint_files"] == ["open.py"]
 

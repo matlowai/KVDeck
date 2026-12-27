@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from kvlink import project_python
+
 
 def _sha256_file(path: Path) -> str:
     try:
@@ -481,13 +483,14 @@ def parse_memoizable_pytest_command(command: str, workspace_root: Path) -> Optio
         return None
 
     ws = workspace_root.resolve()
+    path = project_python.surroundings(ws).get("PATH", "")
     python_bin: Optional[str] = None
     rest: list[str] = []
 
     head = tokens[0]
     head_name = Path(head).name
     if head_name == "pytest":
-        pytest_path = head if Path(head).is_file() else (shutil.which(head) or "")
+        pytest_path = head if Path(head).is_file() else (shutil.which(head, path=path) or "")
         # Read shebang from pytest script to use its exact venv Python (fall back to sys.executable)
         if pytest_path and Path(pytest_path).is_file():
             try:
@@ -501,12 +504,13 @@ def parse_memoizable_pytest_command(command: str, workspace_root: Path) -> Optio
             except Exception:
                 pass
         if not python_bin:
-            python_bin = sys.executable
+            return None
         rest = tokens[1:]
     elif head_name in ("python", "python3") or head_name.startswith("python3."):
         if len(tokens) >= 3 and tokens[1] == "-m" and tokens[2] == "pytest":
-            cand = head if Path(head).is_file() else (shutil.which(head) or sys.executable)
-            python_bin = cand
+            python_bin = head if Path(head).is_file() else shutil.which(head, path=path)
+            if not python_bin:
+                return None
             rest = tokens[3:]
         else:
             return None

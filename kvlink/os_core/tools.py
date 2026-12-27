@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
+from kvlink import project_python
 from kvlink.edits_made import ALREADY, EditsMade, not_to_make
 from kvlink.git_safe import ignored_paths
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names, walk_place
@@ -1183,7 +1184,7 @@ class WorkspaceKVTools:
 
         as_known = [rel for rel in self.known if self._knows_now(rel)]
 
-        env = dict(os.environ)
+        env = project_python.surroundings(self.workspace_root)
         for _tk in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
             try:
                 cur_t = int(env.get(_tk, "8"))

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
+from kvlink import project_python
 from kvlink.join_table import pack_cohesive_files
 from kvlink.os_core.coherency_kernel import route_hotswap_regime
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
@@ -639,6 +640,8 @@ class KVOSPolicy:
                     self._sys_prompt = f"{self._sys_prompt}\n\n{dir_txt}"
             except Exception:
                 pass
+        if not trial_id and (own := project_python.line(kernel.workspace_root)):
+            self._sys_prompt = f"{self._sys_prompt}\n\n{own}"
         self._orders: str = (
             render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
             if self._tools_in_bricks
