@@ -56,15 +56,9 @@ class GraphPlace(KnownFolder):
     def _find(self) -> Path:
         notes = {f.parent: note for f in sorted(self._all.glob("*/folder.json")) if (note := self._read_note(f.parent)).get("path")}
 
-        def restored(note: dict[str, Any]) -> bool:
-            """The same path with new numbers and most of the names, as from a backup or a new clone."""
-            was = note.get("inside") or {}
-            return note["path"] == str(self.project) and 2 * len(was.keys() & self._inside.keys()) >= len(was)
-
         free = (self._all / f"{project_name(self.project)}{f'_{n}' if n else ''}" for n in itertools.count())
         return (
-            next((f for sure in (True, False) for f, note in notes.items() if self._is_mine(note, sure)), None)
-            or next((f for f, note in notes.items() if restored(note)), None)
+            self._mine_of(notes.items())
             or next(f for f in free if f not in notes)
         )
 

@@ -3,6 +3,8 @@
 It opens Studio's kernel on the folder, without a server or a page, asks the question, and hands on what happens under the names that
 `-p` and `--mode json` have (`run_one_shot`). The conversation is kept with Studio's, and what was changed can be taken back there with Undo.
 
+The window of `kvdeck chat` has the same agent behind it with `KVDECK_CHAT_AGENT=studio` (`studio_window`).
+
 Rights as `-p` has them: files are written and commands run without a question. `--no-tools`, `--tools` and `--exclude-tools` hold where a
 tool would run (`CodingToolbox.allowed_tools`), whatever the model calls. The text of a hidden file does not reach the model, also not
 through a command. With the setting "Commands of the coding agent" on "ask", only commands that look run, because nobody sits here to answer.
@@ -26,7 +28,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 
-from kvlink.shown_name import shown_name
+from kvlink.shown_name import plain_text, shown_name
+from kvlink.studio import agent_runs, stopping
 from kvlink.studio.adapters import CloudAdapter
 from kvlink.studio.cloud_models import OPENAI, is_official
 from kvlink.studio.cuts import CutUnclear
@@ -54,11 +57,20 @@ OF_THE_OLDER = frozenset({"consult_oracle", "mcp_discover", "mcp_call", "ast.mou
 _TOOLS = {"read_file": "read", "write_file": "write", "edit_file": "edit", "run_command": "bash"}
 _NAMES = {"token": "content", "reasoning": "think", "tool_parse_error": "parse_error_r4"}
 _INSIDE = ("mount", "loop_telemetry", "entropy")  # for the instruments of the page
+SHOWN = 40  # lines of a file in a question; the number of the others is said
 _LONG = ("updated_content", "for_model")  # whole files, and an output for the second time
 
 
 def _listed(raw: Optional[str]) -> Optional[list[str]]:
     return None if raw is None else [name for part in raw.split(",") if (name := part.strip())]
+
+
+def _part(title: str, text: str, most: Optional[int] = None) -> str:
+    lines = [f"  {line}" for line in plain_text(text).split("\n")]
+    if lines[-1] == "  ":
+        lines.pop()
+    more = len(lines) - most if most else 0
+    return "\n".join([title, *(lines[:most] if more > 0 else lines), *([f"  ... and {more:,} more lines"] if more > 0 else [])])
 
 
 def _meant(names: Sequence[str]) -> frozenset[str]:
@@ -75,12 +87,17 @@ def only_tools(args: argparse.Namespace) -> Optional[frozenset[str]]:
     return (OWN if allowed is None else _meant(allowed) & OWN) - _meant(without or ())
 
 
+def one_question(args: argparse.Namespace) -> bool:
+    """Else it is the window."""
+    return bool(args.print_mode or args.mode == "json" or any(a.strip() for a in args.prompt_args))
+
+
 def wanted(args: argparse.Namespace) -> bool:
-    """Whether this call is one question, and the person has not chosen the older agent."""
+    """Whether Studio's agent shall answer: one question, if the person has not chosen the older agent, and the window, if they have chosen this one."""
     choice = os.environ.get(SWITCH, "").strip().lower()
     if choice not in ("", "studio", *OLDER):
         print(f"{SWITCH}={shown_name(choice)} is not known, so the usual agent answers. Known: old.", file=sys.stderr)
-    return choice not in OLDER and args.mode != "rpc" and bool(args.print_mode or args.mode == "json" or any(a.strip() for a in args.prompt_args))
+    return choice not in OLDER and args.mode != "rpc" and (one_question(args) or choice == "studio")
 
 
 def _own_tools_there(place: TalkPlace) -> str:
@@ -149,7 +166,7 @@ def newer_one(args: argparse.Namespace, adapter: Any, place: TalkPlace) -> str:
     if not held or place.taken and place.taken.at > held[0][0]:
         return ""
     goes_on = "This goes on with the one before it" if place.taken else "A new one begins"
-    if args.mode != "rpc" and (args.print_mode or args.mode == "json" or args.prompt_args):
+    if args.mode != "rpc" and one_question(args):
         how = f"That one goes on without: {', '.join(needs_the_older(args, adapter, place) or [f'{SWITCH}=old'])}"
     else:
         how = 'That one goes on with: kvdeck chat -c -p "..."'
@@ -166,7 +183,8 @@ class StudioAgent:
     where_text_goes = KVOSRuntime.where_text_goes
     oracle_adapter = None
 
-    def __init__(self, workspace: Path, adapter: Any, *, keep: bool = True) -> None:
+    def __init__(self, workspace: Path, adapter: Any, *, keep: bool = True, person: bool = False) -> None:
+        """`person`: somebody sits here, reads the events, and answers those of type "question"."""
         from kvlink.studio.kernel import StudioKernel
 
         self.adapter = adapter
@@ -175,9 +193,21 @@ class StudioAgent:
         self.tid = ""  # the conversation that goes on, or the one that was begun
         self.kernel = k = StudioKernel(workspace, adapter=adapter, auto_persist=keep)
         k.deck._still += 1  # never taken back: which files the page had loaded is not written anew from here
-        # Nobody sits here to answer.
-        k.request_tool_approval_blocking = lambda *_, **__: False  # type: ignore[method-assign]
-        k.was_answered = lambda *_: False  # type: ignore[method-assign]
+        self.person = person
+        self._last_call: Mapping[str, Any] = {}  # what the model wanted in its last call
+        self._happens: Optional[queue.Queue[Any]] = None  # of the question that is being answered
+        if person:
+            emit = k.emit
+
+            def and_ask(name: str, data: dict[str, Any], **more: Any) -> dict[str, Any]:
+                if name == "approval_required" and self._happens is not None:
+                    self._happens.put(("question", data))
+                return emit(name, data, **more)
+
+            k.emit = and_ask  # type: ignore[method-assign]
+        else:
+            k.request_tool_approval_blocking = lambda *_, **__: False  # type: ignore[method-assign]
+            k.was_answered = lambda *_: False  # type: ignore[method-assign]
         self._started: list[Any] = []  # commands, for the line about what they left running
         over = k.terminals.command_over
         k.terminals.command_over = lambda command: (self._started.append(command), over(command))[1]  # type: ignore[method-assign]
@@ -211,6 +241,7 @@ class StudioAgent:
                     raise PermissionError(f"{shown_name(name)} is not loaded: your Guardrails or KVDeck's own list hide it from models. Without -c it goes along.")
                 raise ForTheOlder
             loaded.append(str(k.mount_file(rel)["brick"].get("file") or rel))
+            k.forgotten_since.loaded_again(loaded[-1])  # the kernel notes it only where the page's files are kept
         return loaded
 
     def goes_on(self, tid: str) -> None:
@@ -260,15 +291,21 @@ class StudioAgent:
     def run_agent_loop(self, question: str, *, max_tokens: int) -> Iterator[dict[str, Any]]:
         """One question. Ctrl+C ends it as Stop on the page does: what was done until then is kept and told."""
         k, tid, happens = self.kernel, self._conversation(question), queue.Queue()
-        seen = self._look(tid)
+        self._happens = happens
+        answer = stopping.Answer(tid)  # Stop also ends the waiting for a yes
+        seen = self._look(tid, answer)
         notes = self._notes()
         may_ask = k.config_store.get("agent_commands") == "ask"
 
         def work() -> None:
+            with stopping.belongs_to(answer) if self.person else contextlib.nullcontext():
+                answers()
+
+        def answers() -> None:
             try:
                 for event in k.run_coding_agent_turn(
-                    question, thread_id=tid, max_tokens=max_tokens, timeout_s=NO_END_S, auto_approve_writes=True,
-                    auto_approve_commands=not may_ask, interactive_approvals=may_ask,
+                    question, thread_id=tid, max_tokens=max_tokens, timeout_s=NO_END_S, auto_approve_writes=not self.person,
+                    auto_approve_commands=not may_ask and not self.person, interactive_approvals=may_ask or self.person,
                     only_tools=self.only, project_notes=notes,
                 ):
                     now = seen.look(*event)
@@ -297,7 +334,17 @@ class StudioAgent:
                 if isinstance(event, BaseException):
                     yield from told.at_the_end()
                     raise event
-                if event is not None:
+                if event is not None and event[0] == "question":
+                    if stopped is None and (question := self._question(event[1])):
+                        def stop() -> None:  # Ctrl+C at the question
+                            nonlocal stopped
+                            stopped = KeyboardInterrupt()
+                            seen.stop()
+
+                        yield {**question, "stop": stop}
+                elif event is not None:
+                    if event[0] == "tool_call":
+                        self._last_call = event[1].get("arguments") or {}
                     yield from told.takes(*event)
             if line := self._left_running():
                 yield {"type": "left_running", "text": line}
@@ -308,8 +355,38 @@ class StudioAgent:
                 seen.stop()
             if stopped is None or over:
                 thread.join()
+            self._happens = None
 
-    def _look(self, tid: str) -> SimpleNamespace:
+    def _question(self, data: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        """What the kernel asks the person, in words, with the way to answer. None: it is not open any more."""
+        k = self.kernel
+        with k._lock:
+            asked = k.pending_approvals.get(str(data.get("approval_id") or ""))
+            if asked is None or asked["status"] != "pending":
+                return None
+            args, whole = dict(asked["arguments"]), bool(asked.get("run_id"))
+        whole_text = ""
+        if asked["tool_name"] == agent_runs.COMMAND:
+            text = f"May this command run?\n  {plain_text(args.get('command'))}" + (f"\n{asked['why']}" if asked.get("why") else "")
+        elif "text" in args and "path" in args:
+            old, new = (str(self._last_call.get(name) or "") for name in ("old_text", "new_text"))
+            edit = args["text"] == f"Instead of:\n{old}\n\nThis:\n{new}"  # as `CodingToolbox.edit_file` writes it: each part is shortened for itself
+            parts = [("Instead of:", old), ("This:", new)] if edit else [("It would be:", str(args["text"]))]
+            head = f"May {shown_name(str(args['path']))} be written?"
+            text = "\n".join([head, *(_part(title, body, SHOWN // len(parts)) for title, body in parts)])
+            whole_text = "\n".join([head, *(_part(title, body) for title, body in parts)])
+        else:
+            text = f"May this be done? {shown_name(asked['tool_name'])}\n  {plain_text(json.dumps(args, ensure_ascii=False))}"
+
+        def answer(said: str) -> None:
+            if said:
+                k._resolve_approval(asked["id"], said != "no", asked["call_id"], asked["args_sha256"], said == "all" and whole)
+            else:  # nobody is there: the kernel takes it as not answered
+                asked["_event"].set()
+
+        return {"type": "question", "about": "command" if whole else "one", "text": text, "whole": whole_text if whole_text != text else "", "answer": answer}
+
+    def _look(self, tid: str, answer: Any) -> SimpleNamespace:
         """A hand on the run: what its tools give back, whole, and the rule that no text of a hidden file goes along with an output."""
         k, seen = self.kernel, SimpleNamespace(runner=None, stopped=False, out=None, told=0)
 
@@ -344,11 +421,18 @@ class StudioAgent:
 
         def stop() -> None:
             seen.stopped = True
+            if self.person:
+                answer.stop()
             if (runner := seen.runner or k._active_coding_runners.get(tid)) is not None:
                 runner.abort()
 
         seen.look, seen.stop, seen.receipts = look, stop, receipts
         return seen
+
+    def note(self, place: TalkPlace, keep: bool) -> None:
+        """For `-c`: this conversation was held here."""
+        if keep and (turns := (self.kernel.threads.get(self.tid) or {}).get("turns")):
+            _note(place, self.tid, float(turns[-1].get("timestamp") or 0))
 
     def close(self) -> None:
         self.kernel.close()
@@ -444,7 +528,7 @@ def _to_go_on(place: TalkPlace, k: Any) -> Optional[str]:
         if tid in k.threads and not k._is_gone(tid):
             return tid
         if folder != str(place.project):
-            print(f"The last conversation was held when this folder was {shown_name(folder)}. Studio keeps them by the path and does not find it now. "
+            print(f"The last conversation was held when this folder was {shown_name(folder)}. Studio does not find it now. "
                   f"{'This goes on with an older one.' if talk else 'A new one begins.'}", file=sys.stderr)
             break
     else:
@@ -472,7 +556,13 @@ def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, 
     if args.continue_session and not _held(place) and any(place.talks()):
         return None
     with contextlib.redirect_stdout(sys.stderr):  # the kernel has things to say at its start; standard output is for the answer
-        agent = StudioAgent(folder, adapter, keep=not args.no_session)
+        window = not one_question(args)
+        if window:
+            from .studio_window import StudioWindow, talk
+
+            agent: StudioAgent = StudioWindow(folder, adapter, place, keep=not args.no_session)
+        else:
+            agent = StudioAgent(folder, adapter, keep=not args.no_session)
         k = agent.kernel
         agent.only, agent.reads_notes = only_tools(args), not args.no_context_files
         try:
@@ -483,6 +573,8 @@ def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, 
                     agent.goes_on(tid)
                 else:
                     print(*place.said, sep="\n", file=sys.stderr)
+            if window:
+                return talk(agent, args, in_s, out_s)  # type: ignore[arg-type]
             names, words = parse_positional_prompt_args(args.prompt_args, agent.is_there)
             try:
                 files = agent.load(names)
@@ -511,8 +603,7 @@ def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, 
                 print("Stopped.", file=sys.stderr)
                 return 130
         finally:
-            if not args.no_session and (turns := (k.threads.get(agent.tid) or {}).get("turns")):
-                _note(place, agent.tid, float(turns[-1].get("timestamp") or 0))
-            if not k.undo_kept.alone and not args.no_session and any(e.get("run") for e in k.undo_stack):
+            agent.note(place, not args.no_session)
+            if not window and not k.undo_kept.alone and not args.no_session and any(e.get("run") for e in k.undo_stack):
                 print("Another KVDeck works on this project, its page or another question. So Undo does not have what was changed here; Git can take it back.", file=sys.stderr)
             agent.close()

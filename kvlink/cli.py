@@ -31,6 +31,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .known_folder import name_of
 from .kvb_format import (
     KvbFormatError,
     KvbIdentity,
@@ -66,8 +67,8 @@ def resolve_state_dir(state_dir: Optional[str | Path] = None) -> Path:
 
 def pinned_libraries_manifest_path(workspace: str | Path, state_dir: Optional[str | Path] = None) -> Path:
     ws_root = Path(workspace).resolve(strict=False)
-    ws_sha = hashlib.sha256(str(ws_root).encode("utf-8")).hexdigest()[:12]
-    return resolve_state_dir(state_dir) / f"pinned_libraries_{ws_sha}.json"
+    state = resolve_state_dir(state_dir)
+    return state / f"pinned_libraries_{name_of(ws_root, state)}.json"
 
 
 def expand_and_hash_library_paths(

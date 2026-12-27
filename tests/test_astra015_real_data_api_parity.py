@@ -17,6 +17,7 @@ live-service dependency:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import threading
 import urllib.error
@@ -359,7 +360,7 @@ def test_bucket2_spatial_lens_server_zero_invented_gpu_fallbacks(monkeypatch):
     assert vmap["weights_resident_mib"] is None
     vmap_no_ts = {k: v for k, v in vmap.items() if k != "observed_at"}
     assert "109888" not in json.dumps(vmap_no_ts)
-    assert "972" not in json.dumps(vmap_no_ts)
+    assert not re.search(r"(?<![\d.])972(?!\d)", json.dumps(vmap_no_ts))  # as a number of its own: a time may hold these digits
 
 
 def test_node_bucket3_all_9_serializers_pinned_libraries_and_sse_handlers():

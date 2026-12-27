@@ -342,7 +342,7 @@ def _memory(workspace: Path, folder: Optional[Path]) -> Path:
     from kvlink.studio.cuts import project_name
 
     usual = Path(os.environ.get("KVLINK_STATE_DIR") or Path.home() / ".local" / "state" / "kvlink")
-    return (folder or usual) / f"local_model_{project_name(Path(workspace).resolve(strict=False))}.json"
+    return (folder or usual) / f"local_model_{project_name(Path(workspace).resolve(strict=False), folder or usual)}.json"
 
 
 def remember(workspace: Path, address: str, adapter: str, model: str, folder: Optional[Path] = None) -> None:

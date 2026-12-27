@@ -420,7 +420,7 @@ class Neighbours:
     """
 
     def __init__(self, folder: Optional[Path], kind: str = "", project: Optional[Path] = None) -> None:
-        self._who = [kind, project.name, cuts.project_name(project)] if project is not None else ["", "", ""]
+        self._who = [kind, project.name, cuts.project_name(project, folder.parent if folder else None)] if project is not None else ["", "", ""]
         self._folder, self._name, self._lock, self._said = folder, f"{os.getpid()}_{secrets.token_hex(4)}", None, ""
         self._mutex = threading.Lock()
 

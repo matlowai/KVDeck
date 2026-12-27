@@ -384,16 +384,15 @@ def test_max_tokens(ws: Path, texts: Texts, agent: str, monkeypatch: pytest.Monk
     assert [r["max_tokens"] for r in texts.asked] == [65536, 70000, 262144]
 
 
-def test_after_a_rename_it_says_that_the_talk_is_not_found(ws: Path, texts: Texts, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
-    """Studio keeps conversations by the path of the folder. And a new folder of that name does not get them."""
+def test_after_a_rename_the_talk_is_found(ws: Path, texts: Texts, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
+    """And a new folder of the old name does not get it, nor what came later."""
     texts.says = ["FROM-BEFORE", "Second.", "Third."]
     assert ask(ws, texts, "One")[0] == 0
     there = ws.rename(ws.parent / "renamed")
-    capsys.readouterr()
-    assert ask(there, texts, "-c", "Two")[0] == 0 and f"when this folder was {ws}" in capsys.readouterr().err
+    assert ask(there, texts, "-c", "Two")[0] == 0 and "FROM-BEFORE" in json.dumps(texts.asked[1]) and "does not find it" not in capsys.readouterr().err
     ws.mkdir()
     (ws / "main.py").write_text("x = 1\n")
-    assert ask(ws, texts, "-c", "Three")[0] == 0 and "FROM-BEFORE" not in json.dumps(texts.asked[1:])
+    assert ask(ws, texts, "-c", "Three")[0] == 0 and "FROM-BEFORE" not in json.dumps(texts.asked[2])
 
 
 def test_beside_an_open_page_nothing_of_either_is_lost(ws: Path, texts: Texts) -> None:  # noqa: F811

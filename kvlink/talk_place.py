@@ -134,7 +134,7 @@ class TalkPlace(KnownFolder):
 
         self._others = {f.parents[1]: note for f in sorted(self._all.glob("*/.kv_os/folder.json")) if (note := _read(f)).get("path")}
         free = (self._all / f"{project_name(self.project)}{f'_{n}' if n else ''}" for n in itertools.count())
-        mine = next((f for sure in (True, False) for f, note in self._others.items() if self._is_mine(note, sure)), None) or next(f for f in free if f not in self._others)
+        mine = self._mine_of(self._others.items()) or next(f for f in free if f not in self._others)
         self._others.pop(mine, None)
         return mine
 

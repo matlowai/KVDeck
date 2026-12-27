@@ -38,6 +38,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
+from kvlink import known_folder
 from kvlink.shown_name import shown_name
 from kvlink.studio import line_ends
 
@@ -143,9 +144,10 @@ def marker(length: int) -> str:
 # --- where the list of a project is. `kvdeck chat` finds it here as well, so there is one place for this. ---
 
 
-def project_name(workspace_root: Path) -> str:
-    """What the files with the state of a project have in their names."""
-    return hashlib.sha256(str(workspace_root).encode("utf-8")).hexdigest()[:12]
+def project_name(workspace_root: Path, state: Optional[Path] = None) -> str:
+    """What the files with the state of a project have in their names. `state`: the folder that they are in; there a renamed project has its
+    former name. Without it the name is made of the path alone."""
+    return known_folder.of_the_path(workspace_root) if state is None else known_folder.name_of(workspace_root, state)
 
 
 def state_folder(audit_path: Path) -> Path:
@@ -157,7 +159,7 @@ def state_folder(audit_path: Path) -> Path:
 
 
 def list_of(workspace_root: Path, state: Optional[Path], expected: Callable[[], bool], go_on: bool = False) -> "CutList":
-    return CutList(state / "cuts" if state else None, f"cuts_{project_name(workspace_root)}", expected, files=lambda name: workspace_root / name, go_on=go_on)
+    return CutList(state / "cuts" if state else None, f"cuts_{project_name(workspace_root, state)}", expected, files=lambda name: workspace_root / name, go_on=go_on)
 
 
 def list_for_chat(workspace_root: Path, audit_path: Path, state: Optional[Path] = None) -> "CutList":
@@ -166,7 +168,7 @@ def list_for_chat(workspace_root: Path, audit_path: Path, state: Optional[Path] 
 
     def expected() -> bool:  # the studio notes with its saved sets that there have been cuts
         try:
-            return b'"cuts_made": true' in (state / f"snapshots_{project_name(workspace_root)}.json").read_bytes()
+            return b'"cuts_made": true' in (state / f"snapshots_{project_name(workspace_root, state)}.json").read_bytes()
         except OSError:
             return False
     return list_of(workspace_root, state, expected, go_on=True)

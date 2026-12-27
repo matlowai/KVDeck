@@ -16,7 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TextIO
 
-from kvlink.shown_name import shown_name
+from kvlink.shown_name import plain_text, shown_name
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -538,9 +538,9 @@ def _render_text_event(
         last_tool_args[tname] = targs if isinstance(targs, Mapping) else {}
         preview = ""
         if tname in ("bash", "run_command"):
-            preview = f": {str(targs.get('command') or '')[:80]}"
+            preview = f": {plain_text(targs.get('command') or '')[:80]}"
         elif isinstance(targs, Mapping) and targs.get("path"):
-            preview = f": {targs['path']}"
+            preview = f": {shown_name(targs['path'])}"
         out.write(f"\n[tool] {tname}{preview}\n")
         out.flush()
     elif et == "tool_output":

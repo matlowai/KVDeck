@@ -37,6 +37,7 @@ from typing import Any, Collection, Iterable, Iterator, Mapping, NamedTuple, Opt
 
 from kvlink import kept_start
 from kvlink.front_message import FRONT_MESSAGE
+from kvlink.known_folder import claim
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
@@ -294,6 +295,8 @@ class KVOSRuntime:
         self.prompt_templates: dict[str, PromptTemplate] = {}
         self._hidden_skills: set[Path] = set()
         self.rules = GuardrailsEngine(self.workspace_root)  # what KVDeck Studio hides in this folder is hidden here too
+        if not no_session:
+            claim(self.workspace_root, state_folder(self.rules.audit_path), always=False)
         self.neighbours = Neighbours((custom_state_dir or state_folder(self.rules.audit_path)) / "on_server", "chat", self.workspace_root)  # as the studio's
 
         # Two-layer compactor (Layer-1 lossless LRU offload + Layer-2 W0 WorkingMemoryBoard)

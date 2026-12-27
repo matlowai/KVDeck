@@ -33,6 +33,11 @@ def shown_name(name: object) -> str:
     return _SIGNS.sub(_escape, text.replace("\\", "\\\\")) if _SIGNS.search(text) else text
 
 
+def plain_text(text: object) -> str:
+    """What a model wrote, for the person's terminal: signs that would move the cursor or change the colour are shown as such."""
+    return "".join(c if c in "\n\t" else _SIGNS.sub(_escape, c) for c in str(text))
+
+
 def name_behind(written: str) -> str:
     """The name that `shown_name` wrote like this, or `written` itself if it did not write it."""
     if "\\" not in written:

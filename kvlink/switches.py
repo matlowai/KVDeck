@@ -15,6 +15,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, Optional
 
+from kvlink.known_folder import name_of, of_the_path
+
 try:
     import fcntl
 except ImportError:  # Windows
@@ -86,6 +88,7 @@ class Switches:
         self._lock = threading.RLock()
         self._stamp: Any = "never read"
         self._kept: dict[str, Any] = {}
+        self._found: tuple[Any, str] = (None, "")
         self._read_well = False
         self.damage = ""
 
@@ -112,12 +115,19 @@ class Switches:
                                    "the old one is kept beside it.")
             return self._kept
 
+    def _key(self, projects: Mapping[str, Any]) -> str:
+        """Under which key this project stands there: its name, which stays when the folder is renamed. In older files it is the path of that time."""
+        if self._found[0] is not projects:  # asked for each file
+            name = name_of(Path(self.root), self.path.parent)
+            self._found = projects, name if name in projects else next((path for path in projects if of_the_path(Path(path)) == name), name)
+        return self._found[1]
+
     def _chosen(self, where: str) -> dict[str, bool]:
         rows = self._rows()
         if where == EVERYWHERE:
             return _of(rows.get(EVERYWHERE))
         its = rows.get("projects")
-        its = its.get(self.root) if self.root and isinstance(its, Mapping) else None
+        its = its.get(self._key(its)) if self.root and isinstance(its, Mapping) else None
         return _of(its.get("switches")) if isinstance(its, Mapping) else {}
 
     def look(self, key: str) -> tuple[bool, str]:
@@ -150,7 +160,10 @@ class Switches:
             if self.damage:
                 raise ValueError(self.damage)
             its = rows
-            for name in (EVERYWHERE,) if where == EVERYWHERE else ("projects", self.root, "switches"):
+            if where == PROJECT and isinstance(there := rows.get("projects"), dict) and (old := self._key(there)) in there:
+                there[name_of(Path(self.root), self.path.parent)] = there.pop(old)
+            self._found = (None, "")
+            for name in (EVERYWHERE,) if where == EVERYWHERE else ("projects", name_of(Path(self.root), self.path.parent), "switches"):
                 its[name] = its = its[name] if isinstance(its.get(name), dict) else {}
             its.pop(key, None)
             if value is not None:

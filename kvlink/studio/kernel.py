@@ -39,7 +39,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
-from kvlink import git_safe, host_memory, kept_start, written_calls
+from kvlink import git_safe, host_memory, kept_start, known_folder, written_calls
 from kvlink.paths import owner_only, without_dot_slash
 from kvlink.join_table import (
     parse_file_ast,
@@ -579,7 +579,6 @@ class StudioKernel:
         self.studio_ui_dir = Path(studio_ui_dir) if studio_ui_dir else _resolve_default_studio_ui_dir()
         self.auto_persist = auto_persist
 
-        ws_sha = cuts.project_name(self.workspace_root)
         default_home_state = Path.home() / ".local" / "state" / "kvlink"
         if state_dir is not None:
             resolved_state_dir = Path(state_dir).resolve(strict=False)
@@ -595,6 +594,10 @@ class StudioKernel:
             resolved_state_dir.mkdir(parents=True, exist_ok=True)
 
         self.state_dir = resolved_state_dir
+        self.state_name = ws_sha = cuts.project_name(self.workspace_root, self.state_dir)
+        if self.auto_persist:
+            for state in {self.state_dir, cuts.state_folder(self.guardrails.audit_path)}:  # the notes about hidden files are in the second
+                known_folder.claim(self.workspace_root, state)
         self.graph = graph or StudioGraph(self.workspace_root, auto_persist=auto_persist, state_dir=self.state_dir)
         self.graph.keep_out(self.guardrails.hidden_by_name, cuts.state_folder(self.guardrails.audit_path) / "hidden" / "graph.key")
         self.graph.settle()
@@ -8926,7 +8929,7 @@ class StudioKernel:
             boards = [(f"Studio: {name_of_talk(str(t.get('title') or ''), first(t))}", self.working_memory.snapshot() if i == self.active_thread_id else t.get("w0_snapshot") or {}) for i, t in self.threads.items()]
             boards += [("Studio, a step of Undo", b) for b in boards_in([e["revert"] for e in self.undo_stack if e["kind"] == "thread_rewind"])]
         live = [Found(note, where, listed) for where, board in boards for note, listed in notes_of(board)]
-        return how, sort_out(how, live, KeptNotes(self.forgotten_since.talks(anew=True), self.state_dir if self.auto_persist else None, cuts.project_name(self.workspace_root)))
+        return how, sort_out(how, live, KeptNotes(self.forgotten_since.talks(anew=True), self.state_dir if self.auto_persist else None, self.state_name))
 
     def _renames(self) -> list[tuple[str, str]]:
         """(old name, new name) of files: renames that Studio followed, and moves by commands in the undo list."""
@@ -19958,6 +19961,8 @@ class StudioKernel:
     def close(self) -> None:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
         self.terminals.close_all()
+        if self.auto_persist:
+            known_folder.claim(self.workspace_root, self.state_dir)  # as it is now
         self.deck.note()
         self.undo_kept.close()
         self.shelf.close()

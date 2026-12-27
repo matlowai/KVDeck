@@ -93,7 +93,8 @@ def _here(rt: "KVOSRuntime") -> list[Found]:
 
 
 def _kept(rt: "KVOSRuntime") -> KeptNotes:
-    return KeptNotes(rt.talk_place, state_folder(rt.rules.audit_path), project_name(rt.workspace_root))
+    state = state_folder(rt.rules.audit_path)
+    return KeptNotes(rt.talk_place, state, project_name(rt.workspace_root, state))
 
 
 def _notes_that_go(rt: "KVOSRuntime", names: list[str]) -> tuple[Forgetting, Gone]:

@@ -20,7 +20,6 @@ read notes and key can test guesses of a whole text.
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import glob
 import hashlib
 import hmac
@@ -29,12 +28,12 @@ import os
 import re
 import secrets
 import stat
-import struct
 import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, Optional
 
+from kvlink.known_folder import born
 from kvlink.studio.cuts import CutList, fcntl, project_name
 from kvlink.studio.file_tags import settled
 
@@ -63,29 +62,6 @@ def beside(name: str) -> str:
     return f"{folder}/{first}".lstrip("/") if first and first != last else ""
 
 
-try:
-    _statx: Any = ctypes.CDLL(None).statx
-except (AttributeError, OSError, TypeError):  # not Linux, or an old system
-    _statx = None
-
-
-def born(path: str, st: os.stat_result) -> int:
-    """When this file was made, in ns. 0: the file system does not tell."""
-    for key, times in (("st_birthtime_ns", 1), ("st_birthtime", 10**9)):
-        if value := getattr(st, key, 0):
-            return int(value * times)
-    if _statx is None:
-        return 0
-    out = ctypes.create_string_buffer(256)
-    try:
-        if _statx(-100, os.fsencode(path), 0, 0x800, out) or not struct.unpack_from("I", out, 0)[0] & 0x800:
-            return 0
-    except (OSError, ValueError, ctypes.ArgumentError):
-        return 0
-    seconds, ns = struct.unpack_from("qI", out, 0x50)
-    return seconds * 10**9 + ns if struct.unpack_from("Q", out, 0x20)[0] == st.st_ino else 0
-
-
 def _joined(first: list[Any], then: list[Any], most: int) -> list[Any]:
     return [*first, *(one for one in then if one not in first)][:most]
 
@@ -106,7 +82,7 @@ class HiddenMarks:
 
     def __init__(self, root: Path, state: Path) -> None:
         self.root = str(root)
-        self._folder, name = state / "hidden", project_name(root)
+        self._folder, name = state / "hidden", project_name(root, state)
         self._file, self._key_file = self._folder / f"hidden_{name}.json", self._folder / f"hidden_{name}.key"
         self._when, self._when_next = self._folder / f"hidden_{name}.when", 0  # changed when a hidden folder was there last, for the next program
         self.names: tuple[str, ...] = ()

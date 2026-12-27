@@ -452,6 +452,7 @@ def test_stopped_at_each_step(tmp_path, act):
         state = here / p.k.state_dir.relative_to(first)
         for f in list(state.rglob(f"*{_key(p.root)}*")):  # their names come from where the project lies
             f.rename(f.with_name(f.name.replace(_key(p.root), _key(q.root))))
+        shutil.rmtree(state / "projects")  # it says that they belong to the first one
         stopped = stopped_at(q.root, state, line, do)
         q.k = StudioKernel(q.root, adapter=Model(), state_dir=state)
 

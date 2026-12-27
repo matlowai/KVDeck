@@ -37,6 +37,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Generator, Iterable, Iterator, Mapping, Optional, Sequence, TextIO
 
+from kvlink.shown_name import plain_text, shown_name
 from kvlink.typed_text import as_typed
 
 from .session_filters import (
@@ -67,6 +68,11 @@ DEC_SYNC_END = "\x1b[?2026l"
 _ANSI_STRIP_RE = re.compile(r"\x1b\[[?0-9;]*[A-Za-z]")
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
+
+
+def one_line(text: Any) -> str:
+    """A command as it stands behind `[tool] bash:`."""
+    return plain_text(text or "").replace("\n", "\\n")
 
 
 def strip_ansi(text: str) -> str:
@@ -749,6 +755,9 @@ class KVDeckTUI:
         )
 
     def render_help(self) -> str:
+        if own := getattr(self.runtime, "help_lines", None):
+            return "\n".join([_style("Commands", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi), *(f"  {name:<25} {what}" for name, what in own()),
+                              _style("Ctrl-C stops an answer, and you can say how it should go on.", ANSI_DIM, enabled=self.ansi)])
         from kvlink.studio.adapters import HOW_NAMES_ARE_READ, OTHER_SERVICES  # here, to keep the import of this module light
 
         lines = [
@@ -825,6 +834,9 @@ class KVDeckTUI:
                 "show_think": self.show_think,
                 "output": "\n".join(out_lines),
             }
+
+        if getattr(self.runtime, "own_commands", False):
+            return self.runtime.handle_slash_command(raw)
 
         if cmd == "reload":
             res = self.runtime.handle_slash_command("/reload")
@@ -988,13 +1000,13 @@ class KVDeckTUI:
                     self._last_tool_args[tname] = targs
                     preview = ""
                     if tname == "bash":
-                        preview = f": {str(targs.get('command') or '')[:80]}"
+                        preview = f": {one_line(targs.get('command'))[:80]}"
                     elif tname == "mcp_discover":
                         preview = f": query={targs.get('query')!r}"
                     elif tname == "mcp_call":
                         preview = f": {targs.get('server', '')}.{targs.get('tool', '')}"
                     elif targs.get("path"):
-                        preview = f": {targs['path']}"
+                        preview = f": {shown_name(targs['path'])}"
                     self._write(_style(f"\n[tool] {tname}{preview}\n", ANSI_BOLD, ANSI_BLUE, enabled=self.ansi))
                 elif et == "tool_output":
                     delta = str(ev.get("delta") or "")
@@ -1002,7 +1014,14 @@ class KVDeckTUI:
                         self._write(_style(delta, ANSI_DIM, enabled=self.ansi))
                 elif et == "question":
                     _close_think_banner_if_needed()
-                    ev["answer"](self._ask_person(ev))
+                    try:
+                        said = self._ask_person(ev)
+                    except KeyboardInterrupt:
+                        if "stop" not in ev:
+                            raise
+                        ev["stop"]()  # the events go on until it has ended, with what was done
+                        continue
+                    ev["answer"](said)
                 elif et == "tool_result":
                     tname = str(ev.get("tool") or "")
                     res = ev.get("result") if isinstance(ev.get("result"), Mapping) else {}
@@ -1048,7 +1067,7 @@ class KVDeckTUI:
             shown.close()  # what was written goes into the conversation before the next question
             self._write(
                 _style(
-                    "\n[paused] Active turn interrupted cleanly (SessionTree & .kvcore preserved).\n",
+                    f"\n{getattr(self.runtime, 'after_a_stop', '[paused] Active turn interrupted cleanly (SessionTree & .kvcore preserved).')}\n",
                     ANSI_BOLD,
                     ANSI_YELLOW,
                     enabled=self.ansi,
@@ -1083,12 +1102,18 @@ class KVDeckTUI:
 
     def _ask_person(self, question: Mapping[str, Any]) -> str:
         """The person's answer to a question about a command: "yes", "all" (for the commands of this answer), "no", or "" if nobody is there."""
+        self._keep_what_was_typed(("y", "yes", "n", "no", "a", "all", "s"))
         self._write(_style(f"\n{question['text']}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi))
-        of_all = question.get("about") == "command"
+        of_all, whole = question.get("about") == "command", question.get("whole")
         known = {"y": "yes", "yes": "yes", "n": "no", "no": "no", **({"a": "all", "all": "all"} if of_all else {})}
-        while (line := self._read_line("y (yes), n (no), a (all commands of this answer)> " if of_all else "y (yes) or n (no)> ")) is not None:
-            if said := known.get(line.strip().lower()):
-                return said
+        asks = "y (yes), n (no), a (all commands of this answer)> " if of_all else "y (yes), n (no), s (show all of it)> " if whole else "y (yes) or n (no)> "
+        while (line := self._read_line(asks)) is not None:
+            if whole and line.strip().lower() == "s":
+                self._write(f"{whole}\n")
+                continue
+            pressed = [known.get(part.strip().lower()) for part in line.split("\n") if part.strip()]
+            if pressed and all(pressed):  # a second one so soon after the first is a slip
+                return str(pressed[0])
             if line.strip():  # typed while the answer was written, before the question was there
                 self._typed_ahead.append(line)
                 self._write("That is kept for your next question. Please answer y or n.\n")
@@ -1111,10 +1136,20 @@ class KVDeckTUI:
         said = load_in_chat.ask_and_load(*self._loader, row["id"], unload=unload, ask=self._yes_to_loading, write=self._write)
         return f"{said}{self.runtime._files_in_words() if said.endswith(('seconds.', 'second.', 'answers again.')) else ''}"
 
+    def _keep_what_was_typed(self, but: Iterable[str] = ()) -> None:
+        """It came before the question was there, so it is no answer to it. `but`: what is left out, for it was meant as an answer."""
+        while self._more_waits(0.0):
+            try:
+                line = input()
+                if line.strip().lower() in but:
+                    self._write("What you typed before the question was there does not count.\n")
+                elif line.strip():
+                    self._typed_ahead.append(line)
+            except EOFError:
+                break
+
     def _yes_to_loading(self, beside: str) -> str:
-        while self._more_waits(0.0):  # it came before the question was there, so it is no answer to it
-            with contextlib.suppress(EOFError):
-                self._typed_ahead.append(input())
+        self._keep_what_was_typed()
         known = {"y": "yes", "yes": "yes", "n": "no", "no": "no", **({"b": "beside"} if beside else {})}
         try:
             while (line := self._read_line(f"y (yes), b ({beside}), n (no)> " if beside else "y (yes) or n (no)> ")) is not None:

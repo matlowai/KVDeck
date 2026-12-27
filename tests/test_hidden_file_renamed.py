@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from kvlink import known_folder
 from kvlink.os_core.tools import FileHidden, WorkspaceKVTools
 from kvlink.studio import guardrails, hidden_marks
 from kvlink.studio.guardrails import GuardrailsEngine, goes_by_name
@@ -374,7 +375,7 @@ def test_another_hidden_file_takes_a_shown_name(make: Any, folder: bool) -> None
 
 
 def test_a_file_system_that_tells_no_birth(make: Any, monkeypatch: Any) -> None:
-    monkeypatch.setattr(hidden_marks, "_statx", None)
+    monkeypatch.setattr(known_folder, "_statx", None)
     p = make()
     p.move(PLAN, BOAT)
     assert p.hidden(BOAT)

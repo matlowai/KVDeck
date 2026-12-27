@@ -7,7 +7,6 @@ in the Studio UI from `schema`, and translated into exact Flare CLI flags via
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -16,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from kvlink.known_folder import name_of
 from kvlink.model_settings import OWN_KEYS, own_value
 
 from kvlink.studio.adapters import (
@@ -1049,7 +1049,7 @@ def workspace_config_path(workspace_root: str | Path, state_dir: Optional[str | 
     """The settings file of a workspace, for Studio, `kvdeck chat` and `kvdeckd` alike. Creates nothing."""
     root = Path(workspace_root).resolve(strict=False)
     home = state_dir or os.environ.get("KVLINK_STATE_DIR") or Path.home() / ".local" / "state" / "kvlink"
-    return Path(home) / f"config_{hashlib.sha256(str(root).encode('utf-8')).hexdigest()[:12]}.json"
+    return Path(home) / f"config_{name_of(root, Path(home))}.json"
 
 
 class RuntimeConfigStore:
