@@ -1,6 +1,6 @@
 import { renderArcsHtml, renderTriageAndDonePanel } from "./cockpit_history.js";
 /** Door 7 and Voice share one provider, selection and approval queue. */
-import { toolbar, fleet, queue, activity, inbox, btn, text } from "./cockpit_console.js";
+import { toolbar, fleet, queue, activity, inbox, btn, text, nothingConnected, emptyPage } from "./cockpit_console.js";
 import { createTheater } from "./cockpit_media.js";
 import { createDialogs } from "./cockpit_dialogs.js";
 import { briefing, freshness, mediaItems, speakable } from "./cockpit_tools.js";
@@ -178,6 +178,10 @@ export function createMissionControlController({ state, onRefreshLight, onOpen, 
     const s=current;
     if(!s) {
       root.innerHTML=`<p role="status">${text(liveError||"Waiting for a snapshot")}</p>${btn("refresh","Retry")}${ui.overlay?btn("close","Close"):""}`;
+      return;
+    }
+    if(!ui.overlay && nothingConnected(s)) {
+      root.innerHTML=emptyPage(s);
       return;
     }
     const focused=document.activeElement;

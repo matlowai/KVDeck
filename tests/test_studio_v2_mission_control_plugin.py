@@ -491,7 +491,7 @@ def test_mission_control_js_syntax_loc_and_pure_helpers():
             const bucketA = formatTriageBucketMeta("A");
             const bucketD = formatTriageBucketMeta("d");
             const summary = summarizeMissionControlState({
-              provider: { id: "lab_ops", name: "autonomous-lab-ops", status: "live" },
+              provider: { id: "lab_ops", name: "Work list in .lab_ops", status: "live" },
               arcs: [{ id: "a1", status: "active" }, { id: "a2", status: "done" }],
               waiting_human: [{ id: "w1", resolved: false }, { id: "w2", resolved: true }],
               ready_frontier: [{ id: "r1" }, { id: "r2" }],

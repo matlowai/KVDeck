@@ -1,6 +1,6 @@
 # KVDeck Mission Control Plugin Seam (`kvdeck.mission_control.v1`)
 
-> **Architecture Goal:** Keep `KVDeck Studio v2` cleanly decoupled from any single orchestration or issue-tracking backend. Instead of hardcoding `autonomous-lab-ops`, `KVDeck` exposes a generic, zero-dependency Python plugin seam (`kvdeck.mission_control.v1`) so **`autonomous-lab-ops`**, **Beads (`bd`)**, **Backlog.md 2.0**, **Paperclip**, **GitHub Issues**, or any custom JSON/webhook script can plug in with identical UI, security guardrails, and `.kvb` L0 frontier mounting.
+> **Architecture Goal:** Keep `KVDeck Studio v2` cleanly decoupled from any single orchestration or issue-tracking backend. `KVDeck` exposes a generic, zero-dependency Python plugin seam (`kvdeck.mission_control.v1`) so a work list that your agents keep in a file, **Beads (`bd`)**, **Backlog.md 2.0**, **Paperclip**, **GitHub Issues**, or any custom JSON/webhook script can plug in with identical UI, security guardrails, and `.kvb` L0 frontier mounting.
 
 ---
 
@@ -57,7 +57,7 @@ Plugins can attach through three clean paths:
 
 | Provider ID | Class | Purpose |
 |---|---|---|
-| `lab_ops` | `LabOpsFileProvider` | Built-in zero-dep adapter for `autonomous-lab-ops` (`.lab_ops/mission_control_v1.json`). Persists HITL inbox decisions to `mission_control_decisions.jsonl` (`0o600` in `0o700` dir) and degrades cleanly when absent or uninitialized. |
+| `lab_ops` | `LabOpsFileProvider` | Built-in adapter for a work list in the project (`.lab_ops/mission_control_v1.json`). Persists HITL inbox decisions to `mission_control_decisions.jsonl` (`0o600` in `0o700` dir) and degrades cleanly when absent or uninitialized. |
 | `json_snapshot` | `JsonSnapshotProvider` | Generic file-backed adapter for any `kvdeck.mission_control.v1` JSON snapshot exported by Beads (`bd`), Backlog.md 2.0, Paperclip, GitHub Issues, or cron scripts. Supports sidecar `.decisions.jsonl` or read-only mode (`allow_resolve=False`). |
 
 ---
@@ -71,7 +71,7 @@ All providers are normalized by `normalize_mission_control_snapshot(...)` before
   "schema": "kvdeck.mission_control.v1",
   "provider": {
     "id": "lab_ops",
-    "name": "autonomous-lab-ops",
+    "name": "Work list in .lab_ops",
     "kind": "builtin_file",
     "status": "live",
     "source": "/path/to/.lab_ops/mission_control_v1.json",

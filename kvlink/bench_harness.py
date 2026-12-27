@@ -1,6 +1,6 @@
 """Permanent Executable Closed-Loop A/B Benchmark Harness (Turn-Tape vs. KVLink ECS).
 
-Runs a real multi-file Python project (`kestrel_grid/`) + ~25k-token real Blackforge HQ background
+Runs a real multi-file Python project (`kestrel_grid/`) + ~25k tokens of real background files
 inside an isolated temp directory where the LLM autonomously edits files on disk and real `pytest`
 executes after every edit across three phases:
   - Phase A: Fix 2 interacting bugs across `scheduler.py` & `quorum.py` until real `pytest` (6 tests) passes.

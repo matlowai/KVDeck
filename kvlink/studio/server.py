@@ -1194,9 +1194,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         try:
             self._send_sse(event_name, data)
         except OSError:
+            self._page_gone = True  # also what is still said about this error goes nowhere, without a word in the terminal
             if line is None and not stopping.stopped():  # a stopped answer is still written down
                 raise
-            self._page_gone = True
             with contextlib.suppress(OSError):
                 self.connection.shutdown(socket.SHUT_RDWR)  # a page that wakes up sees that this line is over, and reads the answer anew
 

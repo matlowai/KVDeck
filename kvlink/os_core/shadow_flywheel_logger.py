@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_POLICY_BYTES = 20 * 1024  # Hard Law #18 cap (< 20 KiB)
-MIN_REASONING_FLOOR = 65536   # Unconditional Blackforge Global Standing Order
+MIN_REASONING_FLOOR = 65536   # a thinking model gets at least this much room for its answer
 FORBIDDEN_ORITHRA_KEYS = {"fog", "territory"}
 AGENTS_MD_PATH: Path | None = None
 

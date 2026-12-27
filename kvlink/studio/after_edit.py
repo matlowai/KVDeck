@@ -119,8 +119,14 @@ def renew_first(due: Sequence[str], tokens: Mapping[str, int], most: float, hold
 
 
 def _names(files: Collection[str]) -> str:
-    few = [shown_name(f) for f in sorted(files)]
-    return ", ".join(few[:3]) + (f" and {len(few) - 3} more" if len(few) > 3 else "")
+    """Several small files can be stored as one group, whose own name (`crate_...`) says nothing to a person."""
+    few = [shown_name(f) for f in sorted(files) if not str(f).startswith("crate_")]
+    groups = len(files) - len(few)
+    more = [f"{len(few) - 3} more"] if len(few) > 3 else []
+    more += [f"files in {groups} groups" if groups > 1 else "files in a group"] if groups else []
+    named = ", ".join(few[:3])
+    said = " and ".join([p for p in (named, *more) if p])
+    return said if named else said.capitalize()
 
 
 def about(seconds: Optional[float]) -> str:

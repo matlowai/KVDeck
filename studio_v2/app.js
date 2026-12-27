@@ -15,7 +15,7 @@ import { createFirstPlace } from "./modules/first_place.js";
 import { createGuardrailsController } from "./modules/guardrails_panel.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
 import { createKvCoreWizardController } from "./modules/kvcore_wizard.js";
-import { createLayoutModesController } from "./modules/layout_modes.js";
+import { createLayoutModesController, placeTools } from "./modules/layout_modes.js";
 import { createMissionControlController } from "./modules/mission_control.js";
 import { createDeskController } from "./modules/desk.js";
 import { createOverviewHudController } from "./modules/overview_hud.js";
@@ -273,7 +273,7 @@ function renderChrome() {
   const shortModel = answers.length > 22 ? `${answers.slice(0, 20)}…` : answers;
   if ($("composer-model-label")) $("composer-model-label").textContent = shortModel;
   if ($("composer-policy-tag")) {
-    $("composer-policy-tag").textContent = cloud ? "Cloud" : state.policyMode === "legacy" ? "Flat" : "KV-OS";
+    $("composer-policy-tag").textContent = cloud ? "Cloud" : state.policyMode === "legacy" ? "without files" : "";
   }
   if ($("hero-subtitle")) {
     $("hero-subtitle").textContent = cloud ? [cloud.name, cloud.model].filter(Boolean).join(" · ") : `${modelId}${ctxStr ? ` · ${ctxStr}` : ""} · ${soulName}`;
@@ -291,7 +291,7 @@ function renderChrome() {
   });
   const hlPolicy = $("btn-hairline-policy");
   if (hlPolicy) {
-    hlPolicy.textContent = state.policyMode === "legacy" ? "Legacy Flat" : "KV-OS";
+    hlPolicy.textContent = "Loaded files";
     hlPolicy.classList.toggle("is-active", state.policyMode === "kv_os");
   }
   const hlAgent = $("btn-hairline-coding-agent");
@@ -412,7 +412,8 @@ function renderChatMessages({ stay = false } = {}) {
       } else if (t.streaming) {
         metaLine = `<div class="msg-meta-line msg-wait" role="status">${escapeHtml(waitLine(t, Date.now(), questionsOpen()))}</div>`;
       }
-      const readAgain = [t.receipt?.second_reader?.note, t.receipt?.after_edit?.note].filter(Boolean).join(" ");
+      const noteOf = (turn) => [turn?.receipt?.second_reader?.note, turn?.receipt?.after_edit?.note].filter(Boolean).join(" ");
+      const readAgain = noteOf(t) === noteOf(state.chatTurns.slice(0, idx).findLast((x) => x.role === "assistant")) ? "" : noteOf(t); // word for word once is enough
       const who = t.streaming ? "" : answeredLine(t, mixed);
       const whoLine = who ? `<div class="msg-meta-line msg-who">${escapeHtml(who)}</div>` : "";
       const trouble = t.trouble || (t.receipt?.stopped?.error ? troubleOf(t.receipt.stopped.error, { server: serverAddress() }) : null);
@@ -496,12 +497,12 @@ async function handleSlashDispatch({ cmd, arg }) {
       if (!arg) return showToast("Usage: /mount <workspace/path>", true);
       await api.mountFile(arg, "T1");
       a11yCtrl?.playEarcon("mount_ok");
-      showToast(`Mounted ${arg} (T1)`);
+      showToast(`Loaded: ${arg}`);
       await refreshLightState();
     } else if (cmd === "/unmount") {
       if (!arg) return showToast("Usage: /unmount <brick_id>", true);
       await api.evictBrick(arg);
-      showToast(`Evicted ${arg} to T4 Vault`);
+      showToast(`Taken out: ${arg}. The file itself stays as it is.`);
       await refreshLightState();
     } else if (cmd === "/kql") {
       const res = await api.queryCatalog(arg || "SELECT path FROM files LIMIT 10");
@@ -530,7 +531,7 @@ async function handleSlashDispatch({ cmd, arg }) {
       await enterVoiceMode();
     } else if (cmd === "/sleep") {
       const res = await api.runSleepConsolidate({});
-      showToast(`SHY Sleep complete (decayed=${res.decayed_bricks ?? 0})`);
+      showToast(tidied(res));
       await refreshCoreAndEvents();
     } else if (cmd === "/guardrails") {
       switchDoor("guardrails");
@@ -571,6 +572,9 @@ function toggleEphemeralMode() {
   a11yCtrl?.announceLive(msg);
   showToast(msg);
 }
+
+const whatGoesAlong = (policy) => (policy === "kv_os" ? "Your loaded files go along with a question." : "Only the conversation goes along. Loaded files stay out of it.");
+const tidied = (res) => `The memory is tidied up. ${res.decayed_bricks ?? 0} notes count less now.`;
 
 /** For this conversation, from the next question on. */
 async function answerWith(choice) {
@@ -977,10 +981,10 @@ async function swapSoulByPreset(presetId) {
   if (!presetId) return;
   try {
     const res = await api.swapWorkspaceSoul({ soul_preset: presetId });
-    showToast(`Soul → ${res.new_soul_id} (02_episodic preserved, 0 gen)`);
+    showToast("From the next question on it works with you like that.");
     await refreshCoreAndEvents();
   } catch (err) {
-    showToast(`Soul swap failed: ${err.message}`, true);
+    showToast(`Not changed: ${err.message}`, true);
   }
 }
 
@@ -1135,7 +1139,7 @@ function renderBackboneMenu() {
       state.policyMode = pol;
       renderChrome();
       renderBackboneMenu();
-      showToast(`Policy → ${pol === "kv_os" ? "KV-OS" : "Classic Flat"}`);
+      showToast(whatGoesAlong(pol));
     },
     onBackboneSelected(res) {
       applyTopologyUpdate(res.topology, res.capabilities);
@@ -1463,6 +1467,7 @@ async function bootstrap(first = true) {
       if (!mcSnap) return;
       state.missionControl = mcSnap;
       missionControlCtrl?.updateSidebarBadge(mcSnap);
+      placeTools(state.layoutMode);
     })
     .catch(() => {});
 }
@@ -1636,10 +1641,10 @@ function wireEvents() {
     onRunShySleep: async () => {
       try {
         const res = await api.runSleepConsolidate({});
-        showToast(`SHY Sleep complete (decayed=${res.decayed_bricks ?? 0})`);
+        showToast(tidied(res));
         await refreshCoreAndEvents();
       } catch (err) {
-        showToast(`SHY Sleep failed: ${err.message}`, true);
+        showToast(`Not tidied up: ${err.message}`, true);
       }
     },
   });
@@ -1685,6 +1690,7 @@ function wireEvents() {
     onCount(n) {
       $("desk-badge").textContent = String(n);
       $("desk-badge").classList.toggle("is-hidden", n === 0);
+      placeTools(state.layoutMode);
     },
   });
 
@@ -1708,10 +1714,10 @@ function wireEvents() {
       try {
         await api.mountFile(path, "T1");
         a11yCtrl?.playEarcon("mount_ok");
-        showToast(`Mounted @${path} into T1`);
+        showToast(`Loaded: ${path}`);
         await refreshLightState();
       } catch (err) {
-        showToast(`Mount failed: ${err.message}`, true);
+        showToast(`Not loaded: ${err.message}`, true);
       }
     },
     onSyncComposerButtons: syncComposerButtons,
@@ -1909,7 +1915,7 @@ function wireEvents() {
     state.policyMode = state.policyMode === "kv_os" ? "legacy" : "kv_os";
     renderChrome();
     renderBackboneMenu();
-    showToast(`Policy → ${state.policyMode === "kv_os" ? "KV-OS" : "Legacy Flat"}`);
+    showToast(whatGoesAlong(state.policyMode));
   });
   $("btn-hairline-coding-agent")?.addEventListener("click", () => {
     state.codingAgentMode = !state.codingAgentMode;
@@ -1919,26 +1925,26 @@ function wireEvents() {
   $("btn-hairline-tools")?.addEventListener("click", () => {
     state.enableToolsMode = !state.enableToolsMode;
     renderChrome();
-    showToast(`KV + Catalog + WebMCP Tools ${state.enableToolsMode ? "ON" : "OFF"}`);
+    showToast(`The model may ${state.enableToolsMode ? "use tools again" : "not use tools now"}.`);
   });
   $("btn-hairline-sync")?.addEventListener("click", async () => {
     try {
       await api.syncKv();
       a11yCtrl?.playEarcon("mount_ok");
-      showToast("KV Bus synced");
+      showToast(formatTierDisplay(state.capabilities).short === "Files are stored" ? "The model server has everything that is loaded." : "There is nothing to send now. This server gets the files as text with each question.");
       await refreshLightState();
     } catch (err) {
-      showToast(`Sync failed: ${err.message}`, true);
+      showToast(`Not sent: ${err.message}`, true);
     }
   });
   $("btn-hairline-undo")?.addEventListener("click", async () => {
     try {
       const res = await api.undoLast();
       if (!res || res.ok === false) {
-        showToast(res?.code === "CHANGED_SINCE" ? res.error : `Undo unavailable: ${res?.error || res?.reason || "nothing to undo"}`, true);
+        showToast(res?.code === "CHANGED_SINCE" ? res.error : `Nothing taken back: ${res?.error || res?.reason || "there is no step to undo"}`, true);
         return;
       }
-      showToast(`Undid last mutation${res.event_id ? ` (${res.event_id})` : ""}`);
+      showToast("The last step is taken back.");
       await refreshLightState();
     } catch (err) {
       showToast(`Undo failed: ${err.message}`, true);
@@ -1973,7 +1979,7 @@ function wireEvents() {
     try {
       await api.mountFile(file, "T1");
       $("plus-popover")?.classList.add("is-hidden");
-      showToast(`Mounted ${file} into T1`);
+      showToast(`Loaded: ${file}`);
       await refreshLightState();
     } catch (err) {
       showToast(err.message, true);

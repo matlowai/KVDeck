@@ -232,9 +232,9 @@ export function renderMessageActionBarHtml(turn, idx) {
   if (turn.role === "user") {
     return `
       <div class="msg-hover-bar" role="toolbar" aria-label="Message actions">
-        <button type="button" class="msg-act-btn" data-msg-act="edit_rewind" data-msg-idx="${idx}" title="Edit prompt and rewind">Edit &amp; Rewind</button>
-        <button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}" title="Fork thread from here">Fork</button>
-        <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}" title="Page out into episodic memory">Page Out</button>
+        <button type="button" class="msg-act-btn" data-msg-act="edit_rewind" data-msg-idx="${idx}" title="Change this question and ask again from here. What came after it goes.">Edit</button>
+        <button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}" title="A new conversation that begins with everything up to here">Fork</button>
+        <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}" title="The model no longer reads this question and its answer. They are kept.">Put away</button>
       </div>
     `;
   }
@@ -252,7 +252,7 @@ export function renderMessageActionBarHtml(turn, idx) {
       ${lookButton(turn, idx)}
       <details class="msg-more"><summary class="msg-act-btn">More</summary><div class="msg-more-row"><button type="button" class="msg-act-btn" data-msg-act="fork" data-msg-idx="${idx}">Fork</button>
       <button type="button" class="msg-act-btn" data-msg-act="inspect" data-msg-idx="${idx}">Inspect</button>
-      <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}">Episode</button>
+      <button type="button" class="msg-act-btn" data-msg-act="page_out" data-msg-idx="${idx}" title="The model no longer reads this question and its answer. They are kept.">Put away</button>
       <button type="button" class="msg-act-btn msg-act-accent" data-msg-act="challenge" data-msg-idx="${idx}">Challenge</button>
       <button type="button" class="msg-act-btn" data-msg-act="scout" data-msg-idx="${idx}">Scout / SR</button>
       <button type="button" class="msg-act-btn" data-msg-act="lock_fields" data-msg-idx="${idx}" title="Lock snapshot fields for this swipe">Lock</button>

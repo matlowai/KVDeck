@@ -69,6 +69,7 @@
             <span>More</span>
           </button>
           <div id="sidebar-more-flyout" class="sidebar-more-flyout is-hidden" role="menu" aria-label="Workspaces and Tools">
+            <div id="pages-in-more"></div>
             <div class="flyout-section-label">Workspaces</div>
             <button type="button" class="flyout-item" role="menuitem" data-open-workspace="chronicler">
               <span>Chronicler Manuscript</span>
@@ -80,20 +81,20 @@
             </button>
             <button type="button" class="flyout-item" role="menuitem" data-open-workspace="graph_explorer">
               <span>Knowledge Graph</span>
-              <span class="flyout-item-sub">Sandbox</span>
+              <span class="flyout-item-sub">What belongs together</span>
             </button>
             <button type="button" class="flyout-item" role="menuitem" data-open-workspace="spatial_lens">
               <span>Spatial Lens 3D</span>
-              <span class="flyout-item-sub">0% idle GPU</span>
+              <span class="flyout-item-sub">The same in space</span>
             </button>
             <div class="flyout-section-label">Extensions &amp; Safety</div>
             <button type="button" class="flyout-item" role="menuitem" data-open-door="tools">
-              <span>Tools &amp; WebMCP</span>
-              <span class="flyout-item-sub">KB · Packs</span>
+              <span>Tools</span>
+              <span class="flyout-item-sub">What a model can use</span>
             </button>
             <button type="button" class="flyout-item" role="menuitem" data-open-door="guardrails">
-              <span>Guardrails &amp; Audit</span>
-              <span class="flyout-item-sub">Layer 1</span>
+              <span>Guardrails</span>
+              <span class="flyout-item-sub">What agents may do</span>
             </button>
             <div id="links-in-more"></div>
           </div>
@@ -123,7 +124,7 @@
       <div class="sidebar-footer">
         <span id="watchdog-alert-pill" class="watchdog-alert-pill is-hidden" aria-live="polite"></span>
         <div class="sidebar-footer-main">
-          <button type="button" class="footer-status" id="tier-pill" title="Open Pipeline &amp; Backbone Settings" data-target="studio.tier_pill">
+          <button type="button" class="footer-status" id="tier-pill" title="Models" data-target="studio.tier_pill">
             <span id="conn-dot" class="status-dot dot-idle" aria-hidden="true"></span>
             <div class="footer-status-text">
               <div id="tier-label" class="footer-tier">Detecting…</div>
@@ -149,8 +150,8 @@
         <div id="chat-stage" class="chat-stage is-empty">
           <div class="ambient-glow" aria-hidden="true"></div>
           <div class="chat-top-toolbar">
-            <button type="button" id="btn-chat-overview" class="chat-top-btn" title="Overview Mission Control (Ctrl+Alt+O)">Overview</button>
-            <button type="button" id="btn-chat-toggle-split" class="chat-top-btn" title="Toggle Right Split Pane">Split</button>
+            <button type="button" id="btn-chat-overview" class="chat-top-btn" title="Overview (Ctrl+Alt+O)">Overview</button>
+            <button type="button" id="btn-chat-toggle-split" class="chat-top-btn" title="Second pane on the right">Split</button>
             <button type="button" id="btn-ephemeral-toggle" class="ephemeral-top-btn" title="Incognito (Ctrl+Shift+I): KVDeck keeps nothing of this chat, and an answer ends when you close the page" aria-pressed="false" data-target="studio.ephemeral_btn">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8Z"/></svg>
               <span id="ephemeral-btn-label">Incognito</span>
@@ -177,7 +178,7 @@
               </svg>
             </div>
             <h1 class="hero-title">KVDeck</h1>
-            <p id="hero-subtitle" class="hero-subtitle">Versioned context workspace</p>
+            <p id="hero-subtitle" class="hero-subtitle">Ask about this project, or have something done in it.</p>
           </div>
 
           <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
@@ -189,24 +190,24 @@
             <div id="plus-popover" class="floating-popover is-hidden" role="dialog" aria-label="Quick Context Actions">
               <div id="tools-in-plus" class="popover-section"></div>
               <div class="popover-section">
-                <div class="popover-label">Context Policy</div>
+                <div class="popover-label">What goes along with a question</div>
                 <div class="popover-row">
-                  <button type="button" class="chip-btn is-active" data-policy="kv_os">KV-OS</button>
-                  <button type="button" class="chip-btn" data-policy="legacy">Classic Flat</button>
+                  <button type="button" class="chip-btn is-active" data-policy="kv_os" title="The files that are loaded, and the conversation">Your loaded files</button>
+                  <button type="button" class="chip-btn" data-policy="legacy" title="The loaded files stay out of it">Only the conversation</button>
                 </div>
               </div>
               <div class="popover-section">
-                <div class="popover-label">Mount Workspace File</div>
+                <div class="popover-label">Load a file</div>
                 <div class="popover-row">
-                  <select id="quick-mount-select" class="select select-sm" aria-label="Quick mount file"></select>
-                  <button type="button" id="btn-quick-mount" class="btn btn-primary btn-sm">Mount</button>
+                  <select id="quick-mount-select" class="select select-sm" aria-label="File to load"></select>
+                  <button type="button" id="btn-quick-mount" class="btn btn-primary btn-sm">Load</button>
                 </div>
               </div>
               <div class="popover-section">
                 <div class="popover-label">How it works with you</div>
                 <div class="popover-row">
-                  <select id="soul-select" class="select select-sm" aria-label="Select Soul preset"></select>
-                  <button type="button" id="btn-soul-swap" class="btn btn-secondary btn-sm">Swap</button>
+                  <select id="soul-select" class="select select-sm" aria-label="How it works with you"></select>
+                  <button type="button" id="btn-soul-swap" class="btn btn-secondary btn-sm">Use this one</button>
                 </div>
               </div>
             </div>
@@ -249,7 +250,7 @@
               <div class="pill-right">
                 <button type="button" id="btn-policy-chip" class="model-chip" title="Switch LLM Backbone or Context Policy" aria-expanded="false" data-target="studio.context_mode">
                   <span id="composer-model-label">KVDeck</span>
-                  <span id="composer-policy-tag" class="model-chip-sub">KV-OS</span>
+                  <span id="composer-policy-tag" class="model-chip-sub"></span>
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
 
@@ -273,11 +274,11 @@
             </div>
             <div id="model-note" class="muted-xs is-hidden" role="status" style="text-align:center;padding:2px 8px;"></div>
             <div id="composer-hairline-strip" class="composer-hairline-strip" aria-label="Quick Context Controls">
-              <button type="button" id="btn-hairline-policy" class="hairline-chip is-active" title="Toggle KV-OS vs Legacy Flat">KV-OS</button>
-              <button type="button" id="btn-hairline-coding-agent" class="hairline-chip" aria-pressed="false" title="Toggle Coding Agent multi-round mode">Coding Agent</button>
-              <button type="button" id="btn-hairline-tools" class="hairline-chip is-active" aria-pressed="true" title="Enable KV + Catalog + WebMCP Tools">KV + WebMCP Tools</button>
-              <button type="button" id="btn-hairline-sync" class="hairline-chip" title="Sync KV Bus">Sync KV</button>
-              <button type="button" id="btn-hairline-undo" class="hairline-chip" title="Undo last KV/file mutation">Undo</button>
+              <button type="button" id="btn-hairline-policy" class="hairline-chip is-active" title="Whether your loaded files go along with a question">Loaded files</button>
+              <button type="button" id="btn-hairline-coding-agent" class="hairline-chip" aria-pressed="false" title="It changes files and runs commands in this folder">Coding Agent</button>
+              <button type="button" id="btn-hairline-tools" class="hairline-chip is-active" aria-pressed="true" title="Whether the model may use tools, such as reading a file or searching">Tools</button>
+              <button type="button" id="btn-hairline-sync" class="hairline-chip" title="Send what is loaded to the model server now, and not only with the next question">Send now</button>
+              <button type="button" id="btn-hairline-undo" class="hairline-chip" title="Take back the last step">Undo</button>
             </div>
           </div>
         </div>
@@ -426,43 +427,43 @@
           <header class="page-header">
             <div>
               <h1 class="page-title">Memory Lab</h1>
-              <p class="page-sub">Addressable Context-as-RAM slots and canonical 4-layer <code>.kvcore/</code> cartridge.</p>
+              <p class="page-sub">What is loaded for the model now, and what KVDeck keeps from your conversations.</p>
             </div>
             <div class="page-actions">
-              <span id="rev-pill" class="pill pill-mono">rev 0</span>
+              <span id="rev-pill" class="pill pill-mono dev-only">rev 0</span>
               <span id="residency-mode-pill" class="pill">Logical · TEXT_ONLY</span>
-              <button type="button" id="btn-open-kvcore-wizard" class="btn btn-primary btn-sm">+ 60s Wizard</button>
-              <button type="button" id="btn-memory-shy-sleep" class="btn btn-ghost btn-sm">SHY Sleep</button>
+              <button type="button" id="btn-open-kvcore-wizard" class="btn btn-ghost btn-sm" title="Set up a memory of your own, step by step">New memory</button>
+              <button type="button" id="btn-memory-shy-sleep" class="btn btn-ghost btn-sm" title="Notes that were not used for a while count less">Tidy up</button>
               <button type="button" id="btn-memory-open-graph" class="btn btn-ghost btn-sm">Graph</button>
-              <button type="button" id="btn-kv-sync" class="btn btn-secondary btn-sm" data-target="studio.kv_sync">Sync Bus</button>
+              <button type="button" id="btn-kv-sync" class="btn btn-secondary btn-sm" data-target="studio.kv_sync" title="Send what is loaded to the model server now, and not only with the next question">Send now</button>
             </div>
           </header>
 
           <article class="card" data-target="studio.context_ribbon">
             <div class="card-head">
               <div>
-                <h2 class="card-title">Context-as-RAM Slot Ribbon</h2>
-                <p id="ribbon-stats" class="card-sub mono">0 mounted · 0 tok</p>
+                <h2 class="card-title">Loaded files</h2>
+                <p id="ribbon-stats" class="card-sub mono">0 loaded</p>
               </div>
               <div class="card-actions" data-target="studio.mount_controls">
-                <select id="mount-file-select" class="select select-sm" aria-label="Workspace file to mount"></select>
-                <select id="mount-tier-select" class="select select-sm" aria-label="Logical role tier">
-                  <option value="T1" selected>T1 · Context</option>
-                  <option value="T0">T0 · Anchor</option>
-                  <option value="T2">T2 · Hot Dock</option>
-                  <option value="T3">T3 · Ephemeral</option>
+                <select id="mount-file-select" class="select select-sm" aria-label="File to load"></select>
+                <select id="mount-tier-select" class="select select-sm" aria-label="How it is loaded">
+                  <option value="T1" selected>Loaded</option>
+                  <option value="T0">Always in front</option>
+                  <option value="T2">What I work on</option>
+                  <option value="T3">For a short time</option>
                 </select>
-                <button type="button" id="btn-mount-file" class="btn btn-primary btn-sm">Mount File</button>
+                <button type="button" id="btn-mount-file" class="btn btn-primary btn-sm">Load</button>
               </div>
             </div>
-            <div id="slot-ribbon-bar" class="slot-ribbon-bar" aria-label="Proportional memory slot ribbon"></div>
+            <div id="slot-ribbon-bar" class="slot-ribbon-bar" aria-label="How much room each file takes"></div>
             <div id="slot-brick-list" class="slot-brick-list"></div>
           </article>
 
           <article class="card" data-target="studio.kvcore_panel">
             <div class="card-head">
               <div>
-                <h2 class="card-title">4-Layer <code>.kvcore/</code> Cartridge Inspector</h2>
+                <h2 class="card-title">Kept memory (<code>.kvcore/</code>)</h2>
                 <p id="core-meta-sub" class="card-sub mono">schema: kvdeck.kvcore.4layer.v1</p>
               </div>
               <div class="card-actions">
@@ -507,12 +508,12 @@
           <header class="page-header">
             <div>
               <h1 class="page-title">Live Compare Arena</h1>
-              <p class="page-sub">Parallel C2 streaming, Strict Single-GPU Matched receipts, independent follow-ups &amp; blind Elo voting.</p>
+              <p class="page-sub">The same question answered in two ways, side by side.</p>
             </div>
             <div class="page-actions">
               <div class="arena-seg-toggle" role="group" aria-label="Dispatch mode">
-                <button type="button" class="arena-seg-btn is-active" data-arena-dispatch="parallel_c2">Parallel (C2 Live)</button>
-                <button type="button" class="arena-seg-btn" data-arena-dispatch="sequential">Strict Sequential</button>
+                <button type="button" class="arena-seg-btn is-active" data-arena-dispatch="parallel_c2">Both at once</button>
+                <button type="button" class="arena-seg-btn" data-arena-dispatch="sequential" title="For a fair time: neither slows the other down">One after the other</button>
               </div>
               <button type="button" id="btn-arena-blind" class="btn btn-secondary btn-sm">Blind: OFF</button>
               <button type="button" id="btn-arena-sync-scroll" class="btn btn-ghost btn-sm is-active">Sync Scroll</button>
@@ -524,7 +525,7 @@
           <article class="card">
             <div class="arena-toolbar">
               <div class="compare-files-row" style="margin-top:0;">
-                <span class="field-kicker">Mount Files</span>
+                <span class="field-kicker">With these files</span>
                 <div id="compare-file-chips" class="file-chip-list"></div>
               </div>
               <label class="checkbox-label">
@@ -755,7 +756,7 @@
           <header class="page-header">
             <div>
               <h1 class="page-title">Mission Control</h1>
-              <p class="page-sub">Review evidence, manage the queue and track fleet activity.</p>
+              <p class="page-sub">What your other agents do, what waits for you, and what they found.</p>
             </div>
           </header>
           <div id="mission-control-root" class="mc-root" data-target="studio.mission_control_panel"></div>

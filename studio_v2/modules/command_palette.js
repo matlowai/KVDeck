@@ -97,7 +97,7 @@ export function createCommandPaletteController({
       { id: "ws:graph", label: "Knowledge Graph Explorer", category: "Workspaces", keywords: "graph entities sandbox", action: () => onOpenWorkspace?.("graph_explorer") },
       { id: "ws:3d", label: "Spatial Lens 3D Bus", category: "Workspaces", keywords: "3d spatial bus gpu", action: () => onOpenWorkspace?.("spatial_lens") },
       ...[["btn-hairline-coding-agent", "Coding agent on or off", "agent write files run commands"], ["btn-hairline-tools", "Tools in the chat on or off", "kv webmcp catalog"],
-        ["btn-hairline-policy", "Files stored alone, or one plain text (KV-OS / Classic)", "context policy legacy"], ["btn-hairline-sync", "Load changed files now (Sync KV)", "sync memory"],
+        ["btn-hairline-policy", "Your loaded files, or only the conversation", "context policy legacy"], ["btn-hairline-sync", "Load changed files now (Sync KV)", "sync memory"],
         ["btn-hairline-undo", "Undo the last step", "undo back"], ["btn-rail-automations", "Automations", "scheduled jobs"], ["btn-chat-toggle-split", "Files and changes beside the talk", "split side pane review preview"],
         ["btn-chat-overview", "Overview", "hud status"]].map(([id, label, keywords]) => ({ id: `press:${id}`, label, category: "Actions", keywords, action: () => $(id)?.click() })),
       { id: "act:ephemeral", label: "Toggle Ephemeral / Incognito Chat", category: "Actions", shortcut: "Ctrl+Shift+I", keywords: "incognito temp privacy", action: () => onToggleEphemeral?.() },

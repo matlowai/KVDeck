@@ -126,8 +126,8 @@ export function renderBackbonePopover(
     <div class="popover-section">
       <div class="popover-label">Context Policy</div>
       <div class="popover-row">
-        <button type="button" class="chip-btn${policyMode === "kv_os" ? " is-active" : ""}" data-pop-policy="kv_os">KV-OS</button>
-        <button type="button" class="chip-btn${policyMode === "legacy" ? " is-active" : ""}" data-pop-policy="legacy">Classic Flat</button>
+        <button type="button" class="chip-btn${policyMode === "kv_os" ? " is-active" : ""}" data-pop-policy="kv_os">Your loaded files</button>
+        <button type="button" class="chip-btn${policyMode === "legacy" ? " is-active" : ""}" data-pop-policy="legacy">Only the conversation</button>
       </div>
     </div>
     <div class="popover-row" style="justify-content:space-between;">

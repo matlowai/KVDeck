@@ -72,6 +72,7 @@ export function createTutorialEngineController({ onSwitchDoor, onOpenWorkspace }
       }
     }
     const first = highlightedEls[0];
+    first?.closest?.(".sidebar-more-flyout")?.classList.remove("is-hidden"); // what is shown must be in sight
     const orb = $("v2-tut-orb");
     if (first && orb && typeof first.getBoundingClientRect === "function") {
       const rect = first.getBoundingClientRect();

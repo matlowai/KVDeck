@@ -26,8 +26,8 @@ export const V2_TUTORIALS = [
         audio: "/assets/tutorial_vo/t1_s2.mp3",
         target: "studio.context_mode",
         door: "chat",
-        title: "KV-OS vs Classic Flat Policy",
-        body: "Toggle KV-OS to keep mounted bricks addressable across turns instead of re-prefilling flat text.",
+        title: "Your loaded files, or only the conversation",
+        body: "Choose whether your loaded files go along with a question. With 'Only the conversation' they stay out of it.",
       },
       {
         id: "t1_s3",

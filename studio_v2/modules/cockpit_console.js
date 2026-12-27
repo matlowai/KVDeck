@@ -1,5 +1,5 @@
 /** DOM fragments only. The controller owns drafts, focus, operations and clocks. */
-import { dispatchContext, clipGuard, qualityView } from "./cockpit_context.js";
+import { dispatchContext, clipGuard, named, qualityView } from "./cockpit_context.js";
 import { escapeHtml as esc } from "./utils.js";
 import { freshness, speakable, mediaItems } from "./cockpit_tools.js";
 
@@ -22,8 +22,20 @@ export function timeLabel(utc, forceStale=false) {
   return `<time data-cp-time="${esc(utc)}" title="${esc(utc || "No observation time")}" class="${age.stale||forceStale?"cp-warning":""}">${age.label}</time>`;
 }
 
-export function toolbar(s,ui) {
+const sourcePicker = s => {
   const providers = s.plugins?.registered || [];
+  return providers.length>1 ? `<select aria-label="Read from" id="mc-provider-select">${providers.map(p=>option(p.id,p.name||p.id,s.provider.id)).join("")}</select>` : "";
+};
+
+/** Nobody writes anything for this page, as in most projects. */
+export const nothingConnected = s =>
+  s.provider?.status==="empty" && !(s.waiting_human||[]).some(x=>!x.resolved) && !(s.queue_lanes||[]).some(l=>l.running_ids?.length);
+
+export const emptyPage = s => `<div class="cp-panel"><h2>Nothing is connected here</h2>
+  <p>This page is for people who have several agents at work with a list of their own. It shows what they do, what waits for you and what they found, once they write it into a file of this project. docs/MISSION_CONTROL_PLUGIN_SEAM.md says how. For everything else in KVDeck you do not need it.</p>
+  <div class="cp-row">${sourcePicker(s)}${btn("refresh","Look again","","id=\"btn-mc-refresh\"")}</div></div>`;
+
+export function toolbar(s,ui) {
   const labels = {compact:"Compact",console:"Console",media:"Media Theater"};
   return `${ui.mode!=="media"?'<a class="cp-skip" href="#cp-inbox">Skip to Waiting for you</a>':""}
     <div class="cp-toolbar">
@@ -31,7 +43,7 @@ export function toolbar(s,ui) {
       btn("mode",name,id,`aria-pressed="${id===ui.mode}"`)).join("")}</div>
       <div class="cp-row">
       ${ui.overlay?btn("mic",ui.micMuted?"Unmute mic":"Mute mic"):""}
-      ${providers.length>1 ? `<select aria-label="Mission provider" id="mc-provider-select">${providers.map(p=>option(p.id,p.name||p.id,s.provider.id)).join("")}</select>` : ""}
+      ${sourcePicker(s)}
       ${btn("brief","Brief me")} ${btn("mute",ui.muted?"Sound off":"Sound on","","aria-label=\"Toggle earcons\"")}
       ${btn("refresh","Refresh","","id=\"btn-mc-refresh\"")}
       ${ui.overlay?btn("close","Close"):""}</div>
@@ -71,8 +83,8 @@ export function fleet(s,compact=false) {
   return `<section aria-label="Fleet health" class="cp-fleet">
      <div class="${compact?"cp-row":"cp-gpus"}">${rows}</div>
      <div class="cp-health"><span class="cp-aging${freshness(f.observed_utc).stale?" is-old":""}" data-cp-seen="${esc(f.observed_utc)}">Host RAM <span class="cp-now"><b>${n(ram.available_gib," GiB")}</b> available</span><span class="cp-old">no current reading</span> · floor ${n(ram.floor_gib," GiB")}</span>
-     ${[["ctx","Context"],["eager_llm","Eager LLM"],["hitl_bus","HITL bus"]].map(([k,label])=>{
-       const d=dogs[k];const known=d?.observed_utc && !freshness(d.observed_utc).stale;
+     ${Object.entries(dogs).map(([k,d])=>{
+       const label=named(k);const known=d?.observed_utc && !freshness(d.observed_utc).stale;
        return tag(label+" · "+(known?d.status||"unknown":d?.observed_utc?"stale":"unreported"),known&&d?.status==="alert"?"warn":"");
      }).join("")}${compact?"":btn("models","Local models ↓")+btn("quality","KV quality ↓")}</div></section>
     ${compact?"":dispatchContext(s)}`;

@@ -86,13 +86,15 @@ def test_an_agent_reads_no_running_answer(studio: Studio, model: Model) -> None:
     studio.stop(q)
 
 
-def test_incognito_ends_with_its_page(studio: Studio, model: Model) -> None:  # noqa: F811
+def test_incognito_ends_with_its_page(studio: Studio, model: Model, capfd) -> None:  # noqa: F811
     model.scripts, model.pace = [[*words(200), ("end",)]], 0.02
     q = studio.ask("First?", ephemeral=True)
     until(lambda: q.text())
     assert state(studio)["running"] == []
     close(q)
     assert model.gone.wait(5) and "t" not in studio.kernel.threads
+    time.sleep(0.3)
+    assert "Traceback" not in capfd.readouterr().err  # its end is no error
 
 
 def test_a_sleeping_page_does_not_hold_the_answer(studio: Studio, model: Model, monkeypatch) -> None:  # noqa: F811

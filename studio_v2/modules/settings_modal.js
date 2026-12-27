@@ -30,7 +30,7 @@ import {
   setVoiceGreetingMode,
   setVoiceGreetingText,
 } from "./theme_manager.js";
-import { escapeHtml, fmtCtx, fmtNum, shortHash, showToast } from "./utils.js";
+import { escapeHtml, fmtCtx, fmtNum, formatTierDisplay, shortHash, showToast } from "./utils.js";
 
 const STEERSPEECH_AXES = [
   "calm",
@@ -94,7 +94,7 @@ export function createSettingsModalController({
     host.innerHTML = `
       <div class="subcard">
         <div class="subcard-title">
-          <span>Interface Layout</span>
+          <span>Layout</span>
           <span class="pill pill-mono">${escapeHtml(activeLayout === "engineering" ? "Software Engineering" : "Knowledge Work")}</span>
         </div>
         <div class="layout-card-grid">
@@ -104,7 +104,7 @@ export function createSettingsModalController({
               <div class="wf-pane wf-accent"></div>
             </div>
             <div class="layout-choice-title">Knowledge Work</div>
-            <div class="layout-choice-desc">Ultra-calm chat, writing &amp; research workspace with developer chrome tucked away.</div>
+            <div class="layout-choice-desc">A calm conversation. Tools and further pages are in the menus.</div>
           </button>
           <button type="button" class="layout-choice-card${activeLayout === "engineering" ? " is-active" : ""}" data-pick-layout="engineering" aria-pressed="${String(activeLayout === "engineering")}">
             <div class="layout-wireframe wf-engineering" aria-hidden="true">
@@ -113,11 +113,12 @@ export function createSettingsModalController({
               <div class="wf-pane wf-accent"></div>
             </div>
             <div class="layout-choice-title">Software Engineering</div>
-            <div class="layout-choice-desc">Reveals Overview HUD, Right Split Pane (Diff/Preview/Log), IDE switcher, and pre-composer git bar.</div>
+            <div class="layout-choice-desc">Changes, preview and terminal beside the conversation, and all pages in the front row.</div>
           </button>
         </div>
       </div>
 
+      <div id="set-agent-commands-row" class="setting-row" hidden></div>
       <div id="set-first-place-row" class="setting-row" hidden></div>
       <div id="set-sampling" class="subcard" hidden></div>
       <div id="set-switches" class="subcard" hidden></div>
@@ -125,7 +126,7 @@ export function createSettingsModalController({
       <div class="setting-row">
         <div>
           <div class="setting-row-title">Developer Mode</div>
-          <div class="setting-row-desc">Reveals Inspector drawer trigger and raw telemetry receipt chips in calm chat.</div>
+          <div class="setting-row-desc">Shows the raw numbers of each answer, and the Inspector in the sidebar.</div>
         </div>
         <input id="set-dev-mode" type="checkbox"${devMode ? " checked" : ""} aria-label="Toggle Developer Mode" />
       </div>
@@ -140,38 +141,37 @@ export function createSettingsModalController({
 
       <div class="setting-row">
         <div>
-          <div class="setting-row-title">Clear prompt on submit</div>
-          <div class="setting-row-desc">Automatically clears the chat composer pill after sending a message.</div>
+          <div class="setting-row-title">Empty the box after sending</div>
         </div>
         <input id="set-clear-prompt" type="checkbox"${clearPrompt ? " checked" : ""} aria-label="Toggle clear prompt on submit" />
       </div>
 
       <div class="subcard">
-        <div class="subcard-title"><span>Hardware, Context &amp; Shortcuts</span></div>
+        <div class="subcard-title"><span>Model and shortcuts</span></div>
         <div class="slot-grid">
-          <div class="kv-mini"><div class="kv-mini-label">Active Backbone</div><div class="kv-mini-val">${escapeHtml(activeBrain.model_id || caps?.deployment?.model_id || "—")}</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">Model</div><div class="kv-mini-val">${escapeHtml(activeBrain.model_id || caps?.deployment?.model_id || "—")}</div></div>
           <div class="kv-mini"><div class="kv-mini-label">Context window / Longest answer</div><div class="kv-mini-val">${escapeHtml(ctxText)} · up to ${escapeHtml(maxTok)}</div></div>
-          <div class="kv-mini"><div class="kv-mini-label">Operational Tier</div><div class="kv-mini-val">${escapeHtml(caps?.operational_tier || "tier_0_http")}</div></div>
-          <div class="kv-mini"><div class="kv-mini-label">Keyboard Shortcuts</div><div class="kv-mini-val">Ctrl+K Palette · Ctrl+/ Settings · Ctrl+Shift+I Incognito · Alt+Shift+S SR · Alt+D Describe</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">Your files</div><div class="kv-mini-val">${escapeHtml(formatTierDisplay(caps).short)}</div></div>
+          <div class="kv-mini"><div class="kv-mini-label">Keyboard Shortcuts</div><div class="kv-mini-val">Ctrl+K find anything · Ctrl+/ settings · Ctrl+Shift+I incognito</div></div>
         </div>
       </div>
 
       <div class="subcard" style="margin-top:12px;">
         <div class="subcard-title">
-          <span>Accessibility &amp; Screen-Reader Voice Stack</span>
-          <button type="button" id="btn-set-describe-view" class="btn btn-ghost btn-xs">Describe View (Alt+D)</button>
+          <span>Screen reader and sounds</span>
+          <button type="button" id="btn-set-describe-view" class="btn btn-ghost btn-xs">Describe this page (Alt+D)</button>
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-row-title">Screen-Reader Passthrough (<code>sr_passthrough</code> · Alt+Shift+S)</div>
-            <div class="setting-row-desc">Routes clean replies (with <code>&lt;think&gt;</code> blocks stripped) into ARIA Live for Orca/NVDA/JAWS.</div>
+            <div class="setting-row-title">Read answers to the screen reader (Alt+Shift+S)</div>
+            <div class="setting-row-desc">For Orca, NVDA and JAWS. Without the thoughts of the model.</div>
           </div>
           <input id="set-sr-passthrough" type="checkbox"${getA11yPrefs().srPassthrough ? " checked" : ""} aria-label="Toggle Screen-Reader Passthrough" />
         </div>
         <div class="setting-row">
           <div>
-            <div class="setting-row-title">Procedural Audio Earcons (<code>sfx_synth</code>)</div>
-            <div class="setting-row-desc">Subtle Web Audio feedback tones for mic start, brick mount, and completion.</div>
+            <div class="setting-row-title">Small sounds</div>
+            <div class="setting-row-desc">When the microphone opens, a file is loaded or an answer is ready.</div>
           </div>
           <input id="set-earcons-enabled" type="checkbox"${getA11yPrefs().earconsEnabled ? " checked" : ""} aria-label="Toggle Procedural Earcons" />
         </div>
@@ -179,15 +179,15 @@ export function createSettingsModalController({
 
       <div class="subcard" style="margin-top:12px;">
         <div class="subcard-title">
-          <span>Display-Only Post-Render Filters</span>
-          <span class="pill pill-emerald">Zero KV prompt mutation</span>
+          <span>How answers are shown</span>
+          <span class="pill">Only on the page; the model sees them unchanged</span>
         </div>
         <div class="setting-row">
-          <div><div class="setting-row-title">Collapse <code>&lt;meta&gt;</code> / <code>&lt;note&gt;</code> tags on display</div></div>
+          <div><div class="setting-row-title">Fold in parts marked <code>&lt;meta&gt;</code> or <code>&lt;note&gt;</code></div></div>
           <input id="set-df-meta" type="checkbox"${getDisplayFilters().collapseMetaTags ? " checked" : ""} />
         </div>
         <div class="setting-row">
-          <div><div class="setting-row-title">Highlight quoted dialogue in calm prose</div></div>
+          <div><div class="setting-row-title">Highlight speech in quotation marks</div></div>
           <input id="set-df-quotes" type="checkbox"${getDisplayFilters().styleDialogueQuotes ? " checked" : ""} />
         </div>
       </div>
@@ -200,6 +200,7 @@ export function createSettingsModalController({
     onBindGeneralAdditions(host);
     renderModelSampling(host.querySelector("#set-sampling"), showToast);
     renderSwitches(host.querySelector("#set-switches"), requestJson, showToast);
+    renderChoiceRow(host.querySelector("#set-agent-commands-row"), "agent_commands");
     renderChoiceRow(host.querySelector("#set-first-place-row"), "first_place");
 
     host.querySelectorAll("[data-pick-layout]").forEach((btn) => {
@@ -343,8 +344,8 @@ export function createSettingsModalController({
           <div class="kv-mini"><div class="kv-mini-label">Active Bricks</div><div class="kv-mini-val">${(state.studioState?.activeBricks || []).length} mounted on KV bus</div></div>
         </div>
         <div class="popover-row">
-          <button type="button" id="set-shy-sleep" class="btn btn-secondary btn-sm">Run SHY Sleep Consolidation</button>
-          <button type="button" id="set-open-memory-lab" class="btn btn-primary btn-sm">Open Memory Lab (Door 2)</button>
+          <button type="button" id="set-shy-sleep" class="btn btn-secondary btn-sm">Tidy up the memory</button>
+          <button type="button" id="set-open-memory-lab" class="btn btn-primary btn-sm">Open Memory Lab</button>
         </div>
       </div>
       <div id="set-compose-mode-row" class="setting-row" hidden></div>
@@ -355,7 +356,6 @@ export function createSettingsModalController({
       <div id="set-keep-taken-out-row" class="setting-row" hidden></div>
       <div id="set-needed-files-row" class="setting-row" hidden></div>
       <div id="set-compile-on-save-row" class="setting-row" hidden></div>
-      <div id="set-agent-commands-row" class="setting-row" hidden></div>
       <div id="set-needed-files-line" class="setting-row" hidden></div>
     `;
     renderChoiceRow(host.querySelector("#set-compose-mode-row"), "compose_mode");
@@ -366,23 +366,22 @@ export function createSettingsModalController({
     renderChoiceRow(host.querySelector("#set-keep-taken-out-row"), "keep_taken_out");
     renderChoiceRow(host.querySelector("#set-needed-files-row"), "needed_files");
     renderChoiceRow(host.querySelector("#set-compile-on-save-row"), "compile_on_save");
-    renderChoiceRow(host.querySelector("#set-agent-commands-row"), "agent_commands");
     showRecord(host.querySelector("#set-needed-files-line"));
 
     host.querySelector("#set-shy-sleep")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       btn.disabled = true;
-      btn.textContent = "Consolidating…";
+      btn.textContent = "Tidying up…";
       try {
         const res = await api.runSleepConsolidate({});
-        showToast(`SHY Sleep complete (decayed=${res.decayed_bricks ?? 0})`);
+        showToast(`The memory is tidied up. ${res.decayed_bricks ?? 0} notes count less now.`);
         await onRefreshCore();
         renderMemoryTab();
       } catch (err) {
-        showToast(`SHY Sleep failed: ${err.message}`, true);
+        showToast(`Not tidied up: ${err.message}`, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = "Run SHY Sleep Consolidation";
+        btn.textContent = "Tidy up the memory";
       }
     });
 

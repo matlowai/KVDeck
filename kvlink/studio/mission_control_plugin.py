@@ -1,7 +1,7 @@
 """Pluggable Mission Control Provider Seam (`kvdeck.mission_control.v1`).
 
 Decouples KVDeck Studio v2's Mission Control UI and HTTP API from any single
-task/orchestration backend. Any external system (`autonomous-lab-ops`, Beads
+task/orchestration backend. Any external system (a list of agents, Beads
 `bd`, Backlog.md 2.0, Paperclip, GitHub Issues, custom JSON/webhook scripts)
 can plug into KVDeck by implementing `MissionControlProvider` (or dropping a
 `kvdeck.mission_control.v1` JSON snapshot).
@@ -1024,10 +1024,10 @@ class BaseMissionControlProvider(ABC):
 
 
 class LabOpsFileProvider(BaseMissionControlProvider):
-    """Built-in zero-dep provider for `autonomous-lab-ops` (`.lab_ops/mission_control_v1.json`)."""
+    """Built-in provider for a work list that agents keep in the project (`.lab_ops/mission_control_v1.json`)."""
 
     provider_id = "lab_ops"
-    display_name = "autonomous-lab-ops"
+    display_name = "Work list in .lab_ops"
     provider_kind = "builtin_file"
 
     def __init__(
@@ -1071,16 +1071,16 @@ class LabOpsFileProvider(BaseMissionControlProvider):
                 status="empty",
                 source=self.snapshot_path.name,
                 note=(
-                    "Waiting for .lab_ops/mission_control_v1.json. "
-                    "Run `lab-ops export-studio` or configure --mission-control-source."
+                    "There is no .lab_ops/mission_control_v1.json in this project. "
+                    "Another file can be named with --mission-control-source."
                 ),
             )
             return normalize_mission_control_snapshot(
                 {
                     "summary": {
                         "headline": (
-                            "No .lab_ops/mission_control_v1.json found yet — ready for autonomous-lab-ops "
-                            "or any kvdeck.mission_control.v1 plugin."
+                            "Nothing is connected: this project has no .lab_ops/mission_control_v1.json "
+                            "and no other source of the form kvdeck.mission_control.v1."
                         )
                     }
                 },
@@ -2117,7 +2117,7 @@ def build_default_mission_control_registry(
     lab_provider = LabOpsFileProvider(ws, source_path=lab_ops_source)
     registry.register(
         lab_provider,
-        description="Built-in autonomous-lab-ops provider (.lab_ops/mission_control_v1.json)",
+        description="A work list that agents keep in the project (.lab_ops/mission_control_v1.json)",
         activate=True,
     )
 

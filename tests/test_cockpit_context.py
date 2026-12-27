@@ -56,7 +56,7 @@ def test_render_context_real_file_projection_and_html(tmp_path):
       for(const text of ['Ship focus','arc3_h3_motion','Off','30.6','18820','evicted','Port unavailable'])
         assert.ok(panel.includes(text));
       assert.ok(!panel.includes(':0</span>'));
-      assert.ok(dispatchContext({}).includes('Unreported'));
+      assert.equal(dispatchContext({}),''); // nothing reported, nothing shown
       const guard=clipGuard(s.ready_frontier[0],s.queue_lanes[0].tasks[0]);
       for(const term of ['Requested 4','Effective 1','One-clip check required','Clamped']) assert.ok(guard.includes(term));
       assert.equal(clipGuard({provenance:'silicon_gate',clip_budget:3}),"");

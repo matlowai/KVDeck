@@ -38,7 +38,7 @@ export function buildOverviewCardsModel(overview = null) {
     files: {
       title: "Files",
       count: Number(ws.file_count || 0),
-      sub: `${Number(ws.active_bricks || 0)} mounted bricks${ws.idle_work ? ` · ${ws.idle_work}` : ""}`,
+      sub: `${Number(ws.active_bricks || 0)} loaded${ws.idle_work ? ` · ${ws.idle_work}` : ""}`,
     },
     terminal: {
       title: "Terminal",
@@ -48,7 +48,7 @@ export function buildOverviewCardsModel(overview = null) {
     plugins: {
       title: "Plugins",
       count: Number(plugins.count || 0),
-      sub: `${Number(plugins.webmcp_count || 0)} WebMCP · ${Number(plugins.mcp_servers_count || 0)} MCP`,
+      sub: `${Number(plugins.webmcp_count || 0)} of the page · ${Number(plugins.mcp_servers_count || 0)} MCP servers`,
     },
     subagents: {
       title: "Subagents",
@@ -113,7 +113,7 @@ export function createOverviewHudController({
           <span class="status-dot dot-live"></span>
           <span>${escapeHtml(model.tasksText)}</span>
         </button>` : ""}
-        <button type="button" class="btn btn-ghost btn-xs" data-pre-act="overview" title="Overview HUD (Ctrl+Alt+O)">Overview</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-pre-act="overview" title="Overview (Ctrl+Alt+O)">Overview</button>
       </div>
     `;
   }

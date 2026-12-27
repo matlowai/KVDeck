@@ -5,7 +5,8 @@ import { speakable } from "./cockpit_tools.js";
 const safe = value => esc(speakable(value));
 const number = n => Number.isFinite(n) && n >= 0 ? n.toLocaleString("en-US", { maximumFractionDigits:2 }) : "—";
 const clipCount = n => Number.isSafeInteger(n) && n > 0 ? String(n) : "—";
-const modes = { ship_focus:"Ship focus", space_heater:"Space heater" };
+/** A name as its source writes it, in words: `ship_focus` is "Ship focus". */
+export const named = key => { const s=String(key||"").replaceAll("_"," ").trim(); return s ? s[0].toUpperCase()+s.slice(1) : ""; };
 const labels = ["PROMOTE","HIDDEN_WIN_RESCUED","TRUE_KILL"];
 
 export function dispatchContext(snapshot) {
@@ -13,8 +14,9 @@ export function dispatchContext(snapshot) {
   const residents = Object.entries(snapshot.residents || {}).sort((a,b) =>
     String(a[1].lane).localeCompare(String(b[1].lane)));
   const arcs = Array.isArray(f.arcs) ? f.arcs : null;
-  const shield = f.p0_ram_shield === true ? "On" : f.p0_ram_shield === false ? "Off" : "Unreported";
-  const mode = Object.hasOwn(modes, f.mode) ? modes[f.mode] : "Unreported";
+  if (!residents.length && !Object.keys(f).length) return ""; // the source says nothing about it
+  const shield = typeof f.p0_ram_shield === "boolean" ? `<div>P0 RAM shield <b>${f.p0_ram_shield ? "On" : "Off"}</b></div>` : "";
+  const mode = safe(named(f.mode)) || "Unreported";
   const updated = utc => Number.isFinite(Date.parse(utc))
     ? `<time datetime="${esc(utc)}" title="${esc(utc)}">Updated ${safe(utc.replace("T"," ").replace("Z"," UTC"))}</time>`
     : "Update time unavailable";
@@ -22,7 +24,7 @@ export function dispatchContext(snapshot) {
     <article class="cp-focus">
       <h3>Focus mode</h3>
       <strong>${mode}</strong>
-      <div>P0 RAM shield <b>${shield}</b></div>
+      ${shield}
       <details><summary>${arcs ? arcs.length ? "Focus arcs · "+arcs.length : "No focus arcs" : "Arcs unavailable"} · Details</summary>
         ${arcs?.length?`<ul>${arcs.map(a=>`<li>${safe(a)}</li>`).join("")}</ul>`:""}
         <p>${safe(f.note || "No operator note reported.")}</p>${updated(f.updated_utc)}

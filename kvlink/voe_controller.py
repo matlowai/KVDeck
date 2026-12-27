@@ -1,7 +1,7 @@
 """B8 — Unified Predictive-Coding VoE Dead-Zone Controller (`Reverse-REAP` Law).
 
 Formalizes the single cross-modal predictive-coding dead-zone escalation law
-uniting four KVDeck / Blackforge subsystems under one deterministic controller:
+uniting four KVDeck subsystems under one deterministic controller:
 
   1. **Text / KV (`modality="text_kv"`)** — `LCARS` `CognitiveFriction`:
      escalates with `"mount_kvb_keystone"` (e.g. `KeystoneKVBConfig(balance=2.0)`).

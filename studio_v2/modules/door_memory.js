@@ -13,12 +13,22 @@ import { workspaceFileOptionsHtml } from "./workspace_files.js";
 
 /** Pin and Evict for one brick. The automatic T0 map has neither: it is rebuilt from the mounted files. */
 export function brickActionsHtml(b) {
-  if (b.evictable === false) return `<span class="muted-xs">Automatic · rebuilt from the mounted files</span>`;
+  if (b.evictable === false) return `<span class="muted-xs">KVDeck makes this list by itself, from the loaded files</span>`;
   const id = escapeHtml(b.id);
   const pinned = Boolean(b.pinned);
   return `
                   <button type="button" class="btn btn-ghost btn-sm" data-brick-pin="${id}" data-pinned="${pinned ? "0" : "1"}">${pinned ? "Unpin" : "Pin"}</button>
-                  <button type="button" class="btn btn-danger-ghost btn-sm" data-brick-evict="${id}">Evict</button>`;
+                  <button type="button" class="btn btn-danger-ghost btn-sm" data-brick-evict="${id}">Take out</button>`;
+}
+
+/** Where a loaded file is, and how it was loaded, in words. An unknown name is not shown. */
+export const whereItIs = (residency) => ({ VRAM_ACTIVE: "stored on the model server", VRAM_WARM: "stored on the model server", RAM_WARM: "stored in the computer's memory", TEXT_ONLY: "goes along as text" })[residency] || "loaded";
+const HOW = { T0: "always in front", T2: "worked on now", T3: "for a short time" };
+
+/** Counted from the files themselves: the server's own sum is that of the last change it was told of. */
+export function loadedLine(slots) {
+  const tokens = slots.reduce((sum, s) => sum + (Number(s.tokens) || 0), 0);
+  return `${slots.length} loaded · about ${fmtNum(tokens)} tokens`;
 }
 
 export function createMemoryLabController({ state, onRefreshLight, onRefreshCore, timeline }) {
@@ -32,37 +42,36 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
     const slots = ribbon.slots || [];
     const bricks = st.activeBricks || [];
     const nativeLive = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
-    const pageToks = state.capabilities?.limits?.page_tokens ?? 64;
 
     if ($("rev-pill")) $("rev-pill").textContent = `rev ${st.busRevision ?? ribbon.bus_revision ?? 0}`;
     const resPill = $("residency-mode-pill");
     if (resPill) {
       if (nativeLive) {
-        resPill.textContent = "Physical · Native .kvb Live";
+        resPill.textContent = "Files are stored";
         resPill.className = "pill pill-emerald";
       } else {
-        resPill.textContent = "Logical · TEXT_ONLY (Tier 0)";
+        resPill.textContent = "Files go as text";
         resPill.className = "pill";
       }
     }
     if ($("ribbon-stats")) {
       const timing = ms => Number.isFinite(ms) ? String(ms) + " ms" : "—";
       $("ribbon-stats").innerHTML =
-        `${slots.length} mounted · ${fmtNum(ribbon.total_tokens || 0)} tok · ${fmtNum(ribbon.total_pages || 0)} pages (${pageToks} tok/page)` +
-        `<span class="ribbon-blast-pills"><span class="pill pill-emerald mono">FRONT ${timing(ribbon.front_ms)}</span><span class="pill pill-emerald mono">BACK ${timing(ribbon.back_ms)}</span></span>`;
+        loadedLine(slots) +
+        `<span class="ribbon-blast-pills dev-only"><span class="pill pill-emerald mono">FRONT ${timing(ribbon.front_ms)}</span><span class="pill pill-emerald mono">BACK ${timing(ribbon.back_ms)}</span></span>`;
     }
 
     const bar = $("slot-ribbon-bar");
     if (bar) {
       if (!slots.length) {
-        bar.innerHTML = `<div class="ribbon-empty">No bricks mounted yet — select a workspace file above to mount into ordered KV-as-RAM slots.</div>`;
+        bar.innerHTML = `<div class="ribbon-empty">No file is loaded yet. Choose one above. What the model reads is loaded too.</div>`;
       } else {
         const total = Math.max(1, slots.reduce((acc, s) => acc + Math.max(32, Number(s.tokens) || 32), 0));
         bar.innerHTML = slots
           .map((s) => {
             const pct = Math.max(8, Math.round((Math.max(32, Number(s.tokens) || 32) / total) * 100));
             const tier = String(s.tier || "T1").toUpperCase();
-            return `<div class="ribbon-seg seg-${escapeHtml(tier)}" style="flex:${pct} 1 0" title="${escapeHtml(s.title)} · ${escapeHtml(tier)} · ${escapeHtml(s.residency)} · ${fmtNum(s.tokens)} tok">${escapeHtml(tier)} · ${escapeHtml(s.title)}</div>`;
+            return `<div class="ribbon-seg seg-${escapeHtml(tier)}" style="flex:${pct} 1 0" title="${escapeHtml(s.title)} · ${escapeHtml(whereItIs(s.residency))} · ${fmtNum(s.tokens)} tokens">${escapeHtml(s.title)}</div>`;
           })
           .join("");
       }
@@ -71,7 +80,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
     const list = $("slot-brick-list");
     if (list) {
       if (!bricks.length) {
-        list.innerHTML = `<div class="muted-xs">Mounted bricks appear here with logical role, residency badge, pin state, and evict controls.</div>`;
+        list.innerHTML = `<div class="muted-xs">Loaded files stand here. Each can be pinned, so that it stays, or taken out.</div>`;
       } else {
         list.innerHTML = bricks
           .map((b) => {
@@ -81,14 +90,12 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
               <div class="brick-item">
                 <div class="brick-head">
                   <span class="brick-title" title="${escapeHtml(b.file || b.id)}">${escapeHtml(b.title || b.id)}</span>
-                  <span class="status-pill ${pinned ? "st-applied" : "st-unsupported"}">${escapeHtml(b.tier || "T1")}${pinned ? " · PIN" : ""}</span>
+                  ${pinned || HOW[b.tier] ? `<span class="status-pill ${pinned ? "st-applied" : "st-unsupported"}">${[HOW[b.tier], pinned && "pinned"].filter(Boolean).join(" · ")}</span>` : ""}
                 </div>
                 <div class="brick-meta">
-                  <span>${escapeHtml(residency)}</span>
+                  <span>${escapeHtml(whereItIs(residency))}</span>
                   <span>·</span>
-                  <span>${escapeHtml(fmtNum(b.tokens || 0))} tok</span>
-                  <span>·</span>
-                  <span>${escapeHtml(fmtNum(b.pages || 1))} pg</span>
+                  <span>${escapeHtml(fmtNum(b.tokens || 0))} tokens</span>
                   ${loadedBy(st, b.id) ? `<span>·</span><span>${escapeHtml(loadedBy(st, b.id))}</span>` : ""}
                 </div>
                 <div class="brick-actions">
@@ -341,7 +348,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
       if (evBtn) {
         try {
           await api.evictBrick(evBtn.dataset.brickEvict);
-          showToast(`Evicted ${evBtn.dataset.brickEvict}`);
+          showToast("Taken out. The file itself stays as it is.");
           await onRefreshLight();
         } catch (err) {
           showToast(err.message, true);

@@ -158,8 +158,12 @@ export function getSavedLayoutPrefs() {
 
 /** Where tools stand in "Knowledge": in a menu, not in sight, but none is missing. In "Engineering" they are at their place in the page. */
 const IN_A_MENU = { "composer-hairline-strip": "tools-in-plus", "rail-quick-links": "links-in-more" };
+/** Pages that a conversation does not need. In "Knowledge" they are in "More" too, but in the front row while something waits there. */
+const IN_MORE = { "nav-desk": "desk-badge", "nav-memory": "", "nav-compare": "", "nav-mission-control": "mission-control-inbox-badge" };
 export function placeTools(mode, doc = globalThis.document) {
-  for (const [name, menu] of Object.entries(IN_A_MENU)) {
+  const waits = (badge) => Boolean(badge) && doc?.getElementById?.(badge)?.classList?.contains("is-hidden") === false;
+  const pages = Object.entries(IN_MORE).map(([name, badge]) => [name, "pages-in-more", waits(badge)]);
+  for (const [name, menu, stays] of [...Object.entries(IN_A_MENU), ...pages]) {
     const tools = doc?.getElementById?.(name);
     const there = doc?.getElementById?.(menu);
     if (!tools || !there) continue;
@@ -167,7 +171,7 @@ export function placeTools(mode, doc = globalThis.document) {
       tools.ownPlace = doc.createComment(name);
       tools.before(tools.ownPlace);
     }
-    if (mode === "engineering") tools.ownPlace.after(tools);
+    if (mode === "engineering" || stays) tools.ownPlace.after(tools);
     else there.append(tools);
   }
 }
@@ -225,7 +229,7 @@ export function createLayoutModesController({
     syncModeButtons();
     onLayoutChanged(applied);
     if (!silent) {
-      showToast(`Layout → ${applied.layoutMode === "engineering" ? "Software Engineering" : "Knowledge Work"}`);
+      showToast(applied.layoutMode === "engineering" ? "Laid out for work on code." : "Laid out for conversation.");
     }
     return applied.layoutMode;
   }

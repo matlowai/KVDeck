@@ -2,8 +2,7 @@
 """
 KV-OS v3 — Law #11 & Law #16: Content-Addressed Git-Plumbing Workspace Algebra (`WS = (base, δ)`).
 
-Solves `BUG-10`, `BUG-22`, `BUG-23`, `BUG-24`, and `BUG-26` cleanly WITHOUT `git worktree`
-(honoring Blackforge's unconditional No-Worktree Standing Order!):
+Solves `BUG-10`, `BUG-22`, `BUG-23`, `BUG-24`, and `BUG-26` WITHOUT `git worktree`:
   - Blob  = git blob OID (`git hash-object -w --stdin`)
   - Tree  = git tree OID (built via isolated temporary `GIT_INDEX_FILE` + `git update-index` + `git write-tree`)
   - WS    = `(base_tree: Tree, delta: dict[path, blob_oid | None])`
