@@ -88,6 +88,30 @@ def test_a_snapshot_leaves_out_what_was_forgotten_after_it_was_saved(both: Any, 
     assert [d["file"] for d in kept["bricks"]] == ["a.txt", "s.txt"]  # it stays as it was saved
 
 
+def test_the_times_of_saving_and_forgetting(both: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forgotten 0.2 ms after a snapshot was saved, and a snapshot that is saved while Forget is at work: neither loads the file."""
+    _, studio, _, _ = both
+    k = studio()
+    with monkeypatch.context() as m:
+        m.setattr("time.time", lambda: 1_798_346_878.8326)
+        snaps = [with_both(k)]
+        m.setattr("time.time", lambda: 1_798_346_878.8328)
+        k.forget_brick(brick(k, "s.txt"))
+    assert k.restore_snapshot(snaps[0])["forgotten"] == ["s.txt"] and loaded(k) == {"a.txt"}
+    k.mount_file("s.txt")
+    evict = k.evict_brick
+
+    def and_save(*a: Any, **kw: Any) -> Any:
+        snaps.append(str(k.save_snapshot("meanwhile")["snapshot"]["id"]))
+        return evict(*a, **kw)
+
+    k.evict_brick = and_save  # type: ignore[method-assign]
+    assert k.restore_snapshot(snaps[0]) and loaded(k) == {"a.txt", "s.txt"}  # loaded by its name since
+    k.forget_brick(brick(k, "s.txt"))
+    for snap in snaps:
+        assert k.restore_snapshot(snap)["forgotten"] == ["s.txt"] and loaded(k) == {"a.txt"}
+
+
 def test_a_file_that_is_loaded_again_by_name_is_loaded_and_comes_with_the_lists_again(both: Any) -> None:
     _, studio, _, _ = both
     k = studio()
@@ -173,6 +197,28 @@ def test_a_file_that_was_renamed_stays_out_under_both_names(both: Any) -> None:
     k.forget_brick(next(str(b["id"]) for b in k.active_bricks if b.get("file") in ("s.txt", "t.txt")))
     res = k.restore_snapshot(snap)
     assert loaded(k) == {"a.txt"} and res["forgotten"] in (["t.txt"], ["s.txt"])
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+@pytest.mark.parametrize("answer", [(503, {"error": "Connection refused"}), (200, {"data": [{"id": "another"}]})])
+def test_it_is_forgotten_while_the_model_server_is_away(both: Any, monkeypatch: pytest.MonkeyPatch, renamed: bool, answer: tuple[int, dict]) -> None:
+    """Switched off, or another server at its address. A renamed file has a text that the server has never counted."""
+    ws, studio, _, engine = both
+    k = studio()
+    with_both(k)
+    with monkeypatch.context() as m:
+        m.setattr(k.adapter, "_post", lambda *a, **kw: answer)
+        m.setattr(k.adapter, "_get_json", lambda *a, **kw: answer)
+        if renamed:
+            (ws / "s.txt").rename(ws / "t.txt")
+            k.read_changed_files()
+        res = k.forget_brick(next(str(b["id"]) for b in k.active_bricks if b.get("file") in ("s.txt", "t.txt")))
+        assert loaded(k) == {"a.txt"} and TalkPlace(ws).forgotten().keys() >= ({"t.txt"} if renamed else {"s.txt"})
+        assert not res["ok"] and "soon" not in res and "on the model server, which are tried again with every question" in res["error"]
+    k.sync_kv()  # it is there again
+    assert "BIRCH" not in str(list(engine.held.values()))
+    k.sync_kv()  # and with the next one KVDeck knows that
+    assert not k._not_forgotten
 
 
 def test_it_is_said_if_it_cannot_be_written_down_and_is_tried_again(both: Any, monkeypatch: pytest.MonkeyPatch) -> None:

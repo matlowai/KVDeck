@@ -53,7 +53,7 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
     for old in names[1:]:
         for node in rt.session_tree.nodes.values():
             leave_out(node.kv_manifest, old, behind)
-    not_written = rt.talk_place.forget_files(names, how.at, row_of(names, gone.texts, how.at))
+    not_written = rt.talk_place.forget_files(names, None, row_of(names, gone.texts, how.at))  # the files: from now on. The notes: those of then
     if not_written:  # then this chat has to leave them out by itself, as long as it runs
         for node in rt.session_tree.nodes.values():
             kept = node.kv_manifest

@@ -73,7 +73,8 @@ class Server:
         self.asked: list[dict[str, Any]] = []
         self._socket = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{self._socket.getsockname()[1]}"
-        threading.Thread(target=self._run, daemon=True).start()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
 
     def _run(self) -> None:
         while True:
@@ -98,6 +99,9 @@ class Server:
                 connection.sendall(b"%x\r\n" % len(text) + text + b"\r\n" + (b"" if reply.endswith(CUT) else b"0\r\n\r\n"))
 
     def close(self) -> None:
+        """Not before its thread has ended: else that may come to `accept` with the number of a socket that belongs to the next test by then."""
+        self._socket.shutdown(socket.SHUT_RDWR)
+        self._thread.join()
         self._socket.close()
 
 

@@ -220,7 +220,8 @@ def test_a_server_that_is_gone(ws: Path, texts: Texts, capsys: pytest.CaptureFix
 def test_ctrl_c_ends_it_and_keeps_what_was_done(ws: Path, texts: Texts) -> None:  # noqa: F811
     texts.says = [REPAIR, call("run_command", command="touch begun; sleep 77.7")]
     p = subprocess.Popen([sys.executable, "-m", "kvlink.os_core.cli", "chat", "--workspace", str(ws), "--backend", texts.url, "-p", "Repair add"],
-                         env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2])}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                         env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2])}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))  # a runner in the background passes on that it is ignored
     until = time.monotonic() + 60
     while not (ws / "begun").exists() and time.monotonic() < until and p.poll() is None:
         time.sleep(0.05)

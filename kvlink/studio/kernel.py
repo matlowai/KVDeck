@@ -8761,7 +8761,12 @@ class StudioKernel:
         before = set(self.adapter._id_to_key) if isinstance(self.adapter, HeliosAdapter) else set()  # what is made later is clean
         if isinstance(self.adapter, HeliosAdapter):
             called = [make_delimited_brick_prefix(str(i), ns=self.adapter.brick_ns) for i in (brick_id, rel) if i]  # a chat names it by its path
-            self._forgotten_as[brick_id] = called, sha12(self._whole_pages(_format_brick_body(brick)))
+            body = _format_brick_body(brick)
+            try:
+                body = self._whole_pages(body)
+            except (RuntimeError, OSError):  # the server is away and cannot count it. This is only to find it in other KVDecks, and its names do that too
+                pass
+            self._forgotten_as[brick_id] = called, sha12(body)
         names = undo_marks.names_of([str(f) for f in (rel, *(brick.get("members") or ())) if f], self._renames())
         now = [d for f in names if (d := second_try._on_disk(self, f))]
         old = [d for e in self.undo_stack if e["revert"] for f, d in self._files_before(e).items() if f in names and d]
@@ -8771,6 +8776,7 @@ class StudioKernel:
             self.evict_brick(brick_id, exact_only=True)
         with self._lock:
             self.vault_bricks.pop(brick_id, None)
+            out_at = time.time()  # not `how.at`: a snapshot that was saved while this ran has the file
             for ev in self.undo_stack:
                 for key in ("active_bricks", "vault_bricks"):
                     kept = (ev.get("revert") or {}).get(key)
@@ -8809,7 +8815,7 @@ class StudioKernel:
         row = row_of(names, notes.texts, how.at)
         if whole or not names:
             notes = row = None
-        elif why := self.forgotten_since.write(names, how.at, row):
+        elif why := self.forgotten_since.write(names, out_at, row):
             left["talks"] = f"kept conversations of `kvdeck chat` and snapshots, which could load it and its notes again ({why})"
         if notes:
             if self.working_memory.let_go(how.goes):
@@ -8861,8 +8867,9 @@ class StudioKernel:
             self._forgotten_titles[brick_id] = title
             self._not_forgotten.update(dict.fromkeys(refused, brick_id))
         self.forget_left.note(brick_id, title, names, refs - {brick_id} | set(_files_of(brick)), [str(t["id"]) for t in changed_threads],
-                              {place: words for place, words in left.items() if place not in ("aside", "other", "damaged")}, how.at, row)
-        busy = bool(refused) and not left and set(answers.values()) <= {"", "in use"}
+                              {place: words for place, words in left.items() if place not in ("aside", "other", "damaged")}, out_at, row)
+        away = sync_res.get("offline") and not sync_res.get("busy")  # then what was joined last still counts as used, and no answer has to end for it
+        busy = bool(refused) and not left and not away and set(answers.values()) <= {"", "in use"}
         res = self._forget_result(brick_id, again, sync_res, [*left.values()], busy=busy)
         if notes:
             res["notes"] = {
@@ -11882,7 +11889,7 @@ class StudioKernel:
                 "id": snap_id,
                 "name": clean_name[:120],
                 "note": clean_note[:500],
-                "created_at": round(time.time(), 3),
+                "created_at": time.time(),  # not rounded: compared with the time of a Forget
                 "lens_id": self.active_lens_id,
                 "active_thread_id": self.active_thread_id,
                 "brick_ids": [d["id"] for d in descs],
