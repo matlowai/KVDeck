@@ -57,6 +57,7 @@ OF_THE_OLDER = frozenset({"consult_oracle", "mcp_discover", "mcp_call", "ast.mou
 _TOOLS = {"read_file": "read", "write_file": "write", "edit_file": "edit", "run_command": "bash"}
 _NAMES = {"token": "content", "reasoning": "think", "tool_parse_error": "parse_error_r4"}
 _INSIDE = ("mount", "loop_telemetry", "entropy")  # for the instruments of the page
+NO_WORD = "(The model server has given no answer, not a word. What was done so far stays. Ask again.)"
 SHOWN = 40  # lines of a file in a question; the number of the others is said
 _LONG = ("updated_content", "for_model")  # whole files, and an output for the second time
 
@@ -213,6 +214,7 @@ class StudioAgent:
         if not person:
             k.request_tool_approval_blocking = lambda *_, **__: False  # type: ignore[method-assign]
             k.was_answered = lambda *_: False  # type: ignore[method-assign]
+        self._told_running: list[str] = []
         self._started: list[Any] = []  # commands, for the line about what they left running
         over = k.terminals.command_over
         k.terminals.command_over = lambda command: (self._started.append(command), over(command))[1]  # type: ignore[method-assign]
@@ -222,7 +224,21 @@ class StudioAgent:
         from kvlink.studio.terminals import CommandOver
 
         them, self._started = self._started, []
-        return CommandOver.one_line(them)
+        said, runs = [CommandOver.one_line(them)], self.in_terminals()
+        if runs and runs != self._told_running:
+            what = f"Still running in {'a terminal' if len(runs) == 1 else 'terminals'} of the agent: {', '.join(runs)}."
+            said.append(f"{what} {'It ends' if len(runs) == 1 else 'They end'} {'when you leave this window, or ask the agent to end it' if self.person else 'now, with this question. The window of kvdeck chat keeps it as long as it is open'}.")
+        self._told_running = runs
+        return "\n".join(filter(None, said))
+
+    def in_terminals(self) -> list[str]:
+        """What the agent has left running where nobody sees it: here is no panel with its terminals."""
+        out = []
+        for t in self.kernel.terminals.all():
+            with contextlib.suppress(Exception):  # it ends in this moment
+                if t.ended is None and (runs := t.runs() or t.goes_on()):
+                    out.append(f"`{shown_name(runs)}`")
+        return out
 
     def reset_abort(self) -> None:
         """Each question has a run of its own."""
@@ -296,6 +312,7 @@ class StudioAgent:
     def run_agent_loop(self, question: str, *, max_tokens: int) -> Iterator[dict[str, Any]]:
         """One question. Ctrl+C ends it as Stop on the page does: what was done until then is kept and told."""
         k, tid, happens = self.kernel, self._conversation(question), queue.Queue()
+        had = len(k.threads[tid].get("turns") or [])
         self._happens = happens
         while self._untold:
             happens.put(("context_relief", {"text": self._untold.pop(0)}))
@@ -362,7 +379,19 @@ class StudioAgent:
                 seen.stop()
             if stopped is None or over:
                 thread.join()
+            if not thread.is_alive() and seen.runner is not None:
+                self._know_the_run(tid, had, seen.runner.toolbox.run)
             self._happens = None
+
+    def _know_the_run(self, tid: str, had: int, run: Any) -> None:
+        """The turn that was just kept, and the steps of Undo that belong to it."""
+        with self.kernel._lock:
+            turns = (self.kernel.threads.get(tid) or {}).get("turns") or []
+            if len(turns) <= had or run is None or not any(e.get("run") == run.id for e in self.kernel.undo_stack):
+                return
+            turn = turns[-1]
+            turn.setdefault("receipt", {})["run"] = run.id
+        self.kernel.time_machine.set_answer(str(turn["id"]), str(turn.get("assistant") or ""), turn["receipt"])
 
     def _question(self, data: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         """What the kernel asks the person, in words, with the way to answer. None: it is not open any more."""
@@ -417,6 +446,8 @@ class StudioAgent:
                 seen.out = None  # what comes from here to its result belongs to this call
             elif name == "tool_result":  # none was noted: the call was answered without running, as an edit that the same answer has twice
                 out = seen.out if seen.out is not None else {key: data.get(key) for key in ("ok", "summary", "mutated_paths")}
+                if seen.stopped and int(out.get("exit_code") or 0) < 0:  # Ctrl+C has ended the command
+                    out = {**out, "aborted": True}
                 return name, {**data, "result": {key: v for key, v in out.items() if key not in _LONG}}
             return name, dict(data)
 
@@ -479,7 +510,7 @@ class _Told:
             self.done.takes(ev)
             ev["result"] = _as_before(str(data.get("tool") or ""), ev["result"], self.root)
             self.results.append(ev["result"])
-        elif name == "context_relief" and (text := data.get("text") or data.get("action") == "left_out" and data.get("honest_label")):
+        elif name == "context_relief" and (text := data.get("text") or data.get("action") in ("left_out", "changed_elsewhere") and data.get("honest_label")):
             ev.update(type="card_full", text=text)
         if (tool := ev.get("tool")) in _TOOLS:
             ev.update(tool=_TOOLS[tool], studio_tool=tool)
@@ -487,9 +518,9 @@ class _Told:
 
     def _ends(self, data: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
         final, ok = str(data.get("final_text") or ""), bool(data.get("ok"))
-        words = "" if final.strip() in self.whole else final[len(os.path.commonprefix([self.said, final])):]  # why it has ended stands only there
+        words = "" if "".join(final.split()) in "".join(self.whole.split()) else final[len(os.path.commonprefix([self.said, final])):]  # why it has ended stands only there
         if not final.strip() and not ok and not data.get("aborted"):
-            words = final = NO_ANSWER
+            words = final = NO_ANSWER if data.get("total_gen") else NO_WORD
         if words.strip():
             yield {"type": "content", "delta": f"\n\n{words.strip()}" if self.said.strip() else words.strip()}
         yield self.done.event()

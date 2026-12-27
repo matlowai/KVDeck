@@ -17,6 +17,7 @@ import urllib.request
 import uuid
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio import mailbox
 from kvlink.untagged_calls import without_made_up
 
@@ -225,7 +226,18 @@ def as_told(turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
 
     It stays an ordinary answer in words, never empty, so every service takes it. Tool results that the model had made up are left out.
     """
-    return [_told(t) if (t.get("receipt") or {}).get("stopped") else t for t in map(mailbox.as_told, map(_without_made_up, turns))]
+    return [_with_undo(_told(t) if (t.get("receipt") or {}).get("stopped") else t) for t in map(mailbox.as_told, map(_without_made_up, turns))]
+
+
+def _with_undo(turn: Mapping[str, Any]) -> Mapping[str, Any]:
+    """An answer whose changes the person has taken back since: else the model tells of them as if they were there."""
+    from kvlink.studio.old_answers import WITHHELD
+
+    files = (turn.get("receipt") or {}).get("taken_back")
+    if not files or turn.get("assistant") == WITHHELD:
+        return turn
+    note = f"[The person has taken back what this answer changed in: {', '.join(map(shown_name, files))}. These files are as they were before it.]"
+    return {**turn, "assistant": f"{str(turn.get('assistant') or '').rstrip()}\n\n{note}".lstrip()}
 
 
 def _without_made_up(turn: Mapping[str, Any]) -> Mapping[str, Any]:

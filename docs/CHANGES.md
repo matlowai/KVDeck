@@ -4,6 +4,9 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **The coding agent notices what you save while it works.** A file that you saved in your own editor in the middle of its work was seen at its next command at the earliest, so it could answer from the old text. Now it looks before every step, hears what changed, and you read that it knows.
+  - Its search understands `.` and `./src` as the folder. It said "0 matches" for `.` before, although the project had them.
+  - In `kvdeck chat` a pasted text of several lines is one question and waits for Enter. With Python as `uv` installs it, the last line became a question of its own.
 - **What you forget in one KVDeck is forgotten in the others of the project too.** If the page and `kvdeck chat` had the same project open and you forgot a file in one of them, the other kept it loaded and sent it with its next question. Now it leaves there too, and one line says so. Pi with KVDeck lets go of it too, without a line. Loading it by name works as before.
   - Undo in the other one does not load the file again. It takes back the rest of the step and names once what stayed out.
   - A page that was closed while you typed `/forget` in the chat takes the old texts out of its Undo list when it starts again. Until then `/forget` says that they are still there.

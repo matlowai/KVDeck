@@ -14,7 +14,7 @@ export function agentEvent(name, payload) {
   if (name === "reasoning") return [["think", payload]];
   if (name === "tool_call") return [["step", { text: stepWords(payload.tool, payload.arguments) }]];
   if (name === "tool_result" && payload.mutated_paths?.length) return [["files", { paths: payload.mutated_paths }]];
-  if (name === "context_relief") return ["card_full", "left_out", "after_edit"].includes(payload.action) ? [["card_full", { text: payload.honest_label }]] : [];
+  if (name === "context_relief") return ["card_full", "left_out", "after_edit", "changed_elsewhere"].includes(payload.action) ? [["card_full", { text: payload.honest_label }]] : [];
   if (name === "timeout") return [["card_full", { text: `The coding agent stopped here: ${Math.round(payload.timeout_s / 60)} minutes are the longest that it may work on one request.` }]];
   if (name === "done" && payload.turn_id) return [["done", { ...payload, turn: { id: payload.turn_id, thread_id: payload.thread_id, content: payload.final_text, receipt: payload } }]];
   return name === "error" || name === "done" ? [[name, payload]] : [];

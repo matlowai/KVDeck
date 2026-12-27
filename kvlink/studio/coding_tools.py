@@ -21,6 +21,7 @@ import difflib
 import fnmatch
 import hashlib
 import os
+import posixpath
 import re
 import signal
 import stat
@@ -310,6 +311,7 @@ class CodingToolbox:
         self._knows: dict[str, str] = {}  # the text that the model had last of a file, or made itself, as a hash. "": the file was gone
         self._has_loaded = False  # the loaded files stand in front of this model
         self._left_running: tuple[list[Any], Optional[_Picture]] = [], None  # terminals of this agent in which something still ran, and the folder as it was then
+        self._stood: dict[str, Optional[tuple[int, int]]] = {}  # the files that the model has, as they stood at the last look or when it was told. None: gone
         self.file_digests: dict[str, FileDigest] = {}
         self.stale_edit_count: int = 0
         self._edits_made = EditsMade()
@@ -544,6 +546,7 @@ class CodingToolbox:
         if self.mode != "kv_os":
             return
         self._has_loaded = True
+        self._stood = self._states()
         self._knows.update({f: _sha256_text(text) for f, (whole, text) in self._loaded_texts().items() if whole and text == self._text_now(f)})
 
     def _loaded_texts(self) -> dict[str, tuple[bool, str]]:
@@ -604,6 +607,7 @@ class CodingToolbox:
 
             if new_st is None and (self.workspace_root / rel_posix).exists():
                 continue  # not deleted: it was hidden in the meantime
+            self._stood[rel_posix] = new_st  # it is told here
             if new_st is None:
                 deleted.append(rel_posix)
                 self.file_digests.pop(rel_posix, None)
@@ -716,8 +720,26 @@ class CodingToolbox:
     def _meanwhile(self, was: Mapping[str, tuple[int, int]], now: Mapping[str, tuple[int, int]], loaded: Mapping[str, tuple[bool, str]]) -> dict[str, Any]:
         """What has changed since a line in a terminal was left running, of the files that the model has. Nobody knows who did it: the person
         may work there too. So it is only told, and does not count as the agent's. What the agent has changed itself since is no news."""
-        new = [f for f in {*was, *now} if was.get(f) != now.get(f) and f in now and (self._changed_by_others(f, self._text_now(f)) or f in loaded and f not in self._knows)]
+        new = [f for f in {*was, *now} if was.get(f) != now.get(f) != self._stood.get(f) and f in now and (self._changed_by_others(f, self._text_now(f)) or f in loaded and f not in self._knows)]
         return self._sync_external_mutations({f: was[f] for f in new if f in was}, {f: now[f] for f in new}, loaded, by="while a terminal ran")
+
+    def _states(self) -> dict[str, Optional[tuple[int, int]]]:
+        """Time and size of each file whose text the model has, loaded or read."""
+        return {f: st[:2] if (st := self._state_of(f)) else None for f in {*self._knows, *self._loaded_texts()}}
+
+    def changed_elsewhere(self) -> dict[str, Any]:
+        """Before each further request of a run: what others (an editor, Git, a second window, the person with Undo) did since the last look to the files
+        that the model has. The disk is right, also in the middle of a run. A text is only read if time or size of its file are new. The deck stays as it is
+        until the run ends, so the model is told (`_sync_external_mutations`). What the agent or its commands did is no news."""
+        was, now, loaded, view = self._stood, self._states(), self._loaded_texts(), self._view()
+        self._stood = now
+        new = [f for f, st in now.items() if (f in self._knows if f not in was else st != was[f]) and self._may_see(f, view)]
+        changed = [f for f in new if now[f] and (f not in self._knows or self._changed_by_others(f, self._text_now(f)))]
+        gone = sorted(f for f in new if now[f] is None and self._knows.get(f) != "" and not (self.workspace_root / f).exists())
+        told = self._sync_external_mutations({f: was.get(f) or (0, 0) for f in changed}, {f: now[f] for f in changed}, loaded, by="not by you")
+        self._knows.update(dict.fromkeys(gone, ""))
+        return {**told, "deleted": gone, "notices": [
+            *told["notices"], *(f"[file_deleted {shown_name(f)} · not by you]\nIt is not on the disk any more. Its text in front of you is from before.\n" for f in gone)]}
 
     # ------------------------------------------------------------------
     # Tool Executors
@@ -820,9 +842,15 @@ class CodingToolbox:
         except Exception as exc:
             return {"ok": False, "tool": tname, "error": str(exc)}
 
+    def _folder_meant(self, subdir: str) -> str:
+        """"": the whole project. Models also name it `.`, and a folder in it `./src` or by its whole path."""
+        name, root = subdir.strip(), str(self.workspace_root)
+        name = name[len(root):] if name == root or name.startswith(root + "/") else name
+        return "" if (path := posixpath.normpath(name.strip("/") or ".")) == "." else path
+
     def list_files(self, *, subdir: str = "", pattern: str = "", limit: int = LINES) -> dict[str, Any]:
         """Names of files. If they are more than `limit`, folders with the number of files in them, so that nothing is missing without a word."""
-        sub = subdir.strip().strip("/")
+        sub = self._folder_meant(subdir)
         patterns = _expand_glob_braces(pattern)
         root = str(self.workspace_root)
         view = self._view()
@@ -868,9 +896,10 @@ class CodingToolbox:
         except re.error as exc:
             return {"ok": False, "tool": "grep_code", "error": f"Invalid regex: {exc}", "mutated_paths": []}
 
-        sub = subdir.strip().strip("/")
+        sub = self._folder_meant(subdir)
         in_file: dict[str, list[tuple[int, str]]] = {}
         waiting: list[str] = []
+        looked = False
         in_whole = found_lines.for_whole_text(pattern)
         view = self._view()
         root = str(self.workspace_root)
@@ -882,6 +911,7 @@ class CodingToolbox:
             full = os.path.join(root, rel)
             if not os.path.isfile(full) or not self._may_see(rel, view):  # a pipe would never end
                 continue
+            looked = True
             try:
                 with open(full, "rb") as f:
                     raw = f.read(4096)
@@ -903,6 +933,8 @@ class CodingToolbox:
                 in_file[rel] = found
         hits, left = found_lines.spread(in_file, rx, max(1, max_matches))
         raw_out = "\n".join(f"{shown_name(rel)}:{idx}: {line}" for rel, idx, line in hits) if hits else f"(0 matches for {pattern!r})"
+        if sub and not looked:
+            raw_out += f"\n(There is no file to search under {shown_name(sub)!r}. Without subdir the whole project is searched.)"
         total = sum(map(len, in_file.values()))
         if left:
             where, _ = found_lines.overview(list(left), 12, left)

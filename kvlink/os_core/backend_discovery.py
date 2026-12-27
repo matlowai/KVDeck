@@ -84,6 +84,9 @@ def backend_down_message(url: str, *, auto: bool = False) -> str:
     return f"{tried}\n{START_A_SERVER_HINT}"
 
 
+NO_LIST = "Cannot validate the Helios brick registry"  # `HeliosAdapter.begin_plan`: the server is away, or too busy to say
+
+
 def backend_error_message(url: str, exc: BaseException) -> Optional[str]:
     """The same for an error raised in the middle of a turn. None: it is not about the server."""
     if isinstance(exc, (ServerBusyError, CloudTrouble)):
@@ -97,6 +100,8 @@ def backend_error_message(url: str, exc: BaseException) -> Optional[str]:
     if isinstance(exc, urllib.error.HTTPError):
         status = exc.code
     elif isinstance(exc, RuntimeError):
+        if str(exc) == NO_LIST:
+            return f"The model server at {url or 'the backend'} did not answer when it was asked which files it has stored. Ask again when it answers."
         failure = _HELIOS_FAILURE.match(str(exc))
         if not failure:
             return None

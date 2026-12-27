@@ -14,8 +14,11 @@ _PARTS = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'|(\|\||&&|\|&?|;|\n)", re.S)
 
 
 def _short(command: str) -> str:
-    """The end of a command, where the test run stands; text for a program (`<<'EOF'`) is left out."""
-    line = next((p for p in reversed(re.split(r"\n", command.strip())) if p.strip()), "").strip()
+    """The end of a command, where the test run stands. Of one that ends with a text for a program (`<<'EOF'`, `-c "` and lines) the beginning."""
+    lines = [p.strip() for p in command.split("\n") if p.strip()] or [""]
+    line = lines[-1]
+    if len(lines) > 1 and (not re.search(r"\w\w", line) or re.search(rf"<<-?\s*['\"]?{re.escape(line)}\b", command)):
+        line = f"{lines[0]} ..."
     return shown_name(line if len(line) <= 90 else "..." + line[-87:])
 
 

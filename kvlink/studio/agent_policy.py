@@ -552,6 +552,11 @@ class LegacyLinearPolicy:
         return {"action": "compact", "compacted_messages": len(dropped), "dropped_tokens": dropped_tok}
 
 
+def changed_elsewhere_text(names: Sequence[str]) -> str:
+    """For the person."""
+    return f"Changed while the agent works, and not by it. It knows: {', '.join(map(shown_name, names[:4]))}{f' and {len(names) - 4} more' if len(names) > 4 else ''}."
+
+
 def changed_files_told(notices: Sequence[str]) -> str:
     """Behind the output of the command that changed the files, once: three notices whole, of every other file its name."""
     more = [n.partition("\n")[0] for n in notices[3:]]
@@ -2795,6 +2800,11 @@ class CodingAgentRunner:
                         except Exception:
                             pass
 
+            if round_idx > 1 and (news := self.toolbox.changed_elsewhere())["notices"]:
+                notices = self.policy._changed_by_command({"tool": "terminal", "rescan": news, "mutated_paths": news["deleted"]}) if isinstance(self.policy, KVOSPolicy) else news["notices"]
+                self.policy.record_message(changed_files_told(notices).strip())
+                names = [*(c["path"] for c in news["changed"] if not c["silent_swap"]), *news["deleted"]]
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "changed_elsewhere", "files": names, "honest_label": changed_elsewhere_text(names)})
             to_do += self.mailbox.take() if reads_mail else []
             if to_do:
                 words = self.mailbox.words(to_do)

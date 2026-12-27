@@ -75,6 +75,23 @@ def one_line(text: Any) -> str:
     return plain_text(text or "").replace("\n", "\\n")
 
 
+def one_command(command: Any) -> str:
+    """Behind `[tool] bash:`: the first line whole, for the person has no other place to read what ran, and how many come behind it."""
+    first, *more = str(command or "").strip().split("\n")
+    return one_line(first) + (f" ... and {len(more)} more line{'s' * (len(more) > 1)}" if more else "")
+
+
+SEARCHES = ("grep_code", "list_files", "terminal")  # of Studio's agent: their results say in one line what came of it
+
+
+def asked_for(tool: str, args: Mapping[str, Any]) -> str:
+    """What a tool was called with, as far as it says something to a person."""
+    if tool in ("grep_code", "mem_search", "list_files"):
+        what, where = args.get("pattern") or args.get("query"), args.get("subdir") or args.get("path") or args.get("dir")
+        return " in ".join(one_line(x) for x in (what, where) if x)
+    return one_line(args.get("type") or args.get("key") or "") if tool in ("terminal", "kv_w0_pin", "kv_w0_unpin") else ""
+
+
 def strip_ansi(text: str) -> str:
     """Strip ANSI SGR and DEC private-mode escape sequences from `text`."""
     return _ANSI_STRIP_RE.sub("", str(text or ""))
@@ -273,7 +290,7 @@ def format_status_strip(
         _style("KVDeck", ANSI_BOLD, ANSI_CYAN, enabled=ansi),
         _style(model, ANSI_BOLD, enabled=ansi),
         files + (f", {away} put away" if away else ""),
-        _style(f"{fill:.0f}% full" if fill >= 0.5 or not loaded else "under 1% full", ANSI_GREEN if fill < 60.0 else ANSI_YELLOW if fill < 75.0 else ANSI_RED, enabled=ansi),
+        _style(f"{fill:.0f}% full" if fill >= 1 or not loaded else "under 1% full", ANSI_GREEN if fill < 60.0 else ANSI_YELLOW if fill < 75.0 else ANSI_RED, enabled=ansi),
     ]
     if check:
         colour = {"PASS": ANSI_GREEN, "WARN": ANSI_YELLOW, "FAIL": ANSI_RED}.get(check, ANSI_GRAY)
@@ -296,6 +313,9 @@ def format_ansi_diff_preview(
     tname = str(tool or "")
     ok = bool(result.get("ok", True))
 
+    if result.get("timed_out"):
+        given = f" after {arguments['timeout']} s" if arguments.get("timeout") else ""
+        return _style(f"[stopped] {tname}: it took too long and was ended{given}", ANSI_YELLOW, enabled=color)
     if result.get("vetoed"):
         return _style(f"[vetoed] {tname}: {result.get('reasons')}", ANSI_BOLD, ANSI_RED, enabled=color)
     if result.get("aborted"):
@@ -371,7 +391,10 @@ def format_ansi_diff_preview(
 
     if tname == "read":
         path = str(result.get("path") or arguments.get("path") or "")
-        return _style(f"[done] read {path} ({result.get('total_lines', 0)} lines)", ANSI_CYAN, enabled=color)
+        total = int(result.get("total_lines") or 0)
+        first, last = int(result.get("start_line") or 1), int(result.get("end_line") or total)
+        part = f"{first} to {last} of " if 0 < last - first + 1 < total else ""
+        return _style(f"[done] read {path} ({part}{total} lines)", ANSI_CYAN, enabled=color)
 
     if tname == "bash":
         return _style(f"[done] bash exit={result.get('exit_code', 0)}", ANSI_CYAN, enabled=color)
@@ -391,7 +414,8 @@ def format_ansi_diff_preview(
         lat = result.get("latency_ms", 0.0)
         return _style(f"[done] mcp_call {qual} ({lat} ms)", ANSI_GREEN, enabled=color)
 
-    return _style(f"[done] {tname}", ANSI_GREEN, enabled=color)
+    found = one_line(result.get("summary") or "") if tname in SEARCHES else ""
+    return _style(f"[done] {tname}{f': {found}' if found else ''}", ANSI_GREEN, enabled=color)
 
 
 def format_ascii_session_tree(tree_text: str, *, color: bool = True) -> str:
@@ -1000,13 +1024,15 @@ class KVDeckTUI:
                     self._last_tool_args[tname] = targs
                     preview = ""
                     if tname == "bash":
-                        preview = f": {one_line(targs.get('command'))[:80]}"
+                        preview = f": {one_command(targs.get('command'))}"
                     elif tname == "mcp_discover":
                         preview = f": query={targs.get('query')!r}"
                     elif tname == "mcp_call":
                         preview = f": {targs.get('server', '')}.{targs.get('tool', '')}"
                     elif targs.get("path"):
                         preview = f": {shown_name(targs['path'])}"
+                    if tname in ("grep_code", "mem_search", "list_files") or not preview:
+                        preview = f": {said}" if (said := asked_for(tname, targs)) else ""
                     self._write(_style(f"\n[tool] {tname}{preview}\n", ANSI_BOLD, ANSI_BLUE, enabled=self.ansi))
                 elif et == "tool_output":
                     delta = str(ev.get("delta") or "")
@@ -1182,7 +1208,7 @@ class KVDeckTUI:
             typed_before = self._more_waits(0.0)  # while an answer was written: each line is a question of its own
             try:
                 lines.append(input(self._for_input(prompt_str)))
-                while not typed_before and self._more_waits(0.05):  # nobody types the next line so soon: the rest of a pasted text
+                while not typed_before and (self._more_waits(0.05) or self._begun_line_waits()):  # nobody types the next line so soon: the rest of a pasted text
                     lines.append(input())
             except EOFError:
                 if not lines:
@@ -1199,6 +1225,23 @@ class KVDeckTUI:
         the editing library of macOS, and of Python as `uv` installs it, gives it line by line."""
         with contextlib.suppress(Exception):  # no terminal, or Windows, where only sockets can be asked
             return self.stdin.isatty() and bool(select.select([self.stdin], [], [], seconds)[0])
+        return False
+
+    def _begun_line_waits(self) -> bool:
+        """Whether a line without its end has come: the last one of a pasted text, mostly. A terminal hands such a line on only to whoever reads letter by
+        letter, so without this look the text would be sent without it, and the line would be a question of its own."""
+        with contextlib.suppress(Exception):  # no terminal, or Windows
+            import termios
+
+            fd = self.stdin.fileno()
+            saved = termios.tcgetattr(fd)
+            now = [*saved[:3], saved[3] & ~termios.ICANON, *saved[4:6], [*saved[6]]]
+            now[6][termios.VMIN], now[6][termios.VTIME] = 1, 0
+            try:
+                termios.tcsetattr(fd, termios.TCSANOW, now)
+                return bool(select.select([self.stdin], [], [], 0)[0])
+            finally:
+                termios.tcsetattr(fd, termios.TCSANOW, saved)
         return False
 
     def _for_input(self, prompt: str) -> str:

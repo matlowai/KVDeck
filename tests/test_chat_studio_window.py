@@ -142,15 +142,34 @@ def test_a_server_that_goes_away_does_not_end_the_window(ws: Path, texts: Texts,
     assert "Here again." in said and "Traceback" not in said
 
 
+@pytest.mark.parametrize("error, words", [(RuntimeError("Cannot validate the Helios brick registry"), "did not answer when it was asked which files"),
+                                          (KeyError("odd"), "KVDeck broke off: KeyError: 'odd' (test_chat_studio_window.py, line")])
+def test_an_error_in_the_middle_does_not_end_the_window(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch, error: Exception, words: str) -> None:  # noqa: F811
+    from kvlink.studio.agent_policy import KVOSPolicy
+
+    real, asked = KVOSPolicy.compose, []
+
+    def second(self: Any) -> Any:
+        asked.append(1)
+        if len(asked) == 2:
+            raise error
+        return real(self)
+
+    monkeypatch.setattr(KVOSPolicy, "compose", second)
+    texts.says = [REPAIR, "Here again."]
+    said = window(ws, texts, "Repair add", "Go on")
+    assert words in said and "Here again." in said and "What was really done: 1 file changed (calc.py)" in said and "Repair add" in json.dumps(texts.asked[-1])
+
+
 class Terminal:
     """A real one, with the program in it."""
 
-    def __init__(self, ws: Path, server: Any) -> None:  # noqa: F811
+    def __init__(self, ws: Path, server: Any, term: str = "dumb") -> None:  # noqa: F811
         self.fd, there = pty.openpty()
         self.said = ""
         self.p = subprocess.Popen(
             [sys.executable, "-m", "kvlink.os_core.cli", "chat", "--workspace", str(ws), "--backend", server.url, "--no-tui"], stdin=there, stdout=there, stderr=there,
-            env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2]), "TERM": "dumb"}, start_new_session=True,
+            env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[2]), "TERM": term}, start_new_session=True,
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
         os.close(there)
 
@@ -163,6 +182,9 @@ class Terminal:
                     self.said += os.read(self.fd, 65536).decode("utf-8", "replace")
                 except OSError:
                     return
+
+    def keys(self, what: bytes) -> None:
+        os.write(self.fd, what)
 
     def types(self, line: str) -> None:
         os.write(self.fd, f"{line}\n".encode())
@@ -244,3 +266,192 @@ def test_a_second_window_says_so(ws: Path, texts: Texts, capsys: pytest.CaptureF
         assert "a second time" in capsys.readouterr().err
     finally:
         k.close()
+
+
+def test_undo_takes_back_the_whole_answer_and_redo_brings_it_back(ws: Path, texts: Texts) -> None:  # noqa: F811
+    (ws / "b.py").write_text("x = 1\n")
+    texts.says = [REPAIR, call("read_file", path="b.py"), call("edit_file", path="b.py", old_text="x = 1", new_text="x = 2"), call("run_command", command="echo a > made.txt"), "First done.",
+                  call("write_file", path="b.py", content="x = 3\n"), "Second done."]
+    told = window(ws, texts, "One", "Two", "/undo")
+    assert (ws / "b.py").read_text() == "x = 2\n" and "Taken back: b.py." in told
+    told = window(ws, texts, "/undo", "/redo", more=("-c",))  # also after a restart
+    assert (ws / "b.py").read_text() == "x = 2\n" and (ws / "calc.py").read_text() == CODE.replace("a - b", "a + b") and (ws / "made.txt").exists() and "Brought back." in told
+    told = window(ws, texts, "/undo", "/redo now", "/undo", "/redo", "/redo", more=("-c",))
+    assert "There is nothing to bring back." in told and "made.txt" in told
+    window(ws, texts, "/undo", more=("-c",))
+    assert (ws / "b.py").read_text() == "x = 1\n" and (ws / "calc.py").read_text() == CODE and not (ws / "made.txt").exists()
+
+
+def test_undo_goes_past_an_answer_that_cannot_be_taken_back(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    from kvlink.os_core.studio_window import StudioWindow
+
+    real = StudioWindow._do_undo
+
+    def later(self: Any, arg: str) -> str:
+        if arg == "late":
+            (ws / "calc.py").write_text("mine\n")
+        return real(self, "")
+
+    monkeypatch.setattr(StudioWindow, "_do_undo", later)
+    texts.says = [call("write_file", path="new.txt", content="n\n"), "Made.", REPAIR, "Repaired."]
+    said = window(ws, texts, "One", "Two", "/undo late", "/undo")
+    assert "calc.py changed since, so it stays as it is. /undo again goes to the step before." in said and "Taken back: new.txt." in said
+    assert (ws / "calc.py").read_text() == "mine\n" and not (ws / "new.txt").exists()
+
+
+def test_the_model_hears_what_was_taken_back(ws: Path, texts: Texts) -> None:  # noqa: F811
+    texts.says = [REPAIR, "Repaired.", "A.", "B.", "C."]
+    window(ws, texts, "Repair add", "/undo", "What stands there?", "/redo", "And now?")
+    heard = ["The person has taken back what this answer changed in: calc.py." in json.dumps(q) for q in texts.asked]
+    assert heard == [False, False, True, False]
+    window(ws, texts, "/undo", "Still?", more=("-c",))
+    assert "taken back what this answer changed in: calc.py" in json.dumps(texts.asked[-1])
+
+
+def test_the_first_screen_says_which_conversation_and_which_model(ws: Path, texts: Texts) -> None:  # noqa: F811
+    first = window(ws, texts, "What does add do?\x1b[2K")
+    assert "goes on" not in first and "| m |" in first and "model unknown" not in first
+    again = window(ws, texts, "/model", more=("-c",))
+    assert "This conversation goes on: 1 question so far, the last: What does add do?" in again and "\x1b" not in again and "m answers, at" in again
+    assert "kvdeck chat -c goes on with the last one" in window(ws, texts)
+
+
+def test_a_command_that_nobody_has_is_not_said_to_be_elsewhere(ws: Path, texts: Texts) -> None:  # noqa: F811
+    (ws / "sub").mkdir()
+    said = window(ws, texts, "/clear", "/talks", "/mount sub")
+    assert "Unknown command: /clear." in said and "/talks is not in this window yet" in said and "sub is a folder." in said
+
+
+def test_whether_commands_are_asked_about_can_be_set_here(ws: Path, texts: Texts) -> None:  # noqa: F811
+    texts.says = [call("run_command", command="touch one.txt"), "Done.", call("run_command", command="touch two.txt"), "Done."]
+    said = window(ws, texts, "/settings", "/settings commands ask", "Go", "n", "/settings commands auto", "Again", "/settings commands never")
+    assert "commands: auto." in said and "commands: ask." in said and not (ws / "one.txt").exists() and (ws / "two.txt").exists() and "Say /settings commands ask or" in said
+
+
+def test_a_search_says_for_what_and_a_command_stands_whole(ws: Path, texts: Texts) -> None:  # noqa: F811
+    long = f"echo {'a' * 200}"
+    texts.says = [call("grep_code", pattern="def add", subdir="calc.py"), call("run_command", command=f"{long}\necho two"), call("read_file", path="calc.py", start_line=1, end_line=1),
+                  call("run_command", command="python3 - <<'EOF'\nprint(1)\nEOF"), call("run_command", command="sleep 9", timeout=1), "Done."]
+    said = window(ws, texts, "Go")
+    assert "[tool] grep_code: def add in calc.py\n" in said and "[done] grep_code: grep 'def add': 1 match(es)" in said
+    assert f"[tool] bash: {long} ... and 1 more line\n" in said and "[done] read calc.py (1 to 1 of 2 lines)" in said and "[stopped] bash: it took too long and was ended after 1 s" in said
+    assert "exit=124" not in said
+
+
+@pytest.mark.parametrize("sign", [signal.SIGHUP, signal.SIGTERM])
+def test_a_closed_terminal_ends_the_answer_as_ctrl_c_does(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch, sign: int) -> None:  # noqa: F811
+    monkeypatch.setenv("KVLINK_STATE_DIR", str(ws.parent / "state"))  # the same for the program and for this test (conftest)
+    waits = f"sleep 79.{os.getpid()}"
+    texts.says = [REPAIR, call("run_command", command=f"touch begun; {waits}"), "Going on."]
+    t = Terminal(ws, texts)
+    try:
+        t.until(lambda: "kvdeck>" in t.said)
+        t.types("Repair add")
+        t.until((ws / "begun").exists)
+        t.p.send_signal(sign)
+        assert t.p.wait(30) == 0 and subprocess.run(["pgrep", "-f", waits], capture_output=True).returncode == 1
+    finally:
+        t.p.kill()
+        t.p.wait()
+        os.close(t.fd)
+    said = window(ws, texts, "What did I ask?", more=("-c",))
+    assert "the last: Repair add" in said and "Repair add" in json.dumps(texts.asked[-1]) and "stopped this answer" in json.dumps(texts.asked[-1])
+
+
+def test_ctrl_c_at_a_question_is_no_no(ws: Path, texts: Texts) -> None:  # noqa: F811
+    commands_ask(ws)
+    texts.says = ["First I look. " + call("grep_code", pattern="add"), "Then I run it. " + call("run_command", command="touch one.txt")]
+    t = Terminal(ws, texts)
+    try:
+        t.until(lambda: "kvdeck>" in t.said)
+        t.types("Go")
+        t.until(lambda: "y (yes)" in t.said)
+        time.sleep(0.3)
+        t.p.send_signal(signal.SIGINT)
+        t.until(lambda: "steer (blank" in t.said)
+        assert "you stopped, so it was not run" in t.said and "you said no" not in t.said
+        assert t.said.count("First I look.") == t.said.count("Then I run it.") == 1  # not a second time at the end
+    finally:
+        t.p.kill()
+        t.p.wait()
+        os.close(t.fd)
+
+
+def test_a_pasted_text_without_a_last_line_end_is_one_question(ws: Path, texts: Texts) -> None:  # noqa: F811
+    t = Terminal(ws, texts)
+    try:
+        t.until(lambda: "kvdeck>" in t.said)
+        time.sleep(0.3)
+        os.write(t.fd, b"What is wrong?\nline two\nthe last line")
+        time.sleep(1.5)
+        assert not texts.asked  # it waits for Enter
+        os.write(t.fd, b"\n")
+        t.until(lambda: "Noted." in t.said)
+        t.types("/quit")
+        assert t.p.wait(30) == 0
+    finally:
+        t.p.kill()
+        t.p.wait()
+        os.close(t.fd)
+    assert len(texts.asked) == 1 and "What is wrong?\\nline two\\nthe last line" in json.dumps(texts.asked[0])
+
+
+def test_what_the_agent_left_running_in_a_terminal_is_said(ws: Path, texts: Texts, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
+    """There is no panel with its terminals here, and they end with the window."""
+    waits = f"sleep 76.{os.getpid()}"
+    texts.says = [call("terminal", type=f"echo from-the-terminal; {waits}", wait=1), "It runs.", "Still."]
+    said = window(ws, texts, "Start it", "And now?")
+    assert said.count("Still running in a terminal of the agent: ") == 1 and "from-the-terminal\n" in said and f"[tool] terminal: echo from-the-terminal; {waits}" in said
+    assert said.index("Goodbye.") < said.index("Ended with this window: ") and waits in said[said.index("Ended with"):]
+    texts.says = [call("terminal", type=waits, wait=1), "It runs."]
+    assert ask(ws, texts, "Start it")[0] == 0 and "It ends now, with this question." in capsys.readouterr().err
+
+
+def test_the_arrow_key_brings_the_last_question_back(ws: Path, texts: Texts) -> None:  # noqa: F811
+    texts.says = ["ANSWER-ONE", "ANSWER-TWO"]
+    t = Terminal(ws, texts, term="xterm")
+    try:
+        t.until(lambda: "kvdeck>" in t.said)
+        t.types("What is first?")
+        t.until(lambda: "ANSWER-ONE" in t.said and t.said.count("kvdeck>") > 1)
+        time.sleep(0.5)
+        t.keys(b"\x1b[A")
+        time.sleep(0.5)
+        t.keys(b"\x1b[D\x1b[D\x1b[D\x1b[Dvery \r")  # four to the left, and a word put in
+        t.until(lambda: "ANSWER-TWO" in t.said)
+    finally:
+        t.p.kill()
+        t.p.wait()
+        os.close(t.fd)
+    assert "What is fivery rst?" in json.dumps(texts.asked[1])
+
+
+def test_a_server_that_is_away_is_said_to_be_away(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    from kvlink.os_core.studio_window import StudioWindow
+
+    def away(self: Any, _: str) -> str:
+        texts.server.shutdown()
+        texts.server.server_close()
+        return "Away."
+
+    monkeypatch.setattr(StudioWindow, "_do_new", away)
+    texts.says = [""]
+    said = window(ws, texts, "Go", "/model", "/new", "/model")
+    assert "has given no answer, not a word" in said and "only thought" not in said
+    assert "m answers, at" in said and "does not answer now, at" in said[said.index("Away."):]
+
+
+def test_errors_are_said_to_the_person_in_one_line(ws: Path, texts: Texts) -> None:  # noqa: F811
+    texts.says = [call("read_file", path=".env"), call("edit_file", path="calc.py", old_text="    return a -  b", new_text="x"), "Done."]
+    said = window(ws, texts, "Go")
+    assert "[error] read: KVDeck keeps this file from the agent" in said and "Layer 1" not in said
+    assert "[error] edit: edit_file changed nothing" in said and "Did you mean this" not in said and "Did you mean this" in json.dumps(texts.asked[-1])
+
+
+@pytest.mark.parametrize("command, said", [("python3 - <<'EOF'\nprint(1)\nEOF", "python3 - <<'EOF' ..."), ('python3 -c "\nprint(1)\n"', 'python3 -c " ...'), ("cd a\npytest -q", "pytest -q")])
+def test_the_last_command_is_not_called_by_the_end_of_its_text(command: str, said: str) -> None:
+    from kvlink.os_core.what_happened import WhatHappened
+
+    done = WhatHappened()
+    done.takes({"type": "tool_result", "tool": "bash", "result": {"command": command, "exit_code": 0}})
+    assert f"`{said}` ended with exit code 0" in done.line()
