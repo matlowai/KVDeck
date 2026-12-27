@@ -176,15 +176,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--session", default=None, help="Explicit SessionTree JSONL path")
     ap.add_argument("--no-session", action="store_true", help="Run with ephemeral in-memory session (do not write JSONL)")
-    ap.add_argument("--tools", default=None, help="Comma-separated allowlist of enabled tools (e.g. read,edit)")
-    ap.add_argument("--exclude-tools", default=None, help="Comma-separated denylist of disabled tools (e.g. bash)")
-    ap.add_argument("--no-tools", action="store_true", help="Disable all tools for this run")
+    ap.add_argument("--tools", default=None, help="Only these tools, with commas between them: read (also lists and searches), write, edit, bash. No other one runs")
+    ap.add_argument("--exclude-tools", default=None, help="All tools but these, e.g. bash,write,edit for a look that changes nothing")
+    ap.add_argument("--no-tools", action="store_true", help="No tool at all: nothing is read, written or run")
     ap.add_argument(
         "--no-context-files",
         action="store_true",
         help="Disable upward AGENTS.md / CLAUDE.md discovery",
     )
-    ap.add_argument("--offline", action="store_true", help="Mark runtime offline (no external cloud calls)")
+    ap.add_argument("--offline", action="store_true", help="Never ask a model outside of this computer and its network")
     ap.add_argument("--show-think", action="store_true", help="Expand <think> blocks by default in interactive TUI")
     ap.add_argument("--no-tui", action="store_true", help="Disable ANSI TUI chrome in interactive mode")
     ap.add_argument(
@@ -1291,7 +1291,7 @@ def run_chat_launcher(
         return 2
 
     if small := small_model_line(disc.max_model_len):
-        out_s.write(small + "\n")
+        print(small, file=sys.stderr if is_print_one_shot or "json" in remainder or "--mode=json" in remainder else out_s)  # there standard output is for the answer
 
     eff_max_tokens = int(args.max_tokens)
     if disc.max_model_len:
@@ -1392,8 +1392,11 @@ def _main_legacy(
         eff_adapter = adapter
         eff_oracle = oracle_adapter
 
-    if studio_agent.wanted(args):
-        return studio_agent.run(args, eff_adapter, in_s, out_s, say_where=say_where or getattr(args, "say_where", False))
+    if args.offline and (out := next((u for a in (eff_adapter, eff_oracle) if (u := str(getattr(a, "base_url", "") or "")) and not is_loopback_or_private_lan(u)), "")):
+        print(f"--offline: {shown_address(out)} is outside of this computer and its network. Nothing was asked.", file=sys.stderr)
+        return 2
+    if studio_agent.wanted(args) and (rc := studio_agent.run(args, eff_adapter, in_s, out_s, say_where=say_where or getattr(args, "say_where", False))) is not None:
+        return rc
 
     ws_path = Path(args.workspace).resolve()
     place = TalkPlace(ws_path)
@@ -1428,7 +1431,7 @@ def _main_legacy(
         sidecar_url=args.sidecar,
         talk_place=place,
     )
-    for line in (*os_rt.tools.damage(), *place.at_start()):
+    for line in (*os_rt.tools.damage(), *place.at_start(), *filter(None, [args.continue_session and not args.session and studio_agent.newer_one(args, eff_adapter, place)])):
         print(line, file=sys.stderr)
     try:
         if (args.continue_session and place.taken or args.session) and (line := os_rt.goes_on_from()):

@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
+from unittest.mock import patch
 
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 
@@ -286,23 +287,24 @@ def run_dogfood_comparison(
             adapter_kv = _MockDogfoodAdapter()
             t0 = time.perf_counter()
             first_ev_t: Optional[float] = None
-            rc = kvdeck_cli_main(
-                [
-                    "--workspace",
-                    str(ws_kv),
-                    "--no-session",
-                    "--no-context-files",
-                    "--max-tokens",
-                    str(eff_max_tokens),
-                    "-p",
-                    "--mode",
-                    "json",
-                    prompt,
-                ],
-                adapter=adapter_kv,
-                stdin=io.StringIO(""),
-                stdout=out_buf,
-            )
+            with patch.dict(os.environ, {"KVDECK_CHAT_AGENT": "old"}):  # the mock calls the tools of the older agent
+                rc = kvdeck_cli_main(
+                    [
+                        "--workspace",
+                        str(ws_kv),
+                        "--no-session",
+                        "--no-context-files",
+                        "--max-tokens",
+                        str(eff_max_tokens),
+                        "-p",
+                        "--mode",
+                        "json",
+                        prompt,
+                    ],
+                    adapter=adapter_kv,
+                    stdin=io.StringIO(""),
+                    stdout=out_buf,
+                )
             wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
             events: list[dict[str, Any]] = []

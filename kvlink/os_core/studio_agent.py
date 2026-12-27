@@ -1,17 +1,23 @@
-"""`kvdeck chat -p` with Studio's coding agent instead of the terminal's own. Off for everybody: `KVDECK_CHAT_AGENT=studio` switches it on.
+"""One question to `kvdeck chat` (`-p`, `--mode json`, or a question behind the command) is answered by Studio's coding agent.
 
-It opens Studio's kernel on the folder, without a server or a page, asks one question, and hands on what happens under the names that
+It opens Studio's kernel on the folder, without a server or a page, asks the question, and hands on what happens under the names that
 `-p` and `--mode json` have (`run_one_shot`). The conversation is kept with Studio's, and what was changed can be taken back there with Undo.
 
-Rights as `-p` has them: files are written and commands run without a question. The text of a hidden file does not reach the model, also not
+Rights as `-p` has them: files are written and commands run without a question. `--no-tools`, `--tools` and `--exclude-tools` hold where a
+tool would run (`CodingToolbox.allowed_tools`), whatever the model calls. The text of a hidden file does not reach the model, also not
 through a command. With the setting "Commands of the coding agent" on "ask", only commands that look run, because nobody sits here to answer.
 
 What the page had open stays as it was: its conversation, the files loaded in it, its notes.
+
+The terminal's older agent (`agent_loop`) answers where an option asks for something that only it has (`needs_the_older`), and always with
+`KVDECK_CHAT_AGENT=old`. A conversation goes on (`-c`) with the agent that held it.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
+import json
 import os
 import queue
 import sys
@@ -23,44 +29,135 @@ from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import CloudAdapter
 from kvlink.studio.cloud_models import OPENAI, is_official
+from kvlink.studio.cuts import CutUnclear
+from kvlink.studio.guardrails import AccessDeniedByGuardrail
+from kvlink.talk_place import TalkPlace
 from kvlink.typed_text import as_typed
 
 from .agent_loop import NO_ANSWER
 from .backend_discovery import backend_error_message
+from .discovery import discover_context_files, render_context_files_section
 from .runtime import KVOSRuntime
 from .what_happened import WhatHappened
 
 SWITCH = "KVDECK_CHAT_AGENT"
+OLDER = ("old", "terminal")
+TALKS = "studio_talks.jsonl"  # beside the talks of the older agent: which of Studio's conversations were held in the terminal, and when
 NO_END_S = 7 * 86_400.0  # `-p` has no clock, and the kernel wants a number. A socket takes at most 24 days
-# Not there yet. Each of them limits the agent, or names something of the other one, so it is said and not passed over.
-NOT_YET = {
-    "continue_session": "-c", "session": "--session", "tools": "--tools", "exclude_tools": "--exclude-tools", "no_tools": "--no-tools", "offline": "--offline",
-    "no_context_files": "--no-context-files", "core": "--core", "rules_dir": "--rules-dir", "expose_kv_tools": "--expose-kv-tools", "oracle_model": "--oracle-model",
-    "vram_budget": "--vram-budget",
+# The names of the tools as `--tools` and `--mode json` have had them, and what does the same here.
+GROUPS = {
+    "read": ("read_file", "list_files", "grep_code", "mem_search"), "write": ("write_file",), "edit": ("edit_file",), "bash": ("run_command", "terminal"),
+    "mem.search": ("mem_search",),
 }
+OWN = frozenset({"list_files", "grep_code", "mem_search", "read_file", "edit_file", "write_file", "run_command", "terminal", "kv_w0_pin", "kv_w0_unpin", "kv_offload"})
+OF_THE_OLDER = frozenset({"consult_oracle", "mcp_discover", "mcp_call", "ast.mount", "kv.yoink", "kv.reload", "kv.update_memory", "kv.commit_turn"})
+_TOOLS = {"read_file": "read", "write_file": "write", "edit_file": "edit", "run_command": "bash"}
 _NAMES = {"token": "content", "reasoning": "think", "tool_parse_error": "parse_error_r4"}
 _INSIDE = ("mount", "loop_telemetry", "entropy")  # for the instruments of the page
 _LONG = ("updated_content", "for_model")  # whole files, and an output for the second time
 
 
+def _listed(raw: Optional[str]) -> Optional[list[str]]:
+    return None if raw is None else [name for part in raw.split(",") if (name := part.strip())]
+
+
+def _meant(names: Sequence[str]) -> frozenset[str]:
+    return frozenset(tool for name in names for tool in GROUPS.get(name, (name,)))
+
+
+def only_tools(args: argparse.Namespace) -> Optional[frozenset[str]]:
+    """The tools that may run. None: the person has not limited them."""
+    allowed, without = _listed(args.tools), _listed(args.exclude_tools)
+    if args.no_tools:
+        return frozenset()
+    if allowed is None and not without:
+        return None
+    return (OWN if allowed is None else _meant(allowed) & OWN) - _meant(without or ())
+
+
 def wanted(args: argparse.Namespace) -> bool:
-    """Whether this call is for Studio's agent: the switch is on, and one question is asked."""
+    """Whether this call is one question, and the person has not chosen the older agent."""
     choice = os.environ.get(SWITCH, "").strip().lower()
-    if choice not in ("", "studio", "terminal"):
-        print(f"{SWITCH}={shown_name(choice)} is not known, so the terminal's own agent answers. Known: studio, terminal.", file=sys.stderr)
-    return choice == "studio" and args.mode != "rpc" and (args.print_mode or args.mode == "json")
+    if choice not in ("", "studio", *OLDER):
+        print(f"{SWITCH}={shown_name(choice)} is not known, so the usual agent answers. Known: old.", file=sys.stderr)
+    return choice not in OLDER and args.mode != "rpc" and bool(args.print_mode or args.mode == "json" or any(a.strip() for a in args.prompt_args))
 
 
-def cannot(args: argparse.Namespace, adapter: Any) -> str:
-    """Why Studio's agent does not take this call, or nothing."""
-    typed = [flag for name, flag in NOT_YET.items() if getattr(args, name, None)]
+def _own_tools_there(place: TalkPlace) -> str:
+    """Tools that the person has given the older agent in this project."""
+    for file in (place.project / "mcp.json", place.project / ".kv_os" / "mcp.json"):
+        with contextlib.suppress(OSError, ValueError):
+            said = json.loads(file.read_bytes())
+            if isinstance(said, dict) and any(said.values()):
+                return shown_name(file.relative_to(place.project).as_posix())
+    return ".kv_os/extensions" if any((place.project / ".kv_os" / "extensions").glob("*.py")) else ""
+
+
+def needs_the_older(args: argparse.Namespace, adapter: Any, place: TalkPlace) -> list[str]:
+    """What of this call only the older agent can do."""
+    typed = [flag for name, flag in (("session", "--session"), ("core", "--core"), ("rules_dir", "--rules-dir"), ("expose_kv_tools", "--expose-kv-tools"),
+                                     ("oracle_model", "--oracle-model"), ("vram_budget", "--vram-budget")) if getattr(args, name) not in (None, False, "")]
     typed += ["--watch-mode"] * (args.watch_mode != "off") + ["--no-agent-loop"] * (not args.agent_loop)
-    typed += [f"--soul {args.soul}"] * (args.soul != "strict_systems_engineer")
-    if typed:
-        return f"Studio's agent does not know {', '.join(typed)} here yet. Nothing was asked. Without {SWITCH}=studio the terminal's own agent answers."
+    typed += ["--soul"] * (args.soul != "strict_systems_engineer") + ["--adapter"] * (args.adapter in ("transformers", "pytorch"))
+    if adapter is not None and not hasattr(adapter, "health"):  # handed over by a program
+        typed.append("the adapter")
     if isinstance(adapter, CloudAdapter) or is_official(OPENAI, str(getattr(adapter, "base_url", "") or "")):
-        return f"Studio's agent works with a model server of your own, not with a cloud service. Nothing was asked. Without {SWITCH}=studio the terminal's own agent answers."
-    return ""
+        typed.append("a cloud service")  # Studio's agent has not been tried with a real one
+    typed += ["--sidecar"] * bool(args.sidecar and args.sidecar != os.environ.get("KVDECK_SIDECAR_URL"))
+    allowed = _listed(args.tools)
+    typed += ["--tools"] * bool(allowed and not args.no_tools and any(name not in GROUPS and name not in OWN for name in allowed))
+    if place.in_project and not args.no_session:
+        typed.append("talks kept in the project")
+    if not args.no_tools and allowed is None and (own := _own_tools_there(place)):
+        typed.append(own)
+    return typed
+
+
+def refused(args: argparse.Namespace) -> str:
+    """A name behind `--exclude-tools` that no tool has: whoever typed `bsh` believes that no command can run."""
+    odd = [name for name in _listed(args.exclude_tools) or () if name not in GROUPS and name not in OWN | OF_THE_OLDER]
+    if not odd or args.no_tools:
+        return ""
+    return f"--exclude-tools: there is no tool {', '.join(map(shown_name, odd))}. Nothing was asked. Known: {', '.join([*GROUPS, *sorted(OWN)])}."
+
+
+def _held(place: TalkPlace) -> list[tuple[float, str, str]]:
+    """Studio's conversations that were held in the terminal, the newest first: when, its number, and the folder's path at that time."""
+    out: dict[str, tuple[float, str, str]] = {}
+    for folder in place.places():
+        with contextlib.suppress(OSError):
+            for line in (folder / TALKS).read_bytes().splitlines():
+                with contextlib.suppress(ValueError, TypeError, KeyError):  # a line that broke off
+                    row = json.loads(line)
+                    tid = str(row["thread"])
+                    out[tid] = max(out.get(tid, (0.0, "", "")), (float(row["at"]), tid, str(row.get("folder") or "")))
+    return sorted(out.values(), reverse=True)
+
+
+def _note(place: TalkPlace, tid: str, at: float) -> None:
+    with contextlib.suppress(OSError):  # the conversation itself is kept; only -c will not find it
+        place.note()
+        place.folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(place.folder / TALKS, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "ab") as f:
+            f.write((json.dumps({"thread": tid, "at": at, "folder": str(place.project)}) + "\n").encode())
+
+
+def newer_one(args: argparse.Namespace, adapter: Any, place: TalkPlace) -> str:
+    """For `-c` with the older agent, which cannot open a conversation of Studio's."""
+    held = _held(place)
+    if not held or place.taken and place.taken.at > held[0][0]:
+        return ""
+    goes_on = "This goes on with the one before it" if place.taken else "A new one begins"
+    if args.mode != "rpc" and (args.print_mode or args.mode == "json" or args.prompt_args):
+        how = f"That one goes on without: {', '.join(needs_the_older(args, adapter, place) or [f'{SWITCH}=old'])}"
+    else:
+        how = 'That one goes on with: kvdeck chat -c -p "..."'
+    return f"The last conversation here was held with single questions (-p) and is kept with Studio's. {goes_on}. {how}"
+
+
+class ForTheOlder(Exception):
+    """Only the older agent can do this, and nothing has been asked yet."""
 
 
 class StudioAgent:
@@ -73,6 +170,9 @@ class StudioAgent:
         from kvlink.studio.kernel import StudioKernel
 
         self.adapter = adapter
+        self.only: Optional[frozenset[str]] = None  # the tools that may run
+        self.reads_notes = True  # AGENTS.md and CLAUDE.md
+        self.tid = ""  # the conversation that goes on, or the one that was begun
         self.kernel = k = StudioKernel(workspace, adapter=adapter, auto_persist=keep)
         k.deck._still += 1  # never taken back: which files the page had loaded is not written anew from here
         # Nobody sits here to answer.
@@ -104,15 +204,54 @@ class StudioAgent:
             if not self.is_there(name):
                 raise FileNotFoundError(f"Workspace file not found: {shown_name(name)}")
             rel = k.guardrails.canonicalize_path(name)[1]
-            if not k.model_may_see(rel):
-                raise PermissionError(f"{shown_name(rel)} is not loaded: it is hidden from models.")
+            if why := k.guardrails.refuses_by_name(name):
+                raise PermissionError(f"{shown_name(name)} is not loaded: {why}")
+            if not k.model_may_see(rel):  # hidden or locked, and the person names it: Studio's agent leaves its text out all the same, the older one sends it
+                if self.tid:
+                    raise PermissionError(f"{shown_name(name)} is not loaded: your Guardrails or KVDeck's own list hide it from models. Without -c it goes along.")
+                raise ForTheOlder
             loaded.append(str(k.mount_file(rel)["brick"].get("file") or rel))
         return loaded
 
-    def _conversation(self, question: str) -> str:
-        """A new one, open in here only: the page finds the one that it had."""
+    def goes_on(self, tid: str) -> None:
+        """An earlier conversation with its files and notes, as `StudioKernel.select_thread` opens it, but only in here."""
+        k, mark = self.kernel, f"terminal {tid}"
+        with k.steps_of_an_agent(who=mark):  # the files that come with it are no steps for Undo
+            with k._lock:
+                k.active_thread_id = self.tid = tid
+                thr = copy.deepcopy(k.threads[tid])
+            k._fronts.open_thread(tid)
+            k._restore_bricks_for_context(
+                project_id=None, mounted_targets=[*(thr.get("mounted_brick_ids") or []), *k._thread_files(tid)[1]], hot_target=thr.get("hot_brick_id"),
+                w0_snapshot=thr.get("w0_snapshot"))
+        with k._lock:
+            k.undo_stack = [e for e in k.undo_stack if e.get("who") != mark]
+
+    def _notes(self) -> str:
+        """What the project says to agents, as the older agent sends it: AGENTS.md and CLAUDE.md, also from the folders above."""
         k = self.kernel
-        tid = str(k.create_thread(title=question.strip().partition("\n")[0], select=False)["id"])
+        self._told_files: set[str] = set()
+
+        def text(path: Path) -> Optional[str]:
+            if not path.is_relative_to(k.workspace_root):
+                return None  # as it is
+            try:
+                said, rel = k.read_for_model(path.relative_to(k.workspace_root).as_posix())
+            except Exception:  # it is not for models
+                return ""
+            self._told_files.add(rel)
+            return said
+
+        name = shown_name(k.workspace_root.name)
+        where = f"Paths begin in the top folder of the project, and commands run in it: `src/a.py`, not `{name}/src/a.py`."  # else some models put its name in front
+        return where + "\n\n" + render_context_files_section(discover_context_files(k.workspace_root, hidden=k.guardrails.person_hides, cut_text=text)) if self.reads_notes else where
+
+    def _conversation(self, question: str) -> str:
+        """The one that goes on, or a new one, open in here only: the page finds the one that it had."""
+        k = self.kernel
+        if self.tid:
+            return self.tid
+        self.tid = tid = str(k.create_thread(title=question.strip().partition("\n")[0], select=False)["id"])
         with k._lock:
             k.active_thread_id = tid
             k.working_memory.reset()
@@ -122,6 +261,7 @@ class StudioAgent:
         """One question. Ctrl+C ends it as Stop on the page does: what was done until then is kept and told."""
         k, tid, happens = self.kernel, self._conversation(question), queue.Queue()
         seen = self._look(tid)
+        notes = self._notes()
         may_ask = k.config_store.get("agent_commands") == "ask"
 
         def work() -> None:
@@ -129,8 +269,12 @@ class StudioAgent:
                 for event in k.run_coding_agent_turn(
                     question, thread_id=tid, max_tokens=max_tokens, timeout_s=NO_END_S, auto_approve_writes=True,
                     auto_approve_commands=not may_ask, interactive_approvals=may_ask,
+                    only_tools=self.only, project_notes=notes,
                 ):
-                    happens.put(seen.look(*event))
+                    now = seen.look(*event)
+                    for receipt in seen.receipts():
+                        happens.put(("round_done", receipt))
+                    happens.put(now)
                 happens.put(None)
             except BaseException as exc:
                 happens.put(exc)
@@ -138,7 +282,7 @@ class StudioAgent:
         thread = threading.Thread(target=work, name="studio-agent", daemon=True)
         thread.start()
         stopped: Optional[KeyboardInterrupt] = None
-        told, over = _Told(), False
+        told, over = _Told(k.workspace_root), False
         try:
             while not over:
                 try:
@@ -167,12 +311,13 @@ class StudioAgent:
 
     def _look(self, tid: str) -> SimpleNamespace:
         """A hand on the run: what its tools give back, whole, and the rule that no text of a hidden file goes along with an output."""
-        k, seen = self.kernel, SimpleNamespace(runner=None, stopped=False, out=None)
+        k, seen = self.kernel, SimpleNamespace(runner=None, stopped=False, out=None, told=0)
 
         def look(name: str, data: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
             """Called with each event, in the thread of the run. There is one before the first tool."""
             if seen.runner is None and (runner := k._active_coding_runners.get(tid)) is not None:
                 box = runner.toolbox
+                box.read_files |= self._told_files
                 if box.auto_approve_commands:
                     box.may_show = ()  # else a command run without a question shows the model what the person would see
                 execute = box.execute
@@ -191,12 +336,18 @@ class StudioAgent:
                 return name, {**data, "result": {key: v for key, v in out.items() if key not in _LONG}}
             return name, dict(data)
 
+        def receipts() -> list[dict[str, Any]]:
+            """Of the requests that have ended since the last look."""
+            rows = list((seen.runner.so_far.get("round_timings") or ()) if seen.runner is not None else ())
+            new, seen.told = rows[seen.told:], len(rows)
+            return new
+
         def stop() -> None:
             seen.stopped = True
             if (runner := seen.runner or k._active_coding_runners.get(tid)) is not None:
                 runner.abort()
 
-        seen.look, seen.stop = look, stop
+        seen.look, seen.stop, seen.receipts = look, stop, receipts
         return seen
 
     def close(self) -> None:
@@ -206,8 +357,9 @@ class StudioAgent:
 class _Told:
     """The events of Studio's agent under the names that `kvdeck chat` has."""
 
-    def __init__(self) -> None:
+    def __init__(self, root: Path) -> None:
         self.done, self.round, self.said, self.whole, self.ended = WhatHappened(), 0, "", "", False
+        self.root, self.results = root, []  # type: ignore[var-annotated]
 
     def at_the_end(self) -> Iterator[dict[str, Any]]:
         if self.done.tools and not self.ended:  # stopped by an error
@@ -222,6 +374,10 @@ class _Told:
             return
         if name in _INSIDE:
             return
+        if name == "round_done":
+            keys = ("round", "model", "ttft_ms", "total_ms", "prompt_tokens", "cached_tokens", "completion_tokens", "think_tokens", "tok_per_s", "finish_reason", "cutoff")
+            yield {"type": "done", **{key: data[key] for key in keys if key in data}}
+            return
         ev: dict[str, Any] = {"type": _NAMES.get(name, name), **{key: v for key, v in data.items() if key != "thread_id"}}
         if name == "token":
             self.said += str(data.get("delta") or "")
@@ -230,8 +386,12 @@ class _Told:
             ev = {"type": "tool_output", "round": data.get("round"), "tool": data.get("tool"), "delta": data.get("chunk")}
         elif name == "tool_result":
             self.done.takes(ev)
+            ev["result"] = _as_before(str(data.get("tool") or ""), ev["result"], self.root)
+            self.results.append(ev["result"])
         elif name == "context_relief" and (text := data.get("text") or data.get("action") == "left_out" and data.get("honest_label")):
             ev.update(type="card_full", text=text)
+        if (tool := ev.get("tool")) in _TOOLS:
+            ev.update(tool=_TOOLS[tool], studio_tool=tool)
         yield ev
 
     def _ends(self, data: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
@@ -244,32 +404,102 @@ class _Told:
         yield self.done.event()
         self.ended = True
         keys = ("rounds", "failure_reason", "aborted", "tool_events", "thread_id", "turn_id", "mean_gen", "max_gen", "cutoffs", "think_tokens", "total_gen",
-                "prompt_tokens", "cached_tokens", "bricks_mounted", "unreadable_tool_calls", "wall_s")
-        yield {"type": "loop_done", "ok": ok, "final_text": final, **{key: data.get(key) for key in keys}}
+                "prompt_tokens", "cached_tokens", "bricks_mounted", "unreadable_tool_calls", "wall_s", "max_rounds_reached")
+        said = {key: data.get(key) for key in keys}
+        tools = said["tool_events"] or []
+        results = self.results if len(self.results) == len(tools) else [None] * len(tools)
+        said["tool_events"] = [{**e, "tool": _TOOLS.get(e.get("tool"), e.get("tool")), "result": r} for e, r in zip(tools, results)]
+        said.update(last_step="", follow_ups_executed=0, telemetry={"runs": said["rounds"], **{key: said[key] for key in ("mean_gen", "max_gen", "cutoffs")}})
+        yield {"type": "loop_done", "ok": ok, "final_text": final, **said}
 
 
-def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, say_where: bool = False) -> int:
+def _as_before(tool: str, result: Mapping[str, Any], root: Path) -> dict[str, Any]:
+    """The fields that programs know from `--mode json`, beside Studio's."""
+    out = {**result}
+    if tool in _TOOLS:
+        out["tool"] = _TOOLS[tool]
+    if tool == "run_command" and "exit_code" in out:
+        after = out.get("rescan") or {}
+        out.setdefault("aborted", False)
+        out.update(created_files=after.get("created") or [], deleted_files=after.get("deleted") or [],
+                   refreshed_files=[c["path"] for c in after.get("changed") or () if c["path"] not in (after.get("created") or ())])
+    elif tool in _TOOLS and out.get("ok") and out.get("path"):
+        with contextlib.suppress(OSError):
+            out.setdefault("bytes", (root / str(out["path"])).stat().st_size)
+        if tool == "edit_file":
+            out.setdefault("replaced", int(bool(out.get("mutated_paths"))))
+        elif tool == "write_file":
+            out.setdefault("created", out.get("classification") == "CREATED")
+        else:
+            out.setdefault("snippet", out.get("raw_text"))
+    return out
+
+
+def _to_go_on(place: TalkPlace, k: Any) -> Optional[str]:
+    """For `-c`: the last conversation of the terminal, if it is one of Studio's. "": there is none at all. None: it is one of the older agent."""
+    talk = place.newest()
+    for at, tid, folder in _held(place):
+        if talk and talk.at > at:
+            return None
+        if tid in k.threads and not k._is_gone(tid):
+            return tid
+        if folder != str(place.project):
+            print(f"The last conversation was held when this folder was {shown_name(folder)}. Studio keeps them by the path and does not find it now. "
+                  f"{'This goes on with an older one.' if talk else 'A new one begins.'}", file=sys.stderr)
+            break
+    else:
+        return None if talk else ""
+    place.said.clear()
+    return None if talk else ""
+
+
+def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, say_where: bool = False) -> Optional[int]:
+    """The exit code, or None: this one is for the older agent, and nothing has been asked yet."""
     from .cli import parse_positional_prompt_args, run_one_shot
 
-    if line := cannot(args, adapter):
+    folder = Path(args.workspace).resolve()
+    place = TalkPlace(folder)
+    if (line := refused(args)) and not _own_tools_there(place):  # also where the older agent answers: it would pass over the name
         print(line, file=sys.stderr)
         return 2
+    if why := needs_the_older(args, adapter, place):
+        if os.environ.get(SWITCH, "").strip().lower() == "studio":
+            print(f"{SWITCH}=studio: the older agent answers all the same, because of: {', '.join(why)}.", file=sys.stderr)
+        return None
+    if args.continue_session and args.no_session:
+        print("With --no-session no earlier conversation is opened, so -c is left out.", file=sys.stderr)
+        args.continue_session = False
+    if args.continue_session and not _held(place) and any(place.talks()):
+        return None
     with contextlib.redirect_stdout(sys.stderr):  # the kernel has things to say at its start; standard output is for the answer
-        agent = StudioAgent(Path(args.workspace).resolve(), adapter, keep=not args.no_session)
+        agent = StudioAgent(folder, adapter, keep=not args.no_session)
         k = agent.kernel
+        agent.only, agent.reads_notes = only_tools(args), not args.no_context_files
         try:
+            if args.continue_session:
+                if (tid := _to_go_on(place, k)) is None:
+                    return None
+                if tid:
+                    agent.goes_on(tid)
+                else:
+                    print(*place.said, sep="\n", file=sys.stderr)
             names, words = parse_positional_prompt_args(args.prompt_args, agent.is_there)
-            piped = "" if getattr(in_s, "isatty", lambda: True)() else in_s.read().strip()
             try:
                 files = agent.load(names)
-            except (PermissionError, FileNotFoundError, ValueError) as exc:
-                print(exc, file=sys.stderr)
+            except ForTheOlder:
+                return None
+            except (CutUnclear, PermissionError, FileNotFoundError, ValueError) as exc:
+                print(f"{shown_name(exc.target)} is not loaded: {exc.reason[:1].lower()}{exc.reason[1:]}" if isinstance(exc, AccessDeniedByGuardrail) else exc, file=sys.stderr)
                 return 2
             except (OSError, RuntimeError) as exc:
                 if (said := backend_error_message(str(getattr(adapter, "base_url", "") or ""), exc)) is None:
                     raise
                 print(said, file=sys.stderr)
                 return 2
+            piped = ""
+            if not getattr(in_s, "isatty", lambda: True)():
+                with contextlib.suppress(OSError):
+                    piped = in_s.read().strip()
             question = "\n\n".join(filter(None, [*(f"[Attached file: {shown_name(f)}]" for f in files), as_typed(words), piped]))
             if not question:
                 return 0
@@ -281,6 +511,8 @@ def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, 
                 print("Stopped.", file=sys.stderr)
                 return 130
         finally:
+            if not args.no_session and (turns := (k.threads.get(agent.tid) or {}).get("turns")):
+                _note(place, agent.tid, float(turns[-1].get("timestamp") or 0))
             if not k.undo_kept.alone and not args.no_session and any(e.get("run") for e in k.undo_stack):
-                print("KVDeck's page is open on this project. It cannot take back what was changed here; Git can.", file=sys.stderr)
+                print("Another KVDeck works on this project, its page or another question. So Undo does not have what was changed here; Git can take it back.", file=sys.stderr)
             agent.close()

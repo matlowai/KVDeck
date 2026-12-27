@@ -34,6 +34,7 @@ FIRST = f"My release is called {NAME}."
 @pytest.fixture(autouse=True)
 def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("KVLINK_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("KVDECK_CHAT_AGENT", "old")  # this is about its talks; those of Studio's agent are in test_chat_studio_agent.py
     return tmp_path / "state"
 
 

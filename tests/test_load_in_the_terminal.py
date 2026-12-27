@@ -260,7 +260,7 @@ def test_at_the_start_one_of_several_is_chosen(chat: Callable[..., Chat], ports:
 
 # --- doors that must not lead there ---
 
-AGENTS_WAY = {"KVDECK_CHAT_AGENT": "studio"}  # `-p` with Studio's agent
+AGENTS_WAY = {"KVDECK_CHAT_AGENT": "old"}  # `-p` with the terminal's older agent
 WORDS = [("-p", "/model two"), ("-p", "--canary", "hello"), ("--mode", "json", "hello"), ("--mode", "json"), ("--mode", "rpc"), ("hello",)]
 
 
@@ -269,7 +269,7 @@ def nothing_was_loaded(ports: dict[str, int], said: str) -> None:
     assert "Load one?" not in said and "Unload" not in said
 
 
-@pytest.mark.parametrize("more", [{}, AGENTS_WAY], ids=["usual", "with Studio's agent"])
+@pytest.mark.parametrize("more", [{}, AGENTS_WAY], ids=["usual", "with the older agent"])
 @pytest.mark.parametrize("words", WORDS, ids=" ".join)
 def test_no_question_at_the_start_without_an_open_window(words: tuple[str, ...], more: dict[str, str], chat: Callable[..., Chat], ports: dict[str, int]) -> None:
     c = chat("--backend", at(ports["one"]), *words, env=more)

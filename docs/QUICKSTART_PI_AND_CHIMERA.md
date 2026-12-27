@@ -43,6 +43,14 @@ If you also run a second small model for `/check` and loop rescue (a **sidecar**
 
 Each question goes out with the questions and answers before it. If they no longer fit, the oldest leave, and both you and the model are told. A new start begins a new conversation; `kvdeck chat -c` goes on with the last one, and `/talks` shows all of this folder.
 
+**One question, for a script.** `kvdeck chat -p "Repair the failing test"` answers and ends. Standard output has the answer alone, standard error the steps; `--mode json` prints one event in each line. The exit code is 0 with an answer, 1 without one, 2 if nothing could be asked, 130 after Ctrl+C. Files are changed and commands run without a question, by the coding agent that Studio has:
+
+- **What may run:** `--no-tools`, `--tools read` or `--exclude-tools bash,write,edit`. The names are `read` (also lists and searches), `write`, `edit` and `bash`. It holds whatever the model tries, and the model is told.
+- **AGENTS.md and CLAUDE.md** of the project and of the folders above it go along whole; `--no-context-files` leaves them out. Files that you hide stay hidden, also from commands.
+- **Undo:** Studio opened on the same project shows the conversation and can take back what it changed. If Studio was open at the time, only Git can.
+- **`-c -p`** goes on with the last conversation of the terminal. The window cannot open one that was held with `-p` yet and says so.
+- **The older agent of the terminal** still answers where only it can: with a cloud service, `--watch-mode`, `--rules-dir`, `--core`, another `--soul`, `--oracle-model`, `--sidecar`, `--session`, `--no-agent-loop`, `--vram-budget`, `--expose-kv-tools`, with tools of your own (`mcp.json`, `.kv_os/extensions`), and if talks are kept in the project. `KVDECK_CHAT_AGENT=old` chooses it always.
+
 **Where conversations are kept.** In `~/.local/state/kvlink/chat` (or `KVLINK_STATE_DIR`), which only you can open, and not in the project: there a model would find them with a plain `grep`. A project that you rename keeps them, a copy of it does not have them. (By the empty folder `.kvdeck` in the project KVDeck knows it again; Git does not see empty folders.)
 
 - **Older versions kept them in the project**, in `.kv_os` and `.kvcore`. Those files stay as they are; `-c` and `/talks` find them, and going on with one writes a copy. KVDeck's own search leaves these folders out, but an ordinary shell command that a model runs can read them. `/talks move` ends that: it copies them to your home folder, compares, and takes the old ones out. What is in Git, of another user or behind a link stays there, without a copy, and so do your own files.

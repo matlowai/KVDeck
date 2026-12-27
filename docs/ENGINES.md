@@ -116,4 +116,4 @@ kvdeck chat --backend http://127.0.0.1:8080 \
   "What is the code word?"
 ```
 
-`--no-tools` stops the model from reading, editing or running anything by itself.
+`--no-tools` stops the model from reading, editing or running anything by itself: KVDeck runs no tool, whatever the model tries.

@@ -27,6 +27,7 @@ class Texts:
     def __init__(self) -> None:
         self.asked: list[dict[str, Any]] = []
         self.says: list[str] = []
+        self.room = 1_048_576
         me = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -36,7 +37,7 @@ class Texts:
             def do_GET(self) -> None:
                 if self.path != "/v1/models":
                     return self.send_error(404)
-                self.answer("application/json", json.dumps({"data": [{"id": "m", "max_model_len": 1_048_576}]}))
+                self.answer("application/json", json.dumps({"data": [{"id": "m", "max_model_len": me.room}]}))
 
             def do_POST(self) -> None:
                 me.asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
@@ -77,7 +78,8 @@ def texts() -> Iterator[Texts]:
 
 
 @pytest.fixture()
-def ws(tmp_path: Path) -> Path:
+def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("KVDECK_CHAT_AGENT", "old")  # this is about the window's agent; a single question goes to Studio's
     (tmp_path / "ws").mkdir()
     (tmp_path / "ws" / "notes.txt").write_text("The river is long.\n")
     return tmp_path / "ws"

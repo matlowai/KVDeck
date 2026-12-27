@@ -4,6 +4,12 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **`kvdeck chat -p` answers with the coding agent of the page.** In our trial with three real bugs, 24 tries each, it needed a quarter of the time (3 minutes against 12, in the middle) and repaired about as many (20 against 19). Four times the older agent ended without having changed anything; this one never did.
+  - `--no-tools`, `--tools` and `--exclude-tools` hold whatever the model tries. A name behind `--exclude-tools` that no tool has is refused.
+  - What it changed can be taken back in Studio with Undo, if Studio was not open at the time.
+  - `-c -p` goes on with the last conversation. The window cannot open one that was held with `-p` yet.
+  - `--mode json` keeps its names, except that `ttft` and `session_node` no longer come. `--offline` now refuses a model outside of your network.
+  - The older agent still answers where only it can, for instance with a cloud service. `KVDECK_CHAT_AGENT=old` brings it back for everything.
 - **An agent in the browser uses the tools of a workspace with its own rights.** It could open a hidden file on the page and write comments in your name. Now hidden files are not there for it, and what changes something asks you first, also in a workspace that somebody else has made.
 - **Long commands of Pi are not broken off any more.** Pi gives up on a call after 60 seconds without a word, and that ended the command that you had allowed. KVDeck now gives a sign of life every 15 seconds.
 - **An agent can take out a file that it has pinned itself.** It stayed loaded before, as if it were yours. And an agent that names a folder is told that it is one.
