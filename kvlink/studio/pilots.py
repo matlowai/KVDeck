@@ -34,6 +34,7 @@ from kvlink.studio.pilot_rights import ASKS, ME, PAGE, Rights
 from kvlink.studio.pilot_work import Helper, No, Question, Running, Wish, Work
 
 ONE_PIECE = 40_000  # characters of one result: Claude Code puts results of more than 50,000 into a file instead of showing them
+ALIVE_S = 15.0  # so often a call that says nothing gives a sign of life
 PASS_S = 3600.0  # a pass older than this is renewed at its next use; the connector looks at the note again by itself
 NAMES = {"claude-code": "Claude Code", "codex-mcp-client": "Codex", "antigravity": "agy", "pi": "Pi"}  # what programs call themselves
 SKINS = next(a for a in pilot_actions.ACTIONS if a["name"] == "kvlink_switch_workspace")["arguments"]["workspace"]["enum"]
@@ -272,13 +273,25 @@ class Pilots(Work):
             return {**out, "result": {"tools": pilot_actions.tools()}}
         if method != "tools/call":
             return {**out, "error": {"code": -32601, "message": f"Method not found: {method}"}}
-        token, n = (params.get("_meta") or {}).get("progressToken"), 0
+        token, n, last, one, over = (params.get("_meta") or {}).get("progressToken"), 0, "", threading.Lock(), threading.Event()
 
         def progress(words: str) -> None:
-            nonlocal n
+            nonlocal n, last
             if tell is not None and token is not None:
-                n += 1
-                tell({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": n, "message": words}})
+                with one:
+                    if over.is_set():  # no word after the answer
+                        return
+                    n, last = n + 1, words
+                    tell({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progressToken": token, "progress": n, "message": words}})
+
+        def alive() -> None:
+            """Pi gives up on a call after 60 seconds without a word, and then a long command would be stopped. A timer, for silence is what is counted there."""
+            with contextlib.suppress(LineGone):
+                while not over.wait(ALIVE_S):
+                    progress(last or "At work")
+
+        if tell is not None and token is not None:
+            threading.Thread(target=alive, name="agent-alive", daemon=True).start()
 
         try:
             text, data = self.keys.hide_in(self.do(agent, str(params.get("name") or ""), params.get("arguments") or {}, progress, call))
@@ -288,6 +301,8 @@ class Pilots(Work):
         except Exception as e:
             why = self.keys.hide_in(self._why_not(e, str(params.get("name")), agent))
         finally:
+            with one:
+                over.set()
             with self._lock:
                 self._calls.pop(call, None)
         return {**out, "result": {"content": [{"type": "text", "text": why}], "isError": True}}
