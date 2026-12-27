@@ -84,6 +84,8 @@ class ForgetLeft:
             return True
         if place == "vault":
             return k._save_persisted_vault()
+        if place == "talks":
+            return not k.forgotten_since.write(row["names"], row["at"])
         if place == "record":
             return k.record.forget_files(row["files"])
         return k._fronts.tidy()  # "fronts"

@@ -1078,7 +1078,7 @@ function showBreadcrumb(text, undoEventId = null) {
   });
 }
 
-const notFound = (res, kept) => (res.missing?.length ? ` · Not found: ${res.missing.join(", ")}. Kept in ${kept}.` : "");
+const notFound = (res, kept) => (res.missing?.length ? ` · Not found: ${res.missing.join(", ")}. Kept in ${kept}.` : "") + (res.forgotten_line ? ` · ${res.forgotten_line}` : "");
 
 // ---------------------------------------------------------------------------
 // Left Rail Renderers

@@ -161,9 +161,9 @@ class TalkPlace(KnownFolder):
 
     # --- what was forgotten ---
 
-    def forget_files(self, names: Iterable[str]) -> str:
-        """Written down for all talks of this project, also those that are not open. Returns why it could not be."""
-        rows = "".join(json.dumps({"name": n, "at": time.time()}, ensure_ascii=False) + "\n" for n in names)
+    def forget_files(self, names: Iterable[str], at: Optional[float] = None) -> str:
+        """Written down for all talks of this project, also those that are not open, and for Studio, which writes here too. Returns why it could not be."""
+        rows = "".join(json.dumps({"name": n, "at": at or time.time()}, ensure_ascii=False) + "\n" for n in names)
         try:
             self.note()
             self.folder.mkdir(parents=True, exist_ok=True)
@@ -175,7 +175,7 @@ class TalkPlace(KnownFolder):
         return ""
 
     def forgotten(self) -> dict[str, float]:
-        """File -> when /forget took it out for the last time. What was kept before that must not load it again."""
+        """File -> when /forget, or Forget in Studio, took it out for the last time. What was kept before that must not load it again."""
         out: dict[str, float] = {}
         for place in self.places():
             with contextlib.suppress(OSError):

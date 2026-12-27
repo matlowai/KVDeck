@@ -53,7 +53,7 @@ from kvlink.studio import cuts, git_source
 from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
 from kvlink.front_message import FRONT_MESSAGE
 from kvlink.studio import found_files as by_search
-from kvlink.studio import fetched, last_step, too_long, whole_or_part
+from kvlink.studio import fetched, forgotten_since, last_step, too_long, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.refused_call import MOST_REFUSALS
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
@@ -981,6 +981,7 @@ class StudioKernel:
         )
         self.tool_registry = StudioToolRegistry(self, mcp_client=self.mcp_client)
         self._hydrate_persisted_threads()
+        self.forgotten_since = forgotten_since.Since(self)
         self.deck = DeckAgain(self)
         self.undo_kept = UndoKept(self, self.state_dir / f"undo_{ws_sha}.db" if self.auto_persist else None)
         # "secrets": the rules close every folder of that name to models, also if somebody opens the home folder as a project
@@ -8786,6 +8787,10 @@ class StudioKernel:
             self._last_sync_fast_res = None  # holds the beginning of every page
             self.bus_revision += 1
         left = {**not_clean, **second_try.forget_texts(self, names)}
+        with self._lock:  # a part was forgotten, and the file itself is still loaded: then the file is not forgotten
+            whole = any(set(_files_of(b)) & set(names) for b in (*self.active_bricks, *self.vault_bricks.values()))
+        if names and not whole and (why := self.forgotten_since.write(names)):
+            left["talks"] = f"kept conversations of `kvdeck chat` and snapshots, which could load it again ({why})"
         if not clean_audit(self.guardrails.audit_path, str(self.workspace_root), names, [*now, *old]):
             left["audit"] = f"commands in the record of what was allowed ({self.guardrails.audit_path})"
         asked = [a for a in self.pending_approvals.values() if a["status"] != "pending"]
@@ -9286,6 +9291,8 @@ class StudioKernel:
 
         if self.pilots is not None and eff_view.principal == "human" and not (self.deck and self.deck._still):  # not when a deck is put back
             self.pilots.person_loads(str(brick["id"]))
+        if not self.deck._still:
+            self.forgotten_since.loaded_again(rel_posix)
         self._save_persisted_vault()
         sync_res = self._try_sync_kv_nonfatal()
         mount_receipt: Optional[dict[str, Any]] = None
@@ -9795,6 +9802,9 @@ class StudioKernel:
                 self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
                 self.bus_revision += 1
                 self._save_persisted_vault()
+                if not self.deck._still:
+                    for f in _files_of(recalled):
+                        self.forgotten_since.loaded_again(f)
                 sync_res = self._try_sync_kv_nonfatal()
                 self.emit("state_sync", {"reason": "vault_recall", "brick_id": entity_id})
                 return {"ok": True, "brick": recalled, "reload": reload_info, "sync": sync_res}
@@ -11860,6 +11870,7 @@ class StudioKernel:
         files = [d for d in descs if d.get("file") and d.get("kind") == "file"]
         now = dict(zip((d["id"] for d in files), self._files_now([(d["id"], str(d["file"])) for d in files])))
         missing: list[str] = []  # files of the set that are not there; the set keeps them
+        saved_at, forgotten = float(snap.get("created_at") or 0.0), []  # what was forgotten after that is not loaded; the set keeps it
 
         for d in descs:
             bid = d["id"]
@@ -11882,6 +11893,10 @@ class StudioKernel:
                     "deny",
                     f"Skipped denied brick while restoring snapshot '{snap.get('name', sid)}'",
                 )
+                continue
+
+            if out := self.forgotten_since.out_of((rel_file, now.get(bid), *((pool.get(bid) or {}).get("members") or ())), saved_at):
+                forgotten = list(dict.fromkeys([*forgotten, *(str(now.get(bid) or f) for f in out)]))
                 continue
 
             tier = "T2" if (target_hot_id and bid == target_hot_id) else str(d.get("tier") or "T1")
@@ -12037,6 +12052,8 @@ class StudioKernel:
             "skipped_missing": skipped_missing,
             "missing": missing,
             "skipped_cut": skipped_cut,
+            "forgotten": forgotten,
+            "forgotten_line": forgotten_since.line(forgotten),
             "evicted_orphans": orphan_ids,
             "undo_event_id": undo_ev["id"],
             "bus_revision": self.bus_revision,
@@ -14163,8 +14180,12 @@ class StudioKernel:
         ids = self._file_ids(refs, self._thread_files(tid)[0])
         files = [r for r in refs if r in ids]
         now = dict(zip(files, self._files_now([(ids[r], r) for r in files])))
+        with self._lock:
+            groups = {str(b["id"]): b["members"] for b in (*self.vault_bricks.values(), *self.active_bricks) if b.get("members")}
+        out = {r: str(now.get(r) or r) for r in refs if self.forgotten_since.any_of((r, now.get(r), *groups.get(r, ())), 0.0)}
+        refs, files = [r for r in refs if r not in out], [r for r in files if r not in out]
         self._keep_thread_files(tid, ids, [r for r in files if not now[r]])
-        if refs:
+        if refs or out:
             # Replace non-T0/non-W0 active bricks with this conversation's exact targets cleanly
             with self._lock:
                 by = {str(b["id"]): b["fetched"] for b in (*self.vault_bricks.values(), *self.active_bricks) if b.get("fetched")}
@@ -14189,6 +14210,8 @@ class StudioKernel:
         else:
             with self._lock:
                 mounted_count = len([b for b in self.active_bricks if b.get("tier") not in ("T0", "W0")])
+        if out:
+            self.emit("notice", {"text": forgotten_since.line(sorted(out.values()))})
 
         if isinstance(w0_snapshot, Mapping) and w0_snapshot:
             self.working_memory.restore_snapshot(w0_snapshot)
@@ -14204,6 +14227,7 @@ class StudioKernel:
             "mounted_count": mounted_count,
             "compose_ms": round(compose_ms, 2),
             "total_tokens": total_tokens,
+            **({"forgotten": sorted(out.values()), "forgotten_line": forgotten_since.line(sorted(out.values()))} if out else {}),
         }
 
     def mount_ephemeral_t3(self, *, brick_id: str, title: str, content: str, ttl_turns: int = 3) -> dict[str, Any]:

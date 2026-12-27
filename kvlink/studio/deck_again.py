@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Collection, Iterator, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import shown_name
+from kvlink.studio.forgotten_since import FORGOTTEN, ForgottenSince
 from kvlink.studio import cuts
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.studio.on_save import NotNow
@@ -199,6 +200,8 @@ class DeckAgain:
                     left.setdefault(HIDDEN, []).append(self._name(row))
                 except (cuts.CutUnclear, cuts.CutRefused):
                     left.setdefault(CUT, []).append(self._name(row))
+                except ForgottenSince:
+                    left.setdefault(FORGOTTEN, []).append(self._name(row))
                 except PassageGone:
                     left.setdefault(PASSAGE, []).append(self._name(row))
                 except Exception:
@@ -239,6 +242,8 @@ class DeckAgain:
         k, kind, tier = self.kernel, row["kind"], "T1" if row["tier"] == "T0" else row["tier"]
         if kind == "crate":
             return self._load_group(row, now)
+        if k.forgotten_since.any_of((row.get("file"), now.get(row.get("file") or "", "")), 0.0):
+            raise ForgottenSince
         if not row.get("file"):
             brick = k.mount_entity(row["id"], tier=tier, undo=False)["brick"]
             return str(brick["id"])
@@ -262,6 +267,9 @@ class DeckAgain:
 
         k, texts = self.kernel, {}
         for m in row["members"]:
+            if k.forgotten_since.any_of((m, now.get(m, "")), 0.0):
+                self._left.setdefault(FORGOTTEN, []).append(shown_name(m))
+                continue
             try:
                 text, rel = self._text(now.get(m, ""))
                 texts[rel] = text
