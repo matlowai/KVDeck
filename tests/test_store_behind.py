@@ -580,7 +580,7 @@ def test_a_server_that_overlooks_the_field_leaves_no_wrong_piece(k: StudioKernel
     assert k.adapter._behind is False
 
 
-@pytest.mark.parametrize("why", ["unknown", "ram", "stripped", "no room"])
+@pytest.mark.parametrize("why", ["unknown", "ram", "stripped"])
 def test_a_refusal_ends_in_text_and_not_in_an_error(k: StudioKernel, server: Engine, monkeypatch: pytest.MonkeyPatch, why: str) -> None:
     edit(k, "elm")
     ask(k)
@@ -591,8 +591,6 @@ def test_a_refusal_ends_in_text_and_not_in_an_error(k: StudioKernel, server: Eng
         if path == "/v1/kv/extract" and body.get("behind_brick_ids") and "body_text" in body and not server.refused[1:]:
             if why == "unknown":
                 server.bricks.pop(ash)
-            elif why == "no room":
-                server.room = -1
             else:
                 server.away = dict.fromkeys(server.bricks, why)
         return real(path, body, timeout)
@@ -603,6 +601,165 @@ def test_a_refusal_ends_in_text_and_not_in_an_error(k: StudioKernel, server: Eng
     assert len(server.refused) == 2 and not server.behind  # the question whether it can, and one more
     assert ask(k) == "Done." and not texts_sent(server)
     assert lines_in(server, "elm") == set(text_of("elm", 1).split("\n")) - {""}
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_no_room_to_join_pieces_ends_the_quiet_repair(k: StudioKernel, server: Engine, early: bool) -> None:
+    """The old pieces are still good. Behind text the server would read a long text, on a full card, and that is what the setting is there for."""
+    if early:  # an agent at work has had one stored before its turn, so there are two kinds of files to renew
+        k._active_coding_runners["run"] = object()
+        edit(k, "elm"), ask(k), edit(k, "larch"), ask(k)
+        k._active_coding_runners.clear()
+        assert record(k, "larch").get("early"), "else this shows nothing"
+        server.behind.clear()
+    else:
+        edit(k, "elm"), ask(k)
+    server.room = -1
+    was, n, read = dict(k._active_helios_ids), len(server.refused), server.front_read
+    for turn in (1, 2):
+        quiet(k)
+        assert len(server.refused) == n + turn, "once, and then not before the next change or answer"
+        assert k._active_helios_ids == was and server.front_read == read and not server.behind
+        assert k.idle_work.full and k._front_timer is None
+        assert not errors(k)
+    server.room = None
+    quiet(k)
+    assert server.behind and server.front_read == read and not k._front_waiting and not k._fronts.due(k._joined_bodies), "the pieces were not switched off by it"
+    server.room = -1  # and it is counted from the beginning
+    edit(k, "ash", rev=2), ask(k)
+    was, behind = dict(k._active_helios_ids), len(server.behind)
+    quiet(k)
+    assert k._active_helios_ids == was and len(server.behind) == behind and k._no_pieces_until != k.bus_revision
+
+
+def test_room_to_join_pieces_never_comes(k: StudioKernel, server: Engine) -> None:
+    """Then the files are not left behind old lines for ever: they are stored behind text, as without the setting."""
+    edit(k, "elm")
+    ask(k)
+    server.room, n = -1, len(server.refused)
+    for _ in range(bf.MOST_REFUSALS + 2):
+        quiet(k)
+        assert not errors(k)
+    assert len(server.refused) == n + bf.MOST_REFUSALS and not server.behind
+    assert not k._front_waiting and not k._fronts.due(k._joined_bodies)
+    ask(k)
+    assert not texts_sent(server)
+    server.room = None
+    edit(k, "fir", rev=2), ask(k), quiet(k)
+    assert server.behind, "with the next change it is tried again"
+
+
+def test_a_long_answer_runs_and_the_server_waits_for_room(k: StudioKernel, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It would wait as long as that answer runs. A person waits as long as for the room of a question, and not for minutes."""
+    k.evict_brick(brick(k, "maple")["id"]), ask(k), quiet(k), ask(k)
+    edit(k, "elm"), ask(k)
+    monkeypatch.setattr(HeliosAdapter, "reading_speed", lambda self: 1000.0)
+    kept, once, waited = k.kept.handles(), HeliosAdapter._post_once, []
+
+    def post_once(self: HeliosAdapter, path: str, body: dict, timeout: float) -> tuple[int, dict]:
+        if path == "/v1/kv/extract" and body.get("behind_brick_ids") and "body_text" in body:
+            waited.append(timeout)
+            return 503, {"error": "timed out"}
+        return once(self, path, body, timeout)
+
+    monkeypatch.setattr(HeliosAdapter, "_post_once", post_once)
+    was = dict(k._active_helios_ids)
+    quiet(k)
+    assert len(waited) == 1 and k._active_helios_ids == was, "in the quiet time it is left for later"
+    k._active_coding_runners["run"] = object()  # so that an edited file is stored at once
+    edit(k, "hazel", rev=3)
+    assert not errors(k) and len(waited) == 2, "once, and then behind text"
+    k._active_coding_runners.clear()
+    assert all(sum(adapters.BUSY_PAUSES) < t < sum(adapters.BUSY_PAUSES) + 10 for t in waited)
+    assert k._no_pieces_until != k.bus_revision and k.kept.handles() == kept
+
+
+def test_a_refused_renewal_leaves_the_piece_in_use_as_it_is(k: StudioKernel, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its record was dropped with the refused one, and the next question had to store a file again whose piece was good."""
+    edit(k, "birch"), ask(k), quiet(k), ask(k)
+    edit(k, "birch", rev=2), ask(k)
+    real, away = server.post, [True]
+
+    def post(path: str, body: dict, timeout: float = 0) -> tuple[int, dict]:
+        if path == "/v1/kv/extract" and "body_text" in body and away:
+            return (409, {"error": "no"}) if body.get("behind_brick_ids") else (500, {"error": "no"})
+        return real(path, body, timeout)
+
+    monkeypatch.setattr(server, "post", post)
+    recs = {i: rec["front"] for i, rec in k._fronts.recs.items()}
+    quiet(k)
+    assert {i: rec["front"] for i, rec in k._fronts.recs.items()} == recs
+    away.clear(), server.read.clear()
+    assert not errors(k) and not server.read
+
+
+def test_several_pieces_do_not_come_back(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file in their front has left, so they are stored behind something else. The good pieces of the others are not all stored again for that."""
+    names = [*NAMES, "oak", "pine", "rowan", "sorrel", "willow", "yew"]
+    k = make(tmp_path, server, names=names)
+    fill(k, server, names)
+    edit(k, "birch"), ask(k), quiet(k), ask(k)
+    k.evict_brick(brick(k, "ash")["id"]), ask(k), quiet(k), ask(k)
+    state = elsewhere(server, monkeypatch, comes_back=False)
+    for n in ("elm", "hazel", "maple"):
+        state[brick(k, n)["helios_brick_id"]] = {"tier": "ram"}
+    server.read.clear()
+    assert not errors(k)
+    stored_now = [name_of(h, k) for h, _ in server.read]
+    assert {"elm", "hazel", "maple"} <= {*stored_now} and len(stored_now) < 8, stored_now
+    k.close()
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_no_room_to_join_pieces_for_a_question(k: StudioKernel, server: Engine, monkeypatch: pytest.MonkeyPatch, kept: bool) -> None:
+    """What is only kept on the card leaves first. If that is not enough, the file is stored behind text, and pieces are not switched off by it."""
+    if kept:
+        k.evict_brick(brick(k, "ash")["id"]), ask(k), quiet(k), ask(k)
+    edit(k, "elm"), ask(k)
+    left = k.kept.handles()
+    assert bool(left) == kept, "else this shows nothing"
+    server.room, real = -1, server.post
+
+    def post(path: str, body: dict, timeout: float = 0) -> tuple[int, dict]:
+        if path == "/v1/kv/evict" and {*left} & {*body["brick_ids"]}:
+            server.room = None
+        return real(path, body, timeout)
+
+    monkeypatch.setattr(server, "post", post)
+    k._active_coding_runners["run"] = object()  # so that an edited file is stored at once
+    edit(k, "hazel", rev=3)
+    n, loaded = len(server.refused), {b["id"] for b in k.active_bricks}
+    assert not errors(k) and len(server.refused) == n + 1
+    assert bool(server.behind) == kept and {b["id"] for b in k._files_on_card()} <= loaded and len(k._files_on_card()) == len(NAMES) - kept
+    assert k._no_pieces_until != k.bus_revision and "hazel says sentence 9 of its own anew 3." in server.seen[brick(k, "hazel")["helios_brick_id"]]
+    k._active_coding_runners.clear()
+    server.room = None
+    quiet(k)
+    assert server.behind
+
+
+def test_the_one_piece_in_front_came_back_without_its_state(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two pieces are joined so that the last one gives its state. One that is known to have none is stored again before anything goes behind it."""
+    k = make(tmp_path, server, names=NAMES[:2])
+    for n in NAMES[:2]:
+        k.mount_file(f"{n}.md")
+    settle(k, server)
+    edit(k, "ash"), ask(k)
+    n, ash = len(server.refused), brick(k, "ash")["helios_brick_id"]
+    elsewhere(server, monkeypatch)[ash] = {"state_stripped": True}
+    server.away[ash] = "stripped"
+    real = server.post
+
+    def post(path: str, body: dict, timeout: float = 0) -> tuple[int, dict]:
+        if path == "/v1/kv/extract" and "body_text" in body:
+            server.away.pop(body["brick_id"], None)
+        return real(path, body, timeout)
+
+    monkeypatch.setattr(server, "post", post)
+    quiet(k), ask(k)
+    assert (["ash"], "naive_last") in [([name_of(h, k) for h in front[1:]], mode) for _, front, mode in server.behind], "else this shows nothing"
+    assert len(server.refused) == n
+    k.close()
 
 
 # --- who may be in front --------------------------------------------------------------------------------
@@ -886,7 +1043,7 @@ def test_two_conversations(k: StudioKernel, server: Engine) -> None:
 def test_it_is_on_and_off_means_as_before(tmp_path: Path, server: Engine) -> None:
     field = next(f for f in CONFIG_FIELDS if f.key == "store_behind")
     assert field.default == "on" and field.choices == ("on", "off") and "not" not in field.label
-    assert "345 of 384" in field.description and "351" in field.description, "the price is said"
+    assert "689 of 768" in field.description and "696" in field.description, "the price is said"
     k = make(tmp_path, server, "off")
     fill(k, server)
     a_day(k, server)
@@ -932,9 +1089,10 @@ def test_a_piece_in_front_that_gets_a_new_front_itself(k: StudioKernel, server: 
     assert [n for n, _ in stored(k, server)] == ["pine", "rowan"]
 
 
-@pytest.mark.parametrize("seed, common", [(n, 0) for n in range(12)] + [(n, 8) for n in range(20, 32)])
-def test_whatever_happens(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch, seed: int, common: int) -> None:
-    """Edits, files that come, go and are hidden, a server that lets go of text or loses pieces, questions and quiet times in any order."""
+@pytest.mark.parametrize("seed, common, full", [(n, 0, False) for n in range(12)] + [(n, 8, False) for n in range(20, 32)] + [(n, 8 * (n % 2), True) for n in range(40, 52)])
+def test_whatever_happens(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch, seed: int, common: int, full: bool) -> None:
+    """Edits, files that come, go and are hidden, a server that lets go of text or loses pieces, questions and quiet times in any order.
+    `full`: and now and then it has no room to join pieces."""
     monkeypatch.setitem(globals(), "COMMON", common)
     monkeypatch.setattr(bf, "MOST_DEEP", most := (2, 4, bf.MOST_DEEP)[seed % 3])
     monkeypatch.setattr(bf, "REPAIR_WINDOW", 0.0)  # nobody rests, so a file that is stored again and again is seen
@@ -967,14 +1125,17 @@ def test_whatever_happens(tmp_path: Path, server: Engine, monkeypatch: pytest.Mo
                 server.ends.clear()
             elif do == "lost" and server.bricks:
                 server.bricks.pop(r.choice(sorted(server.bricks)))
-            ask(k)
+            if full:
+                server.room = r.choice([None, 3, -1])
+            assert not errors(k), (seed, step)
             depths(k, server), k._active_coding_runners.clear()
             if r.random() < 0.6:
                 quiet(k), ask(k)
-                assert max(depths(k, server).values(), default=0) <= most
+                assert server.room is not None or max(depths(k, server).values(), default=0) <= most
             for n in hidden:
                 assert not lines_in(server, n) and f"### FILE: {n}.md" not in server.said[-1], (seed, step, n)
-        quiet(k), ask(k)
+        server.room = None
+        ask(k), quiet(k), ask(k)
         assert max(depths(k, server).values(), default=0) <= most
         for b in [b for b in k.active_bricks if b.get("file") and str(b["file"])[:-3] not in hidden]:
             own = f"{str(b['file'])[:-3]} says"
@@ -1137,9 +1298,22 @@ def test_whatever_goes_wrong_with_pieces_a_question_is_answered(k: StudioKernel,
     monkeypatch.setattr(StudioKernel, "_no_pieces_until", property(lambda s: -1, lambda s, v: None), raising=False)
     k._active_coding_runners["run"] = object()  # so that an edited file is stored at once
     edit(k, "hazel", "larch", rev=3)
-    assert not errors(k) and came and len(came) <= 3
+    assert not errors(k) and came and len(came) <= max(3, len(NAMES) + 1) + 1
     assert not [i for i in map(brick_id_of, ("hazel", "larch")) if k._fronts.recs[i].get("joined")]
     k._active_coding_runners.clear()
+
+
+def test_it_ends_even_if_a_refused_piece_is_planned_again_and_again(k: StudioKernel, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As if KVDeck believed the piece to be there, and could not forget its record."""
+    edit(k, "elm"), ask(k), quiet(k), ask(k)
+    k.evict_brick(brick(k, "ash")["id"]), ask(k), quiet(k), ask(k)
+    assert record(k, "hazel")["joined"], "else this shows nothing"
+    elsewhere(server, monkeypatch, comes_back=False)[brick(k, "hazel")["helios_brick_id"]] = {"tier": "ram"}
+    monkeypatch.setattr(HeliosAdapter, "holds", lambda self, *a, **kw: True)
+    monkeypatch.setattr(bf.FrontStore, "drop_version", lambda self, *a: None)
+    refused, made = [], adapters.BehindRefused.__init__
+    monkeypatch.setattr(adapters.BehindRefused, "__init__", lambda e, *a: (refused.append(a), made(e, *a))[1])
+    assert not errors(k) and 3 < len(refused) <= len(NAMES) + 1
 
 
 def test_nothing_is_stored_behind_a_piece_that_has_read_a_note(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -54,9 +54,10 @@ class IdleWork:
                 self._refused = None
             return not self.full
 
-    def no_room(self, revision: int) -> None:
+    def no_room(self, revision: int, copies: bool = False) -> None:
+        """`copies`: there was none to join pieces. How much that takes nobody says, so after the next change or answer it is tried again."""
         with self._lock:
-            self._refused, self.full = (self._free, self._need, revision), True
+            self._refused, self.full = None if copies else (self._free, self._need, revision), True
 
     def stored(self, at: str) -> None:
         with self._lock:

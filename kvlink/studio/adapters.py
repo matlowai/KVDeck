@@ -1537,9 +1537,10 @@ class BehindRefused(RuntimeError):
     """The server did not store a brick behind stored pieces: one of them has left meanwhile, say, or there is no room to join them.
     Then the brick is stored behind text."""
 
-    def __init__(self, brick_id: str, why: str) -> None:
+    def __init__(self, brick_id: str, why: str, front: str, no_room: bool = False, waited: bool = False) -> None:
+        """`waited`: no answer came in time, so the server probably still waits for room, as long as another answer runs."""
         super().__init__(why)
-        self.brick_id = brick_id
+        self.brick_id, self.front, self.no_room, self.waited = brick_id, front, no_room or waited, waited
 
 
 class ServerBusyError(RuntimeError):
@@ -1547,6 +1548,10 @@ class ServerBusyError(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__("The model server's memory is full at the moment. Nothing is lost. Please try again in a few seconds.")
+
+
+class NoRoomForCopies(ServerBusyError):
+    """Room for the file itself may be there, but not for joining the pieces in front of it."""
 
 
 # The server's /tokenize reads these tags as one special token each, but compiling a brick reads them as plain text.
@@ -1937,7 +1942,7 @@ class HeliosAdapter:
             stopping.sleep(pause)
         raise AssertionError("unreachable")
 
-    def _post_once(self, path: str, payload: dict[str, Any], timeout: int) -> tuple[int, dict[str, Any]]:
+    def _post_once(self, path: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]:
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=json.dumps(payload).encode("utf-8"),
@@ -2902,6 +2907,11 @@ class HeliosAdapter:
         """
         return max(self._read_speeds, default=0.0)
 
+    def _behind_seconds(self, text: str) -> float:
+        """So long a storing behind pieces may take: as long as a question waits for room, and the time to read this text."""
+        speed = self.reading_speed()
+        return sum(BUSY_PAUSES) + len(text) / 3.8 / speed if speed else 180.0
+
     def _note_reading(self, tokens: float, seconds: float) -> None:
         if tokens > 0 and seconds > 0:
             self._read_speeds.append(tokens / seconds)
@@ -3080,7 +3090,7 @@ class HeliosAdapter:
                 payload["core_parameters"] = cp
             if behind is not None:
                 if not behind.handles:
-                    raise BehindRefused(brick_id, "a stored file in front is not there any more, or not as it was")
+                    raise BehindRefused(brick_id, "a stored file in front is not there any more, or not as it was", behind.sha)
                 # slot 0 is one of the pieces, and the opening of the chat is in it. Joined as for a question, which names no gamma either
                 del payload["chat_prefix_system"]
                 payload.update(behind_brick_ids=list(behind.handles), behind_compose_mode=behind.mode)
@@ -3091,16 +3101,16 @@ class HeliosAdapter:
                 self._under_way.add(helios_bid)
             try:
                 with self._measured(safe_body):
-                    # Joined pieces can need room for copies. The server waits for it as long as something runs that may give some back. If it
-                    # then says no, nobody asks again: behind text no copy is needed
-                    st, res = self._post("/v1/kv/extract", payload, timeout=180) if behind is None else self._post_once("/v1/kv/extract", payload, 180)
+                    # Joined pieces can need room for copies. The server waits for it as long as something runs that may give some back, which
+                    # can be minutes. It ends that when nobody waits for its answer any more. Behind text no copy is needed
+                    st, res = self._post("/v1/kv/extract", payload, timeout=180) if behind is None else self._post_once("/v1/kv/extract", payload, self._behind_seconds(safe_body))
             except ServerBusyError:
                 self._under_way.discard(helios_bid)
                 raise
             if st == 400 and "core_parameters" in payload and "not declared" in str(res):
                 self._core_parameters_meta = {}
                 payload.pop("core_parameters", None)
-                st, res = self._post("/v1/kv/extract", payload, timeout=180) if behind is None else self._post_once("/v1/kv/extract", payload, 180)
+                st, res = self._post("/v1/kv/extract", payload, timeout=180) if behind is None else self._post_once("/v1/kv/extract", payload, self._behind_seconds(safe_body))
             if behind is not None:
                 if st == 200 and not res.get("orig_pos_offset"):  # it did not look at the field, and stored the text behind nothing
                     self._behind = False
@@ -3109,7 +3119,7 @@ class HeliosAdapter:
                 if st != 200:  # also if no answer came: whatever goes wrong with pieces, behind text it may work
                     if st != 503 or says_no_room(st, str(res)):
                         self._under_way.discard(helios_bid)
-                    raise BehindRefused(brick_id, f"{st}: {res}")
+                    raise BehindRefused(brick_id, f"{st}: {res}", behind.sha, says_no_room(st, str(res)), st == 503 and "timed out" in str(res))
             if st == 500 and "was not published in cache" in str(res):  # the server lost a race with other requests
                 st, res = self._post("/v1/kv/extract", payload, timeout=180)
             if st == 500 and "published only" in str(res) and self._read_as_front(payload):

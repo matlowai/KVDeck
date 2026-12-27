@@ -636,7 +636,8 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         description=(
             "on: when a loaded file is saved, in whatever editor, it is compiled right away and not only when the next question "
             "comes. all: a few seconds later the files stored after it, which still remember its old lines, are stored again too, so "
-            "that a question finds everything ready. Both wait while the server is busy or the card is full. "
+            "that a question finds everything ready. Both wait while the server is busy or the card is full, and of several files "
+            "saved at once a later one may wait until those before it are ready. "
             "Linux only, and only for changes made on this computer; elsewhere nothing changes."
         ),
     ),
@@ -668,7 +669,7 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "When a loaded file changes, the files that KVDeck had stored after it are stored again in a quiet moment. on: the model server reads only "
             "these files, and mostly none of the text in front of them again, so that they are ready within seconds. In projects of more than about 100,000 "
             "tokens one of them is read with all text in front now and then. Answers "
-            "may be right a little less often: 345 of 384 in our test with large projects, against 351 with off. A changed file that can no longer stay "
+            "may be right a little less often: 689 of 768 in our tests with large projects, against 696 with off. A changed file that can no longer stay "
             "in its place is stored last, and a question that comes right after the change gets it as plain text. off: the files are stored behind "
             "the text itself. If the server does not have that any more, it reads all of it again, which can take over a minute in a large project. Choose off if every "
             "last answer counts. It needs a Flare that can do this. With any other server nothing changes."

@@ -74,6 +74,7 @@ from kvlink.studio.adapters import (
     VALID_SIGKV_EXCISE_MODES,
     HeliosAdapter,
     BehindRefused,
+    NoRoomForCopies,
     ServerBusyError,
     _ReaderPlan,
     _sanitize_brick_body_text,
@@ -754,6 +755,7 @@ class StudioKernel:
         self._second_reading = threading.Lock()  # one second reader at a time
         self._due_seconds: dict[after_edit.Due, float] = {}  # how long the text of due bricks takes, as reckoned the first time
         self._on_pieces = False  # whether the last join could store files behind pieces (`_stores_behind`)
+        self._no_copies = 0  # so often in a row the server had no room to join pieces in the quiet time (`bf.MOST_REFUSALS`)
         self._no_pieces_until = -1  # the server refused to store behind pieces while the deck had this number: behind text until it changes
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
@@ -7591,9 +7593,11 @@ class StudioKernel:
             try:
                 self._sync_kv(None, model, view, True, None, plan)
             except BehindRefused as e:
+                if e.no_room:
+                    raise NoRoom from None  # the question does it, and may let something go for it
                 with self._lock:
                     self._no_pieces_until = self.bus_revision
-                self._fronts.without_pieces(e.brick_id)
+                self._fronts.drop_version(e.brick_id, e.front)
                 raise NotNow from None
             finally:
                 with self._lock:
@@ -8438,7 +8442,7 @@ class StudioKernel:
     def _stores_behind(self) -> bool:
         """Whether a file whose front is not whole any more is stored behind the pieces of the others (`bf.STORE_BEHIND`): the person wants
         it, the server can, and has not just refused. A mounted checkpoint cannot leave out the edited files that wait for their turn."""
-        if self.config_store.get(bf.STORE_BEHIND) != "on" or self._no_pieces_until == self.bus_revision or getattr(self._doing, "only_text", False):
+        if self.config_store.get(bf.STORE_BEHIND) != "on" or self._no_pieces_until == self.bus_revision or getattr(self._doing, "only_text", False) or getattr(self._doing, "no_copies", False):
             return False
         return bool(getattr(self.adapter, "supports_brick_ids", False)) and hasattr(self.adapter, "stores_behind") and self.adapter.stores_behind()
 
@@ -8511,7 +8515,7 @@ class StudioKernel:
             self._doing.idle = True
             try:
                 if self._stores_behind():
-                    done = self.repair_from_the_front() or self.refresh_stale_fronts()
+                    done = self.repair_from_the_front() or not self.idle_work.full and self.refresh_stale_fronts()  # full: just refused
                 else:
                     done = self.repair_too_long_for_text() or self.repair_next_front() or self.repair_old_lines() or self.refresh_stale_fronts()
             finally:
@@ -8759,10 +8763,12 @@ class StudioKernel:
             res = self._sync_kv_once(**sync_args)
             if getattr(self._doing, "idle", False):
                 self.idle_work.stored(time.strftime("%H:%M"))
+            if (self._fronts.recs.get(bid) or {}).get("joined"):
+                self._no_copies = 0
             return bid, res
-        except ServerBusyError:
+        except ServerBusyError as e:
             if getattr(self._doing, "idle", False):
-                self.idle_work.no_room(self.bus_revision)
+                self.idle_work.no_room(self.bus_revision, copies=isinstance(e, NoRoomForCopies))
             return None, None  # nothing leaves the card for a better place
         except Exception:
             return None, None  # the next change or question tries again
@@ -10772,6 +10778,7 @@ class StudioKernel:
         tries: int = 4,  # so often it starts again because a file was forgotten or put aside while it ran
         refused: int = 0,  # so often the server had no room
         not_behind: int = 0,  # so often it did not store a file behind pieces
+        no_copies: bool = False,  # no other file is stored behind pieces now
     ) -> dict[str, Any]:
         self._hold_cuts()
         adapter, moved = self.adapter, self._room_moves
@@ -10807,10 +10814,21 @@ class StudioKernel:
             override_bricks = None  # they are on the bus by now, without what was forgotten
             why = "a file was forgotten"
         except BehindRefused as e:  # not one of the `tries`: it ends by itself, as after some of these nothing goes behind pieces any more
+            if e.no_room and getattr(self._doing, "repair", False):
+                with self._lock:
+                    self._no_copies += 1
+                    later = self._no_copies < bf.MOST_REFUSALS
+                if later:  # the old brick is still good, and behind text all that text might be read. After the next change or answer once more
+                    raise NoRoomForCopies() from None
+            kept = self.kept.handles() if e.no_room and not e.waited and not no_copies and isinstance(adapter, HeliosAdapter) else []
+            self.kept.drop(kept)  # it says nothing about pieces: what is only kept leaves, and if that is not enough this one question does without them
+            no_copies = not kept  # what stands behind pieces already and is there stays. Only one that was lost can still be refused, each once
             not_behind += 1
-            with self._lock:
-                self._no_pieces_until = self.bus_revision
-            self._fronts.without_pieces(e.brick_id)
+            if not e.no_room or getattr(self._doing, "repair", False):
+                with self._lock:
+                    self._no_pieces_until = self.bus_revision
+            if not e.no_room:
+                self._fronts.drop_version(e.brick_id, e.front)  # and no other one: that of the piece in use is as good as before
             if not narrowed:
                 override_bricks = None  # they are on the bus by now
             why = "the server did not store a file behind the others"
@@ -10854,11 +10872,12 @@ class StudioKernel:
         quiet = getattr(self._doing, "repair", False) or getattr(self._doing, "idle", False)
         # Before it is given up, it is the turn of this one: other questions move no files while it runs. Quiet work holds up nobody.
         with self._room_lock if why == "the deck changed" and tries <= 1 and not quiet else contextlib.nullcontext():
-            self._doing.only_text = not_behind >= 3  # whatever is wrong with pieces: a question is answered
+            self._doing.only_text = not_behind > max(3, len(self._files_on_card()))  # whatever is wrong with pieces: a question is answered
+            self._doing.no_copies = no_copies
             try:
-                return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused, not_behind)
+                return self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt, tries, refused, not_behind, no_copies)
             finally:
-                self._doing.only_text = False
+                self._doing.only_text = self._doing.no_copies = False
 
     def _follow_saves(self) -> None:
         """Tell the watcher which files are loaded now, and that something has ended."""

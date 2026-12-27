@@ -74,6 +74,8 @@ STORE_BEHIND = "store_behind"  # the setting
 # with the depth. So this is how far it was looked at, not where it begins to do harm. A file behind text has the depth 0.
 MOST_DEEP = 20
 
+MOST_REFUSALS = 3  # so often in a row the server may have no room to join pieces in the quiet time. Then it is behind text until the deck changes
+
 MAP_ID = "t0_repo_anchor"
 PRIMER_ID = "primer"  # a fixed public text, holds nothing of the workspace
 
@@ -581,13 +583,6 @@ class FrontStore:
             kept = [r for r in self.older.pop(brick_id, ()) if r["front"] != front]
             if kept:
                 self.older[brick_id] = kept
-
-    def without_pieces(self, brick_id: str) -> None:
-        """The server did not store this brick behind pieces: it gets another front, and not one of pieces that it had before."""
-        with self._lock:
-            for rec in self.versions(brick_id):
-                if rec.get("joined"):
-                    self.drop_version(brick_id, str(rec["front"]))
 
     # --- fronts ---
 
