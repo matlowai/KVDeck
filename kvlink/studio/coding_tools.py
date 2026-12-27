@@ -36,7 +36,7 @@ from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 from kvlink import project_python
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
-from kvlink.studio import agent_shell
+from kvlink.studio import agent_shell, kept_texts
 from kvlink.studio.terminals import CommandOver
 from kvlink.studio.terminals import possible as terminals_possible
 from kvlink.studio.agent_runs import NOT_LOOKED_AT, OUTPUT, Run, Texts, whole
@@ -332,6 +332,8 @@ class CodingToolbox:
         self.command_run_count: int = 0
         self.mutated_paths_since_last_test: set[str] = set()
         self.read_files: set[str] = set()  # whose text the model got from a tool; it is sent again with every request
+        self.last_sources: list[kept_texts.Source] = []  # of what the last call has given
+        self._typed: set[str] = set()  # files that lines typed into a terminal have named
         self._shown_by_command: set[str] = set()  # files whose text the last command has printed for the model
         self.moved_files: set[str] = set()  # those of them that the agent itself then deleted, moved or gave another chapter
 
@@ -756,11 +758,12 @@ class CodingToolbox:
         from kvlink.studio.kernel import PATH_ARGUMENTS, files_read_by
 
         args = names_meant(args, self.workspace_root, PATH_ARGUMENTS)
-        before = {f: self._state_of(f) for f in self.read_files}
+        before, cuts = {f: self._state_of(f) for f in self.read_files}, kept_texts.known(self.kernel)
         result = self._execute(name, args)
         tname = str(name or "").strip()
         read_now = self.kernel.in_the_project(files_read_by(tname, dict(args or {}), result)) | self._shown_by_command
         self._shown_by_command = set()
+        self.last_sources = self.sources_of(tname, args, result, read_now, cuts)
         self.read_files |= read_now
         if self.run is not None:
             self.run.read |= read_now
@@ -770,6 +773,18 @@ class CodingToolbox:
             view = self._view()
             self.moved_files |= {f for f in changed if not self.kernel.model_may_see(f, view)}
         return result
+
+    def sources_of(self, tool: str, args: Mapping[str, Any], result: Mapping[str, Any], read: Collection[str], cuts: frozenset[str]) -> list[kept_texts.Source]:
+        """What a call and its result rest on. `read`: the files whose text it gave, `cuts`: those that were known before it. A file that was hidden
+        then does not count as one that is hidden later: the person has said yes to it, or nothing of it is there."""
+        runs, files = self.kernel.agent_runs, set(read)
+        if tool == "terminal":  # what it shows can come from any line typed there before
+            self._typed |= runs.named(str(args.get("type") or ""))
+            files |= self._typed
+        elif tool == "run_command":  # also a line that is too short to be known by its text (`files_shown`)
+            files |= runs.named(str(args.get("command") or "")) | runs.named_in_output(str(args.get("command") or ""), str(result.get("for_model") or ""))
+        files, view = frozenset(self.kernel.in_the_project(kept_texts.files_of(args, result, files))), self._view()
+        return [kept_texts.Source(files, cuts), kept_texts.Source(frozenset(f for f in files if f in read or self.kernel.model_may_see(f, view)), None)]
 
     def _execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
         tname = str(name or "").strip()
@@ -1485,8 +1500,7 @@ class CodingToolbox:
         hidden = not_keys(every, hides_keys)
         if checked:
             stdout_txt = self.kernel.agent_runs.without_hidden_lines(cmd_str, stdout_txt, hidden.difference(self.may_show or ()))
-            if hides_keys:
-                stdout_txt = self.kernel.agent_runs.without_changes(cmd_str, stdout_txt, {*(allowed or ()), *(self.may_show or ())})
+            stdout_txt = self.kernel.agent_runs.without_changes(cmd_str, stdout_txt, {*(allowed or ()), *(self.may_show or ())})
         printed = f"{stdout_txt}\n{stderr_txt}"
         clean = lambda text: text  # noqa: E731
         if self.keys is not None:

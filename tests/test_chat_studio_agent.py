@@ -321,6 +321,26 @@ def test_what_the_project_says_to_agents_goes_along(ws: Path, texts: Texts) -> N
     assert ask(ws, texts, "Go", "--no-context-files")[0] == 0 and "TABS-NOT-BLANKS" not in json.dumps(texts.asked[1]["messages"])
 
 
+def test_a_cut_in_what_the_project_says_counts_from_the_next_step_on(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    from kvlink.studio.coding_tools import CodingToolbox
+
+    (ws / "AGENTS.md").write_text("# House rules\nAlways write TABS-NOT-BLANKS.\nThe garden door is number 4711.\nBe kind.\n")
+    real = CodingToolbox.execute
+
+    def and_cut(self: Any, name: str, args: Any) -> Any:
+        if not self.kernel._cuts.ids():
+            whole = (ws / "AGENTS.md").read_text()
+            at = whole.index("The garden")
+            assert self.kernel.cut_from_editor("AGENTS.md", at, at + 32, whole[at:at + 32])["ok"]
+        return real(self, name, args)
+
+    monkeypatch.setattr(CodingToolbox, "execute", and_cut)
+    texts.says = [call("list_files"), "Done."]
+    assert ask(ws, texts, "Go")[0] == 0
+    first, second = (json.dumps(a["messages"]) for a in texts.asked)
+    assert "4711" in first and "4711" not in second and "TABS-NOT-BLANKS" in second and "Be kind." in second
+
+
 def test_a_small_model_gets_a_question_that_fits(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
     """As in docs/ENGINES.md. What is said about the size does not go where a script reads the answer."""
     monkeypatch.setattr(texts, "room", 8192)

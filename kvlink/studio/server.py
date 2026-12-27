@@ -2867,6 +2867,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
                     raise ValueError("paths has to be a list of names")
                 (self.kernel.guardrails.seen_followed if path.endswith("/seen") else self.kernel.guardrails.show_it)(paths)
+                if path.endswith("/show_it"):
+                    old_answers.person_showed(self.kernel, paths)
             except (OSError, ValueError) as e:
                 self.send_json(409, {"ok": False, "error": str(e), "code": "BAD_RULES"})
                 return
@@ -5889,7 +5891,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     view=view,
                 )
                 turns = [] if body.get("history") or body.get("messages") else (self.kernel.threads.get(tid) or {}).get("turns") or []
-                _, behind, _ = old_answers.without_hidden(self.kernel, turns, self.kernel._effective_chat_view(tid, view=view))
+                _, behind, _ = old_answers.without_hidden(self.kernel, turns, self.kernel._effective_chat_view(tid, view=view), tell=False)
                 try:
                     res = self.server.cloud_manager.execute_cloud_chat(
                         own_sampling=self.kernel.own_sampling,

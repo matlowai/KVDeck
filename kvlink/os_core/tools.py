@@ -1340,7 +1340,7 @@ class WorkspaceKVTools:
     def _for_the_model(
         self, command: str, stdout: str, stderr: str, stats: Mapping[str, Any], hidden: set[str], on_question: Optional[Callable[[dict[str, Any]], str]],
     ) -> tuple[str, str]:
-        """What a model may read of an output: a search without the lines of hidden files; all else as it is, unless it holds text of one. Then
+        """What a model may read of an output: a search without the lines of hidden files, what git shows without their changes; all else as it is, unless it holds text of one. Then
         the person is asked. A yes holds for these files and this talk."""
         from kvlink.studio.hidden_output import LEFT_OUT, CommandFiles, ends, ends_without, files_shown
 
@@ -1349,6 +1349,7 @@ class WorkspaceKVTools:
         files = CommandFiles(self.workspace_root, self.rules, lambda rel: rel in self.given or self.may_refresh(rel), _BASH_SCAN_SKIP_DIRS, sorted(hidden))
         hidden.update(files.hidden_named(command))  # also where the picture of the folder does not reach
         stdout, _ = self._output_check.without_lines(command, stdout, hidden, (f for _, _, places in files.pieces(command) for f in places))
+        stdout = self._output_check.without_changes(stdout, command, files)
 
         look = self._open_files(hidden)
 

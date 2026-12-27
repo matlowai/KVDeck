@@ -143,6 +143,7 @@ config_registry.py:RuntimeConfigStore._read_compose_mode
 cuts.py:CutList._change
 cuts.py:CutList._read
 cuts.py:CutList.meet
+cuts.py:CutList.passages
 cuts.py:on_disk
 cuts.py:CutList._same_seal
 cuts.py:list_for_chat.expected

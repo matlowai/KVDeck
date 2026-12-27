@@ -31,7 +31,7 @@ from kvlink.studio import one_line_programs, second_try, stopping, undo_marks
 from kvlink.studio.file_tags import settled
 from kvlink.studio.git_source import index_stamp
 from kvlink.studio.hidden_output import ONLY_NAMES, CommandFiles, HiddenOutput, files_shown, in_last_commit
-from kvlink.studio.key_texts import hides_keys, holds_keys
+from kvlink.studio.key_texts import hides_keys
 from kvlink.studio.mcp_connector import agents_folder, notices_folder
 from kvlink.studio.ordinary_harm import harm, only_looks, without_texts
 from kvlink.studio.runs_later import WHY
@@ -41,6 +41,8 @@ from kvlink.studio.undo_shelf import NotKept, NotRestored
 COMMAND = "term.run_command"
 NOT_LOOKED_AT = "not looked at"  # a folder with files that nobody notes
 OUTPUT = "term.read_output"  # may the model read what a command printed?
+# How the lines of an output say from which file they are: a search in several files, a change that git shows, an error in Python.
+_LINE_OF = [re.compile(p, re.M) for p in (r"^([^\n:]+?)[:-]\d+[:-]", r"^([^\n:]+):", r"^diff --git a/(.+) b/", r"^(?:\+\+\+|---) [ab]/(.+?)\t?$", r'^\s*File "(.+?)", line \d+')]
 _READ_S = 2.0  # so long a command waits at most until the texts of a large project are noted
 
 
@@ -328,8 +330,8 @@ class AgentRuns:
         return self._output.without_lines(command, output, hidden, folders)[0]
 
     def without_changes(self, command: str, output: str, may_have: Collection[str]) -> str:
-        """What git shows without the changes of files that hold keys and are hidden, except `may_have`. What stood in them once is not known by its text."""
-        return self._output.without_changes(output, command, self._files, lambda name: holds_keys(name) and name not in may_have)
+        """What git shows without the changes of hidden files, except `may_have`. What stood in them once is not known by its text."""
+        return self._output.without_changes(output, command, self._files, may_have)
 
     def shows_hidden(self, output: str, hidden: Iterable[str], texts: Texts, run: Optional[Run], command: str = "", hides_keys: bool = False, keys_out: bool = False) -> list[str]:
         """The hidden files whose text is in this output. What this run wrote into a file that models may see does not make it open."""
@@ -344,10 +346,22 @@ class AgentRuns:
 
     def hidden_by_name(self, command: str) -> set[str]:
         """The hidden files that a command names itself: a yes to it is one to their text."""
-        files = self._files
-        named = {n for part, _, folders in files.pieces(re.sub(r"\\\n", "", command)) for _, _, found in files.named(part, folders) for n in found or ()}
+        named = self.named(command)
         with self.kernel.guardrails.one_look():
-            return {n for n in named if (self.kernel.workspace_root / n).is_file() and not self.kernel.model_may_see(n)}
+            return {n for n in named if not self.kernel.model_may_see(n)}
+
+    def named(self, command: str) -> set[str]:
+        """The files of the project that a command names itself."""
+        files = self._files
+        return {n for part, _, folders in files.pieces(re.sub(r"\\\n", "", command)) for _, _, found in files.named(part, folders) for n in found or ()
+                if (self.kernel.workspace_root / n).is_file()}
+
+    def named_in_output(self, command: str, printed: str) -> set[str]:
+        """The files of the project of which an output says that lines of it are from there (`_LINE_OF`)."""
+        names, root = {n for form in _LINE_OF for n in form.findall(printed)}, self.kernel.workspace_root
+        folders = {".", *(f for _, _, places in self._files.pieces(command) for f in places)} if names else ()
+        found = {os.path.normpath(os.path.join(f, n)).replace(os.sep, "/") for n in names for f in folders if os.path.isfile(root / f / n)}
+        return self.kernel.in_the_project(found)
 
     def files_shown(self, command: str, printed: str, there: Collection[str]) -> set[str]:
         """The files whose text a command has shown the model. `there`: those that models may see."""

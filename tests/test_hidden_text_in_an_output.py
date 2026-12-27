@@ -75,7 +75,7 @@ class Talk:
         return self.out.getvalue().count("May the model read it?")
 
 
-SHOWS = ["cat beta.py", "cat *.py", "head -5 beta.py", "python3 -c \"print(open('beta.py').read())\"", "python3 show.py", "cat beta.py; rm beta.py", "git log -p", "git show HEAD:beta.py", "sed -n 1,3p be*.py"]
+SHOWS = ["cat beta.py", "cat *.py", "head -5 beta.py", "python3 -c \"print(open('beta.py').read())\"", "python3 show.py", "cat beta.py; rm beta.py", "git show HEAD:beta.py", "sed -n 1,3p be*.py"]
 
 
 @pytest.mark.parametrize("command", SHOWS)
@@ -100,6 +100,23 @@ def test_a_search_loses_the_lines_of_the_hidden_file_and_nobody_is_asked(ws: Pat
     sent = talk.run(command)
     assert WORD not in sent and "77001" not in sent and LEFT_OUT not in sent and talk.questions() == 0
     assert "open_word" in sent and MENTIONS in sent
+
+
+@pytest.mark.parametrize("command", ["git log -p", "git log -p --format=%s", "git show", "git diff HEAD~1", "git log -p --word-diff", "git diff HEAD~1 && cat open.py", "cd sub && git diff HEAD~1", "git diff"])
+@pytest.mark.parametrize("person", [False, True])
+def test_what_git_shows_loses_the_change_of_the_hidden_file_and_nobody_is_asked(ws: Path, start: Any, command: str, person: bool) -> None:
+    (ws / "sub").mkdir()
+    (ws / "sub/z.py").write_text("last = 1\n")
+    git(ws, "init", "-b", "main"), git(ws, "add", "."), git(ws, "commit", "-m", "the first title")
+    for name, text in (("beta.py", BODY.replace("77001", "77002")), ("open.py", OPEN.replace("4242", "4343")), ("sub/z.py", "last = 2\n")):
+        (ws / name).write_text(text)
+    if command != "git diff":
+        git(ws, "commit", "-am", "the second title")
+    talk = Talk(start, ws, "" if person else None)
+    sent = talk.run(command)
+    assert WORD not in sent and "7700" not in sent and LEFT_OUT not in sent and talk.questions() == 0
+    assert "[The change in beta.py is left out here: the file is hidden from models.]" in sent and "4343" in sent and "last = " in sent
+    assert "log" not in command or "the first title" in sent
 
 
 def test_the_rest_of_a_search_stays_byte_for_byte(ws: Path) -> None:

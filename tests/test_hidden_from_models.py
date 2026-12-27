@@ -306,7 +306,7 @@ READ_IT = [("read_file", {"path": "src/x.md"}), ("grep_code", {"pattern": "-TEXT
 @pytest.mark.parametrize("mode", ["kv_os", "legacy"])
 @pytest.mark.parametrize("tool, args", READ_IT)
 def test_hidden_after_a_tool_has_read_it(k: StudioKernel, monkeypatch: pytest.MonkeyPatch, mode: str, tool: str, args: dict) -> None:
-    """The answer of a tool is sent again with every later request, so the run ends."""
+    """The answer of a tool is sent again with every later request, so it is left out there, and the run goes on."""
     k.adapter.answers = [says(tool, **args), says("list_files"), "done"]
     real = CodingToolbox._execute
 
@@ -316,9 +316,11 @@ def test_hidden_after_a_tool_has_read_it(k: StudioKernel, monkeypatch: pytest.Mo
         return out
 
     monkeypatch.setattr(CodingToolbox, "_execute", execute)
-    with pytest.raises(RuntimeError, match="Nothing was sent"):
-        list(k.run_coding_agent_turn("look", max_rounds=5, context_mode=mode))
-    assert len(k.adapter.asked) == 1 and WORD not in text_of(k)
+    out = list(k.run_coding_agent_turn("look", max_rounds=5, context_mode=mode))
+    assert out[-1][0] == "done" and out[-1][1]["ok"] and len(k.adapter.asked) == 3 and WORD not in text_of(k)
+    assert "a file behind it is hidden from models now" in k.adapter.asked[1] and "a file behind it is hidden from models now" in k.adapter.asked[2]
+    assert [p["honest_label"] for e, p in out if e == "context_relief" and p.get("action") == "left_out"] == [
+        "src/x.md is hidden from models now. The model goes on without what it had read there."]
 
 
 OUTSIDE = [
@@ -357,21 +359,16 @@ OWN = {
 @pytest.mark.parametrize("path", ["one.md", "./src/../one.md"])
 @pytest.mark.parametrize("what", OWN)
 def test_the_agent_itself_moves_what_it_has_read(k: StudioKernel, monkeypatch: pytest.MonkeyPatch, what: str, path: str, locked: bool) -> None:
-    """With a horizon the file is then out of sight. Nobody hid it, so the run goes on. A lock that comes later still ends it."""
+    """With a horizon the file is then out of sight. Nobody hid it, so its text stays. With a lock that comes later it is left out."""
     k.create_thread(title="narrow", horizon_rank=2)
     k.adapter.answers = [says("read_file", path=path), *(says(n, **a) for n, a in OWN[what]), says("list_files"), "done"]
     real = CodingToolbox.list_files
     if locked:
         monkeypatch.setattr(CodingToolbox, "list_files", lambda self, **a: (rule(k, locked_paths=["one.md"]), real(self, **a))[1])
-    out: list = []
-    go = lambda: out.extend(k.run_coding_agent_turn("move it", max_rounds=6, auto_approve_commands=True, auto_approve_writes=True))
-    if locked:
-        with pytest.raises(RuntimeError, match="Nothing was sent"):
-            go()
-    else:
-        go()
-        assert out[-1][0] == "done" and all(p["ok"] for e, p in out if e == "tool_result")
-    assert len(k.adapter.asked) == (3 if locked else 4) and not k.model_may_see("one.md")
+    out = list(k.run_coding_agent_turn("move it", max_rounds=6, auto_approve_commands=True, auto_approve_writes=True))
+    assert out[-1][0] == "done" and all(p["ok"] for e, p in out if e == "tool_result")
+    assert len(k.adapter.asked) == 4 and not k.model_may_see("one.md")
+    assert "ONE-TEXT" in k.adapter.asked[2] and ("ONE-TEXT" in k.adapter.asked[3]) != locked
 
 
 def test_somebody_else_renumbers_what_the_agent_has_read(k: StudioKernel, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -379,9 +376,8 @@ def test_somebody_else_renumbers_what_the_agent_has_read(k: StudioKernel, monkey
     k.adapter.answers = [says("read_file", path="one.md"), says("list_files"), "done"]
     real = CodingToolbox.list_files
     monkeypatch.setattr(CodingToolbox, "list_files", lambda self, **a: ((k.workspace_root / "one.md").write_text(page("ONE", chapter=9)), real(self, **a))[1])
-    with pytest.raises(RuntimeError, match="Nothing was sent"):
-        list(k.run_coding_agent_turn("look", max_rounds=5))
-    assert len(k.adapter.asked) == 2
+    out = list(k.run_coding_agent_turn("look", max_rounds=5))
+    assert out[-1][0] == "done" and "ONE-TEXT" in k.adapter.asked[1] and "ONE-TEXT" not in k.adapter.asked[2]
 
 
 @pytest.mark.parametrize("answers, asked", [(["fine"], "was deleted while the model was answering"), ([says("list_workspace_files"), "fine"], "does not exist any more")])

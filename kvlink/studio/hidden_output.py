@@ -1,7 +1,7 @@
 """What a command printed, held against the files that are hidden from models. The same for the coding agent of the Studio and for `kvdeck chat`.
 
-What was really printed decides, not the words of the command. Of a search (`grep -r`, `rg`, `git grep`) each line says which file it is from, so
-the lines of hidden files are left out and nobody is asked. For all other output `HiddenOutput.shown` names the hidden files whose text is in it.
+What was really printed decides, not the words of the command. Of a search (`grep -r`, `rg`, `git grep`) each line says which file it is from, and
+of a change that git shows its head does, so what is from hidden files is left out and nobody is asked. For all other output `HiddenOutput.shown` names the hidden files whose text is in it.
 By text: a program that changes a text before it prints it is not noticed.
 """
 from __future__ import annotations
@@ -47,6 +47,10 @@ class HiddenMeanwhile(RuntimeError):
     def __init__(self, files: Collection[str]) -> None:
         super().__init__(hidden_meanwhile(len(files)))
         self.files = sorted(files)
+
+
+class CutMeanwhile(RuntimeError):
+    """A file was forgotten or cut while a request was put together. It can be put together again."""
 
 
 def ends(text: str) -> str:
@@ -298,12 +302,12 @@ class HiddenOutput:
 
     # --- changes that git shows ---
 
-    def without_changes(self, output: str, command: str, files: CommandFiles, leave_out: Callable[[str], bool]) -> str:
-        """What git shows (`git diff`, `git log -p`) without the changes of the files that `leave_out` names, each with one line that says so."""
+    def without_changes(self, output: str, command: str, files: CommandFiles, may_have: Collection[str] = ()) -> str:
+        """What git shows (`git diff`, `git log -p`) without the changes of hidden files, each with one line that says so, and nobody is asked."""
         out, at = [], 0
         for m in _DIFF.finditer(output) if "diff --" in output else ():
             end = _end_of_change(output, m.end())
-            if m.start() < at or output.find("\n@@", m.end(), end) < 0 or not (names := sorted(filter(leave_out, self._by_git(output[m.start():end], command, files, only_changes=True)))):
+            if m.start() < at or output.find("\n@@", m.end(), end) < 0 or not (names := sorted(self._by_git(output[m.start():end], command, files, only_changes=True).difference(may_have))):
                 continue
             out += [output[at:m.start()], f"[The change in {shown_name(names[0])} is left out here: the file is hidden from models.]\n"]
             at = end

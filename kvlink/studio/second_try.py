@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import mailbox
+from kvlink.studio import kept_texts, mailbox
 from kvlink.studio.git_reading import git_may_change
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
 from kvlink.studio.undo_marks import last_steps, mark as _mark
@@ -571,16 +571,18 @@ def show_first_try(runner: Any, calls: Sequence[Mapping[str, Any]], test: Option
     said = f"$ {test.command}\n{shorten(test.output)}"
     results: list[dict[str, Any]] = [{"ok": True, "summary": "Made.", "raw_text": "Made."} for _ in calls]
     results.append({"ok": False, "raw_text": said, "for_model": said, "summary": f"{test.result.failed} failed"})
+    files = frozenset(runner.kernel.in_the_project([str(c["arguments"]["path"]) for c in calls if c["arguments"].get("path")]))
+    sources = [kept_texts.Source(files, runner.cuts_at_start), kept_texts.Source(files, None)]
     for policy in history:
         if hasattr(policy, "record_assistant_turn"):
             ids = policy.record_assistant_turn("", [*calls, command])
             for call, result, cid in zip([*calls, command], results, ids):
-                policy.record_tool_outcome(call, result, tool_call_id=cid)
+                policy.record_tool_outcome(call, result, tool_call_id=cid, sources=sources)
             policy.session_tail.append({"role": "user", "content": AGAIN})
         else:
             policy.record_assistant_reply("\n".join(f"<tool_call>{json.dumps(c, ensure_ascii=False)}</tool_call>" for c in [*calls, command]))
             for call, result in zip([*calls, command], results):
-                policy.record_tool_outcome(call, result)
+                policy.record_tool_outcome(call, result, sources=sources)
             policy.messages.append({"role": "user", "content": AGAIN})
 
 

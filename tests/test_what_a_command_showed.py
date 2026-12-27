@@ -108,8 +108,8 @@ def test_the_end_of_a_long_diff_of_a_hidden_file(ws: Path, start: Any) -> None:
     (ws / "beta.py").write_text("".join(f"{WORD}_{i} = {i}\n" for i in range(2000)))
     commit_all(ws)
     (ws / "beta.py").write_text("nothing_of_it = 1\n")
-    talk = Talk(start, ws, "n\n")
-    assert WORD not in talk.run("git log -p") and talk.questions() == 1
+    talk = Talk(start, ws, "")
+    assert WORD not in talk.run("git log -p") and talk.questions() == 0
 
 
 def test_the_ends_are_whole_lines() -> None:
@@ -128,6 +128,20 @@ def test_a_command_that_only_counts_needs_no_yes(k: Any) -> None:  # noqa: F811
     hide(root, "beta.py")
     who, *_ = played(k, sh("wc -l *.py"), sh("md5sum *.py"), sh("cat *.py"), say=lambda a: {"approved": False}, mode="auto")
     assert who.commands() == ["cat *.py"]
+
+
+def test_git_in_the_studio(k: Any) -> None:  # noqa: F811
+    """The change of a hidden file is left out and nobody is asked, unless the person has said yes to this very file."""
+    root = k.workspace_root
+    (root / ".kvstudio").mkdir(exist_ok=True)
+    (root / "beta.py").write_text(f"def {WORD}(): return 77001\n")
+    (root / "open.py").write_text("def open_word(): return 4242\n")
+    commit_all(root)
+    hide(root, "beta.py")
+    who, sent, _ = played(k, sh("git log -p"), sh("git show HEAD"), say=lambda a: {"approved": False}, mode="auto")
+    assert not who.asked and WORD not in sent and "77001" not in sent and "open_word" in sent and "The change in beta.py is left out here" in sent
+    who, sent, _ = played(k, sh("git log -p -- beta.py"), say=lambda a: {"approved": True}, mode="auto")
+    assert who.asked and WORD in sent
 
 
 # --- hidden after the answer ---

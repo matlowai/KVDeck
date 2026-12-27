@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import inspect
 import itertools
@@ -59,8 +60,9 @@ from kvlink.studio.coding_tools import (
 )
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio import second_try as second
-from kvlink.studio import at_once, fetched, mailbox, stopping, too_long
+from kvlink.studio import at_once, fetched, kept_texts, mailbox, old_answers, stopping, too_long
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
+from kvlink.studio.hidden_output import CutMeanwhile, HiddenMeanwhile
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
@@ -434,6 +436,26 @@ class ComposedRequest:
     kept_at: list[int] = field(default_factory=list)  # where the next question begins to differ (see `kept_start`)
 
 
+class ProjectNotes:
+    """What the project says to agents (AGENTS.md), behind the orders of the agent. `make` gives the text, with the files that it is from
+    (`kept_texts.Kept`), and is asked again when the person cuts something out of one of these or hides it while the agent works."""
+
+    def __init__(self, made: "str | Callable[[], str]") -> None:
+        self._make = made if callable(made) else None
+        self._notes = made() if callable(made) else made
+
+    @property
+    def text(self) -> str:
+        return f"\n\n{self._notes}" if self._notes else ""
+
+    def again(self, now: kept_texts.Now) -> bool:
+        """Whether it is another text now."""
+        if self._make is None or now(self._notes) is self._notes:
+            return False
+        self._notes = self._make()
+        return True
+
+
 class LegacyLinearPolicy:
     """Genuine Pi-style append-only linear history with byte-stable prefix (honest control arm)."""
 
@@ -457,17 +479,25 @@ class LegacyLinearPolicy:
         self.uncached_delta_tokens: int = 0
         self._last_prefix_hash: str = ""
         self._last_prompt_tokens: int = 0
+        self.look: Optional[Callable[[], kept_texts.Now]] = None  # what has become of the files behind the messages
+        self.now: Optional[kept_texts.Now] = None  # the last look
+        self.had: Collection[str] = ()  # the files whose text was in the last request
+        self.notes = ProjectNotes("")
+
+    @property
+    def _system(self) -> str:
+        return self._sys_prompt + self.notes.text
 
     def start_request(self, user_prompt: str, prior_turns: Sequence[Mapping[str, Any]] = ()) -> None:
         """Seed byte-stable append-only messages from prior turns (verbatim, ignoring paged_out)."""
-        self.messages = [{"role": "system", "content": self._sys_prompt}]
+        self.messages = [{"role": "system", "content": self._system}]
         for turn in prior_turns:
             u = str(turn.get("user") or "").strip()
             a = str(turn.get("assistant") or "").strip()
             if u:
                 self.messages.append({"role": "user", "content": u})
             if a:
-                self.messages.append({"role": "assistant", "content": a})
+                self.messages.append({"role": "assistant", "content": old_answers.kept(a, turn)})
         self.messages.append({"role": "user", "content": user_prompt})
         self._stays = [self.messages[-1]]
 
@@ -478,13 +508,20 @@ class LegacyLinearPolicy:
 
     def record_assistant_reply(self, reply: str) -> None:
         if reply:
-            self.messages.append({"role": "assistant", "content": reply})
+            self.messages.append({"role": "assistant", "content": kept_texts.written(reply, self.had, "reply")})
 
-    def record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any]) -> None:
+    def record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any], *, sources: Sequence[kept_texts.Source] = ()) -> None:
         tname = str(call.get("name") or "")
         body = str(result.get("raw_text") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.messages.append({"role": "user", "content": f"[TOOL_RESULT {tname}]\n{body}"})
         mailbox.mark_imitation(self.messages[-1])
+        if sources:
+            told, arguments = self.messages[-1], call.get("arguments") or {}
+            sources = kept_texts.as_asked(sources, arguments, self.now, self.had)
+            told["content"] = kept_texts.Kept(told["content"], sources, kept_texts.kind_of(tname, result), f"[TOOL_RESULT {tname}]\n", kept_texts.what_ran(tname, arguments))
+            asked = next((m for m in reversed(self.messages) if m["role"] == "assistant"), None)
+            if asked is not None:
+                asked["content"] = kept_texts.Kept(asked["content"], [*getattr(asked["content"], "sources", ()), *sources], "reply")
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:
@@ -506,9 +543,14 @@ class LegacyLinearPolicy:
         return sum(estimate_tokens(m.get("content", "")) + 6 for m in self.messages)
 
     def compose(self) -> ComposedRequest:
-        ptok = self.current_prompt_tokens()
+        self.now = self.look() if self.look is not None else None
+        if self.now is not None and self.notes.again(self.now):
+            self.messages[0] = {"role": "system", "content": self._system}
+        messages = [dict(m) for m in self.messages] if self.now is None else self.now.messages(self.messages)
+        self.had = self.now.along() if self.now is not None else ()
+        ptok = sum(estimate_tokens(m.get("content", "")) + 6 for m in messages)
         # Honest prefix cache accounting: if previous messages prefix stayed byte-identical, only delta is uncached!
-        prev_prefix_str = "\n".join(m["content"] for m in self.messages[:-1])
+        prev_prefix_str = "\n".join(m["content"] for m in messages[:-1])
         cur_hash = str(hash(prev_prefix_str))
         if self._last_prompt_tokens > 0 and ptok >= self._last_prompt_tokens:
             delta_tok = max(0, ptok - self._last_prompt_tokens)
@@ -520,7 +562,7 @@ class LegacyLinearPolicy:
         self._last_prompt_tokens = ptok
         return ComposedRequest(
             mode="legacy",
-            messages=[dict(m) for m in self.messages],
+            messages=messages,
             prompt_tokens=ptok,
             brick_ids=[],
             checkpoint_id=None,
@@ -540,9 +582,11 @@ class LegacyLinearPolicy:
             return {"action": "none", "compacted_messages": 0}
         dropped_tok = sum(estimate_tokens(m.get("content", "")) for m in dropped)
         summary_lines = [f"- ({m['role']}) {m['content'].splitlines()[0][:140]}" for m in dropped if m.get("content")]
-        summary_msg = {
+        begins = f"[COMPACTED HISTORY · {len(dropped)} messages / ~{dropped_tok}t summarized]\n"
+        rest_on_nothing = [line for line, m in zip(summary_lines[:20], (m for m in dropped if m.get("content"))) if not isinstance(m["content"], kept_texts.Kept)]
+        summary_msg = {  # the task can be among these, so it stays when the rest is left out
             "role": "user",
-            "content": f"[COMPACTED HISTORY · {len(dropped)} messages / ~{dropped_tok}t summarized]\n" + "\n".join(summary_lines[:20]),
+            "content": kept_texts.made_of(begins + "\n".join(summary_lines[:20]), dropped, "steps", "".join(f"{line}\n" for line in (begins.strip(), *rest_on_nothing))),
         }
         self.messages = [sys_msg, summary_msg, *stays, *keep_tail]
         self.compactions += 1
@@ -592,7 +636,7 @@ class KVOSPolicy:
         thread_id: str = "",
         room_ctx: Optional[int] = None,
         narrowed: bool = False,
-        project_notes: str = "",
+        project_notes: "str | Callable[[], str]" = "",
     ) -> None:
         self.kernel = kernel
         thinking = getattr(getattr(kernel.adapter, "capability", lambda: None)(), "is_thinking_model", True)
@@ -655,13 +699,8 @@ class KVOSPolicy:
             self._sys_prompt = f"{self._sys_prompt}\n\nThe person allows only these tools for this question: {', '.join(sp['name'] for sp in self.tool_specs)}. If the work needs another one, say so."
         if not trial_id and (self.tool_specs or not narrowed) and (own := project_python.line(kernel.workspace_root)):
             self._sys_prompt = f"{self._sys_prompt}\n\n{own}"
-        if project_notes:
-            self._sys_prompt = f"{self._sys_prompt}\n\n{project_notes}"
-        self._orders: str = (
-            render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
-            if self._tools_in_bricks
-            else self._sys_prompt
-        )
+        self._own_words, self.notes = self._sys_prompt, ProjectNotes(project_notes)
+        self._put_notes_behind()
         self._own_front: Optional[str] = None  # what stands in front of the stored files. None: the chat's message, for all alike
         if trial_id and self._tools_in_bricks:  # a comparison stores its files anew, so that none of its sides finds them there
             from kvlink.studio.kernel import STUDIO_SYS_PROMPT  # here, because that module loads this one
@@ -680,6 +719,13 @@ class KVOSPolicy:
         self._folded_step_notes: list[str] = []
         self._tail_call_seq: int = 0
         self._opening_user_text: Optional[str] = None
+        self._opening_rests_on: Any = None  # the cuts in its files and the earlier answers that it left out
+        self.now = kept_texts.Now(None)  # the last look at what has become of the files behind the talk
+        self.moved: Collection[str] = ()  # files that the agent itself has read and then moved or deleted: nobody hid them
+        self.had: frozenset[str] = frozenset()  # the files whose text was in the last request. What the model writes then rests on them
+        self._opening_had: frozenset[str] = frozenset()  # those in the opening message
+        self._in_front_changed = False  # the system text or the opening was written again without something
+        self._thought_of: set[str] = set()  # cuts and hidden files after which the thinking from before them was forgotten
         self._orders_behind: Optional[bool] = None  # does the opening message hold the orders, because files are stored in front of it
         # Rust-inspired ownership state:
         # - `_mut_borrows`: last <=2 edited files kept standalone as Hot T2 `&mut` bricks (~150ms recompile)
@@ -715,6 +761,14 @@ class KVOSPolicy:
         self.extract_ms_total: float = 0.0
         self.compose_ms_total: float = 0.0
         self.cumulative_prompt_tokens: int = 0
+
+    def _put_notes_behind(self) -> None:
+        self._sys_prompt = self._own_words + self.notes.text
+        self._orders: str = (
+            render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
+            if self._tools_in_bricks
+            else self._sys_prompt
+        )
 
     def _sync_lru_with_active_bricks(self) -> None:
         """Keep `mounted_files_lru` synchronized with mounted non-T0 file bricks (cold files front-loaded)."""
@@ -781,7 +835,8 @@ class KVOSPolicy:
             u = cut_at_line(str(turn.get("user") or "").strip(), most_u, of="that request")
             a = cut_at_line(str(turn.get("assistant") or "").strip(), most_a, of="that answer")
             if u or a:
-                self.round_trace.append(f"[Prior Turn Capsule #{idx_t}]\nGoal: {u}\nOutcome: {a}")
+                goal = f"[Prior Turn Capsule #{idx_t}]\nGoal: {u}\nOutcome: "
+                self.round_trace.append(old_answers.kept(f"{goal}{a}", turn, goal) if a else f"{goal}{a}")
                 self._capsules += 1
 
     def render_safe_t0_manifest(
@@ -932,6 +987,7 @@ class KVOSPolicy:
                     end_idx = old_start_map[idx]
                     asst_m = self.session_tail[idx]
                     notes: list[str] = []
+                    changed: list[str] = []
                     for tc in asst_m.get("tool_calls") or []:
                         fn = tc.get("function") if isinstance(tc, Mapping) else {}
                         fname = str(fn.get("name") or "")
@@ -940,6 +996,8 @@ class KVOSPolicy:
                             parsed = json.loads(raw_args)
                         except Exception:
                             parsed = {}
+                        if fname in ("write_file", "edit_file") and isinstance(parsed, dict) and parsed.get("path"):
+                            changed.append(str(parsed["path"]))
                         if fname == "write_file" and isinstance(parsed, dict):
                             rel_p = str(parsed.get("path") or "")
                             loc = str(parsed.get("content") or "").count("\n") + 1
@@ -976,7 +1034,7 @@ class KVOSPolicy:
                     # Empirical Law #20 Addendum: NEVER inject synthetic folded summaries into
                     # `role="assistant"` turns (models imitate repeated assistant prose and exit early!).
                     # Store in user-side `_folded_step_notes` and delete the old span cleanly from `session_tail`.
-                    self._folded_step_notes.append(bullet[:420])
+                    self._folded_step_notes.append(kept_texts.made_of(bullet[:420], self.session_tail[idx:end_idx], "steps", "- ", dict.fromkeys(changed)))
                     if len(self._folded_step_notes) > 48 and self.room is None:
                         self._folded_step_notes = self._folded_step_notes[-48:]
                     idx = end_idx
@@ -996,13 +1054,13 @@ class KVOSPolicy:
         # (echoing `[tool_call]` into prompt history can cause models to imitate `[tool_call]` instead of `<tool_call>`).
         cleaned = written_calls.read_reply(reply)[2].strip()
         if cleaned:
-            self.round_trace.append(f"Assistant: {cleaned[:600]}")
+            self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had))
 
     def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]]) -> list[str]:
         """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`."""
         cleaned = written_calls.read_reply(reply)[2].strip()
         if cleaned:
-            self.round_trace.append(f"Assistant: {cleaned[:600]}")
+            self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had))
         if not self._freeze_h_bus_mid_turn:
             self._compact_older_tail_write_args(force=False)
         call_ids: list[str] = []
@@ -1023,11 +1081,11 @@ class KVOSPolicy:
                 })
             self.session_tail.append({
                 "role": "assistant",
-                "content": cleaned if self.room is not None else cleaned[:600],
+                "content": kept_texts.written(cleaned if self.room is not None else cleaned[:600], self.had),
                 "tool_calls": tcs_payload,
             })
         elif cleaned:
-            self.session_tail.append({"role": "assistant", "content": cleaned if self.room is not None else cleaned[:1200]})
+            self.session_tail.append({"role": "assistant", "content": kept_texts.written(cleaned if self.room is not None else cleaned[:1200], self.had)})
         return call_ids
 
     def record_cutoff_recovery(self, round_idx: int, think_tokens: int) -> None:
@@ -1062,7 +1120,8 @@ class KVOSPolicy:
         if len(numbered) > FEW_CHARS and not windowed:
             if loaded:
                 return f"[{WHOLE_IN_FRONT}: {name} (hash={chash}). It is loaded, unchanged, and nothing is left out. With start_line and end_line you get lines with their numbers.]"
-            if any(self._read_of.get(str(m.get("tool_call_id"))) == (rel, chash) for m in self.session_tail):
+            above = [m for m in self.session_tail if self._read_of.get(str(m.get("tool_call_id"))) == (rel, chash)]
+            if any(map(self._look().goes_along, (m.get("content") for m in above))):  # else a sentence stands there that says: read it again
                 return f"[YOU HAVE READ THIS FILE WHOLE ABOVE: {name} (hash={chash}). It has not changed. With start_line and end_line you get lines with their numbers.]"
         first, last, total = (int(result.get(key) or 0) for key in ("start_line", "end_line", "total_lines"))
         added = sum(sure(estimate_tokens(str(m.get("content") or ""))) for m in self.session_tail[self._talk_seen:])
@@ -1099,7 +1158,7 @@ class KVOSPolicy:
         last = next((m for m in reversed(self.session_tail) if m.get("role") in ("tool", "user") and not any(m is p for p in self._later_messages)), None)
         if gone and last is not None:
             self.mutation_notices.update({rel: f"[file_changed {shown_name(rel)} · by a command, in an earlier step]" for rel in gone})
-            last["content"] = "\n".join([f"{last.get('content') or ''}\n", *(self.mutation_notices[rel] for rel in gone), "What stands above from before that step is their old text. Read again what you need of it."])
+            last["content"] = kept_texts.like(last.get("content"), "\n".join([f"{last.get('content') or ''}\n", *(self.mutation_notices[rel] for rel in gone), "What stands above from before that step is their old text. Read again what you need of it."]))
 
     def _append_tail_tool_result(self, tool_call_id: Optional[str], tname: str, content: str) -> None:
         if not tool_call_id:
@@ -1444,7 +1503,26 @@ class KVOSPolicy:
         result: Mapping[str, Any],
         *,
         tool_call_id: Optional[str] = None,
+        sources: Sequence[kept_texts.Source] = (),
     ) -> None:
+        """`sources`: the files behind this result, and the cuts that were known when they were read (`CodingToolbox.sources_of`)."""
+        trace, tail, notices = len(self.round_trace), len(self.session_tail), dict(self.mutation_notices)
+        self._record_tool_outcome(call, result, tool_call_id=tool_call_id)
+        if not sources:
+            return
+        tool, arguments = str(call.get("name") or ""), call.get("arguments") or {}
+        sources = kept_texts.as_asked(sources, arguments, self.now, self.had)
+        kind, what = kept_texts.kind_of(tool, result), kept_texts.what_ran(tool, arguments)
+        self.round_trace[trace:] = [kept_texts.Kept(t, sources, kind, what=what) for t in self.round_trace[trace:]]
+        for m in self.session_tail[tail:]:
+            m["content"] = kept_texts.Kept(m["content"], sources, kind, what=what)
+        for f in (c["function"] for m in reversed(self.session_tail[:tail]) for c in m.get("tool_calls") or () if tool_call_id and c["id"] == tool_call_id):
+            f["arguments"] = kept_texts.Kept(f["arguments"], sources, "called", what=what)
+        self.command_t3_outputs = {k: v if isinstance(v, kept_texts.Kept) else kept_texts.Kept(v, sources, kind, what=what) for k, v in self.command_t3_outputs.items()}
+        self.mutation_notices = {
+            f: n if notices.get(f) == n else kept_texts.Kept(n, [s._replace(files=frozenset({f})) for s in sources[:2]], "edited") for f, n in self.mutation_notices.items()}
+
+    def _record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any], *, tool_call_id: Optional[str] = None) -> None:
         tname = str(call.get("name") or "")
         call_args = call.get("arguments") if isinstance(call.get("arguments"), Mapping) else {}
         supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
@@ -1686,13 +1764,45 @@ class KVOSPolicy:
         """The next request, made of the files that a model may see in this conversation."""
         view = self.kernel.model_view(self.thread_id)
         for _ in range(3):
-            if self._opening_files and self.kernel.hidden_since(view, self._opening_files):
-                self._opening_user_text = None  # it is written again without what was hidden
+            self.now = self._look(view)
+            if self.notes.again(self.now):
+                self._put_notes_behind()
+                self._opening_user_text, self._in_front_changed = None, True  # it can hold the notes too
+            if self._opening_files and (hidden := self.kernel.hidden_since(view, self._opening_files)):
+                self._opening_user_text, self._in_front_changed = None, True  # it is written again without what was hidden
+                self.now.hid.update(self._opening_had.intersection(hidden))
+            opening = self._opening_user_text
+            if opening is not None and (leaves_out := self._opening_now()) != self._opening_rests_on:
+                self.now.met.update({f: cuts for f, cuts in leaves_out[0].items() if cuts - self._opening_rests_on[0].get(f, set())})
+                self._opening_user_text = None  # nor with what was cut out, or with an answer that rests on a file hidden since
+                self._in_front_changed |= any(new and not old for new, old in zip(leaves_out[1], self._opening_rests_on[1]))
             req = self._compose(view)
+            loaded = self.kernel.loaded_files(view)
+            if self._opening_user_text is not opening:
+                self._opening_rests_on, self._opening_had = self._opening_now(), frozenset(loaded)
+            self._forget_what_it_thought(req.messages)
+            self.had = self.now.along().union(loaded, self._opening_had, self.kernel.files_joined(view, req.joined))
             if not self.kernel.hidden_since(view, req.files, req.joined):
                 return req
             self.cumulative_prompt_tokens -= req.prompt_tokens
         raise RuntimeError("Files were hidden again and again while the request was put together. Nothing was sent. Ask again.")
+
+    def _look(self, view: Optional[CallerView] = None) -> kept_texts.Now:
+        return kept_texts.Now(self.kernel, view or self.kernel.model_view(self.thread_id), functools.partial(old_answers.hidden_now, moved=self.moved))
+
+    def _opening_now(self) -> tuple[dict[str, set[str]], list[bool]]:
+        """What the opening message has to leave out: the cuts in its files, and whether each earlier answer rests on a hidden file."""
+        return self.now.of(self._opening_files), [self.now.rests_on_hidden(t) for t in self.round_trace[:self._capsules]]
+
+    def _forget_what_it_thought(self, sent: Sequence[Mapping[str, Any]]) -> None:
+        """Some services get the model's own thinking back with its calls. From the first text on that is left out now, it may repeat it."""
+        new, forget = set().union(self.now.hid, *self.now.met.values()) - self._thought_of, getattr(self.kernel.adapter, "forget_thinking", None)
+        if (new or self._in_front_changed) and callable(forget):
+            self._thought_of |= new
+            in_front = self._in_front_changed or any(i in new for ids in self.now.of(self._opening_files).values() for i in ids)
+            tail = sent[len(sent) - len(self.session_tail):] if self.session_tail else []
+            forget([str(c["id"]) for m in tail for c in m.get("tool_calls") or ()] if in_front else kept_texts.calls_from(self.session_tail, tail))
+        self._in_front_changed = False
 
     def _compose(self, view: CallerView) -> ComposedRequest:
         t0 = time.perf_counter()
@@ -1903,7 +2013,7 @@ class KVOSPolicy:
         cmd_block = ""
         if self.command_t3_outputs and not self.session_tail:
             recent_cmds = list(self.command_t3_outputs.items())[-4:]
-            cmd_block = "### LATEST COMMAND OUTPUTS\n" + "\n\n".join(out for _, out in recent_cmds)
+            cmd_block = "### LATEST COMMAND OUTPUTS\n" + "\n\n".join(self.now(out) for _, out in recent_cmds)
 
         # Inline bricks cleanly WITHOUT double-prefilling GPU KV bricks!
         will_tail_only = behind
@@ -1947,11 +2057,11 @@ class KVOSPolicy:
             sections = [
                 *same,
                 f"### ACTIVE USER REQUEST\n{self.user_request}",
-                *self.mutation_notices.values(),
+                *map(self.now, self.mutation_notices.values()),
                 inline_bricks_block,
                 w0_block,
                 cmd_block,
-                "### RECENT STEPS\n" + "\n".join(self.round_trace[-max(10, self._capsules):]) if self.round_trace else "",
+                "### RECENT STEPS\n" + "\n".join(map(self.now, self.round_trace[-max(10, self._capsules):])) if self.round_trace else "",
             ]
             opening_text = "\n\n".join(s for s in sections if s)
             self._opening_user_text, self._opening_files, self._opening_joined = opening_text, set(files), set(gpu_ids)
@@ -1978,7 +2088,7 @@ class KVOSPolicy:
                     inline_bricks_block if self._freeze_h_bus_mid_turn else "",
                     w0_block if self._freeze_h_bus_mid_turn else "",
                     "### PRIOR CONTEXT\n" + "\n".join(
-                        ln for ln in self.round_trace[:max(4, self._capsules)]
+                        self.now(ln) for ln in self.round_trace[:max(4, self._capsules)]
                         if ln.startswith(("[Prior turn]", "[Prior Turn Capsule"))
                     )
                     if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:max(4, self._capsules)]) else "",
@@ -1986,7 +2096,7 @@ class KVOSPolicy:
                 self._opening_user_text, self._opening_files = "\n\n".join(s for s in opening_sections if s), set(files)
                 self._opening_joined = set(gpu_ids)
                 self._note_left_out(mounted_bricks, as_text, aside)
-            tail_msgs = [dict(m) for m in self.session_tail]
+            tail_msgs = self.now.messages(self.session_tail)
             self._talk_seen = len(self.session_tail)
             if not self._freeze_h_bus_mid_turn and tail_msgs[-1].get("role") in ("tool", "user"):
                 last_m = tail_msgs[-1]
@@ -1995,7 +2105,7 @@ class KVOSPolicy:
             if self._folded_step_notes:
                 opening_msg = (
                     f"{opening_msg}\n\n### EARLIER COMPLETED STEPS (FOLDED)\n"
-                    + "\n".join(self._folded_step_notes[-24 if self.room is None else -self.room.talk(0) // 1_000:])
+                    + "\n".join(map(self.now, self._folded_step_notes[-24 if self.room is None else -self.room.talk(0) // 1_000:]))
                 )
             messages = [
                 {"role": "system", "content": self._sys_prompt},
@@ -2450,7 +2560,7 @@ class CodingAgentRunner:
         thread_id: str = "",
         second_try: bool = False,
         only_tools: Optional[Collection[str]] = None,
-        project_notes: str = "",
+        project_notes: "str | Callable[[], str]" = "",
     ) -> None:
         self.kernel = kernel
         self.second_try = bool(second_try)
@@ -2505,8 +2615,8 @@ class CodingAgentRunner:
                 n_ctx=self.n_ctx,
                 output_floor=self.max_tokens,
             )
-            if project_notes:
-                self.policy._sys_prompt += f"\n\n{project_notes}"
+            self.policy.look = lambda: kept_texts.Now(kernel, kernel.model_view(self.thread_id), functools.partial(old_answers.hidden_now, moved=self.toolbox.moved_files))
+            self.policy.notes = ProjectNotes(project_notes)
             self.shadow: Optional[ShadowLedger] = None
         else:
             self.policy = KVOSPolicy(
@@ -2523,8 +2633,12 @@ class CodingAgentRunner:
                 project_notes=project_notes,
             )
             self.policy._freeze_h_bus_mid_turn = True
+            self.policy.moved = self.toolbox.moved_files
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)
 
+        self._earlier: set[str] = set()  # the files behind the earlier answers that go along
+        self.cuts_at_start = kept_texts.known(kernel)
+        self._cut_told: set[str] = set()  # cuts and hidden files during this run that the person was told of
         self.behind: set[str] = set()  # the files whose text it had, and those behind the earlier answers that it had
         self.so_far: dict[str, Any] = {}  # of the run that goes on now, for `broken_receipt`
         self._aborted: bool = False
@@ -2547,6 +2661,7 @@ class CodingAgentRunner:
         """Yield `(event_name, payload)` SSE tuples across all coding rounds + final receipt."""
         if self.mailbox.closed:  # the runner is used once more
             self.mailbox = self._answer.mailbox = mailbox.Mailbox()
+        self.cuts_at_start = kept_texts.known(self.kernel)
         if self.second_try:
             events = second.run(self, user_prompt, prior_turns, on_amendment_check)
         else:
@@ -2618,11 +2733,35 @@ class CodingAgentRunner:
             if expired():
                 return
             view = self.kernel.model_view(self.thread_id)
-            def send(req: ComposedRequest) -> Iterator[dict[str, Any]]:
-                self.behind |= {*req.files, *self.toolbox.read_files, *self.kernel.files_joined(view, req.joined)}
-                return self.kernel.send_to_model(self.kernel.adapter, view, req.files | self.toolbox.read_files, req.joined, self.toolbox.moved_files, since=since, **kwargs)
 
-            stream, begun = send(req), []
+            def compose_again() -> None:
+                nonlocal req, kwargs, view
+                view = self.kernel.model_view(self.thread_id)
+                self.policy.cumulative_prompt_tokens -= req.prompt_tokens  # only what is sent counts
+                req = self.policy.compose()
+                now = {"messages": req.messages, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
+                kwargs = {**kwargs, **{key: v for key, v in now.items() if key in kwargs}}
+
+            def send() -> Iterator[dict[str, Any]]:
+                """When the person cuts something out, or hides a file, in the moment before a request leaves, it is put together again without that."""
+                nonlocal since
+                while True:
+                    now = self.policy.now  # the look with which this request was put together: only what it has left out does not count
+                    texts = self.toolbox.read_files | self._earlier
+                    texts -= now.gone(texts) if now is not None else set()
+                    own = req.files | self.kernel.files_joined(view, req.joined)
+                    self.behind |= own.union(texts & self.toolbox.read_files, self.policy.had)
+                    try:
+                        yield from self.kernel.send_to_model(self.kernel.adapter, view, own | texts, req.joined, self.toolbox.moved_files, since=since, **kwargs)
+                        return
+                    except (HiddenMeanwhile, CutMeanwhile):
+                        pass
+                    if self._aborted or expired():
+                        return
+                    since = self.kernel.texts_so_far()
+                    compose_again()
+
+            stream, begun = send(), []
             try:
                 turn = Turn(getattr(self.kernel, "_room_lock", None))
                 try:
@@ -2636,16 +2775,13 @@ class CodingAgentRunner:
                                     return
                                 if "timeout_s" in kwargs:
                                     kwargs = {**kwargs, "timeout_s": max(0.001, left())}
-                                    stream = send(req)
+                                    stream = send()
                             opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn, key=self.policy)
                         if opened is not None:
                             stream = opened
                             break
-                        self.policy.cumulative_prompt_tokens -= req.prompt_tokens  # only what is sent counts
-                        req = self.policy.compose()  # without the files that had to leave
-                        now = {"messages": req.messages, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
-                        kwargs = {**kwargs, **{key: v for key, v in now.items() if key in kwargs}}
-                        stream = send(req)
+                        compose_again()  # without the files that had to leave
+                        stream = send()
                     while not kwargs.get("brick_ids"):  # files as text: the server says how much it takes
                         try:
                             first = next(stream, None)
@@ -2660,7 +2796,7 @@ class CodingAgentRunner:
                             self.policy.cumulative_prompt_tokens -= req.prompt_tokens
                             req = self.policy.compose()
                             kwargs = {**kwargs, "messages": req.messages, **({"checkpoint_id": req.checkpoint_id} if "checkpoint_id" in kwargs else {})}
-                            stream = send(req)
+                            stream = send()
                 finally:
                     turn.give_back()
                 for event in itertools.chain(begun, stream):
@@ -2680,6 +2816,7 @@ class CodingAgentRunner:
         after_edit_seen = len(getattr(self.policy, "after_edit_told", []))
         self.kernel.read_changed_files()
         self.toolbox.knows_what_is_loaded()
+        self._earlier = {str(f) for t in prior_turns for f in t.get("rests_on") or ()}
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
         if self.shadow is not None:
             self.shadow.start_request(user_prompt, prior_turns=prior_turns)
@@ -2724,6 +2861,16 @@ class CodingAgentRunner:
             "tool_events": tool_events, "thinking": thinking_parts, "round_timings": round_timings, "gen": round_gen_tokens,
             "answered": answered, "said": said, "messages": messages_read, "began": t_wall0,
         }
+
+        def cut_meanwhile() -> Iterator[tuple[str, dict[str, Any]]]:
+            """For the person, once for each cut and each hidden file: something that this run has read is left out now."""
+            met = self.policy.now.met if self.policy.now is not None else {}
+            if new := {f for f, ids in met.items() if ids - self._cut_told}:
+                self._cut_told.update(*met.values())
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": sorted(new), "honest_label": kept_texts.told(new)})
+            if new := (self.policy.now.hid if self.policy.now is not None else set()) - self._cut_told:
+                self._cut_told |= new
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": sorted(new), "honest_label": kept_texts.told_hidden(new)})
 
         def _rel_ms() -> float:
             return round(max(0.0, (time.perf_counter() - t_wall0) * 1000.0), 2)
@@ -2861,6 +3008,7 @@ class CodingAgentRunner:
             if set(left_out) - told_left_out:
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": list(left_out), "honest_label": left_out_text(left_out)})
             told_left_out |= set(left_out)
+            yield from cut_meanwhile()
             for info in getattr(self.policy, "after_edit_told", [])[after_edit_seen:]:
                 after_edit_seen += 1
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "after_edit", "honest_label": after_edit.words(info), "after_edit": info})
@@ -2965,6 +3113,7 @@ class CodingAgentRunner:
                 if set(left_out) - told_left_out:  # the server took less than was reckoned
                     yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": list(left_out), "honest_label": left_out_text(left_out)})
                     told_left_out |= set(left_out)
+                yield from cut_meanwhile()
                 if self._aborted:
                     yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                     break
@@ -3271,10 +3420,11 @@ class CodingAgentRunner:
                     for strm, ln in self._stream_chunks[:40]:
                         yield ("tool_stream", {"round": round_idx, "tool": call["name"], "stream": strm, "chunk": ln[:400]})
                     cid = call_ids[idx_c] if idx_c < len(call_ids) else None
-                    if cid is not None and "tool_call_id" in inspect.signature(self.policy.record_tool_outcome).parameters:
-                        self.policy.record_tool_outcome(call, out, tool_call_id=cid)
+                    sources = self.toolbox.last_sources if idx_c not in left_out else self.toolbox.sources_of(call["name"], call["arguments"], out, (), kept_texts.known(self.kernel))
+                    if cid is not None and isinstance(self.policy, KVOSPolicy):
+                        self.policy.record_tool_outcome(call, out, tool_call_id=cid, sources=sources)
                     else:
-                        self.policy.record_tool_outcome(call, out)
+                        self.policy.record_tool_outcome(call, out, sources=sources)
                     if self.shadow is not None:
                         self.shadow.record_tool_outcome(call, out)
                     rec_span_id = (out.get("span") or {}).get("span_id") if isinstance(out.get("span"), Mapping) else None

@@ -13,13 +13,18 @@ is then sent anew anyway, so the note costs a server's cached beginning nothing.
 """
 from __future__ import annotations
 
-from typing import Any, Collection, Mapping, Optional, Sequence
+import json
+import re
+import time
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
+from kvlink.studio import kept_texts
 
 MOST_NAMES = 3
 WITHHELD = "[This answer is left out here: it was given with a file that is hidden from models now.]"
 UNSURE = " Answers after that are from before KVDeck wrote down what they rest on, so they may still repeat something of it."
+_WILD = re.compile(r"[*?\[]")  # a rule for many files names none
 _READERS = ("read_workspace_file", "read_file", "kv.mount_subdoc")  # tools that give the text of one file
 
 Then = tuple[tuple[str, str, Optional[str]], ...]  # (id of the brick, file, hash of its text; no hash: read with a tool)
@@ -130,16 +135,53 @@ def rests_on(kernel: Any, turns: Sequence[Mapping[str, Any]]) -> list[tuple[froz
     return out
 
 
-def hidden_now(kernel: Any, files: Collection[str], view: Any) -> set[str]:
-    """Those of these files that this view may not see now, also under a name that they got later."""
+def with_files(kernel: Any, turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The turns, each with the files that its answer rests on. A run takes the answers along, and one of these files can be hidden meanwhile."""
+    return [{**t, "rests_on": sorted(files)} if files else t for t, (files, _) in zip(turns, rests_on(kernel, turns))]
+
+
+def kept(text: str, turn: Mapping[str, Any], head: str = "") -> str:
+    """An answer of `with_files` for the talk of a run. `head`: the beginning of the text, which stays in any case."""
+    return kept_texts.Kept(text, [kept_texts.Source(frozenset(turn["rests_on"]), None)], "answer", head) if turn.get("rests_on") else text
+
+
+def hidden_now(kernel: Any, files: Collection[str], view: Any, moved: Collection[str] = ()) -> set[str]:
+    """Those of these files that this view may not see now, also under a name that they got later. `moved` as in `hidden_since`."""
     later = kernel.graph.names_now(files)
-    hidden = set(kernel.hidden_since(view, set(files).union(*later.values())))
+    hidden = set(kernel.hidden_since(view, set(files).union(*later.values()), moved=moved))
     return {f for f in files if f in hidden or later.get(f, set()) & hidden}
 
 
-def without_hidden(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any) -> tuple[list[Mapping[str, Any]], set[str], str]:
+SHOWN = "shown_since"  # in the store: file -> when the person has let models see it
+
+
+def person_showed(kernel: Any, names: Iterable[str]) -> None:
+    """These files were hidden from models until now. Answers from before say that there is no such file, and the model believes itself."""
+    if names := [n for n in names if not _WILD.search(n) and (kernel.workspace_root / n).is_file()]:
+        with kernel._lock:
+            since = json.loads(kernel.time_machine.get_meta(SHOWN) or "{}")
+            kernel.time_machine.set_meta(SHOWN, json.dumps({**since, **dict.fromkeys(names, time.time())}))
+
+
+def hidden_by_name(policy: Mapping[str, Any]) -> set[str]:
+    """What the rules of the person hide under a name of its own."""
+    return {str(r.get("pattern")) for r in policy.get("rules") or () if r.get("mode") == "deny"} | {str(p) for p in policy.get("locked_paths") or ()}
+
+
+def _with_shown(kernel: Any, turns: list[Mapping[str, Any]], view: Any) -> list[Mapping[str, Any]]:
+    """The last answer from before the person showed a file says so, if it goes along. Only files that this view may see now."""
+    news: dict[int, list[str]] = {}
+    for name, at in json.loads(kernel.time_machine.get_meta(SHOWN) or "{}").items() if turns else ():
+        before = [i for i, t in enumerate(turns) if t.get("assistant") not in (None, "", WITHHELD) and float(t.get("timestamp") or t.get("ts") or at) < at]
+        if before and kernel.model_may_see(name, view):
+            news.setdefault(before[-1], []).append(name)
+    return [{**t, "assistant": f"{str(t['assistant']).rstrip()}\n[Since this answer you may see {_named(sorted(news[i]))}. Before, it was hidden from you, "
+             "so what was said until here about what there is can be wrong.]"} if i in news else t for i, t in enumerate(turns)]
+
+
+def without_hidden(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any, tell: bool = True) -> tuple[list[Mapping[str, Any]], set[str], str]:
     """The turns without the answers that rest on a file hidden since; the files behind the others; and a line for the person about what
-    is left out, and about answers after that of which it is not known."""
+    is left out, and about answers after that of which it is not known. `tell`: a model reads them, see `_with_shown`."""
     of = rests_on(kernel, turns)
     behind: set[str] = set().union(*(files for files, _ in of))
     hidden = hidden_now(kernel, behind, view) if behind else set()
@@ -150,5 +192,7 @@ def without_hidden(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any) -
         elif left_out and not whole and t.get("assistant"):
             unsure = UNSURE
         out.append(t)
+    if tell:
+        out = _with_shown(kernel, out, view)
     what = "An earlier answer is" if left_out == 1 else f"{left_out} earlier answers are"
     return out, behind - hidden, f"{what} left out for the model: a file that stood behind is hidden from models now.{unsure}" if left_out else ""

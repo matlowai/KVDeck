@@ -4599,6 +4599,12 @@ class _ReplyMemory:
         made = record["calls"]
         return record if _named_calls(calls[: len(made)], "given_id") == made else None
 
+    def forget(self, call_ids: Collection[str]) -> None:
+        """What led to these calls does not go back to the model any more."""
+        with self._lock:
+            for key in [k for k in self._kept if k[1] in call_ids]:
+                self._drop(key)
+
     def _drop(self, key: tuple[str, str]) -> None:
         if key in self._kept:
             self._chars -= self._kept.pop(key)[0]
@@ -4793,6 +4799,7 @@ class AnthropicAdapter(CloudAdapter):
             int(thinking_budget_tokens) if thinking_budget_tokens is not None else None
         )
         self._memory = _ReplyMemory()
+        self.forget_thinking = self._memory.forget  # when something that the model had read is left out now
         self._limits = OutputLimits(CLAUDE)
 
     def sampling_taken(self, model: str, values: Mapping[str, Any], *, thinking: Optional[bool] = None) -> tuple[dict[str, Any], dict[str, str]]:
@@ -5299,6 +5306,7 @@ class GeminiAdapter(CloudAdapter):
         self.api_version = str(api_version or "v1beta").strip("/")
         self._MODELS_AT = f"{self.api_version}/models"
         self._memory = _ReplyMemory()
+        self.forget_thinking = self._memory.forget  # when something that the model had read is left out now
         self._limits = OutputLimits(GEMINI)
 
     def build_headers(self) -> dict[str, str]:

@@ -392,7 +392,11 @@ def test_an_idle_kvdeck_lets_go_as_soon_as_the_list_changes(two: Any) -> None:
     time.sleep(0.2)  # the folder is watched by then. There is nothing to wait for from outside
     forget(a)
     assert happened.wait(20) and loaded(b) == {"a.txt"}
+    end = time.monotonic() + 20  # b stores a.txt anew after it has told, and until then the old text is still needed there
     a.sync_kv()
+    while two.stored() and time.monotonic() < end:
+        time.sleep(0.05)
+        a.sync_kv()
     assert not two.stored()
 
 

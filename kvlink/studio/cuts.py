@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import bisect
 import collections
+import contextlib
 import hashlib
 import hmac
 import json
@@ -903,6 +904,24 @@ class CutList:
         self.look()
         with self._lock:
             return {r["id"]: r["path"] for r in self._rows}
+
+    def made(self) -> list[tuple[str, str]]:
+        """(when it was made, file) of each cut. A cut that goes along to another name or a copy of the file keeps its moment, not its number."""
+        self.look()
+        with self._lock:
+            return [(repr(r["at"]), r["path"]) for r in self._rows]
+
+    def passages(self, path: str) -> dict[str, str]:
+        """{when it was made: the text that was cut out} of the cuts that still fit this file letter for letter. To compare with, not to show."""
+        found: dict[str, str] = {}
+        with self._lock:
+            rows, key = [r for r in self._rows if r["path"] == path], self._key
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            text, pairs = on_disk(self._files(path)), {}  # type: ignore[misc]
+            for r in rows:
+                if at := self._fits(key, r, text, pairs)[0]:
+                    found[repr(r["at"])] = text[at[0] : at[0] + r["length"]]
+        return found
 
     def let_in(self, path: str, text: str, cut: str = "") -> None:
         """The person saw this text of the file and wants it loaded although this cut does not fit. Only this text, and only

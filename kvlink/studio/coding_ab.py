@@ -26,6 +26,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 
 from kvlink import git_safe
 from kvlink.paths import owner_only
+from kvlink.studio import old_answers
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.agent_policy import (
     CONTEXT_COMPACT_HIGH_WATER,
@@ -684,14 +685,19 @@ class CodingABCoordinator:
             "right_diff": git_diff_snapshot(dir_b),
         }
 
-    def _prior_turns_for_lane(self, lane_key: str) -> list[dict[str, str]]:
-        out: list[dict[str, str]] = []
+    def _prior_turns_for_lane(self, lane_key: str, kernel: Any) -> tuple[list[Mapping[str, Any]], set[str]]:
+        """The earlier questions and answers of this side, without the answers that rest on a file which is hidden there now, and the files
+        behind the others."""
+        out: list[Mapping[str, Any]] = []
         for t in self._session.get("turns") or []:
             lane_rec = t.get(lane_key)
             if isinstance(lane_rec, dict) and lane_rec.get("ok"):
                 turn = as_told({"user": str(t.get("prompt") or ""), "assistant": str(lane_rec.get("final_text") or ""), "receipt": lane_rec})
-                out.append({"user": turn["user"], "assistant": turn["assistant"]})
-        return out
+                files = lane_rec.get("behind")
+                if files is None:  # from before this was noted: the files that its tools name
+                    files = {str(e["path"]) for e in lane_rec.get("tool_events") or () if e.get("path")}
+                out.append({"user": turn["user"], "assistant": turn["assistant"], "receipt": {"behind": sorted(files)}})
+        return old_answers.without_hidden(kernel, old_answers.with_files(kernel, out), kernel.model_view())[:2]
 
     def _run_left_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = DEFAULT_TURN_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
         dir_a = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
@@ -718,8 +724,10 @@ class CodingABCoordinator:
         )
         self._active_left_runner = runner
         try:
-            prior = self._prior_turns_for_lane("left")
+            prior, runner.behind = self._prior_turns_for_lane("left", k_left)
             for ev_name, payload in runner.run(prompt, prior_turns=prior):
+                if ev_name == "done":
+                    payload = {**payload, "behind": sorted(runner.behind)}
                 yield (ev_name, payload)
         finally:
             runner.mailbox.close()
@@ -755,10 +763,10 @@ class CodingABCoordinator:
         )
         self._active_right_runner = runner
         try:
-            prior = self._prior_turns_for_lane("right")
+            prior, runner.behind = self._prior_turns_for_lane("right", k_right)
             for ev_name, payload in runner.run(prompt, prior_turns=prior):
                 if ev_name == "done":
-                    payload = {**payload, "engine": "legacy_builtin"}
+                    payload = {**payload, "engine": "legacy_builtin", "behind": sorted(runner.behind)}
                 yield (ev_name, payload)
         finally:
             runner.mailbox.close()

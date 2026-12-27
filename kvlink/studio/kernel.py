@@ -116,7 +116,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, at_once, full_card, idle_work, line_ends, load_here, loading, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, at_once, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
@@ -193,7 +193,7 @@ from kvlink.studio.primers import (
 )
 from kvlink.voe_controller import UnifiedVoEController
 from kvlink.studio.hidden_marks import born
-from kvlink.studio.hidden_output import HiddenMeanwhile
+from kvlink.studio.hidden_output import CutMeanwhile, HiddenMeanwhile
 from kvlink.studio.time_machine import StudioTimeMachineDB, diff_w0_snapshots
 from kvlink.studio.tool_registry import StudioToolRegistry
 from kvlink.studio.working_memory import WorkingMemoryBoard
@@ -445,8 +445,8 @@ MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden, 
 CUT_NOTICE = "Models do not get this text from now on. It is still in the file."
 CUT_MORE = (
     "Commands that a coding run starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can "
-    "still read it there. Earlier answers, and what tools gave a running conversation, keep it. When the place is edited, the changed lines "
-    "stay hidden too. A cut hides the passage and its changed lines, not the same thing said elsewhere. Cuts belong to the project folder: if you rename the folder, make them again. If a model must never see this text, take it out of the file."
+    "still read it there. What the model has written itself still goes to models. What the page's chat and coding agent had read of it does not, from the next step on. When the place is edited, the changed lines "
+    "stay hidden too. A cut hides the passage and its changed lines, not the same thing said elsewhere. A copy of the project folder begins without your cuts. If a model must never see this text, take it out of the file."
 )
 
 
@@ -2664,10 +2664,10 @@ class StudioKernel:
         interactive_approvals: bool = False,
         gate: Optional[Callable[[str, Mapping[str, Any]], bool]] = None,
         only_tools: Optional[Collection[str]] = None,
-        project_notes: str = "",
+        project_notes: "str | Callable[[], str]" = "",
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode. `gate`: who decides instead of the person.
-        `only_tools`: no other one runs, whatever the model calls. `project_notes`: what the project says to agents, for the model."""
+        `only_tools`: no other one runs, whatever the model calls. `project_notes`: what the project says to agents, for the model (`agent_policy.ProjectNotes`)."""
         self._locks_go_along()
         eff_mode = (
             validate_context_mode(context_mode)
@@ -2725,7 +2725,7 @@ class StudioKernel:
             only_tools=only_tools,
             project_notes=project_notes,
         )
-        prior_turns, runner.behind, _ = old_answers.without_hidden(self, prior_turns, self.model_view(tid))
+        prior_turns, runner.behind, left_out_line = old_answers.without_hidden(self, old_answers.with_files(self, prior_turns), self.model_view(tid))
         self._rests_on_now[tid] = runner.behind
         runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
         runner.toolbox.run.gate = gate
@@ -2747,6 +2747,9 @@ class StudioKernel:
             noted.sent(self.active_bricks if eff_mode == "kv_os" else ())
             if found:
                 yield ("files_found", {**found, "thread_id": tid, **({"session_id": session_id} if session_id is not None else {})})
+            if left_out_line and self._told_left_out.get(tid) != left_out_line:
+                self._told_left_out[tid] = left_out_line
+                yield ("context_relief", {"round": 0, "mode": eff_mode, "action": "left_out", "files": [], "honest_label": left_out_line, "thread_id": tid})
             for ev_name, payload in runner.run(message, prior_turns=stopping.as_told(prior_turns)):
                 if scope is not None and scope.is_cancelled:
                     runner.abort()
@@ -4339,7 +4342,9 @@ class StudioKernel:
         actor: str = "human",
     ) -> dict[str, Any]:
         """Update Layer 1 Guardrails and immediately purge newly denied rows from SQLite catalog & Vault."""
+        was = old_answers.hidden_by_name(self.guardrails.get_policy())
         updated = self.guardrails.update_policy(new_policy, headers=headers, actor=actor)
+        old_answers.person_showed(self, was - old_answers.hidden_by_name(updated))
         self.undo_kept.keep(look=True)
         self.record.look()
         notice = ""
@@ -6231,7 +6236,7 @@ class StudioKernel:
         if only is not None and (more := {str(f) for f in files} - only):
             raise RuntimeError(f"Nothing was sent: {', '.join(map(shown_name, sorted(more)))} would have gone along, and the question did not say so. Ask again.")
         if self.texts_so_far() != since:
-            raise RuntimeError("Nothing was sent: files were forgotten or cut while this request was put together. Ask again.")
+            raise CutMeanwhile("Nothing was sent: files were forgotten or cut while this request was put together. Ask again.")
         if hidden := self.hidden_since(view, files, joined, moved):
             raise HiddenMeanwhile(hidden)
         if takes_own_sampling(adapter):
@@ -6403,6 +6408,8 @@ class StudioKernel:
             return False
         if not self._may_rest_on(b.get("from_files") or (), eff_view):
             return False  # the answer of a tool that read a file which is hidden now
+        if eff_view.principal == "agent" and b.get("known_cuts") is not None and kept_texts.Now(self).of(b.get("from_files") or (), b["known_cuts"]):
+            return False  # or one out of which the person has cut something since
         rel_file = b.get("file") or b.get("source_file")
         ent = self.graph.to_look_at(str(b["id"])) or {
             "id": str(b["id"]),
@@ -16380,7 +16387,8 @@ class StudioKernel:
             raise
         w0_before = self.working_memory.snapshot()
         think_acc: list[str] = []
-        tool_transcript = ""
+        tool_transcript = kept_texts.Transcript()
+        cut_told: set[str] = set()  # cuts during this answer that the person was told of
         read_files: set[str] = set()  # whose text is in the transcript
         found_files: set[str] = set()  # read or found by any tool
         rests_on = self._rests_on_now[tid] = set(behind)  # the files whose text the model had, and those behind the earlier answers that it had
@@ -16464,6 +16472,8 @@ class StudioKernel:
                             "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
                         )
                     before = self.texts_so_far()
+                    now = kept_texts.Now(self)
+                    given = tool_transcript.now(now)  # what the tools gave, without what was cut out since
                     looked: dict[Any, Any] = {}  # each file is looked at once while this attempt is put together (`_looking`)
                     said = (health.get("gpu_metrics") or {}) if use_native_kv and round_idx == attempt == 0 else None
                     room = self.room_for_question(gen_id, named | found_files, chat_view, said, eff_max_tokens) if answerer is None else contextlib.nullcontext()
@@ -16540,7 +16550,7 @@ class StudioKernel:
                             enable_tools=enable_tools and not why_last,
                             view=chat_view,
                             gpu_ids=gpu_ids,
-                            tool_transcript=f"{tool_transcript}\n\n{last_step.ask(why_last)}" if why_last else tool_transcript,
+                            tool_transcript=f"{given}\n\n{last_step.ask(why_last)}" if why_last else given,
                             context_mode="kv_os" if use_native_kv else "legacy",
                             auto_page_turns=eff_auto_page,
                             soul_preset=soul_preset,
@@ -16550,7 +16560,7 @@ class StudioKernel:
                             **so_far,
                         ) if answerer is None else cloud_chat.compose(
                             self, cleaned_msg, answerer, thread_id=tid, view=chat_view, named=named, enable_tools=enable_tools,
-                            tool_transcript=tool_transcript, soul_preset=soul_preset, system_prompt_override=system_prompt_override, **so_far,
+                            tool_transcript=given, soul_preset=soul_preset, system_prompt_override=system_prompt_override, **so_far,
                         )
                     noted.sent(composed["bricks"] if answerer is None else self.active_bricks, mount_info["brick_meta"], composed.get("files"))
                     if answerer is not None:
@@ -16559,6 +16569,9 @@ class StudioKernel:
                     if (line := composed["left_out_line"]) and self._told_left_out.get(tid) != line:
                         self._told_left_out[tid] = line
                         say.append(("card_full", {"text": line}))
+                    if new := {f for f, ids in now.met.items() if ids - cut_told}:
+                        cut_told.update(*now.met.values())
+                        say.append(("card_full", {"text": kept_texts.told(new)}))
                     self._own_work.over(own_work)  # the others find the deck joined and the tables made
                     yield from early
                     early = []
@@ -16628,7 +16641,7 @@ class StudioKernel:
                             if stream_kwargs.get("brick_ids"):
                                 stream = self._opened(reader.watch(stream), last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1, turn=turn, key=gen_id)
                             else:
-                                stream = self._if_it_fits(stream, left_out, composed, cleaned_msg, tool_transcript)
+                                stream = self._if_it_fits(stream, left_out, composed, cleaned_msg, given)
                             if stream is not None:
                                 break
                 turn.give_back()
@@ -16896,7 +16909,7 @@ class StudioKernel:
                         stopping.check()
                         yield ("tool_call", {"name": tname, "arguments": targs})
                         stopping.check()
-                        refusal = None
+                        refusal, known_cuts = None, kept_texts.known(self)
                         if not self._is_chat_tool(tname):
                             refusal = ("unknown_tool", f"Unknown tool: {tname}. This chat reads files, with read_workspace_file, list_workspace_files and grep_code, but changes none and runs no commands.")
                         elif is_ephemeral and not self._runs_in_incognito(tname, targs):
@@ -16917,6 +16930,8 @@ class StudioKernel:
                         tool_calls_log.append({"name": tname, "arguments": targs, "result": tres})
                         read_now = self.in_the_project(files_read_by(tname, targs, tres.get("result"))) if tres.get("ok") else set()
                         found_files |= read_now
+                        [source] = kept_texts.as_asked([kept_texts.Source(frozenset(self.in_the_project(kept_texts.files_of(targs, tres, read_now))), known_cuts)], targs, now)
+                        what = kept_texts.what_ran(tname, targs)
                         left_out.read_again(read_now if tname in fetched.READERS else ())
                         if not is_ephemeral:
                             self._know_again(read_now)
@@ -16959,14 +16974,14 @@ class StudioKernel:
                             t_summary = json.dumps(with_shown_names(raw_payload), ensure_ascii=False)
 
                         if use_native_kv and self._adapter_holds_kv() and not is_ephemeral and not refusal and fetched.goes_as_text(tname, targs, tres):
-                            tool_transcript += fetched.as_text(tname, targs, tres)
+                            loaded = (tres.get("result") or {}).get("loaded")  # then its text is not here but among the loaded files, and that is so after a cut too
+                            tool_transcript += kept_texts.Kept(fetched.as_text(tname, targs, tres), [] if loaded else [source], head=f"\n\n### TOOL RESULT: {tname}\n", what=what)
                             read_files |= read_now - self.loaded_files(chat_view)
                             continue
                         # Stored bricks only for a kept turn's own data; anything else lives in this request's prompt.
                         if not use_native_kv or is_ephemeral or refusal or self._is_ui_tool(tname):
-                            tool_transcript += (
-                                f"\n\n### TOOL RESULT: {tname}\nArgs: {json.dumps(targs)}\nResult: {t_summary}\n"
-                            )
+                            head = f"\n\n### TOOL RESULT: {tname}\n"
+                            tool_transcript += kept_texts.Kept(f"{head}Args: {json.dumps(targs)}\nResult: {t_summary}\n", [source], head=head, what=what)
                             read_files |= read_now
                             continue
 
@@ -17005,6 +17020,7 @@ class StudioKernel:
                                 "tool_name": tname,
                                 "thread_id": tid,
                                 "from_files": sorted(read_now),
+                                "known_cuts": sorted(source.cuts or ()),
                             })
                             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
                             self.bus_revision += 1
@@ -17014,9 +17030,9 @@ class StudioKernel:
                             self.adapter.evict_brick(sup["id"])
                         # Mythos 5.2 deduplication fix: tool result lives ONCE in the mounted T3 brick;
                         # only append a compact pointer in `tool_transcript` (zero duplicate payload!).
-                        tool_transcript += (
+                        tool_transcript += kept_texts.Kept(
                             f"\n\n[Tool Executed: {tname} -> mounted as T3 brick `{t3_ent['id']}` (ttl={ttl}). "
-                            "Use the mounted T3 brick content above to continue answering the user request cleanly.]\n"
+                            "Use the mounted T3 brick content above to continue answering the user request cleanly.]\n", [source], head=f"\n\n### TOOL RESULT: {tname}\n", what=what
                         )
                     if not_run:
                         tool_transcript += f"\n\n[{not_run} more tool calls of that reply were not run: one reply can have {written_calls.MOST_CALLS}. Make them again if you still need them.]\n"
@@ -17032,7 +17048,7 @@ class StudioKernel:
                         if sends > most * 3 // 4:  # a quarter is for what this round and the next one bring
                             why_last = last_step.ROOM
                             if sends > most and not use_native_kv:
-                                tool_transcript = f"\n\n[The first tool results are left out: there is no room for them.]\n{tool_transcript[4 * (sends - most):]}"
+                                tool_transcript.leave_out_first(4 * (sends - most), "\n\n[The first tool results are left out: there is no room for them.]\n")
                     continue
                 break
         except Exception as exc:
@@ -19261,7 +19277,7 @@ class StudioKernel:
                         thr["w0_snapshot"] = self.working_memory.for_model(thr["w0_snapshot"])
                     thr["turns"] = [  # an answer that is left out leaves nothing of its making either
                         {k: v for k, v in t.items() if k in ("id", "user", "assistant", "ts")} if t.get("assistant") == old_answers.WITHHELD else t
-                        for t in old_answers.without_hidden(self, thr.get("turns") or [], eff_view)[0]
+                        for t in old_answers.without_hidden(self, thr.get("turns") or [], eff_view, tell=False)[0]
                     ]
                     for turn in thr["turns"]:
                         rcpt = turn.get("receipt")

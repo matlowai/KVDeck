@@ -29,7 +29,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 
 from kvlink.shown_name import plain_text, shown_name
-from kvlink.studio import agent_runs, stopping
+from kvlink.studio import agent_runs, kept_texts, stopping
 from kvlink.studio.adapters import CloudAdapter
 from kvlink.studio.cloud_models import OPENAI, is_official
 from kvlink.studio.cuts import CutUnclear
@@ -280,9 +280,11 @@ class StudioAgent:
             k.undo_stack = [e for e in k.undo_stack if e.get("who") != mark]
 
     def _notes(self) -> str:
-        """What the project says to agents, as the older agent sends it: AGENTS.md and CLAUDE.md, also from the folders above."""
+        """What the project says to agents, as the older agent sends it: AGENTS.md and CLAUDE.md, also from the folders above. With the files that
+        it is from, so that it is made again when the person cuts something out of one or hides it."""
         k = self.kernel
         self._told_files: set[str] = set()
+        cuts = kept_texts.known(k)
 
         def text(path: Path) -> Optional[str]:
             if not path.is_relative_to(k.workspace_root):
@@ -296,7 +298,11 @@ class StudioAgent:
 
         name = shown_name(k.workspace_root.name)
         where = f"Paths begin in the top folder of the project, and commands run in it: `src/a.py`, not `{name}/src/a.py`."  # else some models put its name in front
-        return where + "\n\n" + render_context_files_section(discover_context_files(k.workspace_root, hidden=k.guardrails.person_hides, cut_text=text)) if self.reads_notes else where
+        if not self.reads_notes:
+            return where
+        notes = where + "\n\n" + render_context_files_section(discover_context_files(k.workspace_root, hidden=k.guardrails.person_hides, cut_text=text))
+        files = frozenset(self._told_files)
+        return kept_texts.Kept(notes, [kept_texts.Source(files, cuts), kept_texts.Source(files, None)])
 
     def _conversation(self, question: str) -> str:
         """The one that goes on, or a new one, open in here only: the page finds the one that it had."""
@@ -317,7 +323,6 @@ class StudioAgent:
             happens.put(("context_relief", {"text": self._untold.pop(0)}))
         answer = stopping.Answer(tid)  # Stop also ends the waiting for a yes
         seen = self._look(tid, answer)
-        notes = self._notes()
         may_ask = k.config_store.get("agent_commands") == "ask"
 
         def work() -> None:
@@ -329,7 +334,7 @@ class StudioAgent:
                 for event in k.run_coding_agent_turn(
                     question, thread_id=tid, max_tokens=max_tokens, timeout_s=NO_END_S, auto_approve_writes=not self.person,
                     auto_approve_commands=not may_ask and not self.person, interactive_approvals=may_ask or self.person,
-                    only_tools=self.only, project_notes=notes,
+                    only_tools=self.only, project_notes=self._notes,
                 ):
                     now = seen.look(*event)
                     for receipt in seen.receipts():
