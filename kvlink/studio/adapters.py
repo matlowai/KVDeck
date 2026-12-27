@@ -1233,6 +1233,11 @@ def without_process_search() -> Iterator[None]:
         _THIS_THREAD.no_search = before
 
 
+# A server that keeps stored files on the SSD too removes its own copy only when it is asked to. Without this the text of a file that was
+# forgotten or hidden stays there. Files that the person registered (`register_kvb3`) are not the server's own, and it leaves them.
+ALSO_ON_DISK = {"delete_files": True}
+
+
 def _read_nvme_disk_usage(nvme_root: Path = DEFAULT_NVME_ROOT, fallback_root: Optional[Path] = None) -> dict[str, Any]:
     """Read configured NVMe storage root (or fallback path in tests) disk capacity & free space."""
     target = nvme_root
@@ -2982,7 +2987,7 @@ class HeliosAdapter:
             self._behind = b"behind itself" in said
         elif status < 400:  # not a server that we know
             self._behind = False
-            self._post_once("/v1/kv/evict", {"brick_ids": [name]}, 10)
+            self._post_once("/v1/kv/evict", {"brick_ids": [name], **ALSO_ON_DISK}, 10)
 
     def _front_name(self, front: str | LateText | JoinedFront) -> str:
         """The part of a handle that says what a brick was stored behind."""
@@ -3114,7 +3119,7 @@ class HeliosAdapter:
             if behind is not None:
                 if st == 200 and not res.get("orig_pos_offset"):  # it did not look at the field, and stored the text behind nothing
                     self._behind = False
-                    self._post_once("/v1/kv/evict", {"brick_ids": [helios_bid]}, 30)
+                    self._post_once("/v1/kv/evict", {"brick_ids": [helios_bid], **ALSO_ON_DISK}, 30)
                     st = 400
                 if st != 200:  # also if no answer came: whatever goes wrong with pieces, behind text it may work
                     if st != 503 or says_no_room(st, str(res)):
@@ -3194,7 +3199,7 @@ class HeliosAdapter:
         front = (payload.get("primer_text") or "") + payload["body_text"]
         st, _ = self._post("/v1/kv/extract", {**payload, "brick_id": helper, "primer_text": front, "body_text": "again " * 80}, timeout=180)
         if st == 200:
-            self._post("/v1/kv/evict", {"brick_ids": [helper]}, timeout=30)
+            self._post("/v1/kv/evict", {"brick_ids": [helper], **ALSO_ON_DISK}, timeout=30)
         return st == 200
 
     def patch_brick(
@@ -3351,7 +3356,7 @@ class HeliosAdapter:
         with self._cache_lock:
             for h in handles:
                 self._found.pop(h, None)
-        st, res = self._post("/v1/kv/evict", {"brick_ids": handles}, timeout=30)
+        st, res = self._post("/v1/kv/evict", {"brick_ids": handles, **ALSO_ON_DISK}, timeout=30)
         if st == 200:
             self.invalidate_cache_ids(handles, retired=True)
         elif st < 500:  # it has refused, and they are as they were
