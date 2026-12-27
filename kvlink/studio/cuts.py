@@ -160,9 +160,9 @@ def list_of(workspace_root: Path, state: Optional[Path], expected: Callable[[], 
     return CutList(state / "cuts" if state else None, f"cuts_{project_name(workspace_root)}", expected, files=lambda name: workspace_root / name, go_on=go_on)
 
 
-def list_for_chat(workspace_root: Path, audit_path: Path) -> "CutList":
-    """The list of the studio, for a program without a studio kernel."""
-    state = state_folder(audit_path)
+def list_for_chat(workspace_root: Path, audit_path: Path, state: Optional[Path] = None) -> "CutList":
+    """The list of the studio, for a program without a studio kernel, and for a kernel that keeps nothing. `state`: a folder that a caller names."""
+    state = state or state_folder(audit_path)
 
     def expected() -> bool:  # the studio notes with its saved sets that there have been cuts
         try:

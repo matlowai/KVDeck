@@ -721,7 +721,9 @@ class StudioKernel:
         self._fronts = bf.FrontStore(self.state_dir / f"fronts_{ws_sha}.json" if auto_persist else None)
         self._cuts_of_a_copy = False  # this folder is a copy for a comparison; its cuts are those of the folder it was copied from
         self._cuts_made = False  # the file of saved sets remembers it, so that a list of cuts that is gone is noticed
-        self._cuts = cuts.list_of(self.workspace_root, self.state_dir if auto_persist else None, lambda: self._cuts_made)
+        # what the person has cut out holds for every kernel of the project, also for one that keeps nothing (`kvdeck chat -p --no-session`)
+        self._cuts = (cuts.list_of(self.workspace_root, self.state_dir, lambda: self._cuts_made) if auto_persist
+                      else cuts.list_for_chat(self.workspace_root, self.guardrails.audit_path, self.state_dir))
         self._files_were: dict[str, tuple[tuple[int, int], int]] = {}  # file -> its number when all files were listed last, and when that was
         self._not_found: set[str] = set()  # names in the rules that fit no file, looked for once under another name
         self._cuts_seen: tuple[int, set[str]] = (self._cuts.version, set(self._cuts.ids()))

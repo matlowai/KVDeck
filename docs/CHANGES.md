@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **What you have cut out of a file stays out with `kvdeck chat -p --no-session` too.** Since this morning such a question could send the passage to the model, because KVDeck did not look at your list of cuts when it was to keep nothing. Questions without `--no-session`, the page and the older agent were not affected.
 - **`kvdeck chat -p` answers with the coding agent of the page.** In our trial with three real bugs, 24 tries each, it needed a quarter of the time (3 minutes against 12, in the middle) and repaired about as many (20 against 19). Four times the older agent ended without having changed anything; this one never did.
   - `--no-tools`, `--tools` and `--exclude-tools` hold whatever the model tries. A name behind `--exclude-tools` that no tool has is refused.
   - What it changed can be taken back in Studio with Undo, if Studio was not open at the time.
