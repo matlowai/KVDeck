@@ -13,6 +13,7 @@ export function stoppedLine(turn) {
   const mark = turn?.receipt?.stopped;
   if (!mark) return "";
   if (mark.note) return mark.note;
+  if (mark.ended) return turn.content ? "KVDeck was closed while this was being written." : "KVDeck was closed before an answer came.";
   const n = mark.files?.length || 0;
   const files = n ? ` · ${n} changed file${n > 1 ? "s stay" : " stays"} changed` : "";
   return (turn.content ? "Stopped" : "Stopped before the first word") + files;

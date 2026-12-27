@@ -38,6 +38,7 @@ class Answer:
         self.id = f"ans_{uuid.uuid4().hex[:12]}"
         self.thread_id = thread_id
         self.over = threading.Event()
+        self.ended = False  # not the person stopped it: KVDeck itself is ending
         self.mailbox = mailbox.Mailbox()  # what the person writes to it while it works
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -110,6 +111,17 @@ class Answers:
             return {"ok": True, "running": False}
         answer.stop()
         return {"ok": True, "running": not answer.over.wait(WAIT_S)}
+
+    def stop_all(self, seconds: float) -> None:
+        """KVDeck is ending. Each answer writes down what it has, and nobody waits longer than `seconds` for all of them."""
+        with self._lock:
+            running = list(self._running.values())
+        for answer in running:
+            answer.ended = True
+            answer.stop()
+        end = time.monotonic() + seconds
+        for answer in running:
+            answer.over.wait(max(0.0, end - time.monotonic()))
 
 
 # What the thread of an answer calls. Without an answer that can be stopped, each does the usual thing.
@@ -203,7 +215,8 @@ def leave_behind(call: Callable[[], Any]) -> Any:
 
 def mark(files: Sequence[str], not_read: Optional[Sequence[str]] = None) -> dict[str, Any]:
     """`not_read`: messages of the person that were waiting for the model's next step."""
-    return {"files": sorted(set(files)), **({"not_read": list(not_read)} if not_read else {})}
+    answer = current()
+    return {"files": sorted(set(files)), **({"ended": True} if answer is not None and answer.ended else {}), **({"not_read": list(not_read)} if not_read else {})}
 
 
 def as_told(turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
@@ -217,6 +230,8 @@ def as_told(turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
 def _told(turn: Mapping[str, Any]) -> dict[str, Any]:
     text = str(turn.get("assistant") or "").rstrip()
     note = "[The person stopped this answer here.]" if text else "[The person stopped this answer before its first word.]"
+    if turn["receipt"]["stopped"].get("ended") or turn["receipt"]["stopped"].get("error"):
+        note = "[This answer broke off here. The person did not stop it.]" if text else "[No answer came to this.]"
     if turn["receipt"]["stopped"].get("files"):
         note = f"{note[:-1]} What it had changed in files stays.]"
     return {**turn, "assistant": f"{text}\n\n{note}".lstrip()}

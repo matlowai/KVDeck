@@ -98,6 +98,9 @@ agent_shell.py:_read
 """
 # No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
 OWN = """
+going_on.py:Line.write
+going_on.py:Lines._take_in
+going_on.py:_started
 adapters.py:_inspect_helios_cgroup
 adapters.py:_parse_cgroup_memory_file
 adapters.py:_read_host_meminfo
@@ -241,6 +244,7 @@ runs_later.py:_named_in
 """
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {
+    "going_on.py:Line.write": 2,
     "record.py:Record._destroy_key": 2, "record.py:Record._key": 2, "record.py:commit_of": 3,
     "adapters.py:_inspect_helios_cgroup": 2, "brick_fronts.py:FrontStore._write": 2, "cockpit_telemetry.py:load_sidecar_telemetry": 5,
     "coding_ab.py:CodingABCoordinator._load_latest_session": 2, "coding_workspace_api.py:scan_project_customizations": 2,

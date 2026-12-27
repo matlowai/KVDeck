@@ -177,6 +177,6 @@ def test_an_old_reading_of_a_card_is_marked_so_that_its_numbers_are_not_shown() 
 def test_the_file_menu_closes_when_a_question_goes_and_ruler_labels_fit_a_phone() -> None:
     app = (ROOT / "studio_v2/app.js").read_text()
     sending = app[app.index("async function streamAssistantReply("):]
-    assert '$("plus-popover")?.classList.add("is-hidden")' in sending[: sending.index("await api.streamChat(")]
+    assert '$("plus-popover")?.classList.add("is-hidden")' in sending[: sending.index("api.streamChat(")]
     phone = (ROOT / "studio_v2/styles/phone.css").read_text()
     assert ".addr-ruler-track .addr-ruler-seg { min-height: 0; }" in phone  # one class loses to the rule for buttons

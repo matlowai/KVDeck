@@ -42,7 +42,7 @@ from kvlink.chimera import (
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.web_server import WebServer
-from kvlink.studio import cloud_chat, definitions, first_place, old_answers, second_look, second_try, stopping, terminals, text_search
+from kvlink.studio import cloud_chat, definitions, first_place, going_on, old_answers, second_look, second_try, stopping, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -354,6 +354,7 @@ class StudioHTTPServer(WebServer):
                 source_spec=eff_mc_source,
                 etm_seed_path=eff_etm_seed,
             )
+        self.lines = going_on.Lines(kernel)  # answers that go on without the page
         self.cockpit_media = CockpitMediaManager()
         self.desk = DeskApi()
         self.pilots = kernel.pilots = Pilots(kernel)
@@ -387,6 +388,7 @@ class StudioHTTPServer(WebServer):
     def shutdown(self) -> None:
         # An open voice socket waits for the browser in a pool thread, and Python waits for that thread before it exits.
         self.pilots.close()
+        self.kernel.answers.stop_all(2.0)
         open_now = list(self.voice_sockets.items())
         for sock, _thread in open_now:
             try:
@@ -1169,6 +1171,35 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(msg)
         self.wfile.flush()
 
+    _line: Optional[going_on.Line] = None
+    _page_gone = False
+
+    @contextlib.contextmanager
+    def _going_on(self, answer: stopping.Answer, body: Mapping[str, Any], kind: str, view: Optional[CallerView] = None) -> Iterator[None]:
+        """What is answered inside goes on without the page. Not for incognito, and not for an agent that asks: their answers end with the line."""
+        if body.get("ephemeral") or body.get("incognito") or view is not None and view.principal != "human" or body.get("lane_id"):
+            yield
+            return
+        self.connection.settimeout(going_on.PAGE_S)
+        with self.server.lines.begin(answer, str(body.get("message") or ""), kind) as self._line:
+            yield
+
+    def _say(self, event_name: str, data: dict[str, Any]) -> None:
+        """One event of an answer: to the page that asked, and to every other one that reads it."""
+        line = self._line
+        if line is not None:
+            line.say(event_name, data)
+        if self._page_gone:
+            return
+        try:
+            self._send_sse(event_name, data)
+        except OSError:
+            if line is None and not stopping.stopped():  # a stopped answer is still written down
+                raise
+            self._page_gone = True
+            with contextlib.suppress(OSError):
+                self.connection.shutdown(socket.SHUT_RDWR)  # a page that wakes up sees that this line is over, and reads the answer anew
+
     # ------------------------------------------------------------------
     # HEAD Routes (RFC 9110 metadata-only probes for protected media)
     # ------------------------------------------------------------------
@@ -1396,7 +1427,27 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass  # the state is still shown; the next question looks again
             view = self._resolve_caller_view(qs)
-            self.send_json(200, self.kernel.get_state(actor=view.principal, view=view))
+            running = {"running": self.server.lines.running()} if view.principal == "human" else {}
+            self.send_json(200, {**self.kernel.get_state(actor=view.principal, view=view), **running})
+            return
+
+        if path == "/api/studio/answers/follow":  # a running answer from its beginning, for a page that did not ask it or was loaded again
+            if self._resolve_caller_view(qs).principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            line = self.server.lines.follow((qs.get("id") or [""])[0])
+            if line is None:
+                self.send_json(404, {"ok": False, "error": "This answer is not running any more.", "code": "NOT_RUNNING"})
+                return
+            self.connection.settimeout(going_on.PAGE_S)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            with contextlib.suppress(OSError):  # this page has gone as well
+                for ev_name, payload in line.follow():
+                    self._send_sse(ev_name, payload)
             return
 
         if path == "/api/studio/events" or path == "/api/studio/v1/events":
@@ -5179,7 +5230,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")):
+            with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")) as answer, self._going_on(answer, body, "coding_agent"):
                 self._handle_streaming_coding_agent(body)
             return
 
@@ -5518,7 +5569,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/studio/chat":
-            with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")):
+            with self.kernel.answers.begin(str(body.get("thread_id") or self.kernel.active_thread_id or "")) as answer, self._going_on(answer, body, "chat", view=view):
                 self._handle_streaming_chat(body, view=view)
             return
 
@@ -5655,10 +5706,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 auto_approve_commands=bool(body.get("auto_approve_commands", False)),
                 interactive_approvals=bool(body.get("interactive_approvals", False)),
             ):
-                self._send_sse(ev_name, payload)
+                self._say(ev_name, payload)
         except Exception as e:
-            self._send_sse("error", {"error": str(e)})
-            self._send_sse("done", {"ok": False})
+            self._say("error", {"error": str(e)})
+            self._say("done", {"ok": False})
 
     def _handle_streaming_ab_run(self, body: dict[str, Any]) -> None:
         self.send_response(200)
@@ -5829,12 +5880,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     self.kernel._persist_thread_context(tid)
 
                 if reply_think:
-                    self._send_sse("think", {"delta": reply_think})
+                    self._say("think", {"delta": reply_think})
                 if reply_content:
-                    self._send_sse("content", {"delta": reply_content})
+                    self._say("content", {"delta": reply_content})
                 if res.get("notice"):  # the page shows this event's text as a line under the answer
-                    self._send_sse("card_full", {"text": res["notice"]})
-                self._send_sse(
+                    self._say("card_full", {"text": res["notice"]})
+                self._say(
                     "done",
                     {
                         "ok": not res.get("broke_off") and "stopped" not in receipt,
@@ -5847,8 +5898,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 from kvlink.studio.cloud_providers import redact_secrets
 
-                self._send_sse("error", {"error": redact_secrets(str(e))})
-                self._send_sse("done", {"ok": False})
+                self._say("error", {"error": redact_secrets(str(e))})
+                self._say("done", {"ok": False})
             return
 
         raw_backend_override = body.get("backend_url_override")
@@ -5889,14 +5940,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 ephemeral=is_ephemeral,
                 **({"answerer": answerer} if answerer is not None else {}),
             ):
-                try:
-                    self._send_sse(ev_name, payload)
-                except OSError:  # the page has gone; a stopped answer is still written down
-                    if not stopping.stopped():
-                        raise
+                self._say(ev_name, payload)
         except Exception as e:
-            self._send_sse("error", {"error": str(e) if answerer is None else cloud_chat.in_words(answerer, e)})
-            self._send_sse("done", {"ok": False})
+            self._say("error", {"error": str(e) if answerer is None else cloud_chat.in_words(answerer, e)})
+            self._say("done", {"ok": False})
 
 
 def create_server(

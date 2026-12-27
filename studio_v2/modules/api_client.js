@@ -685,9 +685,24 @@ export const api = {
       throw new Error(txt || `Chat request failed with HTTP ${resp.status}`);
     }
 
+    await this.readAnswer(resp, handlers, codingAgent);
+  },
+
+  /** A running answer from its beginning: the page was loaded again, or another one has asked. False: it has ended. */
+  async followAnswer(id, handlers = {}, codingAgent = false) {
+    const resp = await authFetch(`/api/studio/answers/follow?id=${encodeURIComponent(id)}`, { headers: buildHeaders(false), cache: "no-store", signal: handlers.signal });
+    if (resp.status === 404) return false;
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status} while reading the running answer`);
+    await this.readAnswer(resp, handlers, codingAgent);
+    return true;
+  },
+
+  /** Its events, until the last one. An error if the line is cut before that. */
+  async readAnswer(resp, handlers, codingAgent) {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let last = false;
 
     const dispatchBlock = (block) => {
       const lines = block.split(/\r?\n/);
@@ -708,6 +723,7 @@ export const api = {
       } catch {
         payload = { raw: dataLines.join("\n") };
       }
+      if (eventName === "done") last = true;
       for (const [name, said] of codingAgent ? agentEvent(eventName, payload) : [[eventName, payload]]) handlers.onEvent?.(name, said);
     };
 
@@ -725,6 +741,7 @@ export const api = {
     if (buffer.trim()) {
       dispatchBlock(buffer);
     }
+    if (!last) throw new TypeError("network error: the line was cut before the end of the answer");
   },
 
   subscribeEvents({ afterCursor = 0, sessionId = null, onEvent = () => {}, onStatus = () => {} } = {}) {

@@ -197,7 +197,8 @@ def test_nobody_else_answers_when_it_cannot(studio: Studio, near: Model, far: Mo
     assert "not connected" in error() and far.asked == []
     manager.update_config({"provider": provider, "api_key": f"secret-of-{provider}", "base_url": "http://127.0.0.1:9" + CHOICES[who][2]})
     assert "could not be reached" in error()
-    assert studio.turns(studio.thread) == []
+    turn, = studio.turns(studio.thread)  # the question is kept, once, and without an answer
+    assert (turn["user"], turn["assistant"]) == ("Hello?", "") and "could not be reached" in turn["receipt"]["stopped"]["error"] and "secret-of" not in str(turn)
 
 
 def test_a_model_that_is_not_known_or_not_chosen_by_a_person(studio: Studio, near: Model, far: Model) -> None:

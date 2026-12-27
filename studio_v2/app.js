@@ -10,6 +10,7 @@ import { createCloudProvidersUiController } from "./modules/cloud_providers_ui.j
 import { createCommandPaletteController } from "./modules/command_palette.js";
 import { createMemoryLabController } from "./modules/door_memory.js";
 import { createVoiceStageController } from "./modules/door_voice.js";
+import { createComeBack } from "./modules/come_back.js";
 import { createFirstPlace } from "./modules/first_place.js";
 import { createGuardrailsController } from "./modules/guardrails_panel.js";
 import { createInspectorDrawerController } from "./modules/inspector_drawer.js";
@@ -180,6 +181,17 @@ const stopper = createStopper({
   onChange: () => syncComposerButtons(),
   isSpeaking: () => state.voiceOrbState === "speaking",
   silence: () => voiceStage?.triggerBargeIn("studio_v2_stop"),
+});
+const comeBack = createComeBack({
+  state,
+  join: joinAnswer,
+  land: landAtLast,
+  putBack(question) {
+    const input = $("chat-input");
+    if (!input || input.value.trim()) return;
+    input.value = question;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  },
 });
 let challengeDrawer = null;
 let sigkvCtrl = null;
@@ -403,11 +415,12 @@ function renderChatMessages({ stay = false } = {}) {
       const readAgain = [t.receipt?.second_reader?.note, t.receipt?.after_edit?.note].filter(Boolean).join(" ");
       const who = t.streaming ? "" : answeredLine(t, mixed);
       const whoLine = who ? `<div class="msg-meta-line msg-who">${escapeHtml(who)}</div>` : "";
-      const stopped = stoppedLine(t) || t.trouble?.text || "";
+      const trouble = t.trouble || (t.receipt?.stopped?.error ? troubleOf(t.receipt.stopped.error, { server: serverAddress() }) : null);
+      const stopped = trouble?.text || stoppedLine(t);
       const askAgain = stopped && !t.content && state.chatTurns[idx - 1]?.role === "user"
         ? `<button type="button" class="msg-act-btn" data-ask-again="edit" data-idx="${idx}">Edit question</button><button type="button" class="msg-act-btn" data-ask-again="send" data-idx="${idx}">Send again</button>`
         : "";
-      const stoppedRow = stopped ? `<div class="msg-meta-line msg-stopped${t.trouble ? " is-trouble" : ""}"${t.trouble?.raw ? ` title="${escapeHtml(t.trouble.raw)}"` : ""}><span>${escapeHtml(stopped)}</span>${askAgain}</div>` : "";
+      const stoppedRow = stopped ? `<div class="msg-meta-line msg-stopped${trouble ? " is-trouble" : ""}"${trouble?.raw ? ` title="${escapeHtml(trouble.raw)}"` : ""}><span>${escapeHtml(stopped)}</span>${askAgain}</div>` : "";
       const sourceLine = readAgain ? `<div class="msg-meta-line">${escapeHtml(readAgain)}</div>` : "";
       const renderedBody = answerBody(t);
       return `
@@ -434,6 +447,21 @@ function renderChatMessages({ stay = false } = {}) {
     .join("");
   host.scrollTop = stay ? at : host.scrollHeight;
   for (const box of host.querySelectorAll(".msg-row:last-child .msg-think[open] pre")) box.scrollTop = box.scrollHeight;
+}
+
+/** The last question at the top of the view, with its answer below it. */
+function landAtLast() {
+  const host = $("chat-messages");
+  const row = [...(host?.querySelectorAll(".msg-row.is-user") || [])].at(-1);
+  if (row) host.scrollTop += row.getBoundingClientRect().top - host.getBoundingClientRect().top - 12;
+}
+
+/** An answer that is running without this page: another one has asked, or this one was loaded again. */
+function joinAnswer(answer) {
+  state.chatTurns = state.chatTurns.filter((t) => !t.cut);
+  const assistantTurn = ensureTurnSwipes({ id: `a_${answer.id}`, role: "assistant", content: "", think: "", streaming: true, receipt: null });
+  state.chatTurns.push({ id: `u_${answer.id}`, role: "user", content: answer.question }, assistantTurn);
+  streamAssistantReply(answer.question, assistantTurn, { join: answer });
 }
 
 const voiceRecordings = createVoiceRecordings({
@@ -538,8 +566,8 @@ function toggleEphemeralMode() {
   }
   renderChrome();
   const msg = state.ephemeralMode
-    ? "Incognito ON (turns will not be persisted to thread history or episodic memory)"
-    : "Incognito OFF (turns persist to active thread)";
+    ? "Incognito is on. KVDeck keeps nothing of this chat, and an answer ends when you close the page."
+    : "Incognito is off. The conversation is kept again.";
   a11yCtrl?.announceLive(msg);
   showToast(msg);
 }
@@ -564,30 +592,35 @@ function agentWaits() {
   return state.ephemeralMode ? ". It does not work in an incognito chat" : `. It works with the local model only, so here ${modelLabel(state)} answers as before`;
 }
 
-/** `fresh`: a new request. The model is asked first where it belongs. */
-async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) {
+/** `fresh`: a new request. The model is asked first where it belongs. `join`: nothing is asked, this running answer is read. */
+async function streamAssistantReply(msg, assistantTurn, { fresh = false, join = null } = {}) {
   const allowNative = Boolean(state.capabilities?.features?.["kv.native_mount"]?.verified);
   const reqIncognito = Boolean(state.ephemeralMode);
   const streamThreadId = state.studioState?.activeThreadId || assistantTurn.threadId || null;
   const isMultiSwipe = Array.isArray(assistantTurn.swipes) && assistantTurn.swipes.length > 1;
   const choice = choiceOf(state);
   let agent = false;
+  let answerId = "";
   state.chatStreaming = true;
   $("plus-popover")?.classList.add("is-hidden"); // the menu of the question that has gone
   $("btn-composer-plus")?.setAttribute("aria-expanded", "false");
   const run = stopper.begin();
-  Object.assign(assistantTurn, { askedAt: Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null, answerWith: "", trouble: null });
+  Object.assign(assistantTurn, { askedAt: join ? join.since * 1000 : Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null, answerWith: "", trouble: null });
   renderChatMessages();
   const clock = setInterval(() => renderLiveAnswer(assistantTurn), 1000); // the time goes on, also when no word comes
 
   try {
+    if (fresh) comeBack.asks(msg);
     if (fresh) await firstPlace.before(msg, run);
     if (stopper.ending()) throw new Error("Stopped");
-    agent = state.codingAgentMode && !choice && !reqIncognito; // it works with the local model, and its answers are kept
+    agent = join ? join.kind === "coding_agent" : state.codingAgentMode && !choice && !reqIncognito; // it works with the local model, and its answers are kept
     assistantTurn.answerWith = agent ? "The coding agent" : choice && (chosenModel(state).name || modelLabel(state));
     if (!choice && !agent) sigkvCtrl?.syncComposerStreamingMode(true); // only the local model can be steered while it thinks
     renderChatMessages();
-    await api.streamChat(
+    const ask = join ? (_what, handlers) => (handlers.onNamed(join.id), api.followAnswer(join.id, handlers, agent).then((there) => {
+      if (!there) state.chatTurns = state.chatTurns.filter((t) => !t.id?.endsWith(`_${join.id}`)); // it has just ended, and stands in the conversation
+    })) : (what, handlers) => api.streamChat(what, handlers);
+    await ask(
       {
         message: msg,
         contextMode: reqIncognito ? "legacy" : state.policyMode,
@@ -600,7 +633,11 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) 
       },
       {
         signal: run.signal,
-        onNamed: run.named,
+        onNamed(id) {
+          answerId = id || "";
+          run.named(id);
+          comeBack.named(id, msg);
+        },
         onEvent(evName, payload) {
           if (evName === "inline_commands") {
             const failed = (payload.actions || []).filter((a) => !a.ok);
@@ -687,6 +724,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) 
               inspector?.renderEffectiveConfig();
             }
             renderChatMessages();
+            comeBack.ended(Boolean(assistantTurn.content));
             if (assistantTurn.receipt?.stopped) {
               a11yCtrl?.announceLive(stoppedLine(assistantTurn));
               return;
@@ -705,7 +743,12 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false } = {}) 
     );
   } catch (err) {
     assistantTurn.streaming = false;
-    assistantTurn.localOnly = reqIncognito || !run.kept();
+    const cut = Boolean(answerId) && !reqIncognito && !run.note() && !stopper.ending() && !err.status; // KVDeck keeps the question, and may still be answering
+    assistantTurn.localOnly = !cut && (reqIncognito || !run.kept());
+    if (cut) {
+      comeBack.cut(answerId);
+      for (const t of state.chatTurns.slice(Math.max(0, state.chatTurns.indexOf(assistantTurn) - 1))) t.cut = !t.serverTurnId;
+    }
     if (run.note() || stopper.ending()) assistantTurn.receipt = { stopped: { note: run.note() } };
     else assistantTurn.trouble = troubleOf(err.message, { server: serverAddress() });
     ensureTurnSwipes(assistantTurn);
@@ -1195,7 +1238,8 @@ async function refreshLightState() {
   appliedRead = request;
   state.capabilities = caps;
   state.studioState = takeNotices(st);
-  if (reconcileHistory(state)) renderChatMessages();
+  const changed = reconcileHistory(state);
+  if (changed) renderChatMessages();
   if (eff) state.effectiveConfig = eff;
   if (topo) {
     state.topology = topo;
@@ -1213,6 +1257,7 @@ async function refreshLightState() {
   kvCoreWizard?.updateContextWrapBanner();
   layoutModes?.renderProjectRail();
   overviewHud?.refresh().catch(() => {});
+  comeBack.look({ changed });
 }
 
 async function refreshCoreAndEvents() {
@@ -1375,6 +1420,7 @@ async function bootstrap(first = true) {
     webmcp?.loadCockpit().catch(() => {});
     webmcp?.loadActions().catch(() => {});
     startSse();
+    comeBack.look({ changed: true });
   } catch (err) {
     startLater(err, () => bootstrap(false), { first, say: (text) => showToast(text, true) });
     return;
