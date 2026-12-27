@@ -554,11 +554,15 @@ class Pilots(Work):
             steps = self._steps(agent)
             return "\n".join(f"- {s['id']}: {s['label']}" for s in steps) or "There is nothing to take back.", {"steps": steps}
         if action == "undo":
+            step = self._step(agent, str(a.get("id") or ""))
+            said = self._said_of(agent, step, self.view(agent))
             with self.k.steps_of_an_agent(by=agent.name, who=who, aside=False):
-                res = self.k.undo_event(self._step(agent, str(a.get("id") or ""))["id"], actor="human")
+                res = self.k.undo_event(step["id"], actor="human")
             if not res.get("ok"):
                 raise No(str(res.get("error") or "There is nothing to take back."))
-            return f"Taken back: {res['label']}.", {"id": res["undone_id"]}
+            for words, names in (("Not loaded", res["not_loaded"]), ("Not taken back", res["stays"])):
+                said += f". {words}: {self._names_for(agent, names)}" if names else ""
+            return f"Taken back: {said}{'. The next Undo brings back what stood there' if res['brings_back'] else ''}.", {"id": res["undone_id"]}
         if action == "conversations":
             return self._conversations(agent)
         if action.endswith("_conversation"):
@@ -742,7 +746,7 @@ class Pilots(Work):
         was = bool(there.get("pinned"))
         self.k.pin_brick(str(there["id"]), pinned=on)
         if was != on:
-            self.k._push_undo("kv_pin", f"{'Pinned' if on else 'Unpinned'} {path}", {"brick_id": str(there["id"]), "pinned": was})
+            self.k._push_undo("kv_pin", f"{'Pinned' if on else 'Unpinned'} {path}", {"brick_id": str(there["id"]), "pinned": was}, [path])
         return f"{shown_name(path)} {'stays loaded, also when the card is full' if on else 'can leave a full card again'}.", {"path": path, "pinned": on}
 
     def _stop_one(self, who: str, wanted: str) -> tuple[str, dict[str, Any]]:

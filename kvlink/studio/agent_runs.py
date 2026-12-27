@@ -21,7 +21,7 @@ import urllib.parse
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink import git_safe
 from kvlink.folder_walk import walk_place
@@ -117,6 +117,9 @@ def _files_of(step: Mapping[str, Any]) -> dict[str, str]:
 
 def _as_text(data: Optional[bytes]) -> Optional[str]:
     return None if data is None or b"\0" in data[:4096] else data.decode("utf-8", errors="replace")
+
+
+IN_GIT = "what git itself keeps"  # among what Undo cannot take back, beside names of files
 
 
 def _some(names: Collection[str], most: int = 2) -> str:
@@ -433,7 +436,7 @@ class AgentRuns:
             k.shelf.add(f"Command {' '.join(command.split())[:60]}", over)
         if run is not None:
             if git:
-                left.append("what git itself keeps")
+                left.append(IN_GIT)
             run.not_back += [f for f in dict.fromkeys(left) if f not in run.not_back]
             self._name_them(run)
 
@@ -609,14 +612,19 @@ class AgentRuns:
             files = self._changes(run.id)[0] if run is not None else {}
             return self._as_before(files, self._rights(files))
 
-    def what_changed(self, run_id: str, aside: bool = True) -> str:
-        """One line for the person. Empty if the run changed nothing. Without `aside`: nothing of what a command made and Git ignores."""
+    def what_changed(self, run_id: str, aside: bool = True, hears: Optional[Callable[[str], bool]] = None) -> str:
+        """One line for the person. Empty if the run changed nothing. Without `aside`: nothing of what a command made and Git ignores.
+        `hears`: for an agent, which files it may be told of. The others are left out."""
         with self.kernel._lock:
             files, _ = self._changes(run_id)
             run = self._ended.get(run_id) or self._now.get(run_id)
             left, now = self._left(run_id), self._rights(files)
             files = {f: row for f, row in files.items() if f not in self._as_before(files, now)}
         new = [f for f, (was, mark, _) in files.items() if was is None and mark]
+        against = list(run.against) if run else []
+        if hears is not None:
+            files, left, against = {f: row for f, row in files.items() if hears(f)}, [f for f in left if f == IN_GIT or hears(f)], [f for f in against if hears(f)]
+            new = [f for f in new if f in files]
         if not aside:
             with self.kernel._lock:
                 waiting = self._waiting()
@@ -634,8 +642,8 @@ class AgentRuns:
         if not parts and not left:
             return ""
         said = f"The agent {', '.join(parts[:-1])}{' and ' if len(parts) > 1 else ''}{parts[-1]}." if parts else "The agent ran commands."
-        if run and run.against:
-            said += f" A command wrote {_some(run.against)}, where a rule of yours keeps agents out."
+        if against:
+            said += f" A command wrote {_some(against)}, where a rule of yours keeps agents out."
         if left:
             said += f" Undo cannot take back {_some(left)}."
         return said

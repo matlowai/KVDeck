@@ -2241,6 +2241,7 @@ class StudioKernel:
                 "active_lens_id": prev_lens,
                 "headroom_staged": prev_staged,
             },
+            [rel_posix],
         )
         self.emit("state_sync", {"reason": "headroom_promoted", "path": rel_posix, "tier": tier})
         return {
@@ -4709,7 +4710,8 @@ class StudioKernel:
         finally:
             self._doing.quiet = False
 
-    def _push_undo(self, kind: str, label: str, revert_data: dict[str, Any]) -> dict[str, Any]:
+    def _push_undo(self, kind: str, label: str, revert_data: dict[str, Any], files: Optional[Iterable[str]] = None) -> dict[str, Any]:
+        """`files`: those that the label names, for what agents get to see of it. None: the step does not say it. Steps that write files name them themselves."""
         if by := getattr(self._doing, "by", ""):
             label = f"{label} ({by})"
         ev = {
@@ -4720,6 +4722,8 @@ class StudioKernel:
             "revert": revert_data,
             "reverted": False,
         }
+        if files is not None:
+            ev["files"] = list(files)
         if kind in ("kv_mount", "kv_evict") and getattr(self._doing, "agent", False):
             ev["aside"] = True
         if run := getattr(self._doing, "run", ""):
@@ -5070,7 +5074,7 @@ class StudioKernel:
                 if e["id"] == rev.get("undid"):  # the Undo of an agent is taken back: the step stands again
                     e["reverted"] = False
             if back is not None:
-                self._push_undo(back[0], f"Undo of: {target['label']}", {**back[1], "undid": target["id"]})
+                self._push_undo(back[0], f"Undo of: {target['label']}", {**back[1], "undid": target["id"]}, target.get("files"))
             elif unknown:
                 self._push_undo("multi_file_commit", f"What stood in {second_try._names(unknown)} before Undo", {
                     "files": [{"path": rel, "previous_bytes": now} for rel, now in unknown.items()],
@@ -5081,7 +5085,7 @@ class StudioKernel:
         more = ". The next Undo brings back what stood there" if unknown else f". Not loaded: {', '.join(map(shown_name, missed))}" if missed else ""
         if target.get("left"):
             more += f". Not taken back: {agent_runs._some(target['left'])}"
-        return {"ok": True, "undone_id": target["id"], "label": target["label"] + more}
+        return {"ok": True, "undone_id": target["id"], "label": target["label"] + more, "not_loaded": missed, "stays": list(target.get("left") or ()), "brings_back": bool(unknown)}
 
     def _way_back(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]]) -> Optional[tuple[str, dict[str, Any]]]:
         """The step by which what stands before an Undo comes back. None: this kind only brings something back itself, or has no such step."""
@@ -6346,6 +6350,11 @@ class StudioKernel:
     def _may_rest_on(self, files: Collection[str], view: CallerView) -> bool:
         """Whether this view may see all these files, also under the names that they got later."""
         return all(self.is_path_visible_in_view(f, view) for f in (set(files).union(*self.graph.names_now(files).values()) if files else ()))
+
+    def may_be_named(self, files: Collection[str], view: CallerView) -> bool:
+        """Whether something said of these files earlier can be shown with their names: all are there now, if only under a newer name, and seen by this view."""
+        newer = self.graph.names_now(files) if files else {}
+        return self._may_rest_on(files, view) and all(newer.get(f) or (self.workspace_root / f).is_file() for f in files)
 
     def _brick_visible(self, b: Mapping[str, Any], eff_view: CallerView) -> bool:
         """Whether this view may see a brick that is not the map of names."""
@@ -9283,6 +9292,7 @@ class StudioKernel:
                 "kv_mount",
                 f"Mounted {rel_posix} ({tier})",
                 {"active_bricks": [bf.copy_of(b) for b in self.active_bricks], "vault_bricks": bf.copy_of(self.vault_bricks)},
+                [rel_posix],
             )
             if tier == "T2":
                 for b in self.active_bricks:
@@ -9679,7 +9689,7 @@ class StudioKernel:
         finally:
             self._doing.quiet = quiet
             if [b["id"] for b in self.active_bricks] != had:
-                self._push_undo("kv_mount", label, before)
+                self._push_undo("kv_mount", label, before, [])
                 self._note_deck()
                 self.emit("state_sync", {"reason": "files_loaded", "bus_revision": self.bus_revision})
         return done
@@ -9749,6 +9759,7 @@ class StudioKernel:
                 "kv_mount",
                 f"Mounted subdoc {rel_posix} [{slice_label}] ({tier})",
                 {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
+                [rel_posix],
             )
             if tier == "T2":
                 for b in self.active_bricks:
@@ -9817,7 +9828,7 @@ class StudioKernel:
                 if any(self._cuts.touches(n) for n in self._cut_names(recalled)) and not recalled.get("cut_here_only"):
                     self._put_anew(recalled, self._made_anew(recalled))
                 if undo:
-                    self._push_undo("kv_mount", f"Put back {recalled.get('title', entity_id)}", self._bricks_snapshot())
+                    self._push_undo("kv_mount", f"Put back {recalled.get('title', entity_id)}", self._bricks_snapshot(), _files_itself(recalled) or None)
                 self.vault_bricks.pop(entity_id, None)
                 recalled.pop("aside", None)
                 self._touch([entity_id])
@@ -10036,6 +10047,7 @@ class StudioKernel:
                 "kv_evict",
                 f"Evicted {target.get('title', target['id'])}",
                 {"active_bricks": copy.deepcopy(self.active_bricks), "vault_bricks": copy.deepcopy(self.vault_bricks)},
+                _files_itself(target) or None,
             )
             self._stay.discard(target["id"])
             self.active_bricks = [b for b in self.active_bricks if b["id"] != target["id"]]
@@ -10198,7 +10210,7 @@ class StudioKernel:
                 return {"ok": False, "error": f"Nothing was cut. {why}", "code": "CANNOT_BE_CUT"}
             except (OSError, RuntimeError) as why:
                 return {"ok": False, "error": f"Nothing was cut, because the list of cuts cannot be used: {why}", "code": "NOT_POSSIBLE"}
-            self._push_undo("kv_excise", f"Excised chars {a}..{b} from {rel_posix}", {**undo, "cut_ids": [noted["id"]] if noted["new"] else []})
+            self._push_undo("kv_excise", f"Excised chars {a}..{b} from {rel_posix}", {**undo, "cut_ids": [noted["id"]] if noted["new"] else []}, [rel_posix])
             loaded = [str(x["id"]) for x in self._loaded_with([name])]
             late = self._after_noting(name, whole)
             also = self._also_in(whole[a:b])
@@ -10276,7 +10288,7 @@ class StudioKernel:
                     return {"ok": False, "error": str(why), "code": "CANNOT_BE_CUT"}
                 except (OSError, RuntimeError):
                     pass  # the list is damaged or cannot be written; the answer says so
-            self._push_undo("kv_excise", f"Excised chars {s}..{e} from {target.get('title', brick_id)}", undo)
+            self._push_undo("kv_excise", f"Excised chars {s}..{e} from {target.get('title', brick_id)}", undo, _files_itself(target) or None)
             if noted:
                 late = self._after_noting(name, whole, brick_id)
                 target = next((b for b in self.active_bricks if b["id"] == brick_id), target)
@@ -10389,7 +10401,7 @@ class StudioKernel:
             order = [b["id"] for b in self.active_bricks]
             changed = order != before
             if changed:
-                self._push_undo("kv_reorder", "Rearranged the bricks", undo)
+                self._push_undo("kv_reorder", "Rearranged the bricks", undo, [])
                 self.bus_revision += 1
                 self._update_active_lens_membership()
         sync_res: dict[str, Any] = {}
@@ -10447,7 +10459,7 @@ class StudioKernel:
             place += sum(1 for b in rest if self._is_auto_anchor(b))
             self.active_bricks = self._order_bricks_by_laws(rest[:place] + [new] + rest[place:])
             self.undo_stack = undo_events
-            self._push_undo("kv_mount", f"Swapped {old.get('title', old_id)} for {new.get('title', new_id)}", undo)
+            self._push_undo("kv_mount", f"Swapped {old.get('title', old_id)} for {new.get('title', new_id)}", undo, [*_files_itself(old), *_files_itself(new)] if _files_itself(old) and _files_itself(new) else None)
             self.bus_revision += 1
             self._update_active_lens_membership()
         sync_res = self._try_sync_kv_nonfatal()
@@ -10950,7 +10962,7 @@ class StudioKernel:
             in_memory = sum(b.get("residency") == "RAM_WARM" for b in here)
         self._save_persisted_vault()
         text = (text or full_card.moved_text(in_memory, len(here) - in_memory)) + more
-        ev = self._push_undo("kv_room", text, {"ids": list(ids)})
+        ev = self._push_undo("kv_room", text, {"ids": list(ids)}, [])
         line = {"text": text, "undo_event_id": ev["id"]}
         self.room_told.append(line)
         self.emit("card_full", line)

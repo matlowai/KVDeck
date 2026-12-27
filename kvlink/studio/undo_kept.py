@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 SHARE = 100
-KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen", "run_kept", "who", "head")
+KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "run", "run_seen", "run_kept", "who", "head", "files")
 FILES = ("file_write", "multi_file_commit", "file_split")
 DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
 PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete", "thread_delete", "thread_rename", "thread_open", "kv_pin")
@@ -183,7 +183,7 @@ class UndoKept:
 
     def _row(self, e: Mapping[str, Any], texts: dict[str, bytes]) -> str:
         kind, rev = e["kind"], e["revert"]
-        out = {key: e[key] for key in KEYS if e.get(key)}
+        out = {key: e[key] for key in KEYS if e.get(key) or key == "files" and key in e}
         if e.get("lost"):
             return json.dumps(out)
 
@@ -313,7 +313,7 @@ class UndoKept:
             return [back(v) for v in value] if isinstance(value, list) else value
 
         e = {"id": str(said["id"]), "kind": str(said["kind"]), "label": str(said["label"]), "ts": float(said["ts"]), "reverted": False, "revert": {}}
-        e.update({key: said[key] for key in KEYS if said.get(key)})
+        e.update({key: said[key] for key in KEYS if said.get(key) or key == "files" and key in said})
         if e.get("lost"):
             return e
         rev = e["revert"] = back(said["revert"])
