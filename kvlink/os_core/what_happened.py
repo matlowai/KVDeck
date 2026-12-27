@@ -46,18 +46,27 @@ class WhatHappened:
             self.changed[path] = "new" if what == "changed" and before == "new" else "changed" if what == "new" and before == "deleted" else what
 
     def takes(self, ev: Mapping[str, Any]) -> None:
+        """The second name of each tool is that of Studio's agent (`studio_agent`)."""
         if ev.get("type") != "tool_result":
             return
         self.tools += 1
-        res = ev.get("result") if isinstance(ev.get("result"), Mapping) else {}
-        for key, what in (("created_files", "new"), ("refreshed_files", "changed"), ("deleted_files", "deleted")):
-            for path in res.get(key) or ():
+        tool, res = ev.get("tool"), ev.get("result") if isinstance(ev.get("result"), Mapping) else {}
+        after = res.get("rescan") or {}  # Studio: the look at the folder after a command
+        for paths, what in (
+            (res.get("created_files") or after.get("created"), "new"),
+            (res.get("refreshed_files") or [c["path"] for c in after.get("changed") or () if c["path"] not in after["created"]], "changed"),
+            (res.get("deleted_files") or after.get("deleted"), "deleted"),
+        ):
+            for path in paths or ():
                 self._is(str(path), what)
-        if ev.get("tool") == "bash":
+        if tool in ("bash", "run_command"):
             if "exit_code" in res:  # without one it was refused and did not run
-                self.commands.append((str(res.get("command") or ""), res["exit_code"], bool(res.get("aborted"))))
-        elif res.get("ok") and res.get("path") and (ev.get("tool") == "write" or ev.get("tool") == "edit" and res.get("replaced")):
+                self.commands.append((str(res.get("command") or ""), res["exit_code"], bool(res.get("aborted") or res.get("timed_out"))))
+        elif res.get("ok") and res.get("path") and (tool == "write" or tool == "edit" and res.get("replaced")):
             self._is(str(res["path"]), "new" if res.get("created") else "changed")
+        elif res.get("ok") and tool in ("write_file", "edit_file"):
+            for path in res.get("mutated_paths") or ():  # none: the text stood there already
+                self._is(str(path), "new" if res.get("classification") == "CREATED" else "changed")
 
     def line(self) -> str:
         if not self.tools:

@@ -49,6 +49,7 @@ from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.talk_place import TalkPlace
 from kvlink.typed_text import as_typed
 
+from . import studio_agent
 from .backend_discovery import (
     DiscoveredBackend,
     backend_down_message,
@@ -489,8 +490,8 @@ def format_compact_diff_summary(
     if tname == "read":
         path = str(result.get("path") or arguments.get("path") or "")
         return f"[done] read {path} ({result.get('total_lines', 0)} lines)"
-    if tname == "bash":
-        return f"[done] bash exit={result.get('exit_code', 0)}"
+    if tname in ("bash", "run_command"):
+        return f"[done] {tname} exit={result.get('exit_code', 0)}"
     if tname == "mcp_discover":
         return f"[done] mcp_discover matched={result.get('matched', 0)} ({result.get('latency_ms', 0)}ms)"
     if tname == "mcp_call":
@@ -514,7 +515,7 @@ def _render_text_event(
         targs = ev.get("arguments") or {}
         last_tool_args[tname] = targs if isinstance(targs, Mapping) else {}
         preview = ""
-        if tname == "bash":
+        if tname in ("bash", "run_command"):
             preview = f": {str(targs.get('command') or '')[:80]}"
         elif isinstance(targs, Mapping) and targs.get("path"):
             preview = f": {targs['path']}"
@@ -546,6 +547,9 @@ def _render_text_event(
         out.flush()
     elif et == "aborted":
         out.write(f"\n[aborted] round={ev.get('round')}\n")
+        out.flush()
+    elif et == "error":
+        out.write(f"\n{ev.get('error')}\n")
         out.flush()
     elif et == "watch_veto":
         out.write(f"\n[WATCH VETO] {ev.get('tool')}: {ev.get('reasons')}\n")
@@ -1360,6 +1364,9 @@ def _main_legacy(
     else:
         eff_adapter = adapter
         eff_oracle = oracle_adapter
+
+    if studio_agent.wanted(args):
+        return studio_agent.run(args, eff_adapter, in_s, out_s, say_where=say_where or getattr(args, "say_where", False))
 
     ws_path = Path(args.workspace).resolve()
     place = TalkPlace(ws_path)
