@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 26, 2026
 
+- **A note that you write yourself is kept at once.** It was written to the disk only with the next answer, so it was gone if KVDeck was started again before that.
 - **Commands in your project no longer get KVDeck's own Python.** If you installed KVDeck as the README says, into an environment of its own, and started it from there, `python -m pytest` in your project asked that environment: the coding agent, the terminal in the page and `kvdeck chat` then said that the tests could not be run. Now commands get what a new terminal in the folder has. `kvdeck` itself still works in the page's terminal. If KVDeck shares an environment with your own packages, nothing changes. And if your project has a Python of its own (`.venv`, `venv`, `env`, Poetry, conda), the coding agent, on the page and in `kvdeck chat`, is told where it is.
 - **What the coding agent has told stays when you stop it.** Until now only "Stopped before the first word" was left, or nothing but the error. Its words from every step stay now, also when an error ends the run, and the list of its steps is still there after you load the page again.
 - **A model server that is gone is named in plain words** when the coding agent works, instead of `<urlopen error [Errno 111] Connection refused>`.

@@ -9102,6 +9102,8 @@ class StudioKernel:
         if actor != "human":
             diff["snapshot"] = self.working_memory.for_model(diff["snapshot"])
         self._sync_w0_brick()
+        if actor == "human" and diff["ok"]:  # what a person writes down is kept at once: no answer may follow. A note of the model's goes with its answer
+            self._persist_thread_context(self.active_thread_id)
 
         diff["extract_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
         diff["brick_id"] = "w0_working_memory"

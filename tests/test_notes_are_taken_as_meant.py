@@ -115,3 +115,26 @@ def test_the_list_after_forget_calls_it_so_too(both: Any) -> None:  # noqa: F811
     k.close()
     shown, _ = chat("/mount s.txt\n/forget s.txt\n/notes s.txt\n")
     assert "- They like tea  (Studio: Which river is it?)" in shown and "Main Workbench" not in shown
+
+
+def test_a_note_of_the_person_is_there_after_a_restart_without_an_answer(tmp_path) -> None:
+    """Every change of it: written, changed, taken off. The first KVDeck is not closed, as when the computer loses its power."""
+    from kvlink.studio.kernel import StudioKernel
+
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "a.py").write_text("x = 1\n")
+    start = lambda: StudioKernel(workspace_root=tmp_path / "ws", state_dir=tmp_path / "state")  # noqa: E731
+    kernels = [start()]
+    try:
+        note = kernels[0].update_working_memory([{"op": "add", "section": "verified_facts", "text": CAT}], actor="human")["added"][0]
+        kernels.append(start())
+        assert texts(kernels[1].working_memory) == [CAT]
+        kernels[1].update_working_memory([{"op": "update", "id": note["id"], "text": "The cat is named Pip"}], actor="human")
+        kernels.append(start())
+        assert texts(kernels[2].working_memory) == ["The cat is named Pip"]
+        kernels[2].update_working_memory([{"op": "remove", "id": note["id"]}], actor="human")
+        kernels.append(start())
+        assert texts(kernels[3].working_memory) == []
+    finally:
+        for kernel in kernels:
+            kernel.close()
