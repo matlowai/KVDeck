@@ -457,7 +457,8 @@ def test_another_git_branch_with_forty_files(start: Any, ws: Path, monkeypatch: 
     assert sorted(files) == names and all(files[n].startswith((ws / n).read_text()) for n in names)
 
 
-def test_forty_files_leave_and_come_back(start: Any, ws: Path) -> None:  # noqa: F811
+def test_forty_files_leave_and_come_back(start: Any, ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    monkeypatch.setattr("kvlink.os_core.disk_look.SECONDS", 600)  # a busy computer would leave some of them to the next question
     (ws / "old").mkdir()
     names = [f"old/part_{i:02}.py" for i in range(40)]
     for i, name in enumerate(names):

@@ -402,11 +402,11 @@ def test_a_program_outside_is_left_behind() -> None:
 
 def test_a_step_that_cannot_be_interrupted(studio: Studio, model: Model, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stopping, "WAIT_S", 0.2)
-    go = threading.Event()
-    monkeypatch.setattr(studio.kernel, "_execute_core_tool", lambda *a, **k: go.wait(20) and {"ok": True, "result": {}})
+    go, begun = threading.Event(), threading.Event()
+    monkeypatch.setattr(studio.kernel, "_execute_core_tool", lambda *a, **k: begun.set() or go.wait(20) and {"ok": True, "result": {}})
     model.scripts = [[("text", "Look."), ("call", "list_workspace_files", {}), ("end",)]]
     q = studio.ask("First?")
-    until(lambda: "tool_call" in [n for n, _ in q.events])
+    until(begun.is_set)  # not only told: before it has begun, Stop ends the answer without it
     assert studio.stop(q) == {"ok": True, "running": True}
     threading.Timer(0.3, go.set).start()
     assert studio.ask("Second?").end()["ok"]  # waits until the first is in the conversation
