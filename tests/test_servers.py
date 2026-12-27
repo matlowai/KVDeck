@@ -72,10 +72,24 @@ def studio(studios: Any, file: Path) -> Studio:  # noqa: F811
     return studios(OpenAIFallbackAdapter(base_url="http://127.0.0.1:9"))
 
 
-def test_a_new_studio_shows_and_asks_only_the_named_server(studio: Studio, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture()
+def of_earlier_tests() -> set[threading.Thread]:
+    """Threads that run before this test has a Studio: an earlier test's may still be asking its own server."""
+    return set(threading.enumerate()) - {threading.current_thread()}
+
+
+def test_a_new_studio_shows_and_asks_only_the_named_server(
+    of_earlier_tests: set[threading.Thread], studio: Studio, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     asked: set[tuple[Any, ...]] = set()
     real = socket.create_connection
-    monkeypatch.setattr(socket, "create_connection", lambda at, *a, **k: asked.add(tuple(at[:2])) or real(at, *a, **k))
+
+    def connect(at: Any, *a: Any, **k: Any) -> Any:
+        if threading.current_thread() not in of_earlier_tests:
+            asked.add(tuple(at[:2]))
+        return real(at, *a, **k)
+
+    monkeypatch.setattr(socket, "create_connection", connect)
     assert [b["backend_url"] for b in menu(studio)] == ["http://127.0.0.1:9"]
     assert studio.post("/api/studio/backend/probe", {})["ok"]
     assert studio.post("/api/studio/memory/sleep_consolidate", {"distill_to_soul": True})["distillation"]["applied"] is False
