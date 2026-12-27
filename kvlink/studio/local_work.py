@@ -2,7 +2,8 @@
 
 An answer with tools, the coding agent or a comparison asks the model several times, and each time names files that are stored on its
 server. Another server does not know them. So a change waits until such work has ended, and then happens by itself; the person can stop
-the work instead. An answer in one step holds the change up only until it is on its way: it then ends well although its files are taken off.
+the work instead. While a model is being unloaded and another one loaded (`loading.py`), it is the other way round: new work waits until that is over.
+An answer in one step holds the change up only until it is on its way: it then ends well although its files are taken off.
 """
 from __future__ import annotations
 
@@ -31,22 +32,65 @@ class Work:
     __del__ = over
 
 
+class BeingLoaded(ValueError):
+    def __init__(self) -> None:
+        super().__init__("A local model is just being loaded. Wait until that has ended, or cancel it. Nothing was changed.")
+
+
 class LocalWork:
     def __init__(self, ended: Callable[[], None]) -> None:
-        self._lock = threading.RLock()  # `over` may come from the garbage collector while this thread is in here
+        self._lock = threading.Condition(threading.RLock())  # `over` may come from the garbage collector while this thread is in here
         self._now: dict[int, tuple[str, Optional[Callable[[], Any]]]] = {}  # not the work itself, or it would never be let go
         self._ended = ended  # called when nothing is left and a change waits
         self._wish: dict[str, Any] = {}  # the change that waits
+        self._holder: Optional[int] = None  # the thread that loads a model, as long as new work has to wait for it
+        self._doors: list[threading.Event] = []  # one for each that waits
 
     def begin(self, what: str, stop: Optional[Callable[[], Any]] = None) -> Work:
-        work = Work(self, what, stop)
+        """Waits while a model is being loaded, so not to be called with a lock that others need. If the person stops this answer meanwhile, it goes on
+        without being counted: it asks no model any more."""
+        work, answer = Work(self, what, stop), stopping.current()
+        while True:
+            with self._lock:
+                if self._holder is None:
+                    self._now[id(work)] = work.what, work.stop
+                    return work
+                self._doors.append(door := threading.Event())
+            if not (answer.wait(door, threading.TIMEOUT_MAX) if answer is not None else door.wait()) or answer is not None and answer.stopped:
+                return work
+
+    def hold(self, given_up: threading.Event) -> bool:
+        """For who loads a model: waits until the work of now has ended, and from that moment on new work waits. False: given up meanwhile (`look_again` tells)."""
         with self._lock:
-            self._now[id(work)] = work.what, work.stop
-        return work
+            while self._now:
+                if given_up.is_set():
+                    return False
+                self._lock.wait()
+            self._holder, self._wish = threading.get_ident(), {}  # a change that waited is the older wish
+            return True
+
+    def look_again(self) -> None:
+        with self._lock:
+            self._lock.notify_all()
+
+    def let_go(self) -> None:
+        with self._lock:
+            self._holder = None
+            doors, self._doors = self._doors, []
+        for door in doors:
+            door.set()
+
+    def held_by_another(self) -> bool:
+        """Whether a model is being loaded, and not by this thread: then nobody else changes the server."""
+        with self._lock:
+            return self._holder not in (None, threading.get_ident())
 
     def _over(self, key: int) -> None:
         with self._lock:
-            if self._now.pop(key, None) is None or self._now or not self._wish:
+            if self._now.pop(key, None) is None or self._now:
+                return
+            self._lock.notify_all()
+            if not self._wish:
                 return
         threading.Thread(target=self._ended, name="change-the-model", daemon=True).start()
 

@@ -69,6 +69,7 @@ import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { startLater, troubleOf } from "./modules/trouble.js";
 import { testedLine } from "./modules/what_was_tested.js";
 import { changedByCommand, wireWithout, withoutHtml } from "./modules/without_files.js";
+import { canLoad, createLoadModel, progressHtml } from "./modules/load_model.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
 import { answeredLine, bindWho, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
 
@@ -428,7 +429,7 @@ function renderChatMessages({ stay = false } = {}) {
       const readAgain = noteOf(t) === noteOf(state.chatTurns.slice(0, idx).findLast((x) => x.role === "assistant")) ? "" : noteOf(t); // word for word once is enough
       const who = t.streaming ? "" : answeredLine(t, mixed);
       const whoLine = who ? `<div class="msg-meta-line msg-who">${escapeHtml(who)}</div>` : "";
-      const trouble = t.trouble || (t.receipt?.stopped?.error ? troubleOf(t.receipt.stopped.error, { server: serverAddress() }) : null);
+      const trouble = t.trouble || (t.receipt?.stopped?.error ? troubleOf(t.receipt.stopped.error, { server: serverAddress(), loadable: loadable() }) : null);
       const stopped = trouble?.text || stoppedLine(t);
       const askAgain = stopped && !t.content && state.chatTurns[idx - 1]?.role === "user"
         ? `<button type="button" class="msg-act-btn" data-ask-again="edit" data-idx="${idx}">Edit question</button><button type="button" class="msg-act-btn" data-ask-again="send" data-idx="${idx}">Send again</button>`
@@ -758,7 +759,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false, join = 
             }
           } else if (evName === "error") {
             assistantTurn.streaming = false;
-            assistantTurn.trouble = troubleOf(payload.error, { server: serverAddress() });
+            assistantTurn.trouble = troubleOf(payload.error, { server: serverAddress(), loadable: loadable() });
             renderChatMessages();
           }
         },
@@ -773,7 +774,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false, join = 
       for (const t of state.chatTurns.slice(Math.max(0, state.chatTurns.indexOf(assistantTurn) - 1))) t.cut = !t.serverTurnId;
     }
     if (run.note() || stopper.ending()) assistantTurn.receipt = { stopped: { note: run.note() } };
-    else assistantTurn.trouble = troubleOf(err.message, { server: serverAddress() });
+    else assistantTurn.trouble = troubleOf(err.message, { server: serverAddress(), loadable: loadable() });
     ensureTurnSwipes(assistantTurn);
     assistantTurn.swipes[assistantTurn.activeSwipe] = {
       ...(assistantTurn.swipes[assistantTurn.activeSwipe] || {}),
@@ -1123,6 +1124,8 @@ function applyTopologyUpdate(topo, caps = null) {
 }
 
 const serverAddress = () => state.topology?.brain?.active?.backend_url || "";
+/** The local models that KVDeck can load itself, by name. */
+const loadable = () => (state.topology?.brain?.available_backbones || []).filter(canLoad).map((b) => String(b.model_id || b.name).split("/").pop());
 const serverIsThere = () => Boolean(state.topology?.brain?.active?.status === "live" || state.capabilities?.deployment?.live);
 
 function localModelLine() {
@@ -1134,12 +1137,32 @@ function localModelLine() {
 /** The menu shows at once what is kept, and again when the services and this computer have answered. */
 function lookForModels() {
   cloudProvidersUi.askForModels().then(renderBackboneMenu);
-  api.probeBackends({ here: true }).then((res) => {
-    state.probeMap = { ...state.probeMap, ...res.probes };
-    state.topology = res.topology || state.topology;
-    renderBackboneMenu();
-  }).catch(() => {});
+  loadModel.look();
+  whatRunsHere();
 }
+
+const whatRunsHere = () => api.probeBackends({ here: true }).then((res) => {
+  state.probeMap = { ...state.probeMap, ...res.probes };
+  applyTopologyUpdate(res.topology);
+  settingsModal?.drawModels();
+}).catch(() => {});
+
+/** "Unload X and load Y?" */
+const loadModel = createLoadModel({
+  state,
+  send: (body) => api.localModel(body),
+  models: whatRunsHere,
+  loaded: () => (choiceOf(state) ? answerWith("") : undefined), // the person has chosen a local model, so it answers here
+  stop: () => api.swapBackbone({ waiting: "stop" }),
+  render() {
+    renderBackboneMenu();
+    settingsModal?.drawModels();
+    const line = $("load-line"), html = progressHtml(state);
+    if (!line) return;
+    if (line.dataset.said !== html) line.innerHTML = line.dataset.said = html;
+    line.classList.toggle("is-hidden", !html);
+  },
+});
 
 function renderBackboneMenu() {
   renderBackbonePopover($("backbone-popover"), state.topology, {
@@ -1172,6 +1195,7 @@ function renderBackboneMenu() {
     onOpenSettings(tab) {
       settingsModal?.open(tab);
     },
+    onLoad: (row) => loadModel.ask(row),
   });
 }
 
@@ -1366,6 +1390,7 @@ function startSse() {
           state.activeAgentRun = { ...state.activeAgentRun, event: evName, status: "resumed" };
         }
         lookAfterNews().catch(() => {});
+        if (evName === "state_sync" && (!payload.reason || payload.reason === "loading")) loadModel.look(); // without a reason: the page has just come back
       }
       if (evName === "timeline_span_start" && payload?.span_id) {
         state.activeAgentRun = { runId: payload.span_id, event: evName, status: "running" };
@@ -1430,6 +1455,7 @@ async function bootstrap(first = true) {
     layoutModes?.renderProjectRail();
     overviewHud?.renderPreComposerBar();
     renderBackboneMenu();
+    loadModel.look(); // it may be at it since before this page was opened
     renderChatMessages();
     voiceStage?.renderVoiceStage();
     memoryLab?.renderSlotRibbon();
@@ -1541,6 +1567,7 @@ function wireEvents() {
       state.topology = topology || state.topology;
       renderBackboneMenu();
     },
+    onLoad: (row) => loadModel.ask(row),
     onOpenDoor: switchDoor,
     onRunTestMouth: () => voiceStage?.runTestMouthOutput().catch(() => {}),
     onEchoModeChanged(mode) {
@@ -1843,6 +1870,7 @@ function wireEvents() {
   threadMenu.wire();
   cloudProvidersUi.wire();
   cloudProvidersUi.refreshCloudState();
+  loadModel.wire();
   $("cloud-note")?.addEventListener("click", async (ev) => {
     if (ev.target.closest("[data-answer-with]")) await answerWith("");
     if (!ev.target.closest("[data-cloud-told]")) return;

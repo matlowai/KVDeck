@@ -31,7 +31,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from kvlink.chimera import (
     ChimeraDaemon,
@@ -42,7 +42,7 @@ from kvlink.chimera import (
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.web_server import WebServer
-from kvlink.studio import cloud_chat, definitions, first_place, going_on, old_answers, second_look, second_try, stopping, terminals, text_search
+from kvlink.studio import cloud_chat, definitions, first_place, going_on, loading, old_answers, second_look, second_try, servers, stopping, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -378,6 +378,7 @@ class StudioHTTPServer(WebServer):
             igor_audio_url=chimera_igor_audio_url,
             qwen4_audio_url=chimera_qwen4_audio_url,
         )
+        kernel.loader.host.chimera, kernel.loader.host.chimera_mode = self.chimera, chimera_mode
         self.chimera_boot_reap = self.chimera.reap_stale_shm()
         self.last_saved_core_dir: Optional[str] = None
         self.tutorial_audio_default = bool(tutorial_audio_default)
@@ -435,10 +436,12 @@ def say_full_disk(error: Any, root: Any) -> Any:
 _ALL_REQUESTS = os.environ.get("KVDECK_LOG_REQUESTS", "").strip().lower() in ("1", "on", "yes", "true")  # else only those that failed
 
 
-def nobody_answers(health: dict[str, Any], backend: str) -> str:
-    """For the terminal, at the start: what a missing model server means and what to do. Empty if one answers."""
+def nobody_answers(health: dict[str, Any], backend: str, loadable: Sequence[str] = ()) -> str:
+    """For the terminal, at the start: what a missing model server means and what to do. Empty if one answers. `loadable`: models that KVDeck can load itself."""
     if health.get("live"):
         return ""
+    if loadable:
+        return f"No model server answers at {backend}. KVDeck can load {' or '.join(loadable)}: choose it in the page, under the name of the model at the box for your question."
     return (
         f"No model server answers at {backend}, so nobody will answer your questions yet. KVDeck asks there again with each question. "
         'How to start one: "Start it" and "Without such a card" at https://github.com/matlowai/KVDeck#start-it'
@@ -933,7 +936,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         """The switch for typing from other computers is not switched on from one of them."""
         if not isinstance(patch, dict) or "terminal_from_other_computers" not in patch or self._at_this_computer():
             return False
-        self.send_json(403, {"ok": False, "error": "This setting can only be changed at the computer on which KVDeck runs", "code": "THIS_COMPUTER_ONLY"})
+        self.send_json(403, {"ok": False, "error": "This setting can only be changed at the computer on which KVDeck runs, with the page opened at its own address there (127.0.0.1), not through a proxy", "code": "THIS_COMPUTER_ONLY"})
         return True
 
     def _handle_terminals(self, what: str, body: dict[str, Any]) -> None:
@@ -955,7 +958,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
             return
         if not types:
-            self.send_json(403, {"ok": False, "error": "From another computer you can read along here, not type. The settings can change that, at the computer on which KVDeck runs.", "code": "THIS_COMPUTER_ONLY"})
+            self.send_json(403, {"ok": False, "error": "From another computer, or through a proxy, you can read along here, not type. To type, open KVDeck at the computer on which it runs, at its own address there (127.0.0.1). There the settings can also allow typing from elsewhere.", "code": "THIS_COMPUTER_ONLY"})
             return
         try:
             number = str(body.get("id") or "")
@@ -4028,6 +4031,30 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": str(e), "code": "HUMAN_PRINCIPAL_REQUIRED"})
             return
 
+        if path == "/api/studio/local_model":  # unload one, load another (`loading.py`). A command never comes with the request: it names a row of the list, or the open question
+            if view.principal != "human":
+                self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+                return
+            loader, here = self.kernel.loader, self._at_this_computer()
+            question: dict[str, Any] = {}
+            try:
+                if row := str(body.get("ask") or ""):
+                    question = loader.question(row, at_this_computer=here, unload=body.get("unload") is True)
+                elif token := str(body.get("yes") or ""):
+                    question = loader.yes(token, at_this_computer=here, beside=body.get("beside") is True)
+                elif phase := str(body.get("cancel") or ""):
+                    loader.cancel(phase)
+                elif body.get("end_now") is True:
+                    loader.end_now()
+                elif body.get("seen") is True:
+                    loader.seen()
+                elif row := str(body.get("forget") or ""):
+                    self.kernel.servers.forget(row)
+                self.send_json(200, {"ok": True, "question": question, "state": loader.state()})
+            except ValueError as e:
+                self.send_json(409, {"ok": False, "error": str(e), "code": "NOT_NOW"})
+            return
+
         if path == "/api/studio/backend/probe":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
@@ -6166,8 +6193,6 @@ def main() -> None:
     args = ap.parse_args()
     chosen: dict[str, str] = {}
     if args.backend is None and args.adapter is None:  # what is typed wins
-        from kvlink.studio import servers
-
         chosen, said = servers.remembered(Path(args.workspace))
         if said:
             print(f"[kvlink-studio] {said}", flush=True)
@@ -6225,8 +6250,13 @@ def main() -> None:
         f"chimera={srv.chimera.mode}, tutorial_audio={'on' if tutorial_audio_default else 'muted'})",
         flush=True,
     )
-    if line := nobody_answers(h, args.backend):
+    if h.get("live") and servers.here(args.backend):  # so KVDeck knows how it was started, also if the list is never opened
+        srv.kernel.servers.ask(args.backend)
+    if line := nobody_answers(h, args.backend, srv.kernel.servers.can_be_loaded()):
         print(line, flush=True)
+    if line := loading.left_half():
+        print(f"[kvlink-studio] {line}", flush=True)
+        srv.kernel.emit("notice", {"text": line})
     _stop_once = threading.Event()
 
     def _handle_shutdown_signal(_signum: int, _frame: Any) -> None:

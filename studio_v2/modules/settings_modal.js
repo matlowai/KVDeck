@@ -11,6 +11,7 @@ import { formatAecStatusBadge } from "./adaptive_aec.js";
 import { api, requestJson } from "./api_client.js";
 import { renderModelSampling } from "./model_sampling.js";
 import { getDisplayFilters, saveDisplayFilters } from "./message_actions.js";
+import { keepingFocus, progressHtml, questionHtml, unloadHtml } from "./load_model.js";
 import { renderPipelineManager } from "./pipeline_topology.js";
 import { showRecord } from "./record.js";
 import { renderSwitches } from "./switches_card.js";
@@ -47,6 +48,7 @@ export function createSettingsModalController({
   state,
   onTopologyChanged,
   onProbeUpdated,
+  onLoad = () => {},
   onOpenDoor,
   onRunTestMouth,
   onEchoModeChanged,
@@ -267,6 +269,8 @@ export function createSettingsModalController({
     if (!host) return;
     renderPipelineManager(host, state.topology, {
       probeMap: state.probeMap || {},
+      load: { progress: progressHtml(state), under: (b) => questionHtml(state, b), beside: unloadHtml },
+      onLoad,
       onTopologyChanged(topo, caps) {
         onTopologyChanged(topo, caps);
         renderPipelineTab();
@@ -684,5 +688,11 @@ export function createSettingsModalController({
     });
   }
 
-  return { open, close, selectTab, updateMicMeter, updateAecBadge, isOpen: () => isOpen, wire };
+  /** A model is being loaded, and the list is in sight. */
+  function drawModels() {
+    const host = $("settings-pane-pipeline");
+    if (isOpen && activeTab === "pipeline" && host) keepingFocus(host, renderPipelineTab);
+  }
+
+  return { open, close, selectTab, drawModels, updateMicMeter, updateAecBadge, isOpen: () => isOpen, wire };
 }

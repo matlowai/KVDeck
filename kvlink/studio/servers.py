@@ -8,6 +8,7 @@ along as text, and how much it takes.
      "sidecar": {"address": "http://192.168.1.20:8001"}}
 
 `model`: without it the server is asked for its first one when it is chosen. `adapter`: `openai` (the usual one), `helios` or `llama_cpp`.
+`start`: the command that starts the server, if KVDeck shall be able to load the model, and `folder` if it must run in one (`starts.py`).
 `id`: a name of your own for scripts. `audio_address`: where the model hears speech directly, if it can. `sidecar`: a second model for small jobs beside the conversation.
 KVDeck contacts an address on another computer only when the person chooses the server or presses Look again, never by itself.
 A server on this computer is also asked when the list is opened. Only the list of its models is asked for.
@@ -22,11 +23,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Mapping, Optional
 
+from kvlink.studio import starts
+
 if TYPE_CHECKING:  # that module comes to this one through the kernel
     from kvlink.os_core.backend_discovery import AtHome
 
 ADAPTERS = ("openai", "helios", "llama_cpp")
-RUNS, OFF, NOT_ASKED = "runs", "off", "not_asked"
+RUNS, OFF, NOT_ASKED, LOADS = "runs", "off", "not_asked", "loads"
 NO_CHAT = re.compile(r"embed|rerank", re.I)  # models that write no answers, which Ollama and LM Studio list with the others
 
 
@@ -72,8 +75,16 @@ def named() -> dict[str, Any]:
                 raise ValueError(f"adapter {adapter!r} is not one of {', '.join(ADAPTERS)}")
             address = validate_lan_url(str(s.get("address") or ""), field_name="address")
             audio = validate_lan_url(str(s.get("audio_address") or ""), allow_empty=True, field_name="audio_address")
+            start = None
+            if s.get("start"):
+                try:
+                    if not here(address):
+                        raise starts.NoStart("KVDeck can only start servers on this computer")
+                    start = starts.from_words(s["start"], s.get("folder"))
+                except starts.NoStart as exc:  # the server itself can be chosen all the same
+                    trouble.append(f"server {i}: {exc}")
             out["servers"].append(_entry(address, str(s.get("model") or "").strip(), adapter, name=str(s.get("name") or "").strip(), audio=audio,
-                                         id=str(s.get("id") or ""), adapter_named=said_so))
+                                         id=str(s.get("id") or ""), adapter_named=said_so, start=start))
         except ValueError as exc:
             trouble.append(f"server {i}: {exc}")
     if side := said.get("sidecar"):
@@ -112,18 +123,32 @@ class Known:
 
     def __init__(self) -> None:
         self._said: dict[str, tuple[str, AtHome]] = {}  # place -> address and answer
+        self.starts = starts.Starts(settings_file().with_name("starts.json"))
+        self._start: dict[str, starts.Start] = {}
 
     def ask(self, address: str, *, timeout_s: float = 2.5) -> AtHome:
         from kvlink.os_core.backend_discovery import model_at_home
 
         self._said[place(address)] = address, (said := model_at_home(address, timeout_s=timeout_s))
+        self._see(address, said)
         return said
+
+    def ended(self, address: str) -> None:
+        """KVDeck has ended the server there itself: nobody has to be asked to know that."""
+        from kvlink.os_core.backend_discovery import AtHome
+
+        self._said[place(address)] = address, AtHome(False)
+
+    def _see(self, address: str, said: AtHome) -> None:
+        """While a server runs, KVDeck can see how it is started."""
+        if said.names and (said.stores or len(said.names) == 1) and here(address):
+            self.starts.notice(address, said.names[0], said.stores or "openai")
 
     def look(self, in_use: str = "", *, others: bool = False) -> None:
         """Asks the usual ports of this computer, the servers of the settings file on this computer, and the one in use. `others`: also those on other computers."""
         from kvlink.os_core.backend_discovery import model_at_home
 
-        listed = [s["backend_url"] for s in named()["servers"]]
+        listed = [*(s["backend_url"] for s in named()["servers"]), *(address for address, *_ in self.starts.seen())]
         asked = {place(a): a for a in (*(f"http://127.0.0.1:{p}" for p in ports_here()), *filter(None, [in_use]), *(a for a in listed if others or here(a)))}
         with ThreadPoolExecutor(len(asked) or 1) as pool:
             answers = dict(zip(asked, pool.map(lambda a: model_at_home(a, timeout_s=1.0 if here(a) else 2.5), asked.values())))
@@ -131,6 +156,7 @@ class Known:
         for at, said in answers.items():
             if said.names or at in meant:
                 self._said[at] = asked[at], said
+                self._see(asked[at], said)
             else:  # nothing, or something else that stands at such a port
                 self._said.pop(at, None)
 
@@ -148,10 +174,13 @@ class Known:
         row["state"] = RUNS if said.answers else OFF
         if said.names:
             fits = fitting(said.names, row["model_id"])
+            if row.get("start") and row["model_id"] and not fits:  # another one is loaded there now, and this one can be loaded instead
+                row["state"] = OFF
+                return row
             model = fits[0] if len(fits) == 1 else said.names[0] if said.stores or not row["model_id"] else ""
             if model and model != row["model_id"]:  # the server's own name for it
                 row = {**_entry(row["backend_url"], model, row["adapter"], name=row.get("name", ""), audio=row["direct_audio_url"]),
-                       **{k: row[k] for k in ("id", "adapter_named", "state") if k in row}}
+                       **{k: row[k] for k in ("id", "adapter_named", "state", "start") if k in row}}
             if not model:
                 row["missing"] = True  # it runs, but does not have this one
             row["context_window"] = said.windows.get(model)
@@ -161,7 +190,10 @@ class Known:
         return row
 
     def rows(self) -> tuple[list[dict[str, Any]], str]:
-        """All models, the servers of the settings file first; and what is wrong with that file."""
+        """All models, the servers of the settings file first; and what is wrong with that file. Those with `can_load` can be loaded when they are off."""
+        from kvlink.os_core.backend_discovery import fitting
+        from kvlink.studio import loading
+
         file = named()
         out = [self.filled(s) for s in file["servers"]]
         first = {place(s["backend_url"]): s for s in reversed(out)}  # the first entry of each address
@@ -172,8 +204,44 @@ class Known:
                 if model not in taken and not NO_CHAT.search(model):
                     out.append(self.filled(_entry(own.get("backend_url") or address, model, own.get("adapter") or said.stores or "openai",
                                                   name=own.get("name", ""), adapter_named=own.get("adapter_named"))))
+        for address, model, adapter, start in self.starts.seen():
+            same = [s for s in out if place(s["backend_url"]) == place(address) and fitting([model], s["model_id"])]
+            if not same:
+                out.append(_entry(address, model, adapter, state=OFF if place(address) in self._said else NOT_ASKED, start=start, seen=True))
+            for s in same:
+                s.setdefault("start", start)
         order = {at: i for i, at in enumerate(dict.fromkeys(place(s["backend_url"]) for s in out))}
+        ours = {(place(r.address), r.start.key): r for r in loading.running()}
+        ids = [s["id"] for s in out]
+        by_id: dict[str, starts.Start] = {}
+        for s in out:  # the rows go to the page and to agents: they say that there is a command, not which
+            start = s.pop("start", None)
+            if ids.count(s["id"]) > 1:  # one model at one address, started in two ways
+                s["id"] += "_" + hashlib.sha256(f"{s['name']} {start.key if start else ''}".encode()).hexdigest()[:6]
+            if start:
+                by_id[s["id"]] = start
+                s["can_load"] = True
+                at = place(s["backend_url"])
+                if (at, start.key) in ours and not (at in self._said and self._said[at][1].names):  # nothing, or `503 Loading model`
+                    s["state"] = LOADS
+        self._start = by_id  # in one step: others ask for a command meanwhile
+        for s in out:
+            if s["state"] in (RUNS, LOADS) and any(place(s["backend_url"]) == at for at, _ in ours):
+                s["ours"] = True  # KVDeck has started it, so it can end it
         return sorted(out, key=lambda s: order[place(s["backend_url"])]), file["trouble"]
+
+    def can_be_loaded(self) -> list[str]:
+        """The names of the models that are off and that KVDeck can load."""
+        return [str(r["model_id"] or r["name"]).rsplit("/", 1)[-1] for r in self.rows()[0] if r.get("can_load") and r["state"] in (OFF, NOT_ASKED)]
+
+    def forget(self, row_id: str) -> None:
+        """The person takes a model off the list that KVDeck has only seen. What stands in their own file stays."""
+        if row := next((r for r in self.rows()[0] if r["id"] == row_id and r.get("seen")), None):
+            self.starts.forget(row["backend_url"], row["model_id"])
+
+    def start_of(self, row_id: str) -> Optional[starts.Start]:
+        """The command for a row of the list that was made last."""
+        return self._start.get(row_id)
 
 
 def find(rows: Collection[Mapping[str, Any]], typed: str) -> list[Mapping[str, Any]]:
@@ -189,8 +257,10 @@ def find(rows: Collection[Mapping[str, Any]], typed: str) -> list[Mapping[str, A
 
 def about(row: Mapping[str, Any]) -> str:
     """What the list says of one, in plain words. The page says the same (`who_answers.js`)."""
+    if row["state"] == LOADS:
+        return "is being loaded"
     if row["state"] == OFF:
-        return "off"
+        return "can be loaded" if row.get("can_load") else "off"
     size = f"takes {row['context_window']:,} tokens" if row.get("context_window") else ""
     files = {True: "files are stored", False: "files go along as text"}.get(row.get("stores"), "")
     runs = "not asked yet" if row["state"] == NOT_ASKED else "runs, but does not have this model" if row.get("missing") else "runs"

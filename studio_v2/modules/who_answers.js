@@ -4,6 +4,7 @@
  * The page sends the choice that it shows with every question, so what stands at the box is what answers. The server keeps it with
  * the conversation, and with every answer who gave it.
  */
+import { canLoad, questionHtml, unloadHtml } from "./load_model.js";
 import { freeModelsHtml, modelLine } from "./openrouter_catalog_ui.js";
 import { escapeHtml, fmtNum } from "./utils.js";
 
@@ -102,7 +103,9 @@ function serviceHtml(state, a, choice, few) {
 const short = (model) => String(model || "").split("/").pop();
 
 /** What is known of a local model, in plain words. The terminal says the same (`servers.about`). */
-function aboutLocal(b) {
+export function aboutLocal(b) {
+  if (b.state === "loads") return "Is being loaded";
+  if (canLoad(b)) return "Can be loaded";
   if (b.state === "off") return "Off";
   const size = b.context_window ? `takes ${fmtNum(b.context_window)} tokens` : "";
   const files = b.stores ? "files are stored" : b.stores === false ? "files go along as text" : "";
@@ -116,8 +119,8 @@ function localSectionHtml(state, choice) {
     const now = b.id === active.id, answers = now && !choice, off = b.state === "off";
     const title = now && active.model_known === false ? "No answer" : short(b.model_id) || b.name || "Model not known yet";
     const where = [title === b.name ? "" : b.name, String(b.backend_url || "").replace(/^https?:\/\//, "")].filter(Boolean).join(", ");
-    const pill = change && change.id === b.id ? "Next" : answers ? (off ? "Chosen" : "Answers") : "";
-    return `
+    const pill = change && change.id === b.id ? "Next" : answers ? (off || b.state === "loads" ? "Chosen" : "Answers") : "";
+    const unload = unloadHtml(b), html = `
   <button type="button" class="backbone-row${answers ? " is-active" : ""}" title="${escapeHtml(b.model_id || "")}" data-local-model="${escapeHtml(b.id)}" aria-pressed="${answers}">
     <span class="status-dot ${off ? "dot-idle" : b.state === "runs" ? "dot-live" : "dot-warn"}" aria-hidden="true"></span>
     <div class="backbone-row-main">
@@ -127,6 +130,7 @@ function localSectionHtml(state, choice) {
     </div>
     ${pill ? `<span class="status-pill st-applied">${pill}</span>` : ""}
   </button>`;
+    return (unload ? `<div class="who-row">${html}${unload}</div>` : html) + questionHtml(state, b);
   });
   const waits = change ? `
       <div class="muted-xs who-said" role="status">${escapeHtml(short(change.model_id))} answers as soon as this has ended: ${escapeHtml(change.waits_for || "the work of now")}.</div>
@@ -134,7 +138,7 @@ function localSectionHtml(state, choice) {
         <button type="button" class="btn btn-secondary btn-xs" data-local-change="stop">Stop it now</button>
         <button type="button" class="btn btn-ghost btn-xs" data-local-change="keep">Keep ${escapeHtml(short(active.model_id))}</button>
       </div>` : "";
-  const none = all.some((b) => b.state === "runs") ? "" : `<div class="muted-xs">No model server answers. Start one on this computer, for example Ollama or llama-server, and look again.</div>`;
+  const none = all.some((b) => b.state === "runs" || b.state === "loads") ? "" : all.some(canLoad) ? `<div class="muted-xs">No local model runs now. Choose one that can be loaded.</div>` : `<div class="muted-xs">No model server answers. Start one on this computer, for example Ollama or llama-server, and look again.</div>`;
   return `
     <div class="popover-section">
       <div class="popover-label-row"><span class="popover-label">Local models</span><button type="button" class="btn btn-ghost btn-xs" data-pop-probe="1">Look again</button></div>

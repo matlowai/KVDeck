@@ -334,6 +334,27 @@ def _server_here(model: Optional[str], workspace: Any) -> DiscoveredBackend:
     return disc
 
 
+def _types(options: Sequence[str], stdin: Any, stdout: Any) -> bool:
+    """Whether the chat would open its window now, with a person in front of it: not with `-p`, a question among the words, or JSON."""
+    try:
+        chat = build_arg_parser().parse_known_args(list(options))[0]
+    except SystemExit:  # it has said what is wrong
+        return False
+    if chat.print_mode or chat.mode != "text" or chat.prompt_args:
+        return False
+    from .load_in_chat import person_types
+
+    return person_types(stdin, stdout)
+
+
+def _read_from_person(prompt: str) -> str:
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return "n"
+
+
 def _others_only(model: str, adapter: Any) -> str:
     """For a person who has named a model that the server at home does not have. It would answer all the same, as another one."""
     body = body_of(adapter)
@@ -1208,6 +1229,7 @@ def run_chat_launcher(
     spoken = more.parse_known_args(remainder)[0].adapter
     named = str(args.backend or "").strip().lower() not in ("", "auto")
     service, disc = ("", discover_backend(args.backend, timeout_s=1.2)) if named else _service_or_home(_typed_service(spoken, args.model), args.model, args.workspace)
+    typed_model = str(args.model or "")
     if args.model and not service:
         args.model = _asked_at_home(_its_name(args.model, disc), spoken, disc)
         word, _, name = args.model.partition("/")
@@ -1257,6 +1279,11 @@ def run_chat_launcher(
         return 0 if canary_ok else 2
 
     if not canary_ok:
+        if "backend_reachability" in ((canary_dict or {}).get("failed_checks") or []) and _types(remainder, sys.stdin if stdin is None else stdin, out_s):
+            from . import load_in_chat
+
+            if load_in_chat.at_the_start(Path(args.workspace).resolve(), named=disc.url if named else "", typed=typed_model, read=_read_from_person, write=lambda s: print(s, end="", flush=True)):
+                return run_chat_launcher(argv, adapter=adapter, oracle_adapter=oracle_adapter, stdin=stdin, stdout=stdout)
         badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
         why = _why_not(canary_dict, disc.url, auto=str(args.backend).strip().lower() == "auto")
         out_s.write(f"{badge}\n{why}The chat was not started.\n")

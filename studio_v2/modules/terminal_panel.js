@@ -79,7 +79,7 @@ export function createTerminalPanel({ store = globalThis.localStorage } = {}) {
     $("btn-terminal-new").hidden = !types || Boolean(why);
     const t = list.find((x) => x.id === active);
     const line = $("terminal-said");
-    line.textContent = why || (!types ? "You are at another computer: you can read along here. Typing can be switched on in the settings, at the computer on which KVDeck runs." : t?.typed_by ? `Typed by ${t.typed_by}, ${new Date(t.typed_at * 1000).toTimeString().slice(0, 5)}` : "");
+    line.textContent = why || (!types ? "You are at another computer, or came through a proxy: you can read along here. To type, open KVDeck at 127.0.0.1 on the computer on which it runs; there the settings can also allow typing from elsewhere." : t?.typed_by ? `Typed by ${t.typed_by}, ${new Date(t.typed_at * 1000).toTimeString().slice(0, 5)}` : "");
     line.hidden = !line.textContent;
   }
 

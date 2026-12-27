@@ -467,6 +467,27 @@ class Neighbours:
                 found.append((path, {"kept": kept, "loaded": loaded, "behind": behind, "who": (kind, name, project)}))
         return found
 
+    def users(self, address: str) -> dict[str, bool]:
+        """The living at this server, by what they are and their project, and whether they have files loaded there."""
+        from kvlink.studio.servers import place
+
+        out: dict[str, bool] = {}
+        if self._folder is None or bf.fcntl is None or not self._folder.is_dir():
+            return out
+        servers = set()
+        for path in self._folder.glob("*.json"):  # each writes the address as it was given to it
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                if place(at := str(json.loads(path.read_text(encoding="utf-8")).get("server"))) == place(address):
+                    servers.add(at)
+        for path, said in (x for at in servers for x in self._others(at)):
+            if (fd := self._claim(path.with_suffix(".lock"))) is None:
+                kind, name, _ = said["who"]
+                who = f"{'the chat' if kind == 'chat' else kind or 'a KVDeck'} in project {name or '(not known)'}"
+                out[who] = out.get(who, False) or any("_t0_" not in h for h in said["loaded"])
+            else:
+                os.close(fd)
+        return out
+
     def loaded(self, server: str) -> set[str]:
         """What the living have loaded."""
         out: set[str] = set()

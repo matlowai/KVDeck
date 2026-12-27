@@ -179,7 +179,8 @@ def _backbones_refer_to_same_target(a: Mapping[str, Any], b: Mapping[str, Any]) 
     b_model = _normalize_model_key(str(b.get("model_id") or ""))
 
     if a_hp[0] and a_hp == b_hp:
-        one = any(x.get("stand_in") or x.get("adapter") in ("helios", "llama_cpp") for x in (a, b))
+        loadable = any(x.get("can_load") and x.get("state") == "off" for x in (a, b))  # another model for the same address, not running now
+        one = any(x.get("stand_in") or x.get("adapter") in ("helios", "llama_cpp") and not loadable for x in (a, b))
         if not a_model or not b_model or a_model == b_model or one:
             return True
     if a_model and b_model and a_model == b_model:
@@ -1292,7 +1293,7 @@ def build_pipeline_topology(
     known_of = getattr(kernel, "servers", None)
     for i, b in enumerate(available_backbones):
         if b.get("id") == active_id:
-            b.update(state="runs" if brain_live else "off", stores=kv_native_live if brain_live else b.get("stores"), context_window=context_window)
+            b.update(state="runs" if brain_live else "loads" if b.get("state") == "loads" else "off", stores=kv_native_live if brain_live else b.get("stores"), context_window=context_window)
         elif "state" not in b:
             b = {**b, "state": "not_asked", "stores": None, "context_window": None}
             available_backbones[i] = known_of.filled(b) if known_of is not None else b

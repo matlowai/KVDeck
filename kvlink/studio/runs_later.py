@@ -24,7 +24,7 @@ _FOLDERS = (
     # the server, at a push
     r"\.(?:github|gitea|forgejo)/(?:workflows|actions)", r"\.circleci", r"\.gitlab/ci", r"\.woodpecker", r"\.buildkite", r"\.semaphore", r"\.tekton",
     # the desktop and the shell, for those who open their settings as a project
-    r"\.config/(?:autostart|systemd|fish)", r"\.bashrc\.d",
+    r"\.config/(?:autostart|systemd|fish|kvdeck)", r"\.local/state/kvlink/local_servers", r"\.bashrc\.d",
 )
 # Coding agents, when they start: hooks, tools and servers. Their texts (*.md, *.mdc) steer an agent as CLAUDE.md does, and start nothing.
 _AGENTS = (r"\.claude", r"\.cursor", r"\.codex", r"\.gemini", r"\.pi", r"\.opencode", r"\.kiro")

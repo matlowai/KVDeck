@@ -110,6 +110,22 @@ kvdeck chat \
 
 `/mount src/app.py` loads a file, and the answer says whether the engine has stored it.
 
+**A second model.** One card seldom has room for two. Choose another model in the menu at the model's name, or with `/model` in the terminal, and KVDeck asks "Unload X and load Y?". After your yes it ends the one server, starts the other and reads your loaded files again. If the new one does not start, the old one comes back. If both fit, both stay.
+
+KVDeck can start most model servers that it has once seen running on this computer. Or write one into `~/.config/kvdeck/servers.json`, here the same model for llama.cpp:
+
+```json
+{"servers": [{
+  "address": "http://127.0.0.1:8011",
+  "model": "Qwen4-35B-A3B-GGUF",
+  "start": "llama-server -m /path/to/model.gguf -a Qwen4-35B-A3B-GGUF --port 8011 -ngl 99 -c 262144 -np 4 --kv-unified --jinja"
+}]}
+```
+
+With llama.cpp's own server your files go along as plain text. A server that you have started yourself is not ended by KVDeck: it says so, and goes on when you have ended it.
+
+*Tried on December 27, 2026, on one card, three times from our engine to llama.cpp and back, with 11 files of 37,000 tokens loaded. From the yes until the new model was there: 25 to 27 seconds to llama.cpp, 11 seconds to our engine. Then the files were read again, and the first answers took up to 28 seconds more. All 188 questions about the files were answered right.*
+
 Your own agents can use the page that is open. For Claude Code:
 
 ```bash

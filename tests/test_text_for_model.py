@@ -221,6 +221,25 @@ pipeline_topology.py:_read_safetensors_header
 pipeline_topology.py:read_platoear_adapter_metadata
 reflection_engine.py:SessionReflectionEngine.run_session_reflection
 server.py:StudioRequestHandler._serve_static
+starts.py:Start.missing
+starts.py:Starts._changed
+starts.py:Starts._load
+starts.py:_read
+starts.py:listened
+starts.py:listens_at
+starts.py:start_of
+loading.py:Loader._begin
+loading.py:Loader._take_turn
+loading.py:Running.in_its_group
+loading.py:_boot
+loading.py:_changing
+loading.py:_log_lines
+loading.py:_mib
+loading.py:in_a_terminal
+loading.py:left_half
+loading.py:not_approved
+loading.py:running
+kept.py:Neighbours.users
 servers.py:named
 servers.py:remembered
 server.py:_page_build_stamp
@@ -246,6 +265,7 @@ runs_later.py:_named_in
 # Places that read more than once, with the number, so that one more is noticed too.
 TWICE = {
     "going_on.py:Line.write": 2,
+    "loading.py:Loader._begin": 3, "loading.py:Running.in_its_group": 2,
     "record.py:Record._destroy_key": 2, "record.py:Record._key": 2, "record.py:commit_of": 3,
     "adapters.py:_inspect_helios_cgroup": 2, "brick_fronts.py:FrontStore._write": 2, "cockpit_telemetry.py:load_sidecar_telemetry": 5,
     "coding_ab.py:CodingABCoordinator._load_latest_session": 2, "coding_workspace_api.py:scan_project_customizations": 2,
@@ -295,6 +315,7 @@ cloud_providers.py:CloudProviderManager.execute_cloud_chat
 # To 127.0.0.1 only, to see which model servers run here, or from `kvdeck mcp` to the Studio that left its note; and the function that all the others go through.
 TO_THIS_COMPUTER = """
 hardware.py:probe_local_port
+loading.py:Loader._until_it_answers
 mcp_connector.py:Connector._open
 mcp_connector.py:_notes
 stopping.py:urlopen

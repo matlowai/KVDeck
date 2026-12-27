@@ -206,6 +206,8 @@ def test_the_switch_is_not_switched_on_from_elsewhere(web) -> None:  # noqa: F81
     ({"Host": "127.0.0.1:8770", "Origin": "https://abc.ngrok.app"}, "127.0.0.1", False),
     ({"Host": "127.0.0.1:8770"}, "127.0.0.1", False),
     ({"Host": "127.0.0.1:8770", "Origin": "null"}, "127.0.0.1", False),
+    *(({"Host": "127.0.0.1:8770", "Origin": "http://127.0.0.1:8770", h: "x"}, "127.0.0.1", False)  # handed on by somebody who writes both names anew
+      for h in ("X-Forwarded-For", "X-Forwarded-Proto", "Forwarded", "X-Real-IP", "Via", "CF-Connecting-IP", "Tailscale-User-Login")),
 ])
 def test_what_counts_as_this_computer(head, address, here) -> None:
     assert terminals.local(head, address) is here

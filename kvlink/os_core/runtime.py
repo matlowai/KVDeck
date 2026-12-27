@@ -115,7 +115,7 @@ from .backend_bridge import (
     TwoPlanePromptBuilder,
     consult_oracle as _consult_oracle_helper,
 )
-from .backend_discovery import backend_error_message, classify_url_network_scope, is_loopback_or_private_lan, model_at_home
+from .backend_discovery import backend_error_message, classify_url_network_scope, fitting, is_loopback_or_private_lan, model_at_home
 from .card_room import CardRoom
 from .compactor import KVCompactor
 from .conversation import Conversation
@@ -134,6 +134,7 @@ from .discovery import (
 from .disk_look import DiskLook
 from .extensions import ExtensionManager, GateDecision
 from .forget import forget, notes_shown
+from .load_in_chat import ONLY_A_PERSON
 from .mcp_experts import MCPToolExpertRegistry
 from .quiet_repair import QuietRepair
 from .saved_files import SavedFiles
@@ -997,6 +998,8 @@ class KVOSRuntime:
             if not found:
                 return None
         there, row = self.servers.ask(found[0]["backend_url"]), dict(found[0])
+        if row.get("can_load") and row["state"] != RUNS and not (there.names and fitting(there.names, row["model_id"])):
+            raise ValueError(f"{row['model_id'].rsplit('/', 1)[-1]} is not loaded. {ONLY_A_PERSON} Nothing was changed.")
         if not there.answers:
             raise ValueError(f"No model server answers at {shown_address(row['backend_url'])}. Start it and choose it again. Nothing was changed.")
         row = self.servers.filled(row)
@@ -1005,6 +1008,19 @@ class KVOSRuntime:
         if not row["model_id"]:
             raise ValueError(f"The model server at {shown_address(row['backend_url'])} does not say which model it has. Nothing was changed.")
         return row
+
+    def to_be_loaded(self, typed: str, unload: bool = False) -> Optional[dict[str, Any]]:
+        """The one local model that is meant and that is off, if KVDeck can load it. `unload`: the one that is meant, whatever it does. None: something else is meant."""
+        if split_model_spec(typed)[0]:
+            return None
+        shown = self._models_shown
+        now = self.local_models()[0]
+        meant = [r["id"] for r in find(shown or now, typed)]  # a number counts in the list that the person has seen
+        found = [r for r in now if r["id"] in meant]
+        if not unload and any(r["state"] == RUNS and not r.get("missing") for r in found):
+            return None
+        found = [r for r in found if unload or r.get("can_load")]
+        return found[0] if len(found) == 1 else None
 
     def choose_model(self, typed: str, *, base_url: Optional[str] = None, api_key: Optional[str] = None) -> dict[str, Any]:
         """What a person types behind `/model`. A local model is found with its address and with whether files can be stored there."""
@@ -3129,6 +3145,8 @@ class KVOSRuntime:
                     **self.questions_go_to(),
                     "output": output,
                 }
+            if arg.split()[0].lower() == "unload":
+                return {"ok": False, "error": f"/model unload ends a model that KVDeck has loaded; name it by its number or name. {ONLY_A_PERSON.replace('load it', 'do that', 1)} Nothing was changed."}
             try:
                 toks = shlex.split(arg)
             except ValueError:

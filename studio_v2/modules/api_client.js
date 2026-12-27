@@ -170,6 +170,11 @@ export const api = {
     return requestJson("/api/studio/pipeline/swap_backbone", { method: "POST", body: payload });
   },
 
+  /** Unload one model, load another (load_model.js). */
+  localModel(payload = {}) {
+    return requestJson("/api/studio/local_model", { method: "POST", body: payload });
+  },
+
   swapEar(payload) {
     return requestJson("/api/studio/pipeline/swap_ear", { method: "POST", body: payload });
   },

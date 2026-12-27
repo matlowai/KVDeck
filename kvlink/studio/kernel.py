@@ -115,7 +115,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, at_once, full_card, idle_work, line_ends, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, at_once, full_card, idle_work, line_ends, load_here, loading, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
@@ -645,6 +645,7 @@ class StudioKernel:
         self._custom_backbones: list[dict[str, Any]] = []
         self.servers = servers.Known()  # what the local model servers have said when somebody has looked
         self.local_work = local_work.LocalWork(self._change_now)  # who needs the local model as it is
+        self.loader = loading.Loader(self.servers, load_here.OfStudio(self))  # unloads and loads local models. Its `yes` is for the person alone: only the page's route calls it
         self.on_other_server: list[Callable[[], None]] = []  # called after a change of the server
         self._speeds: dict[tuple[str, str], Any] = {}  # server and model -> how fast it has read
         self._change_told: Optional[float] = None  # when the server was changed, until its files are read
@@ -2709,9 +2710,9 @@ class StudioKernel:
             self.agent_runs.begin_with_yes(runner.toolbox.run)
         if gate is not None and self.pilots is not None:  # a helper of an agent from outside
             runner.toolbox.keys, runner.toolbox.may_show = self.pilots.keys, ()
+        work = self.local_work.begin("the coding agent is working", runner.abort)
         with self._lock:
             self._active_coding_runners[tid] = runner
-            work = self.local_work.begin("the coding agent is working", runner.abort)
 
         turn_base_ms = self.time_machine.begin_active_turn_ms(tid)
         noted = self.record.begins("agent", str(tid), message)
@@ -16103,6 +16104,8 @@ class StudioKernel:
         eff_max_tokens = enforce_thinking_max_tokens(
             max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
         )
+        # Before this question takes its place among the others: while a model is being loaded it waits here, and holds up nobody.
+        work = self.local_work.begin("an answer is being written") if answerer is None else None
         self.deck.wait()
         self.deck.asked()
         came = self._own_work.number()
@@ -16169,9 +16172,7 @@ class StudioKernel:
             yield ("done", {"ok": True, "inline_only": True, "actions": inline_actions, "context_mode": eff_mode})
             return
 
-        with self._lock:
-            active_adapter = self.adapter
-            work = self.local_work.begin("an answer is being written") if answerer is None else None
+        active_adapter = self.adapter  # `work` holds it
         ephemeral_backend_url: Optional[str] = None
         if backend_url_override and str(backend_url_override).strip():
             from kvlink.studio.pipeline_topology import validate_lan_url
@@ -19287,6 +19288,8 @@ class StudioKernel:
         clamped_from_floor = max_tokens is not None and int(max_tokens) < MIN_THINKING_MAX_TOKENS
 
         with self._lock:
+            if self.local_work.held_by_another():
+                raise local_work.BeingLoaded
             if doing := self.local_work.now():  # under the lock in which work begins, so nobody begins with the old server and goes on with the new one
                 raise local_work.AtWork(doing)
             dpo_scale = float(self.runtime_params.get("dpo_scale", DEFAULT_DPO_SCALE))
@@ -19548,6 +19551,8 @@ class StudioKernel:
         req_max = data.get("max_tokens")
         eff_max = None if req_max is None else enforce_thinking_max_tokens(int(req_max))
 
+        if self.local_work.held_by_another():
+            raise local_work.BeingLoaded
         self.local_work.wish(take=True)  # the last choice counts
         try:
             reconf = self.reconfigure_adapter(

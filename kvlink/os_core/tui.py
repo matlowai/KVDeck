@@ -521,6 +521,7 @@ class KVDeckTUI:
         self.last_thinking_text: str = ""
         self.last_answer_text: str = ""
         self._pending_steer_prompt: Optional[str] = None
+        self._loader: Optional[tuple[Any, Any]] = None  # unloads and loads local models (`_loads_a_model`)
         self._typed_ahead: list[str] = []  # lines for the next question that were typed when KVDeck had asked something
         if getattr(runtime, "agent_loop", None) is not None:
             runtime.agent_loop.person_answers = True
@@ -767,6 +768,7 @@ class KVDeckTUI:
             "  /think                    show or hide what the model thinks",
             _style("Model and tools", ANSI_BOLD, enabled=self.ansi),
             "  /model [NUMBER or [SERVICE/]NAME] [--base-url ADDRESS]",
+            "  /model unload NUMBER or NAME   (a local model that KVDeck has loaded)",
             "                            show or change the model, and say where questions go",
             "  /check [PATH]             have your changes looked at by a second reader",
             "  /canary                   a test of three seconds whether the model answers and calls tools as it should",
@@ -1092,6 +1094,36 @@ class KVDeckTUI:
                 self._write("That is kept for your next question. Please answer y or n.\n")
         return ""
 
+    def _loads_a_model(self, line: str) -> Optional[str]:
+        """`/model NAME` for a local model that is off, and `/model unload NAME`: the question, and what came of it. Only here, where a person types.
+        None: an ordinary change, or nobody who could say yes; then `handle_slash_command` answers."""
+        words = line.split()
+        unload = len(words) == 3 and words[1].lower() == "unload"
+        if words[0].lower() != "/model" or len(words) != 2 + unload:
+            return None
+        from . import load_in_chat  # here, to keep the import of this module light
+
+        if not load_in_chat.person_types(self.stdin, self.stdout) or (row := self.runtime.to_be_loaded(words[-1], unload)) is None:
+            return None
+        if self._loader is None:
+            host = load_in_chat.OfChat(self.runtime)
+            self._loader = load_in_chat.Loader(self.runtime.servers, host), host
+        said = load_in_chat.ask_and_load(*self._loader, row["id"], unload=unload, ask=self._yes_to_loading, write=self._write)
+        return f"{said}{self.runtime._files_in_words() if said.endswith(('seconds.', 'second.', 'answers again.')) else ''}"
+
+    def _yes_to_loading(self, beside: str) -> str:
+        while self._more_waits(0.0):  # it came before the question was there, so it is no answer to it
+            with contextlib.suppress(EOFError):
+                self._typed_ahead.append(input())
+        known = {"y": "yes", "yes": "yes", "n": "no", "no": "no", **({"b": "beside"} if beside else {})}
+        try:
+            while (line := self._read_line(f"y (yes), b ({beside}), n (no)> " if beside else "y (yes) or n (no)> ")) is not None:
+                if said := known.get(line.strip().lower()):
+                    return said
+        except KeyboardInterrupt:
+            self._write("\n")
+        return ""
+
     def _prompt_steer_correction(self) -> Optional[str]:
         """Prompt user for a non-destructive steering correction after mid-turn `Ctrl-C`."""
         try:
@@ -1224,6 +1256,9 @@ class KVDeckTUI:
             with self.runtime.repairs.working():
                 prompt_to_run = as_typed(raw_line)
                 if re.match(r"/(?!\S*/)", line):  # `/usr/lib/x.py: error` is a path in a question
+                    if (said := self._loads_a_model(line)) is not None:
+                        self._write_sync_frame(f"{said}\n{self.render_status_strip()}\n")
+                        continue
                     if line.split()[0] == "/forget" and line.split()[1:]:
                         self._write("Looking through the notes of all conversations ...\n")
                     res = self.dispatch_slash_command(line)

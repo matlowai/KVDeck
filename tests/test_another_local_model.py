@@ -30,7 +30,7 @@ QWEN, INKLING, MUSE = "WARMIND-Qwen4-35B-A3B-DUO", "Inkling-2-Mini", "maker/Muse
 class Home:
     """One model server. `kind`: flare, llama (our llama.cpp server) or text."""
 
-    def __init__(self, kind: str, *models: str) -> None:
+    def __init__(self, kind: str, *models: str, port: int = 0) -> None:
         self.kind, self.models, self.started, self.engine = kind, list(models), "1", Engine()
         home, engine = self, self.engine
 
@@ -86,7 +86,7 @@ class Home:
                     self.wfile.write(f"data: {json.dumps({'choices': [{'index': 0, 'delta': delta, 'finish_reason': end}]})}\n\n".encode())
                 self.wfile.write(b"data: [DONE]\n\n")
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"

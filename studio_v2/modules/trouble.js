@@ -1,14 +1,15 @@
 /**
  * When a question gets no answer: what happened and what to do, in plain words. The technical text goes along in small print, for who asks about it.
  *
- * `server`: the address of the model server that the page believes in.
+ * `server`: the address of the model server that the page believes in. `loadable`: the names of the models that KVDeck can load itself.
  */
 const NO_SERVER = /^Backend \([^)]*\) offline\b|Connection refused|No route to host|Name or service not known/i;
 const NO_KVDECK = /^(?:NetworkError|Failed to fetch|Load failed|network error|Error in input stream)/i;
 
-export function troubleOf(error, { server = "" } = {}) {
+export function troubleOf(error, { server = "", loadable = [] } = {}) {
   const raw = String(error || "").trim();
   if (NO_SERVER.test(raw)) {
+    if (loadable.length) return { text: `No model server answers${server ? ` at ${server}` : ""}. KVDeck can load ${loadable.join(" or ")}: choose it under the model's name in the box below, then send again.`, raw };
     return { text: `No model server answers${server ? ` at ${server}` : ""}. Start one, or choose another under the model's name in the box below, then send again.`, raw };
   }
   if (NO_KVDECK.test(raw)) return { text: "KVDeck does not answer. Does it still run in its terminal? Start it again there, then send again.", raw };

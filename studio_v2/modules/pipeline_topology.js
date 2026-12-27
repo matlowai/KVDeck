@@ -8,7 +8,9 @@
  *   - Muted:     Off / Local Mic Preview
  */
 import { api } from "./api_client.js";
+import { canLoad, keepingFocus } from "./load_model.js";
 import { escapeHtml, showToast } from "./utils.js";
+import { aboutLocal } from "./who_answers.js";
 
 export function classifyLinkBadge(linkType) {
   const lt = String(linkType || "off").toLowerCase();
@@ -113,6 +115,7 @@ export function renderBackbonePopover(
     whoHtml = "",
     onAnswerWith = () => {},
     bindWho = () => {},
+    onLoad = () => {},
   } = {},
 ) {
   if (!popoverEl) return;
@@ -122,7 +125,7 @@ export function renderBackbonePopover(
 
   const typing = popoverEl.contains(document.activeElement) && document.activeElement.dataset.whoFind;
   const at = [popoverEl.scrollTop, typing && document.activeElement.selectionStart];
-  popoverEl.innerHTML = `${whoHtml}
+  const html = `${whoHtml}
     <div class="popover-section">
       <div class="popover-label">What goes along with a question</div>
       <div class="popover-row">
@@ -136,6 +139,7 @@ export function renderBackbonePopover(
     </div>
   `;
 
+  keepingFocus(popoverEl, () => { popoverEl.innerHTML = html; });
   bindWho(popoverEl);
   fitMenu(popoverEl);
   popoverEl.scrollTop = at[0];
@@ -180,6 +184,10 @@ export function renderBackbonePopover(
     btn.addEventListener("click", async () => {
       const row = backbones.find((b) => b.id === btn.dataset.localModel);
       if (!row) return;
+      if (canLoad(row) || row.state === "loads") {
+        onLoad(row.id);
+        return;
+      }
       const now = row.id === active.id && !brain.change;
       btn.disabled = true;
       try {
@@ -226,7 +234,8 @@ async function changeLocalModel(row) {
 export function renderPipelineManager(
   containerEl,
   topology,
-  { probeMap = {}, onTopologyChanged = () => {}, onProbeUpdated = () => {} } = {},
+  // `load`: {progress, under(b), beside(b)}, what stands above the list, under a row and beside it about loading a model (load_model.js)
+  { probeMap = {}, onTopologyChanged = () => {}, onProbeUpdated = () => {}, onLoad = () => {}, load = {} } = {},
 ) {
   if (!containerEl) return;
   if (!topology) {
@@ -266,27 +275,31 @@ export function renderPipelineManager(
 
     <div class="subcard">
       <div class="subcard-title">
-        <span>1. LLM Backbone (Brain · Hot-Swappable)</span>
+        <span>1. Local models</span>
         <div class="popover-row">
-          <span class="pill ${activeBrain.status === "live" ? "pill-emerald" : "pill"}">${escapeHtml(activeBrain.status || "offline")} · ${escapeHtml(activeBrain.hidden_size || 2048)}d</span>
+          <span class="pill ${activeBrain.status === "live" ? "pill-emerald" : "pill"}">${activeBrain.status === "live" ? "Runs" : "No answer"}</span>
           <button type="button" class="btn btn-ghost btn-xs" id="pm-probe-btn">Look again</button>
         </div>
       </div>
+      ${load.progress || ""}
       <div class="backbone-list">
         ${backbones
           .map((b) => {
             const isAct = b.id === activeBrain.id;
             const dot = b.state === "runs" ? "dot-live" : b.state === "off" ? "dot-idle" : "dot-warn";
-            return `
+            const beside = load.beside?.(b) || "";
+            const html = `
               <button type="button" class="backbone-row${isAct ? " is-active" : ""}" data-pm-backbone="${escapeHtml(b.id)}">
                 <span class="status-dot ${dot}"></span>
                 <div class="backbone-row-main">
-                  <div class="backbone-row-title">${escapeHtml(b.label || b.model_id)}</div>
-                  <div class="backbone-row-sub">${escapeHtml(b.adapter)} · ${escapeHtml(b.backend_url)} · ${escapeHtml(b.hidden_size || 2048)}d</div>
+                  <div class="backbone-row-title">${escapeHtml(String(b.model_id || "").split("/").pop() || b.name || b.label)}</div>
+                  <div class="backbone-row-sub">${escapeHtml([b.name, b.backend_url].filter(Boolean).join(", "))}</div>
+                  <div class="backbone-row-sub">${escapeHtml(aboutLocal(b))}</div>
                 </div>
-                <span class="status-pill ${isAct ? "st-applied" : "st-unsupported"}">${isAct ? "Active" : "Switch"}</span>
+                <span class="status-pill ${isAct ? "st-applied" : "st-unsupported"}">${canLoad(b) ? "Load" : b.state === "loads" ? "Loads" : !isAct ? "Choose" : b.state === "off" ? "Chosen" : "Answers"}</span>
               </button>
             `;
+            return (beside ? `<div class="who-row">${html}${beside}</div>` : html) + (load.under?.(b) || "");
           })
           .join("")}
       </div>
@@ -387,6 +400,10 @@ export function renderPipelineManager(
     btn.addEventListener("click", async () => {
       const preset = backbones.find((b) => b.id === btn.dataset.pmBackbone);
       if (!preset) return;
+      if (canLoad(preset) || preset.state === "loads") {
+        onLoad(preset.id);
+        return;
+      }
       try {
         const res = await changeLocalModel(preset);
         onTopologyChanged(res.topology, res.capabilities);

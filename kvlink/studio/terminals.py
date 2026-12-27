@@ -527,15 +527,19 @@ def somebody_else(connection: socket.socket) -> bool:
     return False
 
 
+HANDED_ON = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "via", "cf-connecting-ip", "tailscale-user-login")
+
+
 def local(headers: Mapping[str, str], address: str) -> bool:
-    """Is it this computer? The connection, the name and the Origin have to say so, and nobody may have handed the request on: a tunnel that
-    writes the name anew looks like this computer otherwise."""
+    """Is it this computer? The connection, the name and the Origin have to say so, and nobody may have handed the request on: a proxy that
+    writes the name anew looks like this computer otherwise. An ssh tunnel to the same port counts as this computer: nothing in the request
+    tells it apart, and who can log in here can start programs here without KVDeck."""
     from urllib.parse import urlsplit
 
     head = {k.lower(): v for k, v in headers.items()}
     ours = ("127.0.0.1", "::1", "localhost")
     host, origin = head.get("host", "").lower(), head.get("origin", "").lower()
-    if address.removeprefix("::ffff:") not in ours or any(h in head for h in ("x-forwarded-for", "x-forwarded-host", "forwarded")):
+    if address.removeprefix("::ffff:") not in ours or any(h in head for h in HANDED_ON):
         return False
     with contextlib.suppress(ValueError):
         return urlsplit(f"//{host}").hostname in ours and urlsplit(origin).netloc == host
