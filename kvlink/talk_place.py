@@ -23,7 +23,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from kvlink import git_safe
 from kvlink.known_folder import KnownFolder
@@ -67,6 +67,9 @@ def _read(path: Path) -> dict[str, Any]:
     with contextlib.suppress(OSError, ValueError):
         return data if isinstance(data := json.loads(path.read_bytes()), dict) else {}
     return {}
+
+
+FORGOTTEN = "forgotten.jsonl"
 
 
 def _files(place: Path) -> list[Path]:
@@ -155,6 +158,32 @@ class TalkPlace(KnownFolder):
                 aside = file.with_name(f".{os.getpid()}_folder.json")
                 aside.write_text(json.dumps(new), encoding="utf-8")
                 os.replace(aside, file)
+
+    # --- what was forgotten ---
+
+    def forget_files(self, names: Iterable[str]) -> str:
+        """Written down for all talks of this project, also those that are not open. Returns why it could not be."""
+        rows = "".join(json.dumps({"name": n, "at": time.time()}, ensure_ascii=False) + "\n" for n in names)
+        try:
+            self.note()
+            self.folder.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.folder / FORGOTTEN, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666 if self.in_project else 0o600)
+            with os.fdopen(fd, "ab") as f:
+                f.write(rows.encode("utf-8", errors="replace"))
+        except OSError as exc:
+            return exc.strerror or str(exc)
+        return ""
+
+    def forgotten(self) -> dict[str, float]:
+        """File -> when /forget took it out for the last time. What was kept before that must not load it again."""
+        out: dict[str, float] = {}
+        for place in self.places():
+            with contextlib.suppress(OSError):
+                for line in (place / FORGOTTEN).read_bytes().split(b"\n"):
+                    with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError):  # a line that broke off
+                        row = json.loads(line)
+                        out[str(row["name"])] = max(out.get(str(row["name"]), 0.0), float(row["at"]))
+        return out
 
     # --- talks ---
 

@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 26, 2026
 
+- **A file that you forgot in `kvdeck chat` stays forgotten after a restart.** Opening an earlier conversation loaded it again. If you forgot a file with an older version, load it and forget it once more: what was forgotten then was not written down. A snapshot in Studio that lists the file still brings it back.
 - **`kvlink-studio` says in the terminal when no model server answers**, with the address it asked and where to read how to start one. It no longer prints a line for each request of the page, only for those that fail (`KVDECK_LOG_REQUESTS=1` lists all).
 - **On the newer page (`/v2/`), nothing lies under the lines at the top any more, and a missing model server is told plainly.** "The agent changed ..." covered buttons of the panels and the menu; now it has a place of its own, on a phone too. Without a model server you read at which address nobody answers and what to do, and your question can be sent again with one click. When the server or KVDeck comes back, the page notices by itself.
 - **Undo of one file works again after `git checkout`.** It refused with "may be the only copy of a text that is gone", although the text was back in its file.

@@ -15,7 +15,7 @@ from kvlink.studio.adapters import HeliosAdapter, _sanitize_brick_body_text, mak
 from kvlink.studio.graph import slugify_id
 from kvlink.studio.kept import still_elsewhere
 
-from .session_tree import NotThere
+from .session_tree import NotThere, leave_out
 from .tools import FileNotLoaded
 
 if TYPE_CHECKING:
@@ -43,6 +43,11 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
     bodies += [text for h in behind for lid, text in rt._compiled[h].front if lid == name]
     opening = any(name in map(_base, rt._slot0s[t].texts) or any(p == rt.workspace_root / name for p in rt._slot0s[t].notes) for t in {rt._t0_text} & rt._slot0s.keys())
     _out_of_the_books(rt, name, own, behind)
+    names = [name, *(old for old in rt.renamed if name in _names_after(rt, old))]  # an older list has it under its old name
+    for old in names[1:]:
+        for node in rt.session_tree.nodes.values():
+            leave_out(node.kv_manifest, old, behind)
+    not_written = rt.talk_place.forget_files(names)
     again, not_loaded = _compile_again(rt, name, own, behind)
     rt._last_join_table = ""
     rt._sync_bus_view()
@@ -51,6 +56,8 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
     lines = [f"{shown_name(name)} is forgotten: it is not loaded or parked any more, and not on the model server. {STAYS}"]
     if again:
         lines.append(f"{len(again)} {'file that was' if len(again) == 1 else 'files that were'} stored behind it {'is' if len(again) == 1 else 'are'} stored anew.")
+    if not_written:
+        lines.append(f"This could not be written down ({not_written}). After a new start, /switch to an earlier conversation can load it again.")
     if opening:
         lines.append("It is also in the text that this chat began with, and stays there until you start another chat.")
     if isinstance(rt.adapter, HeliosAdapter):
@@ -64,17 +71,19 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
     return {"ok": True, "forgotten": name, "read_again": again, "not_loaded": not_loaded, "output": "\n".join([*filter(None, lines), *not_loaded])}
 
 
+def _names_after(rt: "KVOSRuntime", old: str) -> list[str]:
+    """The names that a file had after this one."""
+    out: list[str] = []
+    while (old := rt.renamed.get(old, "")) and old not in out:
+        out.append(old)
+    return out
+
+
 def _out_of_the_books(rt: "KVOSRuntime", name: str, own: set[str], behind: set[str]) -> None:
     """What the chat knows of the file besides its bricks. Bookmarks keep their other files."""
     mine = lambda lid: _base(str(lid)) == name  # noqa: E731
     for node in rt.session_tree.nodes.values():
-        m: Any = node.kv_manifest
-        for key in ("mounted_bricks", "ram_warm_bricks", "put_aside"):
-            if key in m:
-                m[key] = [lid for lid in m[key] if not mine(lid)]
-        for key in ("handles", "content_shas"):  # without its handle a file is compiled anew when the bookmark is opened
-            if key in m:
-                m[key] = {lid: v for lid, v in m[key].items() if not mine(lid) and (key != "handles" or v not in behind)}
+        leave_out(node.kv_manifest, name, behind)
     lids = {lid for lid in (*rt._handles, *rt._file_sources, *rt._mounted, *rt._ram_warm) if mine(lid)}
     rt._mounted[:] = [lid for lid in rt._mounted if not mine(lid)]
     for lid in lids:
