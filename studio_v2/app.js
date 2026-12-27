@@ -67,6 +67,7 @@ import { answerHtml } from "./modules/answer_text.js";
 import { addStep, addWords, atEnd, createLiveAnswer, fillRow, nowDoes, stepsHtml, thinkOpen, thinkTitle, waitLine } from "./modules/live_answer.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { startLater, troubleOf } from "./modules/trouble.js";
+import { testedLine } from "./modules/what_was_tested.js";
 import { changedByCommand, wireWithout, withoutHtml } from "./modules/without_files.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
 import { answeredLine, bindWho, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
@@ -440,6 +441,7 @@ function renderChatMessages({ stay = false } = {}) {
                 ? bothHtml(t.receipt.second_look, t.receipt.second_look.shown, `data-idx="${idx}"`)
                 : `<div class="msg-body">${renderedBody}</div>`}
               ${stepsHtml(t, escapeHtml)}
+              ${testedHtml(t)}
               ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
               ${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${withoutHtml(changedByCommand(t.receipt, state.studioState?.activeBricks), t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
@@ -452,6 +454,12 @@ function renderChatMessages({ stay = false } = {}) {
     .join("");
   host.scrollTop = stay ? at : host.scrollHeight;
   for (const box of host.querySelectorAll(".msg-row:last-child .msg-think[open] pre")) box.scrollTop = box.scrollHeight;
+}
+
+/** Below the steps of the coding agent: which tests ran, counted by KVDeck. */
+function testedHtml(turn) {
+  const said = turn.streaming ? "" : testedLine(turn.receipt);
+  return said ? `<div class="msg-meta-line msg-tested">${escapeHtml(said)}</div>` : "";
 }
 
 /** The last question at the top of the view, with its answer below it. */

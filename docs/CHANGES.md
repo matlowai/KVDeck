@@ -2,6 +2,10 @@
 
 The short list, newest first. For everything else there is the [commit log](https://github.com/matlowai/KVDeck/commits/main). No version numbers here: the package has said `0.5.1` since early December, and nothing has been released since. Update with `pip install -U --force-reinstall "git+https://github.com/matlowai/KVDeck.git"`.
 
+## December 27, 2026
+
+- **Under the coding agent's answer you see which tests ran after its last change.** Models often run the tests that they think of and speak of the test suite. Now one line, counted by KVDeck from the commands and not from the model's words, names them and says how they ended: `Tests after the last change: pytest tests/test_a.py, 12 passed. KVDeck saw no run of all tests.` It also says so when tests failed, were stopped, or did not run at all. If nothing in the run shows that the project has tests, there is no line.
+
 ## December 26, 2026
 
 - **llama.cpp: a thinking model has room for its answer.** llama.cpp's server looks only whether the question fits. With many files loaded a model could be cut off while it was still thinking, and the answer was empty or stopped in the middle. Now KVDeck has the question counted there first. If less room would be left than an answer needs, some files stay out of this question, and you read which, as with other servers.
