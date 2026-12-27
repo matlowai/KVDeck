@@ -256,7 +256,11 @@ def parse_coding_tool_calls(text: str, specs: Sequence[Mapping[str, Any]] = ()) 
     """The calls that stand in a reply as text, and what is wrong with those that cannot be read (see `written_calls`)."""
     names = {str(s.get("name")) for s in specs}
     calls, errors, _ = written_calls.read_reply(text, names.__contains__, written_calls.declared_types(specs))
-    return calls, [f"A tool call could not be read, so nothing ran for it: {e}." for e in dict.fromkeys(errors)]
+    return calls, _for_the_agent(errors)
+
+
+def _for_the_agent(errors: Sequence[str]) -> list[str]:
+    return [f"A tool call could not be read, so nothing ran for it: {e}." for e in dict.fromkeys(errors)]
 
 
 # Ways models write a tool call as plain text when nobody parsed it for them. Each one is a call the
@@ -2658,6 +2662,7 @@ class CodingAgentRunner:
         tool_specs = self.toolbox.tool_specs(include_kv_tools=True)
         tool_names = [str(sp.get("name") or "") for sp in tool_specs]
         unreadable_in_a_row = 0
+        asked_again = False  # to write a call without a mark properly
         refused_in_a_row = 0
         unreadable_tool_calls = 0
         unreadable_reply = ""
@@ -2872,6 +2877,8 @@ class CodingAgentRunner:
 
             content_parts: list[str] = []
             self.so_far["content"] = content_parts
+            reader = written_calls.WrittenCalls(tool_names.__contains__, written_calls.declared_types(tool_specs), "once_more" if asked_again else "", ends_behind_a_call=True)
+            shown_parts: list[str] = []
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
@@ -2943,7 +2950,12 @@ class CodingAgentRunner:
                             "rel_start_ms": round_first_content_ms,
                         })
                     content_parts.append(delta)
-                    yield ("token", {"delta": delta, "round": round_idx})
+                    if shown := reader.feed(delta):
+                        shown_parts.append(shown)
+                        yield ("token", {"delta": shown, "round": round_idx})
+                    if reader.ended_at is not None:  # the results come next, and the model would only make them up
+                        last_stats = {"finish_reason": "tool_calls", "completion_tokens": len(content_parts) + round_think_chunks}
+                        break
                 elif etype in ("think", "reasoning"):
                     delta = str(ev.get("delta") or "")
                     if delta:
@@ -2982,6 +2994,9 @@ class CodingAgentRunner:
                     yield ("error", {"round": round_idx, "error": str(ev.get("error") or "adapter error")})
                     return
             answer.close()  # ends the request on the server too, also after a stop
+            if rest := reader.flush():
+                shown_parts.append(rest)
+                yield ("token", {"delta": rest, "round": round_idx})
 
             if self._aborted or expired():
                 final_text = "".join(content_parts) if self._aborted and "".join(content_parts).strip() else final_text
@@ -2998,7 +3013,7 @@ class CodingAgentRunner:
             )
             round_model_s = time.perf_counter() - t_m0
             total_model_s += round_model_s
-            reply = "".join(content_parts)
+            reply = "".join(shown_parts) if reader.without_a_mark else "".join(content_parts)[: reader.ended_at]
             final_text = reply
             gen_tok = int(last_stats.get("completion_tokens") or estimate_tokens(reply))
             think_tok = int(last_stats.get("think_tokens") or round_think_chunks)
@@ -3068,7 +3083,8 @@ class CodingAgentRunner:
                     self.policy.record_assistant_reply(final_text)
                 break
 
-            calls, parse_errors = parse_coding_tool_calls(reply, tool_specs)
+            calls, parse_errors = list(reader.calls), _for_the_agent(reader.errors)
+            asked_again = asked_again or reader.without_a_mark and not calls
             if native_tool_calls:
                 calls = native_tool_calls + calls
 

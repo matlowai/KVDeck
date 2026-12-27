@@ -15612,7 +15612,7 @@ class StudioKernel:
         def wants(tool: str, key: str) -> Optional[str]:
             return ("string" if key in _CORE_TEXT_ARGUMENTS else None) if tool in _CORE_CHAT_TOOLS | _AGENTS_READERS else declared(tool, key)
 
-        return written_calls.WrittenCalls(self._is_chat_tool, wants, own_forms)
+        return written_calls.WrittenCalls(self._is_chat_tool, wants, own_forms, ends_behind_a_call=True)
 
     def _read_with_agents_tool(self, name: str, args: Mapping[str, Any], view: CallerView) -> dict[str, Any]:
         """`read_file`, `list_files` or `grep_code` for the chat, with the chat's view."""
@@ -16508,6 +16508,9 @@ class StudioKernel:
                                     yield ("content", {"delta": "\n\n"})
                                 content_acc.append(shown)
                                 yield ("content", {"delta": shown})
+                            if call_filter.ended_at is not None and answerer is None:  # what comes now would be made up. A paid one says at its end what it cost
+                                round_stats = {"finish_reason": "tool_calls", "completion_tokens": stream_tok_chunks}
+                                break
                         elif etype == "tool_calls" and enable_tools:
                             native_calls.extend(ev.get("tool_calls") or [])
                         elif etype == "done":

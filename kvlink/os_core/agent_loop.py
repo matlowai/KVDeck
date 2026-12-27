@@ -1074,7 +1074,9 @@ class AgentLoop:
                 native_tools = [] if why_last else schemas
                 specs = [t["function"] for t in schemas]
                 # the text without the calls. With stored files a server leaves its tools out, and the model writes calls as on the page
-                for_person = written_calls.WrittenCalls({s["name"] for s in specs}.__contains__, None, "once_more" if own_form else "ask")
+                for_person = written_calls.WrittenCalls(
+                    {s["name"] for s in specs}.__contains__, written_calls.declared_types(specs), "once_more" if own_form else "ask", ends_behind_a_call=True,
+                )
                 notes = NotesApart()
                 shown_parts: list[str] = []
                 turn_stream = self.runtime.run_turn(
@@ -1096,6 +1098,10 @@ class AgentLoop:
                             content_parts.append(str(ev.get("delta") or ""))
                             ev = {**ev, "delta": notes.feed(for_person.feed(content_parts[-1]))}
                             shown_parts.append(ev["delta"])
+                            if for_person.ended_at is not None:  # the calls before it run, and their real results come next
+                                if ev["delta"]:
+                                    yield ev
+                                break
                             if not ev["delta"]:
                                 continue
                         elif ev_type == "done":
@@ -1144,12 +1150,14 @@ class AgentLoop:
                     final_text = f"{without_calls(final_text)}\n\n{hidden}".lstrip()
                     yield {"type": "content", "delta": line}
                     break
-                raw_reply = "".join(content_parts)
+                raw_reply = "".join(content_parts)[: for_person.ended_at]
+                if for_person.without_a_mark:  # the next request shows it as it should be written, or the model goes on without a mark
+                    raw_reply = "\n\n".join(filter(None, ("".join(shown_parts).strip(), *(written_calls.as_asked(c) for c in for_person.calls))))
                 final_text = raw_reply
                 if broke:  # no tool call of half an answer runs
                     final_text = f"{without_calls(raw_reply)}\n\n{broke}".lstrip()
                     break
-                calls = native_calls if native_calls else parse_tool_calls(raw_reply, include_patch_fallback=True, specs=specs)
+                calls = native_calls or parse_tool_calls(raw_reply, include_patch_fallback=True, specs=specs)
                 r4_errors = _detect_r4_parse_errors(raw_reply, calls) if not native_calls else []
                 own = [e for e in for_person.errors if e in (written_calls.OWN_FORM, written_calls.MADE_UP)] if not calls else []
                 if own:  # what the person has read of this reply is all that stays of it

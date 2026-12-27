@@ -18,6 +18,7 @@ import uuid
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from kvlink.studio import mailbox
+from kvlink.untagged_calls import without_made_up
 
 HEADER = "X-KVDeck-Answer"  # the name of an answer, by which the page stops this one and no later one
 WAIT_S = 3.0  # so long Stop waits for the end, then it says that something still runs
@@ -222,9 +223,15 @@ def mark(files: Sequence[str], not_read: Optional[Sequence[str]] = None) -> dict
 def as_told(turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """The turns of a conversation as a model reads them: with what the person wrote meanwhile, and a stopped answer says at its end that the person stopped it.
 
-    It stays an ordinary answer in words, never empty, so every service takes it.
+    It stays an ordinary answer in words, never empty, so every service takes it. Tool results that the model had made up are left out.
     """
-    return [_told(t) if (t.get("receipt") or {}).get("stopped") else t for t in map(mailbox.as_told, turns)]
+    return [_told(t) if (t.get("receipt") or {}).get("stopped") else t for t in map(mailbox.as_told, map(_without_made_up, turns))]
+
+
+def _without_made_up(turn: Mapping[str, Any]) -> Mapping[str, Any]:
+    said = str(turn.get("assistant") or "")
+    left = without_made_up(said)
+    return turn if left == said else {**turn, "assistant": left}
 
 
 def _told(turn: Mapping[str, Any]) -> dict[str, Any]:

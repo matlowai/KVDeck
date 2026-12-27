@@ -209,7 +209,7 @@ def test_the_page_was_closed(k) -> None:
     model(k, READ, says(k, "And B"), LIST)
     events = k.run_coding_agent_turn(TASK)
     for name, data in events:
-        if name == "token" and data["round"] == 2:
+        if name == "tool_call" and data["round"] == 2:
             break
     events.close()
     assert states(told) == [("too_late", 0, ["And B"])]

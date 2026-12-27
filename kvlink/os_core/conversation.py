@@ -13,6 +13,7 @@ from kvlink.studio import stopping
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
 from kvlink.studio.conversation import as_messages, in_words
 from kvlink.studio.old_answers import WITHHELD
+from kvlink.untagged_calls import without_made_up
 
 from .agent_loop import without_calls
 
@@ -88,7 +89,7 @@ class Conversation:
         # An eighth stays for what tools find. And an eighth is for the conversation, however much the files take.
         room = max(window - self.answer - window // 8 - self._beside(text), window // 8)
         hidden = self._behind_hidden(nodes)
-        turns = [{"user": n.user_text, "assistant": WITHHELD if n.node_id in hidden else without_calls(n.assistant_text) or NO_ANSWER} for n in nodes]
+        turns = [{"user": n.user_text, "assistant": WITHHELD if n.node_id in hidden else without_made_up(without_calls(n.assistant_text)) or NO_ANSWER} for n in nodes]
         sizes = [estimate_tokens(t["user"]) + estimate_tokens(t["assistant"]) + 2 * HEAD for t in turns]
         # When some have to leave, a quarter of the room is made free at once. Else one would leave with every question, and
         # the server would read all the others anew each time.

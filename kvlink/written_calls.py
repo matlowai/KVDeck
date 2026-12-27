@@ -27,6 +27,9 @@ import json
 import re
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from kvlink.untagged_calls import Untagged
+
+NOTES = frozenset(("kv.update_memory", "kv.commit_turn", "kv_w0_pin", "kv_w0_unpin"))  # tools that only note what the model says
 MOST_CALLS = 100  # against a reply that goes round in circles; the model is told what did not run
 FORM = 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
 BROKEN_OFF = "it breaks off before its end"
@@ -232,9 +235,21 @@ class WrittenCalls:
     `wants`: the declared type of a parameter ("string", "integer", ...), for the forms that write values without quotes.
     `own_forms`: an answer that ends in a call of the model's own form is not shown and stands in `errors`. "once_more": it was asked
     for again already, so it may be meant as it stands and is shown, but never a result that the model has written itself.
+    `ends_behind_a_call`: the first text behind a call ends the answer: `ended_at` says where, and nothing behind it is shown or read. The
+    result is not there yet, so the model can only make it up (`<function_results>...`, "### TOOL RESULT", and then the next call, which
+    rests on it). Calls right behind each other stay. Behind a call that only notes something (`NOTES`) stands the answer itself (72 recorded
+    cases, mostly "OK."): that is no result, and it stays.
     """
 
-    def __init__(self, known: Optional[Callable[[str], bool]] = None, wants: Optional[Wants] = None, own_forms: str = "") -> None:
+    def __init__(
+        self, known: Optional[Callable[[str], bool]] = None, wants: Optional[Wants] = None, own_forms: str = "", ends_behind_a_call: bool = False,
+    ) -> None:
+        self._untagged = Untagged(known, wants or (lambda tool, key: None), own_forms == "once_more") if known and ends_behind_a_call else None
+        self._call_at: Optional[int] = None  # characters of the text in front of the first call with a mark whose result matters
+        self._noted_at: list[int] = []  # and in front of each call before it
+        self._behind_a_mark = False
+        self._ends, self._fed = ends_behind_a_call, 0
+        self.ended_at: Optional[int] = None  # characters of the answer up to there
         self._own, self._own_forms = _OwnForms(known) if known and own_forms else None, own_forms
         self.calls: list[dict[str, Any]] = []
         self.errors: list[str] = []
@@ -248,15 +263,39 @@ class WrittenCalls:
         self._braces: Optional[tuple[int, int, int, bool, bool]] = None
 
     def feed(self, delta: str) -> str:
+        if self.ended_at is not None:
+            return ""
         seen = max(0, len(self._buf) - 24)
         self._buf += delta
+        self._fed += len(delta)
         if self._until and not any(u in self._buf[seen:] for u in self._until):
             return ""
-        shown = self._run(False)
+        shown = self._without_untagged(self._run(False))
         return self._own.feed(shown) if self._own and shown else shown
 
+    def _without_untagged(self, shown: str, final: bool = False) -> str:
+        """Text without a call that has no mark (see `untagged_calls`). It ends the answer like any other. Behind one with a mark nobody looks."""
+        if not self._untagged or not self._untagged.over and self._behind_a_mark:
+            return shown
+        before = shown if self._call_at is None else shown[: max(0, self._call_at - len(self._out) + len(shown))]
+        out = self._untagged.feed(before, final)
+        if self._untagged.over:
+            noted = self.calls[: sum(at <= self._untagged.passed for at in self._noted_at)]
+            self.calls = noted + ([self._untagged.call] if self._untagged.call else [])
+            self.errors = [] if self._untagged.call else [MADE_UP if self._untagged.behind.strip() else OWN_FORM]
+            self.ended_at, self._buf = self._fed, ""
+        elif self._call_at is not None:
+            self._behind_a_mark = True
+            out += self._untagged.let_go() + shown[len(before) :]
+        return out
+
+    @property
+    def without_a_mark(self) -> bool:
+        """The call that ended the answer had no mark: it stands in `calls` or, if the model has to write it properly first, in `errors`."""
+        return self._untagged is not None and self._untagged.over
+
     def flush(self) -> str:
-        shown = self._run(True)
+        shown = "" if self._untagged and self._untagged.over else self._without_untagged(self._run(True), True)
         if not self._own:
             return shown
         shown = self._own.feed(shown)
@@ -282,6 +321,9 @@ class WrittenCalls:
     def _take(self, n: int, *, show: bool = False) -> None:
         piece, self._buf = self._buf[:n], self._buf[n:]
         self._braces = None
+        if show and self._ends and self._call_at is not None and piece.strip():
+            self.ended_at, self._buf = self._fed - len(self._buf) - len(piece.lstrip()), ""
+            return
         if show:
             self._out += piece
             *whole, self._line = (self._line + piece).split("\n")
@@ -420,6 +462,10 @@ class WrittenCalls:
         return True
 
     def _keep(self, calls: Sequence[dict[str, Any]]) -> None:
+        if self._call_at is None and not all(c["name"] in NOTES for c in calls):
+            self._call_at = len(self._out)
+        elif self._call_at is None:
+            self._noted_at += [len(self._out)] * len(calls)
         room = MOST_CALLS - len(self.calls)
         self.calls += calls[:room]
         self.not_kept += max(0, len(calls) - room)
@@ -522,6 +568,8 @@ class WrittenCalls:
     def _json(self, at: int, to: Optional[str], final: bool) -> Optional[tuple[int, list[dict[str, Any]]]]:
         end, in_string = self._closing_brace(at)
         if end is None:
+            if mended := self._mended(at, final):
+                return mended
             if not final:
                 raise _More
             raise _Unreadable(BROKEN_OFF, len(self._buf) if in_string or not _CALL_END.search(self._buf, at) else None)
@@ -536,6 +584,34 @@ class WrittenCalls:
             return end, [_from_object(o, None if to == "tool_call" else to) for o in (obj if isinstance(obj, list) else [obj])]
         except _Unreadable as exc:
             raise _Unreadable(str(exc), end) from None
+
+    def _mended(self, at: int, final: bool) -> Optional[tuple[int, list[dict[str, Any]]]]:
+        """A whole call that lacks only its last signs: `{"name": ..., "arguments": {...}` or `... "command": "ls</tool_call>`.
+
+        Of 28 calls of Qwen4 that could not be read, 26 were so (Dec 26), and three in a row ended the work. A text that is not closed
+        counts only as a command and with the closing mark behind it: a file that is written must not end where a quote was forgotten."""
+        buf, (_, i, depth, in_string, escaped) = self._buf, self._braces or (0, 0, 0, False, True)
+        if in_string:
+            mark = re.search(r"</[\w:]*tool_call>\s*\Z", buf[max(at, i - 60) :]) if final and not escaped else None
+            if not mark or len(_OPEN.findall(buf, at)):
+                return None
+            end = len(buf) - len(mark.group())
+            if buf[at:end].rstrip().endswith(("`", "}")):  # another sign stands where the quote should be: is it part of the command?
+                return None
+            closing = '"' + "}" * depth
+        else:
+            if i < len(buf) and not (_CALL_END.match(buf, i) or _OPEN.match(buf, i)) or i == len(buf) and not final:
+                return None
+            end, closing = i, "}" * depth
+        if not 1 <= depth <= 2 or not in_string and (depth != 1 or not buf[at:end].rstrip().endswith("}")):
+            return None
+        try:
+            call = _from_object(json.loads(buf[at:end] + closing, strict=False), None)
+        except (ValueError, _Unreadable):
+            return None
+        if not self._known(call["name"]) or not call["arguments"] or in_string and list(call["arguments"])[-1] != "command":
+            return None
+        return end, [call]
 
     def _closing_brace(self, at: int) -> tuple[Optional[int], bool]:
         """The index behind the JSON value that begins at `at`, and whether the text ends inside a string. Goes on where it was."""
@@ -552,6 +628,8 @@ class WrittenCalls:
                     in_string = False
             elif ch == '"':
                 in_string = True
+            elif ch == "<":  # never in JSON: the value ends here without its last brace
+                break
             elif ch in "{[":
                 depth += 1
             elif ch in "}]":
@@ -712,6 +790,11 @@ def read_reply(
     reader = WrittenCalls(known, wants)
     shown = reader.feed(str(text or "")) + reader.flush()
     return reader.calls, reader.errors, shown
+
+
+def as_asked(call: Mapping[str, Any]) -> str:
+    """A call in the form that KVDeck asks for."""
+    return f"<tool_call>{json.dumps({'name': call['name'], 'arguments': call['arguments']}, ensure_ascii=False)}</tool_call>"
 
 
 def holds_a_call(text: str) -> bool:
