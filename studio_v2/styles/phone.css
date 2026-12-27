@@ -81,6 +81,9 @@
   .msg-row .msg-hover-bar { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 6px; padding-right: 26px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
   .msg-act-btn, .msg-export-select { flex: none; min-height: 40px !important; padding: 0 12px; font-size: 13.5px !important; }
   .msg-think summary { display: flex; align-items: center; font-size: 13.5px; }
+  #place-line .agents-line-row { flex-wrap: nowrap; } /* one row: the talk needs the height */
+  #place-line .agents-line-row > span { flex: 1 1 110px; min-width: 0; line-height: 1.35; }
+  #place-line .btn { flex: 0 1 auto; padding-inline: 10px; font-size: 13px; white-space: normal; }
   .msg-without { font-size: 13.5px; }
   .msg-without summary { min-height: 40px; padding: 10px 0; }
 

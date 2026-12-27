@@ -70,9 +70,11 @@ export function buildPreComposerBarState(overview = null, { layoutMode = "knowle
   const git = formatDiffSummaryBadge(overview?.git);
   const running = Number(overview?.background_tasks?.running_count || 0);
   const isEng = layoutMode === "engineering";
-  const show = Boolean(isEng && (git.filesChanged > 0 || running > 0 || overview?.git?.is_git_repo));
+  const files = git.filesChanged > 0;
+  const show = Boolean(isEng && (files || running > 0));
   return {
     show,
+    files,
     filesText: git.summary,
     diffBadge: git.text,
     insertions: git.insertions,
@@ -103,10 +105,10 @@ export function createOverviewHudController({
     if (!model.show) return;
     bar.innerHTML = `
       <div class="pre-bar-left">
-        <span class="pre-bar-files">${escapeHtml(model.filesText)}</span>
+        ${model.files ? `<span class="pre-bar-files" title="Since the last commit">${escapeHtml(model.filesText)}</span>
         <span class="diff-add">+${model.insertions}</span>
         <span class="diff-del">-${model.deletions}</span>
-        <button type="button" class="btn btn-ghost btn-xs" data-pre-act="review">Review</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-pre-act="review">Review</button>` : ""}
       </div>
       <div class="pre-bar-right">
         ${model.runningTasks > 0 ? `<button type="button" class="pre-bar-tasks-btn" data-pre-act="tasks" title="Tasks and events of KVDeck">

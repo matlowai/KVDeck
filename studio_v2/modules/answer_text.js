@@ -11,10 +11,11 @@ const INLINE = new RegExp([
   "\\uE000(\\d+)\\uE001", // 1: a piece of code, see codeOut
   "!?\\[([^\\]\\n]{1,400})\\]\\((https?:\\/\\/[^\\s()<>\"]+(?:\\([^\\s()<>\"]*\\)[^\\s()<>\"]*)*)\\)", // 2, 3: a link
   "(https?:\\/\\/[^\\s<>\"`*|\\uE000]+)", // 4: a bare one
-  "\\*\\*([^\\s*](?:[^*\\n]*[^\\s*])?)\\*\\*(?!\\*)", // 5: strong
+  "\\*\\*(?=\\S)((?:[^*\\n]|\\*(?!\\*)[^*\\n]+\\*(?!\\*(?!\\*)))+?)(?<=\\S)\\*\\*(?!\\*)", // 5: strong, also with emphasis inside
   "~~([^\\s~](?:[^~\\n]*[^\\s~])?)~~", // 6: struck out
   "(?<![*\\w])\\*([^\\s*](?:[^*\\n]*[^\\s*])?)\\*(?![*\\w])", // 7: emphasis; 2*3*4 is none
   "<(br)\\s*\\/?>", // 8
+  "(?<![\\w\\\\])_(?=[^\\s_])([^_\\n]*[^\\s_])_(?!\\w)", // 9: emphasis with _; a_b_c is none
 ].join("|"), "g");
 
 const link = (to, words) => `<a href="${escapeHtml(to)}" target="_blank" rel="noopener noreferrer">${words}</a>`;
@@ -55,6 +56,7 @@ function marks(text, pieces) {
     } else if (m[5]) out += `<strong>${marks(m[5], pieces)}</strong>`;
     else if (m[6]) out += `<s>${marks(m[6], pieces)}</s>`;
     else if (m[7]) out += `<em>${marks(m[7], pieces)}</em>`;
+    else if (m[9]) out += `<em>${marks(m[9], pieces)}</em>`;
     else out += "<br>";
   }
   return out + escapeHtml(text.slice(at));

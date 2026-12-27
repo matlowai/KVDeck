@@ -307,6 +307,17 @@
   .notice-quiet button:hover { background: var(--hover-bg); }
   /* In the code view "Changes" and the tab of the terminal say it. */
   body:has(#door-workspace.is-active #workspace-more-views:not(.is-hidden)) .notice-quiet { display: none; }
+  /* The same where the list "Changes" stands open beside the conversation. */
+  body:has(#door-chat.is-active #right-split-pane:not(.is-hidden) .change-list) :is(.notice-run, #place-line [data-place="files"]) { display: none; }
+  /* The row above the box leaves the files to whatever else on the page leads to them, and stays if nothing does. */
+  body:has(.notice-run) #pre-composer-diff-bar :is(.pre-bar-files, .diff-add, .diff-del, [data-pre-act="review"]),
+  body:has(#place-line [data-place="files"]) #pre-composer-diff-bar :is(.pre-bar-files, .diff-add, .diff-del, [data-pre-act="review"]),
+  body:has(#right-split-pane:not(.is-hidden) .change-list) #pre-composer-diff-bar :is(.pre-bar-files, .diff-add, .diff-del, [data-pre-act="review"]) { display: none; }
+  body:has(.notice-run) #pre-composer-diff-bar:not(:has(.pre-bar-tasks-btn)),
+  body:has(#place-line [data-place="files"]) #pre-composer-diff-bar:not(:has(.pre-bar-tasks-btn)),
+  body:has(#right-split-pane:not(.is-hidden) .change-list) #pre-composer-diff-bar:not(:has(.pre-bar-tasks-btn)) { display: none; }
+  .change-run { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 4px 8px; font-size: 12.5px; }
+  .change-run span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
   .workspace-middle { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; }
   .workspace-bottom { position: relative; display: flex; flex: none; flex-direction: column; height: 260px; min-height: 90px; border-top: 1px solid var(--border); background: var(--surface); }
   .workspace-bottom.is-hidden, .terminal-output.is-hidden, .terminal-one.is-hidden, .terminal-said[hidden] { display: none; }

@@ -194,7 +194,7 @@
 
   /* What is needed seldom stands behind "More". */
   .msg-more { display: inline-flex; align-items: center; gap: 4px; }
-  .msg-more > summary { list-style: none; cursor: pointer; }
+  .msg-more > summary { display: inline-flex; align-items: center; list-style: none; cursor: pointer; }
   .msg-more > summary::-webkit-details-marker { display: none; }
   .msg-more-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 }

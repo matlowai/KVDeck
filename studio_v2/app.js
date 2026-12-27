@@ -377,6 +377,13 @@ const renderLiveAnswer = createLiveAnswer((turn) => {
   if (follow) host.scrollTop = host.scrollHeight;
 });
 
+/** A line that comes at the top, or a row above the box, takes room from the talk. Whoever stands at its end stays there. */
+function staysAtEnd(host) {
+  let end = true;
+  host.addEventListener("scroll", () => (end = atEnd(host)), { passive: true });
+  new ResizeObserver(() => end && (host.scrollTop = host.scrollHeight)).observe(host);
+}
+
 /** `stay`: something changed within an answer, so the page does not jump to the end. */
 function renderChatMessages({ stay = false } = {}) {
   const stage = $("chat-stage");
@@ -1231,6 +1238,7 @@ function takeNotices(studioState) {
     close: b.close && (() => requestJson(b.close, { method: "PUT", body: b.body || {} }).catch((err) => showToast(err.message, true))),
   }));
   notices.setStanding(studioState?.notices, buttons);
+  agentFiles?.setRuns(buttons.filter((b) => b.quiet && b.call?.includes("/agent/changes/")));
   if (studioState) delete studioState.notices;
   if (studioState) delete studioState.notice_buttons;
   showAwayFiles(studioState?.awayFiles, (file) => api.evictBrick(file).then(() => refreshLightState()).catch((err) => showToast(err.message, true)));
@@ -1443,6 +1451,7 @@ async function bootstrap(first = true) {
   }
 
   // Stage 2: Non-blocking background hydration for workspace files & overview snapshot
+  changes.load();
   api.listFiles("", { includeHashes: false })
     .then((filesRes) => {
       state.files = filesRes?.files || [];
@@ -1810,6 +1819,7 @@ function wireEvents() {
     setLayout: (mode) => layoutModes.setLayoutMode(mode, { silent: true }),
   });
 
+  staysAtEnd($("chat-messages"));
   voiceStage.wire();
   inspector.wire();
   memoryLab.wire();

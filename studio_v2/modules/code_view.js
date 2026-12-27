@@ -134,7 +134,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     box.setBefore(path, before, words);
   }
   function drawChanges() {
-    const n = changes.files().length;
+    const n = changes.count();
     if ($("btn-side-changes")) $("btn-side-changes").textContent = n ? `Changes (${n})` : "Changes";
     if ($("changes-list")) drawList($("changes-list"), changesHtml(changes, tabs.active()?.view === "changes" ? `${compared[1]} ${compared[0]}` : "", { git: true }));
   }

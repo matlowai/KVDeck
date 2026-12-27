@@ -188,7 +188,7 @@ def test_edited_files_stand_before_those_of_a_command() -> None:
     got = node(r"""
       const { changesHtml, createChanges } = await import("./studio_v2/modules/changes.js");
       const row = (path, command) => ({ path, command, added: 1, removed: 0 });
-      const list = (files, git = []) => ({ files: () => files, read: () => [], works: () => false, git: () => git.map((path) => ({ path, added: 1, deleted: 0, status: "M" })) });
+      const list = (files, git = []) => ({ files: () => files, count: () => files.length, read: () => [], works: () => false, git: () => git.map((path) => ({ path, added: 1, deleted: 0, status: "M" })) });
       const a = [row("out/1.html", true), row("src/a.py", false), row("out/2.html", true)];
       const say = (html) => html.replace(/<details[^>]*data-fold="(\w+) command"( open)?>/g, "[$1$2 ").replace(/<\/details>/g, "]").match(/\[\w+( open)? |\]|data-change="[^"]+"|Written by a command \(\d+\)/g).join(" ").replace(/data-change=/g, "");
       const c = createChanges({ call: async (at) => (at.includes("git") ? null : { files: a, read: [], works: false }) });

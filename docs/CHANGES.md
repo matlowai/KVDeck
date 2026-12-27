@@ -4,6 +4,10 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **What the agent changed stands in one place.** The same files were shown in up to five places at once. While the list "Changes" is open beside the conversation, it says it alone, with "Undo all of it" for the last run at its top.
+- **Changes shows and counts what is part of your project.** What a command made and Git ignores, a build or the store of a test tool, stands folded at the end and is not counted. After a run the list opens a file that the agent edited, not one that its build wrote.
+- **On a phone, and with a long conversation:** the page opens at the end of the conversation, and the row above the box takes one line instead of two or three.
+- **Bold text with emphasis inside, and emphasis written with `_`,** no longer show their marks in an answer.
 - **Under the coding agent's answer you see which tests ran after its last change.** Models often run the tests that they think of and speak of the test suite. Now one line, counted by KVDeck from the commands and not from the model's words, names them and says how they ended: `Tests after the last change: pytest tests/test_a.py, 12 passed. KVDeck saw no run of all tests.` It also says so when tests failed, were stopped, or did not run at all. If nothing in the run shows that the project has tests, there is no line.
 
 ## December 26, 2026

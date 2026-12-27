@@ -532,8 +532,16 @@ class AgentRuns:
                     held = "It may be the only copy of a text that is gone." if mark == undo_marks.STAYS else "Somebody changed it since." if there != mark or f in broken else ""
                     rows.append({"path": f, "was": moved.get(f, ""), "new": was is None and f not in moved, "gone": not there, "held": held,
                                  "command": all(f in (e["revert"].get("command") or ()) for e in steps if f in _files_of(e)), "added": (new - old).total(), "removed": (old - new).total(), "ts": max(e["ts"] for e in steps if f in _files_of(e))})
+            for r, aside in zip(rows, self._not_of_the_project([r["path"] if r["new"] and r["command"] else "" for r in rows])):
+                if aside:
+                    r["aside"] = True
             read = sorted(self._last.read - {r["path"] for r in rows}) if self._last is not None else []
             return {"ok": True, "files": sorted(rows, key=lambda r: -r["ts"]), "read": read, "works": bool(self._now)}
+
+    def _not_of_the_project(self, names: Sequence[str]) -> list[bool]:
+        """For each file that a command made: does Git ignore it? The store of a test tool, a build: nobody looks at those one by one. "": not asked."""
+        ignored = self.kernel._git_ignored_paths() if any(names) else frozenset()
+        return [bool(n) and git_safe.is_ignored(n, ignored) for n in names]
 
     def before_and_now(self, name: str) -> tuple[Optional[str], Optional[str]]:
         """A waiting file as it was before the agent, and as it is on the disk. None: there is no such file, or it is no text."""
@@ -601,14 +609,22 @@ class AgentRuns:
             files = self._changes(run.id)[0] if run is not None else {}
             return self._as_before(files, self._rights(files))
 
-    def what_changed(self, run_id: str) -> str:
-        """One line for the person. Empty if the run changed nothing."""
+    def what_changed(self, run_id: str, aside: bool = True) -> str:
+        """One line for the person. Empty if the run changed nothing. Without `aside`: nothing of what a command made and Git ignores."""
         with self.kernel._lock:
             files, _ = self._changes(run_id)
             run = self._ended.get(run_id) or self._now.get(run_id)
             left, now = self._left(run_id), self._rights(files)
             files = {f: row for f, row in files.items() if f not in self._as_before(files, now)}
         new = [f for f, (was, mark, _) in files.items() if was is None and mark]
+        if not aside:
+            with self.kernel._lock:
+                waiting = self._waiting()
+                steps, first = {r: self._steps(r) for r in {*waiting.values()}}, {r: self._changes(r)[0] for r in {*waiting.values()}}
+            made = [f for f in files if (r := waiting.get(f)) and f in first[r] and first[r][f][0] is None  # there was none before agents came
+                    and all(f in (e["revert"].get("command") or ()) for e in steps[r] if f in _files_of(e))]
+            out = {f for f, is_out in zip(made, self._not_of_the_project(made)) if is_out}
+            new, files = [f for f in new if f not in out], {f: row for f, row in files.items() if f not in out}
         gone = [f for f, (was, mark, _) in files.items() if was is not None and not mark]
         changed = [f for f, (was, mark, mode) in files.items() if was is not None and mark and (second_try._mark(was) != mark or mode is not None and now.get(f, mode) != mode)]
         moved = {f: n for f in gone for n in new if second_try._mark(files[f][0]) == files[n][1]}
@@ -639,7 +655,7 @@ class AgentRuns:
                 ended = self._ended.get(run_id)
                 if any(e.get("run_seen") for e in self._steps(run_id)) or ended is not None and ended.seen or run_id in done:
                     continue
-                if (text := self.what_changed(run_id)) and not self._is_in_git(run_id):
+                if (text := self.what_changed(run_id, aside=False)) and not self._is_in_git(run_id):
                     what = "undo" if self._changes(run_id)[0] else "seen"
                     address = "/api/studio/agent/changes/{}?run=" + run_id
                     out.append({"text": text, "button": "Undo all of it" if what == "undo" else "OK", "call": address.format(what), "close": address.format("seen"), "quiet": True})

@@ -33,6 +33,7 @@ export function createChanges({ call = requestJson, say = showToast } = {}) {
     load, tell,
     on: (fn) => listeners.push(fn),
     files: () => now.files,
+    count: () => now.files.filter((f) => !f.aside).length, // without what a command made and Git ignores
     first: () => (now.files.find((f) => !f.command) || now.files[0])?.path, // what was edited, before what a command wrote
     read: () => now.read,
     works: () => now.works,
@@ -69,7 +70,12 @@ function rowHtml(row, from, chosen, works) {
  * What was edited stands first. What a command wrote, a build for example, can be hundreds of files: it stands below, folded while there is
  * anything else to look at, and open if the file in sight is one of them.
  */
-function rowsHtml(rows, from, chosen, works, command) {
+function rowsHtml(all, from, chosen, works, command) {
+  const [rows, aside] = [all.filter((f) => !f.aside), all.filter((f) => f.aside)];
+  if (aside.length) {
+    const open = !rows.length || aside.some((f) => chosen === `${from} ${f.path}`);
+    return `${rows.length ? rowsHtml(rows, from, chosen, works, command) : ""}<details class="change-read" data-fold="${from} aside"${open ? " open" : ""}><summary>Made by a command, and Git ignores them (${aside.length})</summary>${aside.map((f) => rowHtml(f, from, chosen, works)).join("")}</details>`;
+  }
   const [own, made] = [rows.filter((f) => !command.has(f.path)), rows.filter((f) => command.has(f.path))];
   const html = (some) => some.map((f) => rowHtml(f, from, chosen, works)).join("");
   if (!own.length || !made.length) return html(rows);
@@ -84,7 +90,7 @@ export function changesHtml(list, chosen = "", { git = false } = {}) {
   const back = files.filter((f) => !f.held);
   const command = new Set(files.filter((f) => f.command).map((f) => f.path));
   const all = files.length ? `<button type="button" class="change-all" data-undo-all${works || !back.length ? " disabled" : ""}>Undo all</button><button type="button" class="change-all" data-keep-all>Keep all</button>` : "";
-  const parts = [`<div class="change-head"><span>By the agent${files.length ? ` (${files.length})` : ""}</span>${all}</div>`,
+  const parts = [`<div class="change-head"><span>By the agent${list.count() ? ` (${list.count()})` : ""}</span>${all}</div>`,
     files.length ? rowsHtml(files, "agent", chosen, works, command) : '<div class="change-none">Nothing waits for you. What an agent changes stands here until you keep it or take it back.</div>'];
   if (list.read().length) {
     parts.push(`<details class="change-read" data-fold="read"><summary>Read by the agent (${list.read().length})</summary>${list.read()
