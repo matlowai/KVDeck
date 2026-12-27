@@ -373,6 +373,9 @@ def render_qwen_tools_system_prompt(base_sys: str, openai_tools: Sequence[Mappin
 
 
 def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, native_tools: bool = False) -> str:
+    if not specs:
+        return ("You are a coding assistant in KVDeck. The person has switched off all tools for this question: you can read no further file, change nothing "
+                "and run nothing. Answer from what stands here, and say so if something is missing. Never claim that you have changed or run anything.")
     lines = [
         f"You are an autonomous coding agent running inside KVDeck Studio (memory_mode={mode}).",
     ]
@@ -582,6 +585,8 @@ class KVOSPolicy:
         compact_scope: str = "prompt",
         thread_id: str = "",
         room_ctx: Optional[int] = None,
+        narrowed: bool = False,
+        project_notes: str = "",
     ) -> None:
         self.kernel = kernel
         thinking = getattr(getattr(kernel.adapter, "capability", lambda: None)(), "is_thinking_model", True)
@@ -631,7 +636,7 @@ class KVOSPolicy:
                 f"Comparison session {trial_id}. You are a coding agent. "
                 "Use only the declared tools. Inspect changes and report honestly what you verified."
             )
-        reg = None if trial_id else getattr(kernel, "tool_registry", None)
+        reg = None if trial_id or narrowed else getattr(kernel, "tool_registry", None)  # it names tools that are switched off
         if reg is not None:
             try:
                 dir_info = reg.build_compact_directory()
@@ -640,8 +645,12 @@ class KVOSPolicy:
                     self._sys_prompt = f"{self._sys_prompt}\n\n{dir_txt}"
             except Exception:
                 pass
-        if not trial_id and (own := project_python.line(kernel.workspace_root)):
+        if narrowed and self.tool_specs:
+            self._sys_prompt = f"{self._sys_prompt}\n\nThe person allows only these tools for this question: {', '.join(sp['name'] for sp in self.tool_specs)}. If the work needs another one, say so."
+        if not trial_id and (self.tool_specs or not narrowed) and (own := project_python.line(kernel.workspace_root)):
             self._sys_prompt = f"{self._sys_prompt}\n\n{own}"
+        if project_notes:
+            self._sys_prompt = f"{self._sys_prompt}\n\n{project_notes}"
         self._orders: str = (
             render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
             if self._tools_in_bricks
@@ -2437,6 +2446,8 @@ class CodingAgentRunner:
         loop_breaker_mode: Optional[str] = None,
         thread_id: str = "",
         second_try: bool = False,
+        only_tools: Optional[Collection[str]] = None,
+        project_notes: str = "",
     ) -> None:
         self.kernel = kernel
         self.second_try = bool(second_try)
@@ -2474,7 +2485,7 @@ class CodingAgentRunner:
         trial_tools = MATCHED_FILE_TOOLS | {"run_command"} if trial_shell else MATCHED_FILE_TOOLS
         self.toolbox = CodingToolbox(
             kernel,
-            allowed_tools=trial_tools if trial_id else None,
+            allowed_tools=trial_tools if trial_id else None if only_tools is None else frozenset(only_tools),
             thread_id=self.thread_id,
             mode=self.mode,
             auto_approve_writes=auto_approve_writes,
@@ -2491,6 +2502,8 @@ class CodingAgentRunner:
                 n_ctx=self.n_ctx,
                 output_floor=self.max_tokens,
             )
+            if project_notes:
+                self.policy._sys_prompt += f"\n\n{project_notes}"
             self.shadow: Optional[ShadowLedger] = None
         else:
             self.policy = KVOSPolicy(
@@ -2503,6 +2516,8 @@ class CodingAgentRunner:
                 compact_scope=compact_scope,
                 output_floor=self.max_tokens,
                 room_ctx=room_ctx,
+                narrowed=only_tools is not None,
+                project_notes=project_notes,
             )
             self.policy._freeze_h_bus_mid_turn = True
             self.shadow = ShadowLedger(legacy_specs, n_ctx=self.n_ctx)

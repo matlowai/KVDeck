@@ -2646,8 +2646,11 @@ class StudioKernel:
         auto_approve_commands: bool = False,
         interactive_approvals: bool = False,
         gate: Optional[Callable[[str, Mapping[str, Any]], bool]] = None,
+        only_tools: Optional[Collection[str]] = None,
+        project_notes: str = "",
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode. `gate`: who decides instead of the person."""
+        """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode. `gate`: who decides instead of the person.
+        `only_tools`: no other one runs, whatever the model calls. `project_notes`: what the project says to agents, for the model."""
         self._locks_go_along()
         eff_mode = (
             validate_context_mode(context_mode)
@@ -2702,6 +2705,8 @@ class StudioKernel:
             loop_detector_profile=self.runtime_params.get("loop_detector_profile"),
             loop_breaker_mode=self.runtime_params.get("loop_breaker_mode"),
             second_try=self.config_store.get("second_try") == "on",
+            only_tools=only_tools,
+            project_notes=project_notes,
         )
         prior_turns, runner.behind, _ = old_answers.without_hidden(self, prior_turns, self.model_view(tid))
         self._rests_on_now[tid] = runner.behind

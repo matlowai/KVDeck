@@ -753,7 +753,7 @@ class CodingToolbox:
         tname = str(name or "").strip()
         if self.allowed_tools is not None and tname not in self.allowed_tools:
             return {"ok": False, "tool": tname, "denied": True,
-                    "error": "Matched trial allows only " + ", ".join(sorted(self.allowed_tools))}
+                    "error": f"This tool is switched off for this run. {'Only these are there: ' + ', '.join(sorted(self.allowed_tools)) if self.allowed_tools else 'No tool can be used'}."}
         if self.log is not None and tname not in IN_A_SECOND_TRY and not self.log.other_tool(tname):
             return {"ok": False, "tool": tname, "denied": True, "error": "This tool cannot be used in a second try."}
         a = dict(args or {})
