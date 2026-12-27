@@ -515,6 +515,10 @@ def test_killed_in_the_middle_of_a_line(k: StudioKernel) -> None:
     for wait in (0.05, 0.11, 0.17, 0.23):
         p = subprocess.Popen([sys.executable, "-c", KILLED, str(k.workspace_root), str(k.state_dir), str(ROOT), str(ROOT / "tests")], stdout=subprocess.PIPE, text=True)
         assert p.stdout.readline() == "ready\n"
+        db, end = sqlite3.connect(k.time_machine_path), time.monotonic() + 30
+        while db.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] <= had and time.monotonic() < end:  # a busy computer needs longer for the first one
+            time.sleep(0.005)
+        db.close()
         time.sleep(wait)
         p.send_signal(signal.SIGKILL)
         p.wait()
