@@ -1449,9 +1449,12 @@ class CodingToolbox:
         stdout_txt, stderr_txt = without_keys(stdout_txt, keys), without_keys(stderr_txt, keys)
         checked = covered or allowed is not None or self.may_show is not None
         hides_keys = self.keys is not None and self.keys.on()
-        hidden = not_keys({*before_snap.hidden, *after_snap.hidden}, hides_keys).difference(allowed or ())
+        every = {*before_snap.hidden, *after_snap.hidden}.difference(allowed or ())
+        hidden = not_keys(every, hides_keys)
         if checked:
             stdout_txt = self.kernel.agent_runs.without_hidden_lines(cmd_str, stdout_txt, hidden.difference(self.may_show or ()))
+            if hides_keys:
+                stdout_txt = self.kernel.agent_runs.without_changes(cmd_str, stdout_txt, {*(allowed or ()), *(self.may_show or ())})
         printed = f"{stdout_txt}\n{stderr_txt}"
         clean = lambda text: text  # noqa: E731
         if self.keys is not None:
@@ -1461,8 +1464,15 @@ class CodingToolbox:
             clean = lambda text: self.keys.hide_from_output(text, lambda v: self._texts.shown(v, own), may_have)  # noqa: E731
         whole = stdout_txt, stderr_txt
         stdout_txt, stderr_txt = map(clean, whole)
-        holds = lambda text: [n for n in self.kernel.agent_runs.shows_hidden(text, hidden, self._texts, self.run, cmd_str, hides_keys) if n not in (allowed or ())]  # noqa: E731
-        shown = holds(printed) if checked else []
+
+        def holds(text: str, cleaned: Optional[str] = None) -> list[str]:
+            """The hidden files whose text is in it. Of a file that holds keys only what is left when these are taken out counts (`cleaned`)."""
+            found = self.kernel.agent_runs.shows_hidden(text, hidden, self._texts, self.run, cmd_str, hides_keys)
+            if with_keys := every - hidden - set(self.may_show or ()):
+                found = [*found, *self.kernel.agent_runs.shows_hidden(clean(text) if cleaned is None else cleaned, with_keys, self._texts, self.run, keys_out=True)]
+            return [n for n in found if n not in (allowed or ())]
+
+        shown = holds(printed, f"{stdout_txt}\n{stderr_txt}") if checked else []
         if shown and self.command_chars == COMMAND_MAX_CHARS and (less := ends_without(*whole, holds)) is not None:
             (stdout_txt, stderr_txt), shown = map(clean, less), []
         if shown:

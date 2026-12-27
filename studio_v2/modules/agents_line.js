@@ -77,7 +77,7 @@ export function agentsSettingsHtml(st, sure = "") {
   return `<h3>Your agents</h3>
     <p>Programs of your own that use this KVDeck, such as Claude Code or Codex. Helpers that KVDeck runs for an agent do not get what you choose for it.
     Helpers inside the agent's own session do: KVDeck cannot tell them apart from it.
-    ${st?.pilots?.hides_keys === false ? "" : "The texts of your keys, also those in <code>.env</code>, are left out of all that KVDeck gives to an agent, but not those that are only letters or only digits. "}The record names the agent and the session for each thing it does.</p>
+    ${st?.pilots?.hides_keys === false ? "" : "The texts of your keys, also those in <code>.env</code>, are left out of all that KVDeck gives to an agent, but not a password of fewer than eight letters. "}The record names the agent and the session for each thing it does.</p>
     ${st?.pilots?.hides_keys === false ? "<p><strong>The hiding of keys is switched off for this project.</strong> What KVDeck gives to an agent can hold the texts of your keys, also those in <code>.env</code>.</p>" : ""}
     ${every}
     ${rows || "<p>No agent is connected now.</p>"}

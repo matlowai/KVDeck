@@ -14,7 +14,7 @@ import time
 from typing import TYPE_CHECKING, Any, Optional
 
 from kvlink.studio import ordinary_harm
-from kvlink.studio.key_texts import not_keys
+from kvlink.studio.key_texts import not_keys, says_nothing
 from kvlink.studio.terminals import NoTerminal, Terminal
 
 if TYPE_CHECKING:
@@ -214,19 +214,24 @@ def _read(box: CodingToolbox, t: Terminal, me: str, hidden: set[str]) -> str:
     if box.keys is not None:
         box.keys.look()
         text = box.keys.hide_from_output(text, may_have=None if as_person else ())
-        hidden = not_keys(hidden, box.keys.on())
     if as_person:
         hidden = set()
     runs = box.kernel.agent_runs
-    for name in runs.shows_hidden(text, hidden, box._texts, box.run):
+    others = not_keys(hidden, box.keys is not None and box.keys.on())
+
+    def holds() -> list[str]:
+        return [*runs.shows_hidden(text, others, box._texts, box.run), *runs.shows_hidden(text, hidden - others, box._texts, box.run, keys_out=True)]
+
+    for name in holds():
         try:
             lines = {ln.strip() for ln in (box.kernel.workspace_root / name).read_text(errors="replace").splitlines()} - {""}
+            lines = lines if name in others else {ln for ln in lines if not says_nothing(ln)}
             lines |= {ln.partition("=")[2].strip(" '\"") for ln in lines}
         except OSError:
             lines = set()
         out = [line for line in text.split("\n") if not any(ln in line for ln in lines if len(ln) >= 8) and line.strip() not in lines - {""}]
         text = "\n".join([*out, f"[{text.count(chr(10)) + 1 - len(out)} lines left out: they stand in a file that is hidden from models]"])
-    if runs.shows_hidden(text, hidden, box._texts, box.run):
+    if holds():
         text = "[KVDeck left this out: it holds text of a file that is hidden from models.]"
     return ("[Older output is not kept any more.]\n" if first > at else "") + text.strip("\n")
 

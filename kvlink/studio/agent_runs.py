@@ -27,11 +27,11 @@ from kvlink import git_safe
 from kvlink.folder_walk import walk_place
 from kvlink.host_memory import total_ram_gib
 from kvlink.shown_name import shown_name
-from kvlink.studio import second_try, stopping, undo_marks
+from kvlink.studio import one_line_programs, second_try, stopping, undo_marks
 from kvlink.studio.file_tags import settled
 from kvlink.studio.git_source import index_stamp
 from kvlink.studio.hidden_output import ONLY_NAMES, CommandFiles, HiddenOutput, files_shown, in_last_commit
-from kvlink.studio.key_texts import hides_keys
+from kvlink.studio.key_texts import hides_keys, holds_keys
 from kvlink.studio.mcp_connector import agents_folder, notices_folder
 from kvlink.studio.ordinary_harm import harm, only_looks, without_texts
 from kvlink.studio.runs_later import WHY
@@ -241,11 +241,11 @@ class AgentRuns:
             plain = less
         if _TO_A_SHELL.search(plain) and _SENDS.search(plain):  # `echo 'git push' | sh`
             return "It sends work to others, and Undo does not reach that."
-        if any(_posts_away(piece) for piece in _IN_ONE_PIECE.findall(plain) if _POSTS.match(piece.lstrip())):  # `curl "https://a.example/?b=1&c=2" -d @file`
+        if any(_posts_away(piece) for piece in _IN_ONE_PIECE.findall(_with_texts(plain)) if _POSTS.match(piece.lstrip())):  # `curl "https://a.example/?b=1&c=2" -d @file`
             return "It sends work to others, and Undo does not reach that."
         if any(port in _ports() for port in _HERE.findall(plain)):
             return "It talks to KVDeck itself, where you choose what an agent may do."
-        for part, then, folders in self._files.pieces(_LEFT_OUT.sub(" ", plain)):
+        for part, then, folders in self._files.pieces(one_line_programs.in_one_piece(_LEFT_OUT.sub(" ", plain))):
             words = part.split()
             first = os.path.basename(words[0].strip("'\"")) if words else ""
             only_names = first in ONLY_NAMES and not (then.startswith("|") and then != "||") and not re.search(r"\$\(|`|<\(", part)
@@ -261,10 +261,12 @@ class AgentRuns:
                     if one := self._files.first_hidden_in(folder) if also_ignored else self._hidden_unknown_to_git(folder):
                         return f"It deletes {shown_name(one)}, which is hidden from models."
             only_reads = first in _READERS and not re.search(r"\s-(?:delete|exec|i\b|-in-place)", part)
+            if first in ("python", "python3", "node") and one_line_programs.writes(part):
+                only_reads = False
             if first in ("sed", "awk"):  # `-i` stands also in `-ni`, and `w` writes a file
                 only_reads = not re.search(r"\s-(?:[a-zA-Z]*i|-in-place)|(?:[\s\d/;{'\"$])w\s", part)
             takes_away = first in ("rm", "mv") or re.search(r"\s-delete\b|\bgit\s+(?:rm|mv)\s(?!.*--cached)", part)
-            for sign, raw, found in self._files.named(part, folders):
+            for sign, raw, found in self._files.named(_writes_into(part, first), folders):
                 if only_names and not sign:
                     continue
                 if found is None:  # the rest would run without anybody having looked
@@ -323,7 +325,11 @@ class AgentRuns:
         folders = [f for _, _, places in self._files.pieces(command) for f in places] if hidden else ()
         return self._output.without_lines(command, output, hidden, folders)[0]
 
-    def shows_hidden(self, output: str, hidden: Iterable[str], texts: Texts, run: Optional[Run], command: str = "", hides_keys: bool = False) -> list[str]:
+    def without_changes(self, command: str, output: str, may_have: Collection[str]) -> str:
+        """What git shows without the changes of files that hold keys and are hidden, except `may_have`. What stood in them once is not known by its text."""
+        return self._output.without_changes(output, command, self._files, lambda name: holds_keys(name) and name not in may_have)
+
+    def shows_hidden(self, output: str, hidden: Iterable[str], texts: Texts, run: Optional[Run], command: str = "", hides_keys: bool = False, keys_out: bool = False) -> list[str]:
         """The hidden files whose text is in this output. What this run wrote into a file that models may see does not make it open."""
         own = {f for e in self._steps(run.id) for f in _files_of(e)} | {*run.not_back} if run is not None else set()
 
@@ -332,7 +338,7 @@ class AgentRuns:
             left = set(lines) - found
             return found | (in_last_commit(self.kernel.workspace_root, own - set(hidden), left) if left and own else set())
 
-        return self._output.shown(output, sorted(hidden), stands_open, command, self._files, hides_keys)
+        return self._output.shown(output, sorted(hidden), stands_open, command, self._files, hides_keys, keys_out)
 
     def hidden_by_name(self, command: str) -> set[str]:
         """The hidden files that a command names itself: a yes to it is one to their text."""
@@ -1054,14 +1060,31 @@ def _to_far_away(part: str) -> bool:
     return any(re.match(r":?[\w.@ -]+:|rsync://", w) for w in places[1:])
 
 
+# `$(cat a.py)`, but not what only makes a small text.
+_A_FILES_TEXT = r"(?:\$\(|`)(?!\s*(?:date|uuidgen|hostname|whoami|id|pwd|echo|printf|openssl\s+rand|jq\s+(?:-\w*c\w*\s+)?-\w*n)\b)"
+_KEPT = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=(\"?" + _A_FILES_TEXT + r"[^\s\"`;&|()]+)")
 # `curl` and `wget` send a file. To a program on this computer that is ordinary work; so each address counts, not a word somewhere in the line.
-_POSTS = re.compile(r"(?<![\w.-])(?:curl(?=.*\s(?:-[a-zA-Z]*T|--upload-file|(?:-[a-zA-Z]*[dF]|--json|--data(?:-\w+)?|--form)[\s=]*['\"]?(?:[\w-]+=)?@))|wget(?=.*\s--(?:post|body)-file))")
+_POSTS = re.compile(r"(?<![\w.-])(?:curl(?=.*\s(?:-[a-zA-Z]*T|--upload-file|(?:-[a-zA-Z]*[dF]|--json|--data(?:-\w+)?|--form)[\s=]*"
+                    r"(?:['\"]?(?:[\w-]+=)?@|['\"]?[\w-]+=<|(?:\"(?:[^\"\\]|\\.)*?|[^\s'\"]*?)" + _A_FILES_TEXT + r")))|wget(?=.*\s--(?:post|body)-file))")
 _IN_ONE_PIECE = re.compile(r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^;&|\n'"\\])+""")
 _WORD = re.compile(r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s\\])+""")
 _VALUE_BEHIND = "AbcCdDeEFhHKmoPQrtTuUwxXyYz"  # curl: these letters take the next word, or the rest of this one
 _NO_VALUE = frozenset("--silent --show-error --fail --fail-with-body --location --insecure --include --head --verbose --compressed --globoff --get --http1.1 --http2 "
                       "--no-buffer --no-progress-meter --progress-bar --parallel --remote-name --remote-header-name --ipv4 --ipv6 --create-dirs --location-trusted "
                       "--quiet --no-verbose --no-check-certificate --server-response --content-on-error --spider --debug --no-proxy --continue --timestamping".split())
+
+
+def _with_texts(command: str) -> str:
+    """`T=$(cat a.py); curl -d "$T"`: with what the variable was set to in its place, as far as it tells that this is the text of a file."""
+    for name, value in _KEPT.findall(command) if "curl" in command else ():
+        command = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _: value.strip('"') + (")" if "$(" in value else "`"), command)
+    return command
+
+
+def _writes_into(part: str, first: str) -> str:
+    """With `>` before the file that an option of a program writes: `sort -o a.txt`."""
+    option = {"sort": r"-o|--output[\s=]", "find": r"-fprint0?\s|-fprintf\s|-fls\s", "pytest": r"--junit-?xml[\s=]"}.get(first)
+    return re.sub(rf"(\s(?:{option}))\s*(?=[^\s>])", r"\1 >", part) if option else part
 
 
 def _posts_away(part: str) -> bool:

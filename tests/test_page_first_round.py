@@ -112,9 +112,11 @@ def test_the_count_is_read_again_if_files_changed_meanwhile() -> None:
 
 
 def test_a_question_says_that_a_pattern_fits_and_why_the_file_is_special(k) -> None:  # noqa: F811
-    """The first command is one that an agent really sent: the file that it was stopped for stood nowhere in it."""
+    """The first command is one that an agent really sent: the file that it was stopped for stood nowhere in it. It only reads, so nobody is asked now; the same pattern in a command that writes says why."""
     put(k, ".pre-commit-config.yaml", "a: b\n")
     said = asked(k, "python -c \"\nimport fnmatch\nprint('fnmatch .gitignore vs **/.*:', fnmatch.fnmatch('.gitignore','**/.*'))\n\"")
+    assert said == ""
+    said = asked(k, "touch **/.*")
     assert said == "**/.* in it also fits .pre-commit-config.yaml, and there agents have to ask, because it runs by itself later."
     assert asked(k, "touch .pre-commit-config.yaml") == "It names .pre-commit-config.yaml, and there agents have to ask, because it runs by itself later."
 

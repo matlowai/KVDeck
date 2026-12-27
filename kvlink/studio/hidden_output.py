@@ -19,7 +19,8 @@ from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Named
 
 from kvlink import git_safe
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names
-from kvlink.studio.key_texts import holds_keys, keys_in, not_keys, tells_something, value_of
+from kvlink.shown_name import shown_name
+from kvlink.studio.key_texts import between, holds_keys, keys_in, not_keys, says_nothing, tells_something, value_of
 
 LEFT_OUT = "[KVDeck left the output out: it holds text of a file that is hidden from models. The command ran.]"
 MOST_LOOKED_AT = 5_000  # files one pattern of a command may name; each is held against the rules. For more the person is asked
@@ -295,26 +296,42 @@ class HiddenOutput:
         _, said, text = self._said[name]
         return rest in said.all or (numbered or not rest.isdigit()) and len(rest) >= 3 and rest in text
 
+    # --- changes that git shows ---
+
+    def without_changes(self, output: str, command: str, files: CommandFiles, leave_out: Callable[[str], bool]) -> str:
+        """What git shows (`git diff`, `git log -p`) without the changes of the files that `leave_out` names, each with one line that says so."""
+        out, at = [], 0
+        for m in _DIFF.finditer(output) if "diff --" in output else ():
+            end = _end_of_change(output, m.end())
+            if m.start() < at or output.find("\n@@", m.end(), end) < 0 or not (names := sorted(filter(leave_out, self._by_git(output[m.start():end], command, files, only_changes=True)))):
+                continue
+            out += [output[at:m.start()], f"[The change in {shown_name(names[0])} is left out here: the file is hidden from models.]\n"]
+            at = end
+        return "".join([*out, output[at:]]) if out else output
+
     # --- all other output ---
 
-    def shown(self, output: str, hidden: Collection[str], stands_open: Open, command: str = "", files: Optional[CommandFiles] = None, hides_keys: bool = False) -> list[str]:
+    def shown(self, output: str, hidden: Collection[str], stands_open: Open, command: str = "", files: Optional[CommandFiles] = None, hides_keys: bool = False, keys_out: bool = False) -> list[str]:
         """The hidden files whose text is in this output. By whole lines, and by the values of settings.
 
         What stands in a file that models may see is no secret (`.env.example`), nor is a plain word ("development") or an address on this
         computer, if the setting is not called a password, a key or the like. `command`, `files`: what git shows of an older version is told by
         the name that it prints, and what a hidden file holds that is too large to be read, by the name in the command. `hides_keys`: the texts of files that
-        hold keys are taken out word by word, so these do not count."""
+        hold keys are taken out word by word, so these do not count. `keys_out`: this is what such files are looked for in after that. Then a line that
+        says nothing (`"enabled": true`) does not count."""
         if not output.strip():
             return []
         self.note(hidden)
-        there, found = _Printed(output), set()
+        there, found = Printed(output), set()
         for name in hidden:
             if name not in self._said:
                 continue
             said = self._said[name][1]
             hits = [key for key in said.keys if there.has(key)]
             for value, line in said.lines:
-                if value and there.has(value):
+                if keys_out and says_nothing(line):
+                    continue
+                if value and there.has(value) and (not keys_out or re.search(between(value), output)):  # `sunflowers` in `sunflowerseed` is another word
                     hits.append(value)
                 elif line and (line in there.lines or len(line) >= 20 and there.has(line)):
                     hits.append(line)
@@ -334,9 +351,9 @@ class HiddenOutput:
                 return True
         return False
 
-    def _by_git(self, output: str, command: str, files: CommandFiles) -> set[str]:
+    def _by_git(self, output: str, command: str, files: CommandFiles, only_changes: bool = False) -> set[str]:
         """Hidden files of which git shows an older text: a change in `git log -p`, `git show main:a.md`."""
-        asked = set(_VERSION.findall(command)) if re.search(r"[^\W\d_]", output) else set()
+        asked = set(_VERSION.findall(command)) if not only_changes and re.search(r"[^\W\d_]", output) else set()
         begins = list(_DIFF.finditer(output)) if "diff --" in output else []
         ends = [m.start() for m in begins[1:]] + [len(output)]
         changed = {n for m, end in zip(begins, ends) if output.find("\n@@", m.end(), end) >= 0 for n in m.groups() if n}
@@ -352,6 +369,29 @@ class HiddenOutput:
                     if not rel.startswith("../") and not files.may_see(rel):
                         found.add(rel)
         return found
+
+
+def _end_of_change(output: str, at: int) -> int:
+    """Where the change of one file ends that git shows. By the numbers of lines in `@@ -1,4 +1,6 @@`, since the title of the next commit, or what the
+    next command printed, can stand behind it. Where these do not fit (`--word-diff`, a merge) only at the next file or commit."""
+    until = _NEXT.search(output, at)
+    until_at = until.start() if until else len(output)
+    hunk = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@.*\n?")
+    first = output.find("\n@@", at, until_at) + 1
+    if not first:
+        return until_at
+    at = first
+    while m := hunk.match(output, at):
+        old, new, at = int(m[1] or 1), int(m[2] or 1), m.end()
+        while (old > 0 or new > 0) and at < len(output):
+            sign = output[at]
+            if sign not in " +-\\\r\n":
+                return max(at, until_at)
+            old, new = old - (sign not in "+\\"), new - (sign not in "-\\")
+            at = output.find("\n", at) + 1 or len(output)
+        if output.startswith("\\ ", at):
+            at = output.find("\n", at) + 1 or len(output)
+    return at if at > first else until_at
 
 
 def in_last_commit(root: Path, names: Iterable[str], lines: Collection[str]) -> set[str]:
@@ -413,7 +453,7 @@ class OpenFiles:
         return set(lines).difference(left) | (in_last_commit(self.root, self._written, left) if left and self._written else set())
 
 
-class _Printed:
+class Printed:
     """An output in which thousands of lines are looked for. Python would go through all of it for each line, 4 ms for 5 MB. So the output is
     cut into blocks once, and only a line whose blocks are all there is looked for."""
 
@@ -441,7 +481,7 @@ def _said(name: str, text: str) -> _Said:
             continue
         setting = re.match(r"(?:export\s+)?([\w.-]+)\s*=\s*(.*)", line)
         value = value_of(setting[2]) if setting else ""
-        if setting and _NO_SECRET.fullmatch(value) and not _SECRET.search(setting[1]):
+        if setting and _NO_SECRET.fullmatch(value) and ("://" in value or not _SECRET.search(setting[1])):  # `NEXTAUTH_URL=http://localhost:3000`
             continue
         if own_kind and setting and not tells_something(setting[1], value):  # `AWS_REGION=us-east-1`: the place alone stands in many outputs
             value = ""
@@ -483,6 +523,7 @@ def _texts(name: str, rest: str) -> Iterator[tuple[str, str, bool]]:
 _SEARCHES = re.compile(r"(?<![\w.-])(?:\w?grep|rg|ag|ack)(?![\w.-])")
 _COLOUR = re.compile(r"\x1b\[[\d;]*[A-Za-z]")
 _DIFF = re.compile(r"^diff --(?:git a/(.+?) b/(.+)|(?:cc|combined) (.+))$", re.M)
+_NEXT = re.compile(r"^(?:diff --(?:git|cc|combined) |commit [0-9a-f]{7,40}\b|From [0-9a-f]{40} )", re.M)
 _VERSION = re.compile(r"\bgit\s(?:[^;&|\n]*?\s)?(?:show|cat-file)\s(?:[^;&|\n]*?\s)?[^\s:;&|]*:(?:\./)?([^\s;&|'\"]+)")
 # Before the text of a line: `a.py:3:`, `a.py-3-`, the number from `cat -n`, the sign of a change.
 _IN_FRONT = re.compile(r"^(?:[^\s:]+[:-]\d+[:-](?:\d+:)?|[^\s:]+:|\s*\d+[\s:|]+|[+<>-] ?)")
