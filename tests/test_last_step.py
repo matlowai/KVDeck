@@ -217,7 +217,7 @@ def test_esc_stops_the_answer_in_a_real_terminal(tmp_path: Path) -> None:
         os.write(ours, b"Count.\n")
         until("word3 ")
         os.write(ours, b"\x1b")
-        until("steer (blank to stay idle)>")
+        until("How should it go on?")
         assert "word300" not in seen
         os.write(ours, b"\nonward\n")
         until("Second answer.")

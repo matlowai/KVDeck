@@ -100,7 +100,9 @@ agent_shell.py:_read
 # No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
 OWN = """
 going_on.py:Line.write
+going_on.py:Lines._notes
 going_on.py:Lines._take_in
+talks.py:Open.others
 going_on.py:_started
 adapters.py:_inspect_helios_cgroup
 adapters.py:_parse_cgroup_memory_file

@@ -29,6 +29,7 @@ Everything lies in `~/.local/state/kvlink` (or where `KVLINK_STATE_DIR` points),
 - **Undo.** The last 80 steps, the last 80 on what is loaded, and the old texts that belong to them, in at most 1% of the free space, also after you close KVDeck. Runs of the agent are kept whole.
 - **"Kept by Undo".** Every text that Undo took away or wrote over, until you delete it there. The list has a button that empties it.
 - **Recorded turns.** The text of each file that was loaded when a question was asked. In a git project a copy goes into the project's own `.git` folder, outside any commit.
+- **A question that is being answered.** What was asked, written and done so far, in a file of its own until the answer is there. If KVDeck is killed or the computer goes off, the next start puts it into the conversation, or another KVDeck that is open on the project does. The file goes when the answer is stored.
 - **Links and lenses.** Which files belong together, orders that you set by hand, and what was loaded in which lens. If you rename the project folder, KVDeck finds them again, and with them conversations, Undo, passages that you cut out and settings. A copy of the folder, or a folder that was moved to another disk, is a new project: it begins without your cuts too. Lenses in `.kvstudio/lenses/` of the project are read too, whenever one has changed.
 - **Stored beginnings.** The start of each stored file's front, until the files are stored again.
 

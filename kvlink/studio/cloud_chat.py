@@ -48,7 +48,7 @@ def _so_far(kernel: Any, thread_id: str, view: Any, history: Optional[Sequence[M
     """The conversation without answers that rest on a file hidden since, and the files behind the others."""
     with kernel._lock:
         turns = list((kernel.threads.get(thread_id) or {}).get("turns") or []) if history is None else list(history)
-    told, behind, _ = old_answers.without_hidden(kernel, old_answers.as_told(kernel, stopping.as_told(turns), view, thread_id), view)
+    told, behind, _ = old_answers.without_hidden(kernel, old_answers.as_told(kernel, stopping.as_told(turns, old_answers.may_name(kernel, view)), view, thread_id), view)
     said = (pair for t in told for pair in (("user", t.get("user")), ("assistant", t.get("assistant"))))
     return [{"role": role, "content": str(text)} for role, text in said if text], behind
 

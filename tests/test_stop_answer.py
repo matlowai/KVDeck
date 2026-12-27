@@ -560,6 +560,7 @@ speaking = true; assert(key()); assert.equal(quiet, 1); // the sound ends, also 
 assert.equal(stoppedLine({ content: "x", receipt: {} }), "");
 assert.equal(stoppedLine({ content: "x", receipt: { stopped: { files: [] } } }), "Stopped");
 assert.equal(stoppedLine({ content: "", receipt: { stopped: { files: ["a"] } } }), "Stopped before the first word · 1 changed file stays changed");
+assert.equal(stoppedLine({ content: "x", receipt: { stopped: { files: ["a"], ended: true, done: "Until then it had changed a." } } }), "KVDeck was closed while this was being written. Until then it had changed a.");
 
 const page = (el, open = []) => ({ activeElement: el, body: { classList: { contains: () => false } }, querySelectorAll: () => open });
 assert(!escIsTaken(page(null)) && !escIsTaken(page({ id: "chat-input", tagName: "TEXTAREA" })));

@@ -74,11 +74,12 @@ class UndoKept:
 
     @staticmethod
     def _open(path: Path) -> sqlite3.Connection:
+        """FULL: a step is on the disk when the file has been changed, also if the computer goes off then. It costs one wait for the disk per step."""
         for again in (False, True):
             owner_only(path)
             db = sqlite3.connect(str(path), check_same_thread=False, timeout=2.0)
             try:
-                for line in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA secure_delete=ON",
+                for line in ("PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA secure_delete=ON",
                              "CREATE TABLE IF NOT EXISTS steps(id TEXT PRIMARY KEY, n INTEGER, said TEXT, texts TEXT)",
                              "CREATE TABLE IF NOT EXISTS texts(sha TEXT PRIMARY KEY, data BLOB)",
                              "SELECT id, n, said, texts FROM steps LIMIT 1", "SELECT sha, data FROM texts LIMIT 1"):

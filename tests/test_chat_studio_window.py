@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pty
+import re
 import select
 import signal
 import subprocess
@@ -203,7 +204,7 @@ def test_ctrl_c_ends_the_answer_and_not_the_window(ws: Path, texts: Texts, at: s
         t.until(lambda: "May this command run?" in t.said and "y (yes)" in t.said if at == "a question" else (ws / "begun").exists())
         time.sleep(0.3)
         t.p.send_signal(signal.SIGINT)
-        t.until(lambda: "steer (blank" in t.said)
+        t.until(lambda: "How should it go on?" in t.said)
         assert "What was really done: 1 file changed (calc.py)" in t.said and "What was done until then stays" in t.said and "Traceback" not in t.said
         assert (ws / "begun").exists() == (at == "a command") and subprocess.run(["pgrep", "-f", waits], capture_output=True).returncode == 1
         t.types("Go on differently")
@@ -275,7 +276,7 @@ def test_undo_takes_back_the_whole_answer_and_redo_brings_it_back(ws: Path, text
     told = window(ws, texts, "One", "Two", "/undo")
     assert (ws / "b.py").read_text() == "x = 2\n" and "Taken back: b.py." in told
     told = window(ws, texts, "/undo", "/redo", more=("-c",))  # also after a restart
-    assert (ws / "b.py").read_text() == "x = 2\n" and (ws / "calc.py").read_text() == CODE.replace("a - b", "a + b") and (ws / "made.txt").exists() and "Brought back." in told
+    assert (ws / "b.py").read_text() == "x = 2\n" and (ws / "calc.py").read_text() == CODE.replace("a - b", "a + b") and (ws / "made.txt").exists() and "Brought back: b.py, calc.py, made.txt." in told
     told = window(ws, texts, "/undo", "/redo now", "/undo", "/redo", "/redo", more=("-c",))
     assert "There is nothing to bring back." in told and "made.txt" in told
     window(ws, texts, "/undo", more=("-c",))
@@ -312,14 +313,14 @@ def test_the_first_screen_says_which_conversation_and_which_model(ws: Path, text
     first = window(ws, texts, "What does add do?\x1b[2K")
     assert "goes on" not in first and "| m |" in first and "model unknown" not in first
     again = window(ws, texts, "/model", more=("-c",))
-    assert "This conversation goes on: 1 question so far, the last: What does add do?" in again and "\x1b" not in again and "m answers, at" in again
-    assert "kvdeck chat -c goes on with the last one" in window(ws, texts)
+    assert "This conversation goes on: 1 question so far, the last: What does add do?" in again and "\x1b" not in again and re.search(r"> \d+  m  \(http", again)
+    assert "/talks shows the earlier ones" in window(ws, texts)
 
 
 def test_a_command_that_nobody_has_is_not_said_to_be_elsewhere(ws: Path, texts: Texts) -> None:  # noqa: F811
     (ws / "sub").mkdir()
-    said = window(ws, texts, "/clear", "/talks", "/mount sub")
-    assert "Unknown command: /clear." in said and "/talks is not in this window yet" in said and "sub is a folder." in said
+    said = window(ws, texts, "/clear", "/fork", "/mount sub")
+    assert "Unknown command: /clear." in said and "/fork is not in this window yet" in said and "sub is a folder." in said
 
 
 def test_whether_commands_are_asked_about_can_be_set_here(ws: Path, texts: Texts) -> None:  # noqa: F811
@@ -368,7 +369,7 @@ def test_ctrl_c_at_a_question_is_no_no(ws: Path, texts: Texts) -> None:  # noqa:
         t.until(lambda: "y (yes)" in t.said)
         time.sleep(0.3)
         t.p.send_signal(signal.SIGINT)
-        t.until(lambda: "steer (blank" in t.said)
+        t.until(lambda: "How should it go on?" in t.said)
         assert "you stopped, so it was not run" in t.said and "you said no" not in t.said
         assert t.said.count("First I look.") == t.said.count("Then I run it.") == 1  # not a second time at the end
     finally:
@@ -438,7 +439,8 @@ def test_a_server_that_is_away_is_said_to_be_away(ws: Path, texts: Texts, monkey
     texts.says = [""]
     said = window(ws, texts, "Go", "/model", "/new", "/model")
     assert "has given no answer, not a word" in said and "only thought" not in said
-    assert "m answers, at" in said and "does not answer now, at" in said[said.index("Away."):]
+    before, after = said.split("Away.")
+    assert re.search(r"> \d+  m  \(http", before) and "does not answer now" not in before and "does not answer now" in after and "answers now" not in after.replace("(> answers now)", "")
 
 
 def test_errors_are_said_to_the_person_in_one_line(ws: Path, texts: Texts) -> None:  # noqa: F811

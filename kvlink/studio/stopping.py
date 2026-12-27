@@ -143,6 +143,23 @@ def belongs_to(answer: Answer) -> Iterator[None]:
         _here.answer = before
 
 
+@contextlib.contextmanager
+def becomes(turn_id: str) -> Iterator[None]:
+    """What is answered in this thread inside gets this id in the conversation. So whoever finds the question's note later knows whether it is there."""
+    _here.turn = turn_id
+    try:
+        yield
+    finally:
+        _here.turn = None
+
+
+def turn_id(kernel: Any, thread_id: Optional[str]) -> str:
+    """The id for an answer that gets its place in this conversation now."""
+    given = getattr(_here, "turn", None)
+    taken = given is None or any(t.get("id") == given for t in list((kernel.threads.get(str(thread_id)) or {}).get("turns") or ()))
+    return f"turn_{uuid.uuid4().hex[:8]}" if taken else str(given)
+
+
 def stopped() -> bool:
     answer = current()
     return answer is not None and answer.stopped
@@ -221,15 +238,22 @@ def mark(files: Sequence[str], not_read: Optional[Sequence[str]] = None) -> dict
     return {"files": sorted(set(files)), **({"ended": True} if answer is not None and answer.ended else {}), **({"not_read": list(not_read)} if not_read else {})}
 
 
-def as_told(turns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+def as_told(turns: Sequence[Mapping[str, Any]], may_name: Callable[[str], bool] = lambda _: True) -> list[Mapping[str, Any]]:
     """The turns of a conversation as a model reads them: with what the person wrote meanwhile, and a stopped answer says at its end that the person stopped it.
 
     It stays an ordinary answer in words, never empty, so every service takes it. Tool results that the model had made up are left out.
+    `may_name`: whether these lines may name a file (`old_answers.may_name`); the others are only counted.
     """
-    return [_with_undo(_told(t) if (t.get("receipt") or {}).get("stopped") else t) for t in map(mailbox.as_told, map(_without_made_up, turns))]
+    return [_with_undo(_told(t, may_name) if (t.get("receipt") or {}).get("stopped") else t, may_name) for t in map(mailbox.as_told, map(_without_made_up, turns))]
 
 
-def _with_undo(turn: Mapping[str, Any]) -> Mapping[str, Any]:
+def _named(files: Sequence[str], may_name: Callable[[str], bool]) -> str:
+    names = [shown_name(f) for f in files if may_name(f)]
+    more = len(files) - len(names)
+    return ", ".join(names) + (f"{' and ' if names else ''}{more} {'more ' * bool(names)}file{'s' * (more > 1)}" if more else "")
+
+
+def _with_undo(turn: Mapping[str, Any], may_name: Callable[[str], bool]) -> Mapping[str, Any]:
     """An answer whose changes the person has taken back since: else the model tells of them as if they were there."""
     from kvlink.studio.old_answers import WITHHELD
 
@@ -237,8 +261,8 @@ def _with_undo(turn: Mapping[str, Any]) -> Mapping[str, Any]:
     if not (whole or part) or turn.get("assistant") == WITHHELD:
         return turn
     note = " ".join(filter(None, [
-        f"[The person has taken back what this answer changed in: {', '.join(map(shown_name, whole))}. These files are as they were before it.]" if whole else "",
-        f"[The person has taken back a part of what this answer changed in: {', '.join(map(shown_name, part))}. Read these files before you say what stands there.]" if part else ""]))
+        f"[The person has taken back what this answer changed in: {_named(whole, may_name)}. These files are as they were before it.]" if whole else "",
+        f"[The person has taken back a part of what this answer changed in: {_named(part, may_name)}. Read these files before you say what stands there.]" if part else ""]))
     return {**turn, "assistant": f"{str(turn.get('assistant') or '').rstrip()}\n\n{note}".lstrip()}
 
 
@@ -248,11 +272,26 @@ def _without_made_up(turn: Mapping[str, Any]) -> Mapping[str, Any]:
     return turn if left == said else {**turn, "assistant": left}
 
 
-def _told(turn: Mapping[str, Any]) -> dict[str, Any]:
-    text = str(turn.get("assistant") or "").rstrip()
+def _told(turn: Mapping[str, Any], may_name: Callable[[str], bool]) -> dict[str, Any]:
+    from kvlink.studio.old_answers import WITHHELD
+
+    text, mark = str(turn.get("assistant") or "").rstrip(), turn["receipt"]["stopped"]
     note = "[The person stopped this answer here.]" if text else "[The person stopped this answer before its first word.]"
-    if turn["receipt"]["stopped"].get("ended") or turn["receipt"]["stopped"].get("error"):
+    if mark.get("ended") or mark.get("error"):
         note = "[This answer broke off here. The person did not stop it.]" if text else "[No answer came to this.]"
-    if turn["receipt"]["stopped"].get("files"):
+    # `done` in the mark is for the person: the words of a command can be words of a file that was hidden since.
+    if text != WITHHELD and mark.get("ended") and (done := _done_until_then(mark, may_name)):
+        note = f"{note[:-1]} {done}]"
+    elif mark.get("files"):
         note = f"{note[:-1]} What it had changed in files stays.]"
     return {**turn, "assistant": f"{text}\n\n{note}".lstrip()}
+
+
+def _done_until_then(mark: Mapping[str, Any], may_name: Callable[[str], bool]) -> str:
+    """For the model: what an answer had done when KVDeck was ended in the middle of it, without the words of its commands."""
+    files, n = list(mark.get("files") or ()), int(mark.get("commands") or 0)
+    parts = [f"changed {_named(files, may_name)}"] * bool(files) + [f"run {n} command{'s' * (n > 1)}"] * bool(n)
+    said = [f"Until then it had {' and '.join(parts)}. What it had changed in files stays."] if parts else []
+    if mark.get("under_way"):
+        said.append("One more command was asked for then. Whether it ran, and what it may have changed, is not known.")
+    return " ".join(said)

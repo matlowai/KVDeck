@@ -10,6 +10,7 @@ mirroring commits into a Pi-compatible append-only JSONL `SessionTree` (`kvlink.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import difflib
 import hashlib
@@ -22,7 +23,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink import git_safe
 from kvlink.paths import owner_only, without_dot_slash
@@ -714,8 +715,122 @@ def ingest_kvfr_v1_jsonl(jsonl_text: str, *, thread_id: str = "kvfr_v1_import") 
     return build_timeline_payload(thread_id, spans, counters=counters, source="kvfr_v1")
 
 
+class News(NamedTuple):
+    """What others have written into the store since the last look. Conversations by their id."""
+
+    gone: list[str]
+    new: dict[str, dict[str, Any]]
+    fields: dict[str, dict[str, Any]]  # as in memory, only those that have changed
+    without: dict[str, set[str]]  # ids of answers that were taken out
+    more: dict[str, list[dict[str, Any]]]
+    changed: dict[str, dict[str, Any]]  # id of an answer -> how it is now
+    order: dict[str, dict[str, tuple[int, float]]]  # of the conversations in `more`: id of an answer -> its place
+
+
+# The columns of a conversation, and the names that memory has for them.
+_COLUMNS = {
+    "title": ("title",), "project_id": ("project_id", "lens_id"), "parent_id": ("parent_id",), "fork_turn_index": ("fork_turn_index",), "pinned": ("pinned",),
+    "archived": ("archived",), "mounted_brick_ids_json": ("mounted_brick_ids",), "hot_brick_id": ("hot_brick_id",), "last_open_file": ("last_open_file",),
+    "context_mode": ("mode", "context_mode"), "horizon_rank": ("horizon_rank",), "horizon_immutable": ("horizon_immutable",), "strip_summaries": ("strip_summaries",),
+    "base_checkpoint_id": ("base_checkpoint_id",), "w0_snapshot_json": ("w0_snapshot",), "harness_overrides_json": ("harness_overrides",), "created_at": ("created_at",),
+}
+_OF_THE_DECK = ("mounted_brick_ids_json", "hot_brick_id", "w0_snapshot_json")  # whoever has the conversation open makes these anew each time
+
+
+def _of_row(r: Mapping[str, Any]) -> dict[str, Any]:
+    """A conversation as memory has it, without its answers."""
+    return {
+        "id": str(r["id"]),
+        "title": str(r["title"]),
+        "project_id": r["project_id"],
+        "lens_id": r["project_id"],
+        "parent_id": r["parent_id"],
+        "fork_turn_index": r["fork_turn_index"],
+        "pinned": bool(r["pinned"]),
+        "archived": bool(r["archived"]),
+        "mounted_brick_ids": _json_loads(r["mounted_brick_ids_json"], []),
+        "hot_brick_id": r["hot_brick_id"],
+        "last_open_file": r["last_open_file"],
+        "mode": r["context_mode"],
+        "context_mode": r["context_mode"],
+        "horizon_rank": r["horizon_rank"],
+        "horizon_immutable": bool(r["horizon_immutable"]),
+        "strip_summaries": bool(r["strip_summaries"]),
+        "base_checkpoint_id": r["base_checkpoint_id"],
+        "w0_snapshot": _json_loads(r["w0_snapshot_json"], {}),
+        "harness_overrides": _json_loads(r["harness_overrides_json"], {}),
+        "turns": [],
+        "created_at": float(r["created_at"]),
+        "updated_at": float(r["updated_at"]),
+    }
+
+
+def _to_row(thr: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "title": str(thr.get("title") or "Untitled Chat")[:120],
+        "project_id": thr.get("project_id") or thr.get("lens_id"),
+        "parent_id": thr.get("parent_id"),
+        "fork_turn_index": thr.get("fork_turn_index"),
+        "pinned": 1 if thr.get("pinned") else 0,
+        "archived": 1 if thr.get("archived") else 0,
+        "mounted_brick_ids_json": _json_dumps(list(thr.get("mounted_brick_ids") or [])),
+        "hot_brick_id": thr.get("hot_brick_id"),
+        "last_open_file": thr.get("last_open_file"),
+        "context_mode": thr.get("mode") or thr.get("context_mode"),
+        "horizon_rank": thr.get("horizon_rank"),
+        "horizon_immutable": 1 if thr.get("horizon_immutable") else 0,
+        "strip_summaries": 1 if thr.get("strip_summaries") else 0,
+        "base_checkpoint_id": thr.get("base_checkpoint_id"),
+        "w0_snapshot_json": _json_dumps(thr.get("w0_snapshot") or {}),
+        "harness_overrides_json": _json_dumps(thr.get("harness_overrides") or {}),
+    }
+
+
+def _of_frame(fr: Mapping[str, Any]) -> dict[str, Any]:
+    """An answer as memory has it."""
+    wi = _json_loads(fr["world_inputs_json"], {})
+    rc = _json_loads(fr["receipt_json"], {})
+    trace = _json_loads(fr["exec_trace_json"], {})
+    return {
+        "id": str(fr["frame_id"]),
+        "user": str(fr["user_text"] or ""),
+        "assistant": str(fr["assistant_text"] or ""),
+        "timestamp": float(fr["timestamp"]),
+        "ts": float(fr["timestamp"]),
+        "paged_out": bool(fr["paged_out"]),
+        "has_thinking": bool(fr["thinking_text"]),
+        "turn_index": int(fr["turn_index"]),
+        "kind": str(fr["kind"] or "chat"),
+        "frame_summary": {
+            "n_bricks": len(wi.get("bricks") or []),
+            "brick_tokens": sum(int(b.get("tokens") or 0) for b in (wi.get("bricks") or [])),
+            "w0_rev": int((wi.get("w0_after") or {}).get("revision") or 0),
+            "w0_changed": bool((wi.get("w0_diff") or {}).get("changed")),
+            "git_tree_oid": wi.get("git_tree_oid"),
+            "n_tools": int(trace.get("n_tools") or len(trace.get("tool_events") or rc.get("tool_events") or rc.get("tool_calls") or [])),
+        },
+        "receipt": rc,
+    }
+
+
+def _notes_in(w0_snapshot_json: str) -> dict[str, Any]:
+    """The notes themselves, without what is counted and written anew each time."""
+    return {name: notes for name, notes in (_json_loads(w0_snapshot_json, {}).get("sections") or {}).items() if notes}
+
+
+def _both_lists(base: str, own: str, theirs: str) -> str:
+    """A list that two programs have changed since `base`: what each has added and taken out."""
+    was, mine, now = (_json_loads(x, []) for x in (base, own, theirs))
+    return _json_dumps([x for x in now if x in mine or x not in was] + [x for x in mine if x not in was and x not in now])
+
+
 class StudioTimeMachineDB:
-    """Thread-safe SQLite WAL store for persistent Projects/Threads, TurnFrames, Blobs & OTel Timeline."""
+    """Thread-safe SQLite WAL store for persistent Projects/Threads, TurnFrames, Blobs & OTel Timeline.
+
+    Several KVDecks can have the same project open, and each has its conversations in memory. What stands here is what counts. So it is kept
+    what this program has last seen here (`_stood`, `_there`): a conversation or an answer that it has seen and that is gone was taken out by
+    another one, and one that it has never seen was added. A field of a conversation is written only if this program has changed it.
+    """
 
     def __init__(
         self,
@@ -729,6 +844,12 @@ class StudioTimeMachineDB:
         self.session_jsonl_path = Path(session_jsonl_path) if session_jsonl_path is not None else None
         self._lock = threading.RLock()
         self._active_turn_clock: dict[str, tuple[float, float]] = {}  # thread_id -> (turn_base_ms, perf_counter_start)
+        self._seen_version: Optional[int] = None  # SQLite's number for what others have written
+        self._stood: dict[str, dict[str, Any]] = {}  # conversation -> its fields as this program has last read or written them here
+        self._own: dict[str, dict[str, Any]] = {}  # the same as this program had them itself. Other than `_stood` only while others have changed them too
+        self._left: dict[str, float] = {}  # conversations that were deleted, here or by others -> when they were made: a later one can have the same id
+        self._there: dict[str, set[str]] = {}  # conversation -> the ids of its answers that this program has seen here
+        self._me, self._heard = uuid.uuid4().hex, 0  # up to which number `answers_changed` was read
         db_str = str(db_path)
         if db_str != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -863,6 +984,11 @@ class StudioTimeMachineDB:
                     created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_timeline_spans_thread ON timeline_spans(thread_id, start_ms);
+                CREATE TABLE IF NOT EXISTS answers_changed (
+                    frame_id TEXT PRIMARY KEY,
+                    n INTEGER NOT NULL,
+                    by TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS content_blobs (
                     blob_sha TEXT PRIMARY KEY,
                     path_hint TEXT,
@@ -909,6 +1035,20 @@ class StudioTimeMachineDB:
                 self._conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (str(key), str(value)))
             self._conn.commit()
 
+    def answers_with(self) -> dict[str, str]:
+        """Conversation -> the model that the person has chosen for it (`StudioKernel.answer_with`)."""
+        with self._lock:
+            return {str(key).partition(":")[2]: str(value) for key, value in self._conn.execute("SELECT key, value FROM meta WHERE key >= 'answer_with:' AND key < 'answer_with;'") if value}
+
+    def to_the_disk(self) -> None:
+        """What was written until now survives a power cut too. The ordinary way leaves the last seconds to the system, because it is faster."""
+        with self._lock:
+            self._conn.execute("PRAGMA synchronous=FULL")
+            try:
+                self.set_meta("asked_last", str(round(time.time(), 3)))
+            finally:
+                self._conn.execute("PRAGMA synchronous=NORMAL")
+
     def archive_blob(self, content: str, path_hint: str = "") -> str:
         text = str(content or "")
         sha = _sha256_short(text, 24)
@@ -933,51 +1073,99 @@ class StudioTimeMachineDB:
     # Threads & Turns Persistence
     # ------------------------------------------------------------------
 
-    def save_thread(self, thr: Mapping[str, Any]) -> None:
-        now = round(time.time(), 3)
-        tid = str(thr["id"])
+    @contextlib.contextmanager
+    def _writes(self) -> Iterator[None]:
+        """What is read inside is still so when it is written, whatever other programs do. If it fails, nothing of it stands here."""
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO threads(
-                    id, title, project_id, parent_id, fork_turn_index,
-                    pinned, archived, mounted_brick_ids_json, hot_brick_id,
-                    last_open_file, context_mode, horizon_rank, horizon_immutable,
-                    strip_summaries, base_checkpoint_id, w0_snapshot_json,
-                    harness_overrides_json, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    tid,
-                    str(thr.get("title") or "Untitled Chat")[:120],
-                    thr.get("project_id") or thr.get("lens_id"),
-                    thr.get("parent_id"),
-                    thr.get("fork_turn_index"),
-                    1 if thr.get("pinned") else 0,
-                    1 if thr.get("archived") else 0,
-                    _json_dumps(list(thr.get("mounted_brick_ids") or [])),
-                    thr.get("hot_brick_id"),
-                    thr.get("last_open_file"),
-                    thr.get("mode") or thr.get("context_mode"),
-                    thr.get("horizon_rank"),
-                    1 if thr.get("horizon_immutable") else 0,
-                    1 if thr.get("strip_summaries") else 0,
-                    thr.get("base_checkpoint_id"),
-                    _json_dumps(thr.get("w0_snapshot") or {}),
-                    _json_dumps(thr.get("harness_overrides") or {}),
-                    float(thr.get("created_at") or now),
-                    float(thr.get("updated_at") or now),
-                ),
-            )
-            self._conn.commit()
+            if self._conn.in_transaction:  # left over from a write that failed
+                self._conn.rollback()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
+
+    def save_thread(self, thr: Mapping[str, Any], open_here: bool = False) -> Optional[dict[str, Any]]:
+        """Writes what this program has changed of it. `open_here`: its files and notes are those that are loaded in this program.
+        Returns the fields that are otherwise here, because another program has changed them, or None: it was deleted meanwhile, and stays so."""
+        tid, now, own = str(thr["id"]), round(time.time(), 3), _to_row(thr)
+        with self._writes():
+            row = self._conn.execute("SELECT * FROM threads WHERE id = ?", (tid,)).fetchone()
+            if row is None:
+                if tid in self._stood or tid in self._left and self._left[tid] == thr.get("created_at"):
+                    return None
+                own["created_at"] = float(thr.get("created_at") or now)
+                new = {"id": tid, **own, "updated_at": float(thr.get("updated_at") or now)}
+                self._conn.execute(f"INSERT INTO threads({', '.join(new)}) VALUES({', '.join('?' * len(new))})", tuple(new.values()))
+                kept = own
+            else:
+                before = self._own.get(tid)
+                kept = {**own, "created_at": row["created_at"], **({"archived": row["archived"]} if before is None else {})}  # None: it was never read here
+                for name, value in own.items() if before is not None else ():
+                    if value == before[name]:  # not changed here, so whatever stands there stays
+                        kept[name] = row[name]
+                    elif name == "mounted_brick_ids_json" and row[name] != before[name]:
+                        kept[name] = _both_lists(before[name], value, row[name])
+                self._conn.execute(f"UPDATE threads SET {', '.join(f'{name} = ?' for name in kept)}, updated_at = MAX(updated_at, ?) WHERE id = ?",
+                                   (*kept.values(), float(thr.get("updated_at") or now), tid))
+                own["created_at"] = kept["created_at"]
+        with self._lock:
+            self._stood[tid], self._own[tid] = kept, own if open_here else dict(kept)
+            self._there.setdefault(tid, set())
+        theirs = [name for name in kept if kept[name] != own[name]]
+        fields = _of_row({"id": tid, "updated_at": now, **kept}) if theirs else {}
+        return {key: fields[key] for name in theirs for key in _COLUMNS[name]}
+
+    def read_again(self, thread_id: str) -> dict[str, Any]:
+        """The fields of a conversation that is opened now, as they stand here. Empty: it is not here."""
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if row is None or thread_id not in self._stood:
+                return {}
+            self._saw(row, self._there[thread_id])
+            return {key: value for key, value in _of_row(row).items() if key not in ("id", "turns", "updated_at")}
+
+    def notes_elsewhere(self, thread_id: str, mine: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+        """The model's notes of the open conversation, if another program has changed them and this one has not since it last read or wrote them.
+        `mine`: as they are here now. This program goes on with what comes back."""
+        with self._lock:
+            own, row = self._own.get(thread_id), self._conn.execute("SELECT w0_snapshot_json FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if own is None or row is None or row[0] == own["w0_snapshot_json"]:
+                return None
+            before, theirs = _notes_in(own["w0_snapshot_json"]), _json_loads(row[0], {})
+            if _notes_in(_json_dumps(mine)) != before or _notes_in(row[0]) == before:
+                return None
+            own["w0_snapshot_json"] = self._stood[thread_id]["w0_snapshot_json"] = row[0]
+            return theirs
+
+    def opened(self, thread_id: str, notes: Mapping[str, Any]) -> None:
+        """This program has opened the conversation, and its notes are written anew from now on. If they still say the same, that is no change."""
+        with self._lock:
+            own = self._own.get(thread_id)
+            if own is not None and _notes_in(own["w0_snapshot_json"]) == _notes_in(_json_dumps(notes)):
+                own["w0_snapshot_json"] = _json_dumps(notes)
+
+    def knows(self, thread_id: str) -> bool:
+        """Whether this program has seen this conversation here."""
+        with self._lock:
+            return thread_id in self._stood
+
+    def _forget_seen(self, thread_id: str) -> None:
+        if (stood := self._stood.get(thread_id)) is not None:
+            self._left[thread_id] = float(stood["created_at"])
+        for seen in (self._stood, self._own, self._there):
+            seen.pop(thread_id, None)  # type: ignore[attr-defined]
 
     def delete_thread(self, thread_id: str) -> None:
         tid = str(thread_id)
-        with self._lock:
+        with self._writes():
             self._conn.execute("DELETE FROM timeline_spans WHERE thread_id = ?", (tid,))
             self._conn.execute("DELETE FROM turn_frames WHERE thread_id = ?", (tid,))
             self._conn.execute("DELETE FROM threads WHERE id = ?", (tid,))
-            self._conn.commit()
+        with self._lock:
+            self._forget_seen(tid)
 
     def put_thread_aside(self, thread_id: str, aside: bool = True) -> None:
         """Out of the list, but still in the file (`load_all_threads`)."""
@@ -1009,8 +1197,12 @@ class StudioTimeMachineDB:
         base_ms: Optional[float] = None,
         agent_id: str = "main",
         round_timings: Sequence[Mapping[str, Any]] = (),
+        once: bool = False,
     ) -> dict[str, Any]:
-        """Persist an immutable TurnFrame + content-addressed brick blobs + DAW/OTel spans + JSONL mirror."""
+        """Persist an immutable TurnFrame + content-addressed brick blobs + DAW/OTel spans + JSONL mirror.
+
+        Its number is the highest of the conversation plus one, at least `turn_index`. `stored` in what comes back is False if the conversation
+        was deleted meanwhile, or, with `once`, if this answer stands here already."""
         frame_id = str(turn_record.get("id") or f"turn_{uuid.uuid4().hex[:8]}")
         ts = float(turn_record.get("timestamp") or turn_record.get("ts") or round(time.time(), 3))
         user_text = str(turn_record.get("user") or "")
@@ -1056,7 +1248,14 @@ class StudioTimeMachineDB:
             },
         }
 
-        with self._lock:
+        with self._writes():
+            here = self._conn.execute("SELECT turn_index FROM turn_frames WHERE frame_id = ?", (frame_id,)).fetchone()
+            deleted = (once or str(thread_id) in self._stood or str(thread_id) in self._left) and self._conn.execute("SELECT 1 FROM threads WHERE id = ?", (str(thread_id),)).fetchone() is None
+            if deleted or once and here is not None:
+                return {"frame_id": frame_id, "thread_id": thread_id, "turn_index": turn_index, "kind": kind, "timestamp": ts, "git_tree_oid": wi.get("git_tree_oid"),
+                        "n_spans": 0, "stored": False}
+            highest = self._conn.execute("SELECT MAX(turn_index) FROM turn_frames WHERE thread_id = ?", (str(thread_id),)).fetchone()[0]
+            turn_index = int(here[0]) if here is not None else max(int(turn_index), -1 if highest is None else int(highest) + 1)
             if base_ms is None:
                 row = self._conn.execute(
                     "SELECT COALESCE(MAX(end_ms), 0.0) AS max_end FROM timeline_spans WHERE thread_id = ?",
@@ -1140,8 +1339,9 @@ class StudioTimeMachineDB:
                         ts,
                     ),
                 )
-            self._conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (ts, thread_id))
-            self._conn.commit()
+            self._conn.execute("UPDATE threads SET updated_at = MAX(updated_at, ?) WHERE id = ?", (ts, thread_id))
+        with self._lock:
+            self._there.setdefault(str(thread_id), set()).add(frame_id)
             self._active_turn_clock.pop(str(thread_id), None)
 
             # Mirror cleanly into Pi-compatible append-only JSONL SessionTree under self._lock
@@ -1186,7 +1386,12 @@ class StudioTimeMachineDB:
             "timestamp": ts,
             "git_tree_oid": wi.get("git_tree_oid"),
             "n_spans": len(spans),
+            "stored": True,
         }
+
+    def has_answer(self, frame_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM turn_frames WHERE frame_id = ?", (str(frame_id),)).fetchone() is not None
 
     def record_standalone_span(
         self,
@@ -1308,32 +1513,27 @@ class StudioTimeMachineDB:
             "created_at": now,
         }
 
-    def snapshot_thread_frames(self, thread_id: str, from_turn_index: int) -> dict[str, Any]:
-        """Snapshot TurnFrames + spans at `turn_index >= from_turn_index` for lossless Rewind Undo."""
+    def snapshot_thread_frames(self, thread_id: str, frame_ids: Sequence[str]) -> dict[str, Any]:
+        """These answers with their spans, for lossless Rewind Undo."""
         with self._lock:
-            f_rows = self._conn.execute(
-                "SELECT * FROM turn_frames WHERE thread_id = ? AND turn_index >= ? ORDER BY turn_index ASC",
-                (str(thread_id), int(from_turn_index)),
-            ).fetchall()
-            frames = [dict(r) for r in f_rows]
-            fids = [str(r["frame_id"]) for r in frames]
-            spans: list[dict[str, Any]] = []
-            if fids:
-                q = ",".join("?" for _ in fids)
-                s_rows = self._conn.execute(
-                    f"SELECT * FROM timeline_spans WHERE frame_id IN ({q}) ORDER BY start_ms ASC",
-                    fids,
-                ).fetchall()
-                spans = [dict(r) for r in s_rows]
+            found = (self._conn.execute("SELECT * FROM turn_frames WHERE frame_id = ?", (str(i),)).fetchone() for i in frame_ids)
+            frames = [dict(r) for r in found if r is not None]
+            spans = [dict(sp) for r in frames for sp in self._conn.execute("SELECT * FROM timeline_spans WHERE frame_id = ? ORDER BY start_ms ASC", (r["frame_id"],))]
         return {"thread_id": str(thread_id), "frames": frames, "spans": spans}
 
     def restore_thread_frames(self, snapshot: Mapping[str, Any]) -> int:
-        """Restore previously snapshotted TurnFrames + timeline_spans back into SQLite (on Rewind Undo)."""
+        """Restore previously snapshotted TurnFrames + timeline_spans back into SQLite (on Rewind Undo). What was asked since comes behind them."""
         frames = list(snapshot.get("frames") or [])
         spans = list(snapshot.get("spans") or [])
         if not frames and not spans:
             return 0
-        with self._lock:
+        tid, back = str(snapshot["thread_id"]), {str(r["frame_id"]) for r in frames}
+        with self._writes():
+            if frames and self._conn.execute("SELECT 1 FROM threads WHERE id = ?", (tid,)).fetchone() is None:
+                return 0
+            numbers = [int(r["turn_index"]) for r in frames] or [0]
+            since = [str(i) for (i,) in self._conn.execute("SELECT frame_id FROM turn_frames WHERE thread_id = ? AND turn_index >= ?", (tid, min(numbers))) if str(i) not in back]
+            self._conn.executemany("UPDATE turn_frames SET turn_index = turn_index + ? WHERE frame_id = ?", [(max(numbers) - min(numbers) + 1, i) for i in since])
             for r in frames:
                 self._conn.execute(
                     """
@@ -1391,30 +1591,24 @@ class StudioTimeMachineDB:
                         float(sp.get("created_at") or time.time()),
                     ),
                 )
-            self._conn.commit()
+        with self._lock:
+            self._there.setdefault(tid, set()).update(back)
         return len(frames)
 
-    def truncate_thread_frames(self, thread_id: str, keep_count: int) -> None:
-        """Trim turn frames after `keep_count` (used by Rewind; caller snapshots rows first for lossless Undo)."""
+    def delete_frames(self, thread_id: str, frame_ids: Collection[str]) -> None:
+        """These answers of a conversation, by their ids: by their numbers others would go too, because in projects of earlier versions two can have the same."""
+        ids = [(str(i),) for i in frame_ids]
+        with self._writes():
+            for table in ("timeline_spans", "turn_frames"):
+                self._conn.executemany(f"DELETE FROM {table} WHERE frame_id = ?", ids)
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT frame_id FROM turn_frames WHERE thread_id = ? AND turn_index >= ?",
-                (thread_id, int(keep_count)),
-            ).fetchall()
-            drop_ids = [str(r["frame_id"]) for r in rows]
-            if drop_ids:
-                q = ",".join("?" for _ in drop_ids)
-                self._conn.execute(f"DELETE FROM timeline_spans WHERE frame_id IN ({q})", drop_ids)
-                self._conn.execute(f"DELETE FROM turn_frames WHERE frame_id IN ({q})", drop_ids)
-            self._conn.commit()
+            self._there.get(str(thread_id), set()).difference_update(i for (i,) in ids)
 
-    def copy_frames_for_fork(self, source_thread_id: str, target_thread_id: str, max_turn_index_exclusive: int) -> None:
-        """Clone TurnFrames and spans up to `max_turn_index_exclusive`, remapping parent & causal span IDs."""
-        with self._lock:
-            frames = self._conn.execute(
-                "SELECT * FROM turn_frames WHERE thread_id = ? AND turn_index < ? ORDER BY turn_index ASC",
-                (source_thread_id, int(max_turn_index_exclusive)),
-            ).fetchall()
+    def copy_frames_for_fork(self, target_thread_id: str, frame_ids: Sequence[str]) -> dict[str, str]:
+        """Clone these TurnFrames and their spans, remapping parent & causal span IDs. Returns the id of each copy."""
+        with self._writes():
+            found = (self._conn.execute("SELECT * FROM turn_frames WHERE frame_id = ?", (str(i),)).fetchone() for i in frame_ids)
+            frames = [r for r in found if r is not None]
             # Pre-allocate new frame IDs and span ID map so parent_span_id & caused_by_span_id remap cleanly!
             frame_pairs: list[tuple[sqlite3.Row, str, list[sqlite3.Row]]] = []
             span_id_map: dict[str, str] = {}
@@ -1429,7 +1623,7 @@ class StudioTimeMachineDB:
                     span_id_map[str(sp["span_id"])] = f"sp_{new_fid}_{uuid.uuid4().hex[:6]}"
                 frame_pairs.append((r, new_fid, spans))
 
-            for r, new_fid, spans in frame_pairs:
+            for number, (r, new_fid, spans) in enumerate(frame_pairs):
                 old_fid = str(r["frame_id"])
                 self._conn.execute(
                     """
@@ -1443,7 +1637,7 @@ class StudioTimeMachineDB:
                         new_fid,
                         target_thread_id,
                         old_fid,
-                        int(r["turn_index"]),
+                        number,
                         r["kind"],
                         float(r["timestamp"]),
                         r["user_text"],
@@ -1493,68 +1687,95 @@ class StudioTimeMachineDB:
                             float(sp["created_at"]),
                         ),
                     )
-            self._conn.commit()
-
-    def load_all_threads(self) -> dict[str, dict[str, Any]]:
-        """Hydrate all persisted threads + lightweight turn summaries (full thinking stays on-demand in turn_frames)."""
-        out: dict[str, dict[str, Any]] = {}
+        copies = {str(r["frame_id"]): new_fid for r, new_fid, _ in frame_pairs}
         with self._lock:
-            t_rows = self._conn.execute("SELECT * FROM threads WHERE archived != 2 ORDER BY updated_at DESC, created_at DESC").fetchall()
-            for r in t_rows:
-                tid = str(r["id"])
-                f_rows = self._conn.execute(
-                    "SELECT * FROM turn_frames WHERE thread_id = ? ORDER BY turn_index ASC",
-                    (tid,),
-                ).fetchall()
-                turns: list[dict[str, Any]] = []
-                for fr in f_rows:
-                    wi = _json_loads(fr["world_inputs_json"], {})
-                    rc = _json_loads(fr["receipt_json"], {})
-                    turns.append({
-                        "id": str(fr["frame_id"]),
-                        "user": str(fr["user_text"] or ""),
-                        "assistant": str(fr["assistant_text"] or ""),
-                        "timestamp": float(fr["timestamp"]),
-                        "ts": float(fr["timestamp"]),
-                        "paged_out": bool(fr["paged_out"]),
-                        "has_thinking": bool(fr["thinking_text"]),
-                        "turn_index": int(fr["turn_index"]),
-                        "kind": str(fr["kind"] or "chat"),
-                        "frame_summary": {
-                            "n_bricks": len(wi.get("bricks") or []),
-                            "brick_tokens": sum(int(b.get("tokens") or 0) for b in (wi.get("bricks") or [])),
-                            "w0_rev": int((wi.get("w0_after") or {}).get("revision") or 0),
-                            "w0_changed": bool((wi.get("w0_diff") or {}).get("changed")),
-                            "git_tree_oid": wi.get("git_tree_oid"),
-                            "n_tools": int((_json_loads(fr["exec_trace_json"], {}).get("n_tools")) or len((_json_loads(fr["exec_trace_json"], {}).get("tool_events")) or rc.get("tool_events") or rc.get("tool_calls") or [])),
-                        },
-                        "receipt": rc,
-                    })
-                out[tid] = {
-                    "id": tid,
-                    "title": str(r["title"]),
-                    "project_id": r["project_id"],
-                    "lens_id": r["project_id"],
-                    "parent_id": r["parent_id"],
-                    "fork_turn_index": r["fork_turn_index"],
-                    "pinned": bool(r["pinned"]),
-                    "archived": bool(r["archived"]),
-                    "mounted_brick_ids": _json_loads(r["mounted_brick_ids_json"], []),
-                    "hot_brick_id": r["hot_brick_id"],
-                    "last_open_file": r["last_open_file"],
-                    "mode": r["context_mode"],
-                    "context_mode": r["context_mode"],
-                    "horizon_rank": r["horizon_rank"],
-                    "horizon_immutable": bool(r["horizon_immutable"]),
-                    "strip_summaries": bool(r["strip_summaries"]),
-                    "base_checkpoint_id": r["base_checkpoint_id"],
-                    "w0_snapshot": _json_loads(r["w0_snapshot_json"], {}),
-                    "harness_overrides": _json_loads(r["harness_overrides_json"], {}),
-                    "turns": turns,
-                    "created_at": float(r["created_at"]),
-                    "updated_at": float(r["updated_at"]),
-                }
+            self._there.setdefault(target_thread_id, set()).update(copies.values())
+        return copies
+
+    def news(self, open_here: str = "") -> Optional[News]:
+        """What others have written since the last look, or None: nothing. Whoever asks takes all of it into memory: it is not said again.
+        `open_here`: the conversation that is open in this program. Its files and notes are those that are loaded, so they are left out."""
+        with self._lock:
+            before, self._seen_version = self._seen_version, int(self._conn.execute("PRAGMA data_version").fetchone()[0])
+            if before == self._seen_version:
+                return None
+            if self._conn.in_transaction:  # left over from a write that failed
+                self._conn.rollback()
+            self._conn.execute("BEGIN")  # all that is read here is of one moment
+            try:
+                return self._news(open_here)
+            except BaseException:
+                self._seen_version = None  # it is asked again
+                raise
+            finally:
+                self._conn.rollback()
+
+    def _news(self, open_here: str) -> News:
+        rows = {str(r["id"]): r for r in self._conn.execute("SELECT * FROM threads WHERE archived != 2")}
+        there: dict[str, dict[str, tuple[int, float]]] = {tid: {} for tid in rows}
+        for tid, frame, number, at in self._conn.execute("SELECT thread_id, frame_id, turn_index, timestamp FROM turn_frames"):
+            if str(tid) in there:
+                there[str(tid)][str(frame)] = (int(number), float(at))
+        out = News([tid for tid in self._stood if tid not in rows], {}, {}, {}, {}, {}, {})
+        changed = self._conn.execute("SELECT frame_id, n, by FROM answers_changed WHERE n > ?", (self._heard,)).fetchall()
+        seen = {i: tid for tid, ids in self._there.items() for i in ids} if changed else {}
+        for i, _, by in changed:
+            if by != self._me and i in there.get(seen.get(i, ""), ()):
+                out.changed[i] = self._frames_as_turns([i])[0]
+        out.new.update(self._threads_of([r for tid, r in rows.items() if tid not in self._stood]))
+        for tid, r in rows.items():
+            if tid in out.new:
+                continue
+            ids = self._there.get(tid) or set()
+            if less := ids - there[tid].keys():
+                out.without[tid] = less
+            if more := sorted(there[tid].keys() - ids, key=lambda i: there[tid][i]):
+                out.more[tid], out.order[tid] = self._frames_as_turns(more), there[tid]
+        # From here on nothing is read any more, so nothing can fail between "seen" and "in memory".
+        self._heard = max([self._heard, *(int(n) for _, n, _ in changed)])
+        for tid in out.gone:
+            self._forget_seen(tid)
+        for tid, r in rows.items():
+            if tid in out.new:
+                self._saw(r, there[tid])
+                continue
+            stood = self._stood[tid]
+            theirs = [name for name in _COLUMNS if r[name] != stood[name] and not (tid == open_here and name in _OF_THE_DECK)]
+            if theirs:
+                fields = _of_row(r)
+                out.fields[tid] = {key: fields[key] for name in theirs for key in _COLUMNS[name]}
+                stood.update((name, r[name]) for name in theirs)
+                self._own[tid].update((name, r[name]) for name in theirs)
+            self._there[tid] = set(there[tid])
         return out
+
+    def _saw(self, row: Mapping[str, Any], frame_ids: Iterable[str]) -> None:
+        tid = str(row["id"])
+        self._stood[tid], self._own[tid] = ({name: row[name] for name in _COLUMNS} for _ in range(2))
+        self._there[tid] = set(frame_ids)
+
+    def _frames_as_turns(self, frame_ids: Iterable[str]) -> list[dict[str, Any]]:
+        return [_of_frame(r) for i in frame_ids if (r := self._conn.execute("SELECT * FROM turn_frames WHERE frame_id = ?", (i,)).fetchone()) is not None]
+
+    def _threads_of(self, rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+        return {str(r["id"]): {**_of_row(r), "turns": [_of_frame(fr) for fr in self._conn.execute(
+            "SELECT * FROM turn_frames WHERE thread_id = ? ORDER BY turn_index ASC, timestamp ASC",  # projects of earlier versions have two with the same number
+            (str(r["id"]),),
+        )]} for r in rows}
+
+    def load_all_threads(self, only: Optional[Collection[str]] = None, into_memory: bool = False) -> dict[str, dict[str, Any]]:
+        """Hydrate all persisted threads + lightweight turn summaries (full thinking stays on-demand in turn_frames). `only`: these.
+        `into_memory`: this program goes on with what it gets here, so what is gone later was taken out by another one."""
+        with self._lock:
+            heard = int(self._conn.execute("SELECT COALESCE(MAX(n), 0) FROM answers_changed").fetchone()[0])
+            rows = self._conn.execute("SELECT * FROM threads WHERE archived != 2 ORDER BY updated_at DESC, created_at DESC").fetchall()
+            rows = [r for r in rows if only is None or str(r["id"]) in only]
+            out = self._threads_of(rows)
+            if into_memory:
+                for r in rows:
+                    self._saw(r, [t["id"] for t in out[str(r["id"])]["turns"]])
+                self._heard = heard if only is None else self._heard
+            return out
 
     def get_turn_frame(self, frame_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
@@ -1579,16 +1800,17 @@ class StudioTimeMachineDB:
 
     def set_answer(self, frame_id: str, assistant_text: str, receipt: Mapping[str, Any]) -> None:
         """Another version of an answer is the one that counts now (see `second_look`)."""
-        with self._lock:
+        with self._writes():
             self._conn.execute(
                 "UPDATE turn_frames SET assistant_text = ?, receipt_json = ? WHERE frame_id = ?", (assistant_text, _json_dumps(dict(receipt)), str(frame_id)),
             )
-            self._conn.commit()
+            self._conn.execute(  # the others read only those anew that stand here
+                "INSERT OR REPLACE INTO answers_changed(frame_id, n, by) SELECT ?, COALESCE(MAX(n), 0) + 1, ? FROM answers_changed", (str(frame_id), self._me))
 
     def get_thread_frames(self, thread_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM turn_frames WHERE thread_id = ? ORDER BY turn_index ASC",
+                "SELECT * FROM turn_frames WHERE thread_id = ? ORDER BY turn_index ASC, timestamp ASC",
                 (str(thread_id),),
             ).fetchall()
             out = []

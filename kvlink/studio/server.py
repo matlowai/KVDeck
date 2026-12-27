@@ -42,7 +42,7 @@ from kvlink.chimera import (
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.web_server import WebServer
-from kvlink.studio import cloud_chat, definitions, first_place, going_on, loading, old_answers, second_look, second_try, servers, stopping, terminals, text_search
+from kvlink.studio import cloud_chat, definitions, first_place, going_on, loading, old_answers, second_look, second_try, servers, stopping, talks, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -355,6 +355,7 @@ class StudioHTTPServer(WebServer):
                 etm_seed_path=eff_etm_seed,
             )
         self.lines = going_on.Lines(kernel)  # answers that go on without the page
+        self.open_here = talks.Open(kernel, talks.PAGE)
         self.cockpit_media = CockpitMediaManager()
         self.desk = DeskApi()
         self.pilots = kernel.pilots = Pilots(kernel)
@@ -407,6 +408,7 @@ class StudioHTTPServer(WebServer):
             self.chimera.reap_stale_shm()
         except Exception:
             pass
+        self.open_here.close()
         super().server_close()
 
 
@@ -1430,6 +1432,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass  # the state is still shown; the next question looks again
             view = self._resolve_caller_view(qs)
+            self.server.lines.look()  # what the window of `kvdeck chat` has done meanwhile
             running = {"running": self.server.lines.running()} if view.principal == "human" else {}
             self.send_json(200, {**self.kernel.get_state(actor=view.principal, view=view), **running})
             return
@@ -5912,7 +5915,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 receipt["ephemeral"] = ephemeral
                 receipt["persisted"] = kept
                 receipt["behind"] = sorted(behind)
-                turn_id = f"turn_{uuid.uuid4().hex[:8]}"
+                turn_id = stopping.turn_id(self.kernel, tid) if kept else f"turn_{uuid.uuid4().hex[:8]}"
                 turn_payload: dict[str, Any] = {
                     "id": turn_id,
                     "thread_id": tid,

@@ -192,7 +192,8 @@ def test_a_file_hidden_later_takes_the_broken_answer_along(studio: Studio, model
     tid = k.active_thread_id
     k._rests_on_now.pop(tid, None)
     lines = studio.http.lines
-    lines._keep({"thread_id": tid, "question": "What is A?", "kind": "chat", "behind": lines._behind(tid)}, "A is 1.", {"ended": True})
+    turn = lines._turn({"question": "What is A?", "kind": "chat", "behind": lines._behind(tid)}, "A is 1.", {"ended": True})
+    lines._put(tid, turn, "What is A?")
     turn = k.threads[tid]["turns"][-1]
     assert old_answers.rests_on(k, [turn])[0] == (frozenset({"words.py"}), True)
 
@@ -271,3 +272,59 @@ def test_a_line_that_is_cut_is_no_whole_answer() -> None:
       await api.readAnswer(send('event: content\\ndata: {"delta":"a"}\\n\\n'), handlers, false).catch((e) => seen.push(e.name));
       seen.push(...got);
     """) == ["TypeError", "content", "done", "content"]
+
+
+def test_what_was_taken_in_is_there_after_the_next_start_too(studio: Studio, model: Model) -> None:  # noqa: F811
+    """The note is gone after the first one, so the answer has to stand with the others."""
+    lines = studio.http.lines
+    tid = studio.kernel.create_thread(title="A talk", select=False)["id"]
+    folder = lines._folder
+    folder.mkdir(parents=True, exist_ok=True)
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait()
+    events = [{"tool": "edit_file", "ok": True, "arguments": {"path": "words.py"}, "mutated_paths": ["words.py"]}, {"tool": "run_command", "ok": True, "arguments": {"command": "make\nmake test"}}]
+    (folder / "ans_x.json").write_text(json.dumps({"id": "ans_x", "thread_id": tid, "question": "First?", "kind": "coding_agent", "since": 1.7e9, "text": "One.", "behind": ["words.py"],
+                                                   "done": {"run": "run_x", "tool_events": events}, "at": {"tool": "run_command", "command": "sleep 9"}, "by": {"pid": ended.pid, "started": "1"}}))
+    for _ in range(3):
+        k = StudioKernel(workspace_root=studio.workspace, adapter=OpenAIFallbackAdapter(base_url=model.url), state_dir=studio.kernel.state_dir)
+        going_on.Lines(k)
+        turn, = k.threads[tid]["turns"]
+        k.time_machine.close()
+        assert (turn["user"], turn["assistant"], turn["receipt"]["run"], len(turn["receipt"]["tool_events"])) == ("First?", "One.", "run_x", 2)
+        assert turn["receipt"]["stopped"]["done"].startswith("Until then it had changed words.py and run 1 command: `make ...`. Next came `sleep 9`. Whether it ran")
+    assert not list(folder.glob("*.json"))
+
+
+def test_the_note_of_a_running_answer_says_what_was_done(studio: Studio, model: Model) -> None:  # noqa: F811
+    model.scripts = [[("text", "First."), ("call", "write_file", {"path": "new.py", "content": "N = 1\n"})], [("text", "Second."), HOLD]]
+    q = Question(studio, "/api/studio/agent/run", {"message": "Make it.", "thread_id": studio.kernel.active_thread_id, "context_mode": "legacy", "interactive_approvals": True})
+    until(lambda: (studio.workspace / "new.py").exists() and model.holding.is_set(), 20)
+    note, = studio.http.lines._folder.glob("*.json")
+    until(lambda: json.loads(note.read_text())["done"].get("tool_events"), 10)
+    said = json.loads(note.read_text())
+    event, = said["done"]["tool_events"]
+    assert event["mutated_paths"] == ["new.py"] and "raw_text" not in event and said["done"]["run"].startswith("run_") and said["text"] == "First."
+    until(lambda: "Second" in studio.http.lines._running[q.id].text(), 10)  # the model has sent it, KVDeck still has to read it
+    assert studio.http.lines._running[q.id].text() == "First.\n\nSecond."
+    studio.stop(q)
+
+
+def test_a_question_that_nobody_answered_is_there_after_a_restart(studio: Studio, model: Model) -> None:  # noqa: F811
+    model.http.shutdown()
+    model.http.server_close()
+    for _ in range(2):
+        studio.ask("Is anybody there?").end()
+    k = StudioKernel(workspace_root=studio.workspace, adapter=OpenAIFallbackAdapter(base_url=model.url), state_dir=studio.kernel.state_dir)
+    assert [t["user"] for thr in k.threads.values() for t in thr["turns"]] == ["Is anybody there?"]
+    k.time_machine.close()
+
+
+def test_the_page_sees_what_the_window_has_held_meanwhile(studio: Studio, model: Model) -> None:  # noqa: F811
+    k = StudioKernel(workspace_root=studio.workspace, adapter=OpenAIFallbackAdapter(base_url=model.url), state_dir=studio.kernel.state_dir)
+    model.scripts = [[("text", "One."), ("end",)]]
+    tid = k.create_thread(title="From the window", select=False)["id"]
+    for _ in k.run_coding_agent_turn("First?", thread_id=tid):
+        pass
+    there = {t["id"]: t for t in state(studio)["threads"]}
+    assert there[tid]["turns"][0]["user"] == "First?" and state(studio)["activeThreadId"] != tid
+    k.close()

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
 from kvlink.studio import kept_texts
@@ -150,6 +150,19 @@ def hidden_now(kernel: Any, files: Collection[str], view: Any, moved: Collection
     later = kernel.graph.names_now(files)
     hidden = set(kernel.hidden_since(view, set(files).union(*later.values()), moved=moved))
     return {f for f in files if f in hidden or later.get(f, set()) & hidden}
+
+
+def may_name(kernel: Any, view: Any) -> Callable[[str], bool]:
+    """Whether KVDeck may name this file to a model when it says what an old answer has done: not one that is hidden, that the person has forgotten, or
+    out of which they have cut something."""
+    now: list[kept_texts.Now] = []  # nothing is looked at as long as nobody asks
+
+    def may(file: str) -> bool:
+        if not now:
+            now.append(kept_texts.Now(kernel, view, hidden_now))
+        return not (now[0].gone([file]) or now[0].of([file]) or kernel.forgotten_since.any_of((file, *kernel.graph.names_now([file]).get(file, ())), 0.0))
+
+    return may
 
 
 SHOWN = "shown_since"  # in the store: file -> when the person has let models see it

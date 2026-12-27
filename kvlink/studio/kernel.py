@@ -2754,7 +2754,7 @@ class StudioKernel:
             if left_out_line and self._told_left_out.get(tid) != left_out_line:
                 self._told_left_out[tid] = left_out_line
                 yield ("context_relief", {"round": 0, "mode": eff_mode, "action": "left_out", "files": [], "honest_label": left_out_line, "thread_id": tid})
-            for ev_name, payload in runner.run(message, prior_turns=stopping.as_told(prior_turns)):
+            for ev_name, payload in runner.run(message, prior_turns=stopping.as_told(prior_turns, old_answers.may_name(self, self.model_view(tid)))):
                 if scope is not None and scope.is_cancelled:
                     runner.abort()
                 if ev_name == "done":
@@ -2796,7 +2796,7 @@ class StudioKernel:
         if final_receipt:
             thinking_txt = str(final_receipt.get("thinking_text") or "")
             world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
-            turn_id = f"turn_{uuid.uuid4().hex[:8]}"
+            turn_id = stopping.turn_id(self, tid)
             with self._lock:
                 turn_index = len(self.threads.get(tid, {}).get("turns") or [])
                 parent_fid = self.threads[tid]["turns"][-1]["id"] if (tid in self.threads and self.threads[tid]["turns"]) else None
@@ -5297,11 +5297,15 @@ class StudioKernel:
                 if "active_lens_id" in rev:
                     self.active_lens_id = rev["active_lens_id"]
                 if rev.get("forked_thread_id"):
-                    self.threads.pop(rev["forked_thread_id"], None)
+                    child = self.threads.get(rev["forked_thread_id"]) or {}
+                    if [t.get("id") for t in child.get("turns") or ()][-1:] == [rev["turn_id"]]:  # else it goes on by now, and those answers are not part of this step
+                        self.threads.pop(rev["forked_thread_id"])
+                        self.time_machine.delete_thread(rev["forked_thread_id"])
                 elif rev.get("thread_id") and rev.get("turn_id"):
                     thr = self.threads.get(rev["thread_id"])
                     if thr is not None:
                         thr["turns"] = [t for t in thr["turns"] if t.get("id") != rev["turn_id"]]
+                        self.time_machine.delete_frames(rev["thread_id"], [rev["turn_id"]])
                 if "previous_thread_id" in rev and rev["previous_thread_id"] in self.threads:
                     self.active_thread_id = rev["previous_thread_id"]
                 if self.last_swarm_run and self.last_swarm_run.get("run_id") == rev.get("run_id"):
@@ -5314,7 +5318,9 @@ class StudioKernel:
             tid = str(rev.get("thread_id") or "")
             with self._lock:
                 if tid in self.threads and isinstance(rev.get("previous_turns"), list):
-                    self.threads[tid]["turns"] = copy.deepcopy(rev["previous_turns"])
+                    before = {t.get("id") for t in rev["previous_turns"]}
+                    since = [t for t in self.threads[tid].get("turns") or () if t.get("id") not in before]
+                    self.threads[tid]["turns"] = copy.deepcopy(rev["previous_turns"]) + since
                     self.threads[tid]["updated_at"] = round(time.time(), 3)
                 if isinstance(rev.get("active_bricks"), list):
                     self.active_bricks = copy.deepcopy(rev["active_bricks"])
@@ -14294,7 +14300,7 @@ class StudioKernel:
 
     def _hydrate_persisted_threads(self) -> None:
         """Load persisted conversations & active thread from SQLite TimeMachine DB (preserving clean boot)."""
-        loaded = self.time_machine.load_all_threads()
+        loaded = self.time_machine.load_all_threads(into_memory=True)
         if loaded:
             with self._lock:
                 self.threads = loaded
@@ -14500,7 +14506,10 @@ class StudioKernel:
                 thr["w0_snapshot"] = self.working_memory.snapshot()
             thr["updated_at"] = round(time.time(), 3)
             snap = copy.deepcopy(thr)
-        self.time_machine.save_thread(snap)
+            open_here = tid == self.active_thread_id
+        if theirs := self.time_machine.save_thread(snap, open_here=open_here):  # what another KVDeck has changed in it stands, here too
+            with self._lock:
+                thr.update(theirs)
         self.deck.note()
 
     def _restore_bricks_for_context(
@@ -14686,6 +14695,7 @@ class StudioKernel:
         select: bool = True,
         project_id: Optional[str] = None,
         pinned: bool = False,
+        thread_id: str = "",
     ) -> dict[str, Any]:
         """Create a new persistent conversation thread bound to an optional Project (`lens_id`)."""
         hr: Optional[int] = None
@@ -14694,7 +14704,7 @@ class StudioKernel:
             if hr is None:
                 raise ValueError(f"horizon_rank must be an integer (got {horizon_rank!r})")
         eff_strip = bool(strip_summaries) if strip_summaries is not None else (hr is not None)
-        new_id = f"thr_{uuid.uuid4().hex[:8]}"
+        new_id = thread_id or f"thr_{uuid.uuid4().hex[:8]}"
         clean_title = str(title or "").strip() or (f"Capped Session (<= {hr})" if hr is not None else "New Chat")
         eff_proj = str(project_id).strip() if project_id is not None else None
         if eff_proj == "":
@@ -14779,6 +14789,8 @@ class StudioKernel:
             self._persist_thread_context(prev_tid)
         with self.deck.on_the_way():
             with self._lock:
+                if prev_tid != tid:  # another KVDeck may have changed its files since
+                    self.threads[tid].update(self.time_machine.read_again(tid))
                 self.active_thread_id = tid
                 thr = copy.deepcopy(self.threads[tid])
             self.time_machine.set_meta("active_thread_id", tid)
@@ -14792,6 +14804,7 @@ class StudioKernel:
                     w0_snapshot=thr.get("w0_snapshot"),
                 )
                 self._apply_thread_harness_overrides(thr.get("harness_overrides"))
+                self.time_machine.opened(tid, self.working_memory.snapshot())
         self.emit("state_sync", {"reason": "thread_select", "thread_id": tid, **ctx_res})
         missing: list[str] = []  # for the person, so not in the event; each is named once
         if restore_context:
@@ -14907,9 +14920,12 @@ class StudioKernel:
         tid = str(step["thread_id"])
         self.time_machine.put_thread_aside(tid, False)
         self.time_machine.set_meta(f"put_aside:{tid}", None)
-        there = step.get("thread") or self.time_machine.load_all_threads().get(tid)  # from the disk after a restart
+        there, mine = self.time_machine.load_all_threads([tid], into_memory=True).get(tid), step.get("thread") or {}
         if there is None:
             raise NotImplementedError("thread_delete")
+        stored = {t["id"] for t in there["turns"]}  # also what another KVDeck was just answering in it
+        if only_here := [t for t in mine.get("turns") or () if t.get("id") not in stored]:
+            there["turns"] = sorted([*there["turns"], *only_here], key=lambda t: float(t.get("ts") or t.get("timestamp") or 0))
         if choice := self.time_machine.get_meta(f"answer_with:{tid}"):
             there["answer_with"] = choice
         with self._lock:
@@ -14952,15 +14968,16 @@ class StudioKernel:
 
         # CRITICAL: Read historical target TurnFrame & snapshot truncated SQLite rows BEFORE deleting them!
         target_frame = self.time_machine.get_turn_frame(target_frame_id) if target_frame_id else None
-        tm_backup = self.time_machine.snapshot_thread_frames(tid, idx)
+        out = [str(t["id"]) for t in prev_turns[idx:]]
+        tm_backup = self.time_machine.snapshot_thread_frames(tid, out)
 
         with self._lock:
             thr = self.threads[tid]
-            thr["turns"] = prev_turns[:idx]
+            thr["turns"] = [t for t in thr.get("turns") or () if str(t.get("id")) not in out]
             thr["updated_at"] = round(time.time(), 3)
             updated = copy.deepcopy(thr)
 
-        self.time_machine.truncate_thread_frames(tid, idx)
+        self.time_machine.delete_frames(tid, out)
         ctx_res = {"mounted_count": 0, "compose_ms": 0.0, "total_tokens": 0}
         if restore_context and target_frame:
             wi = target_frame.get("world_inputs") or {}
@@ -15153,7 +15170,10 @@ class StudioKernel:
         if choice := parent_snap.get("answer_with"):
             self.answer_with(new_id, choice)
         self.time_machine.set_meta("active_thread_id", new_id)
-        self.time_machine.copy_frames_for_fork(parent_id, new_id, eff_idx)
+        ids = self.time_machine.copy_frames_for_fork(new_id, [str(t["id"]) for t in parent_turns[:eff_idx]])
+        with self._lock:
+            for t in child["turns"]:  # under the names that they have in the store
+                t["id"] = ids.get(str(t["id"]), t["id"])
         self.time_machine.record_standalone_span(
             thread_id=new_id,
             track="user",
@@ -16214,7 +16234,7 @@ class StudioKernel:
         if eff_mode == "legacy":
             with self._lock:
                 thr = self.threads.get(tid) or {}
-                linear_turns = stopping.as_told((thr.get("turns") or []) if history is None else history)
+                linear_turns = stopping.as_told((thr.get("turns") or []) if history is None else history, old_answers.may_name(self, eff_view))
             linear_turns, behind, left_out_line = old_answers.without_hidden(self, linear_turns, eff_view)
             tools_section = self._build_tools_prompt_block() if enable_tools else ""
             messages: list[dict[str, Any]] = []
@@ -16246,7 +16266,7 @@ class StudioKernel:
             if eff_auto_page:
                 active_turns = []
             else:
-                active_turns = stopping.as_told([t for t in ((thr.get("turns") or []) if history is None else history) if not t.get("paged_out")])
+                active_turns = stopping.as_told([t for t in ((thr.get("turns") or []) if history is None else history) if not t.get("paged_out")], old_answers.may_name(self, eff_view))
             tombstones = list(self.t3_tombstones) if eff_view.horizon_rank is None else []
         active_turns, behind, left_out_line = old_answers.without_hidden(self, old_answers.as_told(self, active_turns, eff_view, tid), eff_view)
         foreign = [eid for eid, ent in self.graph.entities.items() if (ent.meta or {}).get("thread_id") not in (None, tid)]
@@ -16478,7 +16498,7 @@ class StudioKernel:
         else:
             model_id = str(health.get("model_id") or getattr(active_adapter, "default_model", None) or "qwen4")
         found: Optional[dict[str, Any]] = None
-        turn_id = f"turn_{uuid.uuid4().hex[:8]}"
+        turn_id = f"turn_{uuid.uuid4().hex[:8]}" if is_ephemeral else stopping.turn_id(self, tid)
         gen_id = f"gen_{uuid.uuid4().hex[:8]}"
         with self._lock:
             # From here on no file gets another text ahead of the question, and no piece is repaired: a repair joins the whole deck, so
@@ -19395,6 +19415,9 @@ class StudioKernel:
                             rcpt.pop("second_look", None)
                             rcpt.pop("without", None)
                             rcpt.pop("behind", None)
+                            if (rcpt.get("stopped") or {}).get("ended"):  # the commands of an answer that broke off: words of a file can stand in them
+                                rcpt["stopped"] = {key: v for key, v in rcpt["stopped"].items() if key != "done"}
+                                rcpt.pop("tool_events", None)
                         if isinstance(rcpt, dict) and rcpt.get("answered_by"):
                             rcpt["answered_by"] = {k: v for k, v in rcpt["answered_by"].items() if k not in ("files", "left_out")}
                     threads_pub.append(thr)

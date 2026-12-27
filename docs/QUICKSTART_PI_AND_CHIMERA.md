@@ -51,6 +51,15 @@ Each question goes out with the questions and answers before it. If they no long
 - **`-c -p`** goes on with the last conversation of the terminal. The window cannot open one that was held with `-p` yet and says so.
 - **The older agent of the terminal** still answers where only it can: with a cloud service, `--watch-mode`, `--rules-dir`, `--core`, another `--soul`, `--oracle-model`, `--sidecar`, `--session`, `--no-agent-loop`, `--vram-budget`, `--expose-kv-tools`, with tools of your own (`mcp.json`, `.kv_os/extensions`), and if talks are kept in the project. `KVDECK_CHAT_AGENT=old` chooses it always.
 
+**The window with the same coding agent** is on trial: `KVDECK_CHAT_AGENT=studio kvdeck chat`. Conversations, files and Undo are those of the page.
+
+- `/diff` shows what the last answer changed, `/diff all` everything since you last kept it with `/keep` or on the page, also from other conversations, `/diff FILE` one file whole. `/undo` takes back a whole answer, `/redo` brings it back.
+- `/talks` shows the conversations of the project and `/talks 2` goes on with one. Its files are loaded with it, as on the page. `/new` begins one, and what is loaded stays loaded. `-c` goes on with the last one of the terminal.
+- `/model` shows the models on this computer and those of your own list, `/model 2` changes to one. A model that is off is loaded after one question that says what is unloaded for it; a server that KVDeck did not start, you end yourself.
+- If the program is killed in the middle of an answer, `-c` finds the question and what was done. `/undo` takes it back, unless the page or another window was open on this project before: only the first one keeps the steps for Undo.
+- What you delete or go back on in the page is gone here too, from your next question or list on.
+- Not there yet: cloud services, `/fork`, `/tree`, `/notes`, `/check` and tools of your own. The older window has them.
+
 **Where conversations are kept.** In `~/.local/state/kvlink/chat` (or `KVLINK_STATE_DIR`), which only you can open, and not in the project: there a model would find them with a plain `grep`. A project that you rename keeps them, a copy of it does not have them. (By the empty folder `.kvdeck` in the project KVDeck knows it again; Git does not see empty folders.)
 
 - **Older versions kept them in the project**, in `.kv_os` and `.kvcore`. Those files stay as they are; `-c` and `/talks` find them, and going on with one writes a copy. KVDeck's own search leaves these folders out, but an ordinary shell command that a model runs can read them. `/talks move` ends that: it copies them to your home folder, compares, and takes the old ones out. What is in Git, of another user or behind a link stays there, without a copy, and so do your own files.

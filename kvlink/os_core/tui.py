@@ -31,6 +31,7 @@ import select
 import shutil
 import signal
 import sys
+import textwrap
 import threading
 import time
 import unicodedata
@@ -290,7 +291,7 @@ def format_status_strip(
         _style("KVDeck", ANSI_BOLD, ANSI_CYAN, enabled=ansi),
         _style(model, ANSI_BOLD, enabled=ansi),
         files + (f", {away} put away" if away else ""),
-        _style(f"{fill:.0f}% full" if fill >= 1 or not loaded else "under 1% full", ANSI_GREEN if fill < 60.0 else ANSI_YELLOW if fill < 75.0 else ANSI_RED, enabled=ansi),
+        str(status["room"]) if "room" in status else _style(f"{fill:.0f}% full" if fill >= 1 or not loaded else "under 1% full", ANSI_GREEN if fill < 60.0 else ANSI_YELLOW if fill < 75.0 else ANSI_RED, enabled=ansi),
     ]
     if check:
         colour = {"PASS": ANSI_GREEN, "WARN": ANSI_YELLOW, "FAIL": ANSI_RED}.get(check, ANSI_GRAY)
@@ -298,7 +299,7 @@ def format_status_strip(
     if task_status:
         parts.append(_style(str(task_status), ANSI_DIM, ANSI_CYAN, enabled=ansi))
     parts += [_style(line, ANSI_BOLD, ANSI_YELLOW, enabled=ansi) for line in alerts]
-    return _style(" | ", ANSI_DIM, enabled=ansi).join(parts)
+    return _style(" | ", ANSI_DIM, enabled=ansi).join(filter(None, parts))
 
 
 def format_ansi_diff_preview(
@@ -593,11 +594,15 @@ class KVDeckTUI:
                         self._write(f"\n{res['output']}\n")
 
                 self._pt_session = PromptSession(
-                    completer=WordCompleter(list(self.SLASH_COMMANDS), ignore_case=True),
+                    completer=WordCompleter(self._commands_known(), ignore_case=True),
                     key_bindings=kb,
                 )
             except Exception:
                 self._pt_session = None
+
+    def _commands_known(self) -> list[str]:
+        own = getattr(self.runtime, "help_lines", None)
+        return sorted({"/help", *(name.split()[0] for name, _ in own())}) if own else list(self.SLASH_COMMANDS)
 
     def _write(self, text: str) -> None:
         self.stdout.write(text)
@@ -778,9 +783,14 @@ class KVDeckTUI:
             task_status=self.task_board.render_status_line(),
         )
 
+    def _width(self) -> int:
+        """For sentences of ours: no wider than people like to read, and broken between words."""
+        return min(max(shutil.get_terminal_size((100, 24)).columns - 1, 40), 110)
+
     def render_help(self) -> str:
         if own := getattr(self.runtime, "help_lines", None):
-            return "\n".join([_style("Commands", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi), *(f"  {name:<25} {what}" for name, what in own()),
+            lines = [line for name, what in own() for line in textwrap.wrap(what, self._width(), initial_indent=f"  {name:<25} ", subsequent_indent=" " * 28)]
+            return "\n".join([_style("Commands", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi), *lines,
                               _style("Ctrl-C stops an answer, and you can say how it should go on.", ANSI_DIM, enabled=self.ansi)])
         from kvlink.studio.adapters import HOW_NAMES_ARE_READ, OTHER_SERVICES  # here, to keep the import of this module light
 
@@ -845,10 +855,9 @@ class KVDeckTUI:
                 self.show_think = False
             else:
                 self.show_think = not self.show_think
-            state_lbl = "EXPANDED" if self.show_think else "COLLAPSED"
-            out_lines = [
-                _style(f"<think> display -> {state_lbl}", ANSI_BOLD, ANSI_CYAN, enabled=self.ansi)
-            ]
+            said = "What the model thinks is shown from now on, beginning with the last answer:" if self.show_think and self.last_thinking_text else (
+                "What the model thinks is shown from now on." if self.show_think else "What the model thinks is no longer shown, only how much it was.")
+            out_lines = [_style(said, ANSI_BOLD, ANSI_CYAN, enabled=self.ansi)]
             if self.show_think and self.last_thinking_text:
                 cached_lines = self.render_finished_block("think", self.last_thinking_text)
                 out_lines.extend(cached_lines)
@@ -1080,7 +1089,7 @@ class KVDeckTUI:
                 elif et == "context_wrap_triggered":
                     sha = str((ev.get("wrap") or {}).get("core_sha256") or "")[:12]
                     self._write(_style(f"\n[75% WRAP] core_sha={sha}\n", ANSI_YELLOW, enabled=self.ansi))
-                elif et == "aborted":
+                elif et == "aborted" and not hasattr(self.runtime, "after_a_stop"):  # said below
                     self._write(_style(f"\n[paused/aborted] round={ev.get('round')}\n", ANSI_YELLOW, enabled=self.ansi))
 
             _finish()
@@ -1156,6 +1165,8 @@ class KVDeckTUI:
 
         if not load_in_chat.person_types(self.stdin, self.stdout) or (row := self.runtime.to_be_loaded(words[-1], unload)) is None:
             return None
+        if self._loader is None and (own := getattr(self.runtime, "own_loader", None)):
+            self._loader = own()
         if self._loader is None:
             host = load_in_chat.OfChat(self.runtime)
             self._loader = load_in_chat.Loader(self.runtime.servers, host), host
@@ -1188,7 +1199,7 @@ class KVDeckTUI:
     def _prompt_steer_correction(self) -> Optional[str]:
         """Prompt user for a non-destructive steering correction after mid-turn `Ctrl-C`."""
         try:
-            line = self._read_line("steer (blank to stay idle)> ")
+            line = self._read_line("How should it go on? (Enter alone: not now)> ")
         except (EOFError, KeyboardInterrupt):
             return None
         if line is None:
@@ -1293,9 +1304,6 @@ class KVDeckTUI:
             if last_res.get("interrupted") and self._pending_steer_prompt:
                 steer_msg = self._pending_steer_prompt
                 self._pending_steer_prompt = None
-                self._write(
-                    _style(f"[steer -> next turn] {steer_msg}\n", ANSI_BOLD, ANSI_YELLOW, enabled=self.ansi)
-                )
                 current_prompt = steer_msg
                 continue
             break
@@ -1306,10 +1314,14 @@ class KVDeckTUI:
         width = shutil.get_terminal_size((100, 24)).columns
         rule = _style("-" * min(max(width, 40), 110), ANSI_DIM, enabled=self.ansi)
         said = "".join(f"{line}\n" for line in (self.runtime.where_text_goes(), self.runtime.conversation.at_start()) if line)
+        own = getattr(self.runtime, "first_lines", None)
+        if own:
+            said = "".join(f"{textwrap.fill(line, self._width(), subsequent_indent=' ' * (len(line) - len(line.lstrip())))}\n" for line in said.splitlines())
+        hints = own() if own else ["Type a question. /mount FILE loads a file, /help shows every command, /quit ends. Ctrl-C stops an answer."]
         self._write_sync_frame(
             f"{self.render_status_strip()}\n{rule}\n{said}"
             + _style(
-                "Type a question. /mount FILE loads a file, /help shows every command, /quit ends. Ctrl-C stops an answer.\n",
+                "".join(f"{textwrap.fill(line, self._width())}\n" for line in hints),
                 ANSI_DIM,
                 enabled=self.ansi,
             )

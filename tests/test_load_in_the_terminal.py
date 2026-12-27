@@ -339,8 +339,10 @@ def test_the_open_chat_asks_only_a_person(who: str, tmp_path: Path, chat: Callab
     nothing_was_loaded({"two": one_runs["two"]}, said)
 
 
-def test_programs_that_speak_to_the_chat_get_no_question(tmp_path: Path, env: dict[str, str], one_runs: dict[str, int]) -> None:
+@pytest.mark.parametrize("agent", ["", "studio"])
+def test_programs_that_speak_to_the_chat_get_no_question(tmp_path: Path, env: dict[str, str], one_runs: dict[str, int], agent: str) -> None:
     """A pipe into the open chat, and the language for programs, with all commands that lead to `/model`."""
+    env = {**env, "KVDECK_CHAT_AGENT": agent}
     kvdeck = [sys.executable, "-c", CHAT, "chat", "--workspace", str(tmp_path / "ws"), "--backend", at(one_runs["one"])]
     said = subprocess.run(kvdeck, input="/model two\ny\n/model unload one\ny\n", env=env, capture_output=True, text=True, timeout=60).stdout
     rpc = [{"type": "switch_model", "model": "two"}, {"type": "slash", "command": "/model two"}, {"type": "slash", "command": "y"}, {"type": "slash", "command": "/model unload one"}]
@@ -359,7 +361,7 @@ def test_the_question_of_the_terminal_has_two_doors() -> None:
             name = node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
             if name in ("ask_and_load", "at_the_start", "_loads_a_model", "Loader"):
                 calls.setdefault(name, set()).add(file.name)
-    assert calls == {"ask_and_load": {"load_in_chat.py", "tui.py"}, "at_the_start": {"cli.py"}, "_loads_a_model": {"tui.py"}, "Loader": {"kernel.py", "load_in_chat.py", "loading.py", "tui.py"}}
+    assert calls == {"ask_and_load": {"load_in_chat.py", "tui.py"}, "at_the_start": {"cli.py"}, "_loads_a_model": {"tui.py"}, "Loader": {"kernel.py", "load_in_chat.py", "loading.py", "studio_window.py", "tui.py"}}  # studio_window makes one for tui.py and asks nothing itself
 
 
 def test_who_types(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -390,3 +392,29 @@ def test_lines_that_came_before_the_question_are_kept_for_later(monkeypatch: pyt
     tui._read_line = lambda prompt: "n"
     monkeypatch.setattr("builtins.input", lambda *_: waiting.pop(0))
     assert tui._yes_to_loading("") == "no" and tui._typed_ahead == ["y", "yes"]
+
+
+def test_the_window_with_studios_agent_loads_and_unloads_as_the_page_does(chat: Callable[..., Chat], ports: dict[str, int]) -> None:
+    """One question that says what is unloaded and what is loaded, and after the yes the new model answers here."""
+    c = begins(chat, ports, env={"KVDECK_CHAT_AGENT": "studio"})
+    c.types("/load a.py\n")
+    c.reads("kvdeck> ")
+    c.types("/model\n")
+    said = c.reads("kvdeck> ")
+    assert re.search(r"> \d+  one", said) and "can be loaded" in said
+    c.types("/model two\n")
+    said = c.reads("n (no)> ")
+    assert "Unload one and load two?" in said and "Your loaded file is read again." in said
+    c.types("n\n")
+    assert "Nothing was changed." in c.reads("kvdeck> ") and pid_of(ports["one"]) and not pid_of(ports["two"])
+    c.types("/model two\n")
+    c.reads("n (no)> ")
+    c.types("y\n")
+    said = c.reads("kvdeck> ")
+    assert "two answers from now on." in said and "KVDeck | two | 1 file loaded" in said and not pid_of(ports["one"]) and pid_of(ports["two"])
+    c.types("Who are you?\n")
+    assert "I am two." in c.reads("kvdeck> ")
+    c.types("/model unload two\n")
+    assert "Unload two?" in c.reads("n (no)> ")
+    c.types("y\n")
+    assert "two is unloaded." in c.reads("kvdeck> ") and not pid_of(ports["two"])

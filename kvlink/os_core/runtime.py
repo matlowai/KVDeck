@@ -985,7 +985,7 @@ class KVOSRuntime:
             who = f"{row['name']}, " if row["name"] else ""
             lines.append(f"{'>' if its else ' '} {n}  {row['model_id'] or 'model not known yet'}  ({who}{shown_address(row['backend_url'])}): {about(row)}")
         first = "Local models (> answers now):" if answers else f"{now} answers now.{self._where_in_words()}\nLocal models:"
-        how = "/model 2, or a part of the name, chooses one. " if rows else "No model server was found on this computer. "
+        how = "/model 2, or a part of the name, chooses one. " if len(rows) > 1 else "It is the only one that was found. " if rows else "No model server was found on this computer. "
         if any(r["state"] == NOT_ASKED for r in rows):
             how += "/model look also asks the servers on other computers. "
         return "\n".join([first, *lines, how.rstrip(), *([trouble] if trouble else [])])

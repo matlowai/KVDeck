@@ -128,7 +128,7 @@ def test_what_is_typed_after_a_stop_is_asked_once(window: Terminal) -> None:
     window.types("Count.\r")
     window.until("word2 ")
     window.types("\x03")
-    window.until("blank to stay idle)> ")
+    window.until("Enter alone: not now)> ")
     window.types("shorter\r")
     window.until("<answer 2>")
     assert window.asked() == "['Count.', 'shorter'"

@@ -91,6 +91,6 @@ class WhatHappened:
     def event(self) -> dict[str, Any]:
         """`short`: for the window, where a plain question should not carry a whole sentence."""
         return {
-            "type": "what_happened", "text": self.line(), **({} if self.tools else {"short": "no tool ran"}), "files": dict(sorted(self.changed.items())),
+            "type": "what_happened", "text": self.line(), **({} if self.tools else {"short": "No file was read or changed, and no command was run."}), "files": dict(sorted(self.changed.items())),
             "commands": [{"command": c, "exit_code": code, "aborted": stopped} for c, code, stopped in self.commands],
         }

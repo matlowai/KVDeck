@@ -74,7 +74,7 @@ def test_in_the_window_a_plain_question_carries_three_words(notes: Path, ansi: b
         KVDeckTUI(rt, stdin=io.StringIO("Is it long?\nLook again.\n/quit\n"), stdout=out, ansi=ansi).run_repl()
     finally:
         rt.close()
-    first, _, second = out.getvalue().partition("no tool ran")
+    first, _, second = out.getvalue().partition("No file was read or changed, and no command was run.")
     assert "It is long." in first and "What was really done: no file changed; no command was run." in second and NOTHING not in first + second
 
 

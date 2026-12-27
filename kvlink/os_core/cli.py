@@ -1285,9 +1285,9 @@ def run_chat_launcher(
 
             if load_in_chat.at_the_start(Path(args.workspace).resolve(), named=disc.url if named else "", typed=typed_model, read=_read_from_person, write=lambda s: print(s, end="", flush=True)):
                 return run_chat_launcher(argv, adapter=adapter, oracle_adapter=oracle_adapter, stdin=stdin, stdout=stdout)
-        badge = (canary_dict or {}).get("badge") or "[CANARY FAIL]"
-        why = _why_not(canary_dict, disc.url, auto=str(args.backend).strip().lower() == "auto")
-        out_s.write(f"{badge}\n{why}The chat was not started.\n")
+        badge = str((canary_dict or {}).get("badge") or "")
+        why = _why_not(canary_dict, disc.url, auto=str(args.backend).strip().lower() == "auto") or f"{badge}\n".lstrip("\n")  # the badge is in our own words
+        out_s.write(f"{why}The chat was not started.\n")
         out_s.flush()
         return 2
 

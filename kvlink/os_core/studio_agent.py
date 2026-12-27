@@ -24,12 +24,13 @@ import os
 import queue
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 
 from kvlink.shown_name import plain_text, shown_name
-from kvlink.studio import agent_runs, kept_texts, stopping
+from kvlink.studio import agent_runs, going_on, kept_texts, stopping, talks
 from kvlink.studio.adapters import CloudAdapter
 from kvlink.studio.cloud_models import OPENAI, is_official
 from kvlink.studio.cuts import CutUnclear
@@ -159,6 +160,8 @@ def _note(place: TalkPlace, tid: str, at: float) -> None:
         fd = os.open(place.folder / TALKS, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         with os.fdopen(fd, "ab") as f:
             f.write((json.dumps({"thread": tid, "at": at, "folder": str(place.project)}) + "\n").encode())
+            f.flush()
+            os.fsync(f.fileno())
 
 
 def newer_one(args: argparse.Namespace, adapter: Any, place: TalkPlace) -> str:
@@ -184,17 +187,18 @@ class StudioAgent:
     where_text_goes = KVOSRuntime.where_text_goes
     oracle_adapter = None
 
-    def __init__(self, workspace: Path, adapter: Any, *, keep: bool = True, person: bool = False) -> None:
-        """`person`: somebody sits here, reads the events, and answers those of type "question"."""
+    def __init__(self, workspace: Path, adapter: Any, *, keep: bool = True, person: bool = False, place: Optional[TalkPlace] = None) -> None:
+        """`person`: somebody sits here, reads the events, and answers those of type "question". `place`: where `-c` finds the conversation."""
         from kvlink.studio.kernel import StudioKernel
 
-        self.adapter = adapter
         self.only: Optional[frozenset[str]] = None  # the tools that may run
         self.reads_notes = True  # AGENTS.md and CLAUDE.md
         self.tid = ""  # the conversation that goes on, or the one that was begun
         self.kernel = k = StudioKernel(workspace, adapter=adapter, auto_persist=keep)
         k.deck._still += 1  # never taken back: which files the page had loaded is not written anew from here
-        self.person = person
+        self.lines = going_on.Lines(k)  # a question is on the disk from the moment it is asked, and one that KVDeck was killed over is taken in here
+        self.open_here = talks.Open(k, talks.WINDOW)
+        self.person, self.place = person, place if keep else None
         self._last_call: Mapping[str, Any] = {}  # what the model wanted in its last call
         self._happens: Optional[queue.Queue[Any]] = None  # of the question that is being answered
         self._untold: list[str] = []  # came between two questions
@@ -219,6 +223,11 @@ class StudioAgent:
         over = k.terminals.command_over
         k.terminals.command_over = lambda command: (self._started.append(command), over(command))[1]  # type: ignore[method-assign]
         self.tools = SimpleNamespace(left_running=self._left_running)
+
+    @property
+    def adapter(self) -> Any:
+        """The model server that answers now. The person can change it."""
+        return self.kernel.adapter
 
     def _left_running(self) -> str:
         from kvlink.studio.terminals import CommandOver
@@ -268,8 +277,12 @@ class StudioAgent:
     def goes_on(self, tid: str) -> None:
         """An earlier conversation with its files and notes, as `StudioKernel.select_thread` opens it, but only in here."""
         k, mark = self.kernel, f"terminal {tid}"
+        if self.tid:
+            k._persist_thread_context(self.tid)  # with the files that it has now
         with k.steps_of_an_agent(who=mark):  # the files that come with it are no steps for Undo
             with k._lock:
+                if tid in k.threads:
+                    k.threads[tid].update(k.time_machine.read_again(tid))  # the page may have it open, with other files by now
                 k.active_thread_id = self.tid = tid
                 thr = copy.deepcopy(k.threads[tid])
             k._fronts.open_thread(tid)
@@ -278,6 +291,8 @@ class StudioAgent:
                 w0_snapshot=thr.get("w0_snapshot"))
         with k._lock:
             k.undo_stack = [e for e in k.undo_stack if e.get("who") != mark]
+        k.time_machine.opened(tid, k.working_memory.snapshot())
+        self.open_here.now(tid)
 
     def _notes(self) -> str:
         """What the project says to agents, as the older agent sends it: AGENTS.md and CLAUDE.md, also from the folders above. With the files that
@@ -304,6 +319,15 @@ class StudioAgent:
         files = frozenset(self._told_files)
         return kept_texts.Kept(notes, [kept_texts.Source(files, cuts), kept_texts.Source(files, None)])
 
+    def deleted(self) -> str:
+        """If the conversation that is open here was deleted elsewhere: a sentence about it, and none is open any more."""
+        self.lines.look()
+        if not self.tid or not (why := talks.why_gone(self.kernel, self.tid)):
+            return ""
+        self.tid = ""
+        self.open_here.now("")
+        return why
+
     def _conversation(self, question: str) -> str:
         """The one that goes on, or a new one, open in here only: the page finds the one that it had."""
         k = self.kernel
@@ -313,12 +337,18 @@ class StudioAgent:
         with k._lock:
             k.active_thread_id = tid
             k.working_memory.reset()
+        self.open_here.now(tid)
         return tid
 
     def run_agent_loop(self, question: str, *, max_tokens: int) -> Iterator[dict[str, Any]]:
         """One question. Ctrl+C ends it as Stop on the page does: what was done until then is kept and told."""
+        if why := self.deleted():
+            yield {"type": "last_step", "text": f"{why} Your question was not sent. If you ask it again, it begins a new conversation."}
+            return
         k, tid, happens = self.kernel, self._conversation(question), queue.Queue()
         self._happens = happens
+        if self.place is not None:
+            _note(self.place, tid, time.time())  # now, for `-c` after a power cut
         while self._untold:
             happens.put(("context_relief", {"text": self._untold.pop(0)}))
         answer = stopping.Answer(tid)  # Stop also ends the waiting for a yes
@@ -331,15 +361,21 @@ class StudioAgent:
 
         def answers() -> None:
             try:
-                for event in k.run_coding_agent_turn(
-                    question, thread_id=tid, max_tokens=max_tokens, timeout_s=NO_END_S, auto_approve_writes=not self.person,
-                    auto_approve_commands=not may_ask and not self.person, interactive_approvals=may_ask or self.person,
-                    only_tools=self.only, project_notes=self._notes,
-                ):
-                    now = seen.look(*event)
-                    for receipt in seen.receipts():
-                        happens.put(("round_done", receipt))
-                    happens.put(now)
+                with self.lines.begin(answer, question, "coding_agent") as line:
+                    try:
+                        for event in k.run_coding_agent_turn(
+                            question, thread_id=tid, max_tokens=max_tokens, timeout_s=NO_END_S, auto_approve_writes=not self.person,
+                            auto_approve_commands=not may_ask and not self.person, interactive_approvals=may_ask or self.person,
+                            only_tools=self.only, project_notes=self._notes,
+                        ):
+                            line.say(*event)
+                            now = seen.look(*event)
+                            for receipt in seen.receipts():
+                                happens.put(("round_done", receipt))
+                            happens.put(now)
+                    except Exception as exc:
+                        line.error = str(exc) or type(exc).__name__  # for the question, if nothing else is kept of this answer
+                        raise
                 happens.put(None)
             except BaseException as exc:
                 happens.put(exc)
@@ -374,6 +410,8 @@ class StudioAgent:
                     if event[0] == "tool_call":
                         self._last_call = event[1].get("arguments") or {}
                     yield from told.takes(*event)
+            if self.person and (why := self.deleted()):  # while it was answered
+                yield {"type": "card_full", "text": f"{why}{' This answer is not kept.' if why == talks.DELETED else ''}"}
             if line := self._left_running():
                 yield {"type": "left_running", "text": line}
             if stopped is not None:
@@ -465,6 +503,7 @@ class StudioAgent:
             _note(place, self.tid, float(turns[-1].get("timestamp") or 0))
 
     def close(self) -> None:
+        self.open_here.close()
         self.kernel.close()
 
 
@@ -592,7 +631,7 @@ def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, 
 
             agent: StudioAgent = StudioWindow(folder, adapter, place, keep=not args.no_session)
         else:
-            agent = StudioAgent(folder, adapter, keep=not args.no_session)
+            agent = StudioAgent(folder, adapter, keep=not args.no_session, place=place)
         k = agent.kernel
         agent.only, agent.reads_notes = only_tools(args), not args.no_context_files
         try:
