@@ -49,6 +49,7 @@ source_views.py:resolve_python_view
 # `_read` of `agent_shell` looks up what has to be left out of a terminal's text.
 # `_no_link_in` opens a file without the right to read it (O_PATH) and asks only for its name.
 PERSON_OR_WRITING = """
+agent_policy.py:KVOSPolicy.left_unloaded
 text_search.py:look
 guardrails.py:_no_link_in
 git_source.py:_index_of

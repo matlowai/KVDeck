@@ -23,6 +23,7 @@ import json
 import re
 import time
 import urllib.error
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
@@ -670,6 +671,7 @@ class KVOSPolicy:
         # ~25-55ms TTFT; dirty/touched files flush into fresh `&T` KV crates cleanly at checkpoints!
         self._freeze_h_bus_mid_turn: bool = False
         self._dirty_files: set[str] = set()
+        self.not_loaded: set[str] = set()  # files that a command of this run changed and that are not loaded for that
         self._turn_touched_files: list[str] = []
         self.checkpoint_flushes: int = 0
         self.crates_packed: int = 0
@@ -1373,14 +1375,40 @@ class KVOSPolicy:
             "offloaded": offloaded_now,
         }
 
-    def _changed_by_command(self, result: Mapping[str, Any]) -> list[str]:
-        """What a command or a line in a terminal has changed: it is stored after the run or with the next fold. Returns the notices."""
+    def tell_not_loaded(self, tool_events: Sequence[dict[str, Any]]) -> None:
+        """At the end of a run, at its last command: the page shows it under the answer."""
+        last = next((e for e in reversed(tool_events) if e.get("tool") == "run_command"), None)
+        if last is not None and (files := self.left_unloaded()):
+            last["not_loaded"] = files
+
+    def left_unloaded(self) -> list[str]:
+        """For the person: those of `not_loaded` that are there, are text and may be read by models."""
+        out = []
+        for rel in sorted(self.not_loaded):
+            with contextlib.suppress(OSError, ValueError):
+                with open(self.kernel.workspace_root / rel, "rb") as f:
+                    if b"\0" not in f.read(8192) and self.kernel.model_may_see(rel) and self._find_mounted_file(rel)[0] is None:
+                        out.append(rel)
+        return out
+
+    def _changed_by_command(self, result: Mapping[str, Any], command: str = "") -> list[str]:
+        """What a command or a line in a terminal has changed. Files that are loaded or were read in this run, and those that `command` names,
+        are stored after the run or with the next fold. The others stay out: a build or a formatter can write hundreds that nobody asked
+        about. The person is told and can load them (`not_loaded`). Returns the notices."""
         rescan = result.get("rescan") or {}
         changed = [c for c in (*(rescan.get("changed") or ()), *(rescan.get("meanwhile") or ())) if isinstance(c, Mapping) and c.get("path")]
-        for rel in dict.fromkeys(str(p) for p in (*(result.get("mutated_paths") or ()), *(c["path"] for c in changed)) if p):
+        files = [rel for rel in dict.fromkeys(str(p) for p in (*(result.get("mutated_paths") or ()), *(c["path"] for c in changed)) if p)]
+        same_name = Counter(f.rsplit("/", 1)[-1].lower() for f in files)
+        named = {f for f in named_in(command, files) if f.lower() in command.lower() or same_name[f.rsplit("/", 1)[-1].lower()] == 1} if command else set()
+        for rel in files:
             self.mutable_paths.add(rel)
-            if not is_ephemeral_scratch_path(rel) and (result.get("tool") != "terminal" or self._find_mounted_file(rel)[0] is not None):
-                self._dirty_files.add(rel)  # what a server or a build in a terminal writes is not loaded for that
+            if is_ephemeral_scratch_path(rel):
+                continue
+            if rel in named or rel in self._dirty_files or rel in self._turn_touched_files or self._find_mounted_file(rel)[0] is not None:
+                self._dirty_files.add(rel)
+                self.not_loaded.discard(rel)
+            elif result.get("tool") != "terminal":  # what a server in a terminal writes all the time is not told
+                self.not_loaded.add(rel)
         notices = [str(n) for n in rescan.get("notices") or [] if n]
         for c in changed:
             begins = f"[file_changed {shown_name(str(c['path']))} rev "
@@ -1613,7 +1641,7 @@ class KVOSPolicy:
             raw_txt = str(result.get("raw_text") or "")
             # Supersede earlier runs of the same semantic probe so stale pytest failures evaporate!
             self.command_t3_outputs[cmd_key] = raw_txt
-            notices = self._changed_by_command(result)
+            notices = self._changed_by_command(result, str(call_args.get("command") or ""))
             self.round_trace.append(f"[CMD_RESULT key={cmd_key!r}] {result.get('summary') or result.get('error')}")
             # The errors of a test run stand at the end, so what does not fit is left out in the middle.
             tail_cmd = str(result.get("for_model") or format_head_tail(raw_txt, max_chars=COMMAND_MAX_CHARS) or result.get("summary") or result.get("error") or "")
@@ -3272,6 +3300,8 @@ class CodingAgentRunner:
                 )
             except Exception:
                 cfg_receipt = None
+        if isinstance(self.policy, KVOSPolicy):
+            self.policy.tell_not_loaded(tool_events)
         receipt = {
             "ok": completed_reply and not timed_out and not self._aborted and not incomplete_cutoff,
             "timed_out": timed_out,

@@ -3648,6 +3648,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, self.kernel.bring_back([str(f) for f in files]))
             return
 
+        if path == "/api/studio/kv/mount_files":  # many at once: they are stored together, not one after the other
+            files = body.get("files")
+            if view.principal != "human" or not isinstance(files, list) or not files:
+                self.send_json(400, {"ok": False, "error": "'files' is needed, a list of names, from the person"})
+                return
+            there, not_there = [], {}
+            with self.kernel.defer_kv_sync():
+                for name in dict.fromkeys(map(str, files)):
+                    try:
+                        self.kernel.mount_file(name, tier="T1", actor="human", view=view)
+                        there.append(name)
+                    except (OSError, KeyError, ValueError, CutUnclear, AccessDeniedByGuardrail) as e:
+                        not_there[name] = str(e)
+            first = next(iter(not_there), "")
+            said = f"Loaded: {len(there)} of {len(there) + len(not_there)}." + (f" {first}: {not_there[first]}" if first else "")
+            self.send_json(200, {"ok": bool(there), "loaded": there, "not_loaded": not_there, "text": said, "error": "" if there else said})
+            return
+
         if path == "/api/studio/loop-breaker":
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})

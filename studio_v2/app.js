@@ -65,7 +65,7 @@ import { answerHtml } from "./modules/answer_text.js";
 import { addStep, addWords, atEnd, createLiveAnswer, fillRow, nowDoes, stepsHtml, thinkOpen, thinkTitle, waitLine } from "./modules/live_answer.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { startLater, troubleOf } from "./modules/trouble.js";
-import { wireWithout, withoutHtml } from "./modules/without_files.js";
+import { changedByCommand, wireWithout, withoutHtml } from "./modules/without_files.js";
 import { bothHtml, lookAgain, versionsHtml } from "./modules/look_again.js";
 import { answeredLine, bindWho, choiceOf, chosenModel, isMixed, modelLabel, noteHtml, whoSectionHtml } from "./modules/who_answers.js";
 
@@ -437,7 +437,7 @@ function renderChatMessages({ stay = false } = {}) {
               ${stepsHtml(t, escapeHtml)}
               ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
-              ${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
+              ${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${withoutHtml(changedByCommand(t.receipt, state.studioState?.activeBricks), t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
               ${actionBar}
             </div>
           </div>
@@ -1883,7 +1883,7 @@ function wireEvents() {
     const version = e.target.closest("[data-look]");
     if (version) pickVersion(Number(version.dataset.idx), version.dataset.look);
   });
-  if ($("chat-messages")) wireWithout($("chat-messages"), (files) => api.bringBack(files).finally(() => refreshLightState().catch(() => {})));
+  if ($("chat-messages")) wireWithout($("chat-messages"), (files, fresh) => (fresh ? api.mountFiles(files).then((res) => (showToast(res.text, !res.ok), res)) : api.bringBack(files)).finally(() => refreshLightState().catch(() => {})));
   stopper.wire();
   $("chat-input")?.addEventListener("input", (e) => {
     e.target.style.height = "auto";

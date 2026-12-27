@@ -407,6 +407,10 @@ export const api = {
   },
 
   /** Files that had to leave a full card. */
+  mountFiles(files) {
+    return requestJson("/api/studio/kv/mount_files", { method: "POST", body: { files } });
+  },
+
   bringBack(files) {
     return requestJson("/api/studio/kv/bring_back", { method: "POST", body: { files } });
   },
