@@ -32,12 +32,16 @@
 `--adapter transformers` loads a Hugging Face model inside KVDeck itself. Files are stored and joined in PyTorch, one request at a time.
 
 ```bash
+python3 -m venv ~/kvdeck
+. ~/kvdeck/bin/activate
 pip install \
   "kvlink[transformers] @ git+https://github.com/matlowai/KVDeck.git"
 kvlink-studio --workspace . \
   --adapter transformers \
-  --model Qwen/Qwen2.5-3B-Instruct
+  --model Qwen/Qwen2.5-0.5B-Instruct
 ```
+
+Then open `http://127.0.0.1:8770/v2/`. The packages are about 3.2 GB, this model about 1 GB. It is good for seeing files stored, not for answers. `Qwen/Qwen2.5-3B-Instruct` is the next larger one (6.2 GB).
 
 **Tested** in early December with small models and the old rule for storing files. On December 25, 2026 we tried only that it still runs: Qwen2.5-0.5B on the processor stored a file and gave an answer, a wrong one. This model also got 5 of 10 such questions wrong with the file as plain text (in llama.cpp), so it says nothing about quality.
 
@@ -90,10 +94,12 @@ Qwen4-35B-A3B can write several tokens at a time, and most servers need to be to
 
 ## A small try without a card
 
-This shows that KVDeck runs and talks to a server. It stores no files, and the model is tiny. Linux x86-64, about 0.5 GB of downloads. Checked on December 25, 2026.
+This shows that KVDeck runs and talks to a server. It stores no files, and the model is tiny. Linux x86-64, about 0.5 GB of downloads. Checked on December 25 and 26, 2026. You need `curl`, and on a very small system the package `libgomp1`.
 
 ```bash
-# terminal 1: llama.cpp's own server
+# terminal 1: llama.cpp's own server,
+# in a folder of its own, not in your project
+mkdir -p ~/llama && cd ~/llama
 V=b13642
 F=llama-$V-bin-ubuntu-x64.tar.gz
 curl -LO \
@@ -102,7 +108,8 @@ tar xzf $F
 ./llama-$V/llama-server --port 8080 \
   -hf bartowski/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M
 
-# terminal 2, with KVDeck installed
+# terminal 2, with KVDeck installed (README, step 3)
+. ~/kvdeck/bin/activate
 echo "The code word is MARIGOLD." > notes.txt
 kvdeck chat --backend http://127.0.0.1:8080 \
   --no-tools -p @notes.txt \

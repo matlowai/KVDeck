@@ -6,6 +6,8 @@ An ordinary prompt cache (prefix cache) is one long strip. A change near the sta
 
 It does this for a chat and a coding agent, in the browser and in the terminal.
 
+*Storing files needs a big card: we use one with 96 GB. [With a smaller card or none](#without-such-a-card) you can still try KVDeck, without the speed.*
+
 **How fast.** Six public repositories, files loaded beforehand and not changed since. Seconds from the question to the first word you see:
 
 | Loaded | Read anew | Prompt cache | KVDeck |
@@ -43,15 +45,20 @@ What was tested, with which version, on which card and when: [docs/ENGINES.md](d
 
 ## Start it
 
-You need Linux, an RTX PRO 6000 Blackwell (96 GB), 45 GB of disk for the model, Rust 1.88 or newer and Python 3.11 or newer. The model also keeps a table of 20.5 GB in the computer's memory. An RTX 5090 has the same kind of chip and less memory. [We have not tested it](docs/ENGINES.md#flare).
+You need Linux, an RTX PRO 6000 Blackwell (96 GB), 45 GB of disk for the model, Rust 1.88 or newer and Python 3.11 or newer. Take Rust from [rustup.rs](https://rustup.rs), as below. With the `cargo` packages of Ubuntu 24.04 the build stopped with an error. The model also keeps a table of 20.5 GB in the computer's memory. An RTX 5090 has the same kind of chip and less memory. [We have not tested it](docs/ENGINES.md#flare).
 
 **1. Build the engine.** About 18 minutes of processor time, shared among your cores. No CUDA toolkit needed.
 
 ```bash
-sudo apt install build-essential \
+sudo apt update
+sudo apt install git curl build-essential \
   cmake ninja-build nasm pkg-config \
   protobuf-compiler \
   libssl-dev liburing-dev python3-venv
+# Rust, if you do not have it yet
+curl --proto '=https' --tlsv1.2 -sSf \
+  https://sh.rustup.rs | sh -s -- -y
+. "$HOME/.cargo/env"
 git clone \
   https://github.com/matlowai/hyperflare-inference
 cd hyperflare-inference
@@ -82,7 +89,7 @@ pip install \
 kvlink-studio --workspace .
 ```
 
-Open `http://127.0.0.1:8770`, load a few files and ask. In the terminal it is
+Open `http://127.0.0.1:8770/v2/`, load a few files and ask. In the terminal, with the same `. ~/kvdeck/bin/activate` before it, it is
 
 ```bash
 kvdeck chat \
@@ -94,12 +101,13 @@ kvdeck chat \
 Your own agents can use the page that is open. For Claude Code:
 
 ```bash
-claude mcp add --scope user kvdeck -- kvdeck mcp
+claude mcp add --scope user kvdeck -- \
+  ~/kvdeck/bin/kvdeck mcp
 ```
 
 Codex, agy and Pi: [course, module 7](docs/course/modules/M07_agentic_memory_and_kvcores.md).
 
-*What we checked on December 25, 2026: the build of step 1 from a fresh archive, and step 3 in the terminal against our own server, which runs a build of the same code with the same model. Step 2 has not been run in exactly this form, because our server starts from a local copy of the model.*
+*What we checked on December 26, 2026: step 1 and the installation of step 3 on a fresh Ubuntu 24.04. The day before, step 3 in the terminal against our own server, which runs a build of the same code with the same model. Step 2 has not been run in exactly this form, because our server starts from a local copy of the model.*
 
 The model is a community build of Qwen4-35B-A3B. It carries a switch that makes it refuse less. The switch is off unless a request turns it on, and KVDeck does not.
 
@@ -117,7 +125,9 @@ It is alpha software. Commands and file formats change.
 
 ## Without such a card
 
-**See files being stored, slowly.** KVDeck can run a small model by itself, in [PyTorch](docs/ENGINES.md#pytorch), on the processor too. Files are stored and joined there as well. It is slow and answers one question at a time. On December 25, 2026 it stored a file with a tiny model and answered, but tiny models often answer wrong. The quality tests are from early December.
+Install KVDeck first, with the first three commands of step 3 above. You do not need steps 1 and 2.
+
+**See files being stored, slowly.** KVDeck can run a small model by itself, in [PyTorch](docs/ENGINES.md#pytorch), on the processor too. That is about 4 GB of downloads with the smallest model. Files are stored and joined there as well. It is slow and answers one question at a time. On December 25, 2026 it stored a file with a tiny model and answered, but tiny models often answer wrong. The quality tests are from early December.
 
 **Use KVDeck with the server you have.** Files go along as text. You get the page, the agent, Undo, search and the rules for hidden files, but nothing on this page about speed applies.
 

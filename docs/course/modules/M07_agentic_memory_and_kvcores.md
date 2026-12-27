@@ -151,6 +151,8 @@ You do not have to wait for a custom IDE to use KVDeck's two-plane memory and `.
 | agy | `agy mcp add kvdeck kvdeck mcp` |
 | Pi | `pi mcp add kvdeck -- kvdeck mcp` |
 
+If you installed KVDeck in an environment of its own, as the README does, your agent does not find the short name. Write the whole path in place of the first word of the command `kvdeck mcp`: `~/kvdeck/bin/kvdeck mcp`.
+
 Then start Studio (`kvlink-studio --workspace .`) and tell your agent, for example: "Load docs/plan.md in KVDeck and ask the local model what is missing." Its questions stand in a conversation with its name. Before it writes a file, runs a command or uses one of your accounts, it asks you on the page. Beside its name you choose what it may do: "Asks me", "Yes for this session", or "Acts as me", for this session or also for its new ones; Take back ends that at once. What it gets from KVDeck goes to the company behind its model, as everything it reads does. If several Studios run, start the agent in the folder of the project, or add `--port NUMBER` after `kvdeck mcp`.
 
 The nine tools in the table above belong to `kvlink.studio.mcp_server`. It opens a **second kernel** on a folder and does not see what is open in Studio. Use it for `.kvcore` experiments in this lesson, not to connect your daily agent.
