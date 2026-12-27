@@ -30,7 +30,7 @@ from kvlink.shown_name import name_meant, with_shown_names
 from kvlink.typed_text import as_typed
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.hidden_output import HiddenMeanwhile
-from kvlink.studio.working_memory import NotesApart, noted_text
+from kvlink.studio.working_memory import NotesApart, noted_text, notes_meant
 
 from .mcp_experts import TIER0_MCP_META_TOOLS
 from .session_filters import ConservativeBatchEvictor, EvictionPlan
@@ -852,10 +852,10 @@ class AgentLoop:
             elif tname == "kv.commit_turn":
                 node = self.runtime.commit_turn_capsule(
                     str(args.get("summary") or args.get("turn_summary") or "Turn capsule"),
-                    keep_facts=list(args.get("keep_facts") or ()),
-                    ruled_out=list(args.get("ruled_out") or ()),
-                    open_questions=list(args.get("open_questions") or ()),
-                    call_graph_links=list(args.get("call_graph_links") or ()),
+                    keep_facts=notes_meant(args.get("keep_facts")),
+                    ruled_out=notes_meant(args.get("ruled_out")),
+                    open_questions=notes_meant(args.get("open_questions")),
+                    call_graph_links=notes_meant(args.get("call_graph_links")),
                 )
                 res = {"ok": True, "tool": "kv.commit_turn", "node_id": node.node_id, "label": node.label}
             elif tname in self.runtime.extensions.tools:

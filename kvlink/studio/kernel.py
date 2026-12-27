@@ -52,7 +52,7 @@ from kvlink.studio import conversation
 from kvlink.studio import cuts, git_source
 from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
 from kvlink.front_message import FRONT_MESSAGE
-from kvlink.forgotten_notes import Forgetting, ForgottenNotes, Found, KeptNotes, boards_in, in_other_files, notes_of, row_of, sort_out, text_on_disk
+from kvlink.forgotten_notes import Forgetting, ForgottenNotes, Found, KeptNotes, boards_in, in_other_files, name_of_talk, notes_of, row_of, sort_out, text_on_disk
 from kvlink.studio import found_files as by_search
 from kvlink.studio import fetched, forgotten_since, last_step, too_long, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
@@ -8886,7 +8886,8 @@ class StudioKernel:
                     loaded.setdefault(f, []).append(str(b.get("content") or ""))
         how = Forgetting(names, [t if isinstance(t, str) else t.decode("utf-8", errors="replace") for t in texts], lambda f: "\n".join(loaded.get(f) or [text_on_disk(self.workspace_root / (self.graph.path_now(f) or f))]), elsewhere=elsewhere)
         with self._lock:
-            boards = [(f"Studio, {t.get('title')!r}", self.working_memory.snapshot() if i == self.active_thread_id else t.get("w0_snapshot") or {}) for i, t in self.threads.items()]
+            first = lambda t: str(((t.get("turns") or [{}])[0]).get("user") or "")  # noqa: E731
+            boards = [(f"Studio: {name_of_talk(str(t.get('title') or ''), first(t))}", self.working_memory.snapshot() if i == self.active_thread_id else t.get("w0_snapshot") or {}) for i, t in self.threads.items()]
             boards += [("Studio, a step of Undo", b) for b in boards_in([e["revert"] for e in self.undo_stack if e["kind"] == "thread_rewind"])]
         live = [Found(note, where, listed) for where, board in boards for note, listed in notes_of(board)]
         return how, sort_out(how, live, KeptNotes(self.forgotten_since.talks(anew=True), self.state_dir if self.auto_persist else None, cuts.project_name(self.workspace_root)))
@@ -13828,7 +13829,7 @@ class StudioKernel:
                     "result": cmt,
                 }
             if tool_name == "kv.update_memory":
-                ops = args.get("ops") if isinstance(args.get("ops"), list) else ([args] if args.get("op") or args.get("text") else [])
+                ops = args.get("ops") if isinstance(args.get("ops"), list) else ([args] if args else [])
                 res = self.update_working_memory(ops, actor=eff_view.principal)
                 return {
                     "ok": bool(res.get("ok")),
@@ -13837,6 +13838,7 @@ class StudioKernel:
                     "call_id": call_id,
                     "tool_name": tool_name,
                     "result": res,
+                    "error": res.get("error"),
                 }
             if tool_name == "kv.commit_turn":
                 res = self.commit_turn(
@@ -13852,6 +13854,8 @@ class StudioKernel:
                     source=str(args.get("source") or ""),
                     actor=eff_view.principal,
                 )
+                if args.get("brick_ops") and not isinstance(args["brick_ops"], Mapping):
+                    res["not_done"] = [*(res.get("not_done") or ()), 'brick_ops was passed over: it is written as {"offload_ram": [ids], "mount": [ids], "evict": [ids]}']
                 return {
                     "ok": bool(res.get("ok")),
                     "status": "completed",
@@ -13859,6 +13863,7 @@ class StudioKernel:
                     "call_id": call_id,
                     "tool_name": tool_name,
                     "result": res,
+                    "error": res.get("error"),
                 }
             if tool_name == "kv.apply_ids":
                 res = self.apply_ids(

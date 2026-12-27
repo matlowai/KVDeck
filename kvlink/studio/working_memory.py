@@ -128,6 +128,42 @@ def noted_text(note: Mapping[str, Any]) -> str:
     return "\n- ".join([begin, *facts]) if facts[1:] else f"{begin} {facts[0]}" if facts else ""
 
 
+_TEXT_IS = ("text", "content", "fact", "item")  # what models call the text of a note: only 63 of 159 recorded notes had it as `text`
+_SECTION_IS = ("section", "board", "bucket", "field", "slot", "target")
+HOW_TO_NOTE = 'Write each note as {"op": "add", "section": "verified_facts", "text": "..."}, and call again.'
+
+
+def text_of_note(said: Any) -> str:
+    """The text of a note, however the model has called it. Nothing if there is none."""
+    if not isinstance(said, Mapping):
+        return str(said or "") if isinstance(said, (str, int, float)) else ""
+    if text := next((str(said[k]) for k in _TEXT_IS if isinstance(said.get(k), (str, int, float)) and str(said[k]).strip()), ""):
+        return text
+    return ": ".join(str(said[k]).strip() for k in ("key", "value") if str(said.get(k) or "").strip()) if said.get("value") else ""
+
+
+def notes_meant(said: Any) -> list[Any]:
+    """A list of notes. One that came as a text by itself is one note, and not one for each letter."""
+    return [said] if isinstance(said, (str, Mapping)) and said else list(said or ())
+
+
+def _ops_meant(ops: Sequence[Any]) -> list[Any]:
+    out: list[Any] = []
+    for op in ops:
+        if isinstance(op, Mapping):
+            section = next((str(op[k]).strip().lower() for k in _SECTION_IS if str(op.get(k) or "").strip().lower() in _PREFIX_BY_SECTION), "")
+            op = {**op, **({"section": section} if section else {})}
+            kind = str(op.get("op") or op.get("action") or "add").strip().lower()
+            if kind == "add" and isinstance(op.get("items"), list) and op["items"] and not text_of_note(op):
+                each = [i if isinstance(i, Mapping) else {"text": i} for i in op["items"]]
+                out += [{**i, "op": "add", **({"section": section} if section else {}), "text": text_of_note(i)} for i in each]
+                continue
+            if kind in ("add", "update", "resolve") and (text := text_of_note(op)):
+                op["text"] = text
+        out.append(op)
+    return out
+
+
 class WorkingMemoryBoard:
     """Thread-safe structured `W0` working-memory board with atomic op diffs."""
 
@@ -291,15 +327,21 @@ class WorkingMemoryBoard:
         resolved: list[dict[str, Any]] = []
         removed: list[dict[str, Any]] = []
 
+        ops, not_done = _ops_meant(ops or ()), []
         with self._lock:
             made_now = lambda: [*added, *(p["after"] for p in updated), *(p["to"] for p in resolved)]  # noqa: E731
             first: Optional[list[dict[str, Any]]] = None  # the person's part, once it has ended
-            for n, raw_op in enumerate(ops or ()):
+            for n, raw_op in enumerate(ops):
                 if own is not True and n == own:
                     first = made_now()
                 if not isinstance(raw_op, Mapping):
+                    not_done.append(f"op {n + 1} is no object")
                     continue
                 kind = str(raw_op.get("op") or raw_op.get("action") or "add").strip().lower()
+                if kind in ("update", "resolve", "remove") and self._find_item(str(raw_op.get("id") or "").strip())[0] is None:
+                    not_done.append(f"op {n + 1} ({kind}): there is no note with the id {raw_op.get('id')!r}")
+                elif kind not in ("add", "update", "resolve", "remove", "compact"):
+                    not_done.append(f"op {n + 1}: there is no op {kind!r}; there are add, update, resolve, remove and compact")
 
                 if kind == "add":
                     sec = str(raw_op.get("section") or "verified_facts").strip().lower()
@@ -307,6 +349,7 @@ class WorkingMemoryBoard:
                         sec = "verified_facts"
                     txt = self._clip_item_text(raw_op.get("text"))
                     if not txt:
+                        not_done.append(f"op {n + 1} (add) has no text")
                         continue
                     item: dict[str, Any] = {
                         "id": self._own_id(str(raw_op.get("id") or "").strip() or self._next_id(sec)),
@@ -375,6 +418,7 @@ class WorkingMemoryBoard:
                         continue
                     new_items_raw = raw_op.get("items")
                     if not isinstance(new_items_raw, list):
+                        not_done.append(f"op {n + 1} (compact) has no list `items`")
                         continue
                     old_items = list(self._sections[sec])
                     removed.extend(old_items)
@@ -395,6 +439,8 @@ class WorkingMemoryBoard:
                         self._sections[sec].append(ni)
                         added.append(copy.deepcopy(ni))
 
+            if not (added or updated or resolved or removed) and (not_done or not ops):
+                return {"ok": False, "error": f"Nothing was noted: {'; '.join(not_done) or 'no op came'}. {HOW_TO_NOTE}", "not_done": not_done, **self._unchanged()}
             by_person = made_now() if first is None else first
             self.revision += 1
             self.updated_at = round(time.time(), 3)
@@ -451,6 +497,7 @@ class WorkingMemoryBoard:
 
         return {
             "ok": True,
+            **({"not_done": not_done} if not_done else {}),
             "revision": snap["revision"],
             "tokens": snap["tokens"],
             "added": added,
@@ -459,6 +506,10 @@ class WorkingMemoryBoard:
             "removed": removed,
             "snapshot": snap,
         }
+
+    def _unchanged(self) -> dict[str, Any]:
+        snap = self.snapshot()
+        return {"revision": snap["revision"], "tokens": snap["tokens"], "added": [], "updated": [], "resolved": [], "removed": [], "snapshot": snap}
 
     def commit_turn_capsule(
         self,
@@ -487,8 +538,8 @@ class WorkingMemoryBoard:
                 "text": summary_clean,
                 "source_file": src_lbl,
             })
-        for idx, item in enumerate(keep_facts or (), start=1):
-            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+        for idx, item in enumerate(notes_meant(keep_facts), start=1):
+            txt = text_of_note(item)
             sf = item.get("source_file") or item.get("source") if isinstance(item, Mapping) else source
             if str(txt or "").strip():
                 ops.append({
@@ -498,8 +549,8 @@ class WorkingMemoryBoard:
                     "text": str(txt),
                     "source_file": str(sf or ""),
                 })
-        for idx, item in enumerate(ruled_out or (), start=1):
-            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+        for idx, item in enumerate(notes_meant(ruled_out), start=1):
+            txt = text_of_note(item)
             sf = item.get("source_file") or item.get("source") if isinstance(item, Mapping) else source
             if str(txt or "").strip():
                 ops.append({
@@ -509,8 +560,8 @@ class WorkingMemoryBoard:
                     "text": str(txt),
                     "source_file": str(sf or ""),
                 })
-        for idx, item in enumerate(open_questions or (), start=1):
-            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+        for idx, item in enumerate(notes_meant(open_questions), start=1):
+            txt = text_of_note(item)
             if str(txt or "").strip():
                 ops.append({
                     "op": "add",
@@ -519,8 +570,8 @@ class WorkingMemoryBoard:
                     "text": str(txt),
                     "status": "open",
                 })
-        for idx, item in enumerate(call_graph_links or (), start=1):
-            txt = item.get("text") if isinstance(item, Mapping) else str(item or "")
+        for idx, item in enumerate(notes_meant(call_graph_links), start=1):
+            txt = text_of_note(item)
             if str(txt or "").strip():
                 ops.append({
                     "op": "add",
@@ -530,6 +581,8 @@ class WorkingMemoryBoard:
                 })
 
         diff = self.apply_ops(ops, own=int(own and bool(summary_clean)))
+        if not ops:
+            diff["error"] = "Nothing was noted: turn_summary is empty, and no facts came with it."
         toks = max(1, int(diff.get("tokens") or 1))
         raw_t = max(0, int(raw_turn_tokens or 0))
         comp_x = round(raw_t / float(toks), 1) if raw_t > 0 else 1.0

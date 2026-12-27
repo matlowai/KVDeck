@@ -651,7 +651,9 @@ class StudioToolRegistry:
             if not isinstance(raw_ops, list) or not raw_ops:
                 return {"ok": False, "tool": "kv.update_memory", "error": "ops must be a non-empty list", "mutated_paths": []}
             diff = self.kernel.update_working_memory(raw_ops, actor=actor)
-            return {"ok": True, "tool": "kv.update_memory", "diff": diff, "raw_text": f"W0 updated to rev {diff.get('revision', 0)} ({diff.get('tokens', 0)}t)", "summary": f"W0 rev {diff.get('revision', 0)}", "mutated_paths": []}
+            if not diff.get("ok"):
+                return {"ok": False, "tool": "kv.update_memory", "error": diff["error"], "mutated_paths": []}
+            return {"ok": True, "tool": "kv.update_memory", "diff": diff, "raw_text": " ".join([f"W0 updated to rev {diff.get('revision', 0)} ({diff.get('tokens', 0)}t)", *(["Not noted:", "; ".join(diff["not_done"])] if diff.get("not_done") else [])]), "summary": f"W0 rev {diff.get('revision', 0)}", "mutated_paths": []}
         if tname == "kv.apply_ids":
             action = str(args.get("action") or "").strip().lower()
             raw_ids = [without_dot_slash(str(x).strip()) for x in (args.get("ids") or []) if str(x).strip()]

@@ -765,7 +765,7 @@ class CodingToolbox:
             if tname == "grep_code":
                 return self.grep_code(
                     pattern=str(a.get("pattern") or ""),
-                    subdir=str(a.get("subdir") or ""),
+                    subdir=str(a.get("subdir") or a.get("path") or a.get("dir") or ""),  # one call in eighteen names the file or folder so
                     max_matches=int(a.get("max_matches") or 40),
                 )
             if tname == "read_file":

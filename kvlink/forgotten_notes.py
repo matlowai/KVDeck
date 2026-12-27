@@ -227,6 +227,14 @@ class ForgottenNotes:
 # --- the kept conversations of both programs ---
 
 
+def name_of_talk(title: str, first: str) -> str:
+    """As the page calls a conversation (`talkName` in layout_modes.js): one without a name of its own by its first question."""
+    title, first = title.strip(), " ".join(first.split())
+    if title not in ("", "New Chat", "Main Workbench"):
+        return title
+    return (f"{first[:47].rstrip()}…" if len(first) > 48 else first) or "New chat"
+
+
 class KeptNotes:
     """The notes in all kept conversations of a project. They are only read."""
 
@@ -261,12 +269,13 @@ class KeptNotes:
                                 yield Found(of_capsule(cap), where, False)
 
     def _of_studio(self) -> Iterator[Found]:
+        first = "coalesce((SELECT user_text FROM turn_frames q WHERE q.thread_id = {} ORDER BY q.turn_index LIMIT 1), '')"
         for name, asks in (
             (f"timemachine_{self.project}.db", (
-                "SELECT title, w0_snapshot_json, '' FROM threads",
-                "SELECT t.title, json_extract(f.world_inputs_json, '$.w0_before'), json_extract(f.world_inputs_json, '$.w0_after') "
+                f"SELECT title, {first.format('threads.id')}, w0_snapshot_json, '' FROM threads",
+                f"SELECT coalesce(t.title, ''), {first.format('f.thread_id')}, json_extract(f.world_inputs_json, '$.w0_before'), json_extract(f.world_inputs_json, '$.w0_after') "
                 "FROM turn_frames f LEFT JOIN threads t ON t.id = f.thread_id")),
-            (f"undo_{self.project}.db", ("SELECT '', said, '' FROM steps WHERE instr(said, 'w0_snapshot')",)),
+            (f"undo_{self.project}.db", ("SELECT NULL, '', said, '' FROM steps WHERE instr(said, 'w0_snapshot')",)),
         ):
             path = self.state / name if self.state else None
             if path is None or not path.is_file():
@@ -275,8 +284,8 @@ class KeptNotes:
                 db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
                 with contextlib.closing(db):
                     for ask in asks:
-                        for title, *kept in db.execute(ask):
-                            where = f"Studio, {title!r}" if title else "Studio, a step of Undo"
+                        for title, question, *kept in db.execute(ask):
+                            where = "Studio, a step of Undo" if title is None else f"Studio: {name_of_talk(title, question)}"
                             for board in boards_in(kept):
                                 for note, listed in notes_of(board):
                                     yield Found(note, where, listed)
