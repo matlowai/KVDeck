@@ -193,7 +193,8 @@ harness_bridge.py:Tail._read
 harness_bridge.py:_read_db
 harness_bridge.py:processes
 kernel.py:StudioKernel._load_persisted_pinned_libraries
-kernel.py:StudioKernel._load_persisted_snapshots
+named_sets.py:_alone
+named_sets.py:read
 kernel.py:StudioKernel._load_persisted_vault
 kernel.py:StudioKernel._load_runtime_params
 kernel.py:StudioKernel._read_host_mem_available_gib

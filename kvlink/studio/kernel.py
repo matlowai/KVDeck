@@ -54,7 +54,7 @@ from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
 from kvlink.front_message import FRONT_MESSAGE
 from kvlink.forgotten_notes import Forgetting, ForgottenNotes, Found, KeptNotes, boards_in, in_other_files, name_of_talk, notes_of, row_of, sort_out, text_on_disk
 from kvlink.studio import found_files as by_search
-from kvlink.studio import fetched, forgotten_since, last_step, too_long, whole_or_part
+from kvlink.studio import fetched, forgotten_since, last_step, named_sets, too_long, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.refused_call import MOST_REFUSALS
 from kvlink.shown_name import name_behind, names_meant, shown_name, with_shown_names
@@ -698,6 +698,8 @@ class StudioKernel:
         self.autonomous_kv_os: bool = False
         self.auto_page_turns: bool = False
         self.snapshots: list[dict[str, Any]] = []
+        self._snapshots_seen: Any = None  # the file as it was read last
+        self._snapshots_unsaved: set[str] = set()  # sets that the disk did not take
         self.brick_page_map: dict[str, dict[str, Any]] = {}
         self._active_helios_ids: dict[str, str] = {}
         self._active_brick_keys: dict[str, tuple[str, ...]] = {}
@@ -1102,44 +1104,46 @@ class StudioKernel:
             pass
 
     def _load_persisted_snapshots(self) -> None:
-        if not self.snapshots_path.exists():
-            return
-        try:
-            raw = json.loads(self.snapshots_path.read_text(encoding="utf-8"))
-            items = raw.get("snapshots") if isinstance(raw, dict) else raw
-            if not isinstance(items, list):
+        """Take over the saved sets as they are on disk now, if another KVDeck has changed them or nothing was read yet."""
+        with self._lock:
+            now = named_sets.stamp(self.snapshots_path)
+            if now is None or now == self._snapshots_seen:
                 return
-            loaded: list[dict[str, Any]] = []
-            for snap in items:
-                if not isinstance(snap, dict) or not snap.get("id"):
-                    continue
-                loaded.append(copy.deepcopy(snap))
-            with self._lock:
-                self.snapshots = loaded
-                self._cuts_made = bool(isinstance(raw, dict) and raw.get("cuts_made"))
-                self._cuts.look(again=True)
-        except Exception:
-            pass
+            found = named_sets.read(self.snapshots_path)
+            if found is None:
+                return
+            self._took_snapshots(*found)
+            self._snapshots_seen = now
+            self._cuts.look(again=True)
+
+    def _took_snapshots(self, sets: list[dict[str, Any]], cuts_made: bool) -> None:
+        there = {s["id"] for s in sets}
+        self.snapshots = [*sets, *(s for s in self.snapshots if s.get("id") in self._snapshots_unsaved - there)]
+        self._cuts_made = cuts_made
+
+    def _change_snapshots(self, alter: Callable[[list[dict[str, Any]], bool], tuple[list[dict[str, Any]], bool]]) -> bool:
+        """Changes what is on disk now, not what this KVDeck had read once. False: it holds here only, the disk did not take it."""
+        with self._lock:
+            known = copy.deepcopy(self.snapshots), self._cuts_made
+            try:
+                if not self.auto_persist:
+                    raise OSError("nothing is kept")
+                sets, made = named_sets.change(self.snapshots_path, self.workspace_root, known, alter)
+            except OSError:
+                had = {s.get("id") for s in self.snapshots}
+                self.snapshots, self._cuts_made = alter(*known)
+                self._snapshots_unsaved |= {s["id"] for s in self.snapshots if s["id"] not in had}
+                return not self.auto_persist
+            self._snapshots_unsaved -= {s["id"] for s in sets}
+            self._took_snapshots(sets, made)
+            self._snapshots_seen = named_sets.stamp(self.snapshots_path)
+            return True
 
     def _save_persisted_snapshots(self) -> None:
-        if not self.auto_persist:
-            return
-        with self._lock:
-            payload = {
-                "version": 1,
-                "workspace": str(self.workspace_root),
-                "updated_at": round(time.time(), 3),
-                "snapshots": copy.deepcopy(self.snapshots),
-                **({"cuts_made": True} if self._cuts_made else {}),
-            }
-        try:
-            self.snapshots_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.snapshots_path.with_suffix(".json.tmp")
-            owner_only(tmp)
-            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            os.replace(tmp, self.snapshots_path)
-        except OSError:
-            pass
+        """What this KVDeck has goes along with what others have saved."""
+        mine, made = list(self.snapshots), self._cuts_made
+        ids = {s.get("id") for s in mine}
+        self._change_snapshots(lambda sets, was: ([*(s for s in sets if s["id"] not in ids), *mine], was or made))
 
     def _load_persisted_pinned_libraries(self) -> None:
         if not self.pinned_libraries_path.exists():
@@ -5875,7 +5879,7 @@ class StudioKernel:
             return {"ok": False, "error": "All earlier cuts end, and the model will be able to read their text", "code": "CONFIRM"}
         self._cuts_made = False
         aside = self._cuts.start_afresh()
-        self._save_persisted_snapshots()
+        self._change_snapshots(lambda sets, _: (sets, False))
         self.cut_waiting.clear()
         return {"ok": True, "put_aside": aside}
 
@@ -11959,6 +11963,7 @@ class StudioKernel:
         }
 
     def list_snapshots(self, actor: str = "human", view: Optional[CallerView] = None) -> list[dict[str, Any]]:
+        self._load_persisted_snapshots()
         with self._lock:
             raw = copy.deepcopy(self.snapshots)
         return [self._sanitize_snapshot(s, actor=actor, view=view) for s in raw]
@@ -11967,6 +11972,7 @@ class StudioKernel:
         """Capture the current active KV bus into an externally persisted named Context Snapshot."""
         lens = self.graph.get_lens(self.active_lens_id)
         extra_deny = lens.extra_deny_tags if lens else []
+        self._load_persisted_snapshots()
         with self._lock:
             ordered = self._order_bricks_by_laws(list(self.active_bricks))
             captured: list[dict[str, Any]] = []
@@ -12006,8 +12012,8 @@ class StudioKernel:
                 "total_tokens": sum(int(d["tokens"]) for d in descs),
                 "bus_revision": self.bus_revision,
             }
-            self.snapshots.append(snap)
-        self._save_persisted_snapshots()
+        if not self._change_snapshots(lambda sets, made: ([*sets, snap], made)):
+            self.emit("notice", {"text": f"The set \"{snap['name']}\" could not be written to the disk. It is there until KVDeck ends."})
         pub = self._sanitize_snapshot(snap, actor="human")
         self.emit("state_sync", {"reason": "snapshot_saved", "snapshot_id": snap_id, "name": snap["name"]})
         return {"ok": True, "snapshot": pub}
@@ -12015,6 +12021,7 @@ class StudioKernel:
     def restore_snapshot(self, snapshot_id: str, actor: str = "human") -> dict[str, Any]:
         """Restore a named Context Snapshot's exact mounted bricks & hot_id, skipping guardrail-denied files, with Undo."""
         sid = str(snapshot_id or "").strip()
+        self._load_persisted_snapshots()
         with self._lock:
             snap = next((copy.deepcopy(s) for s in self.snapshots if s.get("id") == sid), None)
             if not snap:
@@ -12235,12 +12242,12 @@ class StudioKernel:
     def delete_snapshot(self, snapshot_id: str) -> dict[str, Any]:
         """Delete a persisted Context Snapshot by ID."""
         sid = str(snapshot_id or "").strip()
-        with self._lock:
-            before = len(self.snapshots)
-            self.snapshots = [s for s in self.snapshots if s.get("id") != sid]
-            if len(self.snapshots) == before:
-                raise KeyError(f"Unknown snapshot: {sid}")
-        self._save_persisted_snapshots()
+        self._load_persisted_snapshots()
+        if not any(s.get("id") == sid for s in self.snapshots):
+            raise KeyError(f"Unknown snapshot: {sid}")
+        self._snapshots_unsaved.discard(sid)
+        if not self._change_snapshots(lambda sets, made: ([s for s in sets if s.get("id") != sid], made)):
+            self.emit("notice", {"text": "The set is gone here, but the disk did not take the change. It is there again after the next start."})
         self.emit("state_sync", {"reason": "snapshot_deleted", "snapshot_id": sid})
         return {"ok": True, "deleted_id": sid}
 
@@ -12331,6 +12338,7 @@ class StudioKernel:
             return f"Lens: {lens.name}", items
 
         snap_id = key[len("snap:") :] if key.startswith("snap:") else key
+        self._load_persisted_snapshots()
         with self._lock:
             snap = next((copy.deepcopy(s) for s in self.snapshots if s.get("id") == snap_id), None)
         if not snap:

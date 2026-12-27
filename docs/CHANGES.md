@@ -4,6 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 27, 2026
 
+- **A saved set of files is no longer lost when the project is open twice.** If you saved a set in one window and then cut something out of a file in another one, the second window wrote its older list over yours. Now each window changes only what you asked for, and a set saved in one window is there in the other. If the disk does not take a set, KVDeck says so.
 - **The first things you read are in plain words.** `kvlink-studio` prints the address of the new page, your project and the model server, without our own names. `kvdeck --help` names `kvdeck mcp`, which Claude Code, Codex and other agents use. The `/` menu of the page says what each command does.
 - **What you have cut out of a file stays out with `kvdeck chat -p --no-session` too.** Since this morning such a question could send the passage to the model, because KVDeck did not look at your list of cuts when it was to keep nothing. Questions without `--no-session`, the page and the older agent were not affected.
 - **`kvdeck chat -p` answers with the coding agent of the page.** In our trial with three real bugs, 24 tries each, it needed a quarter of the time (3 minutes against 12, in the middle) and repaired about as many (20 against 19). Four times the older agent ended without having changed anything; this one never did.
