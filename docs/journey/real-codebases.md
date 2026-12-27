@@ -180,33 +180,39 @@ What changed is how much the server reads for a question about files that did no
 
 ## Eight agents, through the whole program
 
-*December 26, 2026. KVDeck as published (`ac3524e`), Qwen4-35B-A3B on our Flare fork, thinking on, one RTX PRO 6000 Max-Q (300 W), one seed for each question. The bars were written down before the first number.*
+*December 26, 2026, evening. KVDeck as published (`f2de489`), Qwen4-35B-A3B on our Flare fork (`1e61ea8d`), thinking on, one RTX PRO 6000 Max-Q (300 W), one seed for each question. The bars were written down before the first number.*
 
-Eight agents ask one open KVDeck through `kvdeck mcp`. They share a public project of about 60,000 or 150,000 tokens, six of each size. One file is changed as in a real commit, then all eight ask. The clock starts when the file is saved.
+Eight agents ask one open KVDeck through `kvdeck mcp`. They share a public project of about 60,000 or 150,000 tokens, six of each size. One file is changed as in a real commit, or none, then they ask. The clock starts when the file is saved.
 
-The prompt cache plays in two ways. *At once:* all eight ask at the same moment, so all of them read the changed part. *One first:* one agent asks, and the other seven follow at its first word. That is the best case for a prompt cache, and few programs do it by themselves. Our test of December 22, further down, had not tried it.
+The prompt cache plays in two ways. *Nobody waits:* each agent asks when it wants to, so several read the changed part side by side. *One first:* one agent asks, and the others wait for its first word. That is the best case for a prompt cache, and few programs do it by themselves. All ways have the same short message in front of the files.
 
-Seconds until all eight have begun to answer / until all are done, means over the rounds that all ways have (6 with 60,000 tokens, 5 with 150,000):
+Seconds until all eight have begun to answer / until all are done, mean of six projects:
 
-| Loaded, edited file | KVDeck | Prompt cache, one first | Prompt cache, at once |
+| Loaded, what happened | KVDeck | Prompt cache, one first | Prompt cache, nobody waits |
 |---|---:|---:|---:|
-| 60,000, near the front | 6.0 / 14.3 | 5.1 / **8.5** | 21.9 / 25.6 |
-| 60,000, in the middle | 5.9 / 14.0 | 3.5 / **7.0** | not asked |
-| 60,000, at the end | 3.3 / 12.2 | **1.7** / 5.4 | not asked |
-| 60,000, none | 2.8 / 10.5 | **0.5 / 5.5** | not asked |
-| 150,000, near the front | 6.7 / 15.1 | 8.9 / 13.7 | 51.8 / 56.3 |
-| 150,000, in the middle | 6.6 / 16.4 | 5.6 / **10.1** | not asked |
-| 150,000, at the end | 5.5 / 14.9 | **2.0 / 6.1** | not asked |
-| 150,000, none | 5.2 / 16.3 | **0.7 / 6.9** | not asked |
+| 60,000, file near the front edited | **2.7 / 7.1** | 5.0 / 9.0 | 21.8 / 25.4 |
+| 60,000, the same, agents come over ten seconds | **0.9 / 4.9** | 2.6 / 7.3 | 5.1 / 9.8 |
+| 60,000, file in the middle edited | **2.8** / 7.2 | 3.4 / 7.2 | not asked |
+| 60,000, last file edited | 2.3 / 7.5 | **1.7 / 5.2** | not asked |
+| 60,000, nothing changed | 0.8 / 5.7 | **0.5** / 5.1 | as one first |
+| 60,000, asked again | 1.8 / 6.3 | **1.1 / 5.0** | as one first |
+| 150,000, file near the front edited | **3.3 / 10.0** | 8.8 / 13.5 | 52.1 / 57.1 |
+| 150,000, the same, agents come over ten seconds | **1.4 / 6.8** | 7.4 / 12.4 | 36.5 / 40.8 |
+| 150,000, file in the middle edited | **3.1** / 8.9 | 5.5 / 9.7 | not asked |
+| 150,000, last file edited | 2.8 / 11.7 | **1.9 / 8.3** | not asked |
+| 150,000, nothing changed | 1.2 / 6.7 | **0.6** / 6.7 | as one first |
+| 150,000, asked again | 2.0 / 7.6 | **1.3 / 6.4** | as one first |
 
-Bold: the cache is sooner by our bars. Against all at once KVDeck is sooner in every value. The other differences are not decided. In the third row "done" is the middle round, because one answer of KVDeck went in circles until our limit of 300 seconds.
+Bold: sooner by our bars than every other way in the row. If "begun" or "done" is bold in no column of a row, no difference is shown. "Over ten seconds": another early file is edited, one agent asks at once and seven more at drawn moments. There the seconds count from each agent's own question, and the longest of the eight waits stands in the table.
 
-- **Right answers are level:** 345 of 352 with KVDeck, 340 with the cache by our counting program. Read one by one it is 347 and 349. Nobody gave an old value for a new one.
-- **Why KVDeck begins sooner and is done later:** with it the model thinks longer, 846 tokens in the middle against 116, for an answer of the same length. A first small test pointed to the text that KVDeck puts in front of the files. Since December 26 that text is another one, and the model thinks 0.42 times as long before open questions ([what changed](../CHANGES.md)). The eight agents have not been measured again with it.
-- **When nothing changed** each of the eight questions still read 2,600 or 6,300 tokens, mostly KVDeck's lists of files and links, eight times over.
-- **After an edit** KVDeck sends some files along as plain text. In 3 of 12 rounds with an edit near the front this cost the lead: 10 to 11.4 seconds instead of 3.2 to 6.0.
+- **Right answers are level:** 559 of 576 with KVDeck, 552 with the cache when one asks first, by our counting program. Read one by one it is 568 and 567. Nobody gave an old value for a new one.
+- **Why the place of the edit matters:** the cache has to read everything behind the edited file again. With 150,000 tokens and an early edit that is 155,000 tokens when one asks first and 1.1 million when nobody waits. KVDeck stores the edited file again and read 33,000 in all.
+- **Where the cache is sooner** there is little to read again, and KVDeck reads more: 22,000 tokens against 10,000 after an edit of the last file, with 150,000 loaded. Its lists of files and links are part of that. The model also thinks a little longer with KVDeck, 174 tokens in the middle against 125.
+- **The afternoon of the same day** KVDeck `ac3524e` needed 6.7 and 15.1 seconds for the early edit with 150,000 tokens, the cache 8.9 and 13.7 or 51.8 and 56.3. Between the two runs three things changed: the message in front of the files, the lists that are now [read once for all](../CHANGES.md), and the engine. This test cannot say which of them did what.
+- **Two very long answers,** one with KVDeck and one with the cache, stand behind the last file with 150,000 tokens. In the middle of the six projects it is 2.8 / 9.1 and 1.9 / 6.1.
+- **The computer was not idle.** 8 of 24 rounds began with a load average above 10 (of 128 threads). The others alone give the same picture (3.4 / 10.5 against 8.9 / 13.4 and 52.3 / 57.3 for the early edit with 150,000 tokens).
 
-Agents that use tools were not measured. The raw answers are not in this repository yet.
+Agents that use tools were not measured, nor a KVDeck that has had a quiet moment since the edit. For the round over ten seconds five of the twelve decks (six projects, two sizes) had no fitting next commit for a second early file; there we took a commit back instead. The raw answers are not in this repository yet.
 
 ## Everyday work, timed fairly
 

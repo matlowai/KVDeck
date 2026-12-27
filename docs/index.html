@@ -1642,10 +1642,11 @@
           </tbody>
         </table></div>
         <p><strong>If your files never change, an ordinary prompt cache is the better choice. KVDeck is for files that come, go and change.</strong>
-          Eight agents share a project of 150,000 tokens, an early file is edited, all eight ask at once: all have begun to answer after
-          <strong>6.7 seconds, with a prompt cache after 51.8</strong>. If one asks first and the others wait for its first word, the cache does about as well (8.9).</p>
+          Eight agents share a project of 150,000 tokens and an early file is edited: all have begun to answer after <strong>3.3 seconds</strong> and are done after 10.0.
+          With a prompt cache it is <strong>52.1</strong> and 57.1 if all ask at once, and 8.8 and 13.5 if one asks first and the others wait for its first word.
+          The cache is sooner when a late file is edited (1.9 and 8.3, KVDeck 2.8 and 11.7) or the agents ask again (1.3 and 6.4, KVDeck 2.0 and 7.6). When nothing has changed it begins sooner (0.6 against 1.2); until all are done no difference is shown.</p>
         <p class="small">Qwen4-35B-A3B on our Flare server, RTX PRO 6000. Table: six public repositories, middle values, one run, December 26, 2026, through KVDeck itself.
-          Eight agents: six public projects, mean of 5 rounds, December 26, through KVDeck itself. Loading 150,000 tokens takes 11.5 seconds and is not in the table.
+          Eight agents: mean of six public projects, December 26, through KVDeck itself. Loading 150,000 tokens takes 11.5 seconds and is not in the table.
           <a href="https://matlowai.github.io/KVDeck/journey/real-codebases.html">The whole tests</a></p>
       </div>
     </section>
@@ -3454,9 +3455,9 @@
       <div class="metrics-band" role="region" aria-label="Headline capabilities and results">
         <div class="metric-cell">
           <div class="metric-label">Eight Agents &middot; One Early File Edited</div>
-          <div class="metric-value accent">51.8 s &rarr; 6.7 s</div>
+          <div class="metric-value accent">52.1 s &rarr; 3.3 s</div>
           <span class="metric-pill">until all eight have begun to answer</span>
-          <div class="metric-sub">All eight ask at the same moment about a project of 150,000 tokens, prefix cache against stored files, through KVDeck itself, Qwen4-35B-A3B on our Flare server, mean of 5 rounds, December 26, 2026. <strong>If one asks first and the others wait for its first word, the prefix cache does about as well (8.9 s). If nothing changes, it is the better choice:</strong> the first visible word came after 0.17 s, with KVDeck after 0.50, read anew after 6.74. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/real-codebases.md#eight-agents-through-the-whole-program">The test</a></div>
+          <div class="metric-sub">All eight ask at the same moment about a project of 150,000 tokens, prefix cache against stored files, through KVDeck itself, Qwen4-35B-A3B on our Flare server, mean of six projects, December 26, 2026. All are done after 57.1 and 10.0 s. If one asks first and the others wait for its first word, the prefix cache needs 8.8 and 13.5 s. <strong>It is sooner when a late file is edited (begun 1.9 s, done 8.3; KVDeck 2.8 and 11.7) or the agents ask again (1.3 and 6.4; KVDeck 2.0 and 7.6). If nothing changes, it is the better choice:</strong> asked alone, the first visible word came after 0.17 s, with KVDeck after 0.50, read anew after 6.74. <a href="https://github.com/matlowai/KVDeck/blob/main/docs/journey/real-codebases.md#eight-agents-through-the-whole-program">The test</a></div>
         </div>
         <div class="metric-cell">
           <div class="metric-label">Quality &middot; 12-Task SWE-bench Slice, Early December</div>

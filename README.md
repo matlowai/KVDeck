@@ -20,7 +20,19 @@ It does this for a chat and a coding agent, in the browser and in the terminal.
 
 **If the same files stay unchanged and in the same order, an ordinary prompt cache is the better choice. KVDeck is for files that come, go and change.** Loading 150,000 tokens takes 11.5 seconds. That pays after two questions against reading anew, and never against a cache whose files do not change.
 
-**When a file does change:** eight agents share a project of about 150,000 tokens, and a file near its beginning is edited. If all eight ask at the same moment, all have begun to answer after **6.7 seconds with KVDeck and 51.8 with the prompt cache**, and all are done after 15.1 and 56.3. If one agent asks first and the others wait for its first word, the prompt cache does about as well: 8.9 and 13.7. The later in the project the edited file stands, the better for the prompt cache. (Mean of 5 rounds, six public projects, through KVDeck itself, RTX PRO 6000 Max-Q, December 26, 2026. [The test](docs/journey/real-codebases.md#eight-agents-through-the-whole-program).)
+**When a file does change:** eight agents share a project of about 150,000 tokens. Seconds until all eight have begun to answer / until all are done:
+
+| What happened | KVDeck | Prompt cache, one asks first, the others wait for its first word | Prompt cache, nobody waits |
+|---|---:|---:|---:|
+| A file near the beginning is edited | **3.3 / 10.0** | 8.8 / 13.5 | 52.1 / 57.1 |
+| The same, the agents come over ten seconds | **1.4 / 6.8** | 7.4 / 12.4 | 36.5 / 40.8 |
+| The last file is edited | 2.8 / 11.7 | **1.9 / 8.3** | not asked |
+| Nothing has changed | 1.2 / 6.7 | **0.6** / 6.7 | as one first |
+| The agents ask again | 2.0 / 7.6 | **1.3 / 6.4** | as one first |
+
+*Bold: sooner than every other way in the row, by bars that were set before the test. Mean of six public projects, through KVDeck itself, Qwen4-35B-A3B, RTX PRO 6000 Max-Q, December 26, 2026. In the second row it is the longest of the eight waits. Right answers were level. [The test, also with 60,000 tokens](docs/journey/real-codebases.md#eight-agents-through-the-whole-program).*
+
+**So the earlier in the project an edited file stands, the more KVDeck gains. If only the last file changes, or none, the prompt cache is sooner.**
 
 **Are the answers as good?** As far as we can see, nearly. In the test above 178 of 180 were right with KVDeck, 176 with the prompt cache, 177 read anew: no difference to be seen. On seven whole projects with edits and swapped files it was 996 of 1,080, and 1,008 with plain text. [How we tested](docs/journey/real-codebases.md), and [where it goes wrong](#what-can-go-wrong).
 
