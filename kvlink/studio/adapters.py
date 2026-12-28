@@ -3727,7 +3727,7 @@ class HeliosAdapter:
                         read_alone = self._has_first_word(name)
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
-                    yield {"type": "content", "delta": ct}
+                    yield {"type": "content", "delta": ct, **({"quoted": True} if delta.get("quoted") else {})}
                 for tc_delta in delta.get("tool_calls") or []:
                     if not isinstance(tc_delta, dict):
                         continue
@@ -4559,7 +4559,7 @@ class OpenAIFallbackAdapter:
             self._openai_limits.keep(payload["model"], named)
         with resp_ctx as resp:
             note_raised_zero(self, resp, payload)
-            told = ChatStream(resp)
+            told = ChatStream(resp, own_channel=official)
             for ev in told:
                 refused = refused or refused_call(ev)
                 if ev.get("usage"):
@@ -4588,7 +4588,7 @@ class OpenAIFallbackAdapter:
                         first_t = time.perf_counter()
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
-                    yield {"type": "content", "delta": ct}
+                    yield {"type": "content", "delta": ct, **({"quoted": True} if delta.get("quoted") else {})}
                 for tc_delta in delta.get("tool_calls") or []:
                     if not isinstance(tc_delta, dict):
                         continue

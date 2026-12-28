@@ -131,7 +131,7 @@ XML = QWEN.format("read_file", "path", "a.py")
 
 
 @pytest.mark.parametrize("text, times", [
-    (f"`{CALL}`", 1), (f"```\n{XML}\n```", 1), (f"```xml\n{CALL}\n{CALL}\n```\n", 2), (f"`{CALL}`\n\n`{CALL}`", 2), (f"`{CALL}`\n{CALL}", 2), (f"{CALL}\n`{CALL}`", 2),
+    (f"`{CALL}`", 1), (f"```\n{XML}\n```", 1), (f"```xml\n{CALL}\n{CALL}\n```\n", 2), (f"`{CALL}`\n\n`{CALL}`", 2), (f"{CALL}\n`{CALL}`", 2),
     ('```json\n{"name": "read_file", "arguments": {"path": "a.py"}}\n```', 1), (f"`{CALL}", 1),
 ])
 def test_a_call_between_backticks_that_ends_the_answer_is_a_call(text: str, times: int) -> None:
@@ -145,6 +145,7 @@ def test_a_call_between_backticks_that_ends_the_answer_is_a_call(text: str, time
     f"`{CALL}`\nis how it looks.",
     f"First:\n```\n{XML}\n```\n`{CALL}`\nThen you wait.",
     f"The form is `{CALL}`",
+    f"`{CALL.replace('read_file', 'run_command')}`",
     f"```\nx\n`{CALL}`\n```",
     "```\n" + QWEN.format("some_tool", "path", "a.py") + "\n```",
     "`<tool_call>{...}</tool_call>`",

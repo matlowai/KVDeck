@@ -7,6 +7,7 @@ asked for one form often writes the one it was trained on, so all of these are r
 
     <tool_call>{"name": ..., "arguments": {...}}</tool_call>          what KVDeck asks for; also [tool_call], and a list of calls
     <tool_call><function=NAME><parameter=KEY>VALUE</parameter>...      Qwen, with or without the outer tag
+    <tool_call><function NAME>...                                      the same with a blank for the =: only as the end of an answer, for a tool that looks
     <function=NAME>{...}</function>, {"name": ..., "parameters": ...}  Llama, the second only as the whole answer
     <invoke name="NAME"><parameter name="KEY">VALUE</parameter>...     MiniMax, Muse
     <tool_call name="NAME">{...}</tool_call>                          Qwen, now and then
@@ -16,18 +17,21 @@ asked for one form often writes the one it was trained on, so all of these are r
     [TOOL_CALLS][{...}], [TOOL_CALLS]NAME[ARGS]{...}                   Mistral
     <|start|>assistant to=NAME<|message|>{...}                         turns addressed to a tool
 
-Markup in a Markdown code block or between backticks, with an answer around it, is an example: it stays text and never runs. But some
-models put the call itself between backticks. So one on a line of its own that names a tool which exists, with nothing behind it but
-more of them, is a call; so is one at the very end of an answer, in a code block that was never closed. A call that cannot be read is not shown and does not run. It is in `errors`, so that the model can be told.
+Markup in code is an example: it stays text and never runs. Code is a Markdown block between ``` or ~~~, a line that is indented by four or
+begins with `>`, and what stands between backticks (`untagged_calls.InCode`). But some models put the call itself there (Qwen4 between backticks,
+see `fixtures/calls_written_by_qwen4.json`). So one in a ``` block that names a tool which exists, with nothing behind it but more of them, is a
+call; so is one alone on its line between backticks if its tool only looks, and one at the very end of an answer, in a code block that was never
+closed. A call that cannot be read is not shown and does not run. It is in `errors`, so that the model can be told.
 """
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import re
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
-from kvlink.untagged_calls import Untagged
+from kvlink.untagged_calls import LOOKS, InCode, Untagged, does_it_now, without_code
 
 NOTES = frozenset(("kv.update_memory", "kv.commit_turn", "kv_w0_pin", "kv_w0_unpin"))  # tools that only note what the model says
 MOST_CALLS = 100  # against a reply that goes round in circles; the model is told what did not run
@@ -35,6 +39,7 @@ FORM = 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool
 BROKEN_OFF = "it breaks off before its end"
 OWN_FORM = "it is in a form that is not known here"
 MADE_UP = "it is in a form that is not known here, and what stood behind it as a result was written by you: nothing was run and nothing was read"
+NOT_DONE = "it says that you will do something now, or holds a command as text, and has no tool call"
 ONLY_SAID = "you wrote that you will look something up, and then ended without a tool call"
 EMPTY = "your last reply held nothing but thoughts"
 IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
@@ -45,6 +50,7 @@ _NS = r"(?:[\w-]{1,24}:)?"  # some makers put a name before their tags
 _OPEN = re.compile(rf"<tool_call(?:\s*>|\s+(?=\{{)|\s+(?!name\b)\w+\s*=\s*\"[\w.\-]+\"\s*>)|\[tool_call\]|\[TOOL_CALLS\]|<\|python_tag\|>|<{_NS}(?:function_calls|tool_call)>")
 _AGAIN = re.compile(rf"\s*(?:<?tool_call>|<{_NS}(?:function_calls|tool_call)>|<\|message\|>)")
 _FUNCTION = re.compile(rf"<{_NS}(?:function\s*=\s*\"?([\w.\-]+)\"?|(?:invoke|tool_call)\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
+_WITH_A_BLANK = re.compile(rf"<{_NS}function\s+([\w.\-]+)\s*>")  # prose writes it so too, `<function name>`, so `_opened` does not know it
 _FUNCTION_OPEN = re.compile(rf"<{_NS}function\s*=\s*\"?([\w.\-]+)\"?\s+(?=\{{)")  # `>` was forgotten
 _FUNCTION_MIXED_UP = re.compile(rf"<{_NS}function\s*=\s*\"?([\w.\-]+)\"?\s*[^\s\w.\->\"]")  # `<function=read(path*: "a.md")`
 _FUNCTION_END = re.compile(rf"</{_NS}(?:function|invoke)>")
@@ -62,7 +68,7 @@ _TOKEN = re.compile(r"<\|([A-Za-z_]{1,32})\|>")
 _ADDRESSED = "assistant to="
 _HEADER = re.compile(r"(<\|start\|>\s*)?assistant(?:\s+to=([\w.\-]+))?\s*<\|message\|>")
 _NOT_A_TOOL = ("final", "all", "user", "self")
-_QUOTE = re.compile(r"```[\w-]*[ \t]*\r?\n\s*|`{1,3}(?!`)[ \t]*")  # a code block or a code span that begins
+_QUOTE = re.compile(r"```[\w-]*[ \t]*\r?\n\s*|`(?!`)[ \t]*")  # a code block or a code span that begins
 _PART_OF_A_QUOTE = re.compile(r"`{1,3}[\w-]{0,20}[ \t]*\r?")
 _LINE_WITH_A_QUOTE = re.compile(r"^[ \t]*(?=`)", re.M)
 _BARE = re.compile(r'\{\s*"(?:type|name|function|tool)"\s*:')
@@ -84,6 +90,8 @@ _NAME_COMES = 240  # signs from the beginning of the markup; the farthest name o
 _WORDS_BETWEEN = 3  # so many words outside quotes, marks and values may be left over in markup; more is a sentence
 _A_RESULT = re.compile(r"<[\w-]*(?:response|results?|output)\b|\"(?:type|role)\"\s*:\s*\"(?:text|tool_result|tool_reference|tool)\"", re.I)
 _RESULTS_BEGIN = re.compile(r"[>\]}][ \t]*\n\s*(?:\*\*|#+ *|\()?(?:tool )?(?:results?|outputs?|response|returned|ergebnis(?:se)?)\b[^\n]{0,40}\n", re.I)
+
+_QUOTED = "\ufdd0"  # stands for a letter that nobody may read. It is no sign of any writing, so no text has it
 
 Wants = Callable[[str, str], Optional[str]]
 
@@ -178,14 +186,12 @@ class _OwnForms:
 
     def __init__(self, known: Callable[[str], bool]) -> None:
         self._known, self._held, self._sure, self._looked = known, "", False, 0
-        self._line_begins, self._blocks = True, 0
+        self._code = InCode()
 
     def _let_through(self, n: int) -> str:
         out, self._held = self._held[:n], self._held[n:]
         self._sure = False
-        if out:
-            self._blocks += len(re.findall(r"^[ \t]*```", out if self._line_begins else "." + out, re.M))
-            self._line_begins = not out.rpartition("\n")[2].strip(" \t")
+        self._code.feed(out)
         return out
 
     def feed(self, text: str, final: bool = False) -> str:
@@ -200,16 +206,17 @@ class _OwnForms:
                     break
                 out += self._let_through(len(self._held))
                 break
-            m = next((m for m in _LINE_BEGINS.finditer(self._held) if m.start() or self._line_begins), None)
+            line_begins = not self._code.line.strip(" \t")
+            m = next((m for m in _LINE_BEGINS.finditer(self._held) if m.start() or line_begins), None)
             if m is None:
                 last = self._held.rpartition("\n")
-                spaces = 0 if final or last[2].strip(" \t") or not (last[1] or self._line_begins) else len(last[2])
+                spaces = 0 if final or last[2].strip(" \t") or not (last[1] or line_begins) else len(last[2])
                 out += self._let_through(len(self._held) - spaces)
                 break
             out += self._let_through(m.end())
-            if self._blocks % 2 == 0 and _names_a_tool(self._held[:_NAME_COMES], self._known):
+            if not self._code and _names_a_tool(self._held[:_NAME_COMES], self._known):
                 self._sure, self._looked = True, 0
-            elif not final and self._blocks % 2 == 0 and len(self._held) < _NAME_COMES and _only_markup(self._held, self._known):
+            elif not final and not self._code and len(self._held) < _NAME_COMES and _only_markup(self._held, self._known):
                 break  # the name may still come
             else:
                 out += self._let_through(1)
@@ -253,18 +260,39 @@ class WrittenCalls:
         self._ends, self._fed = ends_behind_a_call, 0
         self.ended_at: Optional[int] = None  # characters of the answer up to there
         self._own, self._own_forms = _OwnForms(known) if known and own_forms else None, own_forms
+        self._quotes: list[str] = []
+        self._put_back: Iterator[str] = iter(())
         self.calls: list[dict[str, Any]] = []
         self.errors: list[str] = []
         self.not_kept = 0  # calls after the most that one reply may have
         self._known, self._wants = known or (lambda name: False), wants or (lambda tool, key: None)
-        self._buf = self._out = self._line = ""  # `_line`: the last one that the person has so far
-        self._fences = 0
+        self._buf = self._out = ""
+        self._code = InCode()  # of what the person has so far
+        self._quote = False  # all of this is the inside of a code block
         self._mode = "text"  # text | after (a call) | skip (the rest of one that cannot be read)
         self._beginning = True  # nothing but the answer's first characters can make a whole answer one call
         self._until: tuple[str, ...] = ()
         self._braces: Optional[tuple[int, int, int, bool, bool]] = None
 
+    def quote(self, text: str) -> str:
+        """`feed` for a call that a server has read out of a quotation (`studio.quoted_calls`): it is only shown, and nobody reads it."""
+        self._quotes.append(text)
+        self._put_back = itertools.chain(self._put_back, text)
+        return self.feed(_QUOTED * len(text))
+
+    def as_read(self, reply: str) -> str:
+        """A reply for whoever looks for calls in it after this reader: as long as it is, without the letters of what was quoted."""
+        for text in self._quotes:
+            reply = reply.replace(text, _QUOTED * len(text))
+        return reply
+
+    def _with_quotes(self, shown: str) -> str:
+        return "".join(next(self._put_back, c) if c == _QUOTED else c for c in shown) if self._quotes else shown
+
     def feed(self, delta: str) -> str:
+        return self._with_quotes(self._feed(delta))
+
+    def _feed(self, delta: str) -> str:
         if self.ended_at is not None:
             return ""
         seen = max(0, len(self._buf) - 24)
@@ -297,6 +325,9 @@ class WrittenCalls:
         return self._untagged is not None and self._untagged.over
 
     def flush(self) -> str:
+        return self._with_quotes(self._flush())
+
+    def _flush(self) -> str:
         shown = "" if self._untagged and self._untagged.over else self._without_untagged(self._run(True), True)
         if not self._own:
             return shown
@@ -328,15 +359,8 @@ class WrittenCalls:
             return
         if show:
             self._out += piece
-            *whole, self._line = (self._line + piece).split("\n")
-            self._fences += sum(line.lstrip(" \t").startswith("```") for line in whole)
+            self._code.feed(piece)
             self._beginning = self._beginning and not piece.strip()
-
-    def _in_block(self) -> bool:
-        return (self._fences + self._line.lstrip(" \t").startswith("```")) % 2 == 1
-
-    def _in_code(self) -> bool:
-        return self._in_block() or self._line.replace("```", "").count("`") % 2 == 1
 
     def _step(self, final: bool) -> None:
         """Takes what can be decided now out of the buffer, or raises `_More`."""
@@ -348,7 +372,7 @@ class WrittenCalls:
             return None
         quote = self._next_quote()
         if quote == 0:
-            if self._in_block() or not self._quoted(final):
+            if self._code or not self._quoted(final):
                 self._take(len(self._buf) - len(self._buf.lstrip("`")), show=True)
             return None
         at = min((i for i in (*map(self._buf.find, ("<", "[", _ADDRESSED)), quote) if i >= 0), default=-1)
@@ -360,12 +384,12 @@ class WrittenCalls:
             return None
         if at:
             return self._take(at, show=True)
-        if self._in_block() and not self._line.strip():
+        if not self._code.line and (fence := self._code.fence()):
             if not final and ("<tool_call".startswith(self._buf) or re.fullmatch(r"<tool_call\s*", self._buf)):
                 raise _More
-            if _OPEN.match(self._buf) and self._behind_a_block_left_open(final):
+            if _OPEN.match(self._buf) and self._behind_a_block_left_open(fence, final):
                 return None
-        if not _MAY_BEGIN.match(self._buf) or self._in_code():
+        if not _MAY_BEGIN.match(self._buf) or self._code:
             return self._take(1, show=True)
         try:
             begun = self._opened()
@@ -396,16 +420,22 @@ class WrittenCalls:
         self._take(end)
         self._mode, self._beginning = "after", False
 
-    def _behind_a_block_left_open(self, final: bool) -> bool:
+    def _inside(self, text: str) -> tuple["WrittenCalls", bool]:
+        """A reader of what stands in a code block, and whether that is nothing but calls of tools that exist."""
+        reader = WrittenCalls(self._known, self._wants)
+        reader._quote = True
+        shown = reader.feed(text) + reader.flush()
+        return reader, not shown.strip() and all(self._known(c["name"]) for c in reader.calls)
+
+    def _behind_a_block_left_open(self, fence: str, final: bool) -> bool:
         """A call on a line of its own, in a code block that never ends: the model has forgotten to close the block, and the call is meant.
         With the end of the block behind it, it is an example."""
-        if "\n```" in self._buf:
+        if f"\n{fence}" in self._buf:
             return False
         if not final:
-            raise _More(("```",))
-        reader = WrittenCalls(self._known, self._wants)
-        shown = reader.feed(self._buf) + reader.flush()
-        if shown.strip() or reader.errors or not reader.calls or not all(self._known(c["name"]) for c in reader.calls):
+            raise _More((fence,))
+        reader, only_calls = self._inside(self._buf)
+        if not only_calls or reader.errors or not reader.calls:
             return False
         self._keep(reader.calls)
         self._take(len(self._buf))
@@ -415,12 +445,12 @@ class WrittenCalls:
     def _next_quote(self) -> int:
         """Where the next line begins whose first sign is a backtick, or -1. 0: the buffer begins with that sign."""
         for m in _LINE_WITH_A_QUOTE.finditer(self._buf):
-            if m.start() or not self._line.strip():
+            if m.start() or not self._code.line.strip():
                 return m.start() or m.end()
         return -1
 
     def _quoted(self, final: bool) -> bool:
-        """The buffer begins with a backtick. Takes calls between backticks that end the answer. False: it is ordinary text."""
+        """The buffer begins with a backtick. Takes calls in a code block or between backticks that end the answer. False: it is ordinary text."""
         buf, at, calls, errors = self._buf, 0, [], []
         while True:
             mark = _QUOTE.match(buf, at)
@@ -432,17 +462,18 @@ class WrittenCalls:
             if not final and self._may_open(inside):
                 raise _More
             named = _BARE_NAME.search(inside) if _BARE.match(inside) else None
-            if not (named and self._known(named.group(1)) or any(m.match(inside) for m in (_OPEN, _FUNCTION, _HEADER))):
+            if not (named and self._known(named.group(1)) or _OPEN.match(inside)):
                 return False
             ticks = re.match("`+", mark.group(0)).group(0)  # type: ignore[union-attr]
             closing = "\n" + ticks if "\n" in mark.group(0) else ticks
             end = inside.find(closing)
             if end < 0 and not final:
                 raise _More((ticks,))
-            reader = WrittenCalls(self._known, self._wants)
-            shown = reader.feed(inside[: end if end >= 0 else len(inside)]) + reader.flush()
-            if shown.strip() or not (reader.calls or reader.errors) or not all(self._known(c["name"]) for c in reader.calls):
+            reader, only_calls = self._inside(inside[: end if end >= 0 else len(inside)])
+            if not only_calls or not reader.calls and end >= 0:
                 return False
+            if closing == ticks and ("\n" in inside[: max(end, 0)] or any(c["name"] not in LOOKS for c in reader.calls)):
+                return False  # the real ones stood on one line, and all of them only looked
             calls, errors = calls + reader.calls, errors + reader.errors
             behind = inside[end + len(closing) :] if end >= 0 else ""
             at = len(buf) - len(behind.lstrip())
@@ -450,11 +481,7 @@ class WrittenCalls:
                 if not final:
                     raise _More
                 break
-            if any(m.match(buf, at) for m in (_OPEN, _FUNCTION, _HEADER)):
-                break  # one without backticks follows
             if buf[at] != "`":
-                if not final and any(b.startswith(buf[at:]) for b in _BEGINNINGS):
-                    raise _More
                 self._take(at, show=True)
                 return True
         self._keep(calls)
@@ -524,6 +551,20 @@ class WrittenCalls:
             return self._json(at, to, final)
         if _FUNCTION.match(buf, at):
             return self._tags(at, final, sure)
+        if (m := _WITH_A_BLANK.match(buf, at)) and not self._quote and not self._code.line and m[1] in LOOKS and self._known(m[1]):
+            try:
+                found = self._tags(at, final, sure, m)
+            except (_Unreadable, _More):
+                if not final:
+                    raise _More from None
+                return None
+            end = found[0] if found else at
+            while m := _BEHIND_A_CALL.match(buf, end):
+                end = m.end()
+            behind = buf[end:].lstrip()
+            if not final and any(b.startswith(behind) for b in _BEGINNINGS):
+                raise _More
+            return None if behind and not _OPEN.match(behind) else found
         if m := _FUNCTION_OPEN.match(buf, at):
             return self._json(m.end(), m.group(1), final)
         if re.fullmatch(rf"<{_NS}(?:function|invoke|tool_call\s)[^<>]*|<[\w-]*:?\w*", rest):
@@ -644,9 +685,9 @@ class WrittenCalls:
         self._braces = (begun, i, depth, in_string, escaped)
         return None, in_string
 
-    def _tags(self, at: int, final: bool, sure: bool) -> Optional[tuple[int, list[dict[str, Any]]]]:
+    def _tags(self, at: int, final: bool, sure: bool, tag: Optional["re.Match[str]"] = None) -> Optional[tuple[int, list[dict[str, Any]]]]:
         buf = self._buf
-        m = _FUNCTION.match(buf, at)
+        m = tag or _FUNCTION.match(buf, at)
         name, args = (m.group(1) or m.group(2)).strip(), {}
         at, whole_tag = m.end(), "tool_call" in m.group(0)[:36]
         first = True
@@ -816,33 +857,43 @@ def declared_types(specs: Sequence[Mapping[str, Any]], schema: str = "parameters
     return lambda tool, key: types.get((tool, key))
 
 
-_TO_THE_END = r"(?:[^.:!?\n]|\.(?=\w))*"  # the dot of `core.py` does not end a sentence
-_WILL_LOOK = re.compile(
-    r"\b(?:let me|let's|I'll|I will|I need to|I'm going to|I am going to|ich (?:werde|muss)|lass mich)\b" + _TO_THE_END
-    + r"\b(?:search|look|find|check|read|load|open|dig|grep|query|inspect|introspect|trace|locate|suche|suchen|schau|schauen|lese|lesen|pr\u00fcfen|laden|\u00f6ffnen)\b"
-    + _TO_THE_END + r"[.:!\u2026\s]*$"
-    # Muse: "Found two of them in `exceptions.py` \u2014 now locating the third."
-    + r"|(?:\A|[.:!?\u2026]\s+|\s[\u2014\u2013-]\s)(?:now\s+)?(?:searching|looking|checking|reading|loading|opening|inspecting|tracing|locating|verifying|confirming|reproducing|isolating|running|adding|writing|editing|fixing|testing)\b"
-    + _TO_THE_END + r"[.:!\u2026\s]*$",
-    re.I,
-)
 SHORT_ANSWER = 60  # words. The real ones had 15 and 22 (Dec 25); an answer that says so at the end of a long text has answered something
+_ONLY_TELL = re.compile(  # in the question of the person
+    r"\b(?:only|just) (?:tell|say|explain|describe|answer)\b|\b(?:do not|don't|dont|never|without) (?:run|chang|edit|touch|start|execut|do)\w*|\b(?:run|change|edit|touch|do) nothing\b"
+    r"|\b(?:what|how|which|where|why)\b[^.?!\n]*\bwould you\b", re.I)
+_A_SHELL_BLOCK = re.compile(  # `run_command` alone on a line, the command in a block under it, and behind that nothing but a remark in brackets
+    r"^[ \t*_#>-]*`?run_command`?[ \t*_:]*\r?\n\s*```(?:bash|sh|shell|console)?[ \t]*\r?\n(?:(?!```).)+```\s*(?:[*_]*[(\[][^\n]*[)\]][*_]*\s*)?\Z", re.M | re.S)
 
 
-_BLOCK_AT_THE_END = re.compile(r"(?:\s|<br>)*```\w*[ \t]*\n(?:(?!```).)*\n[ \t]*```(?:\s|<br>)*\Z", re.S)
+_THE_CALL = re.compile(r"[ \t]*\n\s*(?:```|~~~|`?(?:[<\[{]|[\w.]+\())")  # code behind an announcement. Another one is the answer: "Let me look.", `heron-300`
 
 
-def only_said(text: str) -> bool:
-    """Whether an answer without a tool call only announces one, perhaps with the command in a code block behind it."""
-    said = _BLOCK_AT_THE_END.sub("", text).strip()
-    return len(said.split()) <= SHORT_ANSWER and bool(_WILL_LOOK.search(said))
+def only_said(text: str, asked: str = "", runs: bool = False) -> bool:
+    """Whether an answer without a tool call only announces one, perhaps with the command or the call as code behind it. If in doubt it is an
+    answer: of 43,873 short ones that we have kept, this holds for 54, and each of them breaks off there.
+
+    `asked`: what the person wanted. `runs`: the model can run commands."""
+    text = text.replace("<br>", " ").rstrip()
+    said = without_code(text).rstrip()
+    if "\n" in text[len(said) :] and not _THE_CALL.match(text, len(said)):
+        return False
+    return len(said.split()) <= SHORT_ANSWER and does_it_now(said, runs) and not _ONLY_TELL.search(asked)
+
+
+def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> bool:
+    """The same for a coding agent. It can also hold the command as text under the name of the tool. Seen on December 28, 2026: a run ended so
+    after nine seconds, with nothing done. It is asked once whether it meant a call."""
+    block = _A_SHELL_BLOCK.search(text) if known("run_command") else None
+    if block and does_it_now(text[: block.start()].rstrip().rpartition("\n")[2], True, True):
+        return not _ONLY_TELL.search(asked)
+    return only_said(text, asked, runs=True)
 
 
 def for_the_model(errors: Sequence[str], ran: int = 0) -> str:
     """What to say about calls that could not be read. `ran`: how many others of the same reply did."""
     why = "; ".join(dict.fromkeys(errors))
     if list(errors) == [ONLY_SAID]:
-        return f"Your last reply was no answer: {why}. Make the call now, or answer the question with what you have. {FORM}"
+        return f"If your last reply was meant as your answer, give it again as it is. But {why}. If you still want to look, make the call now. {FORM}"
     if list(errors) == [EMPTY]:
         return f"There is no answer yet: {why}. Make the next tool call, or answer with what you have. {FORM}"
     if ran:

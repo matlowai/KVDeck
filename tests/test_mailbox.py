@@ -218,8 +218,8 @@ def test_the_page_was_closed(k) -> None:
 # --- nothing is folded away ---
 
 def test_older_steps_are_shortened_and_it_stays(k) -> None:
-    long = call("run_command", command=f"{sys.executable} -c \"print('x y ' * 3000)\"")
-    sent = model(k, long, says(k, "And B", then=long), *[long] * 10, "Done.")
+    long = [call("run_command", command=f"{sys.executable} -c \"print('x y ' * 300{i})\"") for i in range(10)]  # the same one again and again would end the run
+    sent = model(k, long[0], says(k, "And B", then=long[1]), *long, "Done.")
     events, _ = go(k, compact_scope="tail", compact_high_water=6000)
     assert "EARLIER COMPLETED STEPS (FOLDED)" in sent[-1][1]["content"] and TASK in sent[-1][1]["content"]
     assert sum(len(HEAD.findall(str(m["content"]))) for m in sent[-1]) == 1 == sum(str(m["content"]).count("And B") for m in sent[-1])

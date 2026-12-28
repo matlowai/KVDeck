@@ -64,7 +64,7 @@ The opening check requires pi to report zero cached tokens on its first RPC call
 
 ## Turn budgets
 
-Studio coding and the coding A/B workbench allow 900 seconds per lane by default. Both accept a positive finite `timeout_s` and an optional `max_rounds`. In the JavaScript SDK these are `timeoutS` and `maxRounds`. Leave the round count unset for a time-only run. Set it explicitly to reproduce the older KVDeck round budget. Native pi uses its RPC deadline. It has no equivalent enforced round cap here.
+A request to the coding agent has no time limit unless one is set on the Settings page (`agent_minutes`) or named by the caller. The coding A/B workbench follows that setting and otherwise allows 900 seconds per lane, because both sides must have the same. Both accept a positive finite `timeout_s` and an optional `max_rounds`. In the JavaScript SDK these are `timeoutS` and `maxRounds`. Leave the round count unset for a time-only run. Set it explicitly to reproduce the older KVDeck round budget. Native pi uses its RPC deadline. It has no equivalent enforced round cap here.
 
 A KVDeck deadline stops new model requests and tool calls. The runner checks streamed events, bounds shell waits by the remaining time and reports `timed_out` separately from cancellation, the optional round cap and generation cutoffs. Timeouts are cooperative. In-progress synchronous operations and the final checkpoint can finish after the deadline. The latter defers its GPU synchronization on timeout. Review modified files before resuming an incomplete turn.
 

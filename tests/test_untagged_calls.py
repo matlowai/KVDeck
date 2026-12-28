@@ -47,16 +47,16 @@ def test_one_that_only_looks_runs_and_nothing_behind_it_is_shown(text: str, call
 
 
 @pytest.mark.parametrize("text", [
-    'I check it.\n\n`list_workspace_files(prefix="pelican/")`\n\nLet me run that now.',
-    'I check it.\n\n`list_workspace_files({"prefix": "pelican/"})`',
-    "I check it.\n- list_workspace_files(prefix='pelican/')\n",
-    'I check it.\n`list_workspace_files(prefix="pelican/")`\n`mem.search(query="door code", scope="workspace", top_k=10)`',
-    'I check it.\n`list_workspace_files(prefix="pelican/")`\nResult: a.py\nb.py\n\nSo there are two files, and neither of them has a code in it.',
+    'I\'ll check it.\n\n`list_workspace_files(prefix="pelican/")`\n\nLet me run that now.',
+    'I\'ll check it.\n\n`list_workspace_files({"prefix": "pelican/"})`',
+    "I'll check it.\n- list_workspace_files(prefix='pelican/')\n",
+    'I\'ll check it.\n`list_workspace_files(prefix="pelican/")`\n`mem.search(query="door code", scope="workspace", top_k=10)`',
+    'I\'ll check it.\n`list_workspace_files(prefix="pelican/")`\nResult: a.py\nb.py\n\nSo there are two files, and neither of them has a code in it.',
 ])
 @pytest.mark.parametrize("step", STEPS)
 def test_a_call_as_code_at_the_end_runs(text: str, step: int) -> None:
     """Real ones of December 27, 2026: the chat announced its first step in this way and was over."""
-    assert read(text, step) == ([LIST], [], "I check it.")
+    assert read(text, step) == ([LIST], [], "I'll check it.")
 
 
 @pytest.mark.parametrize(("line", "arguments"), [
@@ -65,7 +65,7 @@ def test_a_call_as_code_at_the_end_runs(text: str, step: int) -> None:
     ('mem.search(query="\\d+(x)")', {"query": "\\d+(x)"}),
 ])
 def test_what_stands_in_its_brackets(line: str, arguments: dict[str, Any]) -> None:
-    assert read(f"`{line}`", 1000)[0] == [{"name": "mem.search", "arguments": arguments}]
+    assert read(f"I'll search for it.\n`{line}`", 1000)[0] == [{"name": "mem.search", "arguments": arguments}]
 
 
 @pytest.mark.parametrize("text", [
@@ -87,21 +87,21 @@ def test_code_that_is_part_of_a_text_stays_text(text: str, step: int) -> None:
 
 
 def test_an_earlier_answer_with_such_a_call_stays_as_it_was() -> None:
-    said = 'I check it.\n\n`list_workspace_files(prefix="pelican/")`\n\nLet me run that now.'
+    said = 'I\'ll check it.\n\n`list_workspace_files(prefix="pelican/")`\n\nLet me run that now.'
     assert without_made_up(said) == said
     assert LEFT_OUT in without_made_up(said.replace("Let me run that now.", "Result: a.py"))
 
 
 @pytest.mark.parametrize(("text", "why"), [
     ("I look.\n\n`bash`:\n```\ngit log\n```\n\n`bash`:\n```\ngrep x\n```\n\n**Round 10**\n\nThe full suite passes.", MADE_UP),
-    ('I look.\n\n`edit`:\n```json\n{"path": "a.py", "old_text": "x", "new_text": "y"}\n```\n', OWN_FORM),
+    ('Let me look.\n\n`edit`:\n```json\n{"path": "a.py", "old_text": "x", "new_text": "y"}\n```\n', OWN_FORM),
     ('I look.\n`edit_file`\n\n* {"path": "a.py", "old_text": "x", "new_text": "y"}\n\n*{"ok": true}\nAll tests pass.', MADE_UP),
     ("I look.\n`run_command`\n```bash\npytest -q\n```\n```\n3 passed\n```\nDone.", MADE_UP),
 ])
 @pytest.mark.parametrize("step", STEPS)
 def test_one_that_changes_something_never_runs(text: str, why: str, step: int) -> None:
     calls, errors, shown = read(text, step)
-    assert not calls and errors in ([why], [OWN_FORM]) and shown == "I look."
+    assert not calls and errors in ([why], [OWN_FORM]) and shown in ("I look.", "Let me look.")
     if why == OWN_FORM:  # asked for before: with nothing behind it, it may be meant as text
         assert read(text, step, "once_more") == ([], [], text.strip())
     else:

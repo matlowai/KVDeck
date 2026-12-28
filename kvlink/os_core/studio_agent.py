@@ -47,7 +47,6 @@ from .what_happened import WhatHappened
 SWITCH = "KVDECK_CHAT_AGENT"
 OLDER = ("old", "terminal")
 TALKS = "studio_talks.jsonl"  # beside the talks of the older agent: which of Studio's conversations were held in the terminal, and when
-NO_END_S = 7 * 86_400.0  # `-p` has no clock, and the kernel wants a number. A socket takes at most 24 days
 # The names of the tools as `--tools` and `--mode json` have had them, and what does the same here.
 GROUPS = {
     "read": ("read_file", "list_files", "grep_code", "mem_search"), "write": ("write_file",), "edit": ("edit_file",), "bash": ("run_command", "terminal"),
@@ -356,7 +355,7 @@ class StudioAgent:
         may_ask = k.config_store.get("agent_commands") == "ask"
 
         def work() -> None:
-            with stopping.belongs_to(answer) if self.person else contextlib.nullcontext():
+            with stopping.belongs_to(answer):  # its connections too, or a server that only keeps the line open would hold up the first Ctrl+C
                 answers()
 
         def answers() -> None:
@@ -364,7 +363,7 @@ class StudioAgent:
                 with self.lines.begin(answer, question, "coding_agent") as line:
                     try:
                         for event in k.run_coding_agent_turn(
-                            question, thread_id=tid, max_tokens=max_tokens, timeout_s=NO_END_S, auto_approve_writes=not self.person,
+                            question, thread_id=tid, max_tokens=max_tokens, auto_approve_writes=not self.person,
                             auto_approve_commands=not may_ask and not self.person, interactive_approvals=may_ask or self.person,
                             only_tools=self.only, project_notes=self._notes,
                         ):
@@ -489,8 +488,7 @@ class StudioAgent:
 
         def stop() -> None:
             seen.stopped = True
-            if self.person:
-                answer.stop()
+            answer.stop()
             if (runner := seen.runner or k._active_coding_runners.get(tid)) is not None:
                 runner.abort()
 
@@ -541,7 +539,7 @@ class _Told:
             self.done.takes(ev)
             ev["result"] = _as_before(str(data.get("tool") or ""), ev["result"], self.root)
             self.results.append(ev["result"])
-        elif name == "context_relief" and (text := data.get("text") or data.get("action") in ("left_out", "changed_elsewhere") and data.get("honest_label")):
+        elif name == "context_relief" and (text := data.get("text") or (data.get("action") in ("left_out", "changed_elsewhere") or data.get("first")) and data.get("honest_label")):
             ev.update(type="card_full", text=text)
         if (tool := ev.get("tool")) in _TOOLS:
             ev.update(tool=_TOOLS[tool], studio_tool=tool)

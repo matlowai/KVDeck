@@ -187,6 +187,7 @@ class Terminal(Session):
         self.typed_by, self.typed_at = "", 0.0  # the agent that typed here last
         self.allowed: set[str] = set()  # agents that may use this terminal of the person
         self.read_at: dict[str, int] = {}  # how far each agent has read
+        self.seen_to: dict[str, int] = {}  # the same, with a last line that had not ended yet
         self.sets: dict[str, str] = {}  # variables that agents have set here
         self.half = ""  # a line of an agent that is not finished
         self.moves = False  # the line of an agent that runs now goes to another folder at its end

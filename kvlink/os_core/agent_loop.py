@@ -39,13 +39,12 @@ from .tool_repair import (
     PerModelEditFormatRouter,
     _apply_patch_to_hunk_pair,
     deterministic_repair_arguments,
-    extract_leaked_invoke_blocks,
     repair_with_sidecar,
 )
 from .tools import FileNotLoaded, normalize_cosmetic_aliases
 from .what_happened import WhatHappened
 
-_TOOL_FENCE_RE = re.compile(r"```tool_call\s*(.*?)\s*```", re.S | re.I)
+_TOOL_FENCE_RE = re.compile(r"^```tool_call\s*((?:(?!```).)*?)\s*```(?=\s*(?:```tool_call|\Z))", re.S | re.I | re.M)  # it counts only at the end
 _PATCH_TAG_RE = re.compile(r"<patch>\s*(.*?)\s*</patch>", re.S | re.I)
 _SEARCH_REPLACE_RE = re.compile(
     r"(?:(?:FILE|PATH)\s*:\s*(?P<path>[^\r\n]+)\r?\n)?<<<+\s*SEARCH\r?\n(?P<old>.*?)\r?\n===+\r?\n(?P<new>.*?)\r?\n>>>+\s*REPLACE",
@@ -53,10 +52,16 @@ _SEARCH_REPLACE_RE = re.compile(
 )
 
 
+def _patches(text: str) -> list["re.Match[str]"]:
+    """The `<patch>` blocks of a reply, without those that stand in code: they are quoted."""
+    seen = written_calls.without_code(text) if "<patch>" in text.lower() else ""
+    return [m for m in _PATCH_TAG_RE.finditer(text) if seen[m.start()] == "<"] if seen else []
+
+
 def parse_patch_blocks(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     """Parse `<patch>...</patch>` blocks into `edit`/`write` tool calls, returning `(calls, errors)` for R4 fallback."""
     raw = str(text or "")
-    matches = list(_PATCH_TAG_RE.finditer(raw))
+    matches = _patches(raw)
     calls: list[dict[str, Any]] = []
     errors: list[str] = []
 
@@ -183,10 +188,9 @@ def parse_tool_calls(
     text: str,
     *,
     include_patch_fallback: bool = True,
-    include_invoke_fallback: bool = True,
     specs: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Extract structured tool calls from a reply (see `written_calls`), ```tool_call, `<patch>`, or leaked `<invoke>` blocks."""
+    """Extract structured tool calls from a reply (see `written_calls`), ```tool_call or `<patch>` blocks."""
     raw = str(text or "")
     names = {str(s.get("name")) for s in specs}
     calls, _errors, _shown = written_calls.read_reply(raw, names.__contains__, written_calls.declared_types(specs))
@@ -210,20 +214,16 @@ def parse_tool_calls(
             if name and isinstance(args, dict):
                 calls.append({"name": name, "arguments": args})
 
-    if not calls and include_patch_fallback and _PATCH_TAG_RE.search(raw):
-        patch_calls, _errs = parse_patch_blocks(raw)
-        calls.extend(patch_calls)
-    if not calls and include_invoke_fallback and "<invoke" in raw.lower():
-        for inv in extract_leaked_invoke_blocks(raw):
-            if inv.tool_name:
-                calls.append({"name": inv.tool_name, "arguments": dict(inv.arguments)})
+    if not calls and include_patch_fallback:
+        calls.extend(parse_patch_blocks(raw)[0])
     return calls
 
 
 def without_calls(text: str) -> str:
     """What a reply says besides its tool calls. A model that reads such a call in the conversation copies it."""
-    for call in (_TOOL_FENCE_RE, _PATCH_TAG_RE):
-        text = call.sub("", text)
+    for patch in reversed(_patches(text)):
+        text = text[: patch.start()] + text[patch.end() :]
+    text = _TOOL_FENCE_RE.sub("", text)
     return written_calls.read_reply(text)[2].strip()
 
 
@@ -236,7 +236,7 @@ def _detect_r4_parse_errors(text: str, parsed_calls: list[dict[str, Any]], names
     unread = written_calls.read_reply(raw, names.__contains__)[1]
     if unread or _TOOL_FENCE_RE.search(raw):
         errors.append(f"A tool call could not be read, so it did not run: {'; '.join(unread) or 'its JSON is invalid or has no name'}.")
-    if _PATCH_TAG_RE.search(raw):
+    if _patches(raw):
         _pc, perrs = parse_patch_blocks(raw)
         errors.extend(perrs or ["Found <patch> block but no valid hunk could be parsed."])
     return errors
@@ -1153,7 +1153,7 @@ class AgentLoop:
                             return
                         if ev_type == "content":
                             content_parts.append(str(ev.get("delta") or ""))
-                            ev = {**ev, "delta": notes.feed(for_person.feed(content_parts[-1]))}
+                            ev = {**ev, "delta": notes.feed((for_person.quote if ev.get("quoted") else for_person.feed)(content_parts[-1]))}
                             shown_parts.append(ev["delta"])
                             if for_person.ended_at is not None:  # the calls before it run, and their real results come next
                                 if ev["delta"]:
@@ -1229,13 +1229,14 @@ class AgentLoop:
                     break
                 raw_reply = "".join(content_parts)[: for_person.ended_at]
                 if for_person.without_a_mark:  # the next request shows it as it should be written, or the model goes on without a mark
-                    raw_reply = "\n\n".join(filter(None, ("".join(shown_parts).strip(), *(written_calls.as_asked(c) for c in for_person.calls))))
+                    raw_reply = "\n\n".join(filter(None, ("".join(shown_parts).strip("\n"), *(written_calls.as_asked(c) for c in for_person.calls))))
                 final_text = raw_reply
                 if broke:  # no tool call of half an answer runs
                     final_text = f"{without_calls(raw_reply)}\n\n{broke}".lstrip()
                     break
-                calls = native_calls or parse_tool_calls(raw_reply, include_patch_fallback=True, specs=specs)
-                r4_errors = _detect_r4_parse_errors(raw_reply, calls, {str(s.get("name")) for s in specs}) if not native_calls else []
+                as_read = for_person.as_read(raw_reply)
+                calls = native_calls or parse_tool_calls(as_read, include_patch_fallback=True, specs=specs)
+                r4_errors = _detect_r4_parse_errors(as_read, calls, {str(s.get("name")) for s in specs}) if not native_calls else []
                 own = [e for e in for_person.errors if e in (written_calls.OWN_FORM, written_calls.MADE_UP)] if not calls else []
                 if own:  # what the person has read of this reply is all that stays of it
                     raw_reply = final_text = "".join(shown_parts).strip()
@@ -1273,7 +1274,7 @@ class AgentLoop:
                     continue
 
                 empty = not raw_reply.strip() and not calls and not r4_errors
-                again = empty and empties < MOST_REFUSALS or not (empty or calls or r4_errors or only_said) and written_calls.only_said(raw_reply)
+                again = empty and empties < MOST_REFUSALS or not (empty or calls or r4_errors or only_said) and written_calls.only_said(raw_reply, active_prompt, runs=True)
                 if again and may_go_on and not why_last and self.openai_tool_schemas():
                     empties += empty
                     only_said = only_said or not empty  # asked for once in an answer: it may be meant as it stands

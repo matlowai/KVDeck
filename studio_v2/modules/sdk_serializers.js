@@ -158,7 +158,7 @@ export function serializeAbRun(opts = {}) {
     target: opts.target ?? "both",
     execution_mode: opts.execution_mode !== undefined ? opts.execution_mode : (opts.executionMode ?? null),
     max_rounds: opts.max_rounds !== undefined ? opts.max_rounds : (opts.maxRounds ?? null),
-    timeout_s: opts.timeout_s !== undefined ? opts.timeout_s : (opts.timeoutS ?? 900),
+    timeout_s: opts.timeout_s !== undefined ? opts.timeout_s : (opts.timeoutS ?? null),
     max_tokens: normalizeMaxTokens(maxTokens),
   };
 }

@@ -203,7 +203,6 @@ from kvlink.studio.working_memory import WorkingMemoryBoard
 from kvlink.studio.agent_policy import (
     CONTEXT_COMPACT_HIGH_WATER,
     DEFAULT_CODING_MAX_TOKENS,
-    DEFAULT_TURN_TIMEOUT_S,
     KVOS_CONTEXT_WINDOW,
     CodingAgentRunner,
     DEFAULT_CONTEXT_MODE,
@@ -213,6 +212,7 @@ from kvlink.studio.agent_policy import (
     validate_context_mode,
 )
 
+A_YES_WAITS_S = 900.0  # so long an agent waits for the person's yes. Then it goes on without it and says so, else a run that nobody watches would stand still for ever
 MAX_APPLY_IDS: int = 12
 MAX_SUBDOC_READ_BYTES: Optional[int] = None
 MAX_SUBDOC_OUTPUT_CHARS: Optional[int] = None
@@ -2666,6 +2666,10 @@ class StudioKernel:
         self.emit("agent_abort_requested", {"thread_id": tid})
         return {"ok": True, "thread_id": tid, "aborted": True}
 
+    def agent_limit_s(self) -> Optional[float]:
+        """The longest time for one request to the coding agent, as the person has set it. None: there is no limit."""
+        return self.config_store.get("agent_minutes") * 60.0 or None
+
     def run_coding_agent_turn(
         self,
         message: str,
@@ -2674,7 +2678,7 @@ class StudioKernel:
         session_id: Optional[str] = None,
         context_mode: Optional[str] = None,
         max_rounds: Optional[int] = None,
-        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+        timeout_s: Optional[float] = None,
         max_tokens: int = DEFAULT_CODING_MAX_TOKENS,
         n_ctx: int = KVOS_CONTEXT_WINDOW,
         compact_high_water: int = CONTEXT_COMPACT_HIGH_WATER,
@@ -2687,6 +2691,7 @@ class StudioKernel:
         project_notes: "str | Callable[[], str]" = "",
     ) -> Iterator[tuple[str, dict[str, Any]]]:
         """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode. `gate`: who decides instead of the person.
+        `timeout_s`: the longest time for it. None: what the person has set, and as shipped that is no limit.
         `only_tools`: no other one runs, whatever the model calls. `project_notes`: what the project says to agents, for the model (`agent_policy.ProjectNotes`)."""
         self._locks_go_along()
         eff_mode = (
@@ -2730,7 +2735,7 @@ class StudioKernel:
             thread_id=str(tid or ""),
             mode=eff_mode,
             max_rounds=max_rounds,
-            timeout_s=timeout_s,
+            timeout_s=self.agent_limit_s() if timeout_s is None else timeout_s,
             n_ctx=n_ctx,
             compact_high_water=compact_high_water,
             compact_scope=compact_scope,
@@ -14037,7 +14042,7 @@ class StudioKernel:
         arguments: dict[str, Any],
         actor: str = "agent",
         wait_for_approval: bool = True,
-        approval_timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+        approval_timeout_s: float = A_YES_WAITS_S,
         webmcp_timeout_s: float = 12.0,
         view: Optional[CallerView] = None,
         owner_id: Optional[str] = None,
@@ -14840,7 +14845,7 @@ class StudioKernel:
         tool_name: str,
         arguments: Mapping[str, Any],
         *,
-        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+        timeout_s: float = A_YES_WAITS_S,
     ) -> bool:
         """Route a Coding Agent or External MCP tool call cleanly through `#approval-chrome`."""
         if (run := self.agent_runs.current()) is not None and run.gate is not None:
@@ -17102,7 +17107,7 @@ class StudioKernel:
                                     session_id=session_id,
                                 )
                             self.perf.update_stream(stream_req_id, tokens=stream_tok_chunks)
-                            shown = call_filter.feed(delta_txt)
+                            shown = (call_filter.quote if ev.get("quoted") else call_filter.feed)(delta_txt)
                             if shown:
                                 if not content_acc and shown_rounds:
                                     yield ("content", {"delta": "\n\n"})
@@ -17222,7 +17227,7 @@ class StudioKernel:
                         unread = [written_calls.IN_THINKING]
                     own, asked_before = {written_calls.OWN_FORM, written_calls.MADE_UP} & set(unread), own_form
                     own_form = bool(own) or own_form
-                    if enable_tools and not calls and not unread and not only_said and written_calls.only_said("".join([*content_acc, tail])):
+                    if enable_tools and not calls and not unread and not only_said and written_calls.only_said("".join([*content_acc, tail]), cleaned_msg):
                         unread, only_said = [written_calls.ONLY_SAID], True  # asked for once in an answer: it may be meant as it stands
                     ask_again = bool(unread) and not calls and not last_round and not round_stats.get("cutoff") and not (own and asked_before)
                     if not enable_tools and (calls or unread):

@@ -5,6 +5,7 @@ last request, without tools: it answers with what it has and says what is missin
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any, Iterable, Mapping
@@ -41,6 +42,10 @@ def _steady(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_steady(v) for v in value]
     return _TOOK.sub("", value) if isinstance(value, str) else value
+
+
+def hash_of(value: Any) -> str:
+    return hashlib.sha256(json.dumps(_steady(value), sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()
 
 
 class Repeats:

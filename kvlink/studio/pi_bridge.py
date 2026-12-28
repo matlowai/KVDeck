@@ -395,7 +395,7 @@ class PiRpcSession:
         *,
         timeout_s: float = 900.0,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Send a prompt to the live `pi` RPC session and yield normalized coding-agent events."""
+        """Send a prompt to the live `pi` RPC session and yield normalized coding-agent events. Only a comparison does, and names the time of both sides."""
         self.start()
         self._turn_counter += 1
         req_id = f"prompt_{self._turn_counter}_{uuid.uuid4().hex[:6]}"

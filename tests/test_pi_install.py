@@ -30,7 +30,7 @@ class PiSelectionTests(unittest.TestCase):
         self.link.symlink_to(self.bin)
         self.enterContext(patch.dict(os.environ, KVLINK_PI_ROOTS=str(self.pkg)))
         self.enterContext(patch("kvlink.studio.coding_ab.detect_pi_binary", return_value={"available": False}))
-        self.kernel = SimpleNamespace(workspace_root=self.root, state_dir=self.root / "state",
+        self.kernel = SimpleNamespace(agent_limit_s=lambda: None, workspace_root=self.root, state_dir=self.root / "state",
                                       adapter=SimpleNamespace(base_url="http://127.0.0.1:8010"),
                                       on_other_server=[], local_work=LocalWork(lambda: None))
 

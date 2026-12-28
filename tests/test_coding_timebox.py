@@ -29,13 +29,14 @@ class CodingTimeboxTests(unittest.TestCase):
         def stream(**kwargs):
             nonlocal n
             n += 1
-            yield {"type": "content", "delta": TOOL if n <= 64 else "Finished"}
+            tool = TOOL.replace("{}", '{"limit": %d}' % n)  # another one each time: the same one three times over is told to stop
+            yield {"type": "content", "delta": tool if n <= 64 else "Finished"}
             yield {"type": "done", "completion_tokens": 8, "finish_reason": "stop"}
 
         self.adapter.stream_completion = stream
         runner = CodingAgentRunner(self.k)
         self.assertIsNone(runner.max_rounds)
-        self.assertEqual(runner.timeout_s, 900)
+        self.assertIsNone(runner.timeout_s)
         receipt = list(runner.run("Continue"))[-1][1]
         self.assertEqual(receipt["rounds"], 65)
         self.assertTrue(receipt["ok"])

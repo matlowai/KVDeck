@@ -61,7 +61,7 @@ What counts as "as good" was written down before the first answer: the whole 95%
 | 10 tasks in which we had found something, twice each | 10 of 20 | 12 of 20 |
 | 10 tasks that had been solved, twice each | 20 of 20 | 20 of 20 |
 
-Two of the three tasks with the note, and the one with the written command, were solved by the old version too. So that was mostly chance, and we had been too quick to name a cause. The limit cost one task of the five that kept failing. The other four are too hard for this model, even with more than an hour. The repairs come all the same, because the limit had no reason and the note was wrong. They are being checked now.
+Two of the three tasks with the note, and the one with the written command, were solved by the old version too. So that was mostly chance, and we had been too quick to name a cause. The limit cost one task of the five that kept failing. The other four are too hard for this model, even with more than an hour. The repairs come all the same, because the limit had no reason and the note was wrong. They are in KVDeck since December 28.
 
 **Does it matter that somebody loads the right files first?** We gave the same work once more with nothing loaded, so that the model had to find its files with KVDeck's search.
 

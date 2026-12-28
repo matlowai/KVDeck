@@ -121,6 +121,7 @@ export function createSettingsModalController({
       </div>
 
       <div id="set-agent-commands-row" class="setting-row" hidden></div>
+      <div id="set-agent-minutes-row" class="setting-row" hidden></div>
       <div id="set-first-place-row" class="setting-row" hidden></div>
       <div id="set-loop-breaker-mode-row" class="setting-row" hidden></div>
       <div id="set-sampling" class="subcard" hidden></div>
@@ -204,6 +205,7 @@ export function createSettingsModalController({
     renderModelSampling(host.querySelector("#set-sampling"), showToast);
     renderSwitches(host.querySelector("#set-switches"), requestJson, showToast);
     renderChoiceRow(host.querySelector("#set-agent-commands-row"), "agent_commands");
+    renderNumberRow(host.querySelector("#set-agent-minutes-row"), "agent_minutes");
     renderChoiceRow(host.querySelector("#set-first-place-row"), "first_place");
     renderChoiceRow(host.querySelector("#set-loop-breaker-mode-row"), "loop_breaker_mode");
 
@@ -316,6 +318,37 @@ export function createSettingsModalController({
           row.querySelector("select").focus();
         } catch (err) {
           ev.target.value = now;
+          showToast(`Not saved: ${err.message}`, true);
+        }
+      });
+    };
+    try {
+      show(await requestJson("/api/studio/config"));
+    } catch {
+      // without the settings the row stays hidden
+    }
+  }
+
+  /** The same for a number. An empty field is 0. */
+  async function renderNumberRow(row, key) {
+    const id = `set-${key.replaceAll("_", "-")}`;
+    const show = (config) => {
+      const field = (config.schema || []).find((f) => f.key === key);
+      if (!field) return;
+      const now = config.values[key];
+      row.innerHTML = `
+        <div>
+          <label class="setting-row-title" for="${id}">${escapeHtml(field.label)}</label>
+          <div class="setting-row-desc">${escapeHtml(field.description)}</div>
+        </div>
+        <span style="flex:0 0 auto;"><input id="${id}" class="input input-sm" type="number" inputmode="decimal" min="${field.min ?? 0}" step="any" style="width:6em; min-width:0;"
+          placeholder="none" value="${now || ""}" /> ${escapeHtml(field.unit || "")}</span>`;
+      row.hidden = false;
+      row.querySelector("input").addEventListener("change", async (ev) => {
+        try {
+          show(await requestJson("/api/studio/config", { method: "POST", body: { [key]: Number(ev.target.value || 0) } }));
+        } catch (err) {
+          ev.target.value = now || "";
           showToast(`Not saved: ${err.message}`, true);
         }
       });

@@ -44,7 +44,7 @@ from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.web_server import WebServer
 from kvlink.studio import cloud_chat, definitions, first_place, going_on, loading, old_answers, second_look, second_try, servers, stopping, talks, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
-from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, DEFAULT_TURN_TIMEOUT_S, KVOS_CONTEXT_WINDOW
+from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
 from kvlink.studio.catalog import QueryPlanError
 from kvlink.studio.cuts import CutPartRefused, CutUnclear
@@ -5758,7 +5758,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 thread_id=body.get("thread_id"),
                 context_mode=body.get("context_mode"),
                 max_rounds=body.get("max_rounds"),
-                timeout_s=body.get("timeout_s", DEFAULT_TURN_TIMEOUT_S),
+                timeout_s=body.get("timeout_s"),
                 max_tokens=int(body.get("max_tokens") or getattr(self.kernel, "default_max_tokens", DEFAULT_CODING_MAX_TOKENS)),
                 n_ctx=int(body.get("n_ctx") or KVOS_CONTEXT_WINDOW),
                 compact_high_water=body.get("compact_high_water", CONTEXT_COMPACT_HIGH_WATER),
@@ -5785,7 +5785,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 target=str(body.get("target") or "both"),
                 execution_mode=body.get("execution_mode"),
                 max_rounds=body.get("max_rounds"),
-                timeout_s=body.get("timeout_s", DEFAULT_TURN_TIMEOUT_S),
+                timeout_s=body.get("timeout_s"),
                 max_tokens=int(body.get("max_tokens") or 262144),
             ):
                 self._send_sse(ev_name, payload)

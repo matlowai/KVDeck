@@ -27,13 +27,34 @@ export function thinkTitle(turn, now = Date.now()) {
   return turn.thinkMs && turn.timed === turn.think ? `Thought for ${lasted(turn.thinkMs)}` : "Thinking";
 }
 
+const QUIET_MS = 60_000; // a graphics card gives a first word within seconds, and a model that thinks or writes gives several in each
+
+/** Something has come for this answer. `runs`: a step has begun, and until its result nobody waits for the model. */
+export function heard(turn, runs, now = Date.now()) {
+  turn.heardAt = now;
+  turn.runs = runs;
+}
+
+/** Nothing comes from the model server. A server can keep the line open without a word, so this is the only sign of it. */
+function quietLine(turn, now) {
+  const since = turn.heardAt; // set too when it was asked
+  if (!turn.streaming || turn.runs || !since || now - since < QUIET_MS) return "";
+  const at = new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `Nothing has come from the model server since ${at} (${lasted(now - since)}). It can take that long to read a long text. Stop ends it.`;
+}
+
 /** The line below: only while there is nothing else to see. */
 export function waitLine(turn, now = Date.now(), asks = 0) {
   if (asks) return "It waits for your answer to the question below.";
+  const quiet = quietLine(turn, now);
+  if (quiet) return quiet;
   if (thinks(turn)) return "";
   if (turn.doing === "write") return `${turn.answerWith || "It"} is writing…`;
   return `Waiting for the first word · ${lasted(now - (turn.askedAt || now))}`;
 }
+
+/** The coding agent repeats itself. It says what KVDeck does about it now, so it goes when the answer ends. */
+export const circleLine = (turn) => (turn.streaming && turn.circle) || "";
 
 /** More words. After a step of an agent they begin a new paragraph, unless they go on with a sentence that the step cut in two. */
 export function addWords(turn, part, words) {

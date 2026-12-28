@@ -8,14 +8,15 @@
 
     *pelican/__init__.py
 
-Or the call stands on a line as code, and the answer ends there: `list_workspace_files(prefix="pelican/")`, "Let me run that now." The person
-then waits for something that never comes (10 of 35,141 answers in our trials, most of them the first one of a conversation).
+Or the call stands on a line as code, and the answer ends there: "I'll list the folder first.", `list_workspace_files(prefix="pelican/")`. The
+person then waits for something that never comes (10 of 35,141 answers in our trials, most of them the first one of a conversation). All ten said
+in front of it that they do it now. Without that it is an answer to "how do I call it?".
 
 Used through `written_calls.WrittenCalls`. A tool that only reads, lists or searches runs. For any other the model is asked to write the
 call properly: nothing is changed on such a reading. What stands behind the call is never shown and never sent on.
 
-A text that only speaks of a tool stays text: the name must stand alone on its line, the fields must fit, and in a code block, which is how
-an example is written, it counts only if nothing or a made-up result follows.
+A text that only speaks of a tool stays text: the name must stand alone on its line, the fields must fit, and nothing that stands in code itself
+counts (`InCode`). Under a name, a code block with its fields counts only if nothing or a made-up result follows.
 """
 from __future__ import annotations
 
@@ -64,6 +65,112 @@ _LAST_WORDS = 80  # characters of one line behind a call as code, as in "Let me 
 _TELLS = 60  # characters behind a block that say whether a result or a sentence follows
 
 
+_INDENTED = re.compile(r" {4}| {0,3}\t|[ \t]*>")
+_TICKS = re.compile("`+")
+_FENCE = re.compile(r"[ \t]*(?:(?:[-*+\u2022]|\d{1,3}[.)])[ \t]+)?(`{3,}|~{3,})(.*)")
+
+
+# Blocks that others are written into, as a README with its commands. In a ```python block a second ```python is one whose end was forgotten.
+_HOLDS = ("", "markdown", "md", "mdx", "text", "txt", "plaintext")
+
+
+class InCode:
+    """Follows a text as it comes in, in pieces of any size, and says whether its end stands in code. What a model quotes stands there.
+
+    Code is a block between ``` or ~~~, a line that is indented by four or begins with `>`, and what stands between backticks. In 59,265 different
+    kept answers no mark of a call stood in any of these (December 28, 2026). For the few that we knew before, see `WrittenCalls._quoted`."""
+
+    def __init__(self) -> None:
+        self.line = ""  # the last one, as far as it has come
+        self.before = ""  # the last whole one that was not empty
+        self._fences: tuple[tuple[str, bool], ...] = ()  # what ends each block that is open, and whether it can hold others (`_HOLDS`)
+        self._ticks = ""  # what ends the markup between backticks that goes on in this line
+        self._seen = (0, "")  # of this line: how much is looked through, and the backticks that are open there
+
+    def feed(self, text: str) -> None:
+        *whole, self.line = (self.line + text).split("\n")
+        for line in whole:
+            fences = self._blocks(line)
+            self._fences, self._ticks = fences, "" if self._fences or fences else self._goes_on(line)
+            self.before = line.strip() or self.before
+        if whole:
+            self._seen = (0, self._ticks)
+
+    def fence(self) -> str:
+        """The signs that end the innermost block which is open here, or ""."""
+        return (self._blocks(self.line) or (("",),))[-1][0]
+
+    def __bool__(self) -> bool:
+        if _INDENTED.match(self.line) or self.fence():
+            return True
+        if self._fences:
+            return False
+        at, ticks = self._seen
+        for run in _TICKS.finditer(self.line, at):
+            now = "" if run[0] == ticks else ticks or run[0]
+            if run.end() == len(self.line):  # it can grow
+                return bool(now)
+            self._seen, ticks = (run.end(), now), now
+        self._seen = (len(self.line), ticks)
+        return bool(ticks)
+
+    def _blocks(self, line: str) -> tuple[tuple[str, bool], ...]:
+        """The blocks that are open behind this line."""
+        mark, here = _FENCE.match(line), self._fences
+        if not mark or mark[1][0] == "`" and "`" in mark[2] or not here and self._ticks:
+            return here
+        word = mark[2].strip()
+        if here and not (mark[1].startswith(here[-1][0]) and (not word or here[-1][1] and " " not in word)):
+            return here
+        return here[:-1] if here and not word else (*here, (mark[1], word.lower() in _HOLDS))
+
+    def _goes_on(self, line: str) -> str:
+        """The backticks that are still open in the next line: only with markup behind them, for one can be a slip, and never over an empty line."""
+        if not line.strip():
+            return ""
+        ticks, behind = self._ticks, "<"
+        for run in _TICKS.finditer(line):
+            ticks, behind = "" if run[0] == ticks else ticks or run[0], behind if ticks else line[run.end() :].lstrip()
+        return ticks if behind[:1] in "<[{" else ""
+
+
+def without_code(text: str) -> str:
+    """The text with a blank for each sign in code, so that all others stay where they are."""
+    code, out = InCode(), []
+    for piece in re.split(r"(\n|`+)", text):
+        quoted = bool(code)
+        code.feed(piece)
+        out.append(piece if piece == "\n" or not (quoted or code) else " " * len(piece))
+    return "".join(out)
+
+
+# "Let me look at the tests:", "I'll run it now.", "Now reading core.py." Not "First I'll run the tests." or "Testing it takes long.": those are answers.
+_LOOKING = r"(?:look|search|(?:re-?)?read|check|find|open|list|load|inspect|introspect|examin|trac|locat|grep|dig|quer|view)\w*"
+_RUNNING = r"(?:(?:re-?)?run|verif|confirm|test|reproduc|investigat|double-check)\w*"
+_LEAD = r"(?:(?:now|so|first|ok(?:ay)?|alright|good|great|actually|and|but)\b[,.]?\s+)*"
+_AS_YET = r"(?:(?:now|first|just|also|quickly|actually|(?:start|begin) (?:by|with))\s+)*"
+_DOES_IT = {runs: re.compile(
+    rf"{_LEAD}(?:(?P<let>let me)\s+{_AS_YET}{verb}|(?P<will>I'll|I will|I'm going to|I am going to|I need to)\s+{_AS_YET}{verb}|(?=\w+ing\b){verb})\b(?! (?:no|nothing|none|neither)\b)", re.I,
+) for runs, verb in ((False, _LOOKING), (True, f"(?:{_LOOKING}|{_RUNNING})"))}
+_NOW = re.compile(r"(?<!from )\b(?:now|before answering)\b", re.I)
+_IF_YOU = re.compile(r"\b(?:until|unless|if|once|when|whenever|after|before|as soon as) you\b", re.I)
+
+
+def does_it_now(said: str, runs: bool = False, call_follows: bool = False) -> bool:
+    """Whether a text ends by saying that the model looks something up now, or, with `runs`, that it runs something. If in doubt: no.
+
+    `call_follows`: something that looks like the call stands behind it. Then "I'll list the folder first." is enough."""
+    sentences = re.split(r"(?<=[.!?:\u2026])\s+|\n+|\s[\u2014\u2013-]\s", said.strip())
+    for last in sentences if call_follows else sentences[-1:]:
+        does = _DOES_IT[runs].match(last)
+        if not does or last.endswith("?") or _IF_YOU.search(last):
+            continue
+        now = _NOW.search(last)
+        if does["let"] or does["will"] and (call_follows or now) or now and (now.start() == 0 or not last[now.end() :].strip(".:!\u2026")):
+            return True
+    return False
+
+
 class _Wait(Exception):
     """More text has to come first."""
 
@@ -75,10 +182,9 @@ class Untagged:
 
     def __init__(self, known: Callable[[str], bool], wants: Callable[[str, str], Optional[str]], once_more: bool = False) -> None:
         self._known, self._wants, self._again = known, wants, once_more
-        self._held, self._begins, self._fences = "", True, 0
+        self._held, self._begins, self._code = "", True, InCode()
         self._scan: tuple[int, int, int, bool, bool] = (-1, 0, 0, False, False)
         self._shown_as_code = False  # a call as code was part of the text: then so are those behind it
-        self._marked = False  # the last line was nothing but a mark
         self.passed = 0  # characters that were let through
         self.call: Optional[dict[str, Any]] = None  # one that may run
         self.over = False  # a call was found, and nothing behind it counts
@@ -91,7 +197,7 @@ class Untagged:
         out = ""
         while self._held and not self.over:
             line_ends = self._held.find("\n") + 1
-            if self._begins and self._fences % 2 == 0:
+            if self._begins and not self._code and not _INDENTED.match(self._held):
                 try:
                     n = self._call(final)
                 except _Wait:
@@ -113,11 +219,8 @@ class Untagged:
         out, self._held = self._held[:n], self._held[n:]
         self.passed += len(out)
         self._scan = (-1, 0, 0, False, False)
-        lines = out.split("\n")
-        self._fences += sum(line.lstrip(" \t").startswith("```") for line in (lines if self._begins else lines[1:]))
-        self._begins = out.endswith("\n")
-        if last := out.rstrip().rpartition("\n")[2].strip():
-            self._marked = self._begins and re.fullmatch(r"<[^<>]+>", last) is not None
+        self._code.feed(out)
+        self._begins = not self._code.line
         return out
 
     def _call(self, final: bool) -> Optional[int]:
@@ -126,7 +229,7 @@ class Untagged:
         start = len(held) - len(held.lstrip(" \t"))
         if held[start : start + 1] == "{":
             named = _NAMED.match(held, start)
-            if self._marked:  # `<tool_use>` before it: a form of the model's own, which `written_calls` knows
+            if re.fullmatch(r"<[^<>]+>", self._code.before):  # `<tool_use>`: a form of the model's own, which `written_calls` knows
                 return 0
             if not named:
                 if not final and _MAY_BE_NAMED.fullmatch(held, start):
@@ -135,7 +238,7 @@ class Untagged:
             return self._object(named[1], start, final) if self._known(named[1]) else 0
         line, ends, _ = held.partition("\n")
         code = _AS_CODE.match(line)
-        if code and code[1] in LOOKS and self._known(code[1]) and not self._shown_as_code:
+        if code and code[1] in LOOKS and self._known(code[1]) and not self._shown_as_code and does_it_now(self._code.before, call_follows=True):
             return self._as_code(line + ends, final)
         name = _NAME_LINE.match(line)
         if name and self._known(name[1]) and line[name.end() : name.end() + 1] == "{":
@@ -144,7 +247,7 @@ class Untagged:
             if len(line) < 260 and self._may_be_one(line):
                 raise _Wait
             return 0
-        if not name or name.end() != len(line.rstrip("\r")) or not self._known(name[1]):
+        if not name or name.end() != len(line.rstrip("\r")) or not self._known(name[1]) or line.count("`") % 2:
             return 0
         at = _BEFORE_IT.match(held, len(line)).end()  # type: ignore[union-attr]
         if at >= len(held) or not final and re.fullmatch(r"[*+\u2022-][ \t]*|`{1,2}|<[br\s/]{0,5}", held[at:]):
@@ -231,11 +334,26 @@ class Untagged:
         found = self._fits(name, self._held[at:end])
         if found is None:
             return 0
-        if self._again and name not in LOOKS and not self._held[end:].strip():
-            if final:
-                return len(self._held)
-            raise _Wait
+        if name not in LOOKS and (self._again or not self._held[end:].strip()):
+            behind = self._behind(end, final)
+            if not self._made_up(behind) and (behind or self._is_text(name)):
+                return end
         return self._found(name, found, end)
+
+    def _behind(self, end: int, final: bool) -> str:
+        """What comes behind a call that ends there, as much of it as tells what it is."""
+        behind = self._held[_BEFORE_IT.match(self._held, end).end() :]  # type: ignore[union-attr]
+        if not final and (not behind or "\n" not in behind and len(behind) < _TELLS):
+            raise _Wait
+        return behind
+
+    def _made_up(self, behind: str) -> bool:
+        next_name = _NAME_LINE.fullmatch(behind.partition("\n")[0].rstrip())
+        return bool(_A_RESULT.match(behind) or behind.startswith("```") or next_name and self._known(next_name[1]))
+
+    def _is_text(self, name: str) -> bool:
+        """One with nothing behind it, for a tool that does something. The model is asked for it only if it said that it does it now, and once."""
+        return name not in LOOKS and (self._again or not does_it_now(self._code.before, True, True))
 
     def _block(self, name: str, block: "re.Match[str]", final: bool) -> Optional[int]:
         held = self._held
@@ -247,18 +365,13 @@ class Untagged:
         end = closes + 1 + len(block[1])
         inside = held[block.end() : closes].strip()
         found = self._fits(name, inside) if inside.startswith("{") else None
-        if found is None and name in _SHELLS and inside and inside[0] != "{" and block[2].lower() in ("", "bash", "sh", "shell", "console"):
+        word = name == "terminal" and "`" not in held[: held.find("\n")]  # "Paste this in your terminal", not the name of a tool
+        if found is None and name in _SHELLS and not word and inside and inside[0] != "{" and block[2].lower() in ("", "bash", "sh", "shell", "console"):
             found = {"command": inside}
         if found is None:
             return end
-        behind = held[_BEFORE_IT.match(held, end).end() :]  # type: ignore[union-attr]
-        if not final and (not behind or "\n" not in behind and len(behind) < _TELLS):
-            raise _Wait
-        next_name = _NAME_LINE.fullmatch(behind.partition("\n")[0].rstrip())
-        made_up = _A_RESULT.match(behind) or behind.startswith("```") or next_name and self._known(next_name[1])
-        if behind and not made_up or not behind and self._again and name not in LOOKS:
-            return end
-        return self._found(name, found, end)
+        behind = self._behind(end, final)
+        return end if not self._made_up(behind) and (behind or self._is_text(name)) else self._found(name, found, end)
 
     def _found(self, name: str, arguments: dict[str, Any], end: int) -> None:
         self.over, self.behind, self._held = True, self._held[end:], ""
@@ -316,8 +429,6 @@ def without_made_up(answer: str) -> str:
     kept = reader.feed(answer) + reader.feed("", final=True)
     if reader.over and not reader.behind.strip():
         return answer  # a call that nobody has answered: nothing was made up
-    for m in _MADE_UP_MARK.finditer(kept):
-        if len(re.findall(r"^[ \t]*```", kept[: m.start()], re.M)) % 2 == 0:
-            kept = kept[: m.start()]
-            break
+    if mark := _MADE_UP_MARK.search(without_code(kept)):
+        kept = kept[: mark.start()]
     return answer if kept == answer else f"{kept.rstrip()}\n\n{LEFT_OUT}".lstrip()

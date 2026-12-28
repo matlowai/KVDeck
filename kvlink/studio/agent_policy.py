@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import difflib
 import functools
 import hashlib
+import http.client
 import inspect
 import itertools
 import math
 import json
 import re
+import threading
 import time
 import urllib.error
 from collections import Counter
@@ -58,8 +61,9 @@ from kvlink.studio.coding_tools import (
     is_ephemeral_scratch_path,
 )
 from kvlink.studio.cuts import CutUnclear
+from kvlink.studio.cuts import MARKS as CUT_MARKS
 from kvlink.studio import second_try as second
-from kvlink.studio import at_once, fetched, kept_texts, mailbox, old_answers, stopping, too_long
+from kvlink.studio import at_once, fetched, kept_texts, mailbox, old_answers, last_step, round_notes, stashes, stopping, too_long
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.hidden_output import CutMeanwhile, HiddenMeanwhile
 from kvlink.studio.part_ids import mark_of
@@ -75,13 +79,20 @@ MAX_HOT_BRICK_TOKENS: int = 36_000
 # fixed numbers here.
 ROOM_FROM_SERVER: bool = True
 WHOLE_IN_FRONT: str = "THIS FILE IS IN FRONT OF YOU, WHOLE"
+LOADED_WHOLE: str = (
+    "loaded: the whole text of these files is in front of you, letter for letter, so you need not read one again before you edit it. "
+    "If one changes, a later message says so, and that one counts"
+)
 TARGET_TAIL_TOKENS: int = 7_500
 TAIL_COMPACT_HIGH_WATER: int = 48_000  # Historical tail-only control.
 # Match the absolute trigger in the pi 1.9.0 benchmark (196608 minus 16384).
 CONTEXT_COMPACT_HIGH_WATER: int = 180_224
 KVOS_CONTEXT_WINDOW: int = 524_288
 DEFAULT_CODING_MAX_TOKENS: int = DEFAULT_THINKING_MAX_TOKENS
-DEFAULT_TURN_TIMEOUT_S = 900.0
+# A run has no clock of its own: it ends with the answer or with Stop. Whoever wants a limit sets `agent_minutes` or names one.
+# A connection on which nothing at all comes is another thing. A server without a graphics card says no word while it reads: 250,000 tokens at 150 a
+# second take 28 minutes. Flare writes an empty line every 15 seconds, so there it only ends one that is really dead.
+SILENT_S = 1_800.0
 CRATE_PACK_MIN_SINGLE_FILES: int = 5
 CRATE_MAX_SINGLE_CHARS: int = 10_000
 CRATE_TARGET_CHARS: int = 16_000
@@ -277,23 +288,23 @@ _TEXT_TOOL_CALL_RE = re.compile(
     r"|\[TOOL_CALLS\]|<\|python_tag\|>|<\|tool_calls?(?:_\w+)?\|>"
     r"|<\uff5ctool\u2581calls?\u2581begin\uff5c>"
 )
-_CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 
 
 def find_unreadable_tool_call(text: str, tool_names: Sequence[str] = ()) -> Optional[int]:
     """Position of a tool call written as text that KVDeck did not parse, or None.
 
-    Markup quoted in code (a fence or backticks) is an example, not a call. A reply that is nothing
+    Markup quoted in code (see `untagged_calls.InCode`) is an example, not a call. A reply that is nothing
     but a call, or nothing but one JSON object naming a declared tool, counts even inside a fence.
     """
     raw = str(text or "")
-    masked = _CODE_RE.sub(lambda m: " " * len(m.group(0)), raw)
-    hit = _TEXT_TOOL_CALL_RE.search(masked)
+    hit = _TEXT_TOOL_CALL_RE.search(written_calls.without_code(raw))
     if hit:
         return hit.start()
-    body = re.sub(r"\A```\w*\s*|\s*```\Z", "", raw.strip()).strip()
+    body = raw.strip()
+    if block := re.fullmatch(r"```\w*\s*((?:(?!```).)*)(?:```)?", body, re.S):
+        body = block[1].strip()
     if _TEXT_TOOL_CALL_RE.match(body):
-        return 0
+        return 0 if block else None  # else it stands in code at the beginning of an answer
     if body.startswith("{") and body.endswith("}"):
         try:
             obj = json.loads(body)
@@ -396,7 +407,7 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
     if mode == "kv_os":
         lines.extend([
             "### KV-OS MEMORY PROTOCOL",
-            "- Prior-turn workspace files are pre-loaded in your KV context automatically; call `read_file(path)` whenever you need exact numbered lines before `edit_file` (do NOT use shell `cat`/`sed` to inspect workspace files), and prefer `edit_file` for surgical updates.",
+            "- Workspace files from earlier are loaded for you. One that stands in front of you whole, as the memory table says, you can edit right away. Call `read_file(path)` before `edit_file` only for a file, or a part of one, that is not in front of you or has changed since (do NOT use shell `cat`/`sed` to inspect workspace files), and prefer `edit_file` for surgical updates.",
             "- Verify automated tests plus live runtime/render sanity checks before concluding (avoid wasting Round 1 on planning-only notes).",
         ])
     if not native_tools:
@@ -1905,6 +1916,7 @@ class KVOSPolicy:
         # exact VRAM_ACTIVE vs RAM_WARM vs TEXT_ONLY residency & RW permissions!
         mem_table_lines: list[str] = ["### LIVE KV-OS MEMORY TABLE"]
         vram_entries: list[str] = []
+        part_entries: list[str] = []  # joined too, but not the whole file
         micro_entries: list[str] = []
         whole_entries: list[str] = []
         left_entries: list[str] = []
@@ -1926,14 +1938,21 @@ class KVOSPolicy:
             if not supports_kv:
                 text_entries.append(f"{lbl} ({tier_lbl}{toks_b}t{sl_tag})")
             elif b["id"] in gpu_ids:
-                vram_entries.append(f"{lbl} ({tier_lbl}{toks_b}t{sl_tag})")
+                (vram_entries if _is_whole(b) else part_entries).append(f"{lbl} ({tier_lbl}{toks_b}t{sl_tag})")
             elif as_text.get(b["id"]) == "nothing":
                 left_entries.append(f"{lbl} ({toks_b}t)")
             elif as_text.get(b["id"]) in ("whole", "beginning"):
                 whole_entries.append(f"{lbl} ({tier_lbl}{toks_b}t{sl_tag}{', only the beginning' if as_text[b['id']] == 'beginning' else ''})")
             else:
                 micro_entries.append(f"{lbl} ({tier_lbl}{toks_b}t, inline)")
-        mem_table_lines.append("VRAM_ACTIVE (hot working set in KV prefix): " + ("; ".join(vram_entries) if vram_entries else "(none)"))
+        # Without these words the agent read a loaded file once more before its first edit in 27 of 78 runs. With files as text, where it was told
+        # that they are in front of it, in 11 (December 28, 2026).
+        if vram_entries:
+            mem_table_lines.append(f"VRAM_ACTIVE ({LOADED_WHOLE}): " + "; ".join(vram_entries))
+        if part_entries:
+            mem_table_lines.append("VRAM_ACTIVE (loaded, but NOT the whole file; read_file shows what is missing, unless the person has cut it out): " + "; ".join(part_entries))
+        if not vram_entries and not part_entries:
+            mem_table_lines.append("VRAM_ACTIVE (loaded files): (none)")
         if text_entries:
             where = "read_file returns the text" if self.room is None else "the whole text is in front of you"
             mem_table_lines.append(f"TEXT_ONLY (mounted; {where}): " + "; ".join(text_entries))
@@ -2568,8 +2587,34 @@ class ShadowLedger:
         }
 
 
+def _is_whole(brick: Mapping[str, Any]) -> bool:
+    """Whether a loaded brick holds all of its file: no part of it, not shortened, and nothing cut out by the person."""
+    if brick.get("kind") == "subdoc" or brick.get("sliced"):
+        return False
+    texts = (brick.get("member_contents") or {}).values() if brick.get("kind") == "crate" else (brick.get("content"),)
+    return not any(CUT_MARKS.search(str(text or "")) for text in texts)
+
+
+def _more_than(first: str, second: str, half: bool = False, ran: bool = False) -> str:
+    """What a reply says that the first one has not said yet: all of it, what stands behind the first, or nothing. A model that is told to repeat
+    a text changes a word here and there. `half`: it was cut off. `ran`: a tool has run since the first, so a word that has changed can be what counts."""
+    second = second.strip()
+    if not first or (rest := second.removeprefix(first.strip())) != second and (not rest or rest[0].isspace()):
+        return second if not first else rest.strip()
+    a, b = first.split(), second.split()
+    if half:  # then its words stand in the beginning of the first. The last one can be a piece of a word
+        b = b[:-1]
+        a = a[:2 * len(b)]
+    if ran or max(len(a), len(b)) >= 1_000:  # the time of what follows grows with the square
+        return "" if (a[:len(b)] if half else a) == b else second
+    match = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    same = sum(m.size for m in match.get_matching_blocks()) >= 0.8 * len(b) if half else match.ratio() >= 0.8
+    return "" if same else second
+
+
 def _without_calls(reply: str) -> str:
-    return reply.split("<tool_call", 1)[0].strip()
+    at = written_calls.without_code(reply).find("<tool_call")
+    return (reply if at < 0 else reply[:at]).strip()
 
 
 def _on_the_way(said: Sequence[str], last: str) -> str:
@@ -2587,7 +2632,7 @@ class CodingAgentRunner:
         *,
         mode: str = "kv_os",
         max_rounds: Optional[int] = None,
-        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+        timeout_s: Optional[float] = None,
         n_ctx: int = KVOS_CONTEXT_WINDOW,
         compact_high_water: Optional[int] = None,
         compact_scope: str = "prompt",
@@ -2612,7 +2657,7 @@ class CodingAgentRunner:
         self.mode = validate_context_mode(mode)
         self.trial_id = str(trial_id or "")
         self.max_rounds = None if max_rounds is None else max(1, int(max_rounds))
-        self.timeout_s = validate_turn_timeout(timeout_s)
+        self.timeout_s = None if timeout_s is None else validate_turn_timeout(timeout_s)  # None: no clock
         self.n_ctx = max(MIN_THINKING_MAX_TOKENS + 4096, int(n_ctx))
         room_ctx = context_of_server(kernel.adapter) if ROOM_FROM_SERVER and self.mode == "kv_os" else None
         if room_ctx is not None:
@@ -2685,15 +2730,18 @@ class CodingAgentRunner:
         self._cut_told: set[str] = set()  # cuts and hidden files during this run that the person was told of
         self.behind: set[str] = set()  # the files whose text it had, and those behind the earlier answers that it had
         self.so_far: dict[str, Any] = {}  # of the run that goes on now, for `broken_receipt`
-        self._aborted: bool = False
         self._answer = stopping.current() or stopping.Answer(self.thread_id)
         self.mailbox = self._answer.mailbox
 
     def abort(self) -> None:
         """Request clean cancellation of the active coding agent loop."""
-        self._aborted = True
-        self.toolbox.stop()
         self._answer.stop()
+        self.toolbox.stop()
+
+    @property
+    def _aborted(self) -> bool:
+        """By the person, or because KVDeck is being closed (`Answer.ended`)."""
+        return self._answer.stopped
 
     def run(
         self,
@@ -2714,7 +2762,8 @@ class CodingAgentRunner:
             events = self._run(user_prompt, prior_turns=prior_turns, on_amendment_check=on_amendment_check)
         try:
             while True:
-                with self.kernel.steps_of_an_agent(self.toolbox.run):
+                known = stopping.belongs_to(self._answer) if self.timeout_s is not None and stopping.current() is None else contextlib.nullcontext()
+                with self.kernel.steps_of_an_agent(self.toolbox.run), known:  # its connections, so that they can be cut at the end of the time
                     try:
                         name, data = next(events)
                     except StopIteration:
@@ -2730,6 +2779,32 @@ class CodingAgentRunner:
         finally:
             events.close()
 
+    def time_is_up(self, started: float) -> bool:
+        """For what follows on the clock of the same run. Without a limit it never is."""
+        return self.timeout_s is not None and time.perf_counter() - started - self.toolbox.waited_s >= self.timeout_s
+
+    def _rest(self, seconds: float, until: Optional[float]) -> None:
+        """Between two rounds. Stop, the end of KVDeck and the end of the time end it. A message of the person does too: looked for each second, since nothing tells of one."""
+        end = time.perf_counter() + seconds
+        end = end if until is None else min(end, until)
+        while (left := end - time.perf_counter()) > 0 and not self._aborted and not self.mailbox.waiting(mailbox.NEXT_STEP):
+            self._answer.wait(threading.Event(), min(1.0, left))
+
+    def _how_to_call(self) -> str:
+        if getattr(self.policy, "_use_native_tools", False):
+            return "Call it again through the tool functions you were given, not as text."
+        return 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
+
+    def _meant_or_not(self, why: str) -> str:
+        return (
+            "[HARNESS CHECKPOINT] If the person only wanted a plan or an explanation, or is to be asked first, or the work is done, call nothing and give the "
+            f"same answer again as it is. Nothing was run for your last reply: {why}. If you meant to do it now, do it. {self._how_to_call()}"
+        )
+
+    def _note(self, words: str) -> None:
+        """A word of KVDeck to the model, behind all that it has. Not the person's, so it goes with the steps when the talk is folded."""
+        (self.policy.session_tail if isinstance(self.policy, KVOSPolicy) else self.policy.messages).append({"role": "user", "content": words})
+
     def broken_receipt(self, exc: Exception) -> dict[str, Any]:
         """The end of a run that an error of KVDeck itself has ended: what was said and done until then, and the error in one sentence."""
         so_far, words = self.so_far, " ".join(str(exc).split()) or type(exc).__name__
@@ -2739,7 +2814,9 @@ class CodingAgentRunner:
         files = sorted({str(p) for e in so_far.get("tool_events") or () for p in e.get("mutated_paths") or ()})
         stay = f" The files that it had changed stay as they are: {', '.join(map(shown_name, files))}." if files else " It had changed no file."
         end = f"(An error ended this run: {words.rstrip('.')}.{stay} Say \"go on\" and it goes on from here.)"
-        said = _on_the_way(so_far.get("said") or (), "".join(so_far.get("content") or ()))
+        if self.toolbox.stashes.left():
+            end += f"\n\n{self.toolbox.stashes.for_the_person()}"
+        said = _on_the_way(so_far.get("said") or (), _more_than(so_far.get("there") or "", "".join(so_far.get("content") or ()), half=True, ran=so_far.get("ran", False)))
         rounds, gen = list(so_far.get("round_timings") or ()), list(so_far.get("gen") or ())
         return {
             "ok": False, "broke_off": words, "final_text": "\n\n".join(filter(None, [*(so_far.get("answered") or ()), said, end])),
@@ -2766,14 +2843,18 @@ class CodingAgentRunner:
         box = self.toolbox  # its deadline moves while a question to the person is open
         if started is None:
             box.waited_s = 0.0
-        box.turn_s, box.turn_deadline = self.timeout_s, t_wall0 + self.timeout_s + box.waited_s
+        box.turn_s, box.turn_deadline = (0.0, None) if self.timeout_s is None else (self.timeout_s, t_wall0 + self.timeout_s + box.waited_s)
         timed_out = False
 
         def expired() -> bool:
             nonlocal timed_out
-            if not self._aborted and time.perf_counter() >= box.turn_deadline:
+            if not self._aborted and box.turn_deadline is not None and time.perf_counter() >= box.turn_deadline:
                 timed_out = True
             return timed_out
+
+        def may_be_silent() -> float:
+            """So long the model server may say nothing at all."""
+            return SILENT_S if box.turn_deadline is None else min(SILENT_S, max(0.001, box.turn_deadline - time.perf_counter()))
 
         def stream_until_deadline(req: ComposedRequest, kwargs: dict[str, Any]) -> Iterator[dict[str, Any]]:
             if expired():
@@ -2808,6 +2889,16 @@ class CodingAgentRunner:
                     compose_again()
 
             stream, begun = send(), []
+            ended = threading.Event()
+
+            def cut_at_the_end() -> None:
+                """An adapter looks at the time only when words come, and empty lines keep a connection open. So the connection itself is cut."""
+                while not ended.wait(max(1.0, box.turn_deadline - time.perf_counter())):  # each second once the time is over: one may just be opening
+                    if expired():
+                        self._answer.cut()
+
+            if box.turn_deadline is not None:
+                threading.Thread(target=cut_at_the_end, name="end-of-time", daemon=True).start()
             try:
                 turn = Turn(getattr(self.kernel, "_room_lock", None))
                 try:
@@ -2822,7 +2913,7 @@ class CodingAgentRunner:
                             extra += (some := without())
                             return some
 
-                        left = lambda: box.turn_deadline - time.perf_counter()  # noqa: E731
+                        left = None if box.turn_deadline is None else lambda: box.turn_deadline - time.perf_counter()  # noqa: E731
                         with at_once.ask(
                             self.kernel.adapter, kwargs, may_wait=not turn.held, seconds_left=left, meanwhile=lambda: self.kernel._needs_nothing(self.policy),
                         ) as reader:
@@ -2830,7 +2921,7 @@ class CodingAgentRunner:
                                 if expired():
                                     return
                                 if "timeout_s" in kwargs:
-                                    kwargs = {**kwargs, "timeout_s": max(0.001, left())}
+                                    kwargs = {**kwargs, "timeout_s": may_be_silent()}
                                     stream = send()
                             opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn, key=self.policy, without=leave_out)
                         if opened is not None:
@@ -2862,9 +2953,10 @@ class CodingAgentRunner:
                         return
                     yield event
             except Exception as exc:
-                if not self._aborted and not (isinstance(exc, (TimeoutError, urllib.error.URLError, BrokeOff)) and expired()):
+                if not self._aborted and not (isinstance(exc, (OSError, http.client.HTTPException, BrokeOff)) and expired()):
                     raise
             finally:
+                ended.set()
                 close = getattr(stream, "close", None)
                 if close is not None:
                     close()
@@ -2875,6 +2967,7 @@ class CodingAgentRunner:
         self.kernel.read_changed_files()
         self.toolbox.knows_what_is_loaded()
         self._earlier = {str(f) for t in prior_turns for f in t.get("rests_on") or ()}
+        box.stashes.wanted = box.stashes.wanted or stashes.wanted(user_prompt)
         self.policy.start_request(user_prompt, prior_turns=prior_turns)
         if self.shadow is not None:
             self.shadow.start_request(user_prompt, prior_turns=prior_turns)
@@ -2892,6 +2985,11 @@ class CodingAgentRunner:
         tool_names = [str(sp.get("name") or "") for sp in tool_specs]
         unreadable_in_a_row = 0
         asked_again = False  # to write a call without a mark properly
+        asked_to_do_it = False  # what it had only announced
+        may_stand = ""  # the reply that it was asked about just now. Without a call behind it, it is the answer
+        there = ""  # the answer behind which KVDeck has asked something. A model can give it once more, and the person does not get it twice
+        asked_at = 0  # how many tools had run by then
+        asked_for_stash = False  # to take its changes out of git's stash
         refused_in_a_row = 0
         unreadable_tool_calls = 0
         unreadable_reply = ""
@@ -2941,7 +3039,8 @@ class CodingAgentRunner:
             except Exception:
                 pass
 
-        consecutive_cmd_only_rounds = 0
+        only_commands = round_notes.OnlyCommands()
+        circles, came_since = round_notes.Circles(), False
         consecutive_read_only_rounds = 0
         wrapup_nudge_sent = False
         wrapup_round = (max(8, int(self.max_rounds * 0.82))
@@ -3013,6 +3112,7 @@ class CodingAgentRunner:
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "changed_elsewhere", "files": names, "honest_label": changed_elsewhere_text(names)})
             to_do += self.mailbox.take() if reads_mail else []
             if to_do:
+                box.stashes.wanted = box.stashes.wanted or any(stashes.wanted(m.text) for m in to_do)
                 words = self.mailbox.words(to_do)
                 self.policy.record_message(words)
                 if self.shadow is not None:
@@ -3020,7 +3120,7 @@ class CodingAgentRunner:
                 for kind, old_name, old_key in ((mailbox.WHEN_DONE, "agent_followup", "message"), (mailbox.NEXT_STEP, "agent_amendment", "new_request")):
                     if some := [m.text for m in to_do if m.when == kind]:
                         yield (old_name, {"round": round_idx, "mode": self.mode, old_key: "\n\n".join(some), "notice": words})
-                in_request, to_do = [*in_request, *to_do], []
+                in_request, to_do, there = [*in_request, *to_do], [], ""
 
             req = self.policy.compose()
             if (isinstance(self.policy, KVOSPolicy) and self.policy.compact_scope == "prompt"
@@ -3123,9 +3223,11 @@ class CodingAgentRunner:
                 stream_kwargs["loop_breaker_mode"] = self.loop_breaker_mode
 
             content_parts: list[str] = []
-            self.so_far["content"] = content_parts
+            asked_at = len(tool_events) if may_stand else asked_at
+            self.so_far["content"], self.so_far["there"], self.so_far["ran"] = content_parts, (there := may_stand or there), len(tool_events) > asked_at
             reader = written_calls.WrittenCalls(tool_names.__contains__, written_calls.declared_types(tool_specs), "once_more" if asked_again else "", ends_behind_a_call=True)
             shown_parts: list[str] = []
+            untold: list[str] = []  # of a reply behind `there`, until it is known whether it says something else
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
@@ -3147,7 +3249,7 @@ class CodingAgentRunner:
                 "rel_start_ms": round_think_start_ms,
             })
             if "timeout_s" in sig_params:
-                stream_kwargs["timeout_s"] = max(0.001, box.turn_deadline - time.perf_counter())
+                stream_kwargs["timeout_s"] = may_be_silent()
             if "over" in sig_params:
                 stream_kwargs["over"] = expired
             broke: Optional[BrokeOff] = None
@@ -3198,9 +3300,12 @@ class CodingAgentRunner:
                             "rel_start_ms": round_first_content_ms,
                         })
                     content_parts.append(delta)
-                    if shown := reader.feed(delta):
+                    if shown := (reader.quote if ev.get("quoted") else reader.feed)(delta):
                         shown_parts.append(shown)
-                        yield ("token", {"delta": shown, "round": round_idx})
+                        if there:
+                            untold.append(shown)
+                        else:
+                            yield ("token", {"delta": shown, "round": round_idx})
                     if reader.ended_at is not None:  # the results come next, and the model would only make them up
                         last_stats = {"finish_reason": "tool_calls", "completion_tokens": len(content_parts) + round_think_chunks}
                         break
@@ -3247,10 +3352,16 @@ class CodingAgentRunner:
             answer.close()  # ends the request on the server too, also after a stop
             if rest := reader.flush():
                 shown_parts.append(rest)
-                yield ("token", {"delta": rest, "round": round_idx})
+                if there:
+                    untold.append(rest)
+                else:
+                    yield ("token", {"delta": rest, "round": round_idx})
+            more = there and _more_than(there, "".join(untold), half=self._aborted or expired() or broke is not None or last_stats.get("finish_reason") == "length", ran=self.so_far["ran"])
+            if more:
+                yield ("token", {"delta": f"\n\n{more}", "round": round_idx})
 
             if self._aborted or expired():
-                final_text = "".join(content_parts) if self._aborted and "".join(content_parts).strip() else final_text
+                final_text = more if there else "".join(content_parts) if self._aborted and "".join(content_parts).strip() else final_text
                 _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "warn"})
                 if live_out_sid:
                     _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_out_sid, "status": "warn"})
@@ -3265,7 +3376,7 @@ class CodingAgentRunner:
             round_model_s = time.perf_counter() - t_m0
             total_model_s += round_model_s
             reply = "".join(shown_parts) if reader.without_a_mark else "".join(content_parts)[: reader.ended_at]
-            final_text = reply
+            final_text = more if there else reply
             gen_tok = int(last_stats.get("completion_tokens") or estimate_tokens(reply))
             think_tok = int(last_stats.get("think_tokens") or round_think_chunks)
             round_gen_tokens.append(gen_tok)
@@ -3326,8 +3437,9 @@ class CodingAgentRunner:
 
             if broke:  # no tool call of half an answer runs, and the server is not asked again by itself
                 failure_reason = "broke_off"
-                yield ("token", {"delta": f"\n\n{broke}" if reply else str(broke), "round": round_idx})
-                final_text = f"{reply[: find_unreadable_tool_call(reply, tool_names)]}\n\n{broke}".lstrip()
+                reply = more if there else reply
+                yield ("token", {"delta": f"\n\n{broke}" if reply or there else str(broke), "round": round_idx})
+                final_text = f"{reply[: find_unreadable_tool_call(reader.as_read(reply), tool_names)]}\n\n{broke}".lstrip()
                 if hasattr(self.policy, "record_assistant_turn"):
                     self.policy.record_assistant_turn(final_text, [])
                 else:
@@ -3344,11 +3456,11 @@ class CodingAgentRunner:
             refused = last_stats.get("refused_call")  # the server could not read it either
             if refused:
                 calls, parse_errors = [], []
-                unreadable_at = find_unreadable_tool_call(reply, tool_names)
+                unreadable_at = find_unreadable_tool_call(reader.as_read(reply), tool_names)
                 if unreadable_at is None:
                     unreadable_at = len(reply)
             elif not calls and not round_cut:
-                unreadable_at = find_unreadable_tool_call(reply, tool_names)
+                unreadable_at = find_unreadable_tool_call(reader.as_read(reply), tool_names)
                 if unreadable_at is None and not reply.strip():
                     # Some models leave the call inside their thinking and then say nothing.
                     if find_unreadable_tool_call("".join(thinking_parts[round_think_from:]), tool_names) is not None:
@@ -3383,16 +3495,17 @@ class CodingAgentRunner:
                 unreadable_tool_calls += 1
                 unreadable_reply = reply
                 consecutive_cutoffs = 0
-                how = (
-                    "Call it again through the tool functions you were given, not as text."
-                    if getattr(self.policy, "_use_native_tools", False)
-                    else 'Write it exactly as <tool_call>{"name": "...", "arguments": {...}}</tool_call>.'
-                )
                 errors = list(parse_errors) or ["Your last reply had a tool call KVDeck could not read, so nothing ran."]
                 will_retry = unreadable_in_a_row <= 1 and (self.max_rounds is None or round_idx < self.max_rounds)
                 yield ("tool_parse_error", {"round": round_idx, "errors": errors, "will_retry": will_retry})
+                if will_retry and not may_stand and reader.without_a_mark and reader.errors == [written_calls.OWN_FORM]:  # it can be an example as well
+                    asked_to_do_it = True
+                    may_stand, final_text = "".join(content_parts).strip(), ""
+                    answered.append(may_stand)
+                    self._note(self._meant_or_not("it ends with a tool call that is written as text"))
+                    continue
                 if will_retry:
-                    self.policy.record_parse_errors([*errors, how])
+                    self.policy.record_parse_errors([*errors, self._how_to_call()])
                     continue
                 failure_reason = "unreadable_tool_call"
                 final_text = (
@@ -3419,6 +3532,25 @@ class CodingAgentRunner:
                     incomplete_cutoff = True
                     break
                 consecutive_cutoffs = refused_in_a_row = 0
+                may_go_on = (self.max_rounds is None or round_idx < self.max_rounds) and not expired()
+                if may_go_on and tool_names and not asked_to_do_it and written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt):
+                    asked_to_do_it = True  # once in a run
+                    yield ("tool_parse_error", {"round": round_idx, "errors": [written_calls.NOT_DONE], "will_retry": True})
+                    self._note(self._meant_or_not(written_calls.NOT_DONE))
+                    may_stand, final_text = reply, ""
+                    answered.append(reply)  # it stays, however the run ends
+                    continue
+                if there:
+                    final_text = reply = more
+                may_stand = ""
+                if may_go_on and not asked_for_stash and not box.stashes.wanted and box.can_run_more() and box.stashes.left():
+                    asked_for_stash = True
+                    self._note(box.stashes.ask())
+                    answered.append(reply)
+                    there, asked_at = reply or there, len(tool_events)
+                    said.clear()
+                    final_text = ""
+                    continue
                 if reads_mail and (self.max_rounds is None or round_idx < self.max_rounds) and not expired():
                     to_do = self.mailbox.take_or_close(close=not self.second_try)
                     if to_do:
@@ -3426,14 +3558,19 @@ class CodingAgentRunner:
                         said.clear()
                         final_text = ""
                         continue
-                completed_reply = bool(reply.strip())
+                completed_reply = bool(there or reply.strip())
                 break
             consecutive_cutoffs = refused_in_a_row = 0
 
             if parse_errors:
                 self.policy.record_parse_errors(parse_errors)
                 yield ("tool_parse_error", {"round": round_idx, "errors": parse_errors})
-            if words := _without_calls(reply):
+            words = more if there else _without_calls(reply)
+            if may_stand:  # it was no answer: a call has followed
+                answered.remove(may_stand)
+                said.append(may_stand)
+                may_stand = there = ""
+            if words:
                 said.append(words)
 
             t_t0 = time.perf_counter()
@@ -3447,6 +3584,8 @@ class CodingAgentRunner:
             round_had_code_edit = False
             round_had_cmd = False
             round_had_read = False
+            came: list[tuple[str, Any, str]] = []  # each call of the round with its whole result
+            round_changed = False
             try:
                 left_out = self.toolbox.edits_not_to_make(calls)  # an answer that has its edits twice
                 for idx_c, call in enumerate(calls):
@@ -3481,6 +3620,8 @@ class CodingAgentRunner:
                     tc_rel_end = _rel_ms()
                     for strm, ln in self._stream_chunks[:40]:
                         yield ("tool_stream", {"round": round_idx, "tool": call["name"], "stream": strm, "chunk": ln[:400]})
+                    came.append((call["name"], call["arguments"], f"{out.get('raw_text') or out.get('error') or out.get('summary') or ''}{out.get('output_hash') or ''}"))
+                    round_changed |= bool(out.get("mutated_paths"))
                     cid = call_ids[idx_c] if idx_c < len(call_ids) else None
                     sources = self.toolbox.last_sources if idx_c not in left_out else self.toolbox.sources_of(call["name"], call["arguments"], out, (), kept_texts.known(self.kernel))
                     if cid is not None and isinstance(self.policy, KVOSPolicy):
@@ -3489,6 +3630,10 @@ class CodingAgentRunner:
                         self.policy.record_tool_outcome(call, out, sources=sources)
                     if self.shadow is not None:
                         self.shadow.record_tool_outcome(call, out)
+                    if call["name"] in ("write_file", "edit_file") and out.get("ok"):
+                        only_commands.edited()
+                    elif call["name"] == "run_command":
+                        round_had_code_edit |= only_commands.ran(str(out.get("command") or ""), out, in_stash=bool(box.stashes.left()))
                     rec_span_id = (out.get("span") or {}).get("span_id") if isinstance(out.get("span"), Mapping) else None
                     tool_events.append({
                         "round": round_idx,
@@ -3525,14 +3670,30 @@ class CodingAgentRunner:
             finally:
                 if defer_ctx is not None:
                     defer_ctx.__exit__(None, None, None)
-            total_tool_s += time.perf_counter() - t_t0
+            took_s = time.perf_counter() - t_t0
+            total_tool_s += took_s
+
+            told = 0 if self.trial_id or self._aborted or expired() else circles.after_round(came, round_changed, time.time())
+            if told:
+                if told == 1:
+                    self._note(round_notes.IN_CIRCLES)
+                pause = circles.pause(told, took_s)
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "in_circles", "first": told == 1, "honest_label": round_notes.in_circles(calls, circles.since, pause)})
+                came_since = True
+                if time.time() - circles.since >= round_notes.GOES_ON_S:
+                    failure_reason = last_step.SAME
+                    line = "(Stopped: for three days the same calls gave the same results. What was done so far stays. Say \"go on\" and it goes on from here.)"
+                    final_text = _on_the_way(said, line)
+                    yield ("token", {"delta": f"\n\n{line}", "round": round_idx})
+                    break
+                self._rest(pause, box.turn_deadline)
+            elif came_since:
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "in_circles", "honest_label": ""})  # the line goes away
+                came_since = False
 
             # Lightweight macro-loop & round-budget steering nudges (skip during matched trials for A/B symmetry!)
             if self.mode == "kv_os" and isinstance(self.policy, KVOSPolicy) and not self.trial_id:
-                if round_had_cmd and not round_had_code_edit:
-                    consecutive_cmd_only_rounds += 1
-                else:
-                    consecutive_cmd_only_rounds = 0
+                note = only_commands.after_round(round_had_cmd, round_had_code_edit)
                 if round_had_read and not round_had_code_edit and not round_had_cmd:
                     consecutive_read_only_rounds += 1
                 else:
@@ -3546,16 +3707,9 @@ class CodingAgentRunner:
                             "If it asks a question, change nothing: answer it, or read on if something is still missing."
                         ),
                     })
-                if consecutive_cmd_only_rounds >= 4:
-                    consecutive_cmd_only_rounds = 0
-                    self.policy.session_tail.append({
-                        "role": "user",
-                        "content": (
-                            "[HARNESS CHECKPOINT] 4 rounds in a row only ran commands. If the request asks for changes and you know the fix, make it now. "
-                            "If it asks a question, or everything passes, change nothing more and give your answer."
-                        ),
-                    })
-                time_warning = time.perf_counter() >= t_wall0 + 0.82 * self.timeout_s + box.waited_s
+                if note:
+                    self.policy.session_tail.append({"role": "user", "content": note})
+                time_warning = self.timeout_s is not None and time.perf_counter() >= t_wall0 + 0.82 * self.timeout_s + box.waited_s
                 if not wrapup_nudge_sent and (time_warning or round_idx == wrapup_round):
                     wrapup_nudge_sent = True
                     rem = (f"{max(0, math.ceil(box.turn_deadline - time.perf_counter()))} seconds"
@@ -3700,4 +3854,8 @@ class CodingAgentRunner:
             receipt["final_text"] = _on_the_way(said, final_text)
         if answered:
             receipt["final_text"] = "\n\n".join(filter(str.strip, [*answered, receipt["final_text"]]))
+        if in_stash := box.stashes.left():
+            line = box.stashes.for_the_person()
+            receipt["final_text"], receipt["in_stash"] = f"{receipt['final_text']}\n\n{line}".lstrip(), in_stash
+            yield ("token", {"delta": f"\n\n{line}", "round": rounds_executed})
         yield ("done", receipt)

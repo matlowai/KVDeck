@@ -32,7 +32,6 @@ from kvlink.studio.agent_policy import (
     CONTEXT_COMPACT_HIGH_WATER,
     DEFAULT_CODING_MAX_TOKENS,
     default_coding_max_tokens_for_ctx,
-    DEFAULT_TURN_TIMEOUT_S,
     KVOS_CONTEXT_WINDOW,
     CodingAgentRunner,
     default_compact_high_water,
@@ -43,6 +42,8 @@ from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_p
 from kvlink.studio.mailbox import TOO_LATE, as_told
 from kvlink.studio.pi_bridge import PiRpcSession, detect_pi_binary, installed_pi
 from kvlink.typed_text import as_typed
+
+MATCHED_TIMEOUT_S = 900.0  # for each side of a comparison, where the person has set no limit: both must have the same
 
 SENSITIVE_DIR_PREFIXES: tuple[str, ...] = (
     "/etc",
@@ -703,7 +704,7 @@ class CodingABCoordinator:
         self._told_left_out[lane_key] = line
         return prior, behind, news
 
-    def _run_left_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = DEFAULT_TURN_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
+    def _run_left_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = MATCHED_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
         dir_a = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
         k_left = self._get_kernel_for_dir(dir_a)
         lc = dict(self._session.get("left_controls") or {})
@@ -740,7 +741,7 @@ class CodingABCoordinator:
             if self._active_left_runner is runner:
                 self._active_left_runner = None
 
-    def _run_right_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = DEFAULT_TURN_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
+    def _run_right_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = MATCHED_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
         dir_b_str = str(self._session.get("dir_b") or "").strip()
         if not dir_b_str:
             cloned = self.clone_dir_a_to_b(label="pi_auto")
@@ -788,10 +789,12 @@ class CodingABCoordinator:
         target: str = "both",
         execution_mode: Optional[str] = None,
         max_rounds: Optional[int] = None,
-        timeout_s: float = DEFAULT_TURN_TIMEOUT_S,
+        timeout_s: Optional[float] = None,
         max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     ) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Keep both lanes on the same settings for the entire streamed turn."""
+        """Keep both lanes on the same settings for the entire streamed turn. `timeout_s`: None is what the person has set for the coding agent, else 15 minutes."""
+        if timeout_s is None:
+            timeout_s = self.primary_kernel.agent_limit_s() or MATCHED_TIMEOUT_S
         _until_the_end = self.primary_kernel.local_work.begin("a comparison is running")
         with self._lock:
             if self._turn_active:

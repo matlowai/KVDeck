@@ -49,9 +49,10 @@ from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import found_lines, git_source, ordinary_harm
+from kvlink.studio import found_lines, git_source, last_step, ordinary_harm
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
+from kvlink.studio.stashes import Stashes
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
     classify_file_change,
@@ -93,6 +94,7 @@ def _sha256_text(text: str) -> str:
 FOR_THE_ANSWER = 0.1  # of the time of a run. Measured: 48 closing answers took 3 s in the middle and 9 s at most on a fast server; 90 s of 15 minutes leave room for one ten times slower
 NO_TIME = "It was not run: the time for this request is nearly over. Give your answer now: what is done, what is not tested, what is still open."
 ENDED_FOR_THE_ANSWER = "Ended by KVDeck: the rest of the time is for your answer. Say what is done, what is not tested, what is still open"
+LONGEST_WAIT_S = 1_000_000  # the system takes no longer wait than 24 days. The time of a command is what the agent names, 60 seconds without
 COMMAND_MAX_CHARS = 4500  # of a command and its output, for the coding agent
 
 
@@ -333,6 +335,7 @@ class CodingToolbox:
         self._said_yes: set[tuple[str, str]] = set()  # files that run by themselves later (`runs_later`), each with the text that was shown: a yes holds for that
         self.bash_refreshed_files: list[str] = []
         self.command_run_count: int = 0
+        self.stashes = Stashes(self.workspace_root, lambda: kernel.agent_runs.several())
         self.mutated_paths_since_last_test: set[str] = set()
         self.read_files: set[str] = set()  # whose text the model got from a tool; it is sent again with every request
         self.last_sources: list[kept_texts.Source] = []  # of what the last call has given
@@ -1033,6 +1036,11 @@ class CodingToolbox:
         """Seconds that a command may still take. The last part of a run is for the answer: without it a command that hangs would end the run without a word."""
         return None if self.turn_deadline is None else self.turn_deadline - FOR_THE_ANSWER * self.turn_s - time.perf_counter()
 
+    def can_run_more(self) -> bool:
+        """Whether another command may still begin in this run. In a second try only those of the first can."""
+        left = self.time_for_commands()
+        return (left is None or left > 0) and not (self.log is not None and self.log.second)
+
     def asks_for_commands(self) -> bool:
         return (not self.auto_approve_commands and self.kernel.guardrails.get_webmcp_tier("term.run_command") == "confirm"
                 and not (self.run is not None and self.run.auto and self.kernel.agent_runs.is_open(self.run)))
@@ -1043,11 +1051,9 @@ class CodingToolbox:
         if self.turn_deadline is None:
             return self.kernel.request_tool_approval_blocking(tool, arguments)
         asked = time.perf_counter()
-        remaining = self.turn_deadline - asked
-        if remaining <= 0:
+        if self.turn_deadline <= asked:
             return False
-        # As long as a whole turn may last, also near its end. Then the agent goes on without the answer.
-        approved = self.kernel.request_tool_approval_blocking(tool, arguments, timeout_s=max(remaining, self.turn_s))
+        approved = self.kernel.request_tool_approval_blocking(tool, arguments)  # it waits as long as without a limit: this time does not count
         waited = time.perf_counter() - asked
         self.waited_s += waited
         self.turn_deadline += waited
@@ -1315,6 +1321,7 @@ class CodingToolbox:
     def look_before(self, command: str) -> SimpleNamespace:
         """How the project stands before a command, so that Undo knows what it changed."""
         snap = self._snapshot_stat()
+        self.stashes.before(command)
         if self.keys is not None:
             self.keys.look()
         loaded = self._loaded_texts()
@@ -1335,6 +1342,7 @@ class CodingToolbox:
 
     def look_after(self, command: str, before: SimpleNamespace, by: str = "run_command", used: Sequence[Any] = ()) -> tuple[Any, dict[str, Any]]:
         after = self.picture_after(before.snap, used)
+        in_stash = self.stashes.after(command, still_runs=any(map(agent_shell.works, used)))
         with self.kernel.graph.many_files():  # after a merge the graph is written once, not once for each file
             rescan = self._sync_external_mutations(before.snap, after, before.loaded, by)
         if before.meanwhile:
@@ -1344,6 +1352,7 @@ class CodingToolbox:
         steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
         self.kernel.agent_runs.note_command(
             command, self._texts, before.snap, after, before.began, steps, newer, self.run, before.git is not False and before.git != git_state(self.workspace_root))
+        rescan["in_stash"] = in_stash
         return after, rescan
 
     def run_command(self, *, command: str, timeout: int = 60) -> dict[str, Any]:
@@ -1398,7 +1407,7 @@ class CodingToolbox:
         before_snap = before.snap
         env = _scrubbed_shell_env(self.workspace_root)
         t0 = time.perf_counter()
-        wait_s = max(1, int(timeout))
+        wait_s = min(max(1, int(timeout)), LONGEST_WAIT_S)
         left = self.time_for_commands()
         if left is not None and left <= 0:
             return {"ok": False, "tool": "run_command", "error": NO_TIME, "mutated_paths": []}
@@ -1560,6 +1569,7 @@ class CodingToolbox:
         if rescan["notices"]:
             combined_out.append("WORKSPACE MUTATION NOTICES:\n" + "\n".join(rescan["notices"]))
         status = f"exit={exit_code} elapsed={elapsed_ms:.1f}ms" + (" [TIMEOUT KILLED PROCESS GROUP]" if timed_out else "") + (f" [{ENDED_FOR_THE_ANSWER}]" if timed_out and cut_short else "")
+        status += f"\n[{rescan['in_stash']}]" if rescan["in_stash"] else ""  # beside the exit line, which stays when a long output is cut
         raw_out = (
             f"$ {cmd_str}\n{status}"
             + ("\n" + "\n\n".join(combined_out) if combined_out else "\n(no output)")
@@ -1579,6 +1589,7 @@ class CodingToolbox:
             "stdout": format_head_tail(stdout_txt, max_chars=3200),
             "stderr": format_head_tail(stderr_txt, max_chars=1600),
             "raw_text": raw_out,
+            "output_hash": last_step.hash_of([stdout_txt, stderr_txt]),  # of all of it: `raw_text` leaves out the middle of a long output
             "for_model": raw_out if len(raw_out) <= COMMAND_MAX_CHARS and (self.command_chars == COMMAND_MAX_CHARS or len(stdout_txt) <= 3200 and len(stderr_txt) <= 1600)
             else command_for_model(cmd_str, status, stdout_txt, stderr_txt, max_chars=self.command_chars, plain=self.command_chars > COMMAND_MAX_CHARS),
             "summary": summary,

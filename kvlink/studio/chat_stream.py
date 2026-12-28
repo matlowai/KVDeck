@@ -14,6 +14,7 @@ import json
 from typing import Any, Callable, ContextManager, Iterator, Mapping, Optional
 
 from kvlink.refused_call import refused_call
+from kvlink.studio import quoted_calls
 from kvlink.studio.cloud_models import GAVE_UP, broke_off
 
 NO_ROOM = ("capacity_exhausted", "execution_capacity_exceeded")  # Flare
@@ -36,10 +37,11 @@ class ChatStream:
     has read anything yet, so nobody needs to hear of it.
 
     `says_quiet`: `QUIET` comes for every line of the server that holds nothing. Flare writes one after 15 seconds without an event.
+    `own_channel`: the model does not write its tool calls into its text. All other servers find them there, and also quoted ones (`quoted_calls`).
     """
 
-    def __init__(self, answer: Any, again: Optional[Callable[[], ContextManager[Any]]] = None, says_quiet: bool = False) -> None:
-        self._answer, self._again, self._says_quiet = answer, again, says_quiet
+    def __init__(self, answer: Any, again: Optional[Callable[[], ContextManager[Any]]] = None, says_quiet: bool = False, own_channel: bool = False) -> None:
+        self._answer, self._again, self._says_quiet, self._own_channel = answer, again, says_quiet, own_channel
         self._finished = False  # the server named a reason for the end, and a good one
         self._ended = self._gave_up = self._usage_last = False
         self._usages = 0
@@ -67,10 +69,13 @@ class ChatStream:
             self._lost = LOST
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
+        return self._whole() if self._own_channel else quoted_calls.as_text(self._whole())
+
+    def _whole(self) -> Iterator[dict[str, Any]]:
         yield from self._events()
         if self._again and self._failed_before_a_word():
             with self._again() as answer:
-                self.__init__(answer, says_quiet=self._says_quiet)  # type: ignore[misc]
+                self.__init__(answer, says_quiet=self._says_quiet, own_channel=self._own_channel)  # type: ignore[misc]
                 yield from self._events()
 
     def _failed_before_a_word(self) -> bool:

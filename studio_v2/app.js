@@ -64,7 +64,7 @@ import { createVoiceRecordings, makeVoiceTurn, renderVoiceBubbleHtml } from "./m
 import { workspaceFileOptionsHtml } from "./modules/workspace_files.js";
 import { isPhone, startPhone } from "./modules/phone.js";
 import { answerHtml } from "./modules/answer_text.js";
-import { addStep, addWords, atEnd, createLiveAnswer, fillRow, nowDoes, stepsHtml, thinkOpen, thinkTitle, waitLine } from "./modules/live_answer.js";
+import { addStep, addWords, atEnd, circleLine, createLiveAnswer, fillRow, heard, nowDoes, stepsHtml, thinkOpen, thinkTitle, waitLine } from "./modules/live_answer.js";
 import { createStopper, stoppedLine } from "./modules/stop_answer.js";
 import { startLater, troubleOf } from "./modules/trouble.js";
 import { testedLine } from "./modules/what_was_tested.js";
@@ -414,6 +414,7 @@ function renderChatMessages({ stay = false } = {}) {
       let metaLine = "";
       const repeatedText = t.receipt?.repeated || t.repeated;
       const repeatedLine = repeatedText ? `<div class="msg-meta-line">${escapeHtml(repeatedText)}</div>` : "";
+      const circle = circleLine(t) ? `<div class="msg-meta-line">${escapeHtml(circleLine(t))}</div>` : "";
       const cardLine = t.cardFull ? `<div class="msg-meta-line">${escapeHtml(t.cardFull)}</div>` : "";
       if (t.receipt) {
         const r = t.receipt;
@@ -455,7 +456,7 @@ function renderChatMessages({ stay = false } = {}) {
               ${testedHtml(t)}
               ${t.looking ? `<div class="msg-meta-line" role="status">${escapeHtml(t.looking)}</div>` : versionsHtml(t, idx)}
               ${sourceLine}
-              ${repeatedLine}${cardLine}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${withoutHtml(changedByCommand(t.receipt, state.studioState?.activeBricks), t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
+              ${repeatedLine}${cardLine}${circle}${withoutHtml(t.receipt?.without, t.serverTurnId || t.id || idx)}${withoutHtml(changedByCommand(t.receipt, state.studioState?.activeBricks), t.serverTurnId || t.id || idx)}${stoppedRow}${whoLine}${metaLine}
               ${actionBar}
             </div>
           </div>
@@ -632,7 +633,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false, join = 
   $("plus-popover")?.classList.add("is-hidden"); // the menu of the question that has gone
   $("btn-composer-plus")?.setAttribute("aria-expanded", "false");
   const run = stopper.begin();
-  Object.assign(assistantTurn, { askedAt: join ? join.since * 1000 : Date.now(), doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null, answerWith: "", trouble: null });
+  Object.assign(assistantTurn, { askedAt: join ? join.since * 1000 : Date.now(), heardAt: Date.now(), runs: false, doing: "", thinkMs: 0, thinkByHand: undefined, steps: [], afterStep: null, answerWith: "", trouble: null });
   renderChatMessages();
   const clock = setInterval(() => renderLiveAnswer(assistantTurn), 1000); // the time goes on, also when no word comes
 
@@ -665,12 +666,17 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false, join = 
           run.named(id);
           comeBack.named(id, msg);
         },
+        onHeard: (name) => heard(assistantTurn, name === "tool_call"),
         onEvent(evName, payload) {
           if (evName === "inline_commands") {
             const failed = (payload.actions || []).filter((a) => !a.ok);
             if (failed.length) showToast(failed.map((a) => `${a.cmd === "mount" ? "Could not load" : `/${a.cmd} failed:`} ${a.target}${a.error ? ` (${a.error})` : ""}`).join("; "), true);
           } else if (evName === "card_full" || evName === "files_found") {
             assistantTurn.cardFull = payload.text;
+            renderChatMessages({ stay: !atEnd($("chat-messages")) });
+          } else if (evName === "circle") {
+            assistantTurn.circle = payload.text;
+            heard(assistantTurn, true); // until it asks the model again KVDeck itself waits
             renderChatMessages({ stay: !atEnd($("chat-messages")) });
           } else if (evName === "repeated") {
             assistantTurn.repeated = payload.text;

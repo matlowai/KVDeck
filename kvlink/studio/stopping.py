@@ -61,6 +61,14 @@ class Answer:
             with contextlib.suppress(OSError):
                 socket.socket.shutdown(sock, socket.SHUT_RDWR)  # wakes the reader; an SSLSocket's own would pull its state away
 
+    def cut(self) -> None:
+        """The time that was set for it is over. The connections end as at Stop, but the answer goes on to its last words."""
+        with self._lock:
+            sockets = list(self._sockets)
+        for sock in sockets:
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
     def _connected(self, sock: socket.socket) -> None:
         with self._lock:
             self._sockets = [s for s in self._sockets if s.fileno() >= 0] + [sock]

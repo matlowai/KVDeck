@@ -180,6 +180,9 @@ class AgentRuns:
     def works(self) -> bool:
         return bool(self._now)
 
+    def several(self) -> bool:
+        return len(self._now) > 1
+
     def is_over(self, run: Optional[Run]) -> bool:
         return run is None or run.stopped or run.id not in self._now
 

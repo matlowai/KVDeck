@@ -637,7 +637,7 @@ def run(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: Opt
     if out is None:
         return
     # What the person wrote meanwhile is the next question. When nothing is left, the mailbox closes.
-    while out["ok"] and not runner._aborted and (limit is None or out["rounds"] < limit) and time.perf_counter() - started - runner.toolbox.waited_s < runner.timeout_s:
+    while out["ok"] and not runner._aborted and (limit is None or out["rounds"] < limit) and not runner.time_is_up(started):
         said = runner.mailbox.take_or_close()
         if not said:
             break
@@ -710,7 +710,7 @@ def _tries(runner: Any, prompt: str, prior: Sequence[Mapping[str, Any]], check: 
                 yield "done", {**first, "aborted": runner._aborted, "ok": not runner._aborted, "unverified_edits": sorted(toolbox.mutated_paths_since_last_test)}
                 return
             why = log.why_not()
-    if not why and (limit is not None and used >= limit or time.perf_counter() - started - toolbox.waited_s >= runner.timeout_s):
+    if not why and (limit is not None and used >= limit or runner.time_is_up(started)):
         why = "the limit of this run is reached"
     if not why:
         try:

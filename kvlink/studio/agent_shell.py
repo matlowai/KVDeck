@@ -13,7 +13,7 @@ import subprocess
 import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
-from kvlink.studio import ordinary_harm
+from kvlink.studio import ordinary_harm, stopping
 from kvlink.studio.key_texts import not_keys, says_nothing
 from kvlink.studio.terminals import NoTerminal, Terminal
 
@@ -33,7 +33,7 @@ SPEC = {
             "type": {"type": "string", "description": "A line to type. Enter is added."},
             "key": {"type": "string", "description": "Instead: one key for the program that runs, such as ctrl+c, enter, up, or a letter."},
             "terminal": {"type": "string", "description": "Its name. Give it to answer a program that runs there. Left out: a free one of your own, for a new line."},
-            "wait": {"type": "integer", "description": "Seconds to wait until it is done. 10 if left out."},
+            "wait": {"type": "integer", "description": "Seconds to wait until it is done. A look ends before that when something new has come and then nothing more for a tenth of this time. 10 if left out."},
             "close": {"type": "boolean", "description": "End this terminal of yours."},
         },
         "required": [],
@@ -177,8 +177,25 @@ def _wait(box: CodingToolbox, t: Terminal, seconds: float, since: Optional[int] 
     return "ended" if t.ended is not None else _state(t)
 
 
+def _until_news(box: CodingToolbox, t: Terminal, me: str, seconds: float) -> str:
+    """For a look: until nothing runs any more or the time is over. A server that is ready and a program that asks something do not end, and nothing
+    tells them for certain from a build. But they fall silent: news, and then nothing for a tenth of the time. So a build that pauses costs at most
+    ten looks in that time, and who waits long for a server loses a tenth of it."""
+    now = time.monotonic()
+    end, heard, last = now + seconds, now, t.seen_to.get(me, 0)
+    if (left := box.time_for_commands()) is not None:
+        end = min(end, now + left)
+    while t.ended is None and works(t) and not _stopped(box) and (now := time.monotonic()) < end:
+        if (at := t.start + len(t.out)) > last:
+            heard, last = now, at
+        if last > t.seen_to.get(me, 0) and now - heard >= seconds / 10:
+            break
+        time.sleep(0.05)  # as in `_wait`
+    return "ended" if t.ended is not None else _state(t)
+
+
 def _stopped(box: CodingToolbox) -> bool:
-    return box._stopped or box._end_now
+    return box._stopped or box._end_now or stopping.stopped()  # the last: KVDeck is being closed
 
 
 def _ask(box: CodingToolbox, tool: str, arguments: dict[str, Any]) -> bool:
@@ -275,7 +292,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
         k.terminals.close(t.id, by=who)
         return _said(t, "ended", "It is ended.")
     if t is None and not line:
-        raise No("You have no terminal yet. Type a line, then you get one.")
+        raise No("No terminal of yours is open. If you had one, it has ended. Type a line, then you get one.")
     if t is None:
         t = k.terminals.open(by=who, owner=me, env=_scrubbed_shell_env(k.workspace_root), cols=120, rows=30)
         ordinary_harm.started(t.proc.pid)
@@ -291,6 +308,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
         if k.guardrails.get_webmcp_tier(COMMAND) == "deny" and not box.auto_approve_commands:
             raise No("Commands are not allowed here (the rules of the project).")
         sign, stood = ("\r", _type_line(box, t, line, wait, as_judged)) if line else _press(box, t, me, key, sees, as_judged)
+        box.stashes.before(line, folder_of(t))
         before = box.look_before(line) if sign != "\x03" else None  # Enter or a letter can be the yes to a program that writes
         there = t.behind() if line else {}
         if _stopped(box):
@@ -316,7 +334,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
     rescan: dict[str, Any] = {}
     state = ""
     try:
-        state = _wait(box, t, wait if line or key else 0, since if line else None)
+        state = _wait(box, t, wait, since if line else None) if line or key else _until_news(box, t, me, wait)
         if line and _stopped(box) and (not ahead or _WAITING_SHELL.fullmatch(ahead)) and _started_by_it(t, front, there, since):
             t.write(b"\x03")
     finally:
@@ -330,8 +348,13 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
                 late = box._meanwhile(was, now, box._loaded_texts())
                 rescan = {"meanwhile": late["changed"], "notices": late["notices"]}
     hidden = set(before.snap.hidden if before is not None else now.hidden)
+    t.seen_to[me] = t.start + len(t.out)
     text = _read(box, t, me, hidden)
-    result = _said(t, state, format_head_tail(text, max_chars=3200) if text else "(nothing new)", ran=bool(line and not ahead))
+    nothing = "(nothing new)" if t.ended is None else "(Nothing new, and nothing more will come: this terminal has ended. Type a line without `terminal` to get another one.)"
+    text = format_head_tail(text, max_chars=3200) if text else nothing
+    if in_stash := rescan.get("in_stash"):
+        text += f"\n[{in_stash}]"
+    result = _said(t, state, text, ran=bool(line and not ahead))
     return {**result, "mutated_paths": changed, **({"rescan": rescan} if rescan else {})}
 
 

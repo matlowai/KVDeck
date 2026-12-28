@@ -15,8 +15,9 @@ export function agentEvent(name, payload) {
   if (name === "tool_call") return [["step", { text: stepWords(payload.tool, payload.arguments) }]];
   if (name === "tool_result" && payload.mutated_paths?.length) return [["files", { paths: payload.mutated_paths }]];
   if (name === "context_relief" && payload.action === "repeated") return [["step", { text: payload.text }]];
+  if (name === "context_relief" && payload.action === "in_circles") return [["circle", { text: payload.honest_label }]];
   if (name === "context_relief") return ["card_full", "left_out", "after_edit", "changed_elsewhere"].includes(payload.action) ? [["card_full", { text: payload.honest_label }]] : [];
-  if (name === "timeout") return [["card_full", { text: `The coding agent stopped here: ${Math.round(payload.timeout_s / 60)} minutes are the longest that it may work on one request.` }]];
+  if (name === "timeout") return [["card_full", { text: `The coding agent stopped here: ${Math.round(payload.timeout_s / 6) / 10} minutes are the limit that is set for one request. Say "go on" and it goes on.` }]];
   if (name === "done" && payload.turn_id) return [["done", { ...payload, turn: { id: payload.turn_id, thread_id: payload.thread_id, content: payload.final_text, receipt: payload } }]];
   return name === "error" || name === "done" ? [[name, payload]] : [];
 }
@@ -735,6 +736,7 @@ export const api = {
         payload = { raw: dataLines.join("\n") };
       }
       if (eventName === "done") last = true;
+      handlers.onHeard?.(eventName);
       for (const [name, said] of codingAgent ? agentEvent(eventName, payload) : [[eventName, payload]]) handlers.onEvent?.(name, said);
     };
 

@@ -56,9 +56,9 @@ def call(name: str, **arguments: Any) -> str:
 @pytest.mark.parametrize("tool", ["read_file", "run_command"])
 def test_a_question_is_not_turned_into_an_order_to_edit(studio, tool: str) -> None:
     ws, make = studio
-    for i in range(6):
+    for i in range(9):
         (ws / f"m{i}.py").write_text(f"PART = {i}\n")
-    k = make(*[call(tool, **({"path": f"m{i}.py"} if tool == "read_file" else {"command": f"echo {i}"})) for i in range(6)], "It has six parts.")
+    k = make(*[call(tool, **({"path": f"m{i}.py"} if tool == "read_file" else {"command": f"echo {i}"})) for i in range(9)], "It has nine parts.")
     list(CodingAgentRunner(k, auto_approve_commands=True).run("Explain how this project works. Change nothing."))
     last = k.adapter.asked[-1]
     assert "in a row only" in last and "change nothing" in last

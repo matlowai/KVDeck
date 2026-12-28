@@ -863,7 +863,7 @@ export function createStudioSDK() {
           contextMode = null,
           threadId = null,
           maxRounds = null,
-          timeoutS = 900,
+          timeoutS = null,
           maxTokens = 69632,
           nCtx,
           compactHighWater,
@@ -965,7 +965,7 @@ export function createStudioSDK() {
           target = "both",
           executionMode = null,
           maxRounds = null,
-          timeoutS = 900,
+          timeoutS = null,
           maxTokens = 65536,
         } = {},
         handlers = {}

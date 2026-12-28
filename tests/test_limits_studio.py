@@ -110,7 +110,7 @@ def test_nobody_answered_is_not_no(studio, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(k, "request_tool_approval_blocking", ask)
     box.turn_deadline = time.perf_counter() + 900
     res = box.run_command(command="echo hi")
-    assert waited[0] > 800  # as long as the turn may last
+    assert waited == [60.0]  # no time of its own: what the kernel has as its default, which is this one here
     assert res["denied"] and "rejected" not in res["error"] and "Nobody answered" in res["error"]
 
     def no() -> None:

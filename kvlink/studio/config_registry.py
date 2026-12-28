@@ -34,7 +34,6 @@ from kvlink.studio.adapters import (
 )
 from kvlink.studio.agent_policy import (
     DEFAULT_CONTEXT_MODE,
-    DEFAULT_TURN_TIMEOUT_S,
     VALID_CONTEXT_MODES,
 )
 from kvlink.studio.brick_fronts import STORE_BEHIND
@@ -115,7 +114,7 @@ class ConfigField:
                 raise ValueError(f"{self.key} must be <= {int(self.max_value)} (got {raw})")
             return int(raw)
         if self.kind == "float":
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not abs(raw) < 1e300:  # nor "not a number", nor one that no float holds
                 raise ValueError(f"{self.key} must be a finite number")
             val = float(raw)
             if self.min_value is not None and val < self.min_value:
@@ -323,15 +322,17 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         description="Default timeout for agent shell commands and test runs.",
     ),
     ConfigField(
-        key="turn_timeout_s",
+        key="agent_minutes",
         group="agent",
-        label="Inference Turn Timeout",
+        label="Longest time for one request to the coding agent",
         kind="float",
-        default=float(DEFAULT_TURN_TIMEOUT_S),
-        min_value=30.0,
-        max_value=7200.0,
-        unit="s",
-        description="Per-turn HTTP timeout for long thinking completions.",
+        default=0.0,
+        min_value=0,
+        unit="minutes",
+        description=(
+            "Empty or 0: no limit. The coding agent works until it is done or you press Stop. With a limit it hears shortly "
+            "before that the time is nearly over, and sums up. Time in which it waits for your yes does not count. Also for a single question with kvdeck chat, not in its window."
+        ),
     ),
     ConfigField(
         key="swarm_max_workers",

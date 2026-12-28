@@ -152,7 +152,6 @@ ANNOUNCED = [
     "Found `ClickException` (1) and `UsageError` (2) in `exceptions.py` \u2014 now locating `Abort`'s exit code.",
     "`my-tool.py` \u2192 `_MY_TOOL_PY_COMPLETE` per the transform in `core.py:1567-1569`. Verifying `prog_name` isn't stripped of `.py` first before answering.",
     'I need to find where the BOOL type comes from for an argument named "help". Let me introspect the actual parameter.',
-    "Repair claimed in core.py \u2014 adding a regression test and running the suite to verify.",
     "I need to look deeper at how options/arguments register destinations. Let me read the parser internals.",
 ]
 

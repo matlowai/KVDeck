@@ -49,7 +49,7 @@ def test_a_line_and_what_it_prints(agent, kernel):  # noqa: F811
 def test_a_server_goes_on_and_is_ended_with_a_key(agent, kernel):  # noqa: F811
     said = use(agent, type="echo up; sleep 1000", wait=1)["raw_text"]
     until(lambda: kernel.terminals.all()[0].runs() == "sleep 1000", "it does not run")
-    got = use(agent)
+    got = use(agent, wait=1)
     assert got["state"] == "busy" and "`sleep 1000` still runs" in got["raw_text"] and "\nup" in said + got["raw_text"]
     assert use(agent, type="echo two")["terminal"] == "Terminal 2"  # the first one is taken
     got = use(agent, terminal="Terminal 1", key="ctrl+c")
