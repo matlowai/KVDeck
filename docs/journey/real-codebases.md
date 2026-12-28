@@ -54,13 +54,25 @@ What counts as "as good" was written down before the first answer: the whole 95%
 | Whole answer, nothing has changed | **2.6** | 3.8 |
 | A whole run of the agent, mean | 234 | **216** |
 
-**What we read in the lost cases.** We looked at each of the eight changes that KVDeck did not solve. None could be traced to the stored files.
+**What we read in the lost cases, and what a second try showed.** None of the eight changes that KVDeck did not solve could be traced to the stored files. We first put three of them down to a note of KVDeck that sent the agent to an end, one to a command that it had only written as text, and four to KVDeck's limit of 15 minutes. Then we asked again: 20 of the tasks, twice each, with the same version and with one in which all this is repaired.
 
-- Three times KVDeck had told the agent, after four rounds of commands, to edit now or to give its answer. It gave its answer, with tests still red. The other side was told the same as often and lost nothing by it, so that KVDeck was hit three times may be chance.
-- Four times the run had reached KVDeck's limit of 15 minutes. In two of them about 150 seconds went by waiting for our test box.
-- Once the agent wrote its command as text, and KVDeck took that for the answer.
+| Solved | Same version again | Repaired, without a limit |
+|---|---|---|
+| 10 tasks in which we had found something, twice each | 10 of 20 | 12 of 20 |
+| 10 tasks that had been solved, twice each | 20 of 20 | 20 of 20 |
 
-We are repairing all three, and then we will try again with commits that nobody has looked at.
+Two of the three tasks with the note, and the one with the written command, were solved by the old version too. So that was mostly chance, and we had been too quick to name a cause. The limit cost one task of the five that kept failing. The other four are too hard for this model, even with more than an hour. The repairs come all the same, because the limit had no reason and the note was wrong. They are being checked now.
+
+**Does it matter that somebody loads the right files first?** We gave the same work once more with nothing loaded, so that the model had to find its files with KVDeck's search.
+
+| | Nothing loaded | Files loaded first | Everything as text |
+|---|---|---|---|
+| Questions right, of 261 | 247 | 248 | 251 |
+| Changes solved, of 78 | 69 | 70 | 72 |
+| Whole answer, middle value | 6.0 s | 4.0 s | 8.8 s |
+| All answers of a conversation, with the loading, mean | 70 s | 65 s | 84 s |
+
+It finds them about as well as a person picks them. Loading first saves some time, not mistakes. Nearly every question here names a function or a test, though, and that is the easy case for a search. The times are only roughly comparable, because this run had the server to itself.
 
 **What to know about the numbers**
 
