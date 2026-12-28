@@ -18,7 +18,7 @@ import pytest
 from kvlink.studio import after_edit, asked_file
 from kvlink.studio.adapters import HeliosAdapter, ServerBusyError
 from kvlink.studio.agent_policy import CodingAgentRunner
-from kvlink.studio.asked_file import Along, File, named, pointed_at, words_of
+from kvlink.studio.asked_file import Along, File, around, fitting, meant, named, pointed_at, section, words_of
 from kvlink.studio.full_card import named_in
 from kvlink.studio.kernel import StudioKernel
 from test_after_an_edit import NAMES, Server, as_pieces, brick, deny, edit, k, quiet, run_of, server, setting, text_of  # noqa: F401 (fixtures)
@@ -152,6 +152,98 @@ def test_which_files_a_question_names() -> None:
     assert named("In src/Net IO.py, `a+b.py`, docs/[id].md: and docs/x.md...", [], some) == some
 
 
+# --- a file that is meant and not named ---------------------------------------------------------------
+
+DEPLOY = [f"deploy/{env}/{part}.py" for env in ("staging", "production", "testing") for part in ("gateway", "worker", "limits")]
+TREE = [
+    *DEPLOY, "about.md", "app/testing.py", "src/cli/parser.py", "tests/cli/test_parser.py", "src/router/index.ts", "src/auth/index.ts", "src/auth/loggerLink.ts",
+    "pkg/render/yaml.go", "pkg/render/yaml_test.go", "cmd/server/main.go", "src/extract/mod.rs", "src/extract/path/de.rs", "src/handler/or.rs", "lib/cache/__init__.py",
+    "http/contentType.ts", "http/contentTypeParsers.ts", "play/play-8.md", "play/play-9.md", "docs/größe.md", "docs/Straßen.md",
+]
+
+
+@pytest.mark.parametrize("question, file", [
+    ("What is the value of `RETRY_LIMIT` in the staging settings of the worker? Give the value only.", "deploy/staging/worker.py"),
+    ("And what are the LIMITS in Testing?", "deploy/testing/limits.py"),
+    ("What does the staging worker do that the production worker does not?", ""),
+    ("What does the worker do?", ""),
+    ("What is the value in staging?", ""),
+    ("Write a poem about the sea.", ""),
+    ("What does the index of the router export?", "src/router/index.ts"),
+    ("What does the index export?", ""),
+    ("How does the logger link of auth print an error?", "src/auth/loggerLink.ts"),
+    ("What does the main function of the server do?", "cmd/server/main.go"),
+    ("What does the init of the cache import?", "lib/cache/__init__.py"),
+    ("What does the yaml part of render write?", "pkg/render/yaml.go"),
+    ("What does the yaml test of render check?", "pkg/render/yaml_test.go"),
+    ("How does the cli parser work?", "src/cli/parser.py"),
+    ("What do the tests of the cli parser check?", ""),
+    ("What does the http content type parser do?", ""),
+    ("What does play 9 say?", ""),
+    ("Que fait le path de extract ?", ""),
+    ("Is the handler sync or async?", ""),
+    ("Was macht der worker in staging?", "deploy/staging/worker.py"),
+    ("staging里的worker是做什么的？", "deploy/staging/worker.py"),
+    ("Что делает worker в staging?", "deploy/staging/worker.py"),
+    ("Was steht in den docs zur Größe?", "docs/größe.md"),
+    ("What is in deploy/staging/limits.toml?", ""),
+    ("What is in worker.toml of the staging deploy?", ""),
+    ("Create limits.test.ts for staging, like the one in testing", ""),
+    ("What does the staging worker do? And version 1.2 of it?", "deploy/staging/worker.py"),
+    ("What is in about.md about the staging worker?", ""),
+    ("What does the staging worker do? " + " ".join(f"word{chr(97 + i)}" for i in range(20)), ""),
+    ("", ""),
+])
+def test_the_file_that_the_words_of_a_path_mean(question: str, file: str) -> None:
+    assert meant(question, TREE) == file
+
+
+def test_no_file_is_meant_if_another_one_fits_as_well() -> None:
+    question, here = "What does the staging worker do?", ["deploy/staging/worker.py", "a.py"]
+    assert meant(question, here) == here[0]
+    assert meant(question, [*here, "old/staging/worker.py"]) == "" == meant(question, here, others=lambda: ["old/staging/worker.py"])
+    assert meant(question, [*here, "old/worker.py", "staging/gateway.py"], others=lambda: here) == here[0]
+    assert meant(question, here, known=lambda: ["b.py"]) == "", "the question names one that is not here"
+
+
+def test_the_tests_of_a_file_are_not_the_file_if_only_the_file_is_loaded() -> None:
+    here, there = ["src/cli/parser.py", "a.py"], ["src/cli/parser.py", "a.py", "tests/cli/test_parser.py", "tests/cli/test_other.py", "src/cli/parse.py"]
+    ask = lambda question, there=there: meant(question, here, others=lambda: around(question, here, there))  # noqa: E731
+    assert ask("What do the tests of the cli parser check?") == "" != ask("What do the tests of the cli parser check?", here)
+    assert ask("What does the cli parser do?") == here[0], "test_parser.py fits less well"
+    assert ask("What do the tests of the cli parser check?", [*here, "tests/cli/test_other.py", "tests/cli/parse.py"]) == here[0], "only a longer name of the same"
+    # one that the asker may not see stops nothing by way of a third: `around` may bring too much, and `meant` looks at each beside the one file only
+    assert meant("What does the cli parser do?", here, others=lambda: ["src/cli/parser_old.py", "cli/x_y.py"]) == here[0]
+
+
+def test_the_file_that_is_meant_goes_as_one_that_is_named() -> None:
+    some = files(a="LIMIT_A x_two", b="LIMIT_B x_two", c="", d="")
+    go = lambda question, most, means: [f.id for f in pointed_at(question, some, lambda go: len(go) <= most, means=means)]  # noqa: E731
+    assert go("Tell me more", 9, "src/c.py") == ["c"] and go("Where is x_two?", 9, "src/c.py") == ["a", "b", "c"]
+    assert go("Where is LIMIT_A?", 0, "src/c.py") == [], "and none in its place"
+    assert go("What is in d.py?", 9, "src/c.py") == ["d"], "a name says more"
+
+
+def test_what_is_said_of_the_file_that_is_meant_is_true() -> None:
+    a, b = files(a="one", b="two")
+    assert "does not name this loaded file, but all words of its name and a word of its folders stand in it. You have it" in section([a], meant=a.name)
+    assert "All words of the name of src/a.py and a word of its folders stand in the request, and a name or value from it stands in the other" in section([a, b], meant=a.name)
+    for plain in (section([a]), section([a], meant=b.name)):
+        assert "This loaded file is named in the request, or a name or value from it stands in it. You have it" in plain
+
+
+def test_the_project_is_looked_through_once_and_only_when_a_loaded_file_fits() -> None:
+    asked: list[int] = []
+    known = lambda rule: (asked.append(1), rule(TREE, ["old/staging/worker.py"]))[1]  # noqa: E731
+    some = [File(n, n, "text") for n in TREE]
+    for question, looked in (("What does the worker do?", 0), ("What does the worker do in staging?", 1), ("What does the worker do in testing?", 1)):
+        asked.clear()
+        along = Along(question)
+        for _ in range(3):
+            along.choose(some, (), 1e6, 1.0, lambda: 1e6, known=known)
+        assert len(asked) == looked and {n for _, n in along.now} == ({"deploy/testing/worker.py"} if "testing" in question else set())
+
+
 def test_a_path_as_terminals_print_it() -> None:
     some = ["README.md", "src/b.py", "b.py"]
     assert named_in("See ./README.md and ./src/b.py.", some) == ["README.md", "src/b.py"]
@@ -170,6 +262,7 @@ def test_a_long_line_costs_what_ordinary_words_cost(piece: str) -> None:
             words_of(text, ["a/b.md"])
             named_in(text, ["a/b.md", "a", "\u6587\u5b57.md", "1.1"])
             named(text, [], ["a/b.md", "a b.md", "1.1"])
+            meant(text, ["a/b.md", "some/words.md", "\u6587/\u5b57.md"])
             return time.thread_time() - began
 
         return min(once() for _ in range(3))
@@ -383,6 +476,54 @@ def test_a_hidden_file_that_is_named_is_as_one_that_is_not_there(k: StudioKernel
         assert beside(server.said[-1]) == ["ash.md"]
 
 
+def deploy(k: StudioKernel, *names: str) -> None:
+    for n in names:
+        (k.workspace_root / n).parent.mkdir(parents=True, exist_ok=True)
+        (k.workspace_root / f"{n}.md").write_text(text_of(n), encoding="utf-8")
+        k.mount_file(f"{n}.md")
+    ask(k, "Hello?", incognito=True)
+    quiet(k)
+
+
+WORKERS = ["deploy/staging/worker", "deploy/production/worker", "deploy/production/limits"]
+MEANS = "What does the staging part of the worker say?"
+
+
+def test_the_file_that_is_meant_goes_along(k: StudioKernel, server: Server) -> None:
+    deploy(k, *WORKERS)
+    receipt = ask(k, MEANS, incognito=True)
+    assert beside(server.said[-1]) == ["deploy/staging/worker.md"] == receipt["asked_file"]["files"] and "a word of its folders stand in it" in server.said[-1]
+    off(k)
+    assert "asked_file" not in ask(k, MEANS, incognito=True) and server.said[-1] == without(server.said[-2])
+
+
+@pytest.mark.parametrize("where", ["loaded", "not loaded", "as text after an edit"])
+def test_another_one_that_fits_as_well_stops_it_and_a_hidden_one_does_not(k: StudioKernel, server: Server, where: str) -> None:
+    setting(k, "text")
+    deploy(k, *WORKERS, "old/staging/worker")
+    if where == "not loaded":
+        k.evict_brick(brick(k, "old/staging/worker"))
+        quiet(k)
+    elif where == "as text after an edit":
+        edit(k, "deploy/production/limits")
+    ask(k, MEANS, incognito=True)
+    assert HEAD not in server.said[-1] and ("Then old/staging/worker goes on" in server.said[-1]) == (where == "as text after an edit")
+    deny(k, "old/staging/worker")
+    k.read_changed_files()
+    quiet(k)
+    ask(k, MEANS, incognito=True)
+    assert beside(server.said[-1]) == ["deploy/staging/worker.md"] and "old/staging" not in server.said[-1]
+
+
+def test_a_hidden_file_that_is_meant_leaves_no_trace(k: StudioKernel, server: Server) -> None:
+    deploy(k, *WORKERS)
+    deny(k, "deploy/staging/worker")
+    k.read_changed_files()
+    quiet(k)
+    ask(k, MEANS, incognito=True)
+    assert HEAD not in server.said[-1] and "staging/worker" not in server.said[-1]
+
+
 def test_a_file_that_goes_as_text_after_an_edit_does_not_go_twice(k: StudioKernel, server: Server) -> None:
     setting(k, "text")
     edit(k)
@@ -546,6 +687,14 @@ def test_the_files_of_the_task_stand_once_in_front_of_it(k: StudioKernel, how: s
     assert plain[0].messages[1]["content"] == opening.partition(HEAD)[0] + "### ACTIVE USER REQUEST\n" + opening.partition("### ACTIVE USER REQUEST\n")[2]
 
 
+def test_the_file_that_the_task_means_stands_in_front_of_it(k: StudioKernel) -> None:
+    deploy(k, *WORKERS)
+    policy, sent = task(k, "Change the staging part of the worker")
+    block = sent[0].messages[1]["content"].partition(HEAD)[2]
+    assert "a word of its folders stand in it" in block and "as it was when this message was written" in block
+    assert policy.asked_file["asked_file"]["files"] == ["deploy/staging/worker.md"]
+
+
 def test_a_new_opening_message_has_the_present_text(k: StudioKernel) -> None:
     policy, _ = task(k, "Change elm.md")
     edit(k, "elm", more="A new last line.\n")
@@ -645,6 +794,20 @@ def test_chat_the_named_file_stands_right_before_the_question(rt: Any) -> None:
     rt.conversation.begin_anew()
     plain, done = chat(rt, f"What is hidden_size in {B}?")
     assert HEAD not in plain and "asked_file" not in done
+
+
+def test_chat_the_file_that_is_meant(rt: Any) -> None:
+    question, others = "What is hidden_size in the staging part of beta?", ["staging/beta.py", "old/staging/beta.py"]
+    text = (rt.workspace_root / B).read_text()
+    for name in others:
+        (rt.workspace_root / name).parent.mkdir(parents=True, exist_ok=True)
+        (rt.workspace_root / name).write_text(f"# {name}\n{text}")
+    rt.mount_file_text(others[0], f"# {others[0]}\n{text}")
+    assert HEAD not in chat(rt, question)[0], "one that is not loaded fits as well"
+    may = rt.tools.may_refresh
+    rt.tools.may_refresh = lambda rel: rel != others[1] and may(rel)
+    said, done = chat(rt, question)
+    assert beside(said) == [others[0]] == done["asked_file"]["files"] and "a word of its folders stand in it" in said
 
 
 def test_chat_switched_off_only_that_text_is_missing(rt: Any) -> None:

@@ -656,9 +656,9 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         choices=("on", "off"),
         description=(
             "With many loaded files the model sometimes takes one for another. on: if your question names a loaded file, or has a name or value from "
-            "the code that stands in only some of the files, the text of these files goes along once more, right beside the question. This is "
-            "done as long as KVDeck expects the model server to read it in a second at most; else the files go as they are stored. A question that "
-            "points at no file goes as before. off: the files always go only as they are stored. The files stay loaded either way."
+            "the code that stands in only some of the files, or the words of one file's name and folder, the text of these files goes along once more, "
+            "right beside the question. This is done as long as KVDeck expects the model server to read it in a second at most; else the files go "
+            "as they are stored. A question that points at no file goes as before. off: the files always go only as they are stored. The files stay loaded either way."
         ),
     ),
     ConfigField(

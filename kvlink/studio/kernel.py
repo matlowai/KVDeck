@@ -8920,15 +8920,15 @@ class StudioKernel:
             asked_file.files_of(self.filter_bricks_for_view(bricks, view), _format_brick_body), tuple(joined.values()),
             getattr(self.adapter, "reading_speed", float)(), after_edit.MOST_SECONDS - (asker.spent if asker is not None else 0.0),
             lambda: self._room_for_text() - sum(int(b.get("tokens") or 0) for b in beside), sum(len(str(b.get("content") or "")) for b in beside),
-            lambda question: self._named_by(question, view),
+            lambda rule: self._known_by(rule, view),
         )
 
-    def _named_by(self, question: str, view: CallerView) -> list[str]:
-        """The files of the project that a question names, loaded or not, as far as this view may see them. The rules are asked about these only."""
+    def _known_by(self, rule: Callable[[Collection[str], Collection[str]], Iterable[str]], view: CallerView) -> list[str]:
+        """The files of the project that a rule of `asked_file` finds, loaded or not, as far as this view may see them. The rules of the project are asked about these only."""
         with self._lock:
             loaded = {f for b in self.active_bricks for f in _files_of(b)}
         with self.guardrails.one_look():
-            return [f for f in asked_file.named(question, loaded, self._files_on_disk()) if self.is_path_visible_in_view(f, view)]
+            return [f for f in rule(loaded, self._files_on_disk()) if self.is_path_visible_in_view(f, view)]
 
     def _holding_lost_lines(self, due: Sequence[str], bricks: Mapping[str, Mapping[str, Any]]) -> set[str]:
         """Of these joined bricks, those that still have a line which a file in front of them has lost."""

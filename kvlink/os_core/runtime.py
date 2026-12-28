@@ -2948,14 +2948,14 @@ class KVOSRuntime:
         along.choose(
             files, tuple(joined), getattr(self.adapter, "reading_speed", float)(), after_edit.MOST_SECONDS - self.asker.spent,
             lambda: full_card.room_for_text(self.adapter.metrics() if hasattr(self.adapter, "metrics") else {}) - beside,
-            known=self._named_by,
+            known=self._known_by,
         )
         return along.section(files)
 
-    def _named_by(self, question: str) -> list[str]:
-        """The files of the project that a question names, loaded or not, as far as the model may hear of them."""
+    def _known_by(self, rule: Callable[[Collection[str], Collection[str]], Iterable[str]]) -> list[str]:
+        """The files of the project that a rule of `asked_file` finds, loaded or not, as far as the model may hear of them."""
         there = walk_names(str(self.workspace_root), _BASH_SCAN_SKIP_DIRS, PICTURE_LIMIT)[0]
-        return [f for f in asked_file.named(question, {lid.partition("::")[0] for lid in self._mounted}, there) if self.may_tell_of(f)]
+        return [f for f in rule({lid.partition("::")[0] for lid in self._mounted}, there) if self.may_tell_of(f)]
 
     def _ask(self, user_prompt: str, max_tokens: int, tools: Optional[list[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
         """Put the request together from what is loaded now, send it and wait for its first event, or for the server's no."""
