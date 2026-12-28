@@ -23,8 +23,8 @@ from kvlink.studio.adapters import HeliosAdapter, _sanitize_brick_body_text, mak
 from kvlink.studio.cuts import project_name, state_folder
 from kvlink.studio.forget_elsewhere import line
 from kvlink.studio.forgotten_since import not_heard
-from kvlink.studio.graph import slugify_id
 from kvlink.studio.kept import still_elsewhere
+from kvlink.studio.part_ids import every_id
 from kvlink.studio.servers import place
 from kvlink.studio.undo_marks import same_file
 
@@ -102,7 +102,7 @@ def forget(rt: "KVOSRuntime", typed: str) -> dict[str, Any]:
         lines.append("It is also in the text that this chat began with, and stays there until you start another chat.")
     if isinstance(rt.adapter, HeliosAdapter):
         ns = rt.adapter.brick_ns
-        names = [make_delimited_brick_prefix(i, ns=ns) for i in (name, slugify_id("ent", name))]
+        names = [make_delimited_brick_prefix(i, ns=ns) for i in (name, *every_id("ent", name))]
         body = sha12(_sanitize_brick_body_text(bodies[0])) if bodies else ""
         lines.append(still_elsewhere(rt.neighbours.who_has(rt.adapter.base_url, names, body), shown_name(name), not why))
     return {"ok": True, "forgotten": name, "read_again": again, "not_loaded": not_loaded, "output": "\n".join([*filter(None, lines), *not_loaded])}

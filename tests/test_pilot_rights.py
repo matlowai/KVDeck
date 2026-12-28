@@ -913,3 +913,12 @@ def test_lines_of_a_file_with_a_cut(world, trust: str) -> None:
     k.evict_brick(next(b["id"] for b in k.active_bricks if b.get("file") == "long.md"), actor="human")
     ok, text, _ = c.tool("load_part", path="long.md", **{"from": 3, "to": 5})
     assert not [x for x in lines[2:12] if any(x in b["content"] for b in k.active_bricks)] and (trust != "me" or "are cut out" in text)
+
+
+def test_two_parts_of_one_file_are_told_apart_in_the_list(world) -> None:  # noqa: F811
+    srv = world.studio()
+    k, c = srv.kernel, world.client()
+    for a in (0, 5000):
+        k.mount_subdoc("long.md", start_char=a, end_char=a + 100)
+    rows = [x for x in c.tool("list")[1].splitlines() if x.startswith("- long.md")]
+    assert [x.split(", about")[0] for x in rows] == ["- long.md (a part: chars:0..100)", "- long.md (a part: chars:5000..5100)"]

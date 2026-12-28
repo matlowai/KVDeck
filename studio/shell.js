@@ -1400,7 +1400,7 @@ function renderLensesAndBricks(st) {
           return `
             <div class="brick-card ${cardCls}" data-brick-id="${esc(b.id)}" data-bus-slot="${idx + 1}" ${openAttr}>
               <div class="brick-card-top">
-                <span class="brick-title" title="${esc(b.file || b.title)}"><span class="bus-slot-tag">#${idx + 1}</span> ${esc(b.title)}</span>
+                <span class="brick-title" title="${esc(b.kind === "subdoc" && b.file ? `${b.file}: ${b.title}` : b.file || b.title)}"><span class="bus-slot-tag">#${idx + 1}</span> ${esc(b.title)}</span>
                 <span style="display:flex;gap:3px;align-items:center;">${mutBadge}<span class="badge badge-${esc(b.tier)}">${esc(b.tier)}</span></span>
               </div>
               <div class="brick-card-meta">
@@ -1462,7 +1462,7 @@ function renderLensesAndBricks(st) {
           (v) => `
       <div class="brick-card">
         <div class="brick-card-top">
-          <span class="brick-title">${esc(v.title)}</span>
+          <span class="brick-title" title="${esc(v.title)}">${esc(v.title)}</span>
           <span style="display:flex;gap:3px;">
             <button class="btn btn-xs btn-accent" data-recall="${esc(v.id)}">Recall</button>
             <button class="btn btn-xs" data-more="${esc(v.id)}" aria-haspopup="dialog" aria-label="Forget ${esc(v.title)}" title="Forget it for good">⋯</button>
@@ -3162,8 +3162,11 @@ function wireEvents() {
     if (!name) return;
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
     const st = sdk.getState();
+    const lenses = st?.lenses || [];
+    const own = lenses.find((l) => l.name === name && l.id.startsWith(id || "lens_"))?.id; // saved before: this is the new state of it
+    const taken = lenses.some((l) => l.id === id); // "A-B" and "A B" would be one lens
     await sdk.lenses.save({
-      id: id || `lens_${Date.now()}`,
+      id: own || (!id || taken ? `${id || "lens"}_${Date.now()}` : id),
       name,
       mounted_ids: (st?.activeBricks || []).filter((b) => b.tier === "T1").map((b) => b.id),
       hot_id: (st?.activeBricks || []).find((b) => b.tier === "T2")?.id || null,

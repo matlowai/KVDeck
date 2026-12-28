@@ -5,7 +5,7 @@
 import { ask } from "./ask.js";
 import { changes, changesHtml, createDiffPane, drawList, wireChanges } from "./changes.js";
 import { createEditorTabs } from "./editor_tabs.js";
-import { createMemoryList } from "./memory_list.js";
+import { createMemoryList, partName } from "./memory_list.js";
 import { isPhone } from "./phone.js";
 import { api, requestJson } from "./api_client.js";
 import { createSearchPane } from "./search_pane.js";
@@ -62,7 +62,8 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     onMore(id) {
       const st = sdk.getState();
       const loaded = st?.activeBricks?.find((b) => b.id === id);
-      const name = (loaded || st?.vaultBricks?.find((b) => b.id === id))?.file || id;
+      const brick = loaded || st?.vaultBricks?.find((b) => b.id === id);
+      const name = [brick?.file || id, partName(brick)].filter(Boolean).join(", ");
       import("/forget_file.js").then((m) => m.openFileActions({
         id, name, takeOut: loaded && ((i) => sdk.kv.evict(i)), forget: api.forgetBrick, say: showToast, changed: () => reload(() => {}, ""),
       })).catch((err) => showToast(err.message, true));

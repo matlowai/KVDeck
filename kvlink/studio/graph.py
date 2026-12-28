@@ -31,7 +31,7 @@ from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optio
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import parse_file_ast
 from kvlink.shown_name import shown_name
-from kvlink.studio import renames
+from kvlink.studio import part_ids, renames
 from kvlink.studio.cuts import state_folder
 from kvlink.studio.graph_place import GRAPH, GraphPlace
 from kvlink.studio.link_tables import Entities, LinkTables, Table
@@ -428,11 +428,6 @@ class ContextLens:
         )
 
 
-def slugify_id(prefix: str, text: str) -> str:
-    clean = re.sub(r"[^a-zA-Z0-9_]+", "_", text).strip("_").lower()[:40]
-    return f"{prefix}_{clean or 'item'}"
-
-
 def make_book_manuscript_lens(
     anchor_ids: Optional[Sequence[str]] = None,
     mounted_ids: Optional[Sequence[str]] = None,
@@ -746,6 +741,10 @@ class StudioGraph:
         now = round(time.time(), 3)
         with self._lock:
             prev = self.entities.get(ent.id)
+            if prev and prev.uri != ent.uri and all(e.kind == "file" and e.uri.startswith("file://") for e in (prev, ent)):
+                own = next((e.id for e in self.entities.at(ent.uri) if e.kind == "file"), None)  # the page made the number, and another file has it
+                ent.id = own or self.free_file_id(ent.uri[7:])
+                prev = self.entities.get(ent.id)
             if prev:
                 ent.created_at = prev.created_at
                 if prev.uri == ent.uri:
@@ -757,6 +756,28 @@ class StudioGraph:
             if self.auto_persist:
                 self.save_graph()
             return ent.to_dict()
+
+    def free_file_id(self, rel: str) -> str:
+        return part_ids.free_id("ent", rel, lambda i: i in self.entities and self.entities[i].uri != f"file://{rel}")
+
+    def id_of_part(self, rel: str, label: str, held: Iterable[Mapping[str, Any]] = ()) -> str:
+        """The number of this part of a file: the one it has, also from before, or else a free one. `held`: the bricks that are loaded or taken
+        out. Of two parts with one number the graph knew only the last."""
+        uri = f"file://{rel}"
+
+        def is_it(part: Mapping[str, Any], file: str) -> bool:
+            return part.get("kind") == "subdoc" and file == uri and part_ids.same_label(rel, part_ids.label_of(part), label)
+
+        mine, others = [], set()
+        for b in held:
+            (mine.append if is_it(b, f"file://{b.get('file')}") else others.add)(str(b["id"]))
+        with self._lock:
+            mine += [e.id for e in self.entities.at(uri) if is_it(vars(e), uri)]
+
+            def taken(i: str) -> bool:
+                return i in others or i in self.entities and not is_it(vars(self.entities[i]), self.entities[i].uri)
+
+            return next((i for i in mine if not taken(i)), None) or part_ids.free_id("subdoc", f"{rel}_{label}", taken)
 
     def _resolve_import_targets_locked(
         self,
@@ -1020,7 +1041,7 @@ class StudioGraph:
         if indexed and shown is not None:
             indexed = {**indexed, "meta": {k: _still_there(v, shown) for k, v in (indexed.get("meta") or {}).items()}}
         with self._lock:
-            for ent in self._up_to_date().entries.under([("uri", uri)])[:1]:
+            for ent in [e for e in self._up_to_date().entries.under([("uri", uri)]) if e.kind != "subdoc"][:1]:  # a part of it can stand in front
                 if ent.uri == uri:
                     changed = False
                     if indexed:
@@ -1049,12 +1070,7 @@ class StudioGraph:
                         self.save_graph()
                     return ent.to_dict()
 
-            eid = slugify_id("ent", rel_posix)
-            base_id = eid
-            n = 2
-            while eid in self.entities and self.entities[eid].uri != uri:
-                eid = f"{base_id}_{n}"
-                n += 1
+            eid = self.free_file_id(rel_posix)
             p = Path(rel_posix)
             merged_meta = {"path": rel_posix, "ext": p.suffix.lower(), **(indexed.get("meta") or {}), **(meta or {})}
             ent = Entity(
@@ -1211,6 +1227,16 @@ class StudioGraph:
         with self._lock:
             now = [e.uri[7:] for e in self.entities.values() if rel_posix in e.also]
         return now[0] if len(now) == 1 else None
+
+    def file_then(self, path: str, at: float, held: str = "") -> tuple[str, str]:
+        """(number, path now) of the file that had this path at that time. There can be two: one was renamed, and a new one has its old name.
+        When a file got a name by a rename is not kept. If that matters, it is the file `held`, which the number of the part stands for."""
+        with self._lock:
+            had = [e for e in self._up_to_date().entries.under([("uri", f"file://{path}"), ("before", path)]) if e.kind == "file"]
+        then, here = [e for e in had if e.created_at <= at], [e for e in had if e.uri[7:] == path]
+        sure = [e for e in then if e in here and not e.also] or (then if len(then) == 1 else [])
+        fits = sure or [e for e in had if e.uri[7:] == held] or here or had
+        return (fits[0].id, fits[0].uri[7:]) if len(fits) == 1 else ("", path)
 
     def names_now(self, paths: Collection[str]) -> dict[str, set[str]]:
         """{old path: paths of the files that had it before}, for those of `paths` that a file had."""

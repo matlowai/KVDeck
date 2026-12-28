@@ -24,6 +24,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from kvlink import __version__
 from kvlink.studio.cut_note import cut_at_line
+from kvlink.studio.part_ids import mark_of
 
 MCP_CLIENT_PROTOCOL_VERSION = "2025-03-26"
 _SERVER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -347,6 +348,11 @@ class StudioMCPClientManager:
         sid = str(server_id or re.sub(r"[^a-z0-9_-]+", "_", clean_name.lower()).strip("_") or f"mcp_{uuid.uuid4().hex[:6]}")[:48]
         if not _SERVER_ID_RE.match(sid):
             sid = f"mcp_{uuid.uuid4().hex[:6]}"
+        if not server_id:  # `My Server` and `My.Server`, or two long names that begin alike: the second does not take the place of the first
+            with self._lock:
+                there = str((self._servers.get(sid) or {}).get("name") or clean_name)
+            if there.lower() != clean_name.lower():
+                sid = f"{sid[:35]}_{mark_of(clean_name.lower())}"
         cmd_list = [str(x) for x in (command or []) if str(x).strip()]
         url_str = str(url or "").strip()
         if tr == "stdio" and not cmd_list:

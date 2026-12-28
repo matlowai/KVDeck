@@ -119,13 +119,13 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
 from kvlink.studio.terminals import Terminals
-from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph, slugify_id
+from kvlink.studio.graph import ContextLens, MarkdownProseIndexer, StudioGraph
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled, tags_of, without_effect
 from kvlink.studio.guardrails import (
     AccessDeniedByGuardrail,
@@ -742,7 +742,7 @@ class StudioKernel:
         self._handle_keys: dict[str, tuple[str, ...]] = {}  # what each stored handle was compiled from
         self._joined_bodies: dict[str, str] = {}
         self._forgotten_titles: dict[str, str] = {}
-        self._forgotten_as: dict[str, tuple[list[str], str]] = {}  # its names on the model server, and the hash of its text, never the text
+        self._forgotten_as: dict[str, tuple[list[str], str, list[str]]] = {}  # its names on the model server, the hash of its text, never the text, and names that others may have too
         self._hidden_by_agent: dict[str, str] = {}  # file -> the text with a hiding tag that an agent wrote
         self._told_not_forgotten: set[str] = set()  # the person knows that something is left, and hears when it is gone
         self._told_left_out: dict[str, str] = {}  # conversation -> the last line about old answers that no model gets
@@ -5092,7 +5092,7 @@ class StudioKernel:
         missed: list[str] = []
         forgotten = list(target.get("forgotten") or ())
         if "rows" in rev:
-            now, missed, more = self.undo_kept.deck_of(rev)
+            now, missed, more = self.undo_kept.deck_of(rev, target["ts"])
             forgotten = list(dict.fromkeys([*forgotten, *more]))
             target = {**target, "revert": {**{a: b for a, b in rev.items() if a not in ("rows", "vault_ids")}, **now}}
         before = self._files_before(target)
@@ -5628,7 +5628,7 @@ class StudioKernel:
             c0 = len(after.of_file(0, a)) if a else 0
             c1 = c0 + len(body)
             label = f"chars:{c0}..{c1}"
-            part_id = slugify_id("subdoc", f"{rel}_{label}")
+            part_id = self.graph.id_of_part(rel, label, [*self.active_bricks, *self.vault_bricks.values()])
             named = {"id": part_id, "entity_id": part_id, "slice_key": label, "asked": {"slice_key": None, "start_char": c0, "end_char": c1}}
         return {
             "content": f"### BRICK: {shown_name(rel)} [{shown_name(label)}]\n{body}\n", "gaps": [g for g in after.gaps if g[0] < b and g[1] > a],
@@ -8985,12 +8985,14 @@ class StudioKernel:
         before = set(self.adapter._id_to_key) if isinstance(self.adapter, HeliosAdapter) else set()  # what is made later is clean
         if isinstance(self.adapter, HeliosAdapter):
             called = [make_delimited_brick_prefix(str(i), ns=self.adapter.brick_ns) for i in (brick_id, rel) if i]  # a chat names it by its path
+            ids = part_ids.every_id("subdoc", f"{rel}_{part_ids.label_of(brick)}") if brick.get("kind") == "subdoc" else part_ids.every_id("ent", str(rel))
+            alike = [make_delimited_brick_prefix(i, ns=self.adapter.brick_ns) for i in ids if rel]  # in another folder with this file
             body = _format_brick_body(brick)
             try:
                 body = self._whole_pages(body)
             except (RuntimeError, OSError):  # the server is away and cannot count it. This is only to find it in other KVDecks, and its names do that too
                 pass
-            self._forgotten_as[brick_id] = called, sha12(body)
+            self._forgotten_as[brick_id] = called, sha12(body), alike
         files = [str(f) for f in (rel, *(brick.get("members") or ())) if f]
         names = undo_marks.same_file(files, self._renames(), lambda n: (self.workspace_root / n).exists())
         now = [d for f in names if (d := second_try._on_disk(self, f))]
@@ -9206,8 +9208,7 @@ class StudioKernel:
         comes back to the model server. Or nothing."""
         if not isinstance(self.adapter, HeliosAdapter) or not (forgotten := self._forgotten_as.get(brick_id)):
             return ""
-        names, body = forgotten
-        found = self.kept.neighbours.who_has(self.adapter.base_url, names, body)
+        found = self.kept.neighbours.who_has(self.adapter.base_url, *forgotten)
         return still_elsewhere(found, self._forgotten_titles.get(brick_id, brick_id), not self.forgotten_since.talks().theirs())
 
     def about_the_project(self, view: CallerView, tid: str, shown: Collection[str], search: str = "mem.search", read: str = "read_workspace_file") -> tuple[list[str], set[str]]:
@@ -9957,7 +9958,10 @@ class StudioKernel:
         place: dict[str, Any] = {}  # which stretch of the file this is, so that a later cut in the file can be applied to it
         if chars and raw_text == after.text:  # else something was cut or written since; then the part is found by what was asked for
             place = {"file_range": list(after.in_file(*chars)), "file_hash": _content_hash(whole)}
-        sub_id = slugify_id("subdoc", f"{rel_posix}_{slice_label}")
+        with self._lock:
+            sub_id = self.graph.id_of_part(rel_posix, slice_label, [*self.active_bricks, *self.vault_bricks.values()])
+            held = next((b for b in self.active_bricks if b["id"] == sub_id), {})
+            pin = {"pinned": bool(held.get("pinned")), **{k: held[k] for k in ("pinned_by",) if k in held}}  # loaded again, it stays pinned
         content = f"### BRICK: {shown_name(rel_posix)} [{shown_name(slice_label)}]\n{slice_body}\n"
 
         # Check entity-level guardrails inheriting source file's URI & tags
@@ -9970,7 +9974,7 @@ class StudioKernel:
             "title": f"{resolved.name} [{slice_label}]",
             "uri": f"file://{rel_posix}",
             "tags": list(dict.fromkeys(["subdoc", *(parent_ent.get("tags") or [])])),
-            "pinned": False,
+            "pinned": pin["pinned"],
             "meta": {
                 "path": rel_posix,
                 "source_file": rel_posix,
@@ -10011,10 +10015,8 @@ class StudioKernel:
                 "tier": tier,
                 "kind": "subdoc",
                 "residency": "TEXT_ONLY",
-                "rev": self._brick_rev_for(
-                    sub_id, content, next((b for b in self.active_bricks if b["id"] == sub_id), self.vault_bricks.get(sub_id))
-                ),
-                "pinned": False,
+                "rev": self._brick_rev_for(sub_id, content, held or self.vault_bricks.get(sub_id)),
+                **pin,
                 "tokens": max(64, estimate_tokens(content)),
                 "content": content,
                 "tags": list(ent.get("tags") or []),
@@ -10027,7 +10029,7 @@ class StudioKernel:
             self.vault_bricks.pop(sub_id, None)
             self.elsewhere.read(sub_id, time.time())
             if not self.deck._still:
-                self.forgotten_since.loaded_again(rel_posix)
+                self.forgotten_since.loaded_again(rel_posix, forgotten_since.part_names(brick))
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
             self.bus_revision += 1
             self._update_active_lens_membership()
@@ -10119,7 +10121,7 @@ class StudioKernel:
                 self._save_persisted_vault()
                 if not self.deck._still:
                     for f in _files_of(recalled):
-                        self.forgotten_since.loaded_again(f)
+                        self.forgotten_since.loaded_again(f, forgotten_since.part_names(recalled))
                 sync_res = self._try_sync_kv_nonfatal()
                 self.emit("state_sync", {"reason": "vault_recall", "brick_id": entity_id})
                 return {"ok": True, "brick": recalled, "reload": reload_info, "sync": sync_res}
@@ -10140,9 +10142,10 @@ class StudioKernel:
         if uri.startswith("file://") and ent.get("kind") != "subdoc":
             return self.mount_file(uri[len("file://") :], tier=eff_tier, actor=eff_view.principal, view=eff_view)
         content = str(ent.get("content") or "")
-        for n in self._cut_names({"id": ent["id"], "kind": ent.get("kind"), "source_file": (ent.get("meta") or {}).get("source_file"), "ttl_turns": ent.get("ttl_turns")}):
+        source = part_ids.file_of(ent) or None
+        for n in self._cut_names({"id": ent["id"], "kind": ent.get("kind"), "source_file": source, "ttl_turns": ent.get("ttl_turns")}):
             if self._cuts.touches(n):
-                part = {"id": ent["id"], "kind": ent.get("kind"), "file": (ent.get("meta") or {}).get("source_file"), "slice_label": (ent.get("meta") or {}).get("slice_label"), "asked": (ent.get("meta") or {}).get("asked")}
+                part = {"id": ent["id"], "kind": ent.get("kind"), "file": source, "slice_label": (ent.get("meta") or {}).get("slice_label"), "asked": (ent.get("meta") or {}).get("asked")}
                 content = self._made_anew(part)["content"]
         if not content and ent.get("kind") == "subdoc":
             raise KeyError("This part was loaded before something was cut out of its file; load the part again")
@@ -10156,7 +10159,7 @@ class StudioKernel:
                 "id": ent["id"],
                 "entity_id": ent["id"],
                 "title": ent["title"],
-                "file": (ent.get("meta") or {}).get("source_file"),
+                "file": source,
                 "tier": eff_tier,
                 "kind": ent.get("kind", "note"),
                 "residency": "TEXT_ONLY",
@@ -10169,6 +10172,7 @@ class StudioKernel:
                 "age_turns": ent.get("age_turns", 0),
                 "tool_name": ent.get("tool_name"),
                 **{k: v for k in ("from_files", "thread_id") if (v := (ent.get("meta") or {}).get(k))},  # the result of a tool, back with its conversation
+                **part_ids.told(ent),
             }
             self.active_bricks = [b for b in self.active_bricks if b["id"] != brick["id"]] + [brick]
             self.active_bricks = self._order_bricks_by_laws(self.active_bricks)
@@ -10248,7 +10252,7 @@ class StudioKernel:
                 ),
                 None,
             )
-            if target is None and not exact_only:
+            if target is None and not exact_only and needle not in self.graph.entities:  # else it means one that is not loaded, and no other
                 target = next(
                     (
                         b for b in self.active_bricks
@@ -12344,6 +12348,7 @@ class StudioKernel:
         now = dict(zip((d["id"] for d in files), self._files_now([(d["id"], str(d["file"])) for d in files])))
         missing: list[str] = []  # files of the set that are not there; the set keeps them
         saved_at, forgotten = float(snap.get("created_at") or 0.0), []  # what was forgotten after that is not loaded; the set keeps it
+        looked = False  # for renamed files, in the whole folder: once is enough for a set
 
         for d in descs:
             bid = d["id"]
@@ -12356,8 +12361,13 @@ class StudioKernel:
                 if uri.startswith("file://"):
                     rel_file = uri[len("file://") :]
 
+            # a set from before, when two parts could have one number: then this number is another one's now, and the part is loaded from its file
+            found = (pool.get(bid) or ent) if rel_file and d.get("kind") == "subdoc" else None
+            was = self.graph.file_then(str(rel_file), saved_at, part_ids.file_of(found)) if found else ("", "")
+            other = not part_ids.is_meant(d, found, was[1])
+
             # Layer 1 Guardrail enforcement on restore (always skip newly denied files/tags!)
-            if not self._is_snapshot_item_visible(d, actor=actor, extra_deny=extra_deny):
+            if not self._is_snapshot_item_visible({**d, "id": was[0] or bid} if other else d, actor=actor, extra_deny=extra_deny):
                 skipped_denied.append(str(rel_file or bid))
                 self.guardrails.record_audit(
                     "snapshot_restore_skip",
@@ -12368,9 +12378,9 @@ class StudioKernel:
                 )
                 continue
 
-            part = forgotten_since.part_names({**((ent or {}).get("meta") or {}), **(pool.get(bid) or {}), "id": bid, "kind": d.get("kind")})
-            if out := self.forgotten_since.out_of((rel_file, now.get(bid), *((pool.get(bid) or {}).get("members") or ())), saved_at, part):
-                forgotten = list(dict.fromkeys([*forgotten, *(str(now.get(bid) or f) for f in out)]))
+            part = part_ids.called(d) if other else forgotten_since.part_names({**((ent or {}).get("meta") or {}), **(pool.get(bid) or {}), "id": bid, "kind": d.get("kind")})
+            if out := self.forgotten_since.out_of((rel_file, now.get(bid) or was[1], *((pool.get(bid) or {}).get("members") or ())), saved_at, part, sure=not other):
+                forgotten = list(dict.fromkeys([*forgotten, *(str(now.get(bid) or was[1] or f) for f in out)]))
                 continue
 
             tier = "T2" if (target_hot_id and bid == target_hot_id) else str(d.get("tier") or "T1")
@@ -12378,6 +12388,24 @@ class StudioKernel:
                 tier = "T1"
             if tier == "T4":
                 tier = "T1"
+            if other:
+                try:
+                    if looked:
+                        self._follow_replaced([was[0]])
+                    rel = self._files_now([was], look=not looked)[0]
+                    looked = looked or not rel
+                    own = rel and part_ids.bring(self, d, rel, actor)
+                except AccessDeniedByGuardrail:
+                    skipped_denied.append(str(rel_file))
+                    continue
+                except cuts.CutUnclear:
+                    skipped_cut.append(str(rel_file))
+                    continue
+                if not own:
+                    skipped_missing.append(str(d.get("title") or bid))
+                    missing.append(skipped_missing[-1])
+                    continue
+                pool[bid] = {**own, "pinned": bool(d.get("pinned"))}
 
             if bid in now:
                 if not now[bid]:
@@ -12443,7 +12471,7 @@ class StudioKernel:
                         "id": ent["id"],
                         "entity_id": ent["id"],
                         "title": ent.get("title", bid),
-                        "file": (ent.get("meta") or {}).get("source_file"),
+                        "file": part_ids.file_of(ent) or None,
                         "tier": tier,
                         "kind": ent.get("kind", "note"),
                         "residency": "TEXT_ONLY",
@@ -12452,6 +12480,7 @@ class StudioKernel:
                         "tokens": max(64, estimate_tokens(content)),
                         "content": content,
                         "tags": list(ent.get("tags") or []),
+                        **part_ids.told(ent),
                     }
                 else:
                     skipped_missing.append(bid)
@@ -13171,15 +13200,8 @@ class StudioKernel:
                 raise FileNotFoundError("File not found")
             raise AccessDeniedByGuardrail(rel_posix, "Path hidden in caller view", actor=eff_view.principal, mode="deny")
 
-        ent_id = ""
-        uri = f"file://{rel_posix}"
         with self.graph._lock:
-            for ge in self.graph.entities.values():
-                if ge.uri == uri:
-                    ent_id = ge.id
-                    break
-        if not ent_id:
-            ent_id = slugify_id("ent", rel_posix)
+            ent_id = next((e.id for e in self.graph.entities.at(f"file://{rel_posix}") if e.kind != "subdoc"), None) or self.graph.free_file_id(rel_posix)
 
         # Clearance rank strictly inherits from caller's CallerView (never forged lower!)
         comment = {

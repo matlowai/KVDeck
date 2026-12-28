@@ -36,6 +36,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from kvlink.studio.part_ids import mark_of
+
 # ---------------------------------------------------------------------------
 # Standing Output-Allowance & Policy Constants
 # ---------------------------------------------------------------------------
@@ -836,7 +838,9 @@ class SidecarOrchestrator:
             "raw_body": raw_response_body,
             "request": dict(request_payload),
         }
-        safe_label = re.sub(r"[^A-Za-z0-9_.-]+", "_", batch_label)[:48]
+        safe_label = re.sub(r"[^A-Za-z0-9_.-]+", "_", batch_label)
+        if safe_label != batch_label or len(safe_label) > 48:  # else the answer of another task of this run is written over
+            safe_label = f"{safe_label[:48]}_{mark_of(batch_label)}"
         out_path = target_dir / f"{run_id}_{stage}_{safe_label}.json"
         out_path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
         return str(out_path)

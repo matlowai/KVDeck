@@ -1163,7 +1163,7 @@ export async function mount(sdk, container, ctx) {
               }
             }
             const ent = findEntityForPath(st, f.path);
-            const entityId = ent?.id || slugifyId("ent", f.path);
+            const entityId = ent?.id || `path:${f.path}`; // until the graph has it. Two long paths can have the same number
             const spoilerLocked =
               parsed.spoilerLocked ||
               (Array.isArray(ent?.tags) && ent.tags.includes("spoiler_locked"));
@@ -2266,17 +2266,17 @@ The foghorn sounded twice before she saw the brass lantern…</pre>
       });
     }
     for (const d of orderedDocs) {
-      let eid = findEntityForPath(st, d.path)?.id || d.entityId;
-      if (!st?.entities?.[eid]) {
+      let eid = findEntityForPath(st, d.path)?.id;
+      if (!eid) {
         const up = await sdk.graph.upsertEntity({
-          id: eid,
+          id: slugifyId("ent", d.path), // if another file has it, the server gives this one its own
           kind: "file",
           title: d.title || d.name,
           uri: `file://${d.path}`,
           tags: d.spoilerLocked ? ["spoiler_locked"] : [],
           meta: { path: d.path, ...(d.meta || {}), word_count: d.wordCount },
         });
-        eid = up.entity?.id || eid;
+        eid = up.entity.id;
       }
       d.entityId = eid;
       orderedIds.push(eid);

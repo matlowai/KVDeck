@@ -504,16 +504,18 @@ class Neighbours:
                 os.close(fd)
         return out
 
-    def who_has(self, server: str, names: Collection[str], body: str = "") -> list[tuple[str, str, bool, bool]]:
+    def who_has(self, server: str, names: Collection[str], body: str = "", alike: Collection[str] = ()) -> list[tuple[str, str, bool, bool]]:
         """(kind, name of the project, whether it is loaded or kept there, whether that one lets go of it by itself, see `forget_elsewhere`) of the living that have a file on this server, or other files
         that were stored behind its text: any that has this very text of it (`body`, its hash in the names of bricks), and those on this
-        project with whatever text. `names`: its names there, a chat has another one."""
+        project with whatever text. `names`: its names there, a chat has another one. `alike`: names that other files can have too, so
+        they count only with this very text."""
         versions = re.compile(rf"(?:{'|'.join(map(re.escape, names))})([0-9a-f]{{12}})")
+        these = {f"{name}{body}" for name in alike if body}
         found = []
         for path, said in self._others(server):
             kind, name, project = said["who"]
             this = lambda some: any(  # noqa: E731
-                m[1] == body or project and project == self._who[2] for h in some if (m := versions.fullmatch(h)))
+                h in these or (m := versions.fullmatch(h)) and (m[1] == body or project and project == self._who[2]) for h in some)
             there = this(map(text_part, (*said["loaded"], *(h for h, _ in said["kept"]))))
             if there or this(said["behind"]):
                 if (fd := self._claim(path.with_suffix(".lock"))) is None:

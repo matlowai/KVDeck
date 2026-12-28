@@ -12,6 +12,7 @@ import time
 from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
+from kvlink.studio.part_ids import CUT
 from kvlink.talk_place import TalkPlace
 
 if TYPE_CHECKING:
@@ -43,12 +44,13 @@ def not_heard(name: str, why: str) -> str:
 def part_names(brick: Mapping[str, Any]) -> list[str]:
     """Under which a loaded part of a file is written down when it is forgotten, and found by others. None: it is the whole file.
 
-    What was asked for, and the id of the brick, but not one that was cut short: other parts of a file with a long path have that one too."""
+    What was asked for, and the id of the brick, but not one that an older version may have cut: other parts of a file with a long path have
+    that one too (`part_ids`)."""
     if brick.get("kind") != "subdoc":
         return []
     asked, brick_id = brick.get("asked") or {}, str(brick.get("id") or "")
     key = brick.get("slice_key") or asked.get("slice_key") or brick.get("slice_label") or f"chars:{asked.get('start_char')}..{asked.get('end_char')}"
-    return [str(key), *([brick_id] if len(brick_id) < len("subdoc_") + 40 else [])]
+    return [str(key), *([brick_id] if len(brick_id) != len("subdoc_") + CUT else [])]
 
 
 class Since:
@@ -113,23 +115,41 @@ class Since:
                 return {str(n): float(at) for n, at in kept.items()}
         return {}
 
-    def loaded_again(self, name: str) -> None:
-        """Somebody has loaded this file by its name. Only noted if it had been forgotten."""
-        at = self._forgotten().get(name)
-        if at is None or (loaded := self._loaded()).get(name, 0.0) > at:
-            return
-        with contextlib.suppress(Exception):  # the disk is full: an older list leaves it out, and says so
-            self._k.time_machine.set_meta(KEY, json.dumps({**loaded, name: time.time()}, ensure_ascii=False))
+    @staticmethod
+    def _unclear(loaded: Mapping[str, float], name: str) -> float:
+        """When a version until December 27, 2026 noted a load of this file: it did not say whether that was a part, or which."""
+        parts = {key: when for key, when in loaded.items() if key.startswith(f"{name}\0")}
+        return parts.get(f"{name}\0\0", 0.0) if (at := loaded.get(name, 0.0)) in parts.values() else at
 
-    def out_of(self, names: Iterable[Optional[str]], at: float, part: Collection[str] = ()) -> list[str]:
+    def loaded_again(self, name: str, part: Collection[str] = ()) -> None:
+        """Somebody has loaded this file by its name, or this `part` of it (`part_names`). Only noted if it, or a part of it, had been forgotten."""
+        at = max(self._forgotten().get(name, 0.0), *(when for (n, _), when in self._parts.items() if n == name), 0.0)
+        keys, loaded = [name, *(f"{name}\0{p}" for p in part or [""])], self._loaded()
+        if not at or all(loaded.get(key, 0.0) > at for key in keys):
+            return
+        if old := self._unclear(loaded, name):
+            loaded[f"{name}\0\0"] = old
+        with contextlib.suppress(Exception):  # the disk is full: an older list leaves it out, and says so
+            self._k.time_machine.set_meta(KEY, json.dumps({**loaded, **dict.fromkeys(keys, time.time())}, ensure_ascii=False))
+
+    def out_of(self, names: Iterable[Optional[str]], at: float, part: Collection[str] = (), sure: bool = True) -> list[str]:
         """Which of these files were forgotten after `at`, when the list was made, and not loaded again since. `at` 0: the list keeps no time.
-        `part`: the list has only this part of the file (`part_names`). Then it does not matter that another part was forgotten."""
-        forgotten, names = self._forgotten(), list(names)
-        if part:
-            forgotten = {n: when for n in map(str, names) if (when := max(self._whole.get(n, 0.0), *(self._parts.get((n, p), 0.0) for p in part)))}
-        named = [n for n in dict.fromkeys(str(n) for n in names if n) if n in forgotten]
-        loaded = self._loaded() if named else {}
-        return [n for n in named if forgotten[n] > max(at, loaded.get(n, 0.0))]
+        `part`: the list has only this part of the file (`part_names`). Then it does not matter that another part was forgotten, or loaded again.
+        `sure`: False if a note of an older version, which did not say what was loaded again, can mean another part."""
+        forgotten = self._forgotten()
+        names = [n for n in dict.fromkeys(str(n) for n in names if n) if n in forgotten or any((n, p) in self._parts for p in part)]
+        loaded = self._loaded() if names else {}
+
+        def out(n: str) -> bool:
+            again = loaded.get(n, 0.0)
+            if not part:
+                return forgotten.get(n, 0.0) > max(at, again)
+            this = max(loaded.get(f"{n}\0{p}", 0.0) for p in ("", *part))
+            if sure:
+                this = max(this, self._unclear(loaded, n))
+            return self._whole.get(n, 0.0) > max(at, this) or max(self._parts.get((n, p), 0.0) for p in part) > max(at, this)
+
+        return [n for n in names if out(n)]
 
     def any_of(self, names: Iterable[Optional[str]], at: float, part: Collection[str] = ()) -> bool:
         return bool(self.out_of(names, at, part))

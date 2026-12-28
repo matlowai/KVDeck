@@ -352,23 +352,31 @@ def test_what_is_forgotten_stays_forgotten(k: Any) -> None:
     assert not any("ASH" in front + body for front, body in k.server.made)
 
 
-def test_what_is_watched(k: Any) -> None:
+def watches() -> int:
+    """Of the whole process: other tests may have left some."""
+    out = 0
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            if os.readlink(f"/proc/self/fd/{fd}") == "anon_inode:inotify":
+                out += Path(f"/proc/self/fdinfo/{fd}").read_text().count("inotify wd:")
+        except OSError:
+            pass
+    return out
+
+
+@pytest.fixture()
+def others() -> int:
+    return watches()
+
+
+def test_what_is_watched(others: int, k: Any) -> None:
     for i in range(300):
         (k.workspace_root / f"dir_{i}").mkdir()
     (k.workspace_root / "dir_7" / "elm.py").write_text(text("elm", 1))
     git(k, "init", "-q")
     k.mount_file("dir_7/elm.py")
-
-    def watches() -> int:
-        out = 0
-        for fd in os.listdir("/proc/self/fd"):
-            try:
-                if os.readlink(f"/proc/self/fd/{fd}") == "anon_inode:inotify":
-                    out += Path(f"/proc/self/fdinfo/{fd}").read_text().count("inotify wd:")
-            except OSError:
-                pass
-        return out
-    assert until(lambda: watches() == 4), watches()  # the project's folder, dir_7, .git, and where another KVDeck writes what it has forgotten
+    # the project's folder, dir_7, .git, and where another KVDeck writes what it has forgotten
+    assert until(lambda: watches() - others == 4), (watches(), others)
 
 
 def test_without_file_notifications(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

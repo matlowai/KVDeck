@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_meant, shown_name
-from kvlink.studio import after_edit, cloud_chat, fetched, first_place, old_answers, pilot_actions, stopping
+from kvlink.studio import after_edit, cloud_chat, fetched, first_place, old_answers, part_ids, pilot_actions, stopping
 from kvlink.studio.adapters import CloudAdapter, HybridOracleAdapter
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -672,7 +672,7 @@ class Pilots(Work):
     def _loaded(self, agent: Party) -> list[dict[str, Any]]:
         who, bricks = agent.id, self.k.filter_bricks_for_view(list(self.k.active_bricks), self.view(agent))
         return [
-            {"path": b["file"], "tokens": int(b.get("tokens") or 0), "part": b.get("kind") == "subdoc", "loaded_by": self.holders(str(b["id"]), who)}
+            {"path": b["file"], "tokens": int(b.get("tokens") or 0), "part": b.get("kind") == "subdoc", "only": part_ids.label_of(b) if b.get("kind") == "subdoc" else "", "loaded_by": self.holders(str(b["id"]), who)}
             for b in bricks if b.get("tier") not in ("T0", "W0") and b.get("file")
         ]
 
@@ -686,7 +686,7 @@ class Pilots(Work):
     def _list(self, agent: Party, part: str, start: int) -> tuple[str, dict[str, Any]]:
         k, told, loaded, view = self.k, self._taken_away(agent.id), self._loaded(agent), self.view(agent)
         lines = [f"Project: {k.workspace_root.name}", "Loaded:" if loaded else "Nothing is loaded."]
-        lines += [f"- {shown_name(f['path'])}{' (a part)' if f['part'] else ''}, about {f['tokens']} tokens, loaded by {', '.join(f['loaded_by'])}" for f in loaded]
+        lines += [f"- {shown_name(f['path'])}{(' (a part: ' + shown_name(f['only']) + ')' if f['only'] else ' (a part)') if f['part'] else ''}, about {f['tokens']} tokens, loaded by {', '.join(f['loaded_by'])}" for f in loaded]
         if part:
             asked = "" if part == "*" else part
             names = [r["path"] for r in k.list_files(prefix=asked, actor=view.principal, view=view, include_hashes=False)]

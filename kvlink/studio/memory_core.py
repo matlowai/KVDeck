@@ -47,6 +47,7 @@ from kvlink.studio.hippocampal_index import (
     canonical_ast_hash,
     extract_temporal_anchors,
 )
+from kvlink.studio.part_ids import mark_of
 from kvlink.studio.reflection_engine import CANONICAL_MODE_IDS
 
 # ---------------------------------------------------------------------------
@@ -102,8 +103,11 @@ def _compact_json_line(obj: Any) -> str:
 
 
 def _sanitize_slug(raw: str, fallback: str = "core") -> str:
-    cleaned = _SAFE_NAME_RE.sub("_", str(raw or "").strip()).strip("._-")
-    return cleaned[:96] if cleaned else fallback
+    name = str(raw or "").strip()
+    cleaned = _SAFE_NAME_RE.sub("_", name).strip("._-")
+    if len(cleaned) > 96 or not name.isascii():  # else two names have one folder, and the second takes the place of the first
+        return f"{cleaned[:80] or fallback}_{mark_of(name)}"
+    return cleaned or fallback
 
 
 def _enforce_core_max_tokens(max_tokens: Optional[int]) -> int:

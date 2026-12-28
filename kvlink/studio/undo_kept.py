@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Optional
 
 from kvlink.paths import owner_only
 from kvlink.shown_name import shown_name
-from kvlink.studio import undo_marks
+from kvlink.studio import part_ids, undo_marks
 from kvlink.studio.deck_again import _is_row, row_of
 from kvlink.studio.forgotten_since import FORGOTTEN as SINCE, ForgottenSince
 
@@ -329,20 +329,21 @@ class UndoKept:
             raise ValueError("not a step")
         return e
 
-    def deck_of(self, rev: Mapping[str, Any]) -> tuple[dict[str, Any], list[str], list[str]]:
-        """The deck of a step from before the restart, with the files as they are now, the names of what did not come, and of what was forgotten."""
+    def deck_of(self, rev: Mapping[str, Any], at: float) -> tuple[dict[str, Any], list[str], list[str]]:
+        """The deck of a step from before the restart (`at`: its time), with the files as they are now, the names of what did not come, and of what was forgotten."""
         import copy
 
         k, missed = self.kernel, []
         rows = rev["rows"]
-        names = {r["file"]: r["id"] if r["kind"] != "subdoc" else "" for r in rows if r.get("file")}
+        names = {r["file"]: k.graph.file_then(r["file"], at, part_ids.file_of(k.graph.get_entity(r["id"]) or {}))[0] for r in rows if r.get("file") and r["kind"] == "subdoc"}
+        names.update({r["file"]: r["id"] for r in rows if r.get("file") and r["kind"] != "subdoc"})
         names.update({m: "" for r in rows for m in r.get("members") or ()})
         now = dict(zip(names, k._files_now([(i, n) for n, i in names.items()])))
         order: list[tuple[str, dict[str, Any]]] = []
         with k.deck.on_the_way(), k.quietly():
             k.deck._left = {}
             for row in rows:
-                here = next((b for b in k.active_bricks if b["id"] == row["id"]), None)
+                here = next((b for b in k.active_bricks if b["id"] == row["id"] and part_ids.is_meant(row, b, now.get(row["file"]) or row["file"])), None)
                 try:
                     order.append((row["id"] if here is not None else k.deck._load(row, now), row))
                 except ForgottenSince:

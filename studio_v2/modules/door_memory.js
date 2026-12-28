@@ -3,6 +3,7 @@
  */
 import { loadedBy } from "./agents_line.js";
 import { DEFAULT_MAX_TOKENS, api } from "./api_client.js";
+import { partName } from "./memory_list.js";
 import {
   createLazyMemoryVizBridge,
   evaluateWorldInfoActivations,
@@ -89,7 +90,7 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
             return `
               <div class="brick-item">
                 <div class="brick-head">
-                  <span class="brick-title" title="${escapeHtml(b.file || b.id)}">${escapeHtml(b.title || b.id)}</span>
+                  <span class="brick-title" title="${escapeHtml([b.file || b.id, partName(b)].filter(Boolean).join(", "))}">${escapeHtml(b.title || b.id)}</span>
                   ${pinned || HOW[b.tier] ? `<span class="status-pill ${pinned ? "st-applied" : "st-unsupported"}">${[HOW[b.tier], pinned && "pinned"].filter(Boolean).join(" · ")}</span>` : ""}
                 </div>
                 <div class="brick-meta">

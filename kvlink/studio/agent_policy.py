@@ -63,6 +63,7 @@ from kvlink.studio import second_try as second
 from kvlink.studio import at_once, fetched, kept_texts, mailbox, old_answers, stopping, too_long
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.hidden_output import CutMeanwhile, HiddenMeanwhile
+from kvlink.studio.part_ids import mark_of
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
@@ -1742,7 +1743,7 @@ class KVOSPolicy:
             ):
                 cmd_key = f"{runner}:{target}"
             else:
-                cmd_key = raw_cmd[:120]
+                cmd_key = raw_cmd if len(raw_cmd) <= 120 else f"{raw_cmd[:120]} {mark_of(raw_cmd)}"  # two long commands can begin alike
             raw_txt = str(result.get("raw_text") or "")
             # Supersede earlier runs of the same semantic probe so stale pytest failures evaporate!
             self.command_t3_outputs[cmd_key] = raw_txt
