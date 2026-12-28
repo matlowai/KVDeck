@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -35,7 +36,9 @@ LINE = "Nothing was sent: of the files whose text is in this request, 1 was hidd
 
 
 def git(ws: Path, *args: str) -> None:
-    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", *args], cwd=ws, check=True, capture_output=True)
+    """At a fixed time. A commit's hash comes from its time too, and once on GitHub (December 28, 2026) one had the number in it that must not be seen."""
+    when = {"GIT_AUTHOR_DATE": "2026-01-01T12:00:00+0000", "GIT_COMMITTER_DATE": "2026-01-01T12:00:00+0000"}
+    subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", *args], cwd=ws, check=True, capture_output=True, env={**os.environ, **when})
 
 
 @pytest.fixture
