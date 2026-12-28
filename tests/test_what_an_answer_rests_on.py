@@ -31,6 +31,16 @@ def put_away(s: Studio, name: str) -> None:
     s.kernel.evict_brick(name, actor="human")
 
 
+def why(s: Any) -> str:
+    """In few words, since GitHub shows 300 letters. Once, on December 28, 2026, the second and third answer rested on nothing there, and it could not be
+    brought about anywhere else: was the first answer not sent along, was the file taken for hidden, or was it not noted what the answer rests on?"""
+    k = s.kernel
+    known = [sorted(v[0]) for v in k.__dict__.get("_files_behind_turns", {}).values()]
+    hidden = old_answers.hidden_now(k, ["diary.md"], k._effective_chat_view(s.thread))
+    ents = [(e.tags, e.also) for e in k.graph.entities.at("file://diary.md")]
+    return f"known {known} hidden {sorted(hidden)} sent {s.sent} paged {[t.get('paged_out') for t in s.turns(s.thread)]} mode {k.guardrails.evaluate_path_mode('diary.md')[:2]} tags {ents}"
+
+
 @pytest.fixture()
 def talk(studio: Studio, near: Model, far: Model) -> Studio:  # noqa: F811
     """The first answer has the diary in front of it, the second one only the first answer, the third one only the second."""
@@ -43,6 +53,7 @@ def talk(studio: Studio, near: Model, far: Model) -> Studio:  # noqa: F811
     ask(studio, "Which one was it?", CLAUDE).end()
     says(near, "Once more: MARZIPAN.")
     ask(studio, "And again?").end()
+    studio.sent = ["MARZIPAN" in json.dumps(asked) for m in (near, far) for asked in m.asked]  # type: ignore[attr-defined]  # for `why`
     near.asked.clear()
     far.asked.clear()
     return studio
@@ -52,7 +63,7 @@ def talk(studio: Studio, near: Model, far: Model) -> Studio:  # noqa: F811
 @pytest.mark.parametrize("how", ["hidden", "restart", "renamed", "renamed twice, restart"])
 def test_a_chain_of_answers(talk: Studio, near: Model, far: Model, next_one: str, how: str) -> None:  # noqa: F811
     k, s = talk.kernel, talk
-    assert [t["receipt"]["behind"] for t in s.turns(s.thread)] == [["diary.md"]] * 3
+    assert [t["receipt"]["behind"] for t in s.turns(s.thread)] == [["diary.md"]] * 3, why(s)
     assert s.turns(s.thread)[1]["receipt"]["answered_by"]["files"] == []  # the page shows what was loaded for this answer
     if how.startswith("renamed"):
         (s.workspace / "attic").mkdir()
