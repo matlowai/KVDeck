@@ -6,7 +6,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 n=${1:-4}; share=${2:-1/1}; out=$(mktemp -d); pids=(); bad=0
 [[ $share =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && ((BASH_REMATCH[1] <= BASH_REMATCH[2])) || { echo "K/M, as 1/2, not $share" >&2; exit 2; }
-find tests -name "test_*.py" | sort | awk -v k="${BASH_REMATCH[1]}" -v m="${BASH_REMATCH[2]}" 'NR % m == k % m' > "$out/all"
+# Dealt out by size, the largest first, so that all shares and all parts take about as long. By name one took 9 minutes and another 14.
+wc -c $(find tests -name "test_*.py") | awk '$2 != "total" {print $1, $2}' | sort -k1,1nr -k2,2 | cut -d" " -f2 | awk -v k="${BASH_REMATCH[1]}" -v m="${BASH_REMATCH[2]}" 'NR % m == k % m' > "$out/all"
 echo "share $share: $(wc -l < "$out/all") files"
 xargs grep -lE "assertLess\(.*(_ms|latenc)|assert \w+_ms <|straggler_count|import_ratio\(" < "$out/all" > "$out/alone"
 grep -vxFf "$out/alone" "$out/all" > "$out/together"
