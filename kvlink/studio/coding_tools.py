@@ -761,6 +761,8 @@ class CodingToolbox:
         from kvlink.studio.kernel import PATH_ARGUMENTS, files_read_by
 
         args = names_meant(args, self.workspace_root, PATH_ARGUMENTS)
+        if str(name or "").strip() == "terminal":
+            args = agent_shell.as_meant(args)
         before, cuts = {f: self._state_of(f) for f in self.read_files}, kept_texts.known(self.kernel)
         result = self._execute(name, args)
         tname = str(name or "").strip()
@@ -782,7 +784,7 @@ class CodingToolbox:
         then does not count as one that is hidden later: the person has said yes to it, or nothing of it is there."""
         runs, files = self.kernel.agent_runs, set(read)
         if tool == "terminal":  # what it shows can come from any line typed there before
-            self._typed |= runs.named(str(args.get("type") or ""))
+            self._typed |= runs.named(str(agent_shell.as_meant(args).get("type") or ""))
             files |= self._typed
         elif tool == "run_command":  # also a line that is too short to be known by its text (`files_shown`)
             files |= runs.named(str(args.get("command") or "")) | runs.named_in_output(str(args.get("command") or ""), str(result.get("for_model") or ""))

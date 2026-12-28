@@ -11,7 +11,7 @@ import re
 import shlex
 import subprocess
 import time
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kvlink.studio import ordinary_harm
 from kvlink.studio.key_texts import not_keys, says_nothing
@@ -52,6 +52,14 @@ _AN_AGENT = re.compile(r"(?:^|[;&|\n(]\s*)(?:(?:env|nohup|exec|command|time|sets
 
 class No(ValueError):
     """Said to the agent."""
+
+
+def as_meant(args: Mapping[str, Any]) -> dict[str, Any]:
+    """`command` instead of `type`, as `run_command` has it: our model wrote that in 46 of 607 calls. Without a line it was told of the person's
+    terminal, and then wanted to use that one."""
+    if not isinstance(args.get("command"), str) or args.get("type") or args.get("key"):
+        return dict(args)
+    return {**{k: v for k, v in args.items() if k != "command"}, "type": args["command"]}
 
 
 def plain(text: str) -> str:
@@ -124,7 +132,8 @@ def find(kernel: Any, me: str, name: str, line: str) -> Optional[Terminal]:
             return found
         if not line:  # a key or a look needs the very terminal that was meant
             own, theirs = [t.name for t in ts if t.owner == me], [t.name for t in ts if t.owner != me]
-            raise No(f"There is no terminal called {name}. Yours: {', '.join(own) or 'none yet'}." + (f" Of others: {', '.join(theirs)}." if theirs else ""))
+            yours = f"Yours: {', '.join(own)}." if own else "You have none yet. Type a line and leave `terminal` out, then you get one."
+            raise No(f"There is no terminal called {name}. {yours}" + (f" Not yours: {', '.join(theirs)}." if theirs else ""))
         # a line for a terminal with a name of its own choice: it wants one for itself, not the person's. The answer says how it is called.
     own = [t for t in ts if t.owner == me]
     return next((t for t in own if not t.runs() and not t.person_line), None) if line else max(own, key=lambda t: t.typed_at, default=None)

@@ -580,4 +580,21 @@ def test_a_name_that_does_not_exist_gives_the_agent_a_terminal_of_its_own(agent,
     assert got["ok"] and got["terminal"] == "Terminal 2" and "echo up" not in out(mine)
     assert use(agent, type="echo again", terminal="webserver")["terminal"] == "Terminal 2"  # its own, as it is free
     said = use(agent, key="ctrl+c", terminal="webserver")["error"]
-    assert "Yours: Terminal 2" in said and "Of others: Terminal 1" in said
+    assert "Yours: Terminal 2" in said and "Not yours: Terminal 1" in said
+
+
+def test_a_line_in_the_field_of_the_other_tool_is_typed_all_the_same(agent, kernel):  # noqa: F811
+    """`command` as with `run_command`: it was left out without a word, the agent was told of "Terminal 1", and ran its server in the person's terminal."""
+    mine = kernel.terminals.open()
+    before = "Terminal 1" in use(agent, key="ctrl+c", terminal="srv")["error"]
+    assert before and "leave `terminal` out" in use(agent, terminal="srv")["error"]
+    got = use(agent, command="echo up", terminal="srv")
+    assert got["ok"] and got["terminal"] == "Terminal 2" and "up" in got["raw_text"] and "echo up" not in out(mine) and not agent.asked
+    assert "again" in use(agent, command="echo again", type="", wait=5)["raw_text"]
+    both = use(agent, command="echo no", type="echo yes")["raw_text"]
+    assert "yes" in both and "echo no" not in both, "the right field counts"
+
+
+def test_what_such_a_line_names_counts_as_read(agent, kernel):  # noqa: F811
+    for field in ("type", "command"):
+        assert "src/a.py" in agent.sources_of("terminal", {field: "cat src/a.py"}, {}, (), frozenset())[0].files, field
