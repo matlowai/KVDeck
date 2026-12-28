@@ -43,6 +43,42 @@ Compiling each file behind other files of the project, the loaded ones above all
 | Other models? | **The same fault in all five that got hard questions, Qwen4 among them,** also in Qwen3-8B, which has attention only. [The numbers](other-models.md). **Open** for Gemma 4, Qwen2.5 and Llama 3. Muse still mixes up file order |
 | The other nine laws? | **Open.** [None has been tested again](../ENGINE_LAWS_STATUS.md) with look-alike files |
 
+## How fast it is, and what the answers are worth
+
+*Added December 27, 2026. Qwen4-35B-A3B on our Flare, one RTX PRO 6000 (PCIe 5.0 x16). The files are real ones from our own project.*
+
+A stored file is only worth something if the answer is still right. So both stand here side by side.
+
+**The seconds.** 40 files, 172,000 tokens, 4.8 GB with their states; middle of five rounds unless it says otherwise.
+
+| What happens | Before | Since December 27 |
+|---|---|---|
+| Read as plain text | about 6.5 s, at 26,500 tokens a second (measured with ten files) | the same |
+| Join files that lie on the card | 0.007 s | the same |
+| Bring them back from ordinary RAM | 3.26 s | **0.39 s**, 440,000 tokens a second |
+| Exchange 8 of 30 files with files from RAM | 0.67 s | 0.08 s |
+| Bring ten back from the SSD (three rounds) | 1.87 s | 0.87 s |
+| Put them away into RAM | 3.19 s | 3.18 s. This is what we look at next |
+| An answer that runs meanwhile stands still for | 3.3 s (one try) | 0.4 s (three tries) |
+
+The gain came from one thing: the server copied each file once more in memory before it went to the card. Now it lends the file. Nothing in the bytes changed.
+
+**The answers.**
+
+| Question | Stored files | Compared with |
+|---|---|---|
+| 40 files brought back from the SSD in a new order, "quote the line in file X that defines F" | 48 of 48 right | |
+| 30 files with the same setting and different values, loaded in rounds, mixed, some exchanged | 984 of 984 right | 968 of 984 without the text of the asked file |
+| 15 such files: how many, which ones, compare two, ask on | 384 of 384 right | 372 of 384 without it |
+| The question names one file, the answer lies one or two files further on | 224 of 264 right | 210 of 264 without it. The range of the difference goes from -0.4 to +11.4 points, so it does no harm, and a gain is not shown |
+| Ten questions about ten files behind 160,000 characters of notes | 30 of 30 right, first word after 0.3 to 0.7 s | 29 of 30 without it, 0.3 to 0.6 s |
+
+The last four are with something new. **If your question names a loaded file, KVDeck sends the text of that one file along, right beside the question.** The stored files stay where they are. Files that were loaded at different times and never stood behind each other can be mixed up, and this ends it for the file you ask about.
+
+We also tried to repair it with the order in which the files are joined. After 7 tries the order looked like the cause. After 31 it did not, and joining in the "right" order changed nothing: 970 of 984 against 968.
+
+**What this does not show.** One model and one computer. Questions that name no file get no help from the new part. In the SSD test 24 questions were asked twice, in two ways of storing the state, so it would show a gross fault and not a small loss. Right after a start of the server, with its lookup table on the SSD and not in RAM, the first 40 files took 94 s to store; with the table in RAM 30 files took 6 s.
+
 ## Earlier work by others
 
 **Others described the main fault, and most parts of our repair, before we wrote this page.** We searched on December 22, 2026, and read the closest papers. We may have missed some, and we do not claim to be first with anything here.

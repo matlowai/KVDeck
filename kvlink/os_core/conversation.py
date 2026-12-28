@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Iterator, Mapping
 
-from kvlink.studio import after_edit
+from kvlink.studio import after_edit, asked_file
 from kvlink.join_table import estimate_tokens
 from kvlink.studio import stopping
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
@@ -48,6 +48,11 @@ class Conversation:
         self._asked: list[str] | None = None  # the open question, and what the person has added to it
         self.kept_as: dict[str, str] = {}  # a question whose files stand in it as text, and how it is kept
 
+    @property
+    def question(self) -> str:
+        """What the person has asked, without what is sent around it."""
+        return (self._asked or [""])[0]
+
     def _nodes(self) -> list["SessionNode"]:
         return [] if self.anew else [n for n in self._rt.session_tree.branch_path() if n.kind == "turn" and n.user_text]
 
@@ -75,7 +80,8 @@ class Conversation:
         self.turns, self.tokens, self.gone, self.behind = [], 0, 0, set()
         self.found, self._own_doing = set(), set()
         self._rt.tools.new_answer()
-        self._rt.asker = after_edit.Asker()
+        asked = self.question or text
+        self._rt.asker = after_edit.Asker(along=asked_file.Along(self.kept_as.get(asked, asked)))
         nodes = self._nodes()
         begins = nodes[0].node_id if nodes else ""
         if nodes and begins != self._begins and self._begins != "":  # `kvdeck chat -c` or /switch: what this talk had been given is known again

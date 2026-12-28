@@ -43,8 +43,9 @@ class Asker:
     that edits in every step would pay with every step; after MOST_SECONDS in all, the files go as they are stored.
     """
 
-    def __init__(self, most_chars: Optional[int] = None) -> None:
+    def __init__(self, most_chars: Optional[int] = None, along: Any = None) -> None:
         self.most_chars = most_chars  # so much text the caller can take, None: as much as there is
+        self.along = along  # `asked_file.Along`: the files that the question points at. What is decided here does not depend on it
         self.fixed: Optional[frozenset[str]] = None  # the message with their text is written: these and no others, as long as it stands
         self.spent = 0.0
         self.last: Any = None  # what the last request with such text was made of

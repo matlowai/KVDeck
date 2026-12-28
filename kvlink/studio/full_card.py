@@ -5,6 +5,7 @@ needed. A server that does not say how much room it has is left alone.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
@@ -169,14 +170,20 @@ class Room:
         return sum((self.with_state((1 if str(b["id"]) in held else 2) * pages_of(b, self.page)) for b in leave), Pages())
 
 
+def room_for_text(said: Mapping[str, Any]) -> float:
+    """So many tokens of text the card can still take beside the files. No file leaves a full card so that others can go as text."""
+    free, page = free_pages(said), int(said.get("flare_kv_page_tokens") or 64)
+    return math.inf if free is None else (free.card - SPARE_PAGES // SPARE_SHARE + 1) * page - 1
+
+
 def named_in(text: str, files: Collection[str]) -> list[str]:
-    """Those of the files that a text names by path or by file name, in the order of the text."""
+    """Those of the files that a text names by path or by file name, in the order of the text. A path may begin with "./", as terminals print it."""
     low, found = text.lower(), {}
     for f in files:
-        for name in (f, f.rsplit("/", 1)[-1]):
+        for name, here in ((f, r"(?:\./)?"), (f.rsplit("/", 1)[-1], "")):  # "./a.py" is not the a.py of another folder
             if (name := name.lower()) not in low:
                 continue  # without a pattern: Python keeps 512 of them, so those of a big deck were made anew for every question
-            hit = re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w/-]|\.\w)", low)
+            hit = re.search(rf"(?<![\w./-]){here}{re.escape(name)}(?![\w/-]|\.\w)", low)
             if hit:
                 found[f] = hit.start()
                 break

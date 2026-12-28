@@ -358,6 +358,7 @@ export function createSettingsModalController({
       <div id="set-second-reader-row" class="setting-row" hidden></div>
       <div id="set-second-try-row" class="setting-row" hidden></div>
       <div id="set-load-found-files-row" class="setting-row" hidden></div>
+      <div id="set-asked-file-row" class="setting-row" hidden></div>
       <div id="set-after-edit-row" class="setting-row" hidden></div>
       <div id="set-store-behind-row" class="setting-row" hidden></div>
       <div id="set-keep-taken-out-row" class="setting-row" hidden></div>
@@ -369,6 +370,7 @@ export function createSettingsModalController({
     renderChoiceRow(host.querySelector("#set-second-reader-row"), "second_reader");
     renderChoiceRow(host.querySelector("#set-second-try-row"), "second_try");
     renderChoiceRow(host.querySelector("#set-load-found-files-row"), "load_found_files");
+    renderChoiceRow(host.querySelector("#set-asked-file-row"), "asked_file");
     renderChoiceRow(host.querySelector("#set-after-edit-row"), "after_edit");
     renderChoiceRow(host.querySelector("#set-store-behind-row"), "store_behind");
     renderChoiceRow(host.querySelector("#set-keep-taken-out-row"), "keep_taken_out");

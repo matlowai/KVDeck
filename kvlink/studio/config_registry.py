@@ -648,6 +648,20 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="asked_file",
+        group="keystone",
+        label="Text of the file you ask about",
+        kind="select",
+        default="on",
+        choices=("on", "off"),
+        description=(
+            "With many loaded files the model sometimes takes one for another. on: if your question names a loaded file, or has a name or value from "
+            "the code that stands in only some of the files, the text of these files goes along once more, right beside the question. This is "
+            "done as long as KVDeck expects the model server to read it in a second at most; else the files go as they are stored. A question that "
+            "points at no file goes as before. off: the files always go only as they are stored. The files stay loaded either way."
+        ),
+    ),
+    ConfigField(
         key="after_edit",
         group="keystone",
         label="Questions right after a change",

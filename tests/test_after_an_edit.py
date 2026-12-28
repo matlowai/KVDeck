@@ -241,6 +241,7 @@ def test_all_go_when_nobody_has_chosen_and_it_is_quick(k: StudioKernel, server: 
 
 def test_switched_off_everything_goes_as_stored(k: StudioKernel, server: Server) -> None:
     setting(k, "off")
+    k.update_studio_config({"asked_file": "off"})  # it needs the speed of the server too
     edit(k)
     events = events_of(k)
     assert as_pieces(server) == NAMES and not as_text(server) and not told(events) and not k.adapter.measures

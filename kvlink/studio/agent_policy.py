@@ -45,7 +45,7 @@ from kvlink.studio.adapters import (
     select_compose_mode_for_k,
     takes_kept_at,
 )
-from kvlink.studio import after_edit
+from kvlink.studio import after_edit, asked_file
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff, shown_address
 from kvlink.studio.cut_note import cut_at_line, read_window
@@ -645,6 +645,10 @@ class KVOSPolicy:
         self.thread_id = thread_id or kernel.active_thread_id  # the conversation the model works for
         self._asker = after_edit.Asker()  # of the kept opening message: which files behind an old line stand in it as text
         self.after_edit_told: list[dict[str, Any]] = []  # what the opening messages of this run said about such files
+        self.asked_file: dict[str, Any] = {}  # the files of the task whose text stands once more in the opening message, for the receipt
+        self._asked_went: dict[str, Any] = {}  # the same, of the last request with it that the server has let in
+        self._asked_text = ""  # what the kept opening message has of it
+        self._no_asked_text = False  # the server had no room for it in this answer
         self._opening_files: set[str] = set()  # loaded files that the kept opening message tells about
         self._opening_joined: set[str] = set()  # bricks that the kept opening message says are joined
         self._not_whole: set[str] = set()  # loaded bricks that are cut or only named in the opening message
@@ -1840,6 +1844,8 @@ class KVOSPolicy:
                 if asks and self._asker.fixed is None:  # from here on they stay as they are, so that no step reads them again
                     self._asker.fixed = frozenset(sync_res.get("as_text_ids") or ()) - set(sync_res.get("waiting_ids") or ())
                     self.after_edit_told += self._asker.infos
+                    self._asker.along.stands = True
+                    self.asked_file = self._asker.along.receipt() or self.asked_file
                 self._groups_are_there()
         except Exception:
             # Never use an old bus after a failed registry check or extraction.
@@ -2050,12 +2056,20 @@ class KVOSPolicy:
         # (`role="system"`) and the list of tools. What the agent is to do and can call is then said here, behind the files.
         tool_proto_block = f"### CODING AGENT TOOL PROTOCOL\n{self._orders}" if will_tail_only else ""
 
+        # In front of the task, once: the files of later steps the agent reads by itself, and each of them would cost its text again.
+        asked_block = ""
+        if self._asker.along is not None and (not self.session_tail or self._opening_user_text is None):
+            from kvlink.studio.kernel import _format_brick_body
+
+            asked_block = self._asker.along.section(asked_file.files_of((b for b in mounted_bricks if b["id"] in gpu_ids), _format_brick_body)).strip()
+
         kept_at: list[int] = []
         if not self.session_tail:
             same = [tool_proto_block, mem_table_block, join_table_block]
             kept_at = [len("\n\n".join(s for s in same if s)) + 2]  # the next task begins there, over the same files
             sections = [
                 *same,
+                asked_block,
                 f"### ACTIVE USER REQUEST\n{self.user_request}",
                 *map(self.now, self.mutation_notices.values()),
                 inline_bricks_block,
@@ -2065,6 +2079,7 @@ class KVOSPolicy:
             ]
             opening_text = "\n\n".join(s for s in sections if s)
             self._opening_user_text, self._opening_files, self._opening_joined = opening_text, set(files), set(gpu_ids)
+            self._asked_text = asked_block
             self._note_left_out(mounted_bricks, as_text, aside)
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self._sys_prompt},
@@ -2084,6 +2099,7 @@ class KVOSPolicy:
                     tool_proto_block,
                     mem_table_block if self._freeze_h_bus_mid_turn else "",
                     join_table_block if self._freeze_h_bus_mid_turn else "",
+                    asked_block,
                     f"### ACTIVE USER REQUEST\n{self.user_request}",
                     inline_bricks_block if self._freeze_h_bus_mid_turn else "",
                     w0_block if self._freeze_h_bus_mid_turn else "",
@@ -2094,7 +2110,7 @@ class KVOSPolicy:
                     if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:max(4, self._capsules)]) else "",
                 ]
                 self._opening_user_text, self._opening_files = "\n\n".join(s for s in opening_sections if s), set(files)
-                self._opening_joined = set(gpu_ids)
+                self._opening_joined, self._asked_text = set(gpu_ids), asked_block
                 self._note_left_out(mounted_bricks, as_text, aside)
             tail_msgs = self.now.messages(self.session_tail)
             self._talk_seen = len(self.session_tail)
@@ -2279,7 +2295,26 @@ class KVOSPolicy:
 
     def _new_asker(self) -> after_edit.Asker:
         """Files behind an old line may go as text as far as all of it has room; a part of a file would be worse than its stored piece."""
-        return after_edit.Asker(self._text_room(sum(int(b.get("tokens") or 0) for b in self._loaded_bricks())))
+        room = self._text_room(sum(int(b.get("tokens") or 0) for b in self._loaded_bricks()))
+        along = asked_file.Along(self._asked(), room, stays=True)
+        along.left_out = self._no_asked_text
+        return after_edit.Asker(room, along)
+
+    def new_answer(self) -> None:
+        """What the server had no room for in the last answer may go along again."""
+        self.asked_file, self._asked_went, self._no_asked_text = {}, {}, False
+
+    def without_asked_text(self) -> bool:
+        """The server had no room for a request. True: its opening message had the text of the task's files once more, and has it no longer.
+        The rest of the message stays as it was."""
+        if self._asker.along is None or not self._asker.along.refused():
+            return False
+        self._opening_user_text = (self._opening_user_text or "").replace(f"{self._asked_text}\n\n", "", 1)
+        self._asked_text, self._no_asked_text, self.asked_file = "", True, self._asked_went
+        return True
+
+    def was_let_in(self) -> None:
+        self._asked_went = self.asked_file
 
     def _compile_until_the_rest_fits(self, res: Mapping[str, Any], **sync_args: Any) -> bool:
         """Files that wait for a new compile go as text. If that is too much text, compile as many as needed now; a brick takes no room of it.
@@ -2662,6 +2697,8 @@ class CodingAgentRunner:
         if self.mailbox.closed:  # the runner is used once more
             self.mailbox = self._answer.mailbox = mailbox.Mailbox()
         self.cuts_at_start = kept_texts.known(self.kernel)
+        if isinstance(self.policy, KVOSPolicy):
+            self.policy.new_answer()
         if self.second_try:
             events = second.run(self, user_prompt, prior_turns, on_amendment_check)
         else:
@@ -2765,7 +2802,17 @@ class CodingAgentRunner:
             try:
                 turn = Turn(getattr(self.kernel, "_room_lock", None))
                 try:
-                    for tries in range(1, 5 if kwargs.get("brick_ids") and hasattr(self.kernel, "_opened") else 1):
+                    without, extra = getattr(self.policy, "without_asked_text", bool), 0
+                    for asked_times in itertools.count(1):
+                        tries = asked_times - extra
+                        if tries >= (5 if kwargs.get("brick_ids") and hasattr(self.kernel, "_opened") else 1):
+                            break
+
+                        def leave_out() -> bool:  # an extra goes before any file does, and asking without it is one try more
+                            nonlocal extra
+                            extra += (some := without())
+                            return some
+
                         left = lambda: box.turn_deadline - time.perf_counter()  # noqa: E731
                         with at_once.ask(
                             self.kernel.adapter, kwargs, may_wait=not turn.held, seconds_left=left, meanwhile=lambda: self.kernel._needs_nothing(self.policy),
@@ -2776,9 +2823,11 @@ class CodingAgentRunner:
                                 if "timeout_s" in kwargs:
                                     kwargs = {**kwargs, "timeout_s": max(0.001, left())}
                                     stream = send()
-                            opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn, key=self.policy)
+                            opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn, key=self.policy, without=leave_out)
                         if opened is not None:
                             stream = opened
+                            if isinstance(self.policy, KVOSPolicy):
+                                self.policy.was_let_in()
                             break
                         compose_again()  # without the files that had to leave
                         stream = send()
@@ -3636,6 +3685,7 @@ class CodingAgentRunner:
             "final_text": "" if timed_out else final_text,
             "messages": messages_read,
             **({"repeated": repeated} if repeated else {}),
+            **getattr(self.policy, "asked_file", {}),
         }
         if self._aborted:  # what was written so far stays, but no half tool call
             receipt["final_text"] = _on_the_way(said, final_text)

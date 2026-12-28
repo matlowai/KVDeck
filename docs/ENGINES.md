@@ -6,7 +6,7 @@
 
 | Engine | Files stored and joined | Last tested by us |
 |---|---|---|
-| [Flare, our fork](#flare) | **Yes** | December 27, 2026, real model, RTX PRO 6000 Blackwell Max-Q. Version: `7880517e`. Most speed tests on our pages used `1e61ea8d`. KVDeck's setting “Read only what has changed” needs it |
+| [Flare, our fork](#flare) | **Yes** | December 27, 2026, real model, RTX PRO 6000 Blackwell Max-Q. Version: `0508d2f4`. Most speed tests on our pages used `1e61ea8d`. KVDeck's setting “Read only what has changed” needs it |
 | [PyTorch](#pytorch) | Yes | early December, small models. On December 25, 2026 only whether it runs, with `transformers` 5.19 |
 | [llama.cpp, our patch](#llamacpp) | Yes, tested with the old rule only | early December, real models, RTX PRO 6000 Blackwell. Version: the patch fits release `b13642` |
 | [vLLM](#vllm) | Not public | December 23, small model with random weights, RTX 5090. Version: 0.36.0rc1, unpatched |
@@ -25,7 +25,7 @@
 
 **Not tested.** RTX 5090 and other cards with the same kind of chip (SM120). The author of the model ran his `v3-tp1` revision on an RTX 5090 under Linux with NVIDIA's Flare. We know of nobody who has stored files on that card. By his count its 32 GB leave room for about 184,000 tokens, and each stored file takes its model state on top. On a DGX Spark (SM121) and on cards older than Blackwell the kernels that join files do not run.
 
-**Needs.** About 23 GB on the card for the model. A lookup table of 20.5 GB, in memory with `--embedding-table-storage ram`, or mostly on disk with `--embedding-table-storage hybrid --embedding-table-cache-size 4G`. Then new text is read more slowly. The build takes 18 minutes of processor time (1 minute 47 seconds with 128 threads) and 1.5 GB of disk.
+**Needs.** About 23 GB on the card for the model. A lookup table of 20.5 GB, in memory with `--embedding-table-storage ram`, or mostly on disk with `--embedding-table-storage hybrid --embedding-table-cache-size 4G`. Then new text is read more slowly, above all right after a start: the first 40 files took 94 to 105 seconds to store (four starts), with the table in memory 30 files took 6. The build takes 18 minutes of processor time (1 minute 47 seconds with 128 threads) and 1.5 GB of disk.
 
 **A card of 32 GB, as far as we can tell.** We have not run Flare on one. We limited the server on our 96 GB card to 29.5 GiB (December 26, 2026). What fills the card there is not the text of the files: every stored file also keeps a model state of 71 MiB, as much as 6,800 tokens. Few large files fit better than many small ones. More files can be loaded; KVDeck then moves the longest unused ones to the computer's memory and says so.
 

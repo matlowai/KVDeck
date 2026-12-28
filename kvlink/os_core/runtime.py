@@ -68,7 +68,8 @@ from kvlink.studio.agent_gateway import (
     WorkspaceCoWTracker,
     incremental_patch_l3_section,
 )
-from kvlink.studio import after_edit, full_card
+from kvlink.folder_walk import PICTURE_LIMIT, walk_names
+from kvlink.studio import after_edit, asked_file, full_card
 from kvlink.studio.brick_fronts import RECIPE, RECIPES
 from kvlink.studio.cloud_models import (
     ADDRESS_VARIABLES,
@@ -141,7 +142,7 @@ from .quiet_repair import QuietRepair
 from .saved_files import SavedFiles
 from .session_tree import NotThere, SessionNode, SessionTree
 from .told import lines_to_tell, may_be_told, without_forgotten
-from .tools import CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError, text_sha as _sha12
+from .tools import _BASH_SCAN_SKIP_DIRS, CutWaits, FileNotLoaded, WorkspaceKVTools, WorkspaceSecurityError, text_sha as _sha12
 from .watcher import ConstitutionalWatcher, WatchReport
 
 NEW_NAME = "it has another name now, and is hidden from models under it."
@@ -2892,7 +2893,7 @@ class KVOSRuntime:
         how = self._workspace_config.get(after_edit.SETTING)
         on = how != "off"
         if hasattr(self.adapter, "measures"):
-            self.adapter.measures = on
+            self.adapter.measures = on or self._workspace_config.get(asked_file.SETTING) == "on"
         if not on:
             return {}
         speed = getattr(self.adapter, "reading_speed", float)()
@@ -2917,6 +2918,33 @@ class KVOSRuntime:
             self.room.tell(after_edit.words(info))
         return {i: due[i] for i in go}
 
+    def _asked_along(self, as_text: Mapping[str, str], joined: Sequence[str]) -> str:
+        """The text of the loaded files that the question points at, once more, for the place right before it (see `asked_file`)."""
+        along = self.asker.along
+        if along is None:
+            return ""
+        if self._workspace_config.get(asked_file.SETTING) != "on":
+            along.now = frozenset()
+            return along.section(())
+        question = self.conversation.question  # with the text of the files that are attached to it: that is not needed twice
+        files = [
+            asked_file.File(lid, name, made.body) for lid in self._mounted
+            if lid not in as_text and (made := self._compiled.get(self._handles.get(lid, ""))) and self.may_tell_of(name := lid.partition("::")[0])
+            and not ((text := made.content.strip()) and text in question)
+        ]
+        beside = sum(map(estimate_tokens, as_text.values()))
+        along.choose(
+            files, tuple(joined), getattr(self.adapter, "reading_speed", float)(), after_edit.MOST_SECONDS - self.asker.spent,
+            lambda: full_card.room_for_text(self.adapter.metrics() if hasattr(self.adapter, "metrics") else {}) - beside,
+            known=self._named_by,
+        )
+        return along.section(files)
+
+    def _named_by(self, question: str) -> list[str]:
+        """The files of the project that a question names, loaded or not, as far as the model may hear of them."""
+        there = walk_names(str(self.workspace_root), _BASH_SCAN_SKIP_DIRS, PICTURE_LIMIT)[0]
+        return [f for f in asked_file.named(question, {lid.partition("::")[0] for lid in self._mounted}, there) if self.may_tell_of(f)]
+
     def _ask(self, user_prompt: str, max_tokens: int, tools: Optional[list[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
         """Put the request together from what is loaded now, send it and wait for its first event, or for the server's no."""
         cap = self.capability()
@@ -2931,9 +2959,14 @@ class KVOSRuntime:
             msgs: list[dict[str, Any]] = [{"role": "user", "content": tail_text}]
             # for the next question of this conversation, which adds to what was said, for another first one, and for the next round
             question = tail_text.rfind("\n### USER REQUEST\n") + 1  # `AgentLoop` has put its tools before it
-            kept_at = kept_start.usable(tail_text, [len(said), question, kept_start.last_line(tail_text)])
             left_out = {self._handles[lid] for lid in as_text}
             brick_ids: Optional[list[str]] = [h for h in self._active_engine_ids() if h not in left_out]
+            if again := self._asked_along(as_text, brick_ids):
+                at = tail_text.rfind(f"### USER REQUEST\n{self.conversation.question}")
+                question = at if at >= 0 else question
+                tail_text = f"{tail_text[:question]}{again}{tail_text[question:]}"
+                msgs = [{"role": "user", "content": tail_text}]
+            kept_at = kept_start.usable(tail_text, [len(said), question, kept_start.last_line(tail_text)])
             self._tell_neighbours()
             eff_compose = self.compose_mode_for(brick_ids)
             eff_tail_only = True
@@ -2958,7 +2991,16 @@ class KVOSRuntime:
             tools=tools,
             kept_at=kept_at,
         )
-        begun = full_card.until_it_speaks(stream)
+        try:
+            begun = full_card.until_it_speaks(stream)
+        except ServerBusyError:
+            if self.asker.along is None or not self.asker.along.refused():
+                raise
+            begun = None
+        if begun is None:  # without the text beside the question, before any file leaves the card for it
+            return self._ask(user_prompt, max_tokens, tools)
+        if self.asker.along is not None:
+            self.asker.along.went()
         self.room.joined = frozenset(h for lid in self._mounted if (h := self._handles.get(lid)))
 
         def whole() -> Iterator[dict[str, Any]]:
@@ -3048,7 +3090,7 @@ class KVOSRuntime:
                     yield from self._card_lines()
                     continue
                 elif ev.get("type") == "done":
-                    ev = done_ev = {**ev, "compose_mode": eff_compose}
+                    ev = done_ev = {**ev, "compose_mode": eff_compose, **(self.asker.along.receipt() if self.asker.along else {})}
                 yield ev
         except BrokeOff as exc:
             broke = exc

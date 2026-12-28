@@ -113,13 +113,13 @@ from kvlink.studio.brick_mount_guard import (
     compute_keyed_2r_mac,
     is_zero_filled_qsa_payload,
 )
-from kvlink.studio.card_pages import free_pages, most
+from kvlink.studio.card_pages import most
 from kvlink.studio.cloud_models import BrokeOff, beneath
 from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_args, workspace_config_path
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, at_once, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
@@ -6337,12 +6337,16 @@ class StudioKernel:
 
     def _opened(
         self, stream: Iterator[dict[str, Any]], *, last: bool, tries: int, turn: full_card.Turn, key: Any = None,
+        without: Callable[[], bool] = bool,
     ) -> Optional[Iterator[dict[str, Any]]]:
         """The stream once its first event is here. None: there was no room, or a brick has just left the card; ask again.
-        `key`: the question, as in `room_for_question`."""
+        `key`: the question, as in `room_for_question`. `without`: leaves out of the next try what was only an extra in this one, and says
+        whether there was anything (`asked_file.Along.refused`). That goes before any file does, and that try is one more than the others."""
         try:
             begun = full_card.until_it_speaks(stream, lambda: self._asked.runs(key))
         except ServerBusyError:
+            if without():
+                return None
             if last:  # nobody asks again, so nothing leaves for it
                 raise
             self.make_room(refused=tries, key=key)  # raises when nothing can leave
@@ -8646,12 +8650,7 @@ class StudioKernel:
         return after_edit.renew_first(due, tokens, most, self._holding_lost_lines(due, bricks)) or due[:1] * (said is not None)
 
     def _room_for_text(self) -> float:
-        """So many tokens of text the card can still take beside the files. No file leaves a full card so that others can go as text."""
-        said = self._get_engine_metrics()
-        free, page = free_pages(said), int(said.get("flare_kv_page_tokens") or 64)
-        if free is None:
-            return math.inf
-        return (free.card - full_card.SPARE_PAGES // full_card.SPARE_SHARE + 1) * page - 1
+        return full_card.room_for_text(self._get_engine_metrics())
 
     def repair_old_lines(self) -> Optional[str]:
         """Compile the first brick again that stands behind a line that has been deleted since. One at a time, so that a
@@ -8855,6 +8854,7 @@ class StudioKernel:
                 self._last_sync_fast_key = None  # the next question is to find them stored
         due, told = self._due_as_text(res, out, sync_args.get("view"))
         out |= due
+        self._asked_along(res, out, sync_args.get("view"))
         res = {**res, **told}
         if not out:
             return res
@@ -8902,6 +8902,32 @@ class StudioKernel:
             **({"as_text": len(go)} if asker.some else {}),
         }
         return set(go), {"after_edit": info} if asker.tell(info) else {}
+
+    def _asked_along(self, res: Mapping[str, Any], as_text: Collection[str], view: Optional[CallerView]) -> None:
+        """Which files the question points at. They stay joined, and `asked_file.section` puts their text beside the question once more.
+
+        `as_text`: the bricks that go as text already. The files are chosen from what this caller may see, so nothing that goes along, or
+        does not, says anything about another one."""
+        along, asker = getattr(self._doing, "along", None), getattr(self._doing, "asker", None)
+        if along is None or view is None or along.stands:
+            return
+        joined = {str(m["id"]): m["helios_brick_id"] for m in res["brick_meta"] if m["id"] not in as_text}
+        with self._lock:
+            bricks = [b for b in self.active_bricks if str(b["id"]) in joined]
+            beside = [b for b in self.active_bricks if str(b["id"]) in as_text]
+        along.choose(
+            asked_file.files_of(self.filter_bricks_for_view(bricks, view), _format_brick_body), tuple(joined.values()),
+            getattr(self.adapter, "reading_speed", float)(), after_edit.MOST_SECONDS - (asker.spent if asker is not None else 0.0),
+            lambda: self._room_for_text() - sum(int(b.get("tokens") or 0) for b in beside), sum(len(str(b.get("content") or "")) for b in beside),
+            lambda question: self._named_by(question, view),
+        )
+
+    def _named_by(self, question: str, view: CallerView) -> list[str]:
+        """The files of the project that a question names, loaded or not, as far as this view may see them. The rules are asked about these only."""
+        with self._lock:
+            loaded = {f for b in self.active_bricks for f in _files_of(b)}
+        with self.guardrails.one_look():
+            return [f for f in asked_file.named(question, loaded, self._files_on_disk()) if self.is_path_visible_in_view(f, view)]
 
     def _holding_lost_lines(self, due: Sequence[str], bricks: Mapping[str, Mapping[str, Any]]) -> set[str]:
         """Of these joined bricks, those that still have a line which a file in front of them has lost."""
@@ -10786,7 +10812,8 @@ class StudioKernel:
 
         `for_question`: a request follows at once, so bricks that lack wording of a file that left are left out of the
         result and the caller sends them as text (see `_settle_fronts`). A coding run always asks this way.
-        `asker`: the caller can also send the text of files that stand behind an old line (see `_due_as_text`).
+        `asker`: the caller can also send the text of files that stand behind an old line (see `_due_as_text`), and with `asker.along`
+        once more that of the files the question points at (see `_asked_along`).
         """
         self.elsewhere.look(sync=False)
         if self._not_forgotten or self.forget_left.away:
@@ -10794,14 +10821,19 @@ class StudioKernel:
         on = self.config_store.get(after_edit.SETTING) != "off"
         if asker is not None:
             asker.some = False
+        along, self._doing.along = getattr(asker, "along", None), None
+        if along is not None and self.config_store.get(asked_file.SETTING) == "on":
+            self._doing.along = along
+        elif along is not None:
+            along.now = frozenset()
         asker = asker if on else None
         if isinstance(self.adapter, HeliosAdapter):
-            self.adapter.measures = on
+            self.adapter.measures = on or self.config_store.get(asked_file.SETTING) == "on"
         before, told = getattr(self._doing, "stored", None), _Stored()
         self._doing.stored = told
         self._doing.asker = asker
         try:
-            if override_bricks is None and (for_question or asker is not None or self._active_coding_runners):
+            if override_bricks is None and (for_question or asker is not None or self._doing.along is not None or self._active_coding_runners):
                 with without_process_search():
                     res = self._settle_fronts(model_id=model_id, view=view, skip_mount=skip_mount, system_prompt=system_prompt)
                 self._asked_model = (self.adapter, model_id)
@@ -10810,7 +10842,7 @@ class StudioKernel:
                 res = self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
         finally:
             self._doing.stored = before
-            self._doing.asker = None
+            self._doing.asker = self._doing.along = None
         return told.told(res)
 
     def _sync_kv_once(
@@ -16264,6 +16296,7 @@ class StudioKernel:
         history: Optional[Sequence[Mapping[str, Any]]] = None,
         text_line: str = "",
         left_out: Collection[Mapping[str, Any]] = (),
+        along: Optional[asked_file.Along] = None,
     ) -> dict[str, Any]:
         """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
 
@@ -16273,6 +16306,7 @@ class StudioKernel:
         P0.1: When `context_mode="legacy"` (or `"legacy_linear"`), composes a genuine append-only
         linear conversation message array with zero `.kvb` brick wrapping or turn paging.
         `text_line` stands in front of the files that go as text. `left_out`: loaded bricks that have no room in this question.
+        `along`: which joined files stand once more, as text, right before the question.
         """
         tid = thread_id or self.active_thread_id
         eff_view = self._effective_chat_view(tid, view=view)
@@ -16375,7 +16409,8 @@ class StudioKernel:
         ) if names else ""
         same = f"\n{os_table}{binder}{inline_section}{tomb_section}{tools_section}"  # for every question while the deck stays as it is
         before = f"{same}{hist_section}{order_section}\n"
-        user_tail = f"{before}### USER REQUEST\n{message}{tool_transcript}"
+        again = along.section(asked_file.files_of((b for b in non_t0 if b["id"] in mounted_gpu_ids), _format_brick_body)) if along else ""
+        user_tail = f"{before}{again}### USER REQUEST\n{message}{tool_transcript}"
         kept_at = [
             len(same) + 1,  # for the next question of any conversation: its first answer comes in right here
             kept_start.last_line(user_tail, len(same) + len(hist_section)) if hist_section else None,  # for the next one of this conversation
@@ -16601,7 +16636,7 @@ class StudioKernel:
         unreadable = unreadable_in_a_row = 0  # answers with a tool call that nobody could read
         final_answer = ""
         last_stats: dict[str, Any] = {}
-        asker = after_edit.Asker()
+        asker = after_edit.Asker(along=asked_file.Along(cleaned_msg))
         left_out = too_long.LeftOut(lambda bricks: self._least_for_question(bricks, cleaned_msg, named, found_files, chat_view))
         if use_native_kv and answerer is None:
             self._same_left_out(tid, left_out, cleaned_msg, named, chat_view)
@@ -16657,9 +16692,9 @@ class StudioKernel:
                 )
                 told: list[tuple[str, dict[str, Any]]] = []  # in its turn: said when the server has begun
                 early: list[tuple[str, dict[str, Any]]] = []  # else as soon as the question is put together
-                left_out_before = left_out.times  # asking again without some files is no attempt that failed
+                left_out_before = left_out.times + asker.along.left_out  # asking again without some files is no attempt that failed
                 for attempt in itertools.count():
-                    if attempt - left_out.times + left_out_before >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
+                    if attempt - left_out.times - asker.along.left_out + left_out_before >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
                         self.perf.abort_stream(stream_req_id)
                         raise RuntimeError(
                             "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
@@ -16729,6 +16764,7 @@ class StudioKernel:
                         "extract_total_ms": mount_info["extract_total_ms"],
                         "began_again": mount_info.get("began_again") or [],
                         "after_edit": mount_info.get("after_edit"),
+                        "asked_file": sorted({name for _, name in asker.along.now}),
                         "total_tokens": mount_info["total_tokens"],
                         "total_pages": mount_info["total_pages"],
                         "brick_meta": mount_info["brick_meta"],
@@ -16750,6 +16786,7 @@ class StudioKernel:
                             system_prompt_override=system_prompt_override,
                             text_line=after_edit.SOME_LINE if asker.some and use_native_kv else "",
                             left_out=left_out.bricks.values(),
+                            along=asker.along if use_native_kv else None,
                             **so_far,
                         ) if answerer is None else cloud_chat.compose(
                             self, cleaned_msg, answerer, thread_id=tid, view=chat_view, named=named, enable_tools=enable_tools,
@@ -16832,11 +16869,13 @@ class StudioKernel:
                             # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
                             stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
                             if stream_kwargs.get("brick_ids"):
-                                stream = self._opened(reader.watch(stream), last=attempt + 1 >= MOST_ATTEMPTS, tries=attempt + 1, turn=turn, key=gen_id)
+                                tries = attempt + 1 - left_out.times - asker.along.left_out + left_out_before
+                                stream = self._opened(reader.watch(stream), last=tries >= MOST_ATTEMPTS, tries=tries, turn=turn, key=gen_id, without=asker.along.refused)
                             else:
                                 stream = self._if_it_fits(stream, left_out, composed, cleaned_msg, given)
                             if stream is not None:
                                 break
+                asker.along.went()
                 turn.give_back()
                 if work is not None and most_rounds == 1:  # its only question is on its way
                     work.over()
@@ -17398,6 +17437,7 @@ class StudioKernel:
             **({"files_found": {k: v for k, v in found.items() if k != "next"}} if found else {}),
             **({"second_reader": second_note} if second_note else {}),
             **asker.receipt(),
+            **asker.along.receipt(),
             **({"answered_by": cloud_chat.receipt(answerer, ended_rounds, composed, read_files)} if answerer is not None else {}),
             **({"broke_off": str(broke or broken)} if broke or broken else {}),
             **({"last_step": why_last} if why_last else {}),
