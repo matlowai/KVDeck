@@ -79,6 +79,10 @@ class Server(PageServer):
             return 200, {"checkpoint_id": "view", "total_tokens": 64 * len(pages), "n_pages": len(pages)}
         return super().post(path, body)
 
+    def held_now(self) -> tuple[int, dict]:
+        """The answer of /v1/kv/bricks."""
+        return 200, {"bricks": [{"brick_id": h, "tier": "vram", "n_tokens": 64 * len(p), "n_pages": len(p)} for h, p in list(self.bricks.items())]}
+
     def chat(self, body: dict) -> tuple[int, int]:
         """(tokens of the prompt, of these from the cache): a prompt is read again from the first place where it differs from an earlier one."""
         ids, said = tuple(body.get("kvlink_brick_ids") or ()), "".join(str(m["content"]) for m in body["messages"])
@@ -117,7 +121,7 @@ def serve(s: Server, monkeypatch: pytest.MonkeyPatch) -> Iterator[Server]:
             if self.path == "/v1/models":
                 return self.answer(200, {"data": [{"id": "qwen4", "flare": {"core_parameters": {"steering_scale": 0.0}}}]})
             if self.path == "/v1/kv/bricks":
-                return self.answer(200, {"bricks": [{"brick_id": h, "tier": "vram", "n_tokens": 64 * len(p), "n_pages": len(p)} for h, p in s.bricks.items()]})
+                return self.answer(*s.held_now())
             return self.answer(404, {})
 
         def do_POST(self) -> None:

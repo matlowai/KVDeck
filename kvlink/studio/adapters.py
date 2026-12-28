@@ -1589,6 +1589,9 @@ def _size_of(row: Mapping[str, Any]) -> tuple[int, int]:
     return first("n_tokens", "body_tokens", "tokens"), first("n_pages", "pages")
 
 
+_OWN_HASH = re.compile(r"[0-9a-f]{12}(_[0-9a-f]{6}_(?:[0-9a-f]{12}|root)_[0-9a-f]{12})\Z")  # in the name of a brick, see `HeliosAdapter.extract_brick`
+
+
 class _ReaderPlan:
     """Pin candidate handles until a Studio kernel publishes or abandons its plan."""
 
@@ -1666,6 +1669,9 @@ class HeliosAdapter:
         self._read_as: dict[str, int] = {}  # hash of a piece of a request -> its tokens (`_tokens_before`)
         self._reloaded: set[str] = set()
         self._answers: set[str] = set()  # names of the answers of this Studio that are running
+        # What the server said of the text in front of the bricks it holds, by name without the hash of the own text, and up to their end, by name (`text_kept`)
+        self._kept_fronts: dict[str, bool] = {}
+        self._kept_ends: dict[str, bool] = {}
         self._behind: Optional[bool] = None  # whether the server can store a brick behind pieces; None: not known yet
         self._behind_wanted = self._works = False  # see `_ask_behind`
         self._behind_tries = 0
@@ -2867,6 +2873,7 @@ class HeliosAdapter:
             plan = _ReaderPlan(self)
             known.update(self._pinned())
             known.update(self._reloaded, self._away)
+            says: list[dict[str, Any]] = []
             if known or found:
                 inventory = self.list_engine_bricks()
                 if inventory.get("status") == 503:  # a busy server is slow to answer: asked once more, with time, before the answer is given up
@@ -2875,6 +2882,7 @@ class HeliosAdapter:
                 rows = inventory.get("data", inventory).get("bricks")
                 if isinstance(rows, list):
                     plan.resident = {row["brick_id"] for row in rows}
+                    says = [row for row in rows if isinstance(row.get("front_kept"), bool) and isinstance(row.get("end_kept"), bool)]
                     self._ask_behind(it_works=True)
                     self._left_there &= plan.resident
                     for row in rows:  # another KVDeck may have moved it, and called it back without its state
@@ -2892,6 +2900,9 @@ class HeliosAdapter:
                         self._found = {}  # no list: then they are compiled
                 else:
                     raise RuntimeError("Cannot validate the Helios brick registry")
+            # Nothing of an earlier answer stays: it was true for that moment only
+            self._kept_fronts = {_OWN_HASH.sub(r"\1", row["brick_id"]): row["front_kept"] for row in says}
+            self._kept_ends = {row["brick_id"]: row["end_kept"] for row in says}
             self._plans.add(plan)
             return plan
 
@@ -3086,6 +3097,22 @@ class HeliosAdapter:
         end last, and it lets go of the files of the other."""
         with self._cache_lock:
             return all(h in self._id_to_key and h not in self._away for h in handles)
+
+    def says_what_it_kept(self) -> bool:
+        """Whether the server said, when it was last asked what it holds, which text it need not read again. Not every Flare does."""
+        return bool(self._kept_fronts)
+
+    def text_kept(self, brick_id: str, body_text: Optional[str], front: str | LateText | JoinedFront, system_prompt: str, model_id: str = "") -> Optional[bool]:
+        """Whether the server can go on behind the text in front of a brick that it holds without reading any of that again, whatever the
+        text of the brick was. With `body_text`: behind the text up to the end of this one. None: it says nothing of it.
+
+        It was so when it was asked, before this deck was planned. If the text has gone since, the server reads it again: that takes
+        longer, and nothing else is different."""
+        model = sha12(model_id or self._last_model_id or "default")[:6]
+        prefix, behind = make_delimited_brick_prefix(brick_id, ns=self.brick_ns), f"_{model}_{self._front_name(front)}_{sha12(system_prompt or '')}"
+        if body_text is None:
+            return self._kept_fronts.get(prefix + behind)
+        return self._kept_ends.get(f"{prefix}{sha12(_sanitize_brick_body_text(body_text))}{behind}")
 
     def has_piece(self, brick_id: str, body_text: str, front: str | LateText | JoinedFront) -> bool:
         """Whether the server holds this text behind this front, for any model and system prompt (`extract_brick` gives the name).

@@ -688,7 +688,8 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         description=(
             "When a loaded file changes, the files that KVDeck had stored after it are stored again in a quiet moment. on: the model server reads only "
             "these files, and mostly none of the text in front of them again, so that they are ready within seconds. In projects of more than about 100,000 "
-            "tokens one of them is read with all text in front now and then. Answers "
+            "tokens one of them is read with all text in front now and then. While the server still has that text, a file is stored behind it all the same, if "
+            "the Flare is new enough to say so. Answers "
             "may be right a little less often: 689 of 768 in our tests with large projects, against 696 with off. A changed file that can no longer stay "
             "in its place is stored last, and a question that comes right after the change gets it as plain text. off: the files are stored behind "
             "the text itself. If the server does not have that any more, it reads all of it again, which can take over a minute in a large project. Choose off if every "

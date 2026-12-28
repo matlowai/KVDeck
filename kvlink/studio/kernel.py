@@ -8450,6 +8450,8 @@ class StudioKernel:
             "from_text": bool(again) and getattr(self._doing, "from_text", False),
             "held": lambda i, front: self.adapter.holds(i, bodies[i], front, system_prompt, model_id),
         } if late_text else {}
+        if pieces.get("join") and self.adapter.says_what_it_kept():
+            pieces["text_kept"] = lambda i, front, to_end: self.adapter.text_kept(i, bodies[i] if to_end else None, front, system_prompt, model_id)
         if remember:
             self._on_pieces = bool(pieces.get("join"))
         how = self.config_store.get(after_edit.SETTING)
