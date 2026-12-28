@@ -70,6 +70,8 @@ Mount or evict any file straight from the collapsible folder tree (`+` / `T1` ba
 
 Inspect live `[measured]` **GPU 0 VRAM**, **Host DDR5 + Helios Cgroup (RAM safety floor: 16 % of the computer's memory, at most `14 GiB`)**, and **NVMe weights disk + 24h TBW** bars with hover tooltips, query all indexed benchmark receipts & cached bricks via sub-millisecond **KQL** (`Mount` / `Slice` sub-docs / `→RAM` DMA offload), and click any `64`-token GPU page (`P15`) to inspect exact lines or surgically excise it.
 
+If you move a file with `→RAM` or `→NVMe` and there is no room for it, it stays loaded on the card, and on the page at `/v2/` one line says so. When a full card makes room by itself, and in the terminal, such a file is taken out and read again when it is needed. For KVDeck to know of every such file, it needs a Flare server from our fork with the change of December 27, 2026.
+
 ![KVDeck Studio 3-Tier Memory Telemetry, KQL Context Query Engine, and 64-Token GPU Page Explorer](assets/studio_sage_kv_inspector.png)
 
 ### 3. Live Topbar Performance Telemetry (`KVDeck M tok/s` · `Indexing` · `Decode` · `DMA`)

@@ -39,12 +39,12 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory, kept_start
 from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_takes, least_thinking, sampling_for
 from kvlink.refused_call import refused_call
-from kvlink.studio import at_once, mailbox, stopping, too_long
+from kvlink.studio import at_once, mailbox, moves, stopping, too_long
 from kvlink.studio.brick_fronts import JoinedFront, LateText
 from kvlink.studio.card_pages import ON_ITS_WAY, ROOM, STORED_STATES, STORED_TEXT, where_text
 from kvlink.studio.chat_stream import HELD, LOST, QUIET, SILENT, ChatStream, says_no_room
@@ -1556,7 +1556,10 @@ class BehindRefused(RuntimeError):
 class ServerBusyError(RuntimeError):
     """The model server had no free page memory, also after waiting."""
 
-    def __init__(self) -> None:
+    where: dict[str, Optional[str]] = {}  # if files should have come back to the card: where each of them lies now (`moves`)
+
+    def __init__(self, said: Any = None) -> None:
+        self.said = said  # its last answer
         super().__init__("The model server's memory is full at the moment. Nothing is lost. Please try again in a few seconds.")
 
 
@@ -1667,7 +1670,7 @@ class HeliosAdapter:
         self._behind_wanted = self._works = False  # see `_ask_behind`
         self._behind_tries = 0
         self._behind_asked: Optional[threading.Thread] = None
-        self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, or back without their state
+        self._away: dict[str, dict[str, Any]] = {}  # not to be joined as they are: in memory, back without their state, or gone (`still_there`)
         self.others_need: Optional[Callable[[Collection[str]], set[str]]] = None  # which of these stay, because another KVDeck of this person uses them
         self.when_it_stands: Optional[Callable[[int, bool], bool]] = None  # makes room for an answer that stands still (`_stands`)
         self._standing: dict[str, None] = {}  # names of the answers that the server has set aside, the last one at the end
@@ -1920,7 +1923,7 @@ class HeliosAdapter:
             if not says_no_room(st, str(res)):
                 return st, res
             if pause is None or HELD in str(res):
-                raise ServerBusyError()
+                raise ServerBusyError(res)
             time.sleep(pause)
         raise AssertionError("unreachable")
 
@@ -2021,29 +2024,67 @@ class HeliosAdapter:
         """Move bricks to the computer's memory with their recurrent states, so that the same bricks come back.
 
         They leave without the states when memory would fall under its reserve or the server refuses, and are then compiled
-        again before their next use; with `strip=False`, or if the server may not grow by so much either, they stay where they are. `there` is the server's list afterwards: short of memory, it deletes bricks silently.
+        again before their next use; if the server may not grow by so much either, they stay where they are. With `strip=False` those go
+        that have room together, and the rest stays. `there` is the server's list afterwards: short of memory, an older one deletes
+        bricks silently. `one_by_one`: nothing went, and nobody has said why. Perhaps single ones would.
         """
-        before = self.brick_rows() or {}
+        rows = self.brick_rows()
+        before = rows or {}
         sizes = [int((before.get(h) or {}).get("vram_bytes") or 0) for h in handles]
         here = urllib.parse.urlparse(self.base_url).hostname in ("127.0.0.1", "localhost", "::1")
-        whole = all(sizes) and (not here or host_memory.room_above_floor(sum(sizes)))
         room = self.server_room()
-        whole = whole and (room is None or sum(sizes) <= room)
+
+        def fits(size: int) -> bool:
+            return (not here or host_memory.room_above_floor(size)) and (room is None or size <= room)
+
+        whole = all(sizes) and fits(sum(sizes))
         if not whole and not strip:
-            return {"ok": False, "whole": False, "there": before}
+            go: dict[str, int] = {}
+            for h, size in zip(handles, sizes):
+                if size and fits(sum(go.values()) + size):
+                    go[h] = size
+            if not go:
+                return {"ok": False, "whole": False, "there": before, "one_by_one": rows is None}
+            handles, whole = list(go), True
         text = sum(int((before.get(h) or {}).get("n_pages") or 0) for h in handles) * KV_BYTES_PER_PAGE
         if not whole and room is not None and text > room:
-            return {"ok": False, "status": 507, "whole": False, "there": before, "error": "There is no memory left for it. Taken out of the deck, it is read again when needed."}
+            stay = [h for h in handles if h in before and before[h].get("tier", "vram") == "vram"]
+            return {"ok": False, "status": 507, "whole": False, "there": before, "refused": stay, "error": "There is no memory left for it, so it was not moved."}
         res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=not whole)
-        if strip and whole and not res["ok"] and res["status"] != 404:
+        if strip and whole and not res["ok"] and res["status"] != 404 and not res.get("where"):
+            # Not if it has said of each file what is the matter. A copy without its state is never used again, and whole ones might be
+            # deleted to make room for it.
             res = self.offload_bricks(handles, target="ram", immutable=immutable, strip_state=True)
             whole = False
-        there = self.brick_rows()
+        there, where = self.brick_rows(), res.get("where") or {}
+        if there is None and before and where:  # it was too busy for a list, and has said already what is different now
+            there = {h: dict(row) for h, row in before.items() if where.get(h, "") is not moves.ANEW}
+            for h in there.keys() & where.keys():
+                if (tier := where[h]) != there[h].get("tier", "vram"):
+                    size = int(there[h].get("vram_bytes") or there[h].get("ram_bytes") or 0)
+                    there[h].update(tier=tier, vram_bytes=0, ram_bytes=size if tier == "ram" else 0)
+                    if h in handles:
+                        there[h]["state_stripped"] = not whole or bool(there[h].get("state_stripped"))
         for h in handles:
-            now = (there or {}).get(h) or {"tier": "ram", "state_stripped": not whole}
+            if where.get(h, "") is moves.ANEW:
+                continue
+            now = (there or {}).get(h) or {"tier": where.get(h, "ram"), "state_stripped": not whole}
             if now.get("tier") != "vram":
                 self._away[h] = {**before.get(h, now), "unfit": bool(now.get("state_stripped"))}
-        return {**res, "whole": whole, "there": there}
+        return {**res, "whole": whole, "there": there, "one_by_one": not res["ok"] and not where}
+
+    def _heed(self, path: str, res: Any, asked: Collection[str]) -> Optional[moves.Moved]:
+        """What the server has said of each file (`moves`). What has to be stored again is not joined or fetched any more.
+
+        `asked`: the files that the request was about. Others count only while they are away: one that somebody has stored anew
+        since then is a good one. They stay in the books until the server's list is read, so that they can be forgotten by name.
+        """
+        moved = moves.read(path, res)
+        with self._cache_lock:
+            for h, tier in moved.where.items() if moved else ():
+                if tier is moves.ANEW and (h in self._away or h in asked and h in self._id_to_key):
+                    self._away[h] = {**self._away.get(h, {}), "unfit": True}
+        return moved
 
     def _bring_back(self, handle: str) -> bool:
         """False: it is gone, has no state or is not the brick that left. Then it has to be compiled."""
@@ -2066,7 +2107,10 @@ class HeliosAdapter:
         immutable: bool = True,
         strip_state: bool = False,
     ) -> dict[str, Any]:
-        """Call Helios M2 `POST /v1/kv/offload` (`target='ram'|'nvme'`). NVMe enforces `immutable=True`."""
+        """Call Helios M2 `POST /v1/kv/offload` (`target='ram'|'nvme'`). NVMe enforces `immutable=True`.
+
+        `where`: what the server says of these files and of others that had to leave for them, `refused` the ones that can go later
+        (`moves`). Both are empty if it does not say it."""
         tgt = str(target or "ram").strip().lower()
         if tgt not in ("ram", "nvme"):
             raise ValueError(f"Unsupported offload target: {target!r} (expected 'ram' or 'nvme')")
@@ -2091,10 +2135,11 @@ class HeliosAdapter:
             with self._cache_lock:
                 self._supports_kv_offload = False
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
-            return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
-        if st == 200:
+            return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason, "where": {}, "refused": []}
+        moved = self._heed("/v1/kv/offload", res, brick_ids)
+        if moved or st == 200:
             # The vault owns only handles the server actually offloaded (partial success leaves others managed).
-            offloaded_ids = (
+            offloaded_ids = [h for h, tier in moved.named(brick_ids).items() if tier in ("ram", "nvme")] if moved else (
                 [str(h) for h in res["offloaded"] if h]
                 if isinstance(res, dict) and isinstance(res.get("offloaded"), list)
                 else list(brick_ids)
@@ -2114,44 +2159,58 @@ class HeliosAdapter:
             "immutable": eff_immutable,
             "elapsed_ms": wall_ms,
             "result": res,
+            "where": moved.where if moved else {},
+            "refused": sorted(moved.refused) if moved else [],
         }
 
     def reload_bricks(self, brick_ids: list[str]) -> dict[str, Any]:
-        """Call Helios M2 `POST /v1/kv/reload` to pull offloaded bricks back into GPU VRAM."""
+        """Call Helios M2 `POST /v1/kv/reload` to pull offloaded bricks back into GPU VRAM. `where`, `refused`: as in `offload_bricks`."""
         t0 = time.perf_counter()
-        st, res = self._post("/v1/kv/reload", {"brick_ids": list(brick_ids)}, timeout=60)
+        try:
+            st, res = self._post("/v1/kv/reload", {"brick_ids": list(brick_ids)}, timeout=60)
+        except ServerBusyError as exc:  # those that found room are on the card all the same
+            if moved := self._heed("/v1/kv/reload", exc.said, brick_ids):
+                exc.where = moved.where
+                self._on_card_again([h for h, tier in moved.where.items() if tier == "vram"])
+            raise
         wall_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         if st == 404:
             with self._cache_lock:
                 self._supports_kv_offload = False
                 self._offload_status_reason = "Awaiting Helios GET /v1/kv/bricks + brick export/import API"
-            return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason}
-        if st == 200:
-            # Track reloaded handles so they are not prematurely evicted before adoption, yet are
-            # cleanly retired once adopting readers later drop or release them.
-            reloaded_ids = (
-                [str(h) for h in res["reloaded"] if h]
-                if isinstance(res, dict) and isinstance(res.get("reloaded"), list)
-                else list(brick_ids)
-            )
-            with self._reader_lock:
-                pinned = self._pinned()
-                for hid in reloaded_ids:
-                    if hid in pinned:
-                        self._managed.add(hid)
-                        self._reloaded.discard(hid)
-                    else:
-                        self._reloaded.add(hid)
-            rows = self.brick_rows() if self._away.keys() & set(brick_ids) else None
-            for h in self._away.keys() & set(brick_ids):  # the handle is made of its text, front, opening and model
-                left, now = self._away[h], (rows or {}).get(h) or {"state_stripped": True}
-                if now.get("tier") == "vram" and not now.get("state_stripped") and all(
-                    now.get(key) == left.get(key) for key in ("n_tokens", "n_pages", "orig_pos_offset", "core_parameters_digest")
-                ):
-                    del self._away[h]
+            return {"ok": False, "status": 404, "supported": False, "elapsed_ms": wall_ms, "error": self._offload_status_reason, "where": {}, "refused": []}
+        moved = self._heed("/v1/kv/reload", res, brick_ids)
+        if moved:
+            self._on_card_again([h for h, tier in moved.where.items() if tier == "vram"])
+        elif st == 200:
+            named = isinstance(res, dict) and isinstance(res.get("reloaded"), list)
+            self._on_card_again([str(h) for h in res["reloaded"] if h] if named else brick_ids, looked_at=brick_ids)
+        return {
+            "ok": st == 200, "status": st, "supported": True, "elapsed_ms": wall_ms, "result": res,
+            "where": moved.where if moved else {}, "refused": sorted(moved.refused) if moved else [],
+        }
+
+    def _on_card_again(self, handles: Collection[str], looked_at: Collection[str] = ()) -> None:
+        """Track reloaded handles so they are not prematurely evicted before adoption, yet are cleanly retired once adopting readers
+        later drop or release them. Each of them, or of `looked_at`, is only joined again if it is the brick that left."""
+        with self._reader_lock:
+            pinned = self._pinned()
+            for hid in handles:
+                if hid in pinned:
+                    self._managed.add(hid)
+                    self._reloaded.discard(hid)
                 else:
-                    left["unfit"] = True
-        return {"ok": st == 200, "status": st, "supported": True, "elapsed_ms": wall_ms, "result": res}
+                    self._reloaded.add(hid)
+        back = self._away.keys() & set(looked_at or handles)
+        rows = self.brick_rows() if back else None
+        for h in back:  # the handle is made of its text, front, opening and model
+            left, now = self._away[h], (rows or {}).get(h) or {"state_stripped": True}
+            if now.get("tier") == "vram" and not now.get("state_stripped") and all(
+                now.get(key) == left.get(key) for key in ("n_tokens", "n_pages", "orig_pos_offset", "core_parameters_digest")
+            ):
+                del self._away[h]
+            else:
+                left["unfit"] = True
 
     def register_kvb3(
         self,
@@ -2180,6 +2239,7 @@ class HeliosAdapter:
                 "elapsed_ms": wall_ms,
                 "error": "Helios /v1/kv/register_kvb3 awaits P0-3 build",
             }
+        moved = self._heed("/v1/kv/register_kvb3", res, ())
         return {
             "ok": st == 200,
             "status": st,
@@ -2188,6 +2248,7 @@ class HeliosAdapter:
             "state_stripped": bool(state_stripped),
             "snapshot_slots": 0 if state_stripped else 1,
             "result": res,
+            "where": moved.where if moved else {},
         }
 
     def list_active_slots(self) -> dict[str, Any]:
@@ -2819,7 +2880,6 @@ class HeliosAdapter:
                     for row in rows:  # another KVDeck may have moved it, and called it back without its state
                         if row["brick_id"] in known - self._away.keys() and (row.get("tier", "vram") != "vram" or row.get("state_stripped")):
                             self._away[row["brick_id"]] = {**row, "unfit": bool(row.get("state_stripped"))}
-                            self.registry_revision += 1  # else the deck counts as joined as it was, and every question is refused
                     missing = known - plan.resident
                     if missing:
                         self.invalidate_cache_ids(list(missing))
@@ -3018,6 +3078,14 @@ class HeliosAdapter:
             if (away := self._away.get(handle)) and (away.get("unfit") or away.get("stays")):
                 return False  # it cannot be joined, and does not come back: it has to be stored again
             return handle in self._id_to_key or handle in self._found
+
+    def still_there(self, handles: Iterable[str]) -> bool:
+        """Whether all of these can be joined as they are. The join of the last question is used again only then: the server refuses every
+        question that names another one, until the deck changes. However a file leaves the card, it is in `_away` (another KVDeck, a broken
+        copy, a move whose answer was lost). One that is gone is not known any more: of two questions at once, the one with the older deck can
+        end last, and it lets go of the files of the other."""
+        with self._cache_lock:
+            return all(h in self._id_to_key and h not in self._away for h in handles)
 
     def has_piece(self, brick_id: str, body_text: str, front: str | LateText | JoinedFront) -> bool:
         """Whether the server holds this text behind this front, for any model and system prompt (`extract_brick` gives the name).

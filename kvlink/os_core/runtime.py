@@ -1406,7 +1406,16 @@ class KVOSRuntime:
         res = self.adapter.offload_bricks(handles, target="ram", strip_state=strip)
         if strip and res.get("status") != 404:  # after any other error it may have been done all the same
             self._stripped_handles.update(handles)
+        self._off_the_card(handles, res)
         return res
+
+    def _off_the_card(self, handles: list[str], res: Mapping[str, Any]) -> None:
+        """What the server says it could not move leaves the card all the same and is compiled when needed. Else it would lie there
+        without anybody counting it. Only a newer server says it (`kvlink/studio/moves.py`)."""
+        for h in handles:
+            if (res.get("where") or {}).get(h) == "vram":
+                self._evict_exact_handle_safe(h)
+                self._stripped_handles.add(h)
 
     def _park_whole(self, handles: list[str], *, strip: bool) -> dict[str, Any]:
         """Move files out so that the same bricks come back, with their recurrent states. A server that cannot say how that
@@ -1421,7 +1430,8 @@ class KVOSRuntime:
         res = park(handles)
         if not res["whole"]:
             self._stripped_handles.update(handles)
-        if res.get("status") == 507:  # no memory for them there: they leave the card all the same, and are compiled when needed
+        self._off_the_card(handles, res)
+        if res.get("status") == 507 and not res.get("where"):  # no memory for them there: they leave the card all the same, and are compiled when needed
             for h in handles:
                 self._evict_exact_handle_safe(h)
         return res
@@ -1910,6 +1920,8 @@ class KVOSRuntime:
         if eff_keep_ram:
             strip = self.bridge.should_strip_on_offload(self.adapter, is_tail=is_tail, is_sole_tail=is_sole)
             tier_res = self._park_whole([hid], strip=strip)
+            # Agents get this answer. Files of another project or hidden ones can be in the list of the server and among those that had to leave.
+            tier_res = {k: v for k, v in tier_res.items() if k not in ("there", "where", "refused", "one_by_one")}
             self._vram_handles.discard(hid)
             self._ram_handles.add(hid)
             self._ram_warm.add(rel_path)

@@ -1694,7 +1694,7 @@ class CodingToolbox:
             except Exception:
                 ram_offloaded = False
         if not ram_offloaded:
-            self.kernel.evict_brick(target_bid, to_vault=True)
+            self.kernel.evict_brick(target_bid, to_vault=True, exact_only=True)  # it may have left already, and `a.pyi` is not `a.py`
         action_label = (
             "offloaded to RAM Warm (0 attention tokens)"
             if ram_offloaded

@@ -45,7 +45,7 @@ Compiling each file behind other files of the project, the loaded ones above all
 
 ## How fast it is, and what the answers are worth
 
-*Added December 27, 2026. Qwen4-35B-A3B on our Flare, one RTX PRO 6000 (PCIe 5.0 x16). The files are real ones from our own project.*
+*Added December 27, 2026. Qwen4-35B-A3B on our Flare, one RTX PRO 6000 (PCIe 5.0 x16). The speeds are from real files of our own project, the answers from real files of a public Python project, with a setting written into each to ask for.*
 
 A stored file is only worth something if the answer is still right. So both stand here side by side.
 

@@ -54,7 +54,7 @@ from kvlink.folder_walk import BUILT, PICTURE_LIMIT, walk_names
 from kvlink.front_message import FRONT_MESSAGE
 from kvlink.forgotten_notes import Forgetting, ForgottenNotes, Found, KeptNotes, boards_in, in_other_files, name_of_talk, notes_of, row_of, sort_out, text_on_disk
 from kvlink.studio import found_files as by_search
-from kvlink.studio import fetched, forgotten_since, last_step, named_sets, too_long, whole_or_part
+from kvlink.studio import fetched, forgotten_since, last_step, moves, named_sets, too_long, whole_or_part
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.old_defaults import BRAKE_MARK, chosen_brake
 from kvlink.refused_call import MOST_REFUSALS
@@ -1767,6 +1767,7 @@ class StudioKernel:
                     primer_hash_hex=pack_primer_hash,
                     state_stripped=True,
                 )
+                self._note_lost(None, kvb3_reg.pop("where", None) or {})
                 if kvb3_reg.get("ok"):
                     mount_mode = "kvb3_odirect_stripped"
                 elif kvb3_reg.get("supported", True) and int(kvb3_reg.get("status") or 0) not in (404, 405, 501):
@@ -10074,6 +10075,7 @@ class StudioKernel:
                     t_rel = time.perf_counter()
                     try:
                         reload_info = self.adapter.reload_bricks([str(recall_hid)])
+                        reload_info = {k: v for k, v in reload_info.items() if k not in ("where", "refused")}  # it is one brick: `ok` says it
                     except Exception as exc:
                         reload_info = {"ok": False, "error": str(exc)}
                     rel_ms = (time.perf_counter() - t_rel) * 1000.0
@@ -10754,18 +10756,35 @@ class StudioKernel:
             }
             return list(self._parked.values())
 
-    def _note_lost(self, there: Optional[Collection[str]]) -> list[str]:
-        """Bricks the server has meanwhile deleted from the computer's memory: plain text again, compiled when needed."""
+    def _note_lost(self, there: Optional[Collection[str]], where: Optional[Mapping[str, Optional[str]]] = None) -> list[str]:
+        """Bricks the server has meanwhile deleted from the computer's memory: plain text again, compiled when needed.
+        `where`: what it has just said of single ones after a move, those that others had to leave for among them (`moves.py`)."""
         with self._lock:
-            lost = [
-                b for b in self.vault_bricks.values()
-                if there is not None and b.get("residency") == "RAM_WARM" and str(b.get("helios_brick_id")) not in there
-            ]
+            lost = []
+            for b in self.vault_bricks.values():
+                h = str(b.get("helios_brick_id"))
+                if where and h in where and b.get("residency") in ("RAM_WARM", "NVME_COLD", "VRAM_WARM"):
+                    if (tier := where[h]) is moves.ANEW:
+                        lost.append(b)
+                        continue
+                    b["residency"] = {"vram": "VRAM_WARM", "ram": "RAM_WARM", "nvme": "NVME_COLD"}[tier]
+                    if tier != "ram":
+                        b.pop("ram_bytes", None)
+                if there is not None and b.get("residency") == "RAM_WARM" and h not in there:
+                    lost.append(b)
             for b in lost:
                 b["residency"] = "TEXT_ONLY"
                 for key in ("helios_brick_id", "last_mount_source", "state_kind", "ram_bytes"):
                     b.pop(key, None)
         return [str(b["id"]) for b in lost]
+
+    def _follow_move(self, there: Optional[Collection[str]], where: Mapping[str, Optional[str]]) -> None:
+        """A move has not gone as it was asked for. The books and the lists that show them say where the files are now."""
+        self._note_lost(there, where)
+        self._save_persisted_vault()
+        with contextlib.suppress(Exception):
+            self.refresh_catalog(include_engine_bricks=False)
+        self.emit("state_sync", {"reason": "kv_moved"})
 
     def _drop_old_copies(self) -> None:
         """Let go of copies in the computer's memory whose file has changed or left."""
@@ -10873,11 +10892,15 @@ class StudioKernel:
                 with self._lock:
                     if self.bus_revision != result["bus_revision"] or self.adapter is not adapter:
                         self._last_sync_fast_key = None
-                        raise RuntimeError("Studio bus changed before Helios publication")
-                    self.kept.follow(result["brick_meta"], plan.resident)
-                    published = [m["helios_brick_id"] for m in result["brick_meta"]] + [
-                        *self._parked_handles(plan), *self._spare_handles(plan)
-                    ]
+                        if result["brick_meta"] or tries > 1 or self.adapter is not adapter or not getattr(self._doing, "question", False):
+                            raise RuntimeError("Studio bus changed before Helios publication")
+                        # A question that has joined nothing, and the deck does not come to rest: it goes on without stored files, and what
+                        # has been loaded by now goes along as text. Nothing is published, so the files of the others stay
+                    else:
+                        self.kept.follow(result["brick_meta"], plan.resident)
+                        published = [m["helios_brick_id"] for m in result["brick_meta"]] + [
+                            *self._parked_handles(plan), *self._spare_handles(plan)
+                        ]
             return result
         except ForgottenMeanwhile as e:
             for bid in e.compiled:
@@ -11268,13 +11291,17 @@ class StudioKernel:
         self._room_moves += 1
         ids = [str(b["id"]) for b in bricks]
         there: dict[str, dict[str, Any]] = {}
+        where: dict[str, Optional[str]] = {}
         on_card = [h for i in ids if (h := self._active_helios_ids.get(i))]
         parts = [on_card[at : at + MAX_APPLY_IDS] for at in range(0, len(on_card), MAX_APPLY_IDS)]
         while parts:
             part = parts.pop(0)
             res = adapter.park_bricks(part, strip=False)
             there = res["there"] or there
-            if not res["ok"]:  # no room for all of these: perhaps for some
+            where.update(res.get("where") or {})
+            if res["ok"] and res["there"] is None:  # an older server has not said how that went. What lies there leaves with the next question
+                self._in_memory.update(part)
+            if res.get("one_by_one"):  # no room for all of these: perhaps for some
                 parts = [[h] for h in part] if len(part) > 1 else []
         whole = {h for h in on_card if (r := there.get(h)) and r.get("tier") == "ram" and not r.get("state_stripped")}
         gone = [h for h in on_card if h not in whole]
@@ -11292,7 +11319,7 @@ class StudioKernel:
                     out.update(helios_brick_id=h, state_kind="WHOLE", ram_bytes=int(there[h].get("ram_bytes") or 0))
                     self._in_memory.add(h)
                 self.vault_bricks[b["id"]] = out
-            self._note_lost(there or None)
+            self._note_lost(there or None, where)
             self.bus_revision += 1
             self._update_active_lens_membership()
         if gone:
@@ -11380,6 +11407,7 @@ class StudioKernel:
                     and pre_fast_key == self._last_sync_fast_key
                     and self._last_sync_fast_res is not None
                     and self._compile_again is None
+                    and (plan is None or plan.adapter.still_there(m["helios_brick_id"] for m in self._last_sync_fast_res.get("brick_meta") or []))
                     and self._joined_still_visible(eff_view, [m["id"] for m in self._last_sync_fast_res.get("brick_meta") or []])
                 ):
                     cached = dict(self._last_sync_fast_res)
@@ -11444,7 +11472,7 @@ class StudioKernel:
                         b["residency"] = "VRAM_WARM"
                     else:
                         b["residency"] = "TEXT_ONLY"
-                self.last_mount_info = {
+                empty = self.last_mount_info = {
                     "bus_revision": snap_rev,
                     "checkpoint_id": None,
                     "compose_ms": 0.0,
@@ -11472,9 +11500,13 @@ class StudioKernel:
                 self.refresh_catalog(include_engine_bricks=False)
             except Exception:
                 pass
-            empty_res = {**self.last_mount_info, "brick_meta": [], "vram_map": self.adapter.vram_map()}
+            # Not `self.last_mount_info`: by now it can be that of a file that was loaded in the meantime. Then this would count as the join of the
+            # new deck, that file would be let go of, and every question that names it refused.
+            empty_res = {**empty, "brick_meta": [], "vram_map": self.adapter.vram_map()}
             if fast_key_prefix is not None:
                 with self._lock:
+                    if self.bus_revision != snap_rev:  # a file came in the meantime: this is not the answer for the next question
+                        return empty_res
                     post_sig_empty = tuple(
                         (
                             b["id"],
@@ -11563,7 +11595,7 @@ class StudioKernel:
                     str(b.get("last_mount_source") or "") in ("ram_reload", "nvme_reload")
                     and bool(reloaded_hid)
                     and self._handle_keys.get(reloaded_hid) == cur_key  # the same text behind the same front
-                    and reloaded_hid not in getattr(self.adapter, "_away", ())  # and with its state
+                    and (plan is None or plan.adapter.still_there([reloaded_hid]))  # and with its state
                     and (plan is None or plan.resident is None or reloaded_hid in plan.resident)
                     and not is_patch_pending
                 )
@@ -13268,6 +13300,8 @@ class StudioKernel:
         if act not in ("mount", "evict", "pin", "unpin", "offload", "reload", "mount_subdoc"):
             raise ValueError(f"Unsupported kv.apply_ids action: {action!r}")
 
+        if act in ("offload", "reload"):
+            clean_ids = [*dict.fromkeys(clean_ids)]  # one that is named twice is one file
         results: list[dict[str, Any]] = []
 
         def _estimate_bricks_bytes(ids_list: Sequence[str]) -> int:
@@ -13296,7 +13330,6 @@ class StudioKernel:
                 raise ValueError(f"offload target must be 'ram' or 'nvme' (got {target!r})")
             if tgt == "nvme" and not immutable:
                 raise ValueError("NVMe offload strictly enforces immutable=True (TBW guardrail)")
-            est_bytes = _estimate_bricks_bytes(clean_ids)
             h_ids = self._resolve_helios_ids_for_studio_ids(clean_ids)
             t_dma = time.perf_counter()
             there: Optional[dict[str, dict[str, Any]]] = None
@@ -13312,7 +13345,21 @@ class StudioKernel:
                     strip_state=eff_strip,
                 )
             dma_ms = (time.perf_counter() - t_dma) * 1000.0
-            if res.get("ok"):
+            where, refused = res.pop("where", None) or {}, res.pop("refused", None) or ()
+            res.pop("one_by_one", None)
+            asked_for = dict(zip(clean_ids, h_ids))
+            # By file and not by the request: it can end with an error although one of them lies there already. A file that the server does
+            # not have leaves the deck as text, but not if the request has failed: a short one is never stored, and it is as it was.
+            moved = [bid for bid, h in asked_for.items() if where.get(h) in ("ram", "nvme") or res.get("ok") and where.get(h, "") != "vram"]
+            other = [bid for bid in moved if where.get(asked_for[bid], tgt) not in (tgt, moves.ANEW)]  # somebody else had moved it to the other place
+            on_card = [bid for bid, h in asked_for.items() if where.get(h) == "vram" or not where and h in refused]
+            with self._lock:
+                stayed = [bid for bid in clean_ids if bid in on_card or where and bid not in moved and any(b["id"] == bid for b in self.active_bricks)]
+            if where and not moved:  # others can have had to leave for a file that then could not go
+                self._follow_move(there, where)
+            went = [bid for bid in moved if bid not in other]
+            if moved:
+                est_bytes = _estimate_bricks_bytes(went)
                 raw_res = res.get("result") if isinstance(res.get("result"), dict) else res
                 raw_bytes = int(
                     raw_res.get("bytes_written")
@@ -13324,22 +13371,23 @@ class StudioKernel:
                     or 0
                 )
                 n_bytes = raw_bytes if raw_bytes > 0 else est_bytes
-                dma_label = ", ".join(clean_ids[:2]) + (f" +{len(clean_ids) - 2}" if len(clean_ids) > 2 else "")
-                self.perf.record_dma(
-                    action="offload_nvme" if tgt == "nvme" else "offload_ram",
-                    n_bricks=len(clean_ids),
-                    n_bytes=n_bytes,
-                    elapsed_ms=dma_ms,
-                    label=dma_label,
-                    io_mode=raw_res.get("io_mode"),
-                    brick_format=raw_res.get("brick_format") or raw_res.get("format"),
-                    crc_verified=raw_res.get("crc_verified") if raw_res.get("crc_verified") is not None else raw_res.get("crc_ok"),
-                    identity_verified=raw_res.get("identity_verified") if raw_res.get("identity_verified") is not None else raw_res.get("identity_ok"),
-                    provenance="measured" if raw_bytes > 0 else "derived",
-                )
+                dma_label = ", ".join(went[:2]) + (f" +{len(went) - 2}" if len(went) > 2 else "")
+                if went:
+                    self.perf.record_dma(
+                        action="offload_nvme" if tgt == "nvme" else "offload_ram",
+                        n_bricks=len(went),
+                        n_bytes=n_bytes,
+                        elapsed_ms=dma_ms,
+                        label=dma_label,
+                        io_mode=raw_res.get("io_mode"),
+                        brick_format=raw_res.get("brick_format") or raw_res.get("format"),
+                        crc_verified=raw_res.get("crc_verified") if raw_res.get("crc_verified") is not None else raw_res.get("crc_ok"),
+                        identity_verified=raw_res.get("identity_verified") if raw_res.get("identity_verified") is not None else raw_res.get("identity_ok"),
+                        provenance="measured" if raw_bytes > 0 else "derived",
+                    )
                 new_res = "RAM_WARM" if tgt == "ram" else "NVME_COLD"
                 with self._lock:
-                    for bid in clean_ids:
+                    for bid in moved:
                         saved_hid = self._active_helios_ids.pop(bid, None)
                         self._active_brick_keys.pop(bid, None)
                         self.brick_page_map.pop(bid, None)
@@ -13360,12 +13408,18 @@ class StudioKernel:
                                 self.vault_bricks[bid]["helios_brick_id"] = saved_hid
                             if eff_strip:
                                 self.vault_bricks[bid]["state_kind"] = "STRIPPED"
+                        if (v := self.vault_bricks.get(bid)) and not v.get("helios_brick_id"):  # never stored: a short one goes along as text
+                            v["residency"] = "TEXT_ONLY"
+                            v.pop("state_kind", None)
                         row = (there or {}).get(str((self.vault_bricks.get(bid) or {}).get("helios_brick_id")))
                         if row:
                             self._in_memory.add(row["brick_id"])
                             self.vault_bricks[bid]["state_kind"] = "STRIPPED" if row.get("state_stripped") else "WHOLE"
                             self.vault_bricks[bid]["ram_bytes"] = int(row.get("ram_bytes") or 0)
-                    lost = self._note_lost(there)
+                    lost = self._note_lost(there, where)
+                    # Also if no list has come: what the books say is in memory is taken off the server when this Studio ends.
+                    self._in_memory.update(str(v["helios_brick_id"]) for bid in moved if (v := self.vault_bricks.get(bid, {})).get("residency") == "RAM_WARM" and v.get("helios_brick_id"))
+                    lies_there = [bid for bid in went if self.vault_bricks.get(bid, {}).get("residency", new_res) == new_res]
                     self._ensure_t0_anchor_if_needed()
                     if not [b for b in self.active_bricks if b.get("tier") != "T0" and b.get("id") != "t0_repo_anchor"]:
                         self._active_helios_ids.clear()
@@ -13388,7 +13442,7 @@ class StudioKernel:
                     self.refresh_catalog(include_engine_bricks=False)
                 except Exception:
                     pass
-                if getattr(self, "time_machine", None) is not None and self.active_thread_id:
+                if went and getattr(self, "time_machine", None) is not None and self.active_thread_id:
                     try:
                         off_sp = self.time_machine.record_standalone_span(
                             thread_id=self.active_thread_id,
@@ -13400,30 +13454,45 @@ class StudioKernel:
                             agent_id="global",
                             lane_kind="global",
                             signal_level="info",
-                            attributes={"ids": clean_ids, "target": tgt, "residency": new_res, "bytes": n_bytes, "elapsed_ms": round(dma_ms, 2)},
+                            attributes={"ids": went, "target": tgt, "residency": new_res, "bytes": n_bytes, "elapsed_ms": round(dma_ms, 2)},
                         )
                         self.emit("timeline_span_end", {"thread_id": self.active_thread_id, "span": off_sp})
                     except Exception:
                         pass
-                self.emit("kv_offload", {
-                    "ids": clean_ids,
-                    "target": tgt,
-                    "residency": new_res,
-                    "strip_state": eff_strip,
-                    "lost": lost,
-                    "elapsed_ms": round(dma_ms, 2),
-                    "bytes": n_bytes,
-                })
-                self.emit("state_sync", {"reason": f"kv_offload_{tgt}", "ids": clean_ids})
-            return {"ok": bool(res.get("ok")), "action": act, "target": tgt, "ids": clean_ids, "offload": res}
+                if lies_there or lost:
+                    self.emit("kv_offload", {
+                        "ids": lies_there,
+                        "target": tgt,
+                        "residency": new_res,
+                        "strip_state": eff_strip,
+                        "lost": lost,
+                        "elapsed_ms": round(dma_ms, 2),
+                        "bytes": n_bytes,
+                    })
+                self.emit("state_sync", {"reason": f"kv_offload_{tgt}", "ids": moved})
+            texts = [moves.stayed_text(len(on_card), len(refused), tgt)] if on_card else []
+            texts += [moves.elsewhere_text(len(other), "ram" if tgt == "nvme" else "nvme")] if other else []
+            said = {**({"stayed": stayed} if stayed else {}), **({"text": " ".join(texts)} if texts else {})}
+            if texts and actor == "human":
+                self.emit("notice", {"text": said["text"]})
+            return {"ok": bool(went), "action": act, "target": tgt, "ids": clean_ids, "offload": res, **said}
 
         if act == "reload":
-            est_bytes = _estimate_bricks_bytes(clean_ids)
             h_ids = self._resolve_helios_ids_for_studio_ids(clean_ids)
             t_dma = time.perf_counter()
-            res = self.adapter.reload_bricks(h_ids)
+            try:
+                res = self.adapter.reload_bricks(h_ids)
+            except ServerBusyError as exc:
+                if {*exc.where.values()} - {"ram", "nvme"}:  # some of them have found room, or are gone
+                    self._follow_move(None, exc.where)
+                raise
             dma_ms = (time.perf_counter() - t_dma) * 1000.0
-            if res.get("ok"):
+            where, refused = res.pop("where", None) or {}, res.pop("refused", None) or ()
+            back = [bid for bid, h in zip(clean_ids, h_ids) if where.get(h) == "vram"] if where else clean_ids if res.get("ok") else []
+            if where and not res.get("ok"):
+                self._follow_move(None, where)
+            if back:
+                est_bytes = _estimate_bricks_bytes(back)
                 raw_res = res.get("result") if isinstance(res.get("result"), dict) else res
                 raw_bytes = int(
                     raw_res.get("bytes_read")
@@ -13433,10 +13502,10 @@ class StudioKernel:
                     or 0
                 )
                 n_bytes = raw_bytes if raw_bytes > 0 else est_bytes
-                dma_label = ", ".join(clean_ids[:2]) + (f" +{len(clean_ids) - 2}" if len(clean_ids) > 2 else "")
+                dma_label = ", ".join(back[:2]) + (f" +{len(back) - 2}" if len(back) > 2 else "")
                 self.perf.record_dma(
                     action="reload",
-                    n_bricks=len(clean_ids),
+                    n_bricks=len(back),
                     n_bytes=n_bytes,
                     elapsed_ms=dma_ms,
                     label=dma_label,
@@ -13447,7 +13516,7 @@ class StudioKernel:
                     provenance="measured" if raw_bytes > 0 else "derived",
                 )
                 with self._lock:
-                    for bid in clean_ids:
+                    for bid in back:
                         if bid in self.vault_bricks:
                             self.vault_bricks[bid]["residency"] = "VRAM_WARM"
                 self._save_persisted_vault()
@@ -13467,13 +13536,16 @@ class StudioKernel:
                             agent_id="global",
                             lane_kind="global",
                             signal_level="info",
-                            attributes={"ids": clean_ids, "bytes": n_bytes, "elapsed_ms": round(dma_ms, 2)},
+                            attributes={"ids": back, "bytes": n_bytes, "elapsed_ms": round(dma_ms, 2)},
                         )
                         self.emit("timeline_span_end", {"thread_id": self.active_thread_id, "span": rel_sp})
                     except Exception:
                         pass
-                self.emit("state_sync", {"reason": "kv_reload", "ids": clean_ids})
-            return {"ok": bool(res.get("ok")), "action": act, "ids": clean_ids, "reload": res}
+                self.emit("state_sync", {"reason": "kv_reload", "ids": back})
+            text = moves.not_back_text(sum(where.get(h, "") is moves.ANEW for h in {*h_ids}), len(refused))
+            if text and actor == "human":
+                self.emit("notice", {"text": text})
+            return {"ok": bool(res.get("ok")), "action": act, "ids": clean_ids, "reload": res, **({"text": text} if text else {})}
 
         for item_id in clean_ids:
             try:

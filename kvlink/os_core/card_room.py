@@ -259,7 +259,7 @@ class CardRoom:
             part = parts.pop(0)
             res = rt.adapter.park_bricks(part, strip=False)
             there = res["there"] or there
-            if not res["ok"] and len(part) > 1:  # no room for all of these: perhaps for some
+            if res.get("one_by_one") and len(part) > 1:  # no room for all of these: perhaps for some
                 parts = [[h] for h in part]
         whole = {h for h in handles if (r := there.get(h)) and r.get("tier") == "ram" and not r.get("state_stripped")}
         for lid, h in zip(lids, handles):

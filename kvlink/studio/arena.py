@@ -651,12 +651,13 @@ class ArenaEngine:
             try:
                 ores = self.kernel.apply_ids(action="offload", ids=list(offload_ids), target="ram", immutable=True, actor="human")
                 off_ms = float((ores.get("offload") or {}).get("elapsed_ms") or 0.0)
-                for oid in offload_ids:
+                gone_ids = [i for i in offload_ids if i not in (ores.get("stayed") or ())]
+                for oid in gone_ids:
                     vb = self.kernel.vault_bricks.get(oid)
                     toks = int((vb or {}).get("tokens") or 0)
                     self.evicted_tokens_cumulative += toks
                     offloaded_delta.append({"id": oid, "tokens": toks, "offload_ms": round(off_ms, 2)})
-                ev = self._record_event("kv_offload", {"ids": list(offload_ids), "target": "ram", "elapsed_ms": round(off_ms, 2)}, lane="kvos")
+                ev = self._record_event("kv_offload", {"ids": gone_ids, "target": "ram", "elapsed_ms": round(off_ms, 2)}, lane="kvos")
                 yield ("kv_offload", ev)
             except Exception:
                 pass

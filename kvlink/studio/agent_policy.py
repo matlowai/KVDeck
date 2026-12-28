@@ -2495,7 +2495,7 @@ class KVOSPolicy:
                 ram_offloaded = False
         if not ram_offloaded:
             try:
-                self.kernel.evict_brick(target_b["id"], to_vault=True)
+                self.kernel.evict_brick(target_b["id"], to_vault=True, exact_only=True)
             except Exception:
                 pass
         if self.room is None or not getattr(self.kernel.adapter, "supports_kv_bricks", False):  # else `tell_aside` does it
