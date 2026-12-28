@@ -58,10 +58,13 @@ A stored file is only worth something if the answer is still right. So both stan
 | Bring them back from ordinary RAM | 3.26 s | **0.39 s**, 440,000 tokens a second |
 | Exchange 8 of 30 files with files from RAM | 0.67 s | 0.08 s |
 | Bring ten back from the SSD (three rounds) | 1.87 s | 0.87 s |
-| Put them away into RAM | 3.19 s | 3.18 s. This is what we look at next |
-| An answer that runs meanwhile stands still for | 3.3 s (one try) | 0.4 s (three tries) |
+| Put them away into RAM (ten rounds, since December 28) | 3.28 s | **0.44 s** |
+| An answer that runs meanwhile stands still for, while they come back | 3.3 s (one try) | 0.4 s (three tries) |
+| The same, while they are put away (three tries each) | 3.27 s | 0.47 s |
 
-The gain came from one thing: the server copied each file once more in memory before it went to the card. Now it lends the file. Nothing in the bytes changed.
+On the way back the gain came from one thing: the server copied each file once more in memory before it went to the card. Now it lends the file. Nothing in the bytes changed.
+
+On the way out the server wrote each file in small pieces into fresh memory, which the system first has to clear page by page. Now the card writes into one fixed piece of 32 MB, and several threads carry it on from there. We read the card again after 520 moves out and 520 back: every byte was the same. One thing became a little slower: files that come back right after they left take 0.41 s instead of 0.38 s. We do not know why.
 
 **The answers.**
 
