@@ -19,7 +19,7 @@ import json
 import queue
 import re
 import threading
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink import project_python, written_calls
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
@@ -227,13 +227,13 @@ def without_calls(text: str) -> str:
     return written_calls.read_reply(text)[2].strip()
 
 
-def _detect_r4_parse_errors(text: str, parsed_calls: list[dict[str, Any]]) -> list[str]:
+def _detect_r4_parse_errors(text: str, parsed_calls: list[dict[str, Any]], names: Collection[str] = ()) -> list[str]:
     """R4 strict fallback: detect attempted `<tool_call>` or `<patch>` blocks that failed to parse."""
     if parsed_calls:
         return []
     raw = str(text or "")
     errors: list[str] = []
-    unread = written_calls.read_reply(raw)[1]
+    unread = written_calls.read_reply(raw, names.__contains__)[1]
     if unread or _TOOL_FENCE_RE.search(raw):
         errors.append(f"A tool call could not be read, so it did not run: {'; '.join(unread) or 'its JSON is invalid or has no name'}.")
     if _PATCH_TAG_RE.search(raw):
@@ -1235,7 +1235,7 @@ class AgentLoop:
                     final_text = f"{without_calls(raw_reply)}\n\n{broke}".lstrip()
                     break
                 calls = native_calls or parse_tool_calls(raw_reply, include_patch_fallback=True, specs=specs)
-                r4_errors = _detect_r4_parse_errors(raw_reply, calls) if not native_calls else []
+                r4_errors = _detect_r4_parse_errors(raw_reply, calls, {str(s.get("name")) for s in specs}) if not native_calls else []
                 own = [e for e in for_person.errors if e in (written_calls.OWN_FORM, written_calls.MADE_UP)] if not calls else []
                 if own:  # what the person has read of this reply is all that stays of it
                     raw_reply = final_text = "".join(shown_parts).strip()

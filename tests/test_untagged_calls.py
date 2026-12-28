@@ -46,6 +46,52 @@ def test_one_that_only_looks_runs_and_nothing_behind_it_is_shown(text: str, call
     assert read(text, step) == (calls, [], "I check it.")
 
 
+@pytest.mark.parametrize("text", [
+    'I check it.\n\n`list_workspace_files(prefix="pelican/")`\n\nLet me run that now.',
+    'I check it.\n\n`list_workspace_files({"prefix": "pelican/"})`',
+    "I check it.\n- list_workspace_files(prefix='pelican/')\n",
+    'I check it.\n`list_workspace_files(prefix="pelican/")`\n`mem.search(query="door code", scope="workspace", top_k=10)`',
+    'I check it.\n`list_workspace_files(prefix="pelican/")`\nResult: a.py\nb.py\n\nSo there are two files, and neither of them has a code in it.',
+])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_call_as_code_at_the_end_runs(text: str, step: int) -> None:
+    """Real ones of December 27, 2026: the chat announced its first step in this way and was over."""
+    assert read(text, step) == ([LIST], [], "I check it.")
+
+
+@pytest.mark.parametrize(("line", "arguments"), [
+    ('mem.search(query="a, b=\\"c\\"", top_k=3)', {"query": 'a, b="c"', "top_k": 3}),
+    ("mem.search(query='it\\'s')", {"query": "it's"}),
+    ('mem.search(query="\\d+(x)")', {"query": "\\d+(x)"}),
+])
+def test_what_stands_in_its_brackets(line: str, arguments: dict[str, Any]) -> None:
+    assert read(f"`{line}`", 1000)[0] == [{"name": "mem.search", "arguments": arguments}]
+
+
+@pytest.mark.parametrize("text", [
+    'You can list a folder:\n\n`list_workspace_files(prefix="docs/")`\n\nThe answer holds the names of all files in it, also those in folders below, and says how many.',
+    'You can list a folder:\n`list_workspace_files(prefix="docs/")`\nor a file:\n`read_workspace_file(path="a.py")`',
+    'For example:\n```python\nlist_workspace_files(prefix="docs/")\n```',
+    'I use `list_workspace_files(prefix="docs/")` for that.',
+    'list_workspace_files(prefix="docs/") lists a folder.',
+    'read_workspace_file(start_line=3)',  # a field that it needs is missing
+    'read_workspace_file(path=where)',
+    'read_workspace_file(path="a.py", colour="red")',
+    'edit_file(path="a.py", old_text="x", new_text="y")',
+    'bash(command="rm -r x")',
+    'print("done")',
+])
+@pytest.mark.parametrize("step", STEPS)
+def test_code_that_is_part_of_a_text_stays_text(text: str, step: int) -> None:
+    assert read(text, step) == ([], [], text)
+
+
+def test_an_earlier_answer_with_such_a_call_stays_as_it_was() -> None:
+    said = 'I check it.\n\n`list_workspace_files(prefix="pelican/")`\n\nLet me run that now.'
+    assert without_made_up(said) == said
+    assert LEFT_OUT in without_made_up(said.replace("Let me run that now.", "Result: a.py"))
+
+
 @pytest.mark.parametrize(("text", "why"), [
     ("I look.\n\n`bash`:\n```\ngit log\n```\n\n`bash`:\n```\ngrep x\n```\n\n**Round 10**\n\nThe full suite passes.", MADE_UP),
     ('I look.\n\n`edit`:\n```json\n{"path": "a.py", "old_text": "x", "new_text": "y"}\n```\n', OWN_FORM),

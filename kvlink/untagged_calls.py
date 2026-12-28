@@ -8,6 +8,9 @@
 
     *pelican/__init__.py
 
+Or the call stands on a line as code, and the answer ends there: `list_workspace_files(prefix="pelican/")`, "Let me run that now." The person
+then waits for something that never comes (10 of 35,141 answers in our trials, most of them the first one of a conversation).
+
 Used through `written_calls.WrittenCalls`. A tool that only reads, lists or searches runs. For any other the model is asked to write the
 call properly: nothing is changed on such a reading. What stands behind the call is never shown and never sent on.
 
@@ -53,6 +56,11 @@ _A_RESULT = re.compile(
     r"[*_#>\s]*(?:(?:the )?(?:tool |function |command )?(?:results?|outputs?|response|returned|ergebnis(?:se)?)\b[^\n]{0,40}(?:\n|:|\Z)|round \d+|\{\s*\"(?:ok|result|error)\"|exit(?:[ _]?code)?[ =:]+\d|<[\w-]*(?:result|output|response))",
     re.I,
 )
+_AS_CODE = re.compile(_BULLET + r"`{0,2}([A-Za-z][\w.\-]*)\((?=[^)\s])(.*)", re.S)  # with nothing in the brackets it is a name, see _NAME_LINE
+_CODE_ENDS = re.compile(r"\)`{0,2}[ \t]*[.:;]?[ \t]*\r?\Z")
+_FIELD = re.compile(r"""\s*(\w+)\s*[=:]\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+|true|false|null|True|False|None)\s*(?:,|\Z)""")
+_WORDS: Mapping[str, Any] = {"true": True, "True": True, "false": False, "False": False, "null": None, "None": None}
+_LAST_WORDS = 80  # characters of one line behind a call as code, as in "Let me run that now.". Behind more than that it was part of a text
 _TELLS = 60  # characters behind a block that say whether a result or a sentence follows
 
 
@@ -69,6 +77,7 @@ class Untagged:
         self._known, self._wants, self._again = known, wants, once_more
         self._held, self._begins, self._fences = "", True, 0
         self._scan: tuple[int, int, int, bool, bool] = (-1, 0, 0, False, False)
+        self._shown_as_code = False  # a call as code was part of the text: then so are those behind it
         self._marked = False  # the last line was nothing but a mark
         self.passed = 0  # characters that were let through
         self.call: Optional[dict[str, Any]] = None  # one that may run
@@ -125,6 +134,9 @@ class Untagged:
                 return 0
             return self._object(named[1], start, final) if self._known(named[1]) else 0
         line, ends, _ = held.partition("\n")
+        code = _AS_CODE.match(line)
+        if code and code[1] in LOOKS and self._known(code[1]) and not self._shown_as_code:
+            return self._as_code(line + ends, final)
         name = _NAME_LINE.match(line)
         if name and self._known(name[1]) and line[name.end() : name.end() + 1] == "{":
             return self._object(name[1], name.end(), final)
@@ -147,6 +159,56 @@ class Untagged:
                 raise _Wait
             return 0
         return self._block(name[1], block, final)
+
+    def _as_code(self, line: str, final: bool) -> Optional[int]:
+        """It counts only at the end of an answer: others may stand behind it, a line of last words, or a result that the model made up."""
+        if not line.endswith("\n") and not final:
+            if len(line) < 400:
+                raise _Wait
+            return 0
+        found = self._said_as_code(line)
+        if found is None:
+            return 0
+        rest = self._held[len(line) :].lstrip()
+        while (next_line := rest.partition("\n"))[1] and self._said_as_code(next_line[0]):
+            rest = next_line[2].lstrip()
+        made_up = _A_RESULT.match(rest) is not None and rest != ""
+        last = rest.rstrip()
+        if not made_up:
+            if "\n" in last or len(last) > _LAST_WORDS and not self._said_as_code(last):
+                self._shown_as_code = True
+                return len(line)
+            if not final:
+                raise _Wait
+        self._found(*found, len(line))
+        self.behind = rest if made_up else ""
+        return None
+
+    def _said_as_code(self, line: str) -> Optional[tuple[str, dict[str, Any]]]:
+        code = _AS_CODE.match(line.rstrip("\n"))
+        ends = _CODE_ENDS.search(code[2]) if code else None
+        if not code or not ends or code[1] not in LOOKS or not self._known(code[1]):
+            return None
+        inside, fields, at = code[2][: ends.start()].strip(), {}, 0
+        if not inside.startswith("{"):
+            while at < len(inside):
+                if not (one := _FIELD.match(inside, at)):
+                    return None
+                fields[one[1]], at = self._value(one[2]), one.end()
+            inside = json.dumps(fields)
+        found = self._fits(code[1], inside)
+        return (code[1], found) if found else None
+
+    @staticmethod
+    def _value(text: str) -> Any:
+        if text in _WORDS:
+            return _WORDS[text]
+        if text[0] not in "\"'":
+            return int(text)
+        try:
+            return json.loads(text, strict=False)
+        except ValueError:  # in single quotes, or a pattern as "\d+"
+            return re.sub(r"\\([\"'\\])", r"\1", text[1:-1])
 
     @staticmethod
     def _may_be_one(line: str) -> bool:

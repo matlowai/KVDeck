@@ -46,6 +46,7 @@ _OPEN = re.compile(rf"<tool_call(?:\s*>|\s+(?=\{{)|\s+(?!name\b)\w+\s*=\s*\"[\w.
 _AGAIN = re.compile(rf"\s*(?:<?tool_call>|<{_NS}(?:function_calls|tool_call)>|<\|message\|>)")
 _FUNCTION = re.compile(rf"<{_NS}(?:function\s*=\s*\"?([\w.\-]+)\"?|(?:invoke|tool_call)\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
 _FUNCTION_OPEN = re.compile(rf"<{_NS}function\s*=\s*\"?([\w.\-]+)\"?\s+(?=\{{)")  # `>` was forgotten
+_FUNCTION_MIXED_UP = re.compile(rf"<{_NS}function\s*=\s*\"?([\w.\-]+)\"?\s*[^\s\w.\->\"]")  # `<function=read(path*: "a.md")`
 _FUNCTION_END = re.compile(rf"</{_NS}(?:function|invoke)>")
 _PARAMETER = re.compile(rf"<{_NS}parameter(?:\s*=\s*\"?([\w.\-]+)\"?|\s+name\s*=\s*\"([^\"<>]+)\"[^<>]*)\s*>")
 _PARAMETER_END = re.compile(rf"</{_NS}parameter>")
@@ -527,6 +528,8 @@ class WrittenCalls:
             return self._json(m.end(), m.group(1), final)
         if re.fullmatch(rf"<{_NS}(?:function|invoke|tool_call\s)[^<>]*|<[\w-]*:?\w*", rest):
             raise _More
+        if sure and (m := _FUNCTION_MIXED_UP.match(buf, at)) and self._known(m.group(1)):
+            raise _Unreadable("the name and the fields are mixed up in its tag")
         if buf.startswith("[TOOL_CALLS]") and (m := _MISTRAL.match(buf, at)):
             return self._json(m.end(), m.group(1), final)
         if buf.startswith("<tool_call>") and (m := re.match(r"([\w.\-]+)\s*(<arg_key>|</tool_call>|(?:<[\w/]*)?$)", rest)):

@@ -2,6 +2,12 @@
 
 The short list, newest first. For everything else there is the [commit log](https://github.com/matlowai/KVDeck/commits/main). No version numbers here: the package has said `0.5.1` since early December, and nothing has been released since. Update with `pip install -U --force-reinstall "git+https://github.com/matlowai/KVDeck.git"`.
 
+## December 28, 2026
+
+- **The chat no longer announces its first step and then stops.** Now and then our model wrote the call of a tool as code in its text, `list_workspace_files(prefix="docs")`, and "Let me run that now.", and nothing came of it. KVDeck took it for text. Now it runs, if the tool only reads, lists or searches and the answer ends there. In an explanation that goes on behind it, and in a code block, it stays text.
+  - A call with its name and fields mixed up could be shown to you as the answer, in the chat of the page and in `kvdeck chat`. Now the model is told what is wrong with it and writes it again, as it already was with the coding agent.
+  - In 35,899 answers from our tests this makes a difference in 15, and all 15 were calls that had come to nothing.
+
 ## December 27, 2026
 
 - **You can ask about a file without its exact name.** “The staging settings of the worker” now brings the text of `deploy/staging/worker.py` along, as if you had named the file. All words of the file's name and at least one of its folders have to stand in your question, and no other file of the project may fit as well. Else the question goes as before.

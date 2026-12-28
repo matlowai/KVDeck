@@ -280,6 +280,21 @@ def test_the_terminal_runs_it_too_and_shows_no_markup(tmp_path) -> None:
     assert not any(mark in out.getvalue() for mark in RAW)
 
 
+def test_the_terminal_asks_again_for_a_call_with_name_and_fields_mixed_up(tmp_path) -> None:
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "n.md").write_text("The code is CODE7.\n", encoding="utf-8")
+    mixed = '<tool_call>\n<function=read(path*: "n.md", mount_to_kv: boolean*: false)\n</parameter>\n</function>\n</tool_call>'
+    model = Model(mixed, '<tool_call>{"name": "read", "arguments": {"path": "n.md"}}</tool_call>', "It is CODE7.")
+    rt = KVOSRuntime(tmp_path / "ws", model, offline=True, enable_time_machine=False, state_dir=tmp_path / "state")
+    out = io.StringIO()
+    try:
+        cli.run_one_shot(rt, "Which code?", stdout=out, stderr=out)
+    finally:
+        rt.close()
+    assert len(model.asked) == 3 and "mixed up in its tag" in model.asked[1] and "CODE7" in model.asked[2]
+    assert "It is CODE7." in out.getvalue() and not any(mark in out.getvalue() for mark in RAW)
+
+
 def test_other_kinds_of_calls_are_told_apart() -> None:
     assert written_calls.holds_a_call(REAL["one call"]["pieces"][0] + "".join(REAL["one call"]["pieces"][1:]))
     assert not written_calls.holds_a_call("Use `<tool_call>` for that.")

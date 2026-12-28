@@ -21,7 +21,7 @@ HOUSE = re.compile(r"\bT[0-4]\b|\bL3\b|\bW0\b|VRAM|RAM_WARM|\bKV\b|KV-OS|KV_NATI
 
 @pytest.fixture
 def start(ws: Path, serve: Any, tmp_path: Path, monkeypatch: Any) -> Any:  # noqa: F811
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path))  # the search for AGENTS.md goes up to the home folder, and the tests may lie in a real one
     made = []
 
     def new(**more: Any) -> Any:

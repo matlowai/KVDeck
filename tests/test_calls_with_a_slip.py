@@ -43,3 +43,15 @@ def test_what_is_only_shown_does_not_run(text: str, step: int) -> None:
 def test_arguments_that_are_no_plain_values_do_not_run() -> None:
     shown, calls, errors = read('<tool_call>mem.search(query=open("x"))', 5)
     assert calls == [] and errors
+
+
+MIXED = '<tool_call>\n<function=read_workspace_file(path*: "docs/a.md", start_line: integer*: 3)\n</parameter>\n</function>\n</tool_call>'
+
+
+@pytest.mark.parametrize("step", [1, 7, 10_000])
+def test_a_name_and_fields_mixed_up_in_the_tag_are_told_to_the_model(step: int) -> None:
+    """`kvdeck chat`, December 28, 2026: it was shown as the answer, and the model was not asked again."""
+    shown, calls, errors = read("Now I look.\n\n" + MIXED, step)
+    assert shown.strip() == "Now I look." and not calls and errors == ["the name and the fields are mixed up in its tag"]
+    unknown = MIXED.replace("read_workspace_file", "nobody")
+    assert read(unknown, step)[1:] == ([], []) and "nobody" in read(unknown, step)[0]
